@@ -6,6 +6,11 @@ import {
   type ManifestWireName,
   type ManifestWire,
 } from "@cubby/schemas/compiler/manifest-wire";
+import {
+  entityFieldControlKinds,
+  entityFieldKinds,
+  FILTER_KINDS,
+} from "@cubby/schemas/entity-definitions/definition-constants";
 import { generatedHeader } from "../../artifacts.ts";
 
 const swiftType = (type: string): string => {
@@ -127,6 +132,9 @@ const wireSchema = (type: string): z.ZodType =>
         ),
       );
     }
+    if (type === "EntityFieldKind") return z.enum(entityFieldKinds);
+    if (type === "EntityControlKind") return z.enum(entityFieldControlKinds);
+    if (type === "EntityFilterKind") return z.enum(FILTER_KINDS);
     if (type === "Json") return z.json();
     if (type === "integer") return z.int();
     if (type === "boolean") return z.boolean();
@@ -142,12 +150,9 @@ const wireSchema = (type: string): z.ZodType =>
       [
         "string",
         "EntityKey",
-        "EntityFieldKind",
-        "EntityControlKind",
         "ControlRendererID",
         "ListRendererID",
         "DetailRendererID",
-        "EntityFilterKind",
         "EntityHeroActionID",
         "EntityListActionID",
         "WayfindingDomain",

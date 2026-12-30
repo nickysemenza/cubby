@@ -139,14 +139,7 @@ export function selectShopOrderBridgePurchase(input: {
   shopOrderVendorId: VendorId | null;
   candidates: readonly ShopOrderBridgeCandidate[];
   confirmedShipmentPurchasePairs?: ReadonlySet<string>;
-}): {
-  matchedPurchaseId: PurchaseId | null;
-  unconfirmedVendorMismatches: Array<{
-    shipmentId: ShipmentId;
-    purchaseId: PurchaseId;
-    normalizedTracking: string | null;
-  }>;
-} {
+}) {
   const matchedPurchaseIds = new Set<PurchaseId>();
   const unconfirmedVendorMismatches: Array<{
     shipmentId: ShipmentId;
@@ -155,19 +148,10 @@ export function selectShopOrderBridgePurchase(input: {
   }> = [];
 
   for (const row of input.candidates) {
-    const sameVendor =
-      row.purchaseVendorId !== null &&
-      input.shopOrderVendorId !== null &&
-      row.purchaseVendorId === input.shopOrderVendorId;
-    const eitherVendorNull =
-      row.purchaseVendorId === null || input.shopOrderVendorId === null;
-
-    if (sameVendor || eitherVendorNull) {
-      matchedPurchaseIds.add(row.purchaseId);
-      continue;
-    }
-
     if (
+      row.purchaseVendorId === null ||
+      input.shopOrderVendorId === null ||
+      row.purchaseVendorId === input.shopOrderVendorId ||
       input.confirmedShipmentPurchasePairs?.has(
         `${row.shipmentId}:${row.purchaseId}`,
       )
@@ -310,7 +294,7 @@ export async function readShopOrderBridgeCandidates(
       JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
       WHERE ssc."shopOrderId" = ANY(${uuidArrayParam(orders.map(({ id }) => id))})
     )
-    SELECT DISTINCT
+    SELECT
       requested.id AS "shopOrderId",
       requested."ledgerPartyId",
       s.id AS "shipmentId",
@@ -323,13 +307,12 @@ export async function readShopOrderBridgeCandidates(
     JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN "VendorAccount" account
       ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-    WHERE s."purchaseId" IS NOT NULL
-      AND ${purchaseOwnerMatchesPartySql({
-        purchaserOverrideId: sql`p."purchaserOverrideId"`,
-        accountPartyId: sql`account."ledgerPartyId"`,
-        partyId: sql`requested."ledgerPartyId"`,
-        mode: "allowUnowned",
-      })}
+    WHERE ${purchaseOwnerMatchesPartySql({
+      purchaserOverrideId: sql`p."purchaserOverrideId"`,
+      accountPartyId: sql`account."ledgerPartyId"`,
+      partyId: sql`requested."ledgerPartyId"`,
+      mode: "allowUnowned",
+    })}
     ORDER BY "shopOrderId", "ledgerPartyId", "shipmentId"
   `);
   for (const row of candidates.rows) {
@@ -586,7 +569,7 @@ export function chooseShipmentPurchase(input: {
   orderPurchaseId: PurchaseId | null;
   ownerIds: readonly string[];
   vendorIds: readonly VendorId[];
-}): { purchaseId: PurchaseId; via: "tracking" | "order" } | null {
+}): PurchaseId | null {
   const bridged = [
     ...new Map(
       input.trackingLinked.map((row) => [row.purchaseId, row]),
@@ -594,10 +577,7 @@ export function chooseShipmentPurchase(input: {
   ];
   if (bridged.length > 1) return null;
   const [linked] = bridged;
-  if (!linked)
-    return input.orderPurchaseId
-      ? { purchaseId: input.orderPurchaseId, via: "order" }
-      : null;
+  if (!linked) return input.orderPurchaseId;
   const ownerCompatible = input.ownerIds.every((partyId) =>
     purchaseOwnerMatchesParty({
       purchaserOverrideId: linked.purchaserOverrideId,
@@ -613,7 +593,7 @@ export function chooseShipmentPurchase(input: {
   if (!ownerCompatible || !vendorCompatible) return null;
   if (input.orderPurchaseId && input.orderPurchaseId !== linked.purchaseId)
     return null;
-  return { purchaseId: linked.purchaseId, via: "tracking" };
+  return linked.purchaseId;
 }
 
 /**
@@ -672,7 +652,7 @@ async function findTrackingLinkedPurchases(
     windowEnd: Date;
   },
 ): Promise<TrackingLinkedPurchase[]> {
-  if (!input.trackingNumbers.length || !input.ownerIds.length) return [];
+  if (!input.ownerIds.length) return [];
   const trackingRefBranch = emailTrackingRefCandidatesSql(
     input.trackingNumbers,
   );
@@ -755,6 +735,61 @@ export function carrierOnlyEmailTrackingRefBranchSql(
   `;
 }
 
+export function carrierOnlyCandidatesCtes(
+  shipmentId: ShipmentId,
+  number: string,
+) {
+  const receivedDay = sql`("Email"."receivedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Los_Angeles')::date`;
+  const trackingRefBranch = carrierOnlyEmailTrackingRefBranchSql(number);
+  const candidateIds = trackingRefBranch
+    ? sql`
+      candidate_ids AS MATERIALIZED (
+        ${trackingRefBranch}
+        UNION
+        SELECT e.id
+        FROM shipment_window w
+        JOIN "Email" e
+          ON e."receivedAt" >= w.received_from
+          AND e."receivedAt" < w.received_to
+        WHERE ${notDeleted("e")}
+          AND e."mailKeysChecksum" = e.checksum
+          AND e."structuredSignals" IS NOT NULL
+          AND e."structuredSignals" ? 'resolvedTracking'
+          AND e."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
+      ),
+    `
+    : sql``;
+  return sql`
+    shipment_window AS MATERIALIZED (
+      SELECT
+        first_day,
+        last_day,
+        ((last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int)::timestamp
+          AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC') AS received_from,
+        ((first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS + 1}::int)::timestamp
+          AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC') AS received_to
+      FROM ${shipmentIdentityWindowSql(sql`${shipmentId}::uuid`)} w
+    ),
+    ${candidateIds}
+      candidates AS MATERIALIZED (
+        SELECT "Email".id, "Email"."ledgerPartyId",
+          coalesce("Email"."trackingKeys", '[]'::jsonb) || coalesce("Email"."structuredSignals"->'resolvedTracking', '[]'::jsonb) AS "trackingKeys",
+          w.first_day, w.last_day, ${receivedDay} AS received_day
+        FROM shipment_window w
+        JOIN "Email"
+          ON "Email"."receivedAt" >= w.received_from
+          AND "Email"."receivedAt" < w.received_to
+        ${trackingRefBranch ? sql`JOIN candidate_ids c ON c.id = "Email".id` : sql``}
+        WHERE ${notDeleted("Email")}
+          AND "Email"."mailKeysChecksum" = "Email".checksum
+          AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
+          AND NOT ${isNotificationSenderSql(sql`"Email"`)}
+          AND ("Email"."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
+            OR "Email"."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text)))
+      )
+    `;
+}
+
 /**
  * An address notification can establish a parcel, while a merchant Email
  * directly bound to its buyer's Purchase establishes ownership. Match one
@@ -779,74 +814,12 @@ async function resolveCarrierOnlyPurchase(
   const family = input.carrierName
     ? carrierFamilyName(input.carrierName)
     : null;
-  const receivedDay = sql`("Email"."receivedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Los_Angeles')::date`;
-  const trackingRefBranch = carrierOnlyEmailTrackingRefBranchSql(number);
-  const candidatesCte = trackingRefBranch
-    ? sql`
-      candidate_ids AS MATERIALIZED (
-        ${trackingRefBranch}
-        UNION
-        SELECT e.id
-        FROM shipment_window w
-        JOIN "Email" e
-          ON e."receivedAt" >= w.received_from
-          AND e."receivedAt" < w.received_to
-        WHERE ${notDeleted("e")}
-          AND e."mailKeysChecksum" = e.checksum
-          AND e."structuredSignals" IS NOT NULL
-          AND e."structuredSignals" ? 'resolvedTracking'
-          AND e."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
-      ),
-      candidates AS MATERIALIZED (
-        SELECT "Email".id, "Email"."ledgerPartyId",
-          coalesce("Email"."trackingKeys", '[]'::jsonb) || coalesce("Email"."structuredSignals"->'resolvedTracking', '[]'::jsonb) AS "trackingKeys",
-          w.first_day, w.last_day, ${receivedDay} AS received_day
-        FROM candidate_ids c
-        CROSS JOIN shipment_window w
-        JOIN "Email" ON "Email".id = c.id
-        WHERE "Email"."receivedAt" >= w.received_from
-          AND "Email"."receivedAt" < w.received_to
-          AND ${notDeleted("Email")}
-          AND "Email"."mailKeysChecksum" = "Email".checksum
-          AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
-          AND NOT ${isNotificationSenderSql(sql`"Email"`)}
-          AND ("Email"."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
-            OR "Email"."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text)))
-      )
-    `
-    : sql`
-      candidates AS MATERIALIZED (
-        SELECT "Email".id, "Email"."ledgerPartyId",
-          coalesce("Email"."trackingKeys", '[]'::jsonb) || coalesce("Email"."structuredSignals"->'resolvedTracking', '[]'::jsonb) AS "trackingKeys",
-          w.first_day, w.last_day, ${receivedDay} AS received_day
-        FROM shipment_window w
-        JOIN "Email"
-          ON "Email"."receivedAt" >= w.received_from
-          AND "Email"."receivedAt" < w.received_to
-        WHERE ${notDeleted("Email")}
-          AND "Email"."mailKeysChecksum" = "Email".checksum
-          AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
-          AND NOT ${isNotificationSenderSql(sql`"Email"`)}
-          AND ("Email"."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
-            OR "Email"."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text)))
-      )
-    `;
   const rows = await repositoryQueries(db).execute<{
     purchaseId: string;
     outgoing: boolean;
     compatible: boolean;
   }>(sql`
-    WITH shipment_window AS MATERIALIZED (
-      SELECT
-        first_day,
-        last_day,
-        ((last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int)::timestamp
-          AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC') AS received_from,
-        ((first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS + 1}::int)::timestamp
-          AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC') AS received_to
-      FROM ${shipmentIdentityWindowSql(sql`${input.shipmentId}::uuid`)} w
-    ),
-    ${candidatesCte}, receipts AS (
+    WITH ${carrierOnlyCandidatesCtes(input.shipmentId, number)}, receipts AS (
     SELECT p.id AS "purchaseId", count(DISTINCT "Email".id) AS matched,
       bool_and(coalesce(${purchaseOwnerMatchesPartySql({
         purchaserOverrideId: sql`p."purchaserOverrideId"`,
@@ -1159,7 +1132,6 @@ export async function resolveShipmentPurchaseFromSources(
     emailIds.length
       ? q
           .select({
-            id: email.id,
             ledgerPartyId: email.ledgerPartyId,
             orderKeys: currentOrderKeys,
             orderMailId: email.orderMailId,
@@ -1173,7 +1145,6 @@ export async function resolveShipmentPurchaseFromSources(
     shopOrderIds.length
       ? q
           .select({
-            id: shopOrder.id,
             ledgerPartyId: shopOrder.ledgerPartyId,
             vendorId: shopOrder.vendorId,
             linkedPurchaseId: shopOrder.linkedPurchaseId,
@@ -1333,8 +1304,8 @@ export async function resolveShipmentPurchaseFromSources(
   });
   if (!chosen) return null;
   return {
-    purchaseId: chosen.purchaseId,
-    orderId: chosen.purchaseId === orderPurchaseId ? resolvedOrderId : null,
+    purchaseId: chosen,
+    orderId: chosen === orderPurchaseId ? resolvedOrderId : null,
   };
 }
 
@@ -1350,7 +1321,7 @@ export async function propagateShipmentPurchaseToShopOrders(
 ): Promise<void> {
   const q = repositoryQueries(db);
   const [shipmentRow] = await q
-    .select({ id: shipment.id, purchaseId: shipment.purchaseId })
+    .select({ purchaseId: shipment.purchaseId })
     .from(shipment)
     .where(and(eq(shipment.id, shipmentId), notDeleted(shipment)))
     .limit(1);
@@ -1672,7 +1643,6 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
     LIMIT ${limit}
   `);
 
-  if (rows.rows.length === 0) return { emailIds: [], nextAfter: null };
   const emailIds = rows.rows.map((row) => parseEntityId("email", row.id));
   return {
     emailIds,
@@ -1726,10 +1696,7 @@ export async function assertPurchaseSourceOwner(
 /** Interactive decisions still respect merchant and checkout account ownership. */
 export async function assertMemberShipmentAssociation(
   db: Database,
-  row: Pick<
-    typeof shipment.$inferSelect,
-    "id" | "trackingNumber" | "extraTrackingNumbers" | "purpose"
-  >,
+  row: Pick<typeof shipment.$inferSelect, "id" | "trackingNumber" | "purpose">,
   purchaseId: PurchaseId | null,
 ) {
   if (!purchaseId) return;

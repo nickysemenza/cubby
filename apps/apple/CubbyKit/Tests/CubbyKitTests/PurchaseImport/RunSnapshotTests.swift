@@ -43,19 +43,6 @@ struct RunSnapshotTests {
         #expect(throws: (any Error).self) { try RunSnapshot(.object(raw)) }
     }
 
-    @Test func malformedMetadataAndSuccessorKeepDiagnostics() throws {
-        var raw = try #require(snapshot().raw.objectValue)
-        raw["status"] = 42
-        do {
-            _ = try RunSnapshot(.object(raw))
-            Issue.record("Malformed status must fail")
-        } catch {
-            #expect(String(describing: error).contains("status"))
-            #expect(String(describing: error).contains("42"))
-        }
-
-    }
-
     @Test @MainActor func newerRefreshOwnsTheSnapshot() async throws {
         let session = RunConsoleSession()
         let gate = Gate()

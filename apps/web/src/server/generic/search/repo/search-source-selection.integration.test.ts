@@ -1,3 +1,4 @@
+import { entitySchema } from "@cubby/schemas/entity-core";
 import type { ProductCategoryId } from "@cubby/schemas/identifiers";
 import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
 import { eq, sql } from "drizzle-orm";
@@ -63,6 +64,36 @@ import {
 // Stable source columns and recursive location paths must survive narrowing.
 describe("search source selection", () => {
   const ctx = withTestDb();
+
+  it("repairs derived lexical columns when the source fingerprint is unchanged", async () => {
+    const item = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic search repair" }),
+      ctx.actor,
+    );
+    const refresh = () =>
+      refreshSearchDocument(ctx.db, "product", item.entityId);
+    await refresh();
+    const readLexical = async () => {
+      const result = await unwrapDb(ctx.db).execute<{
+        normalizedText: string;
+        searchVector: string;
+        sourceHash: string;
+        embeddingTextHash: string | null;
+      }>(sql`SELECT "normalizedText", "searchVector"::text, "sourceHash", "embeddingTextHash"
+        FROM "SearchDocument" WHERE "entityKind" = ${entitySchema.enum.product} AND "entityId" = ${item.entityId}`);
+      return result.rows[0];
+    };
+    const expected = await readLexical();
+    expect(expected?.normalizedText).toBe("synthetic search repair");
+    expect(expected?.searchVector).toContain("synthetic");
+    await unwrapDb(ctx.db).execute(sql`UPDATE "SearchDocument"
+      SET "normalizedText" = ${"stale"}, "searchVector" = ''::tsvector
+      WHERE "entityKind" = ${entitySchema.enum.product} AND "entityId" = ${item.entityId}`);
+    expect((await refresh()).status).toBe("upserted");
+    expect(await readLexical()).toEqual(expected);
+    expect((await refresh()).status).toBe("unchanged");
+  });
 
   it("indexes a document whose body exceeds the full-text size limit", async () => {
     // Distinct synthetic tokens: a tsvector over this whole body is ~2 MB.
@@ -309,23 +340,23 @@ describe("search source selection", () => {
       const grouped =
         group?.kind === "product" ? group.bestMatch : group?.primary;
       for (const hit of [flat, grouped])
-        expect([
+        expect({
           query,
-          hit?.scores?.tier,
-          hit?.matchKind,
-          hit?.matchField,
-          hit?.matchReason,
-          hit?.matchTerms,
-          hit?.matchSnippet,
-        ]).toEqual([
+          tier: hit?.scores?.tier,
+          matchKind: hit?.matchKind,
+          matchField: hit?.matchField,
+          matchReason: hit?.matchReason,
+          matchTerms: hit?.matchTerms,
+          matchSnippet: hit?.matchSnippet,
+        }).toEqual({
           query,
           tier,
-          kind,
-          field,
-          reason,
-          query.toLowerCase().split(/[ -]/u),
-          snippets[query] ?? null,
-        ]);
+          matchKind: kind,
+          matchField: field,
+          matchReason: reason,
+          matchTerms: query.toLowerCase().split(/[ -]/u),
+          matchSnippet: snippets[query] ?? null,
+        });
     }
   });
 
@@ -588,7 +619,6 @@ describe("search source selection", () => {
     expect(grouped.statements).toBe(1);
     expect(grouped.result.groups).toHaveLength(1);
     const first = grouped.result.groups[0];
-    expect(first?.kind).toBe("product");
     if (first?.kind !== "product") throw new Error("Expected product group");
     expect(first.primary.id).toBe(product.id);
     expect(first.placementCount).toBe(1);
@@ -604,29 +634,29 @@ describe("search source selection", () => {
     );
   });
 
-  it("refreshes borrowed SearchDocument covers on purpose-only product updates and ready cutout derivatives", async () => {
-    const drainAll = async () => {
-      await drainFixtureDerivedWrites(ctx.db);
-      queue.messages.length = 0;
-    };
-    const readCovers = async (ids: readonly string[]) => {
-      const { rows } = await unwrapDb(ctx.db).execute<{
-        entityKind: string;
-        entityId: string;
-        coverImageKey: string | null;
-      }>(sql`
-        SELECT "entityKind", "entityId"::text AS "entityId", "coverImageKey"
-        FROM "SearchDocument"
-        WHERE "entityId" = ANY(${uuidArrayParam(ids)})
-          AND "deletedAt" IS NULL`);
-      return new Map(
-        rows.map((row) => [
-          `${row.entityKind}:${row.entityId}`,
-          row.coverImageKey,
-        ]),
-      );
-    };
+  const drainAll = async () => {
+    await drainFixtureDerivedWrites(ctx.db);
+    queue.messages.length = 0;
+  };
+  const readCovers = async (ids: readonly string[]) => {
+    const { rows } = await unwrapDb(ctx.db).execute<{
+      entityKind: string;
+      entityId: string;
+      coverImageKey: string | null;
+    }>(sql`
+      SELECT "entityKind", "entityId"::text AS "entityId", "coverImageKey"
+      FROM "SearchDocument"
+      WHERE "entityId" = ANY(${uuidArrayParam(ids)})
+        AND "deletedAt" IS NULL`);
+    return new Map(
+      rows.map((row) => [
+        `${row.entityKind}:${row.entityId}`,
+        row.coverImageKey,
+      ]),
+    );
+  };
 
+  it("refreshes borrowed SearchDocument covers on purpose-only product updates and ready cutout derivatives", async () => {
     const shelf = await createLocationFixture(
       ctx.db,
       makeLocationInput({ name: "Synthetic Hallway Shelf" }),
@@ -719,29 +749,20 @@ describe("search source selection", () => {
       },
     ]);
 
-    const trackedIds = [
-      tote.entityId,
-      entry.entityId,
-      ingredient.id,
-      cookbook.entityId,
-      containerBin.entityId,
-      expenseRow.id,
-      taskRow.id,
-    ];
+    const trackedReferences = [
+      ["product", tote.entityId],
+      ["inventory", entry.entityId],
+      ["ingredient", ingredient.id],
+      ["cookbook", cookbook.entityId],
+      ["location", containerBin.entityId],
+      ["expense", expenseRow.id],
+      ["task", taskRow.id],
+    ] as const;
+    const trackedIds = trackedReferences.map(([, id]) => id);
     await drainAll();
-
     const initialCovers = await readCovers(trackedIds);
-    expect(initialCovers.get(`product:${tote.entityId}`)).toBe(dustBag.key);
-    expect(initialCovers.get(`inventory:${entry.entityId}`)).toBe(dustBag.key);
-    expect(initialCovers.get(`ingredient:${ingredient.id}`)).toBe(dustBag.key);
-    expect(initialCovers.get(`cookbook:${cookbook.entityId}`)).toBe(
-      dustBag.key,
-    );
-    expect(initialCovers.get(`location:${containerBin.entityId}`)).toBe(
-      dustBag.key,
-    );
-    expect(initialCovers.get(`expense:${expenseRow.id}`)).toBe(dustBag.key);
-    expect(initialCovers.get(`task:${taskRow.id}`)).toBe(dustBag.key);
+    for (const [kind, id] of trackedReferences)
+      expect(initialCovers.get(`${kind}:${id}`)).toBe(dustBag.key);
 
     // 1. Purpose-only update (no Product scalar change): borrowed covers must follow.
     await updateProduct(
@@ -753,25 +774,8 @@ describe("search source selection", () => {
     await drainAll();
 
     const afterPurposeFlip = await readCovers(trackedIds);
-    expect(afterPurposeFlip.get(`product:${tote.entityId}`)).toBe(
-      totePhoto.key,
-    );
-    expect(afterPurposeFlip.get(`inventory:${entry.entityId}`)).toBe(
-      totePhoto.key,
-    );
-    expect(afterPurposeFlip.get(`ingredient:${ingredient.id}`)).toBe(
-      totePhoto.key,
-    );
-    expect(afterPurposeFlip.get(`cookbook:${cookbook.entityId}`)).toBe(
-      totePhoto.key,
-    );
-    expect(afterPurposeFlip.get(`location:${containerBin.entityId}`)).toBe(
-      totePhoto.key,
-    );
-    expect(afterPurposeFlip.get(`expense:${expenseRow.id}`)).toBe(
-      totePhoto.key,
-    );
-    expect(afterPurposeFlip.get(`task:${taskRow.id}`)).toBe(totePhoto.key);
+    for (const [kind, id] of trackedReferences)
+      expect(afterPurposeFlip.get(`${kind}:${id}`)).toBe(totePhoto.key);
 
     // 2. A newly ready transparent cutout derivative updates cutout-eligible covers
     // with one captured dirty row and one debounced derived_drain wake.
@@ -830,28 +834,6 @@ describe("search source selection", () => {
   });
 
   it("refreshes borrowed SearchDocument covers through ShipmentItem, inherited subtasks, Purchase.defaultProjectId, and inherited project tasks on purpose-only flips", async () => {
-    const drainAll = async () => {
-      await drainFixtureDerivedWrites(ctx.db);
-      queue.messages.length = 0;
-    };
-    const readCovers = async (ids: readonly string[]) => {
-      const { rows } = await unwrapDb(ctx.db).execute<{
-        entityKind: string;
-        entityId: string;
-        coverImageKey: string | null;
-      }>(sql`
-        SELECT "entityKind", "entityId"::text AS "entityId", "coverImageKey"
-        FROM "SearchDocument"
-        WHERE "entityId" = ANY(${uuidArrayParam(ids)})
-          AND "deletedAt" IS NULL`);
-      return new Map(
-        rows.map((row) => [
-          `${row.entityKind}:${row.entityId}`,
-          row.coverImageKey,
-        ]),
-      );
-    };
-
     const tote = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({ name: "Synthetic Inherited Cover Tote" }),
@@ -948,19 +930,17 @@ describe("search source selection", () => {
       },
     ]);
 
-    const trackedIds = [
-      parcel.id,
-      childTask.id,
-      purchaseProject.id,
-      taskProject.id,
-    ];
+    const trackedReferences = [
+      ["shipment", parcel.id],
+      ["task", childTask.id],
+      ["project", purchaseProject.id],
+      ["project", taskProject.id],
+    ] as const;
+    const trackedIds = trackedReferences.map(([, id]) => id);
     await drainAll();
-
     const beforeFlip = await readCovers(trackedIds);
-    expect(beforeFlip.get(`shipment:${parcel.id}`)).toBe(dustBag.key);
-    expect(beforeFlip.get(`task:${childTask.id}`)).toBe(dustBag.key);
-    expect(beforeFlip.get(`project:${purchaseProject.id}`)).toBe(dustBag.key);
-    expect(beforeFlip.get(`project:${taskProject.id}`)).toBe(dustBag.key);
+    for (const [kind, id] of trackedReferences)
+      expect(beforeFlip.get(`${kind}:${id}`)).toBe(dustBag.key);
 
     // Purpose-only update: every borrowed path above must refresh to totePhoto.key.
     await updateProduct(
@@ -972,10 +952,8 @@ describe("search source selection", () => {
     await drainAll();
 
     const afterFlip = await readCovers(trackedIds);
-    expect(afterFlip.get(`shipment:${parcel.id}`)).toBe(totePhoto.key);
-    expect(afterFlip.get(`task:${childTask.id}`)).toBe(totePhoto.key);
-    expect(afterFlip.get(`project:${purchaseProject.id}`)).toBe(totePhoto.key);
-    expect(afterFlip.get(`project:${taskProject.id}`)).toBe(totePhoto.key);
+    for (const [kind, id] of trackedReferences)
+      expect(afterFlip.get(`${kind}:${id}`)).toBe(totePhoto.key);
   });
 
   it("refreshes the household Project cover when a food item photo goes missing and comes back", async () => {
@@ -1017,7 +995,8 @@ describe("search source selection", () => {
     const cover = async () => {
       await drainFixtureDerivedWrites(ctx.db);
       const { rows } = await unwrapDb(ctx.db).execute<{ key: string | null }>(
-        sql`SELECT "coverImageKey" AS key FROM "SearchDocument" WHERE "entityId" = ${household!.id}`,
+        sql`SELECT "coverImageKey" AS key FROM "SearchDocument"
+          WHERE "entityKind" = ${entitySchema.enum.project} AND "entityId" = ${household!.id} AND "deletedAt" IS NULL`,
       );
       return rows[0]?.key;
     };

@@ -1,18 +1,9 @@
-import { normalizeTitle } from "~/lib/recipe-normalization";
-
 // food-cli / the WASM extractor pass the .epub / .pdf filename as `source`;
 // turn it into a clean, editable book label that stays stable across re-imports.
 export const deriveBookName = (source: string): string => {
   const base = source.split(/[/\\]/).pop() ?? source;
   return base.replace(/\.(epub|pdf|json|cookbook)$/i, "");
 };
-
-/**
- * Case/whitespace-insensitive recipe-name key, matching how the server keys a
- * cookbook upsert (`normalizeTitle`). It is what lets a tree item find the
- * recipe a previous import created from it.
- */
-export const normalize = normalizeTitle;
 
 /** `~3–7 min`, the shape an estimate range reads best in. */
 export const formatMinuteRange = (lowMs: number, highMs: number): string => {

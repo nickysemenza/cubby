@@ -20,6 +20,8 @@ struct BrowserCompanionSettingsSection: View {
     @State private var loadError: String?
     @State private var actionError: String?
     @State private var loading = false
+    @State private var loadGeneration = 0
+    @State private var loadedSession: Int?
     @State private var busyIDs: Set<String> = []
     @State private var copiedInstallCommand = false
     @State private var pendingRevoke: BrowserCompanionGrantSummary?
@@ -31,7 +33,7 @@ struct BrowserCompanionSettingsSection: View {
             installSection
             webSettingsSection
         }
-        .task(id: "\(model.phase)-\(model.host)") { await load() }
+        .task(id: "\(model.phase)-\(model.sessionGeneration)") { await load() }
         .confirmationDialog(
             "Disable this browser?", isPresented: revokePrompt, presenting: pendingRevoke
         ) { grant in
@@ -50,7 +52,7 @@ struct BrowserCompanionSettingsSection: View {
         Section {
             if let loadError {
                 InlineLoadFailure(message: loadError) { await load() }
-            } else if let overview {
+            } else if loadedSession == model.sessionGeneration, let overview {
                 if overview.activeGrants.isEmpty {
                     Text("No browsers connected yet.").foregroundStyle(.secondary)
                 }
@@ -166,29 +168,55 @@ struct BrowserCompanionSettingsSection: View {
     }
 
     private func load() async {
-        guard model.phase == .signedIn, !loading else { return }
+        guard model.phase == .signedIn, !Task.isCancelled else { return }
+        let session = model.sessionGeneration
+        if loadedSession != session {
+            overview = nil
+            loadError = nil
+            actionError = nil
+            pendingRevoke = nil
+            busyIDs.removeAll()
+            loadedSession = session
+        }
+        loadGeneration += 1
+        let generation = loadGeneration
         loading = true
-        defer { loading = false }
+        defer {
+            if generation == loadGeneration { loading = false }
+        }
         let client = model.client
         do {
-            overview = try await client.fetchBrowserCompanionOverview()
+            let result = try await client.fetchBrowserCompanionOverview()
+            guard generation == loadGeneration, session == model.sessionGeneration,
+                !Task.isCancelled, client === model.client
+            else { return }
+            overview = result
             loadError = nil
-        } catch  where !error.isCancellation {
-            loadError = error.userMessage
-        } catch {}
+        } catch {
+            if !error.isCancellation, generation == loadGeneration, session == model.sessionGeneration {
+                loadError = error.userMessage
+            }
+        }
     }
 
     private func revoke(_ grant: BrowserCompanionGrantSummary) async {
+        let session = model.sessionGeneration
+        guard session == loadedSession, model.phase == .signedIn, busyIDs.insert(grant.id).inserted
+        else { return }
         pendingRevoke = nil
-        busyIDs.insert(grant.id)
-        defer { busyIDs.remove(grant.id) }
+        defer {
+            if session == loadedSession { busyIDs.remove(grant.id) }
+        }
         do {
             _ = try await model.client.revokeBrowserCompanionGrant(
                 RevokeBrowserCompanionGrantInput(grantId: grant.id))
+            guard session == model.sessionGeneration else { return }
             actionError = nil
             await load()
         } catch {
-            actionError = error.userMessage
+            if session == model.sessionGeneration, !error.isCancellation {
+                actionError = error.userMessage
+            }
         }
     }
 
@@ -236,7 +264,6 @@ struct BrowserCompanionSettingsSection: View {
 
 /// The Browser Companion pane on its own, for the iOS sheet a link opens.
 struct BrowserCompanionSettingsSheet: View {
-    let request: BrowserCompanionRequest
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

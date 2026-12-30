@@ -26,6 +26,7 @@ import {
 import {
   CALDAV_COLLECTION_SPEC,
   calDavCollectionIn,
+  calDavMealTitle,
   calDavScopes,
   taskDueDays,
   type CalDavCollection,
@@ -526,10 +527,9 @@ export async function renderCalDavResource(
     setTodoStatus(item, projection);
   } else {
     bounds = setDates(item, projection);
-    const generatedName =
-      projection.entity === "meal" && projection.mealType
-        ? MEAL_TYPE_LABELS[projection.mealType]
-        : "Meal";
+    const generatedName = calDavMealTitle(
+      projection.entity === "meal" ? projection.mealType : null,
+    );
     item.addPropertyWithValue("summary", projection.name ?? generatedName);
     item.addPropertyWithValue(
       "url",

@@ -1,6 +1,8 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { useState } from "react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { Suspense, use, useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
+
+import { QuerySection } from "~/ui/primitives/query-section";
 
 import { Visualization, visualizationState } from "./visualization";
 
@@ -69,7 +71,7 @@ describe("Visualization query presentation", () => {
       </Visualization>,
     );
     expect(screen.queryByRole("button", { name: "none" })).toBeNull();
-    expect(screen.queryByRole("status", { name: "Loading" })).toBeNull();
+    expect(screen.queryByText("Loading visualization…")).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent(
       "SQLSTATE 23514 synthetic scope",
     );
@@ -97,14 +99,66 @@ describe("Visualization query presentation", () => {
         onRetry,
       }).status,
     ).toBe("loading");
+    const error = new Error("synthetic refresh");
     expect(
       visualizationState({
         data: [],
         isLoading: false,
-        error: new Error("synthetic refresh"),
+        error,
         empty: true,
         onRetry,
-      }).status,
-    ).toBe("empty");
+      }),
+    ).toMatchObject({ status: "empty", refreshError: error, onRetry });
   });
+});
+
+it("animates only the content of each section when siblings reveal together", async () => {
+  const arrival = Promise.withResolvers<void>();
+  const first = vi.fn();
+  const second = vi.fn();
+  const unrelated = vi.fn();
+
+  function Content({ label, animate }: { label: string; animate: () => void }) {
+    use(arrival.promise);
+    return (
+      <div
+        ref={(node) => {
+          if (node)
+            Object.defineProperty(node, "animate", {
+              value: animate,
+              configurable: true,
+            });
+        }}
+      >
+        {label}
+      </div>
+    );
+  }
+
+  await act(async () => {
+    render(
+      <section data-testid="arrival-sections">
+        <QuerySection title="First" fallback={<span>Loading first</span>}>
+          <Content label="First" animate={first} />
+        </QuerySection>
+        <QuerySection title="Second" fallback={<span>Loading second</span>}>
+          <Content label="Second" animate={second} />
+        </QuerySection>
+        <Suspense fallback={null}>
+          <Content label="Unrelated" animate={unrelated} />
+        </Suspense>
+      </section>,
+    );
+  });
+  expect(screen.getByText("Loading first")).toBeInTheDocument();
+  expect(screen.getByText("Loading second")).toBeInTheDocument();
+
+  await act(async () => arrival.resolve());
+
+  expect(first).toHaveBeenCalledOnce();
+  expect(second).toHaveBeenCalledOnce();
+  expect(unrelated).not.toHaveBeenCalled();
+  expect(
+    screen.getByTestId("arrival-sections").querySelectorAll("[hidden]"),
+  ).toHaveLength(0);
 });

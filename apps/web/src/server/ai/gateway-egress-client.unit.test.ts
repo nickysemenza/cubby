@@ -35,20 +35,27 @@ const syntheticRequest = (): GatewayFetchRequest => ({
 it("waits for shared admission without returning a provider failure or spending another request body", async () => {
   vi.useFakeTimers();
   let attempts = 0;
+  const bodies: string[] = [];
   const stub = {
-    fetch: async () =>
-      ++attempts === 1
+    fetch: async (wire: Request) => {
+      bodies.push(await wire.text());
+      return ++attempts === 1
         ? new Response("wait", {
             status: 429,
             headers: { "x-cubby-admission-wait": "true", "retry-after": "1" },
           })
-        : new Response("synthetic result"),
+        : new Response("synthetic result");
+    },
   };
-  const request = syntheticRequest();
+  const query = vi.fn(async () => ({ synthetic: "payload" }));
+  const request = { ...syntheticRequest(), query };
   const pending = coordinatedGatewayRequest(stub, "openai", request, controls);
   await vi.runAllTimersAsync();
   expect(await (await pending).text()).toBe("synthetic result");
   expect(attempts).toBe(2);
+  expect(query).toHaveBeenCalledTimes(1);
+  expect(bodies).toHaveLength(2);
+  expect(bodies[0]).toBe(bodies[1]);
 });
 
 it("forwards a member's abort to the active egress fetch", async () => {

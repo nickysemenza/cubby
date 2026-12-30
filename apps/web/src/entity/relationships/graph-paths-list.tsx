@@ -23,10 +23,11 @@ function graphRecordPaths(root: EntityRef, edges: readonly EntityGraphEdge[]) {
     for (const [from, next] of [
       [edge.source, edge.target],
       [edge.target, edge.source],
-    ]) {
-      if (!from || !next) continue;
+    ] as const) {
       const key = graphRefKey(from);
-      adjacency.set(key, [...(adjacency.get(key) ?? []), { next, edge }]);
+      const steps = adjacency.get(key);
+      if (steps) steps.push({ next, edge });
+      else adjacency.set(key, [{ next, edge }]);
     }
   const paths = new Map<string, GraphRecordStep[]>();
   const key = graphRefKey(root);

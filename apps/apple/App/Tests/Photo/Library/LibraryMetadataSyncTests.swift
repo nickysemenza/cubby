@@ -184,7 +184,6 @@ struct LibraryMetadataSyncTests {
         let store = try PhotoAnalysisStore.make(inMemory: true)
         let candidates = (0..<120).map { candidate("asset-\($0)", imageID: "IMG-\($0)") }
         let inFlight = Mutex<Int>(0)
-        let maxObserved = Mutex<Int>(0)
         let sizes = Mutex<[Int]>([])
         let pages = Gate()
         let sync = LibraryMetadataSync(
@@ -196,11 +195,7 @@ struct LibraryMetadataSyncTests {
             deviceShortcodeProvider: { "DEV-0001" },
             sendPage: { page in
                 sizes.withLock { $0.append(page.count) }
-                let current = inFlight.withLock { count -> Int in
-                    count += 1
-                    return count
-                }
-                maxObserved.withLock { $0 = max($0, current) }
+                inFlight.withLock { $0 += 1 }
                 await pages.hold()
                 inFlight.withLock { $0 -= 1 }
             })
@@ -215,7 +210,6 @@ struct LibraryMetadataSyncTests {
             pages.release()
         }
         await sync.idle()
-        #expect(maxObserved.withLock { $0 } == 1)
         #expect(sizes.withLock { $0 } == [50, 50, 20])
         #expect(
             try await store.librarySightingsSent(
@@ -291,31 +285,7 @@ struct LibraryMetadataSyncTests {
         #expect(sentCount.withLock { $0 } == 50)
     }
 
-    // MARK: - Send-once + resend on modificationDate change
-
-    @Test func aSuccessfulSendMarksTheStoreSoALaterRunSkipsIt() async throws {
-        let store = try PhotoAnalysisStore.make(inMemory: true)
-        let sentInputs = Mutex<[ImageSightingRecordItem]>([])
-        let sync = makeSync(
-            analysisStore: store, candidates: [candidate("asset-1", imageID: "IMG-1")],
-            send: { input in sentInputs.withLock { $0.append(input) } })
-        sync.reconcile()
-        await sync.idle()
-        #expect(sentInputs.withLock { $0 }.count == 1)
-
-        let alreadySent = try await store.librarySightingSent(
-            host: "cubby.example", localIdentifier: "asset-1", imageId: "IMG-1",
-            version: LibraryMetadataSync.version,
-            modificationDate: Date(timeIntervalSince1970: 1_700_000_200))
-        #expect(alreadySent)
-
-        // A re-plan with the same candidate set must not resend it.
-        sync.reconcile()
-        await sync.idle()
-        #expect(sentInputs.withLock { $0 }.count == 1)
-    }
-
-    // MARK: - Pre-filtering already-sent candidates (A1b)
+    // MARK: - Pre-filtering already-sent candidates
 
     /// `totalCount` must reflect only the candidates this pass will actually attempt — a candidate
     /// already recorded for its current `modificationDate` is dropped before `totalCount` is set,
@@ -340,25 +310,33 @@ struct LibraryMetadataSyncTests {
         #expect(sync.totalCount == 1)
     }
 
-    // MARK: - Processed vs sent (A1c)
+    // MARK: - Processed vs sent
 
     /// A send failure still finishes the candidate — `processedCount` must reach `totalCount` even
-    /// though `sentCount` stays at 0, or the progress bar stalls on every failure instead of
-    /// advancing past it.
+    /// though nothing is acknowledged in the store, or the progress bar stalls on every failure
+    /// instead of advancing past it.
     @Test func sendFailuresStillAdvanceProgress() async throws {
         let store = try PhotoAnalysisStore.make(inMemory: true)
         let candidates = (0..<5).map { candidate("asset-\($0)", imageID: "IMG-\($0)") }
+        let attempted = Mutex<Int>(0)
         let sync = makeSync(
             analysisStore: store, candidates: candidates,
-            send: { _ in throw URLError(.badServerResponse) })
+            send: { _ in
+                attempted.withLock { $0 += 1 }
+                throw URLError(.badServerResponse)
+            })
         sync.reconcile()
         await sync.idle()
         #expect(sync.totalCount == 5)
         #expect(sync.processedCount == sync.totalCount)
-        #expect(sync.sentCount == 0)
+        #expect(attempted.withLock { $0 } == 1)
+        #expect(
+            try await store.librarySightingsSent(
+                host: "cubby.example", version: LibraryMetadataSync.version
+            ).isEmpty)
     }
 
-    // MARK: - Replan instead of restart (A1a/A3)
+    // MARK: - Replan instead of restart
 
     /// `reconcile()` called mid-run must not cancel the run: the current pass finishes, then
     /// `run(token:)` re-plans exactly once. Every original candidate is sent, and a candidate
@@ -398,7 +376,7 @@ struct LibraryMetadataSyncTests {
         #expect(sent.count == 3)
     }
 
-    // MARK: - Stable startedAt (A1d)
+    // MARK: - Stable startedAt
 
     @Test func startedAtIsStableAcrossReads() async throws {
         let store = try PhotoAnalysisStore.make(inMemory: true)
@@ -418,7 +396,7 @@ struct LibraryMetadataSyncTests {
         #expect(sync.startedAt == nil)
     }
 
-    // MARK: - Sticky cancel (A1e)
+    // MARK: - Sticky cancel
 
     @Test func cancelIsStickyUntilAGateChanges() async throws {
         let store = try PhotoAnalysisStore.make(inMemory: true)

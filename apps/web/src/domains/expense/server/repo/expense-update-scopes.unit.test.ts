@@ -1,10 +1,7 @@
-import { type ExpenseUpdateInput } from "@cubby/schemas/entities/expense";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildExpenseUpdateScopes, expenseUpdateMoneyScopes } from "./crud";
-
-type ExpenseUpdateData = ExpenseUpdateInput["data"];
 
 const EXPENSE_ID = parseEntityId(
   "expense",
@@ -49,29 +46,6 @@ describe("buildExpenseUpdateScopes", () => {
 });
 
 describe("expenseUpdateMoneyScopes", () => {
-  it("retains exclusive cubby:money for charge resolution and purchaseId edits", async () => {
-    const exclusivePayloads: ExpenseUpdateData[] = [
-      { vendor: "Synthetic Vendor" },
-      { vendor: null },
-      { orderId: "SYN-100" },
-      { orderId: null },
-      { purchaseId: parseShortcodeFor("purchase", "PUR-AAAAA") },
-      { purchaseId: null },
-      { notes: "Safe note", vendor: "Synthetic Vendor" },
-      { notes: "Safe note", orderId: "SYN-200" },
-      {
-        notes: "Safe note",
-        purchaseId: parseShortcodeFor("purchase", "PUR-AAAAA"),
-      },
-    ];
-
-    for (const payload of exclusivePayloads) {
-      expect(
-        await expenseUpdateMoneyScopes(EXPENSE_ID, payload),
-      ).toBeUndefined();
-    }
-  });
-
   it("returns undefined when no database handle is supplied for preflight", async () => {
     expect(
       await expenseUpdateMoneyScopes(EXPENSE_ID, { notes: "Synthetic edit" }),

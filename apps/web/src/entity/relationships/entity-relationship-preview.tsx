@@ -12,16 +12,14 @@ export function EntityRelationshipPreview({
   sourceId,
   name,
   onViewAll,
-  operations = entityGraph,
 }: {
   entity: Entity;
   sourceId: string;
   name?: string;
   onViewAll: () => void;
-  operations?: Pick<typeof entityGraph, "graph">;
 }) {
   const query = useQuery(
-    operations.graph.queryOptions({
+    entityGraph.graph.queryOptions({
       roots: [{ entityKind: entity, entityId: sourceId }],
       limit: 0,
     }),

@@ -5,34 +5,13 @@ import CubbyKit
 import Observation
 import SwiftUI
 
-/// A photo-inventory Run's processing: upload and description progress, the lifecycle status,
-/// per-photo recovery and the start of grouping. List content, so the Run console places it
-/// among its own sections. Reviewing the proposed groups is web's: the Run's `work` section
-/// leads with photo progress and a handoff row to `run/<id>#work`.
-struct RunPhotoProgressSection: View {
-    let runID: String
-    let session: RunConsoleSession
-    @State private var recovery = RunPhotoRecovery()
-
-    var body: some View {
-        if session.review != nil {
-            Section {
-                RunPhotoProgressContent(runID: runID, session: session, recovery: recovery)
-            } header: {
-                Text("Photo processing")
-            }
-        }
-    }
-}
-
 /// Owned by the record page so folding Work cannot unlock a pending recovery.
 @MainActor @Observable
 final class RunPhotoRecovery {
     var isPending = false
 }
 
-/// Plain-container photo processing view used by `RecordPageSectionView` inside the shared page
-/// shell and by `RunPhotoProgressSection`.
+/// Photo processing and recovery inside the shared record page’s Work section.
 struct RunPhotoProgressContent: View {
     let runID: String
     let session: RunConsoleSession

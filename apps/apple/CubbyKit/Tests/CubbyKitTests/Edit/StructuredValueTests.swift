@@ -362,7 +362,10 @@ struct StructuredValueTests {
                 == ["kind": "credit_card", "issuer": "Synthetic Bank", "network": .null])
         // No case is chosen until the person picks one; picking starts that case over.
         #expect(StructuredValue.blank(Self.identity) == .null)
-        guard case .variant(_, let cases) = Self.identity.node else { return }
+        guard case .variant(_, let cases) = Self.identity.node else {
+            Issue.record("Expected variant schema for Self.identity")
+            return
+        }
         let card: JSONValue = ["kind": "credit_card", "issuer": ""]
         #expect(StructuredValue.blankCase(discriminator: "kind", cases[0]) == card)
         #expect(StructuredValue.draws(path: ["kind"], in: projected, schema: Self.identity))

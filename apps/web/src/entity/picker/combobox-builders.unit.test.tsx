@@ -11,7 +11,9 @@ import { categoryReadFixture } from "tooling/test/product-category-fixtures";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
+import { EntityIcon } from "~/entity/entities";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
+import { LocationIcon } from "~/entity/presentation/location-icons";
 
 import {
   buildLocationComboboxItem,
@@ -235,17 +237,23 @@ describe("location search picker imagery", () => {
     expect(pictured.thumb?.imageUrl).toBe(
       "https://example.com/workshop-drawer.jpg",
     );
-    const bare = buildSearchHitComboboxItem(
-      locationSearchHit({ imageUrl: null, typeHint: null }),
+    const drawer = buildSearchHitComboboxItem(
+      locationSearchHit({ imageUrl: null, typeHint: "drawer" }),
       "location",
     );
-    expect(bare.thumb?.imageUrl).toBeNull();
-    const { container } = render(bare.thumb?.fallback);
-    expect(container.querySelector("svg")).not.toBeNull();
+    expect(drawer.thumb?.imageUrl).toBeNull();
+    const drawerMarkup = render(drawer.thumb?.fallback).container.innerHTML;
+    const expectedDrawer = render(
+      <LocationIcon type="drawer" product={null} size={14} />,
+    ).container.innerHTML;
+    const genericLocation = render(<EntityIcon entity="location" size={14} />)
+      .container.innerHTML;
+    expect(drawerMarkup).toBe(expectedDrawer);
+    expect(drawerMarkup).not.toBe(genericLocation);
   });
 });
 
-describe("product stock picker evidence", () => {
+describe("product picker inventory evidence", () => {
   const product = testShortcode("product", "PRD-5ABC");
   const base = {
     id: product,
@@ -262,84 +270,46 @@ describe("product stock picker evidence", () => {
     },
   } as const;
 
-  it("leads with the missing quantity and its evidence", () => {
-    expect(
-      buildProductComboboxItem({ ...base, onHand: { state: "none" } }, "stock")
-        .presentation,
-    ).toEqual({
-      group: { id: "needs-stock", label: "Needs stocking", order: 0 },
-      trailing: [
-        { text: "Need 1", tone: "positive" },
-        { text: "0 on hand / 1 expected" },
-      ],
-    });
-  });
-
   it("keeps the product cover photo beside quantity evidence", () => {
     const photographed = {
       ...base,
       coverImageUrl: "https://example.com/back-brace.png",
       onHand: { state: "none" } as const,
     };
-    const item = buildProductComboboxItem(photographed, "stock");
+    const item = buildProductComboboxItem(photographed);
 
     expect(item.thumb?.imageUrl).toBe(photographed.coverImageUrl);
-  });
-
-  it("omits inventory chips for service categories even with retained stock evidence", () => {
-    const item = buildProductComboboxItem(
-      {
-        ...base,
-        category: categoryReadFixture("software"),
-        fields: {
-          categoryFeature: fieldValueFixture(
-            productResolveCandidateOut.shape.fields.shape.categoryFeature,
-            "software",
-          ),
-        },
-        onHand: { state: "counted", units: 2 },
-      },
-      "stock",
-    );
-    expect(item.presentation).toBeUndefined();
-  });
-
-  it("keeps a fully returned product visible below likely choices", () => {
-    expect(
-      buildProductComboboxItem(
-        {
-          ...base,
-          quantityLedger: {
-            ...base.quantityLedger,
-            exitedUnits: 1,
-            expectedQuantity: 0,
-          },
-          onHand: { state: "none" },
-        },
-        "stock",
-      ).presentation,
-    ).toEqual({
-      group: { id: "other", label: "Other products", order: 2 },
-      trailing: [{ text: "Returned" }, { text: "0 on hand" }],
+    expect(item.presentation).toEqual({
+      trailing: [{ text: "0 on hand / 1 expected" }],
     });
   });
 
-  it("does not manufacture a need from mixed or incomplete quantities", () => {
-    const item = buildProductComboboxItem(
-      {
-        ...base,
-        quantityLedger: {
-          ...base.quantityLedger,
-          unknownAcquisitionLines: 1,
-        },
-        onHand: { state: "mixed" },
+  it("omits inventory chips for service categories even with retained stock evidence", () => {
+    const item = buildProductComboboxItem({
+      ...base,
+      category: categoryReadFixture("software"),
+      fields: {
+        categoryFeature: fieldValueFixture(
+          productResolveCandidateOut.shape.fields.shape.categoryFeature,
+          "software",
+        ),
       },
-      "stock",
-    );
-    expect(item.presentation).toMatchObject({
-      group: { id: "check" },
+      onHand: { state: "counted", units: 2 },
+    });
+    expect(item.presentation).toBeUndefined();
+  });
+
+  it("reports mixed units and lines without quantity in reference evidence", () => {
+    const item = buildProductComboboxItem({
+      ...base,
+      quantityLedger: {
+        ...base.quantityLedger,
+        unknownAcquisitionLines: 1,
+      },
+      onHand: { state: "mixed" },
+    });
+    expect(item.presentation).toEqual({
       trailing: [
-        { text: "Check quantity", tone: "warning" },
         { text: "Mixed units on hand", tone: "warning" },
         { text: "1 line without quantity", tone: "warning" },
       ],
@@ -347,32 +317,28 @@ describe("product stock picker evidence", () => {
   });
 
   it("distinguishes absent and incomparable canonical stock without adding inventory amounts", () => {
-    const empty = buildProductComboboxItem(
-      { ...base, onHandUnits: null, inventoryEntry: [] },
-      "stock",
-    );
-    expect(empty.presentation).toMatchObject({
-      group: { id: "needs-stock" },
-      trailing: [{ text: "Need 1" }, { text: "0 on hand / 1 expected" }],
+    const empty = buildProductComboboxItem({
+      ...base,
+      onHandUnits: null,
+      inventoryEntry: [],
+    });
+    expect(empty.presentation).toEqual({
+      trailing: [{ text: "0 on hand / 1 expected" }],
     });
 
-    const mixed = buildProductComboboxItem(
-      {
-        ...base,
-        onHandUnits: null,
-        inventoryEntry: [{ id: testShortcode("inventory", "INV-2ABC") }],
-      },
-      "stock",
-    );
-    expect(mixed.presentation).toMatchObject({ group: { id: "check" } });
-    expect(mixed.presentation?.trailing?.map((chip) => chip.text)).toContain(
-      "Mixed units on hand",
-    );
+    const mixed = buildProductComboboxItem({
+      ...base,
+      onHandUnits: null,
+      inventoryEntry: [{ id: testShortcode("inventory", "INV-2ABC") }],
+    });
+    expect(mixed.presentation).toEqual({
+      trailing: [{ text: "Mixed units on hand", tone: "warning" }],
+    });
 
-    const incomplete = buildProductComboboxItem(
-      { ...base, onHandUnits: null },
-      "stock",
-    );
+    const incomplete = buildProductComboboxItem({
+      ...base,
+      onHandUnits: null,
+    });
     expect(incomplete.presentation).toBeUndefined();
   });
 });

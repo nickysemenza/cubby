@@ -10,7 +10,7 @@
 
 import * as asyncHooks from "node:async_hooks";
 
-import { originalLoggedError, serializeLogFields } from "./log-diagnostics";
+import { serializeLogFields } from "./log-diagnostics";
 
 export { originalLoggedError } from "./log-diagnostics";
 
@@ -26,7 +26,6 @@ export interface ObservedLogEntry {
   readonly message: string;
   readonly text: string;
   readonly fields: LogFields;
-  readonly rawError?: Error;
 }
 
 export type LogObserver = (entry: ObservedLogEntry) => void;
@@ -106,16 +105,6 @@ export function setLogObserver(observer: LogObserver | null): void {
   logObserver = observer;
 }
 
-const findRawError = (fields: LogFields): Error | undefined => {
-  const direct = originalLoggedError(fields.error);
-  if (direct) return direct;
-  for (const value of Object.values(fields)) {
-    const candidate = originalLoggedError(value);
-    if (candidate) return candidate;
-  }
-  return undefined;
-};
-
 const emit = (
   sink: LogSink,
   scope: string,
@@ -146,7 +135,6 @@ const emit = (
         message,
         text,
         fields: serialized,
-        rawError: findRawError(merged),
       });
     } catch {
       // SILENT: Telemetry observers must never interrupt application logging.

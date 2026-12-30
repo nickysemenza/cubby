@@ -1,3 +1,4 @@
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -74,6 +75,7 @@ struct EntityListSearchModelTests {
     }
 
     @Test func nextPageAppendsUniqueRowsAndKeepsPageOnFailure() async {
+        let pageTwoAttempts = Recorder()
         let model = EntityListSearchModel(
             debounceNanoseconds: 1,
             sleeper: { _ in },
@@ -83,6 +85,9 @@ struct EntityListSearchModelTests {
                         items: [Self.row("first")],
                         meta: ListPageMeta(pageIndex: 1, pageSize: 1, totalCount: 2, hasNextPage: true))
                 }
+                if pageTwoAttempts.increment() == 1 {
+                    throw TestFailure.failed
+                }
                 return ListPage(
                     items: [Self.row("first"), Self.row(query)],
                     meta: ListPageMeta(pageIndex: 2, pageSize: 1, totalCount: 2, hasNextPage: false))
@@ -90,20 +95,33 @@ struct EntityListSearchModelTests {
         model.setQuery("second")
         await model.settled()
         #expect(model.phase == .loaded)
-        await model.loadNextPage()
 
+        await model.loadNextPage()
+        #expect(model.phase == .loaded)
+        #expect(model.page == 1)
+        #expect(model.rows.map(\.title) == ["first"])
+        #expect(model.nextPageError == "failed")
+
+        await model.loadNextPage()
+        #expect(model.phase == .loaded)
         #expect(model.page == 2)
         #expect(model.rows.map(\.title) == ["first", "second"])
+        #expect(model.nextPageError == nil)
     }
 
     @Test func cancelledNextPageDoesNotRemainLoading() async {
+        let pageTwoGate = Gate()
+        defer { pageTwoGate.open() }
         let model = EntityListSearchModel(
             debounceNanoseconds: 1,
             sleeper: { _ in },
             loader: { query, page in
                 // Page 2 ignores cancellation, so the model's own cancelled-completion guard is
                 // what keeps the page from landing.
-                if page == 2 { return Self.page(Self.row(query)) }
+                if page == 2 {
+                    await pageTwoGate.hold()
+                    return Self.page(Self.row(query))
+                }
                 return ListPage(
                     items: [Self.row("first")],
                     meta: ListPageMeta(pageIndex: 1, pageSize: 1, totalCount: 2, hasNextPage: true))
@@ -112,11 +130,14 @@ struct EntityListSearchModelTests {
         await model.settled()
         #expect(model.phase == .loaded)
         let nextPage = Task { await model.loadNextPage() }
+        await pageTwoGate.arrivals(1)
         nextPage.cancel()
+        pageTwoGate.open()
         await nextPage.value
 
         #expect(model.phase == .loaded)
         #expect(model.page == 1)
+        #expect(model.rows.map(\.title) == ["first"])
     }
 
     @Test func failedRefreshKeepsVisibleSearchRowsAndCanRecover() async {

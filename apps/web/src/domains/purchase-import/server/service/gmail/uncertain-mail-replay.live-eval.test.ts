@@ -21,6 +21,7 @@ import {
 
 import { interpretMailRelevance } from "./relevance";
 import { gmailOriginalComplete, routeGmailMessage } from "./triage";
+import { mailTriageClassification } from "./triage-model";
 import { uncertainMailEvidence } from "./uncertain-mail";
 import {
   decideUncertainMail,
@@ -84,6 +85,7 @@ it.each(offsets)(
     let isolatedCoordinator = 0;
     const prompts: { actual: unknown; expected: unknown }[] = [];
     let maxCallsPerMessage = 0;
+    let classified = 0;
     const triageUsage: {
       model: SupportedDecisionModel;
       tokens: AiTokenUsage;
@@ -100,19 +102,13 @@ it.each(offsets)(
             usage: ctx,
           };
           const model = decisionModelFor(question);
-          const { selectedIndex, confidence } = await runDecisionChoice({
+          const result = await runDecisionChoice({
             ...question,
             onTokenUsage: (tokens) => {
               triageUsage.push({ model, tokens });
             },
           });
-          const choice =
-            selectedIndex === null
-              ? "uncertain"
-              : prompt.choices[selectedIndex];
-          return choice === "unrelated" && confidence !== "high"
-            ? "uncertain"
-            : (choice ?? "uncertain");
+          return mailTriageClassification(result);
         });
         let oldLabel = legacy.decision.classification;
         if (oldLabel === "uncertain") {
@@ -176,8 +172,10 @@ it.each(offsets)(
               : "unsupported",
         ].join(":");
         counts.set(key, (counts.get(key) ?? 0) + 1);
-        if (result?.disposition === "classified" && newLabel !== expected)
-          wrongLabels.push(key);
+        if (result?.disposition === "classified") {
+          classified++;
+          if (newLabel !== expected) wrongLabels.push(key);
+        }
         console.info(
           JSON.stringify({
             offset,
@@ -220,6 +218,8 @@ it.each(offsets)(
         ),
       }),
     );
+    expect(prompts).toHaveLength(cases.length);
+    expect(classified).toBeGreaterThan(0);
     expect(prompts.map(({ actual }) => actual)).toEqual(
       prompts.map(({ expected }) => expected),
     );

@@ -48,7 +48,10 @@ import { readRepairFindings } from "~/domains/retailer-capture/server/repo/brows
 import { readInvestigationTarget } from "~/domains/retailer-capture/server/repo/investigation-target";
 import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { offeredMails } from "~/domains/retailer-capture/server/repo/order-mail";
-import { isOrderRepair } from "~/domains/retailer-capture/server/repo/purchase-scope";
+import {
+  isOrderRepair,
+  type OrderRepairInput,
+} from "~/domains/retailer-capture/server/repo/purchase-scope";
 import {
   repairReceiptSource,
   readRepairReceipt,
@@ -83,10 +86,7 @@ import { readRunRollups } from "~/domains/run/server/repo/run-rollup";
 import { readRunSteps } from "~/domains/run/server/repo/run-step";
 import {
   listRuns,
-  listProductRuns,
   reportRunTargetDeviceWork,
-  resolveProductImportTarget,
-  resolvePurchaseImportTarget,
 } from "~/domains/run/server/repo/run-target";
 import { getRunWorkProgress } from "~/domains/run/server/repo/work-progress";
 import {
@@ -108,7 +108,10 @@ import {
 import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import { oauthRefreshToken, run as runTable } from "~/server/db/schema";
 import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
-import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  resolveLiveShortcode,
+  resolveOrThrow,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   bindWriteContext,
   type AuthenticatedRequestContext,
@@ -143,6 +146,11 @@ async function memberParty(context: AuthenticatedRequestContext) {
   return party;
 }
 
+const isDirectMemberChannel = (
+  actor: AuthenticatedRequestContext["actorContext"],
+) =>
+  isDirectMember(actor) && (actor.channel === "web" || actor.channel === "mcp");
+
 async function withPrivateRepair<T>(
   context: AuthenticatedRequestContext,
   shortcode: z.output<typeof runShortcode> | undefined,
@@ -159,9 +167,7 @@ async function withPrivateRepair<T>(
   if (
     delegated
       ? shortcode || !actor.runId || !actor.generation
-      : !shortcode ||
-        !isDirectMember(actor) ||
-        (actor.channel !== "web" && actor.channel !== "mcp")
+      : !shortcode || !isDirectMemberChannel(actor)
   ) {
     throw createAppError(
       "RUN_CONTROL_REFUSED",
@@ -197,6 +203,29 @@ async function withPrivateRepair<T>(
       auth.status === "running" && auth.grantId ? auth.dispatchEventId : null,
       auth,
     );
+  });
+}
+
+function withActiveOrderRepair<T>(
+  context: AuthenticatedRequestContext,
+  shortcode: z.output<typeof runShortcode> | undefined,
+  read: (
+    tx: Parameters<typeof loadPurchaseRepairContext>[0],
+    id: RunId,
+    dispatch: string,
+    active: NonNullable<Awaited<ReturnType<typeof loadRepairRun>>> & {
+      input: OrderRepairInput;
+    },
+  ) => Promise<T>,
+) {
+  return withPrivateRepair(context, shortcode, async (tx, id, dispatch) => {
+    const active = dispatch && (await loadRepairRun(tx, id));
+    if (!dispatch || !active || !isOrderRepair(active.input))
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "An active private order repair is required.",
+      );
+    return read(tx, id, dispatch, { ...active, input: active.input });
   });
 }
 
@@ -322,12 +351,12 @@ export const runHandlers = implementOperationDomain(runContract, {
     const party = await memberParty(context);
     const conversation = await readRunConversation(context, input.runId, party);
     if (!conversation)
-      return runContract.ops.transcript.output.parse({
-        status: "absent",
+      return {
+        status: "absent" as const,
         messages: [],
         settlements: [],
         nextCursor: null,
-      });
+      };
     const end = input.cursor + input.limit;
     return {
       status: conversation.status,
@@ -353,10 +382,7 @@ export const runHandlers = implementOperationDomain(runContract, {
   },
   startInvestigation: async (context, input) => {
     const actor = context.actorContext;
-    if (
-      !isDirectMember(actor) ||
-      (actor.channel !== "web" && actor.channel !== "mcp")
-    )
+    if (!isDirectMemberChannel(actor))
       throw createAppError(
         "RUN_CONTROL_REFUSED",
         "Start an investigation from the member's session.",
@@ -458,22 +484,11 @@ export const runHandlers = implementOperationDomain(runContract, {
     ),
   repairShop: async (context, { runId }) => {
     const scope = () =>
-      withPrivateRepair(context, runId, async (tx, id, dispatch) => {
-        const active = dispatch && (await loadRepairRun(tx, id));
-        if (!dispatch || !active || !isOrderRepair(active.input))
-          throw createAppError(
-            "RUN_CONTROL_REFUSED",
-            "An active private order repair is required.",
-          );
-        return repairShopScope(
-          tx,
-          active.member,
-          active.input,
-          id,
-          dispatch,
-          (host) => isOriginAllowedForRun(host, active.input.allowedOrigins),
-        );
-      });
+      withActiveOrderRepair(context, runId, (tx, id, dispatch, active) =>
+        repairShopScope(tx, active.member, active.input, id, dispatch, (host) =>
+          isOriginAllowedForRun(host, active.input.allowedOrigins),
+        ),
+      );
     const initial = await scope();
     if (!initial) return { status: "no_scope" as const, orders: [] };
     // Release the Run lock during the provider request. Match against fresh evidence.
@@ -521,14 +536,10 @@ export const runHandlers = implementOperationDomain(runContract, {
     readRepairReceipt(
       request,
       (phase) =>
-        withPrivateRepair(context, runId, async (tx, id, dispatch) => {
-          const active = dispatch && (await loadRepairRun(tx, id));
-          if (!dispatch || !active || !isOrderRepair(active.input))
-            throw createAppError(
-              "RUN_CONTROL_REFUSED",
-              "An active private order repair is required.",
-            );
-          return {
+        withActiveOrderRepair(
+          context,
+          runId,
+          async (tx, id, dispatch, active) => ({
             dispatch,
             ...(await repairReceiptSource(
               tx,
@@ -540,8 +551,8 @@ export const runHandlers = implementOperationDomain(runContract, {
               phase,
               (purchaseId) => offeredMails(tx, active, purchaseId),
             )),
-          };
-        }),
+          }),
+        ),
       (pdf) => loadMailAttachmentPdfMarkdown(context.db, pdf),
     ),
   investigationMailSearch: async (context, input) => {
@@ -590,8 +601,7 @@ export const runHandlers = implementOperationDomain(runContract, {
         input.accountRevision ||
         input.orderNumbers ||
         input.afterPurchase ||
-        !isDirectMember(actor) ||
-        (actor.channel !== "web" && actor.channel !== "mcp")
+        !isDirectMemberChannel(actor)
       )
         throw createAppError(
           "RUN_CONTROL_REFUSED",
@@ -738,16 +748,19 @@ export const runHandlers = implementOperationDomain(runContract, {
   history: async (context, input) => {
     const party = await memberParty(context);
     const purchaseId = input.purchaseId
-      ? await resolvePurchaseImportTarget(context.db, input.purchaseId)
+      ? await resolveLiveShortcode(context.db, input.purchaseId, "purchase")
       : undefined;
     if (purchaseId === null) throw new Error("Purchase was not found");
     const productId = input.productId
-      ? await resolveProductImportTarget(context.db, input.productId)
+      ? await resolveLiveShortcode(context.db, input.productId, "product")
       : undefined;
     if (productId === null) throw new Error("Product was not found");
-    const runs = productId
-      ? await listProductRuns(context.db, party.id, productId)
-      : await listRuns(context.db, party.id, purchaseId);
+    const subject = productId
+      ? { entity: "product" as const, id: productId }
+      : purchaseId
+        ? { entity: "purchase" as const, id: purchaseId }
+        : undefined;
+    const runs = await listRuns(context.db, party.id, subject);
     return {
       runs: runs.map((run) => ({
         ...run,
@@ -767,12 +780,12 @@ export const runHandlers = implementOperationDomain(runContract, {
       context.actorContext,
     );
   },
-  importUndoPreview: async ({ db, ...context }, { purchaseId }) => {
-    const { id } = await memberParty({ db, ...context });
+  importUndoPreview: async (context, { purchaseId }) => {
+    const { id } = await memberParty(context);
     const [receiptImport, repairWrites, duplicateFold] = await Promise.all([
-      previewImportUndo(db, context.actorContext, id, purchaseId),
-      readUndoableWrites(db, id, purchaseId),
-      readLiveDuplicateFold(db, purchaseId),
+      previewImportUndo(context.db, context.actorContext, id, purchaseId),
+      readUndoableWrites(context.db, id, purchaseId),
+      readLiveDuplicateFold(context.db, purchaseId),
     ]);
     return { receiptImport, repairWrites, duplicateFold };
   },

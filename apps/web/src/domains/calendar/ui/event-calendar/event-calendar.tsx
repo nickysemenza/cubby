@@ -3,7 +3,7 @@
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cn } from "cn";
-import { type ReactNode, useCallback, useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import {
   EventCalendarContext,
@@ -35,7 +35,6 @@ interface EventCalendarRootProps<TData = unknown>
       | "onEventClick"
       | "onEventUpdate"
       | "canDropEvent"
-      | "onDragBlocked"
       | "onSlotClick"
     > {
   period: CalendarPeriod;
@@ -68,7 +67,6 @@ function EventCalendarRoot<TData = unknown>({
   onEventClick,
   onEventUpdate,
   canDropEvent,
-  onDragBlocked,
   onSlotClick,
   onEventsChange,
   renderEvent,
@@ -87,14 +85,9 @@ function EventCalendarRoot<TData = unknown>({
     onEventClick,
     onEventUpdate,
     canDropEvent,
-    onDragBlocked,
     onSlotClick,
     onEventsChange,
   });
-  const root = useCallback(
-    (element: HTMLElement | null) => instance.internals.setRootEl(element),
-    [instance],
-  );
   // SAFETY: the subtree reads these contexts back through hooks typed with the
   // same TData this root renders, so erasing TData here round-trips exactly.
   const erasedRenderEvent = renderEvent as (
@@ -109,7 +102,6 @@ function EventCalendarRoot<TData = unknown>({
   const rootProps = {
     "data-slot": "event-calendar",
     "data-period": period,
-    ref: root,
     className: cn(
       "flex min-w-0 flex-col overflow-hidden rounded-sheet border border-border bg-sheet text-xs",
       className,

@@ -557,9 +557,6 @@ describe("purchaseScaffold coalesced detail hydration", () => {
         id: parseShortcodeFor("image", targetImage.shortcode),
       }),
     ]);
-    expect(imgDeliveryRows[0]?.effectiveDeliveryStatus).toBe(
-      expectedDelivery.get(targetId),
-    );
     expect(imgDeliveryRows[0]?.effectiveDeliveryStatus).toBe("delivered");
   });
 });

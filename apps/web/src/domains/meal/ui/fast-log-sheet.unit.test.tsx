@@ -1,11 +1,4 @@
 import { testShortcode } from "@cubby/schemas/testing";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRouter,
-  RouterProvider,
-} from "@tanstack/react-router";
 import {
   act,
   fireEvent,
@@ -25,12 +18,15 @@ import {
 import { entityDetailFor } from "~/entity/entity-detail";
 import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
+import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { computeDiaryPersonBudget } from "./diary-model";
 import { FastLogSheet } from "./fast-log-sheet";
 
 const api = { log: vi.fn(), lookup: vi.fn(), usual: vi.fn() };
+const harnesses: { dispose: () => void }[] = [];
 afterEach(() => {
+  for (const harness of harnesses.splice(0)) harness.dispose();
   vi.restoreAllMocks();
 });
 
@@ -44,8 +40,12 @@ function renderLog(
   both = false,
   data?: unknown,
 ) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity } },
+  const harness = createBrowserTestHarness();
+  harnesses.push(harness);
+  const client = harness.queryClient;
+  client.setDefaultOptions({
+    queries: { retry: false, staleTime: Infinity },
+    mutations: { retry: false },
   });
   if (mode === "barcode")
     client.setQueryData(entityDetailFor("product").queryKey(PRODUCT), data);
@@ -66,31 +66,21 @@ function renderLog(
       }),
       { foods: [], recipeSuggestions: [], combinations: [] },
     );
-  const routeTree = createRootRoute({
-    component: () => (
-      <FastLogSheet
-        open
-        date="2026-06-15"
-        initialMode={mode}
-        initialMealType="lunch"
-        initialWho={both ? "both" : ALEX.id}
-        dayMeals={[]}
-        budgets={(both ? [ALEX, SAM] : [ALEX]).map((eater) =>
-          computeDiaryPersonBudget(null, eater, undefined),
-        )}
-        onClose={vi.fn()}
-        onOpenBalancer={vi.fn()}
-      />
-    ),
-  });
-  const router = createRouter({
-    routeTree,
-    history: createMemoryHistory({ initialEntries: ["/"] }),
-  });
   render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
+    <FastLogSheet
+      open
+      date="2026-06-15"
+      initialMode={mode}
+      initialMealType="lunch"
+      initialWho={both ? "both" : ALEX.id}
+      dayMeals={[]}
+      budgets={(both ? [ALEX, SAM] : [ALEX]).map((eater) =>
+        computeDiaryPersonBudget(null, eater, undefined),
+      )}
+      onClose={vi.fn()}
+      onOpenBalancer={vi.fn()}
+    />,
+    { wrapper: harness.wrapper },
   );
   return client;
 }
@@ -249,6 +239,7 @@ describe("Quick Log food entry", () => {
     typeNumber("Protein (g)", "12.5");
     typeNumber("Fat (g)", "0");
     typeNumber("Fiber (g)", "3");
+    fireEvent.click(screen.getByRole("button", { name: "0.5×" }));
     fireEvent.click(screen.getByRole("button", { name: "Use 50 kcal" }));
     fireEvent.click(save);
     const entry = {
@@ -267,7 +258,7 @@ describe("Quick Log food entry", () => {
       {
         ...entry,
         ledgerPartyId: SAM.id,
-        nutrients: { kcal: 50, protein: 12.5, fat: 0, fiber: 3 },
+        nutrients: { kcal: 25, protein: 6.3, fat: 0, fiber: 1.5 },
       },
     ]);
   });

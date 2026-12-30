@@ -1,4 +1,5 @@
 import CubbyAppCore
+import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
 import CubbyPhoto
@@ -119,6 +120,7 @@ private struct CameraSurface: View {
                 .onChange(of: camera.recount.scope?.id, initial: true) { _, scope in
                     if scope != nil { CountLiveActivity.shared.track(camera.recount) }
                 }
+                .onAppActivation { CountLiveActivity.shared.refresh() }
             #endif
             .onChange(of: camera.capture.location?.id) { _, selected in
                 if case .link(.entity(.location, let id)) = camera.codes.outcome,
@@ -141,15 +143,12 @@ private struct CameraSurface: View {
             .sheet(item: $locationPicker) { request in
                 CubbyPhotoPickerSheet(mode: request.mode)
             }
-            // Newest chip first; its status settling is what changes `chips`, so that is the trigger.
-            .scanFeedback(
-                camera.capture.session.chips.first.flatMap { ScanFeedbackKind(chipStatus: $0.status) },
-                trigger: camera.capture.session.chips
-            )
+            // Trigger feedback from whichever chip ID actually transitions to a settled status.
+            .scanFeedback(for: camera.capture.session.chips)
     }
 
     private func reviewShots() {
-        let shots = camera.beginReview()
+        let shots = camera.shots
         guard !shots.isEmpty else { return }
         photoBatch = PhotoSelectionBatch(
             items: shots, appModel: appModel, captureContext: camera.reviewContext)
@@ -286,9 +285,7 @@ private struct CameraSurface: View {
         private var shutter: some View {
             Button {
                 shutterCount += 1
-                Task {
-                    if camera.mode == .photo { await camera.addShot() } else { await camera.identifyStill() }
-                }
+                Task { await camera.identifyStill() }
             } label: {
                 Circle()
                     .fill(.white)
@@ -298,8 +295,8 @@ private struct CameraSurface: View {
                     .opacity(camera.takingPhoto ? 0.5 : 1)
             }
             .buttonStyle(.plain)
-            .disabled(camera.takingPhoto || (camera.mode == .identify && !camera.identify.canIdentify))
-            .accessibilityLabel(camera.mode == .photo ? "Take photo" : "Identify this item")
+            .disabled(camera.takingPhoto || !camera.identify.canIdentify)
+            .accessibilityLabel("Identify this item")
             .accessibilityIdentifier("camera.shutter")
             .sensoryFeedback(.impact, trigger: shutterCount)
         }

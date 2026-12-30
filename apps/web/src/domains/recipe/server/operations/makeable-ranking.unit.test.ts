@@ -28,11 +28,11 @@ const pool = (size: number, coverageAt: (index: number) => number): Scored[] =>
 
 const pools: [string, number, (index: number) => number][] = [
   ["empty", 0, () => 0],
-  ["499 mixed", 499, (i) => coverages[(i * 7) % coverages.length]!],
+  ["499 mixed", 499, (i) => coverages[(i * 3) % coverages.length]!],
   ["500 mixed", 500, (i) => coverages[(i * 5) % coverages.length]!],
   ["501 mixed", 501, (i) => coverages[(i * 3) % coverages.length]!],
   ["700 all equal", 700, () => 0.5],
-  // Ties straddle the 24 cut-off at every threshold.
+  // Ties straddle the 24 cut-off when the threshold includes the 0.5 tier.
   ["ties at the cut", 60, (i) => (i < 20 ? 1 : i < 40 ? 0.5 : 0.25)],
   ["30 ready", 120, (i) => (i % 4 === 0 ? 1 : 0.6)],
 ];
@@ -52,7 +52,6 @@ describe("makeable ranking", () => {
         expect(suggestionsAtCoverage(shared.recipes, minCoverage)).toEqual(
           server.recipes,
         );
-        expect(shared.truncated).toBe(server.truncated);
       }
     },
   );

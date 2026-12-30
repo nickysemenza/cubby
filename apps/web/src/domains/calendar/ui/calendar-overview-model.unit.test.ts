@@ -3,7 +3,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { calendarHeatLegend, calendarHeatReading } from "./calendar-heat";
 import {
-  CONTINUOUS_MIN_CELL_PX,
   continuousColumns,
   DAY_HEADER_PADDING_PX,
   fitDayHeader,
@@ -33,23 +32,11 @@ it("orders repeated local hours by instant and keeps all-day events below appoin
 });
 
 describe("continuousColumns", () => {
-  it("adds columns with room and never narrows a day below its content", () => {
-    for (const width of [320, 900, 1099, 1100, 1101, 1440, 2560]) {
-      const columns = continuousColumns(width, 48);
-      expect(columns).toBeGreaterThanOrEqual(10);
-      expect(columns).toBeLessThanOrEqual(31);
-      // Only the floor of 10 columns may narrow a day below its content.
-      expect(
-        columns === 10 || (width - 48) / columns >= CONTINUOUS_MIN_CELL_PX,
-      ).toBe(true);
-    }
-    // No jump at a breakpoint: one more pixel either side of 1100 moves by at most a column.
-    expect(
-      Math.abs(continuousColumns(1101, 48) - continuousColumns(1099, 48)),
-    ).toBeLessThanOrEqual(1);
-    expect(continuousColumns(1440, 48)).toBeGreaterThan(
-      continuousColumns(1100, 48),
-    );
+  it("steps at the 60px-per-column boundary and clamps the extremes", () => {
+    expect(continuousColumns(320, 48)).toBe(10);
+    expect(continuousColumns(767, 48)).toBe(11);
+    expect(continuousColumns(768, 48)).toBe(12);
+    expect(continuousColumns(2560, 48)).toBe(31);
   });
 });
 
@@ -72,6 +59,19 @@ describe("fitDayHeader", () => {
       weekday: false,
       dots: 1,
       figure: "whole",
+    });
+  });
+
+  it("preserves meal dots before the weekday, with or without a figure", () => {
+    expect(fitDayHeader(71, parts)).toMatchObject({
+      weekday: false,
+      dots: 1,
+      figure: "whole",
+    });
+    expect(fitDayHeader(27, { ...parts, dots: 1, figure: 0 })).toMatchObject({
+      weekday: false,
+      dots: 1,
+      figure: "none",
     });
   });
 

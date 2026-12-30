@@ -78,14 +78,11 @@ export function EntityInspectorFrame({
   id,
   name,
   resolving = false,
-  eyebrow,
   leading,
   headerActions,
   activeTab,
   onTabChange,
   onClose,
-  onPrev,
-  onNext,
   overview,
   relations,
   activity,
@@ -95,19 +92,12 @@ export function EntityInspectorFrame({
   name?: string;
   /** The record is still loading: `name`, if any, is the row's copy of it. */
   resolving?: boolean;
-  eyebrow?: ReactNode;
   leading?: ReactNode;
   /** The record's primary verb and Edit, always in the header. */
   headerActions?: ReactNode;
   activeTab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
   onClose?: () => void;
-  /**
-   * J/K; at an inspector's root they default to stepping the inspected
-   * table's current row. A related record drilled into has none.
-   */
-  onPrev?: () => void;
-  onNext?: () => void;
   overview: ReactNode;
   relations?: ReactNode;
   activity?: ReactNode;
@@ -115,8 +105,8 @@ export function EntityInspectorFrame({
   const step = useTableRowStep();
   const drilled = (useInspectorLevel()?.depth ?? 1) > 1;
   const label = entityLabel(entity);
-  const prev = onPrev ?? (drilled ? undefined : () => void step(-1));
-  const next = onNext ?? (drilled ? undefined : () => void step(1));
+  const prev = drilled ? undefined : () => void step(-1);
+  const next = drilled ? undefined : () => void step(1);
   const hasRelations = relations !== undefined;
   const hasActivity = activity !== undefined;
   const prefix = useId();
@@ -154,7 +144,7 @@ export function EntityInspectorFrame({
           </span>
         )
       }
-      eyebrow={eyebrow ?? (resolving && name ? `${label} · loading` : label)}
+      eyebrow={resolving && name ? `${label} · loading` : label}
       headerRow={headerActions}
       icon={
         leading ?? (

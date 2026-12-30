@@ -26,7 +26,7 @@ import {
   rawLocationList,
 } from "@cubby/schemas/location-raw-read";
 import type { PaginationParams, SortParams } from "@cubby/schemas/pagination";
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, exists, inArray, isNotNull, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { alias, QueryBuilder } from "drizzle-orm/pg-core";
 import { z } from "zod";
@@ -44,13 +44,14 @@ import { parseLocationType } from "~/domains/location/server/repo/parse-type";
 import { locationSearch as locationSearchRead } from "~/domains/location/server/repo/search-read-location";
 import { assertClassificationPolicies } from "~/domains/spending-category/server/repo/classification-field-policy";
 import { locationRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.location.gen";
+import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
-import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { stockOnly } from "~/server/db/computed/inventory-placement";
 import { locationAiDescriptionSql } from "~/server/db/computed/location-ai-description";
 import { declaredStoredSourceSql } from "~/server/db/derived-source-sql";
 import {
+  databaseForTransaction,
   getDb,
   runAfterCommit,
   unwrapDb,
@@ -75,7 +76,6 @@ import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   answer,
-  decision,
   entityAttachment,
   image,
   inventoryEntry,
@@ -353,14 +353,12 @@ export const ensureGlobalUnknownLocation = async (
   }
 
   try {
-    const home = await getHomeLocation(db);
     return await createLocation(
       db,
       {
         name: UNKNOWN_LOCATION_NAME,
         aliases: [],
         type: "area",
-        parentId: parseShortcodeFor("location", home.shortcode),
       },
       actor,
     );
@@ -375,13 +373,12 @@ export const ensureGlobalUnknownLocation = async (
 };
 
 /**
- * `detachedImageKeys` are R2 objects that `removeImageIds` reaped; the caller
- * drops them once its transaction has committed.
+ * `detachedImageKeys` are R2 objects that `removeImageIds` reaped; this writer
+ * returns them and the caller drops them once its transaction has committed.
  *
- * Careful on the joined branch: `db` may be a caller-owned `DrizzleTransaction`,
- * so "the await resolved" does NOT mean "committed" there. Only the standalone
- * (`Database`) path — the router's — may drain the keys directly. Today the
- * router is the only caller that passes a `Database`.
+ * Careful when `db` is a caller-owned `DrizzleTransaction`: "the await
+ * resolved" does NOT mean "committed" there, so post-commit cleanup belongs
+ * to the outermost transaction owner.
  */
 export const updateLocation = defineMutationWriter({
   entity: "location",
@@ -512,13 +509,6 @@ export const updateLocation = defineMutationWriter({
       const hadImages =
         !!data.removeImageIds?.length && (await hasLocationImages(tx, id));
 
-      // Reorder existing images (first = cover) before appending new ones so
-      // additions always land after the reordered set. `data.imageOrder` /
-      // `data.removeImageIds` are public `IMG-` shortcodes (what
-      // `RawLocationOutput.images[].id` hands back) — resolved to uuids here, right
-      // before the two helpers below that still take uuids. A code that doesn't
-      // resolve is dropped rather than thrown on, matching today's silent
-      // no-op for a uuid naming no live row.
       await syncLocationImages(tx, updated.id);
 
       if (before) {
@@ -611,10 +601,12 @@ export const promoteSurvivingChildren = async (
     }
     const survivingParentId =
       destinationId && !seen.has(destinationId) ? destinationId : home.id;
-    promotions.set(survivingParentId, [
-      ...(promotions.get(survivingParentId) ?? []),
-      child.id,
-    ]);
+    let bucket = promotions.get(survivingParentId);
+    if (!bucket) {
+      bucket = [];
+      promotions.set(survivingParentId, bucket);
+    }
+    bucket.push(child.id);
   }
   for (const [parentId, childIds] of promotions)
     await tx
@@ -901,16 +893,13 @@ const loadLocationCoverImages = async (
     .select()
     .from(image)
     .where(inArray(image.shortcode, codes));
-  const records = await hydrateImageReadProjection(
-    db,
-    mapImages(rows.map((image) => ({ image }))),
-  );
+  const records = await hydrateImageReadProjection(db, mapImages(rows));
   const byCode = new Map(records.map((image) => [image.id, image]));
   return new Map(
     ids.flatMap((id) => {
       const cover = covers.get(entityRefKey("location", id))?.[0];
       const record = cover ? byCode.get(cover.id) : undefined;
-      return record && cover ? [[id, record]] : [];
+      return record ? [[id, record]] : [];
     }),
   );
 };
@@ -1049,22 +1038,15 @@ export const updateLocationAiDescription = async (
   actor?: ActorContext,
 ) => {
   await withTransactionOn(db, async (tx) => {
-    const decisionActor = actor ?? systemActor();
-    await tx.insert(decision).values({
-      channel: "assignment",
-      kind: aiDescription === null ? "release" : "set",
-      subject: `location-description/${id}`,
-      slot: "text",
-      field: "text",
-      value: aiDescription,
-      actorKind:
-        decisionActor.channel === "system"
-          ? "system"
-          : decisionActor.agentId
-            ? "agent"
-            : "member",
-      actorId: decisionActor.agentId ?? decisionActor.userId ?? null,
-    });
+    await appendDecisions(databaseForTransaction(tx), actor ?? systemActor(), [
+      {
+        channel: "assignment",
+        kind: aiDescription === null ? "release" : "set",
+        subject: `location-description/${id}`,
+        field: "text",
+        value: aiDescription,
+      },
+    ]);
     if (aiDescription === null) {
       await tx
         .delete(answer)
@@ -1094,45 +1076,37 @@ export const updateLocationAiDescription = async (
 };
 
 /**
- * Find locations that have images but no AI description.
- * Returns minimal data needed for backfill: id, name, and image URLs.
+ * Find live locations that have live images but no AI description.
  */
 export const findLocationsNeedingAiDescription = async (
   db: Database,
-): Promise<Array<{ id: LocationId; name: string; imageUrls: string[] }>> => {
+): Promise<LocationId[]> => {
   const dbClient = getDb(db);
-
-  const locations = await getRelationalDb(dbClient).query.location.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            notDeleted(location),
-            sql`${locationAiDescriptionSql(location.id)} IS NULL`,
-          ),
+  const rows = await dbClient
+    .select({ id: location.id })
+    .from(location)
+    .where(
+      and(
+        notDeleted(location),
+        sql`${locationAiDescriptionSql(location.id)} IS NULL`,
+        exists(
+          dbClient
+            .select({ id: entityAttachment.id })
+            .from(entityAttachment)
+            .innerJoin(
+              image,
+              and(eq(image.id, entityAttachment.imageId), notDeleted(image)),
+            )
+            .where(
+              and(
+                eq(entityAttachment.entityId, location.id),
+                notDeleted(entityAttachment),
+              ),
+            ),
         ),
-    },
-    columns: { id: true, name: true },
-    with: {
-      images: {
-        columns: {},
-        with: {
-          image: {
-            columns: { key: true },
-          },
-        },
-      },
-    },
-  });
-
-  return locations
-    .filter((loc) => loc.images.length > 0)
-    .map((loc) => ({
-      id: loc.id,
-      name: loc.name,
-      imageUrls: loc.images.map((li) => getR2PublicUrl(li.image.key)),
-    }));
+      ),
+    );
+  return rows.map((row) => row.id);
 };
 
 /** One location's record tree: parent chain, children, stock items, counts. */
@@ -1140,12 +1114,15 @@ const loadLocationTree = async (
   db: Database | DrizzleTransaction,
   id: LocationId,
 ): Promise<RawLocationDetail> => {
+  const { parent: _ignoredParent, ...fullWithoutParent } =
+    relations.location.full.with;
   const res = await getRelationalDb(db).query.location.findFirst({
     where: {
       RAW: (table: PgTable) =>
         relationalSql(table, and(eq(location.id, id), notDeleted(location))),
     },
-    ...relations.location.full,
+    extras: relations.location.full.extras,
+    with: fullWithoutParent,
   });
 
   if (!res) {
@@ -1181,7 +1158,6 @@ const loadLocationTree = async (
         ...parentData,
         children: [],
         parent: parentChain,
-        images: parentData.images,
       };
     }
   }
@@ -1220,10 +1196,9 @@ const loadLocationTree = async (
     ),
   ]);
 
-  const enrichedChildren: LocationWithParentChild[] = (res.children ?? []).map(
+  const enrichedChildren: LocationWithParentChild[] = activeChildren.map(
     (child) => ({
       ...child,
-      childCount: subtreeRollups.get(child.id)?.directChildCount ?? 0,
       inventoryItems: stockItemsByLocationId.get(child.id) ?? [],
     }),
   );
@@ -1233,7 +1208,6 @@ const loadLocationTree = async (
     parent: parentChain,
     children: enrichedChildren,
     inventoryItems: stockItemsByLocationId.get(id) ?? [],
-    images: res.images,
   };
 
   return buildLocationWithChildren(

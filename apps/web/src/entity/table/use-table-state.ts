@@ -1,3 +1,14 @@
+import {
+  compileFilterCodec,
+  clearedFiltersParam,
+  FILTERS_KEY,
+  type FilterCodec,
+  type FilterSpecCore,
+  type FilterValue,
+  paramToSort,
+  resolveOpeningFilters,
+  sortToParam,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import type { SortParams } from "@cubby/schemas/pagination";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
@@ -18,18 +29,6 @@ import {
 import { z } from "zod";
 
 import {
-  compileFilterCodec,
-  clearedFiltersParam,
-  FILTERS_KEY,
-  type FilterCodec,
-  type FilterSpecCore,
-  type FilterValue,
-  paramToSort,
-  resolveOpeningFilters,
-  sortToParam,
-} from "~/entity/filters";
-import {
-  buildSortParams,
   buildSortsParams,
   defaultPagination,
   defaultSortState,
@@ -94,6 +93,10 @@ const NO_SPECS: readonly FilterSpecCore[] = [];
 // They are valid router state even though JSON serialization later omits them.
 const routerSearchSchema = z.record(z.string(), z.json().optional());
 type RouterSearchState = z.output<typeof routerSearchSchema>;
+const tableSearchWriteSchema = z.record(
+  z.string(),
+  z.union([z.string(), z.number()]).optional(),
+);
 const NO_URL_STATE: RouterSearchState = {};
 const NO_INITIAL_FILTER: ColumnFiltersState = [];
 // A type check, not safeParse: rejected values construct a ZodError per
@@ -173,8 +176,6 @@ export interface TableStateReturn {
     value: PaginationState | ((old: PaginationState) => PaginationState),
   ) => void;
   getColumnFilter: (columnId: string) => string | undefined;
-  getColumnFilterValues: (columnId: string) => string[] | undefined;
-  getSortParams: () => SortParams;
   getSorts: () => SortParams[];
   /** A URL sort is a user choice; the opening sort is not. */
   hasExplicitSort: boolean;
@@ -221,64 +222,30 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
   const search = routerSearchSchema.parse(useSearch({ strict: false }));
   const navigate = useNavigate();
   const urlStateSource = urlSync || readUrlState ? search : NO_URL_STATE;
-  const hasExplicitSort = paramToSort(urlStateSource[SORT_KEY]) !== undefined;
 
-  // Lazy initializers read the URL once (first render, incl. SSR) so a shared /
-  // reloaded link restores sort + page before first paint. Reading defaults on
-  // even without write-through because the active mobile hook can flip after
-  // hydration (useIsMobile is false at SSR); embedded peer tables explicitly
-  // opt out so they cannot consume the page owner's params.
-  const [localSorting, setSortingRaw] = useState<SortingState>(() => {
-    const fromUrl = paramToSort(urlStateSource[SORT_KEY]);
-    return (
-      fromUrl ??
-      initialSorting ??
-      defaultSortState(initialSort, initialSortDesc)
-    );
-  });
-  const [
-    { columnFilters: localFilters, pagination: localPagination },
-    setListState,
-  ] = useState<{
-    columnFilters: ColumnFiltersState;
-    pagination: PaginationState;
-  }>(() => {
-    const page = syncPaginationToUrl
-      ? Number(urlStateSource[PAGE_KEY])
-      : Number.NaN;
-    const size = syncPaginationToUrl
-      ? Number(urlStateSource[SIZE_KEY])
-      : Number.NaN;
-    return {
-      columnFilters: resolveOpeningFilters(
-        codec.decode(urlStateSource),
-        urlStateSource,
-        initialFilter,
-      ),
-      pagination: {
-        pageIndex:
-          Number.isFinite(page) && page > 0
-            ? page - 1
-            : initialPagination.pageIndex,
-        pageSize:
-          Number.isFinite(size) && size > 0 ? size : initialPagination.pageSize,
-      },
-    };
-  });
-
-  // Every key this hook owns.
   const managedKeys = useMemo(
     () => [...codec.keys, FILTERS_KEY, SORT_KEY, PAGE_KEY, SIZE_KEY],
     [codec],
   );
-  const managedSearchKey = JSON.stringify(
-    managedKeys.map((key) => urlStateSource[key] ?? null),
+  // Unlike `serializedSearchState`, retain explicit default and disabled-page
+  // params so write-through can clean up keys this table owns, and distinguish
+  // explicit `null` from omitted `undefined` in the URL-decode memo key.
+  const serializedRawSearchState = JSON.stringify(
+    Object.fromEntries(
+      managedKeys
+        .map((key) => [key, urlStateSource[key]])
+        .filter(([, value]) => value !== undefined),
+    ),
   );
 
-  // Interpret live managed params exactly as the lazy initializers do. This
-  // gives Back/Forward and same-route links a canonical comparison target,
-  // while absent/invalid values continue to fall back to the caller defaults.
+  // Decode managed URL params once so mount initialization, Back/Forward, and
+  // same-route links share the same canonical target while absent/invalid
+  // values fall back to the caller defaults. Reading defaults on even without
+  // write-through because the active mobile hook can flip after hydration
+  // (`useIsMobile` is false at SSR); embedded peer tables opt out so they
+  // cannot consume the page owner's params.
   const urlState = useMemo(() => {
+    const rawSort = paramToSort(urlStateSource[SORT_KEY]);
     const urlFilters = codec.decode(urlStateSource);
     const page = syncPaginationToUrl
       ? Number(urlStateSource[PAGE_KEY])
@@ -287,8 +254,9 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
       ? Number(urlStateSource[SIZE_KEY])
       : Number.NaN;
     return {
+      hasExplicitSort: rawSort !== undefined,
       sorting:
-        paramToSort(urlStateSource[SORT_KEY]) ??
+        rawSort ??
         initialSorting ??
         defaultSortState(initialSort, initialSortDesc),
       columnFilters: resolveOpeningFilters(
@@ -307,7 +275,7 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
     };
     // oxlint-disable-next-line react/exhaustive-deps -- keyed on managed values above, not the router's fresh search-object reference
   }, [
-    managedSearchKey,
+    serializedRawSearchState,
     initialSorting,
     codec,
     initialSort,
@@ -316,6 +284,21 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
     initialPagination,
     syncPaginationToUrl,
   ]);
+  const { hasExplicitSort } = urlState;
+
+  const [localSorting, setSortingRaw] = useState<SortingState>(
+    () => urlState.sorting,
+  );
+  const [
+    { columnFilters: localFilters, pagination: localPagination },
+    setListState,
+  ] = useState<{
+    columnFilters: ColumnFiltersState;
+    pagination: PaginationState;
+  }>(() => ({
+    columnFilters: urlState.columnFilters,
+    pagination: urlState.pagination,
+  }));
 
   const serializedUrlState = useMemo(
     () =>
@@ -360,15 +343,6 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
       syncPaginationToUrl,
       initialFilter,
     ],
-  );
-  // Unlike `serializedSearchState`, retain explicit default and disabled-page
-  // params so write-through can clean up keys this table owns.
-  const serializedRawSearchState = JSON.stringify(
-    Object.fromEntries(
-      managedKeys
-        .map((key) => [key, urlStateSource[key]])
-        .filter(([, value]) => value !== undefined),
-    ),
   );
 
   // `true` means a controlled setter has changed state but the write effect
@@ -456,32 +430,16 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
       );
       // A multiselect column holds `string[]`. Returning it typed as `string`
       // would send an array to a scalar zod field and blow up at the transport
-      // boundary at runtime instead of here — fail loudly at the call site
-      // that forgot to switch to getColumnFilterValues.
+      // boundary. Multi-value callers can read columnFilters directly.
       if (Array.isArray(value)) {
         throw new Error(
-          `Column "${columnId}" holds a multi-value filter; use getColumnFilterValues.`,
+          `Column "${columnId}" holds a multi-value filter; read columnFilters directly.`,
         );
       }
       return value;
     },
     [columnFilters],
   );
-
-  const getColumnFilterValues = useCallback(
-    (columnId: string): string[] | undefined => {
-      const value = parseFilterValue(
-        columnFilters.find((filter) => filter.id === columnId)?.value,
-      );
-      if (Array.isArray(value)) return value.length ? value : undefined;
-      return value ? [value] : undefined;
-    },
-    [columnFilters],
-  );
-
-  const getSortParams = useCallback(() => {
-    return buildSortParams(sorting, initialSort);
-  }, [sorting, initialSort]);
 
   const getSorts = useCallback(() => {
     return buildSortsParams(sorting, initialSort, initialSortDesc);
@@ -539,11 +497,13 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
     }
     if (pendingLocalWrite.current === serializedUrlState) return;
     pendingLocalWrite.current = serializedUrlState;
-    const next = routerSearchSchema.parse(JSON.parse(serializedUrlState));
+    const next = tableSearchWriteSchema.parse(JSON.parse(serializedUrlState));
     void navigate({
       to: ".",
-      search: (prev: unknown) => {
-        const merged = routerSearchSchema.parse(prev);
+      search: (prev: Record<string, string | number | boolean | undefined>) => {
+        const merged: Record<string, string | number | boolean | undefined> = {
+          ...prev,
+        };
         for (const key of managedKeys) {
           if (next[key] === undefined) delete merged[key];
           else merged[key] = next[key];
@@ -569,8 +529,6 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
       pagination,
       setPagination,
       getColumnFilter,
-      getColumnFilterValues,
-      getSortParams,
       getSorts,
       hasExplicitSort,
       hasPrimarySearch,
@@ -583,8 +541,6 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
       pagination,
       setPagination,
       getColumnFilter,
-      getColumnFilterValues,
-      getSortParams,
       getSorts,
       hasExplicitSort,
       hasPrimarySearch,

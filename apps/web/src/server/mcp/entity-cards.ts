@@ -1,5 +1,6 @@
 import { dataQuality } from "@cubby/schemas/data-quality";
 import type { Entity } from "@cubby/schemas/entity";
+import { WAYFINDING_DOMAINS } from "@cubby/schemas/entity-definitions/definition-constants";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   entityPreviewFieldKeys,
@@ -11,7 +12,7 @@ import { z } from "zod";
 
 import {
   type entityCardsInput,
-  entityCardsOutput,
+  type entityCardsOutput,
 } from "~/contracts/mcp.contract";
 import { readDisplayReferenceField } from "~/entity/entity-references";
 import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
@@ -100,15 +101,7 @@ function formatFactString(raw: string, kind: string): string {
   return trimmed.length > 64 ? `${trimmed.slice(0, 63)}…` : trimmed;
 }
 
-const VALID_DOMAINS = new Set<string>([
-  "plan",
-  "cook",
-  "pantry",
-  "garden",
-  "house",
-  "purchases",
-  "finance",
-]);
+const VALID_DOMAINS = new Set<string>(WAYFINDING_DOMAINS);
 
 function cardDomain(value: string | null | undefined): CardDomain {
   if (value && VALID_DOMAINS.has(value)) return value as CardDomain;
@@ -299,9 +292,9 @@ export async function readEntityCards(
       .string()
       .nullish()
       .parse(readPathValue(item, summary.titleField));
-    const route = Object.entries(generatedBrowserRoutes).find(
-      ([key]) => key === entity,
-    )?.[1];
+    const route = Object.hasOwn(generatedBrowserRoutes, entity)
+      ? generatedBrowserRoutes[entity as keyof typeof generatedBrowserRoutes]
+      : undefined;
     const card: AvailableCard = {
       status: "available",
       shortcode,
@@ -328,5 +321,5 @@ export async function readEntityCards(
     items.push(card);
   }
 
-  return entityCardsOutput.parse({ items });
+  return { items };
 }

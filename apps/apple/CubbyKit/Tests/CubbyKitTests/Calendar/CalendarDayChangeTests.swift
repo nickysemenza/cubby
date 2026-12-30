@@ -66,7 +66,7 @@ struct CalendarDayChangeTests {
         #expect(model.today == thursday + 1)
         #expect(model.window?.rolledDay == thursday)
         #expect(model.phase == .ready)
-        _ = reads.take()
+        #expect(reads.take() == ["2026-12-06>2026-12-11"])
 
         // The failed read is tried again on the next resume, the neighbours with it.
         reads.offline.withLock { $0 = false }

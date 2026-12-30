@@ -67,6 +67,8 @@ export interface SplitOriginal {
 }
 
 /** The currency a split's parts are entered in by default: the line's, else its Purchase's. */
+const label = (index: number) => `Part ${index + 1}`;
+
 const inheritedSourceCurrency = (original: SplitOriginal): string | null =>
   original.sourceCurrency ?? original.purchaseSourceCurrency ?? null;
 
@@ -222,7 +224,6 @@ export function checkSplitDraft(
   const refuse = (message: string) => {
     reason ??= message;
   };
-  const label = (index: number) => `Part ${index + 1}`;
   const originalLineBasis: ExpenseLineBasis = original.unitemized
     ? "allocation"
     : "item_line";
@@ -266,8 +267,6 @@ export function checkSplitDraft(
     refuse(
       "Imported Expenses cannot be split because one external source row cannot identify multiple replacement Expenses.",
     );
-  if (parts.length > MAX_SPLIT_EXPENSE_PARTS)
-    refuse(`A split can contain at most ${MAX_SPLIT_EXPENSE_PARTS} parts.`);
 
   const keeping = parts.filter((part) => part.keepProduct).length;
   if (keeping > 1) refuse("Only one part can keep the product.");
@@ -281,12 +280,13 @@ export function checkSplitDraft(
         `${label(index)}: enter a cost — the original has no cost recorded, so a blank would invent $0.`,
       );
     const cost = costs[index];
-    // A foreign part's own refusal already names what is wrong with its amount.
-    if (source && (cost === null || cost === undefined)) return;
-    if (cost === null || cost === undefined)
+    if (cost == null) {
+      // A foreign part's refusal already names what is wrong with its amount.
+      if (source) return;
       return refuse(
         `${label(index)}: cost must be a dollar amount with at most two decimals.`,
       );
+    }
     const projectText = part.projectId.trim();
     let project: ProjectShortcode | null = null;
     if (projectText !== "") {
@@ -422,7 +422,6 @@ function checkSourceParts(
   currency: string,
   refuse: (message: string) => void,
 ): { minors: (number | null)[]; costs: (number | null)[]; total: number } {
-  const label = (index: number) => `Part ${index + 1}`;
   const lineCurrency = original.sourceCurrency ?? null;
   if (
     (lineCurrency !== null && lineCurrency !== currency) ||

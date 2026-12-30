@@ -1,15 +1,26 @@
 import type { Request } from "@playwright/test";
+import { z } from "zod";
+
+import {
+  dispatchOperations,
+  dispatchesOperation,
+  operationResult,
+  type DispatchedOperation,
+} from "./support/dispatch-wire";
 
 import { entityApi } from "./support/entity-api";
 import { expect, test } from "./support/e2e-test";
 
+const listInput = z.object({
+  entity: z.string(),
+  filters: z.object({ searchQuery: z.string().optional() }).optional(),
+});
+
 function productListReads(request: Request): number {
-  const body = request.postData();
-  if (!body?.includes('"entity.list"')) return 0;
-  const sent = JSON.parse(body);
-  return (sent.batch ?? [sent]).filter(
-    (call: { operation: string; input: { entity?: string } }) =>
-      call.operation === "entity.list" && call.input.entity === "product",
+  return dispatchOperations(request).filter(
+    ({ operation, input }) =>
+      operation === "entity.list" &&
+      listInput.safeParse(input).data?.entity === "product",
   ).length;
 }
 
@@ -37,11 +48,31 @@ test("Products sends a light page and reads its list once, before its code loads
   expect(reads).toBe(1);
 
   // A filtered list must not be answered by the plain list's early read.
-  await page.goto("/products?searchQuery=zzqxnomatch");
+  const query = "zzqxnomatch";
+  const matchesFilteredProductList = (item: DispatchedOperation) => {
+    const input = listInput.safeParse(item.input).data;
+    return input?.entity === "product" && input.filters?.searchQuery === query;
+  };
+  const filtered = page.waitForResponse((response) =>
+    dispatchesOperation(
+      response.request(),
+      "entity.list",
+      matchesFilteredProductList,
+    ),
+  );
+  await page.goto(`/products?searchQuery=${query}`);
   await expect(
     page.getByRole("heading", { level: 1, name: "Products" }).first(),
   ).toBeVisible();
-  await page.waitForLoadState("networkidle");
+  const filteredResponse = await filtered;
+  expect(filteredResponse.ok(), await filteredResponse.text()).toBe(true);
+  const { items } = await operationResult(
+    filteredResponse,
+    "entity.list",
+    z.object({ items: z.array(z.unknown()) }),
+    matchesFilteredProductList,
+  );
+  expect(items).toEqual([]);
   await expect(row).toHaveCount(0);
 
   // With every script blocked, only the inline read can reach the server.

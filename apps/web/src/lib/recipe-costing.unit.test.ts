@@ -10,7 +10,6 @@ import {
   computeRecipeCosting,
   computeRecipeCostingList,
   convertAmountToPrice,
-  flattenSections,
 } from "~/lib/recipe-costing";
 import {
   calculateTotals,
@@ -383,27 +382,38 @@ describe("calculateTotals with sub-recipes", () => {
     });
   });
 
-  it("guards against cycles (A → B → A) without hanging", () => {
+  it("preserves the costable portion of a sub-recipe and flags its cycle", () => {
+    const flour = ingredientFromMappings("flour", "flour", [
+      m(1, "cup", 3, "dollar"),
+    ]);
     const recipeA = makeSubRecipe("recA", "A", { value: 1, unit: "batch" }, []);
     const recipeB = makeSubRecipe("recB", "B", { value: 1, unit: "batch" }, [
+      makeEntry("flour", "flour", [{ value: 1, unit: "cup" }]),
       makeSubRecipeEntry(recipeA, [{ value: 1, unit: "batch" }]),
     ]);
     recipeA.sections[0]!.ingredients.push(
       makeSubRecipeEntry(recipeB, [{ value: 1, unit: "batch" }]),
     );
 
-    // Should terminate (the visited-set cycle guard breaks the loop), not hang.
-    const result = calculateTotals(
-      flattenSections(recipeA.sections),
-      {},
-      { recA: recipeA, recB: recipeB },
-    );
+    const result = computeRecipeCosting(
+      [recipeA],
+      { [flour.id]: flour },
+      getName,
+      { [recipeB.id]: recipeB },
+    ).get(recipeA.id);
 
-    expect(result).toBeDefined();
-    expect(result.price).toBeTypeOf("number");
+    expect(result?.totals.price).toBeCloseTo(3);
+    expect(result?.totals.missingByType.price).toEqual(["sub-recipe"]);
+    expect(result?.totals.diagnostics[0]?.missing.price).toBe(true);
   });
 
   it("flags a yield-less sub-recipe as missing instead of guessing", () => {
+    const tomato = ingredientFromMappings(
+      "tomato",
+      "tomato",
+      [m(1, "cup", 3, "dollar"), m(1, "cup", 100, "g")],
+      { "208": 50 },
+    );
     // No yield → can't scale → treated as unconvertible (missing), contributes $0.
     const sauce = makeSubRecipe("sauce", "tomato sauce", null, [
       makeEntry("tomato", "tomato", [{ value: 1, unit: "cup" }]),
@@ -411,10 +421,14 @@ describe("calculateTotals with sub-recipes", () => {
 
     const result = calculateTotals(
       [makeSubRecipeEntry(sauce, [{ value: 2, unit: "cup" }])],
-      {},
+      { tomato },
       { sauce },
     );
 
+    expect(result.diagnostics[0]?.price).toEqual({
+      ok: false,
+      error: `sub-recipe ${sauce.id} could not be costed`,
+    });
     expect(result.price).toBe(0);
     expect(result.weight).toBe(0);
     expect(result.missingByType).toEqual({

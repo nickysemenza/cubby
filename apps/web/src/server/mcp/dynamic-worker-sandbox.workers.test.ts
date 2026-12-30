@@ -9,7 +9,7 @@ import type {
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
 
-import { createDynamicWorkerCodemodeSandbox } from "./dynamic-worker-sandbox";
+import { DynamicWorkerCodemodeSandbox } from "./dynamic-worker-sandbox";
 
 describe("DynamicWorkerCodemodeSandbox", () => {
   it("runs scripts in a fresh network-isolated isolate with narrowed tool and global bridges", async () => {
@@ -22,7 +22,7 @@ describe("DynamicWorkerCodemodeSandbox", () => {
         return env.LOADER.load(code);
       },
     };
-    const sandbox = createDynamicWorkerCodemodeSandbox({
+    const sandbox = new DynamicWorkerCodemodeSandbox({
       loader: observedLoader,
       cpuMs: 1_500,
       subRequests: 64,
@@ -101,12 +101,16 @@ describe("DynamicWorkerCodemodeSandbox", () => {
 
   it("isolates state across runs and blocks host calls when the fence rejects", async () => {
     let fenced = false;
-    const sandbox = createDynamicWorkerCodemodeSandbox({
+    const received: unknown[] = [];
+    const sandbox = new DynamicWorkerCodemodeSandbox({
       loader: env.LOADER,
       tools: [
         {
           name: "mcp__cubby__entity_read",
-          execute: () => ({ ok: true }),
+          execute: (args) => {
+            received.push(args);
+            return { ok: true };
+          },
         },
       ],
       fence: () => {
@@ -142,10 +146,11 @@ describe("DynamicWorkerCodemodeSandbox", () => {
     if (blocked.ok) return;
     expect(blocked.error.kind).toBe("aborted");
     expect(blocked.error.message).toContain("Coordinator lost Pass claim");
+    expect(received).toEqual([{ step: 1 }, { step: 2 }]);
   });
 
   it("supports pi-durable deterministic start/deliver/idle protocol with virtual clock and seed", async () => {
-    const sandbox = createDynamicWorkerCodemodeSandbox({
+    const sandbox = new DynamicWorkerCodemodeSandbox({
       loader: env.LOADER,
       timeoutMs: 10_000,
     });
@@ -159,11 +164,19 @@ describe("DynamicWorkerCodemodeSandbox", () => {
       const run = sandbox.start(
         `
         const t0 = Date.now();
+        class SampleDate extends Date {
+          milliseconds() { return this.getTime(); }
+        }
+        const implicit = new SampleDate();
+        const explicit = new SampleDate(123);
+        const dates = [implicit, explicit].map((date) => [
+          date instanceof SampleDate, date.milliseconds(),
+        ]);
         const r0 = Math.random();
         const first = await tools.mcp__cubby__entity_read({ query: "mug" });
         const t1 = Date.now();
         const r1 = Math.random();
-        text({ t0, t1, r0, r1, first });
+        text({ t0, t1, r0, r1, first, dates });
         return "done";
         `,
         {
@@ -219,11 +232,15 @@ describe("DynamicWorkerCodemodeSandbox", () => {
       t0: 1_767_225_600_000,
       t1: 1_767_225_600_500,
       first: { found: true },
+      dates: [
+        [true, 1_767_225_600_000],
+        [true, 123],
+      ],
     });
   });
 
   it("reports script errors, syntax errors, stalled promises, and aborts cleanly", async () => {
-    const sandbox = createDynamicWorkerCodemodeSandbox({
+    const sandbox = new DynamicWorkerCodemodeSandbox({
       loader: env.LOADER,
       tools: [
         {
@@ -278,6 +295,29 @@ describe("DynamicWorkerCodemodeSandbox", () => {
         kind: "aborted",
         message: expect.stringContaining("Synthetic cancel"),
       },
+    });
+  });
+
+  it("keeps a resource failure mentioning the script out of syntax diagnostics", async () => {
+    const sandbox = new DynamicWorkerCodemodeSandbox({
+      loader: {
+        get: (name, getCode) => env.LOADER.get(name, getCode),
+        load: () =>
+          ({
+            getEntrypoint: () => ({
+              execute: async () => {
+                throw new Error("Worker exceeded CPU limit in script.js");
+              },
+            }),
+          }) as unknown as ReturnType<WorkerLoader["load"]>,
+      },
+      tools: [],
+      timeoutMs: 10_000,
+    });
+
+    await expect(sandbox.execute("return 1")).resolves.toMatchObject({
+      ok: false,
+      error: { kind: "timeout" },
     });
   });
 });

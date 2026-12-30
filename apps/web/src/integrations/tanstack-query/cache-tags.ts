@@ -18,27 +18,7 @@ export type InvalidationTagSet = readonly OperationCacheTag[] & {
   readonly [invalidationTagSet]: "InvalidationTagSet";
 };
 
-/**
- * Tag-space translation of the legacy `invalidationFanout` table.
- *
- * The legacy→tag bridge (`operationTagForQueryRoot`) took `key[0]` and
- * discarded the rest, so `queryKeys.recipe.list` (`["recipe","list"]`) and
- * `queryKeys.recipe.all` (`["recipe"]`) were already the SAME tag. That
- * collapse is why the two-level `queryKeys` tree flattens to a set of entity
- * roots here: every row below is its legacy row with each key mapped to
- * `[key[0]]` and deduped. Refetch-neutral by construction.
- */
-
-/**
- * Every ripple carries the filter-option roster. This is a deliberate DEPARTURE
- * from the legacy table, not part of the translation: nothing invalidated
- * `entity.filterOptions` at all, because `operationTagForQueryRoot` only ever
- * produced one-segment roots like `["product"]`, and `["product"]` does not
- * prefix-match `["entity","filterOptions"]`. Filter bars therefore went stale
- * after a mutation and stayed stale until a hard reload. Any write can change a
- * facet roster — a rename moves a brandName option, a delete empties a
- * bucket — so the rule is uniform rather than a per-row judgement call.
- */
+/** Refresh facet rosters after broad writes that can change their values. */
 const ENTITY_FILTER_OPTIONS: OperationCacheTag = ["entity", "filterOptions"];
 const FIELD_SUGGESTIONS: OperationCacheTag = ["ai", "suggestFields"];
 
@@ -103,14 +83,7 @@ const productBase = rippleTags([
   ["calendar"],
   ["householdContribution"],
   ["dashboard"],
-  // DEPARTURE from the legacy row, deliberate: the Problems page's own fix
-  // cards (unit coverage, missing price, duplicate identity) write products
-  // through the generic entity kernel, and the always-`problems` invalidation
-  // used to come from `useProblemCardMutation` wrapping the call site rather
-  // than from the operation. With that wrapper gone the descriptor has to
-  // carry it, or a fixed card stays on screen. `productLookup`, `productMerge`
-  // and `inventory` already name it for the same reason. Costs nothing unless
-  // the Problems page is mounted — an inactive query is only marked stale.
+  // Generic product writes can resolve cards on the Problems page.
   ["problems"],
 ]);
 
@@ -122,12 +95,7 @@ const ingredientAll = rippleTags([
   ["meal", "getShoppingList"],
 ]);
 
-/**
- * The surfaces that re-read whenever inventory quantity or its bin moves.
- * Hoisted because `locationReparent` below is defined as this SAME set plus
- * the location root — not a coincidence: a reparent moves stock, so anything
- * an inventory write invalidates a reparent must invalidate too.
- */
+/** Stock surfaces also affected when a location is reparented. */
 const inventoryRipple = rippleTags([
   ["inventory"],
   ["location"],
@@ -249,10 +217,7 @@ export const ripple = {
    * narrow set, every one of those views kept rendering the pre-merge state —
    * including rows pointing at a now soft-deleted loser.
    */
-  productMerge: rippleTags(productBase, costAndStock, [
-    ["expense"],
-    ["project"],
-  ]),
+  productMerge: rippleTags(productBase, costAndStock),
   /** A product write that also changed recipe cost inputs → meal rollups
    * (read from `recipe.totals`) go stale with them. */
   productRecipe: rippleTags(productBase, [["recipe"], ["meal"]]),
@@ -320,22 +285,7 @@ export const ripple = {
   ]),
   /** Merge re-points recipes, products, and stock at the keeper. */
   ingredientMerge: rippleTags([["ingredient"]], costAndStock, [["dashboard"]]),
-  /**
-   * Unused-ingredient sweep — resolves the detector card that offered it.
-   * Carries the product fan-out UNCONDITIONALLY: the sweep takes an
-   * `alsoDeleteProducts` flag, and the legacy call sites added
-   * `invalidatesFor("product")` only when it was set. A flag-conditional
-   * invalidation set is a config that can drift; one refetch on the negative
-   * branch is the accepted price (decided during the cache-authority
-   * migration).
-   *
-   * This happens to be tag-identical to `ingredientProduct` today, but for
-   * unrelated reasons — that row is a link edge visible from both ends;
-   * this one is a delete sweep carrying the product fan-out unconditionally
-   * because of `alsoDeleteProducts`, as above. Narrowing that flag decision
-   * would move only THIS row's tags, not `ingredientProduct`'s, so do not
-   * collapse them into a shared alias.
-   */
+  /** A sweep resolves detector cards and may delete products. Refresh the product fan-out for either flag value. */
   ingredientCleanup: rippleTags(
     [["problems"], ["ingredient"], ["dashboard"]],
     productBase,
@@ -414,10 +364,6 @@ export const ripple = {
     [["householdContribution"]],
   ),
 
-  // A vendor's name is denormalized into `purchaseOut.vendorName`, so a rename
-  // has to refresh the charge queries too — otherwise the ledger keeps showing
-  // the old name until a hard reload. No expense/project tags: a vendor holds
-  // identity only, and every dollar lives on `Expense`.
   spendingCategory: rippleTags([
     FIELD_SUGGESTIONS,
     ["spendingCategory"],
@@ -597,9 +543,7 @@ export const rippleFor = (keys: readonly RippleKey[]): InvalidationTagSet => {
 export const combineRippleTags = (
   ...tagSets: readonly InvalidationTagSet[]
 ): InvalidationTagSet =>
-  tagSets.length === 0
-    ? EMPTY_INVALIDATION_TAG_SET
-    : rippleTags(tagSets[0]!, ...tagSets.slice(1));
+  tagSets.length === 0 ? EMPTY_INVALIDATION_TAG_SET : rippleTags(...tagSets);
 
 const calendarHouseholdRipples = new Map<string, InvalidationTagSet>();
 
@@ -613,29 +557,6 @@ export const calendarHouseholdRipple = (
   calendarHouseholdRipples.set(household, tags);
   return tags;
 };
-
-/**
- * Reverse-check audit (do not re-derive this — read it): does every declared
- * query tag get invalidated by SOME mutation? Checked once, across 171
- * declared query tags and 31 distinct invalidation tags: 19 orphans, ZERO
- * confirmed bugs. ⚠️ ONE of those orphans stopped being deliberate:
- * `householdContribution` (×2) was listed here as MCP-only, but an Expense's
- * funder is now derived from `FinancialAccount.ledgerPartyId`, so setting an
- * account's owner in the browser moves the report. `expense`,
- * `financialAccount`, `ledgerParty`, and `ledgerTransfer` now ripple to it.
- * `["entity","list"]` / `["entity","detail"]` look orphaned
- * statically but are matched at runtime via the `[[entity]]` root
- * `descriptorMeta` appends to every query. `auditLog.list` has no client
- * mutation because those writes arrive over MCP from a different client.
- * The rest — `ai` (×4), `mcp` (×3), `upc.lookup`,
- * `relatedness.product`, `entity.inspectorHealth`, `entityIntegrity` — are
- * external or derived reads with nothing that "writes" them from this app.
- * The `browse` profile's five-minute staleness in `query-policy.ts`, plus the
- * one-minute interaction catch-up in `database-changes.ts`, means none of
- * these is ever PERMANENTLY stale even when nothing invalidates it, which is
- * why a reverse-direction checker was not built. Revisit only if a descriptor
- * gains a permanently fresh cache profile.
- */
 
 /** `entityRipple` hands back the SAME array reference for the same entity, so
  * the result stays safe to pass into a hook dependency array or a memoized

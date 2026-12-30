@@ -58,14 +58,9 @@ export const AiDescriptionSection: FC<AiDescriptionSectionProps> = ({
     request,
     dismiss,
   } = useAiProposal<DescriptionReview>({
-    // Nothing here invalidates by input change today — re-analysis only ever
-    // happens from an explicit click, which clears the card itself (below) —
-    // so a basis that never changes for a mounted instance preserves that.
     basisKey: locationId,
     run: async () => {
       const data = await describeMutation.mutateAsync({ locationId });
-      // The server says what the description was before this run (the left
-      // side of the diff): the run replaces it, and native reads the same field.
       return {
         previous: data.previousDescription,
         next: data.description,

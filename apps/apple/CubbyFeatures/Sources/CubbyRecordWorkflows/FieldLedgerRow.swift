@@ -25,8 +25,6 @@ struct FieldLedgerEntry: Identifiable {
     let modeTag: String?
 
     var primaryStep: FieldDecisionStep? { steps.first }
-    var referenceTitle: String? { reference?.title }
-    var referenceID: String? { reference?.id }
 
     struct ContributorParts {
         let headerTitle: String?
@@ -248,9 +246,10 @@ struct FieldLedgerEntry: Identifiable {
     ) -> (RecordReference?, Bool) {
         guard let entity, let id = recordID else { return (nil, true) }
         let observedName =
-            steps.flatMap(\.observed)
-            .first(where: { $0.entity?.entityKind == entity && $0.entity?.entityId == id })
-            .flatMap(observationName)
+            steps.lazy.flatMap(\.observed)
+            .filter { $0.entity?.entityKind == entity && $0.entity?.entityId == id }
+            .compactMap(observationName)
+            .first
         let explicitName =
             observedName
             ?? nextSource?.name.flatMap {
@@ -298,9 +297,7 @@ struct FieldLedgerRow: View {
         }
     }
     private var hasTrailing: Bool {
-        (value != nil && !(value?.isEmpty ?? true))
-            || (statusLabel != nil && !(statusLabel?.isEmpty ?? true))
-            || isNextOnReset
+        !(value?.isEmpty ?? true) || !(statusLabel?.isEmpty ?? true) || isNextOnReset
     }
 
     var body: some View {
@@ -484,7 +481,7 @@ struct FieldLedgerRow: View {
 
     private func trailingView(alignment: HorizontalAlignment) -> some View {
         let textAlignment: TextAlignment = alignment == .trailing ? .trailing : .leading
-        // token-ok: compact 1pt vertical inset for ledger mode badge
+        // token-ok: keep the paired value and status lines close together
         return VStack(alignment: alignment, spacing: 1) {
             if let value, !value.isEmpty {
                 Text(value)

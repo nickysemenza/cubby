@@ -185,7 +185,7 @@ export function TokenTweaker({ tweaks, onChange, onClose }: TokenTweakerProps) {
               onChange={setQuery}
               className="min-w-0 flex-1"
             />
-            {colorCount > 0 ? (
+            {colorCount > 0 || changedOnly ? (
               <Button
                 variant="outline"
                 size="sm"

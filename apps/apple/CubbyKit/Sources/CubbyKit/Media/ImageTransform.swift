@@ -31,40 +31,30 @@ public enum ImageTransform {
     /// in image-url.ts, including `fit=scale-down` (never upscales a small original) and
     /// `format=auto` (negotiates AVIF/WebP per the request's Accept header).
     public static func transformed(_ url: URL, renderedWidth: CGFloat) -> URL {
-        guard url.host?.lowercased() == bucketHost,
-            !url.path.hasPrefix("/cdn-cgi/")
-        else { return url }
-        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url
-        }
         let width = transformWidth(renderedWidth: renderedWidth)
-        let opts = "width=\(width),quality=80,format=auto,fit=scale-down"
-        let scheme = components.scheme.map { "\($0)://" } ?? ""
-        let host = components.host ?? ""
-        let port = components.port.map { ":\($0)" } ?? ""
-        let query = components.percentEncodedQuery.map { "?\($0)" } ?? ""
-        let rewritten =
-            "\(scheme)\(host)\(port)/cdn-cgi/image/\(opts)\(components.percentEncodedPath)\(query)"
-        return URL(string: rewritten) ?? url
+        return rewrite(url, options: "width=\(width),quality=80,format=auto,fit=scale-down")
     }
 
     /// Stable repair source for server images missing a hash: full frame, bounded on both axes,
     /// and JPEG regardless of the caller's Accept header.
     public static func hashSource(_ url: URL) -> URL {
+        rewrite(url, options: "width=256,height=256,quality=80,format=jpeg,fit=scale-down")
+    }
+
+    private static func rewrite(_ url: URL, options: String) -> URL {
         guard url.host?.lowercased() == bucketHost,
             !url.path.hasPrefix("/cdn-cgi/")
         else { return url }
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return url
         }
-        let opts = "width=256,height=256,quality=80,format=jpeg,fit=scale-down"
         let scheme = components.scheme.map { "\($0)://" } ?? ""
         let host = components.host ?? ""
         let port = components.port.map { ":\($0)" } ?? ""
         let query = components.percentEncodedQuery.map { "?\($0)" } ?? ""
         return URL(
             string:
-                "\(scheme)\(host)\(port)/cdn-cgi/image/\(opts)\(components.percentEncodedPath)\(query)"
+                "\(scheme)\(host)\(port)/cdn-cgi/image/\(options)\(components.percentEncodedPath)\(query)"
         ) ?? url
     }
 }

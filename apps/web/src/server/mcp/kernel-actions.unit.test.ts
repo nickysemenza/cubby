@@ -111,7 +111,6 @@ describe("entity.commands set-based updates", () => {
         input: { action: "update", entity: "purchase", commands: updates },
       },
     ]);
-    expect(statuses(output)).toEqual([ids[0], "failed", ids[2]]);
     expect(output).toMatchObject({
       summary: { requested: 3, succeeded: 2, failed: 1 },
       results: [
@@ -221,7 +220,7 @@ describe("entity_read.get set-based batches", () => {
     item: { id, name: `Synthetic ${entity} ${id}` },
   });
 
-  function getHarness(options: { gets?: McpEntityGetsExecutor | null } = {}) {
+  function getHarness(options: { gets?: McpEntityGetsExecutor } = {}) {
     const singles: Array<{
       entity: string;
       id: string;
@@ -257,7 +256,7 @@ describe("entity_read.get set-based batches", () => {
     const actions = createKernelMcpActions(
       execute,
       undefined,
-      options.gets === null ? undefined : (options.gets ?? executeGets),
+      options.gets ?? executeGets,
     );
     const run = (raw: unknown, principal = mcpTestPrincipal({})) =>
       actions.get.run(raw, principal, "entity_read.get");

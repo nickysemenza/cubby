@@ -217,7 +217,7 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
         if (frame.type === "greeting") {
           if (!greeted) greet(initial, frame);
           // A late greeting can restore the cursor after timeout, but must
-          // never rewind a revision already received from a live ring.
+          // never rewind a revision already received from a live frame.
           else revision ??= frame.revision;
           greeted = true;
           return;
@@ -226,23 +226,22 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
           greeted = true;
           greet(initial);
         }
-        const ring = frame;
         // A skipped live publication invalidates the whole baseline.
-        if (revision && ring.previous !== revision) resync = true;
-        revision = ring.revision;
+        if (revision && frame.previous !== revision) resync = true;
+        revision = frame.revision;
         if (
           resync ||
-          !ring.changes ||
-          !isImageProcessingOnlyChanges(ring.changes)
+          !frame.changes ||
+          !isImageProcessingOnlyChanges(frame.changes)
         )
           noteBadgeWrite();
         if (resync) {
           requestRefresh();
           return;
         }
-        const covered = localWriteCoverage(ring.origin);
-        if (covered && ring.changes) {
-          const { changes } = ring;
+        const covered = localWriteCoverage(frame.origin);
+        if (covered && frame.changes) {
+          const { changes } = frame;
           void covered.then((tags) => {
             if (stopped) return;
             queueChanges(changes, matchesTags(tags));
@@ -250,8 +249,8 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
           });
           return;
         }
-        if (ring.changes === undefined) fullRing = true;
-        else queueChanges(ring.changes);
+        if (frame.changes === undefined) fullRing = true;
+        else queueChanges(frame.changes);
         requestRefresh();
       } catch (error) {
         showErrorToast(error);
@@ -287,7 +286,7 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     const away = hiddenAt === undefined ? 0 : Date.now() - hiddenAt;
     hiddenAt = undefined;
     observeBadgeWriteCookie();
-    // A pending badge check can expire while hidden, even without another ring.
+    // A pending badge check can expire while hidden, even without another frame.
     scheduleBadgeRefresh();
     if (verify || away >= RESUME_VERIFY_AFTER_MS) reconnect();
     else connect();

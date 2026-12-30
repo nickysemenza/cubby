@@ -286,8 +286,7 @@ const smsSellersMapSql = sql`coalesce(
       FROM sms_linked_base b
       JOIN "Vendor" v ON v.id = b.seller AND ${notDeleted("v")}
       CROSS JOIN LATERAL unnest(${vendorTokens("v")}) AS tok(token)
-      WHERE b.seller IS NOT NULL
-        AND b.seller IS DISTINCT FROM b.carrier_id
+      WHERE b.seller IS DISTINCT FROM b.carrier_id
         AND tok.token IS NOT NULL
         AND length(tok.token) >= 3
         AND position(tok.token in b.search_text) > 0
@@ -359,8 +358,7 @@ const relaySellersMapSql = sql`coalesce(
       FROM relay_linked_base b
       JOIN "Vendor" v ON v.id = b.seller AND ${notDeleted("v")}
       CROSS JOIN LATERAL unnest(${vendorTokens("v")}) AS tok(token)
-      WHERE b.seller IS NOT NULL
-        AND b.seller IS DISTINCT FROM b.carrier_id
+      WHERE b.seller IS DISTINCT FROM b.carrier_id
         AND tok.token IS NOT NULL
         AND length(tok.token) >= 3
         AND position(tok.token in b.relay_haystack) > 0
@@ -756,8 +754,7 @@ function learnedRuleCtesSql({
         vt.token
       FROM ${linkedBase} b
       JOIN ${vendorTokensCte} vt ON vt.vendor_id = b.seller
-      WHERE b.seller IS NOT NULL
-        AND b.seller IS DISTINCT FROM b.carrier_id
+      WHERE b.seller IS DISTINCT FROM b.carrier_id
         AND position(vt.token in b.${haystack}) > 0
       GROUP BY 1, 2, 3
       HAVING count(DISTINCT b.purchase_id) >= 2
@@ -853,8 +850,6 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
         c."searchText" AS search_text,
         c.source AS capture_source,
         so."vendorId" AS shop_vendor_id,
-        e.checksum AS email_checksum,
-        e.subject AS email_subject,
         e."ledgerPartyId" AS email_ledger_party_id,
         ${senderAddressSql(sql`e.sender`)} AS mail_sender,
         ${relayHaystack(sql`c."searchText"`, sql`e.subject`)} AS relay_haystack,
@@ -927,7 +922,7 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
       WHERE bc.ref_key IS NOT NULL
     ),
     needed_senders AS MATERIALIZED (
-      SELECT DISTINCT s.address
+      SELECT s.address
       FROM (
         SELECT bc.mail_sender AS address
         FROM batch_captures bc
@@ -963,7 +958,6 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
       WHERE EXISTS (SELECT 1 FROM needed_senders)
         AND ${notDeleted("v")}
         AND v."orderEmailSenders" && ARRAY(SELECT address FROM needed_senders)
-        AND u.address NOT IN (${GENERIC_SENDER_ADDRESSES_IN_SQL})
       GROUP BY u.address
       HAVING count(DISTINCT v.id) = 1
         AND bool_and(
@@ -1180,7 +1174,6 @@ function shipmentSellerCtesSql(shipmentIds?: readonly string[]): SQL {
         SELECT nullif(rs.seller, bc."carrierId") AS id
         FROM relay_sellers rs
         WHERE bc.is_relay_eligible_base
-          AND bc.mail_sender IS NOT NULL
           AND NOT EXISTS (
             SELECT 1 FROM order_senders os2 WHERE os2.address = bc.mail_sender
           )

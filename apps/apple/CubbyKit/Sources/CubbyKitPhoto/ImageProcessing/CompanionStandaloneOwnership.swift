@@ -12,11 +12,13 @@ public final class CompanionOwnerLock: Sendable {
     public enum Failure: Error, CustomStringConvertible {
         case held(path: String)
         case open(path: String, errno: Int32)
+        case lock(path: String, errno: Int32)
 
         public var description: String {
             switch self {
             case .held(let path): "another companion process holds \(path)"
             case .open(let path, let code): "cannot open \(path): \(String(cString: strerror(code)))"
+            case .lock(let path, let code): "cannot lock \(path): \(String(cString: strerror(code)))"
             }
         }
     }
@@ -39,8 +41,10 @@ public final class CompanionOwnerLock: Sendable {
         let descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw Failure.open(path: path, errno: errno) }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            let code = errno
             close(descriptor)
-            throw Failure.held(path: path)
+            if code == EWOULDBLOCK { throw Failure.held(path: path) }
+            throw Failure.lock(path: path, errno: code)
         }
         return CompanionOwnerLock(descriptor: descriptor)
     }

@@ -23,7 +23,7 @@ export const CALENDAR_VIEW_PERIODS = [
 export type CalendarViewPeriod = (typeof CALENDAR_VIEW_PERIODS)[number];
 
 /** Weeks a period covers when it is week-aligned. */
-export const CALENDAR_PERIOD_WEEKS: Readonly<
+const CALENDAR_PERIOD_WEEKS: Readonly<
   Partial<Record<CalendarViewPeriod, number>>
 > = { week: 1, fortnight: 2, "4-weeks": 4 };
 

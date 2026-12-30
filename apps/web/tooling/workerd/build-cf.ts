@@ -16,7 +16,6 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { prepareWebArtifacts } from "cubby/tooling/ensure";
@@ -32,9 +31,6 @@ const execFileAsync = promisify(execFile);
 
 const webRoot = path.resolve(import.meta.dirname, "../..");
 const repoRoot = path.resolve(webRoot, "../..");
-const run = (command: string, args: string[], env = process.env) => {
-  execFileSync(command, args, { cwd: webRoot, stdio: "inherit", env });
-};
 
 function resolveCfBin(): string {
   const localBin = path.join(webRoot, "node_modules/.bin/cf");
@@ -56,6 +52,12 @@ async function rewriteMapSources(mapFile: string): Promise<string[] | null> {
     return null;
   }
   const mapRecord = parsed as { sources: unknown[] };
+  if (
+    mapRecord.sources.some(
+      (entry) => entry !== null && typeof entry !== "string",
+    )
+  )
+    throw new Error(`Malformed source map sources in ${mapFile}`);
   let changed = false;
   const rewritten = mapRecord.sources.map((entry) => {
     if (typeof entry !== "string" || !/^\.\.?\//u.test(entry)) return entry;
@@ -85,8 +87,7 @@ async function runBatched<T>(
 }
 
 const injectSummarySchema = z.object({
-  modified: z.number(),
-  skipped: z.number(),
+  modified: z.number().int().nonnegative(),
 });
 
 async function injectDebugIds(
@@ -102,8 +103,14 @@ async function injectDebugIds(
       maxBuffer: 20 * 1024 * 1024,
     },
   );
-  const parsed = injectSummarySchema.safeParse(JSON.parse(stdout));
-  return parsed.success ? parsed.data.modified : 0;
+  try {
+    return injectSummarySchema.parse(JSON.parse(stdout)).modified;
+  } catch (cause) {
+    throw new Error(
+      `Invalid Sentry sourcemap injection summary for ${directory}`,
+      { cause },
+    );
+  }
 }
 
 async function prepareClientSourcemaps(
@@ -248,11 +255,6 @@ async function finalizeProductionOutput(): Promise<void> {
   );
   const serverInjectedPromise = injectDebugIds(sentryBin, bundleDir);
   const configStripped = stripSourcemapsFromWorkerConfig();
-  // Attach noop rejection handlers to background promises that are awaited
-  // after `clientMapsReady` / `readChunksAsync` so an early failure never
-  // triggers Node's `unhandledRejection` while still rejecting `Promise.all`.
-  configStripped.catch(() => {});
-
   // Rewrite server map sources repo-relative while collecting each chunk's
   // rewritten sources in memory so `checkServerClosure` can overlap `.js`
   // scanning with map rewriting and verify bans without re-reading `.map` files.
@@ -273,7 +275,6 @@ async function finalizeProductionOutput(): Promise<void> {
     });
     return rewrittenSources;
   });
-  serverMapsRewritten.catch(() => {});
 
   // Start Worker chunk reading + Faker/Orchestrion/closure graph tracing as
   // soon as server debug IDs are injected, overlapping with `rewriteMapSources`.
@@ -282,21 +283,21 @@ async function finalizeProductionOutput(): Promise<void> {
       mapSourcesPromise: serverMapsRewritten,
     }),
   );
-  serverClosureChecked.catch(() => {});
 
   const [clientInjected, serverInjected] = await Promise.all([
     clientMapsReady,
     serverInjectedPromise,
+    serverMapsRewritten,
+    configStripped,
+    // The client check also reads Worker chunks that Sentry rewrites in place.
+    Promise.all([clientMapsReady, serverInjectedPromise]).then(() =>
+      checkClientBundle(webRoot, false),
+    ),
+    serverClosureChecked,
   ]);
   console.log(
     `[build-cf] injected Sentry debug IDs (${clientInjected} client, ${serverInjected} server)`,
   );
-
-  await Promise.all([
-    configStripped,
-    checkClientBundle(webRoot, false),
-    serverClosureChecked,
-  ]);
   await emitBackgroundWorkerOutput();
 }
 
@@ -317,10 +318,14 @@ async function buildCloudflare() {
       force: true,
     });
   }
-  run(resolveCfBin(), ["build"], {
-    ...process.env,
-    DEPLOY_TARGET: "cloudflare",
-    NODE_ENV: "production",
+  execFileSync(resolveCfBin(), ["build"], {
+    cwd: webRoot,
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      DEPLOY_TARGET: "cloudflare",
+      NODE_ENV: "production",
+    },
   });
   const previewBuild = process.env.CUBBY_DEV_PREVIEW_BUILD === "true";
   if (previewBuild) {
@@ -344,9 +349,6 @@ export const buildWebWorker = (signal?: AbortSignal) =>
     describe: (status) => `Web build failed with exit ${status}`,
   });
 
-if (
-  process.argv[1] &&
-  pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url
-) {
+if (import.meta.main) {
   await buildCloudflare();
 }

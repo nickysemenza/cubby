@@ -47,7 +47,10 @@ function stripJsonc(source: string): string {
       while (i + 1 < text.length && !(text[i] === "*" && text[i + 1] === "/")) {
         i++;
       }
+      if (i + 1 >= text.length)
+        throw new SyntaxError("Unterminated block comment");
       i++;
+      out += " ";
     } else {
       out += ch;
     }
@@ -132,7 +135,7 @@ function assertNotSolutionConfig(args: readonly string[]): void {
   const config = parsed as {
     files?: unknown;
     include?: unknown;
-    references?: Array<{ path?: unknown }>;
+    references?: unknown;
   };
   const hasNoInclude =
     config.include === undefined ||
@@ -146,12 +149,20 @@ function assertNotSolutionConfig(args: readonly string[]): void {
   ) {
     return;
   }
-  const refs = config.references
-    .map((entry) => (typeof entry.path === "string" ? entry.path : ""))
-    .filter(Boolean)
-    .join(", ");
+  const refs: string[] = [];
+  for (const entry of config.references) {
+    if (
+      !entry ||
+      typeof entry !== "object" ||
+      typeof entry.path !== "string" ||
+      !entry.path
+    ) {
+      return;
+    }
+    refs.push(entry.path);
+  }
   console.error(
-    `[tsc] ${projectArg ?? "tsconfig.json"} is a solution tsconfig (files: [], references: ${refs}); running -p without -b checks zero files. Pass one of the referenced configs with -p or run the package's typecheck script.`,
+    `[tsc] ${projectArg ?? "tsconfig.json"} is a solution tsconfig (files: [], references: ${refs.join(", ")}); running -p without -b checks zero files. Pass one of the referenced configs with -p or run the package's typecheck script.`,
   );
   process.exit(1);
 }

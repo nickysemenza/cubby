@@ -136,12 +136,10 @@ export function entityListFor<E extends ListEntity>(
         queryKey: queryKeyFor(keyInput),
         meta: policy.meta,
         execute: (signal: AbortSignal, consistency?: "strong") =>
-          Promise.resolve(
-            call(parseEntityListInput(entity, wireInput), {
-              signal,
-              consistency,
-            }),
-          ),
+          call(parseEntityListInput(entity, wireInput), {
+            signal,
+            consistency,
+          }),
       };
     },
     selectedListQueryPlan: (input: EntityListParams<E>) => {
@@ -205,7 +203,7 @@ export function entityListFor<E extends ListEntity>(
         queryFn: async ({ pageParam, signal, client, queryKey }) =>
           call(
             parseEntityListInput(entity, {
-              ...wireInputFor(firstPage),
+              ...parsed,
               includeTotals: pageParam === 0 ? parsed.includeTotals : false,
               pagination: { ...firstPage.pagination, pageIndex: pageParam },
             }),

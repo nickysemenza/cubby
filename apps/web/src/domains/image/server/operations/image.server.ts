@@ -35,7 +35,6 @@ import { withStagedUploads } from "~/domains/image/server/repo/staged-upload-pro
 import { readDocumentText } from "~/domains/image/server/service/document-text";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
-import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
@@ -88,18 +87,6 @@ async function translateImageFailure<Output>(
     throw createAppError(reason, message, error);
   }
 }
-
-const uploadReceipt = (result: {
-  uploadUrl: string;
-  imageId: string;
-  key: string;
-  url: string;
-}) => ({
-  uploadUrl: result.uploadUrl,
-  imageId: result.imageId,
-  key: result.key,
-  url: result.url,
-});
 
 export const attachFileWorkflow = (
   db: Database,
@@ -164,19 +151,6 @@ async function importImageFromUrlOperation(
   );
 }
 
-async function getImage(
-  context: EntityKernelContext,
-  id: string,
-  missing: "error" | "null",
-) {
-  const result = await executeEntityAs(context, "get", {
-    entity: "image",
-    id,
-    missing,
-  });
-  return result.item;
-}
-
 /**
  * Keep the shortcode-facing projection aligned with the paired resolver result.
  * A zip is only valid when resolution preserves input cardinality.
@@ -190,13 +164,7 @@ export function projectImageSummaries<TImage>(
     throw new Error("Project resolution changed result cardinality");
   }
   const shortcodeByEntityId = new Map<string, ProjectShortcode>(
-    entityIds.map((entityId, index): [string, ProjectShortcode] => {
-      const shortcode = projectIds[index];
-      if (!shortcode) {
-        throw new Error("Project resolution changed result cardinality");
-      }
-      return [entityId, shortcode];
-    }),
+    entityIds.map((entityId, index) => [entityId, projectIds[index]!]),
   );
   const entries: [ProjectShortcode, TImage[]][] = [];
   for (const [entityId, images] of Object.entries(imagesByEntityId)) {
@@ -220,19 +188,17 @@ export const imageHandlers = implementOperationDomain(imageContract, {
       id: input.id,
       data: input.data,
     });
-    const refreshed = await getImage(context, input.id, "error");
+    const { item: refreshed } = await executeEntityAs(context, "get", {
+      entity: "image",
+      id: input.id,
+      missing: "error",
+    });
     if (refreshed === null)
       throw new Error("Updated image could not be reloaded");
     return refreshed;
   },
-  attachExisting: (context, input) => {
-    const parsed = parseShortcode(input.targetId);
-    if (!attachableImageEntity.safeParse(parsed?.type).success)
-      throw new Error(
-        `${input.targetId} is not an image attachment target; expected ${attachableImageEntity.options.join(", ")}.`,
-      );
-    return attachExistingImageWorkflow(context.db, context.actorContext, input);
-  },
+  attachExisting: (context, input) =>
+    attachExistingImageWorkflow(context.db, context.actorContext, input),
   delete: async (context, input) => {
     const result = await executeEntityAs(context, "delete", {
       entity: "image",
@@ -288,23 +254,20 @@ export const imageUploadHandlers = implementOperationDomain(
       }),
     uploadImage: async (context, input) =>
       translateImageFailure(
-        async () =>
-          uploadReceipt(
-            await initiateImageUploadWithoutEntity(context.db, {
-              ...input,
-              wardrobeUploadUserId:
-                input.entityKind === "INVENTORYSET"
-                  ? context.actorContext.userId
-                  : undefined,
-            }),
-          ),
+        () =>
+          initiateImageUploadWithoutEntity(context.db, {
+            ...input,
+            wardrobeUploadUserId:
+              input.entityKind === "INVENTORYSET"
+                ? context.actorContext.userId
+                : undefined,
+          }),
         "IMAGE_UPLOAD_FAILED",
         "Failed to initiate upload",
       ),
     uploadDocument: async (context, input) =>
       translateImageFailure(
-        async () =>
-          uploadReceipt(await initiateDocumentUpload(context.db, input)),
+        () => initiateDocumentUpload(context.db, input),
         "IMAGE_UPLOAD_FAILED",
         "Failed to initiate upload",
       ),

@@ -1,6 +1,7 @@
 import type { RecipeUsage } from "@cubby/schemas/recipe";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
+import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
@@ -217,7 +218,15 @@ export function RecipeUsagesTable({
                       disabled={reparsingId !== null}
                       onClick={() => {
                         setReparsingId(row.id);
-                        void onReparse(row).finally(() => setReparsingId(null));
+                        void onReparse(row)
+                          .catch((error: unknown) =>
+                            toast.error(
+                              error instanceof Error
+                                ? error.message
+                                : "Couldn’t update recipe line",
+                            ),
+                          )
+                          .finally(() => setReparsingId(null));
                       }}
                     >
                       {reparsingId === row.id

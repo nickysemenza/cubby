@@ -1,9 +1,8 @@
+import { FILTER_NONE } from "@cubby/schemas/entity-definitions/list-filters";
 import type {
   ListGroupMargin,
   ListGroupSummary,
 } from "@cubby/schemas/pagination";
-
-import { FILTER_NONE } from "~/entity/filters";
 
 export const PIVOT_SHARES = ["count", "row", "column", "total"] as const;
 export type PivotShare = (typeof PIVOT_SHARES)[number];
@@ -38,8 +37,6 @@ export interface PivotModel {
   columns: PivotAxisValue[];
   /** Columns folded into Other; empty when every column is visible. */
   hidden: PivotAxisValue[];
-  /** Other is offered only when no record holds several column values. */
-  canFoldColumns: boolean;
   grandTotal: number;
   /** Some dimension places a record under more than one value. */
   overlapping: boolean;
@@ -126,10 +123,9 @@ export function buildPivot(input: {
       left.label.localeCompare(right.label)
     );
   });
-  const grandTotal =
-    input.totalCount ?? rowSummaries.reduce((sum, row) => sum + row.count, 0);
-  const columnSum = allColumns.reduce((sum, column) => sum + column.total, 0);
   const rowSum = rowSummaries.reduce((sum, row) => sum + row.count, 0);
+  const grandTotal = input.totalCount ?? rowSum;
+  const columnSum = allColumns.reduce((sum, column) => sum + column.total, 0);
   const canFoldColumns = columnSum <= grandTotal;
   const fold =
     canFoldColumns &&
@@ -151,27 +147,26 @@ export function buildPivot(input: {
     return next;
   };
 
-  const sortValue = (row: PivotRow): number | null => {
+  const sortValue = (row: PivotRow, parentKey?: string): number | null => {
     if (input.metricValue) {
-      const root = row.path[0];
-      const child = root !== row.key;
+      const child = parentKey !== undefined;
       const column = input.sort?.column ?? TOTAL_COLUMN;
       const total = column === TOTAL_COLUMN;
       return total
         ? input.metricValue(
             child ? [0, 2] : [0],
-            child ? [root ?? "", row.key] : [row.key],
+            child ? [parentKey, row.key] : [row.key],
           )
         : input.metricValue(
             child ? [0, 1, 2] : [0, 1],
-            child ? [root ?? "", column, row.key] : [row.key, column],
+            child ? [parentKey, column, row.key] : [row.key, column],
           );
     }
     return input.sort === null || input.sort.column === TOTAL_COLUMN
       ? row.total
       : (row.cells.get(input.sort.column) ?? 0);
   };
-  const orderRows = (rows: PivotRow[]) =>
+  const orderRows = (rows: PivotRow[], parentKey?: string) =>
     rows.sort((left, right) => {
       const none =
         Number(left.key === FILTER_NONE) - Number(right.key === FILTER_NONE);
@@ -180,8 +175,8 @@ export function buildPivot(input: {
         return (
           left.label.localeCompare(right.label) * (input.sort.desc ? -1 : 1)
         );
-      const a = sortValue(left);
-      const b = sortValue(right);
+      const a = sortValue(left, parentKey);
+      const b = sortValue(right, parentKey);
       if (a === null || b === null)
         return a === b
           ? left.label.localeCompare(right.label)
@@ -221,7 +216,7 @@ export function buildPivot(input: {
       label: summary.label,
       total: summary.count,
       path: [key],
-      children: orderRows(children),
+      children: orderRows(children, key),
       cells: withOther(
         cellsByPath.get(JSON.stringify(summary.path)) ?? new Map(),
       ),
@@ -232,7 +227,6 @@ export function buildPivot(input: {
     rows: orderRows(rows),
     columns,
     hidden,
-    canFoldColumns,
     grandTotal,
     overlapping: rowSum > grandTotal || !canFoldColumns || subOverlap,
   };

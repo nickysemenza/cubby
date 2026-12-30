@@ -5,6 +5,7 @@ import {
 } from "../../src/server/db/database-runtime";
 import {
   createPostgresPool,
+  isExpectedResetPoolError,
   terminateOtherPostgresConnections,
 } from "../db/postgres-pool";
 import { pollUntil } from "../../src/lib/retry.ts";
@@ -47,7 +48,6 @@ import type {
 } from "../../src/server/entity-kernel/adapter";
 import type { EntityKernelEntity } from "../../src/server/entity-kernel/contracts";
 import type { CreatableEntity, EntityOverrides } from "../factories/build";
-import { z } from "zod";
 
 let ownedWriteGuardInstalled = false;
 let testMailContentInstalled = false;
@@ -68,8 +68,16 @@ async function ensureTestMailContentStorage() {
     get: async (key) => {
       try {
         return new Uint8Array(await readFile(pathFor(key)));
-      } catch {
-        throw new Error(`OrderMail content object not found: ${key}`);
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          "code" in error &&
+          error.code === "ENOENT"
+        ))
+          throw error;
+        throw new Error(`OrderMail content object not found: ${key}`, {
+          cause: error,
+        });
       }
     },
     delete: async (key) => {
@@ -89,11 +97,10 @@ async function ensureOwnedWriteGuard() {
 }
 
 const toTestDatabase = (
-  value: DatabaseClient | Database,
+  value: DatabaseClient,
   pool: Pool,
   url: string,
 ): Database => {
-  if (value instanceof Database) return value;
   const runtime: DatabaseRuntime = {
     client: value,
     withConnection: async (fn) => {
@@ -279,7 +286,7 @@ async function getFileDb() {
  */
 async function resetTestDb() {
   await ensureTestMailContentStorage();
-  const { rawDb, pool } = await getFileDb();
+  const { db, rawDb, pool } = await getFileDb();
 
   // Evict the selected owned sessions first; an unowned runtime must drain
   // before reset and fails with a lifecycle diagnostic. The reset takes
@@ -295,7 +302,7 @@ async function resetTestDb() {
   await pool.query(resetSql);
   await seedTestUser(rawDb);
   await seedBaseWorld(rawDb);
-  return (await getFileDb()).db;
+  return db;
 }
 
 /** What a fixture seed may return: it is stored in, and read back from, SQL. */
@@ -350,7 +357,14 @@ function openTestPool(databaseUrl: string): Pool {
     "strong",
   );
   // See getFileDb: terminated idle backends surface as pool errors.
-  pool.on("error", () => {});
+  // Only swallow reset-owned terminations; surface unrelated idle pool failures.
+  pool.on("error", (error: Error) => {
+    if (isExpectedResetPoolError(error)) return;
+    const globals = globalThis as typeof globalThis & {
+      cubbyPgUnexpectedPoolErrors?: Error[];
+    };
+    (globals.cubbyPgUnexpectedPoolErrors ??= []).push(error);
+  });
   return pool;
 }
 
@@ -449,16 +463,10 @@ async function leaseFixtureDb<T extends FixtureJson>(
  * their databases would never be handed back.
  */
 export async function closeTestDb() {
-  if (!fileDb) return;
-  const { pool, lease } = fileDb;
+  const previous = fileDb;
   fileDb = null;
   resetSql = "";
-  // Release even when ending the pool fails: a held slot starves the ring.
-  try {
-    await pool.end();
-  } finally {
-    await lease.close();
-  }
+  await closeFixtureDb(previous);
 }
 
 /**
@@ -473,14 +481,10 @@ export async function closeTestDb() {
  * });
  * ```
  *
- * Every test starts from the same two baseline rows (the test user and Home), so
- * domain tables other than Location remain empty and uniqueness behavior stays
- * deterministic. What changed is *how* that is achieved: the file provisions one PostgreSQL database
- * and empties every table between tests, instead of paying a `CREATE DATABASE ...
- * TEMPLATE` per test. See {@link resetTestDb}.
+ * {@link resetTestDb} clears the file's PostgreSQL database between tests
+ * and restores the baseline records with {@link seedBaseWorld}.
  *
- * Pass `source` for suites that audit as something other than the UI (the
- * cookbook/EPUB importers stamp `"epub_import"`).
+ * Pass `channel` for suites that audit through a different channel.
  */
 export function withTestDb(channel: AuditChannel = "web"): TestDbContext {
   const actor = buildActorContext(testUserId(TEST_USER_ID), channel);
@@ -544,6 +548,7 @@ export function withTestDb(channel: AuditChannel = "web"): TestDbContext {
   });
   afterEach(async () => {
     const { fixtureDb, acquiring } = state;
+    state.db = null;
     state.fixtureDb = null;
     state.acquiring = null;
     await closeFixtureDb(fixtureDb);
@@ -667,7 +672,6 @@ export async function seedEntity<E extends EntityKernelEntity>(
     { requireActor },
     { generatedEntityMutationCreateResultSchema },
     { ENTITY_KERNEL_BINDINGS, ENTITY_KERNEL_OPERATIONS },
-    { ENTITY_KERNEL_ENTITIES },
   ] = await Promise.all([
     import("../factories/build"),
     import("../../src/server/entity-kernel/adapter"),
@@ -675,13 +679,12 @@ export async function seedEntity<E extends EntityKernelEntity>(
     import("../../src/server/http/request-context"),
     import("../../src/server/generated/entity-bindings.gen"),
     import("../../src/server/generated/entity-kernel-runtime.gen"),
-    import("../../src/server/entity-kernel/contracts"),
   ]);
 
-  const entityKernelEntitySchema = z.enum(ENTITY_KERNEL_ENTITIES);
-  entityKernelEntitySchema.parse(entity);
-  const binding = ENTITY_KERNEL_BINDINGS[entity];
-  if (!binding.schemas.createInput || !binding.repository.create) {
+  const binding = Object.hasOwn(ENTITY_KERNEL_BINDINGS, entity)
+    ? ENTITY_KERNEL_BINDINGS[entity]
+    : undefined;
+  if (!binding?.schemas.createInput || !binding.repository.create) {
     throw new Error(`seedEntity: "${entity}" is not kernel-creatable`);
   }
 
@@ -693,7 +696,7 @@ export async function seedEntity<E extends EntityKernelEntity>(
     overrides as EntityOverrides<CreatableEntity>,
   );
   const baseContext = createTestRequestContext(db, {
-    auth: { userId: testUserId("test-user-id") },
+    auth: { userId: testUserId(TEST_USER_ID) },
   });
   const context: EntityKernelContext = requireActor(baseContext);
   const created = await ENTITY_KERNEL_OPERATIONS[entity].create(context, {

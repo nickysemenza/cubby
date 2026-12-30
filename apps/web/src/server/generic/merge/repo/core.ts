@@ -27,7 +27,7 @@ import {
   loadPurchaseOrderIdentityGuard,
   loadShipmentIdentityGuard,
 } from "~/server/entity-kernel/plugins";
-import { recordMergeRedirects } from "~/server/entity-kernel/repo/entity-identity";
+import { redirectAndTombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { writeRowsWithIdentityGuard } from "~/server/entity-kernel/repo/guarded-row-write";
 import { createAppError } from "~/server/errors/app-error";
 import type { AuditEntryInput } from "~/server/generic/audit-log/repo/audit-log";
@@ -122,7 +122,8 @@ const edgeColumn = <E extends Entity>(
   edgeKey: IncomingEdgeKey<E>,
 ): AnyColumn => {
   const edges: Readonly<Record<string, IncomingEdge>> = INCOMING_EDGES[entity];
-  const edge = Object.entries(edges).find(([key]) => key === edgeKey)?.[1];
+  const key = String(edgeKey);
+  const edge = Object.hasOwn(edges, key) ? edges[key] : undefined;
   if (!edge) {
     throw new Error(`No incoming edge ${String(edgeKey)} on ${entity}`);
   }
@@ -218,9 +219,6 @@ export const finalizeMerge = async <E extends RemovableEntity>(
   if (loserIds.length === 0) return { removed: 0 };
   const ids = [...loserIds];
   await assertNoOrdinaryReferences(tx, entity, ids);
-  // Field, Email link and import finding projections follow the survivor; a
-  // duplicate open finding is retired there, never deleted.
-
   // The row removal stays here rather than moving into `cascadeRemoval`:
   // removal differs per entity (soft for products/purchases/vendors, hard for
   // ingredients) and its position relative to a caller's own writes can be
@@ -255,7 +253,7 @@ export const finalizeMerge = async <E extends RemovableEntity>(
 
   // Old loser codes keep resolving (to the survivor) for reads; mutations
   // through them are refused. See ADR 0006.
-  await recordMergeRedirects(
+  await redirectAndTombstoneEntityIdentities(
     tx,
     keepId,
     removedRows.map((row) => String(row.id)),
@@ -281,10 +279,6 @@ export const finalizeMerge = async <E extends RemovableEntity>(
     entity,
     ids,
     audit: { into: entries },
-    removed:
-      removal === "hard"
-        ? removedRows
-        : removedRows.map((row) => ({ ...row, deletedAt: null })),
   });
   if (actor) await logAuditEntries(tx, actor, entries);
   return { removed: removedRows.length };
@@ -301,6 +295,8 @@ export async function mergeByPolicy<E extends RemovableEntity>(
     survivorChanges?: MergeAuditChanges;
   },
 ): Promise<{ removed: number; repointed: Record<string, number> }> {
+  // Field, Email link and import finding projections follow the survivor;
+  // duplicate open findings retire.
   const repointed = await applyMergePolicy(tx, { ...args, liveOnly: false });
   const { removed } = await finalizeMerge(tx, {
     ...args,

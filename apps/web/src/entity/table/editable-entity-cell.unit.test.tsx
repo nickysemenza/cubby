@@ -34,12 +34,6 @@ const renderValue = (v: ComboboxItem<string> | null) => (
   <span data-testid="display">{v?.name ?? "None"}</span>
 );
 
-/** The ✗ cancel action is icon-only; find it by its accessible name. (Commit-on-pick removed the
- * ✓ confirm button — picking a row saves immediately.) */
-const getCancelButton = () => {
-  return screen.getByRole("button", { name: "Cancel editing" });
-};
-
 const enterEditMode = () => {
   fireEvent.click(screen.getByRole("button"));
 };
@@ -204,8 +198,7 @@ describe("EditableEntityCell", () => {
     // editor controls again. The explicit ✗ then cancels the editor.
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
 
-    const cancelButton = getCancelButton();
-    fireEvent.click(cancelButton);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel editing" }));
 
     await waitFor(() => {
       expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
@@ -264,6 +257,9 @@ describe("EditableEntityCell", () => {
 
     enterEditMode();
     openCombobox();
+    expect(
+      screen.queryByRole("button", { name: "Clear location" }),
+    ).not.toBeInTheDocument();
     clickDropdownItem("Pantry");
 
     await waitFor(() => {
@@ -295,7 +291,7 @@ describe("EditableEntityCell", () => {
     expect(screen.getByRole("combobox")).toBeInTheDocument();
   });
 
-  it("guards against a second pick while a save is in flight (commit-on-pick race)", async () => {
+  it("keeps the picker closed while a save is in flight", async () => {
     // The dropdown closes synchronously on pick, before the awaited save
     // resolves — without the re-entrancy guard, reopening and picking again
     // would fire a concurrent onSave whose last-to-resolve wins.
@@ -322,13 +318,11 @@ describe("EditableEntityCell", () => {
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("display")).toHaveTextContent("Pantry");
 
-    // Second pick while the first save is pending: jsdom doesn't enforce the
-    // pointer-events gate, so this exercises the hard ref guard in commit().
+    // The pending editor must not reopen its picker before the save settles.
     openCombobox();
-    const popup = document.querySelector("[data-combobox-popup]");
-    if (popup instanceof HTMLElement) {
-      fireEvent.click(within(popup).getByRole("option", { name: "Garage" }));
-    }
+    expect(
+      document.querySelector("[data-combobox-popup]"),
+    ).not.toBeInTheDocument();
     expect(onSave).toHaveBeenCalledTimes(1);
 
     resolveSave?.();

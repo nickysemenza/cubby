@@ -3,22 +3,20 @@ import type {
   PhotoImportReconcileInput,
   PhotoImportReconcileOutput,
 } from "~/domains/photo-import/photo-import.contract";
-import {
-  lockImportImageRows,
-  withPhotoImportTransaction,
-} from "~/domains/photo-import/server/repo/photo-import";
+import { lockImportImageRows } from "~/domains/photo-import/server/repo/photo-import";
+import { productionPhotoImportCommitPorts } from "~/domains/photo-import/server/repo/photo-import-commit";
 import type { Database } from "~/server/db";
 
 export interface PhotoImportReconcilePorts {
   lockImages: typeof lockImportImageRows;
   getImages: typeof getImagesByShortcodes;
-  withTransaction: typeof withPhotoImportTransaction;
+  withTransaction: typeof productionPhotoImportCommitPorts.withTransaction;
 }
 
 const productionPorts: PhotoImportReconcilePorts = {
   lockImages: lockImportImageRows,
   getImages: getImagesByShortcodes,
-  withTransaction: withPhotoImportTransaction,
+  withTransaction: productionPhotoImportCommitPorts.withTransaction,
 };
 
 /**

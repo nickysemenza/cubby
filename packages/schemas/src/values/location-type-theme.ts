@@ -57,11 +57,7 @@ const locationTypeColors = {
   furniture: "var(--chart-7)",
 } as const satisfies Record<LocationType, string>;
 
-/**
- * A location linked to a Product carries no `type` of its own — the SKU is its
- * form factor — so every theme lookup has to answer for null. The fallback is
- * the container rung: a linked location is always a vessel, never a room.
- */
+/** Locations without a type use the container color. */
 const CONTAINER_FALLBACK_COLOR = "var(--chart-7)";
 
 export const getLocationTypeColor = (type: LocationType | null): string =>

@@ -1,14 +1,15 @@
-import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
-import type { ListGroupBy } from "@cubby/schemas/pagination";
-import type { QueryClient } from "@tanstack/react-query";
-
-import { getEntityFilters } from "~/entity/filter-manifest";
 import {
   clearedFiltersParam,
   encodeFilters,
   FILTERS_KEY,
   sortToParam,
-} from "~/entity/filters";
+} from "@cubby/schemas/entity-definitions/list-filters";
+import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
+import type { ListGroupBy } from "@cubby/schemas/pagination";
+import type { QueryClient } from "@tanstack/react-query";
+
+import type { ListSearch } from "~/entity/entity-list/list-slot-types";
+import { getEntityFilters } from "~/entity/filter-manifest";
 import { relatedFilterUrlKeys } from "~/entity/generated/entity-related-filter-keys.gen";
 import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 import { entityMetadata } from "~/entity/metadata";
@@ -38,7 +39,7 @@ export const entityListSearch = (
   if (unknown)
     throw new Error(`${entity} list has no filter ${unknown.id} to link`);
   const values = new Map(state.filters.map(({ id, value }) => [id, value]));
-  const search: Record<string, string> = {};
+  const search: ListSearch = {};
   for (const [key, value] of Object.entries(
     encodeFilters(specs, (columnId) => values.get(columnId)),
   )) {
@@ -53,7 +54,7 @@ export const entityListSearch = (
   const sort = state.sort && sortToParam([...state.sort]);
   if (sort) search.sort = sort;
   if (state.view) search.view = state.view;
-  if (state.groupBy?.length) search.groupBy = JSON.stringify(state.groupBy);
+  if (state.groupBy !== undefined) search.groupBy = state.groupBy;
   return search;
 };
 
@@ -63,11 +64,19 @@ export const entityListHref = (
   entity: BrowserRoutedEntity,
   state: ListState,
   params: Record<string, string> = {},
-): string =>
-  `${generatedBrowserRoutes[entity].routes.list}?${new URLSearchParams({
-    ...params,
-    ...entityListSearch(queryClient, entity, state),
-  }).toString()}`;
+): string => {
+  const search = new URLSearchParams(params);
+  for (const [key, value] of Object.entries(
+    entityListSearch(queryClient, entity, state),
+  )) {
+    if (value !== undefined)
+      search.set(
+        key,
+        typeof value === "string" ? value : JSON.stringify(value),
+      );
+  }
+  return `${generatedBrowserRoutes[entity].routes.list}?${search}`;
+};
 
 /**
  * Direct list link for a related-view preview cell without requiring the target
@@ -79,9 +88,9 @@ export const relatedEntityListHref = (
   sourceId: string,
 ): string => {
   const key = `${target}:${listFilter}`;
-  const urlKey = Object.entries(relatedFilterUrlKeys).find(
-    ([entryKey]) => entryKey === key,
-  )?.[1];
+  const urlKey = Object.hasOwn(relatedFilterUrlKeys, key)
+    ? (relatedFilterUrlKeys as Readonly<Record<string, string>>)[key]
+    : undefined;
   if (!urlKey) {
     throw new Error(
       `${target} list has no related filter ${listFilter} to link`,

@@ -39,26 +39,9 @@ public struct PerceptualHash64: Sendable, Hashable, Codable {
     }
 
     public static func compute(_ image: CGImage) throws -> Self {
-        try computePixels(from: image)
-    }
-
-    private static func compute(source: CGImageSource) throws -> Self {
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 256,
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            throw Failure.cannotDecode
-        }
-        return try computePixels(from: image)
-    }
-
-    private static let sampleSize = 32
-
-    private static func computePixels(from image: CGImage) throws -> Self {
         let size = sampleSize
+        // Pre-filled to opaque white so transparency composites over white and equivalent PNG and
+        // JPEG renderings hash the visible photograph rather than invisible RGB under alpha.
         var rgba = [UInt8](repeating: 255, count: size * size * 4)
         let drew = rgba.withUnsafeMutableBytes { bytes in
             guard let baseAddress = bytes.baseAddress,
@@ -73,10 +56,6 @@ public struct PerceptualHash64: Sendable, Hashable, Codable {
                 )
             else { return false }
 
-            // Transparency is deliberately composited over white so equivalent PNG and JPEG
-            // renderings hash the visible photograph rather than invisible RGB under alpha.
-            context.setFillColor(CGColor(gray: 1, alpha: 1))
-            context.fill(CGRect(x: 0, y: 0, width: size, height: size))
             context.interpolationQuality = .high
             context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
             return true
@@ -86,6 +65,21 @@ public struct PerceptualHash64: Sendable, Hashable, Codable {
         }
         return Self(value: value)
     }
+
+    private static func compute(source: CGImageSource) throws -> Self {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 256,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            throw Failure.cannotDecode
+        }
+        return try compute(image)
+    }
+
+    private static let sampleSize = 32
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.singleValueContainer()

@@ -6,7 +6,16 @@ import {
 import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
 import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
 import type { ProductVariantComparison } from "@cubby/schemas/product-variant-comparison";
-import { and, asc, eq, inArray, or, sql, type SQLWrapper } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  or,
+  sql,
+  type SQLWrapper,
+} from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -32,7 +41,6 @@ import {
   evaluateProvenIdentityMatch,
   extractColorFromText,
   groupVerifiedIdentifiers,
-  provenStructuredKey,
   extractSizeFromText,
   normalizeColorValue,
   normalizeSizeSystem,
@@ -44,14 +52,14 @@ import {
   type VerifiedProductIdentifiers,
 } from "./proven-identity";
 
-/** High-confidence visual ANN similarity threshold for automatic convergence when brand/category align. */
-export const CONVERGENCE_VISUAL_AUTO_THRESHOLD = 0.88;
-/** Visual similarity threshold for automatic convergence when brandId, categoryId, and color all corroborate. */
-const CONVERGENCE_VISUAL_CORROBORATED_AUTO_THRESHOLD = 0.82;
+/** High-confidence visual ANN similarity threshold for inferred review when brand/category align. */
+export const CONVERGENCE_VISUAL_INFERRED_THRESHOLD = 0.88;
+/** Visual similarity threshold for inferred review when brandId, categoryId, and color all corroborate. */
+const CONVERGENCE_VISUAL_CORROBORATED_INFERRED_THRESHOLD = 0.82;
 /** Visual ANN similarity threshold for surfacing a candidate in the review queue. */
 export const CONVERGENCE_VISUAL_REVIEW_THRESHOLD = 0.72;
-/** Minimum distinctive-token Jaccard similarity for high-confidence title convergence. */
-const CONVERGENCE_TITLE_AUTO_JACCARD = 0.75;
+/** Minimum distinctive-token Jaccard similarity for inferred review within a brand. */
+const CONVERGENCE_TITLE_INFERRED_JACCARD = 0.75;
 /** Minimum distinctive-token Jaccard similarity for review-queue surfacing within a brand. */
 const CONVERGENCE_TITLE_REVIEW_JACCARD = 0.4;
 
@@ -104,7 +112,6 @@ type NormalizedProductIdentity = {
   sellerVendorId: string | null;
   sellerVendorName: string | null;
   categoryId: string | null;
-  normalizedName: string;
   normalizedNames: Set<string>;
   titleTokens: Set<string>;
   distinctiveTokens: Set<string>;
@@ -112,11 +119,8 @@ type NormalizedProductIdentity = {
   explicitModel: string | null;
   color: string | null;
   colorTokens: Set<string>;
-  colorSource: "structured" | "text" | null;
   size: string | null;
   sizeSystem: string | null;
-  sizeSource: "structured" | "text" | null;
-  fit: string | null;
   /** Structured fit, size system, or a non-quantity size mark the Product as apparel-like. */
   hasApparelSignals: boolean;
   netQuantities: NetQuantities;
@@ -213,15 +217,11 @@ function normalizeProductIdentity(
 
   // Structured color takes precedence; fall back to title/aliases, then explicit OCR color labels.
   let colorResult = normalizeColorValue(input.color);
-  let colorSource: "structured" | "text" | null = colorResult.color
-    ? "structured"
-    : null;
   if (!colorResult.color) {
     colorResult = extractColorFromText(
       [input.name, ...(input.aliases ?? [])].join(" "),
       effectiveBrandForText,
     );
-    if (colorResult.color) colorSource = "text";
   }
   if (!colorResult.color && input.evidenceTexts?.length) {
     for (const evidence of input.evidenceTexts) {
@@ -232,7 +232,6 @@ function normalizeProductIdentity(
         const parsed = normalizeColorValue(labeled[1]);
         if (parsed.color) {
           colorResult = parsed;
-          colorSource = "text";
           break;
         }
       }
@@ -241,21 +240,17 @@ function normalizeProductIdentity(
 
   // Structured size takes precedence; fall back to title/aliases, then explicit OCR size labels.
   let sizeResult = normalizeSizeValue(input.size, input.sizeSystem);
-  let sizeSource: "structured" | "text" | null = sizeResult.size
-    ? "structured"
-    : null;
+  const hasStructuredSize = sizeResult.size !== null;
   if (!sizeResult.size) {
     sizeResult = extractSizeFromText(
       [input.name, ...(input.aliases ?? [])].join(" "),
     );
-    if (sizeResult.size) sizeSource = "text";
   }
   if (!sizeResult.size && input.evidenceTexts?.length) {
     for (const evidence of input.evidenceTexts) {
       const parsed = extractSizeFromText(evidence);
       if (parsed.size) {
         sizeResult = parsed;
-        sizeSource = "text";
         break;
       }
     }
@@ -266,7 +261,7 @@ function normalizeProductIdentity(
   const hasApparelSignals =
     fit !== null ||
     normalizeSizeSystem(input.sizeSystem) !== null ||
-    (sizeSource === "structured" && !structuredSizeIsQuantity);
+    (hasStructuredSize && !structuredSizeIsQuantity);
   const netQuantities = extractNetQuantities([
     ...names,
     structuredSizeIsQuantity ? input.size : null,
@@ -304,7 +299,6 @@ function normalizeProductIdentity(
     sellerVendorId: input.sellerVendorId ?? null,
     sellerVendorName,
     categoryId: input.categoryId ?? null,
-    normalizedName: normalizeFullName(input.name),
     normalizedNames,
     titleTokens,
     distinctiveTokens,
@@ -312,11 +306,8 @@ function normalizeProductIdentity(
     explicitModel,
     color: colorResult.color,
     colorTokens: colorResult.tokens,
-    colorSource,
     size: sizeResult.size,
     sizeSystem: sizeResult.sizeSystem,
-    sizeSource,
-    fit,
     hasApparelSignals,
     netQuantities,
     variantQualifiers,
@@ -348,15 +339,12 @@ function profileContainsModel(
   other: NormalizedProductIdentity,
 ): boolean {
   if (!explicitModel) return false;
-  if (other.explicitModel && other.explicitModel === explicitModel) return true;
   if (other.modelTokens.has(explicitModel)) return true;
   for (const name of other.normalizedNames) {
-    const collapsedTokens = name
-      .split(/\s+/)
-      .map((token) => token.replace(/[^a-z0-9]+/g, ""));
-    for (let i = 0; i < collapsedTokens.length; i++) {
-      const current = collapsedTokens[i] ?? "";
-      const next = collapsedTokens[i + 1] ?? "";
+    const tokens = name.split(" ");
+    for (let i = 0; i < tokens.length; i++) {
+      const current = tokens[i] ?? "";
+      const next = tokens[i + 1] ?? "";
       if (current === explicitModel || current + next === explicitModel) {
         return true;
       }
@@ -470,7 +458,6 @@ type ConvergenceSignals = {
   sharedDistinctiveCount: number;
   distinctiveJaccard: number;
   colorRelation: VariantRelation;
-  hasSharedColorToken: boolean;
   sizeRelation: VariantRelation;
   quantityRelation: VariantRelation;
   flavorRelation: VariantRelation;
@@ -536,10 +523,10 @@ function classifyConvergenceTier(signals: ConvergenceSignals): {
 
   const strongTitleMatch =
     signals.sharedDistinctiveCount >= 2 &&
-    signals.distinctiveJaccard >= CONVERGENCE_TITLE_AUTO_JACCARD;
+    signals.distinctiveJaccard >= CONVERGENCE_TITLE_INFERRED_JACCARD;
   const strongModelMatch =
     signals.exactModelMatch &&
-    (signals.distinctiveJaccard >= CONVERGENCE_TITLE_AUTO_JACCARD ||
+    (signals.distinctiveJaccard >= CONVERGENCE_TITLE_INFERRED_JACCARD ||
       signals.colorRelation === "same" ||
       signals.sizeRelation === "same");
 
@@ -564,8 +551,7 @@ function classifyConvergenceTier(signals: ConvergenceSignals): {
       (signals.sharedDistinctiveCount >= 1 &&
         signals.distinctiveJaccard >= CONVERGENCE_TITLE_REVIEW_JACCARD) ||
       signals.sharedDistinctiveCount >= 2 ||
-      (signals.categoryMatch && signals.sharedDistinctiveCount >= 1) ||
-      signals.reviewVisualMatch);
+      (signals.categoryMatch && signals.sharedDistinctiveCount >= 1));
   const crossBrandReviewMatch =
     signals.categoryCompatible &&
     ((signals.sharedDistinctiveCount >= 2 &&
@@ -663,9 +649,22 @@ export function evaluateProductIdentityConvergence(
   secondInput: ProductIdentityInput,
   options: ProductConvergenceOptions = {},
 ): ProductConvergenceEvaluation {
-  const a = normalizeProductIdentity(firstInput);
-  const b = normalizeProductIdentity(secondInput);
+  return evaluateNormalizedProductIdentityConvergence(
+    firstInput,
+    secondInput,
+    normalizeProductIdentity(firstInput),
+    normalizeProductIdentity(secondInput),
+    options,
+  );
+}
 
+function evaluateNormalizedProductIdentityConvergence(
+  firstInput: ProductIdentityInput,
+  secondInput: ProductIdentityInput,
+  a: NormalizedProductIdentity,
+  b: NormalizedProductIdentity,
+  options: ProductConvergenceOptions = {},
+): ProductConvergenceEvaluation {
   const proven = evaluateProvenIdentityMatch(
     provenFieldsOf(firstInput),
     provenFieldsOf(secondInput),
@@ -788,7 +787,6 @@ export function evaluateProductIdentityConvergence(
     sharedDistinctiveCount: sharedDistinctiveTokens.length,
     distinctiveJaccard,
     colorRelation,
-    hasSharedColorToken,
     sizeRelation,
     quantityRelation,
     flavorRelation,
@@ -797,13 +795,13 @@ export function evaluateProductIdentityConvergence(
     provenBasis,
     highVisualMatch:
       visualSimilarity !== null &&
-      visualSimilarity >= CONVERGENCE_VISUAL_AUTO_THRESHOLD,
+      visualSimilarity >= CONVERGENCE_VISUAL_INFERRED_THRESHOLD,
     corroboratedVisualMatch:
       brandMatch &&
       categoryMatch &&
       (colorRelation === "same" || hasSharedColorToken) &&
       visualSimilarity !== null &&
-      visualSimilarity >= CONVERGENCE_VISUAL_CORROBORATED_AUTO_THRESHOLD,
+      visualSimilarity >= CONVERGENCE_VISUAL_CORROBORATED_INFERRED_THRESHOLD,
     reviewVisualMatch:
       visualSimilarity !== null &&
       visualSimilarity >= CONVERGENCE_VISUAL_REVIEW_THRESHOLD,
@@ -944,7 +942,6 @@ export type CatalogConvergenceProduct = ProductIdentityInput & {
   hasOwnPhoto: boolean;
   hasPhotoImport: boolean;
   hasPurchase: boolean;
-  hasInventory: boolean;
 };
 
 type DuplicatePairProductSummary = {
@@ -962,7 +959,6 @@ type DuplicatePairProductSummary = {
   hasOwnPhoto: boolean;
   hasPhotoImport: boolean;
   hasPurchase: boolean;
-  hasInventory: boolean;
 };
 
 type ProductDuplicatePair = {
@@ -974,21 +970,33 @@ type ProductDuplicatePair = {
   evaluation: ProductConvergenceEvaluation;
 };
 
+export type CatalogDuplicateWindow = {
+  leftAfter: ProductId | null;
+  rightAfter: ProductId | null;
+};
+
+export type VisualDuplicateCursor = {
+  photoProductId: ProductId;
+  purchaseProductId: ProductId;
+};
+
 export type FindPhotoPurchaseDuplicatePairsOptions = {
   brandId?: string;
   categoryId?: string;
-  /** Default true: only pair a photo-side Product with a purchase-side Product. */
-  requireCrossProvenance?: boolean;
   /** Optional precomputed visual similarities keyed by sorted `${idA}:${idB}`. */
   visualSimilarities?: ReadonlyMap<string, number>;
-  /** Maximum catalog Products to load from the database (default 5000). */
+  /** Maximum catalog Products to load from the database. */
   limit?: number;
+  /** Two catalog windows to compare. Null means only the visual pairs remain. */
+  catalogWindow?: CatalogDuplicateWindow | null;
+  includePair?: (left: string, right: string) => boolean;
 };
 
 export type FindPhotoPurchaseDuplicatePairsResult = {
   autoMerge: ProductDuplicatePair[];
   reviewQueue: ProductDuplicatePair[];
   scannedProductCount: number;
+  nextCatalogWindow?: CatalogDuplicateWindow | null;
 };
 
 const MAX_TOKEN_BUCKET_SIZE = 100;
@@ -1011,7 +1019,6 @@ function toPairSummary(
     hasOwnPhoto: item.hasOwnPhoto,
     hasPhotoImport: item.hasPhotoImport,
     hasPurchase: item.hasPurchase,
-    hasInventory: item.hasInventory,
   };
 }
 
@@ -1019,46 +1026,33 @@ function pairLookupKey(idA: string, idB: string): string {
   return idA < idB ? `${idA}:${idB}` : `${idB}:${idA}`;
 }
 
-function orientPhotoPurchasePair(
-  first: CatalogConvergenceProduct,
-  second: CatalogConvergenceProduct,
-  requireCrossProvenance: boolean,
+function orientPhotoPurchasePair<T extends CatalogConvergenceProduct>(
+  first: { item: T; profile: NormalizedProductIdentity },
+  second: { item: T; profile: NormalizedProductIdentity },
 ): {
-  photoProduct: CatalogConvergenceProduct;
-  purchaseProduct: CatalogConvergenceProduct;
+  photo: { item: T; profile: NormalizedProductIdentity };
+  purchase: { item: T; profile: NormalizedProductIdentity };
 } | null {
-  const firstPhoto = first.hasOwnPhoto || first.hasPhotoImport;
-  const secondPhoto = second.hasOwnPhoto || second.hasPhotoImport;
-  const firstPhotoOnly = firstPhoto && !first.hasPurchase;
-  const secondPhotoOnly = secondPhoto && !second.hasPurchase;
-  const firstPurchaseOnly = first.hasPurchase && !firstPhoto;
-  const secondPurchaseOnly = second.hasPurchase && !secondPhoto;
+  const firstPhoto = first.item.hasOwnPhoto || first.item.hasPhotoImport;
+  const secondPhoto = second.item.hasOwnPhoto || second.item.hasPhotoImport;
+  const firstPhotoOnly = firstPhoto && !first.item.hasPurchase;
+  const secondPhotoOnly = secondPhoto && !second.item.hasPurchase;
+  const firstPurchaseOnly = first.item.hasPurchase && !firstPhoto;
+  const secondPurchaseOnly = second.item.hasPurchase && !secondPhoto;
 
-  if (requireCrossProvenance) {
-    if (firstPhotoOnly && second.hasPurchase) {
-      return { photoProduct: first, purchaseProduct: second };
-    }
-    if (secondPhotoOnly && first.hasPurchase) {
-      return { photoProduct: second, purchaseProduct: first };
-    }
-    if (firstPhoto && secondPurchaseOnly) {
-      return { photoProduct: first, purchaseProduct: second };
-    }
-    if (secondPhoto && firstPurchaseOnly) {
-      return { photoProduct: second, purchaseProduct: first };
-    }
-    return null;
+  if (firstPhotoOnly && second.item.hasPurchase) {
+    return { photo: first, purchase: second };
   }
-
-  if (firstPhoto && !secondPhoto) {
-    return { photoProduct: first, purchaseProduct: second };
+  if (secondPhotoOnly && first.item.hasPurchase) {
+    return { photo: second, purchase: first };
   }
-  if (secondPhoto && !firstPhoto) {
-    return { photoProduct: second, purchaseProduct: first };
+  if (firstPhoto && secondPurchaseOnly) {
+    return { photo: first, purchase: second };
   }
-  return first.shortcode <= second.shortcode
-    ? { photoProduct: first, purchaseProduct: second }
-    : { photoProduct: second, purchaseProduct: first };
+  if (secondPhoto && firstPurchaseOnly) {
+    return { photo: second, purchase: first };
+  }
+  return null;
 }
 
 /**
@@ -1071,7 +1065,6 @@ export function findDuplicatePairsFromCatalog(
   products: readonly CatalogConvergenceProduct[],
   options: Omit<FindPhotoPurchaseDuplicatePairsOptions, "limit"> = {},
 ): FindPhotoPurchaseDuplicatePairsResult {
-  const requireCrossProvenance = options.requireCrossProvenance ?? true;
   const filtered = products.filter(
     (item) =>
       (!options.brandId || item.brandId === options.brandId) &&
@@ -1103,8 +1096,6 @@ export function findDuplicatePairsFromCatalog(
     if (profile.explicitModel) {
       addBucket(buckets, `model:${profile.explicitModel}`, idx);
     }
-    const structuredKey = provenStructuredKey(item);
-    if (structuredKey) addBucket(buckets, `proven:${structuredKey}`, idx);
     for (const key of verifiedIdentifierBucketKeys(item.verifiedIdentifiers)) {
       addBucket(buckets, key, idx);
     }
@@ -1122,24 +1113,27 @@ export function findDuplicatePairsFromCatalog(
   const considerBucket = (indices: readonly number[]) => {
     for (let i = 0; i < indices.length; i++) {
       for (let j = i + 1; j < indices.length; j++) {
-        const left = normalized[indices[i]!]!.item;
-        const right = normalized[indices[j]!]!.item;
-        const key = pairLookupKey(left.id, right.id);
+        const left = normalized[indices[i]!]!;
+        const right = normalized[indices[j]!]!;
+        if (
+          options.includePair &&
+          !options.includePair(left.item.id, right.item.id)
+        )
+          continue;
+        const key = pairLookupKey(left.item.id, right.item.id);
         if (seenPairs.has(key)) continue;
         seenPairs.add(key);
 
-        const oriented = orientPhotoPurchasePair(
-          left,
-          right,
-          requireCrossProvenance,
-        );
+        const oriented = orientPhotoPurchasePair(left, right);
         if (!oriented) continue;
 
         const visualSimilarity =
           options.visualSimilarities?.get(key) ?? undefined;
-        const evaluation = evaluateProductIdentityConvergence(
-          oriented.photoProduct,
-          oriented.purchaseProduct,
+        const evaluation = evaluateNormalizedProductIdentityConvergence(
+          oriented.photo.item,
+          oriented.purchase.item,
+          oriented.photo.profile,
+          oriented.purchase.profile,
           { visualSimilarity },
         );
         if (
@@ -1152,8 +1146,8 @@ export function findDuplicatePairsFromCatalog(
           tier: evaluation.tier,
           score: evaluation.score,
           reasons: evaluation.reasons,
-          photoProduct: toPairSummary(oriented.photoProduct),
-          purchaseProduct: toPairSummary(oriented.purchaseProduct),
+          photoProduct: toPairSummary(oriented.photo.item),
+          purchaseProduct: toPairSummary(oriented.purchase.item),
           evaluation,
         });
       }
@@ -1251,11 +1245,6 @@ const hasPurchaseSql = (productIdRef: SQLWrapper) => sql<boolean>`(EXISTS (
   WHERE dup_e."productId" = ${productIdRef} AND ${sql.raw(liveAliasSqlText("dup_e"))}
 ))`;
 
-const hasInventorySql = (productIdRef: SQLWrapper) => sql<boolean>`EXISTS (
-  SELECT 1 FROM "InventoryEntry" dup_inv
-  WHERE dup_inv."productId" = ${productIdRef} AND ${sql.raw(liveAliasSqlText("dup_inv"))}
-)`;
-
 /**
  * Identify already-split existing photo-first <-> purchase-second catalog pairs
  * classified as `autoMerge` vs `reviewQueue` using symmetric ProductIdentity convergence.
@@ -1264,7 +1253,10 @@ export async function findPhotoPurchaseDuplicatePairs(
   db: Database,
   options: FindPhotoPurchaseDuplicatePairsOptions = {},
 ): Promise<FindPhotoPurchaseDuplicatePairsResult> {
-  const limit = Math.max(1, Math.min(options.limit ?? 15_000, 20_000));
+  const windowSize = Math.max(
+    1,
+    Math.min(Math.floor((options.limit ?? 15_000) / 2), 10_000),
+  );
   const conditions = [notDeleted(product)];
   if (options.brandId) {
     conditions.push(
@@ -1279,14 +1271,66 @@ export async function findPhotoPurchaseDuplicatePairs(
       ),
     );
   }
-  if (options.requireCrossProvenance !== false) {
-    const crossProvenance = or(
-      hasOwnPhotoSql(product.id),
-      hasPhotoImportSql(product.id),
-      hasPurchaseSql(product.id),
-    );
-    if (crossProvenance) conditions.push(crossProvenance);
-  }
+  const crossProvenance = or(
+    hasOwnPhotoSql(product.id),
+    hasPhotoImportSql(product.id),
+    hasPurchaseSql(product.id),
+  );
+  if (crossProvenance) conditions.push(crossProvenance);
+
+  const catalogWindow =
+    options.catalogWindow === undefined
+      ? { leftAfter: null, rightAfter: null }
+      : options.catalogWindow;
+  const sameWindow = catalogWindow?.leftAfter === catalogWindow?.rightAfter;
+  const readWindow = (after: ProductId | null) =>
+    getDb(db)
+      .select({ id: product.id })
+      .from(product)
+      .where(and(...conditions, after ? gt(product.id, after) : undefined))
+      .orderBy(asc(product.id))
+      .limit(windowSize + 1);
+  const [left, right] = catalogWindow
+    ? await Promise.all([
+        readWindow(catalogWindow.leftAfter),
+        sameWindow ? Promise.resolve([]) : readWindow(catalogWindow.rightAfter),
+      ])
+    : [[], []];
+  const leftIds = new Set<string>(
+    left.slice(0, windowSize).map(({ id }) => id),
+  );
+  const rightIds = sameWindow
+    ? leftIds
+    : new Set<string>(right.slice(0, windowSize).map(({ id }) => id));
+  const afterLeft = left.length > windowSize ? left[windowSize - 1]!.id : null;
+  const afterRight =
+    right.length > windowSize
+      ? right[windowSize - 1]!.id
+      : sameWindow
+        ? afterLeft
+        : null;
+  // Visit the upper triangle of window pairs, including the diagonal. Just
+  // advancing one window would miss a duplicate on either side of its boundary.
+  const nextCatalogWindow =
+    catalogWindow && afterRight && leftIds.size
+      ? { leftAfter: catalogWindow.leftAfter, rightAfter: afterRight }
+      : afterLeft
+        ? { leftAfter: afterLeft, rightAfter: afterLeft }
+        : null;
+
+  const visualIds = [...(options.visualSimilarities?.keys() ?? [])].flatMap(
+    (key) => key.split(":"),
+  );
+  const candidateIds = [
+    ...new Set([...leftIds, ...rightIds, ...visualIds]),
+  ].map((id) => parseEntityId("product", id));
+  if (candidateIds.length === 0)
+    return {
+      autoMerge: [],
+      reviewQueue: [],
+      scannedProductCount: 0,
+      nextCatalogWindow,
+    };
 
   const rows = await getDb(db)
     .select({
@@ -1302,21 +1346,23 @@ export async function findPhotoPurchaseDuplicatePairs(
       sizeSystem: product.sizeSystem,
       color: product.color,
       fit: product.fit,
-      materialComposition: product.materialComposition,
       attributes: product.attributes,
       hasOwnPhoto: hasOwnPhotoSql(product.id),
       hasPhotoImport: hasPhotoImportSql(product.id),
       hasPurchase: hasPurchaseSql(product.id),
-      hasInventory: hasInventorySql(product.id),
     })
     .from(product)
     .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
-    .where(and(...conditions))
-    .orderBy(asc(product.id))
-    .limit(limit);
+    .where(and(...conditions, inArray(product.id, candidateIds)))
+    .orderBy(asc(product.id));
 
   if (rows.length === 0) {
-    return { autoMerge: [], reviewQueue: [], scannedProductCount: 0 };
+    return {
+      autoMerge: [],
+      reviewQueue: [],
+      scannedProductCount: 0,
+      nextCatalogWindow,
+    };
   }
 
   const productIds = rows.map((row) => row.id);
@@ -1346,29 +1392,23 @@ export async function findPhotoPurchaseDuplicatePairs(
   const verifiedByProduct = groupVerifiedIdentifiers(externalIdRows);
 
   const catalogProducts: CatalogConvergenceProduct[] = rows.map((row) => ({
-    id: row.id,
-    shortcode: row.shortcode,
-    name: row.name,
+    ...row,
     aliases: row.aliases ?? [],
-    brandId: row.brandId,
-    brandName: row.brandName,
-    categoryId: row.categoryId,
-    model: row.model,
-    size: row.size,
-    sizeSystem: row.sizeSystem,
-    color: row.color,
-    fit: row.fit,
-    materialComposition: row.materialComposition,
-    attributes: row.attributes,
     externalIds: externalIdsByProduct.get(row.id) ?? [],
     verifiedIdentifiers: verifiedByProduct.get(row.id),
-    hasOwnPhoto: row.hasOwnPhoto,
-    hasPhotoImport: row.hasPhotoImport,
-    hasPurchase: row.hasPurchase,
-    hasInventory: row.hasInventory,
   }));
 
-  return findDuplicatePairsFromCatalog(catalogProducts, options);
+  return {
+    ...findDuplicatePairsFromCatalog(catalogProducts, {
+      ...options,
+      includePair: (leftId, rightId) =>
+        (leftIds.has(leftId) && rightIds.has(rightId)) ||
+        (leftIds.has(rightId) && rightIds.has(leftId)) ||
+        (options.visualSimilarities?.has(pairLookupKey(leftId, rightId)) ??
+          false),
+    }),
+    nextCatalogWindow,
+  };
 }
 
 type EmbeddedPhotoPurchaseCandidate = {
@@ -1386,7 +1426,17 @@ type EmbeddedPhotoPurchaseCandidate = {
  */
 export async function loadEmbeddedSameBrandPhotoPurchaseCandidates(
   db: Database,
+  after: VisualDuplicateCursor | null = null,
+  limit = 2000,
 ): Promise<EmbeddedPhotoPurchaseCandidate[]> {
+  const embeddedImageIdsSql = sql`(
+    SELECT array_agg(i.id::text ORDER BY i.id)
+    FROM "EntityAttachment" ea
+    JOIN "Image" i ON i.id = ea."imageId" AND ${sql.raw(liveAliasSqlText("i"))}
+    WHERE ea."entityId" = p.id
+      AND ${sql.raw(liveAliasSqlText("ea"))}
+      AND i."photoEmbeddedAt" IS NOT NULL
+  )`;
   const result = await getDb(db).execute<{
     photoProductId: string;
     purchaseProductId: string;
@@ -1397,14 +1447,7 @@ export async function loadEmbeddedSameBrandPhotoPurchaseCandidates(
       SELECT
         p.id,
         p."brandId",
-        (
-          SELECT array_agg(i.id::text ORDER BY i.id)
-          FROM "EntityAttachment" ea
-          JOIN "Image" i ON i.id = ea."imageId" AND ${sql.raw(liveAliasSqlText("i"))}
-          WHERE ea."entityId" = p.id
-            AND ${sql.raw(liveAliasSqlText("ea"))}
-            AND i."photoEmbeddedAt" IS NOT NULL
-        ) AS "imageIds"
+        ${embeddedImageIdsSql} AS "imageIds"
       FROM "Product" p
       WHERE ${sql.raw(liveAliasSqlText("p"))}
         AND p."brandId" IS NOT NULL
@@ -1415,14 +1458,7 @@ export async function loadEmbeddedSameBrandPhotoPurchaseCandidates(
       SELECT
         p.id,
         p."brandId",
-        (
-          SELECT array_agg(i.id::text ORDER BY i.id)
-          FROM "EntityAttachment" ea
-          JOIN "Image" i ON i.id = ea."imageId" AND ${sql.raw(liveAliasSqlText("i"))}
-          WHERE ea."entityId" = p.id
-            AND ${sql.raw(liveAliasSqlText("ea"))}
-            AND i."photoEmbeddedAt" IS NOT NULL
-        ) AS "imageIds"
+        ${embeddedImageIdsSql} AS "imageIds"
       FROM "Product" p
       WHERE ${sql.raw(liveAliasSqlText("p"))}
         AND p."brandId" IS NOT NULL
@@ -1438,8 +1474,13 @@ export async function loadEmbeddedSameBrandPhotoPurchaseCandidates(
     JOIN purchase_only pu ON pu."brandId" = po."brandId"
     WHERE po."imageIds" IS NOT NULL
       AND pu."imageIds" IS NOT NULL
+      ${
+        after
+          ? sql`AND (po.id, pu.id) > (${after.photoProductId}::uuid, ${after.purchaseProductId}::uuid)`
+          : sql``
+      }
     ORDER BY po.id ASC, pu.id ASC
-    LIMIT 2000
+    LIMIT ${limit}
   `);
   return result.rows.map((row) => ({
     photoProductId: parseEntityId("product", row.photoProductId),

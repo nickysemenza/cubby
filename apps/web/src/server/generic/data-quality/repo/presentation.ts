@@ -122,13 +122,11 @@ export const evaluateRow = (
   });
   // Stored outcomes remain authoritative until publication, including a waiver
   // added or withdrawn since the last pass. Live evaluation carries the same states.
-  const activeChecks = new Set(
-    checks.filter((check) => row.checks[check] === "waived"),
-  );
+  const activeChecks = checks.filter((check) => row.checks[check] === "waived");
   const terms = qualityTerms(
     expectedChecks,
     gaps.map((gap) => gap.check),
-    [...activeChecks].map((check) => dataCheck.parse(check)),
+    activeChecks,
   );
   const facets = dataQualityFacets[entity].map((name) => ({
     name,

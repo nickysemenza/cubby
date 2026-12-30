@@ -1362,17 +1362,13 @@ async function acquireEligible(
             decision.classification === "related" &&
             (session || input.reclassify)
           )
-            await publishBackgroundTasks(
-              tx,
-              [
-                {
-                  kind: "maintenance.purchase-discovery",
-                  wake: "mail",
-                  requestedAt: new Date().toISOString(),
-                },
-              ],
-              { source: "mail-classified" },
-            );
+            await publishBackgroundTasks(tx, [
+              {
+                kind: "maintenance.purchase-discovery",
+                wake: "mail",
+                requestedAt: new Date().toISOString(),
+              },
+            ]);
           return {
             kind: "saved",
             orderMailId,
@@ -1574,14 +1570,9 @@ async function ingestHistoryAcquisitionBatches(
       for (const item of batch.declined) outcome.declined.push(item);
     }
     handled += skippedInChunk + prepared.length;
-    await reportAcquisitionProgress(input, handled);
+    await input.onMessage?.(handled);
   }
   return outcome;
-}
-
-/** Sequential transient routing precedes all original-content and attachment writes. */
-async function reportAcquisitionProgress(input: IngestInput, handled: number) {
-  await input.onMessage?.(handled);
 }
 
 export async function ingestGmailMessages(
@@ -1734,7 +1725,7 @@ export async function ingestGmailMessages(
         reason: !beforeFetch ? "removed" : "changed",
       });
       handled += 1;
-      await reportAcquisitionProgress(input, handled);
+      await input.onMessage?.(handled);
       return;
     }
     if (
@@ -1744,7 +1735,7 @@ export async function ingestGmailMessages(
       beforeFetch
     ) {
       handled += 1;
-      await reportAcquisitionProgress(input, handled);
+      await input.onMessage?.(handled);
       return;
     }
     if (
@@ -1774,7 +1765,7 @@ export async function ingestGmailMessages(
           ),
         );
       handled += 1;
-      await reportAcquisitionProgress(input, handled);
+      await input.onMessage?.(handled);
       return;
     }
     const fetched = input.selectedSearch
@@ -1798,7 +1789,7 @@ export async function ingestGmailMessages(
       if (ignoreRemoval || excludedBeforeDiscovery) {
         if (!ignoreRemoval) outcome.excluded.push(messageId);
         handled += 1;
-        await reportAcquisitionProgress(input, handled);
+        await input.onMessage?.(handled);
         return;
       }
       const published = await serialize(() =>
@@ -1894,7 +1885,7 @@ export async function ingestGmailMessages(
       } else recordUnsavedOutcome(outcome, messageId, result);
     }
     handled += 1;
-    await reportAcquisitionProgress(input, handled);
+    await input.onMessage?.(handled);
   };
   if (
     !input.isolatedDiscovery ||

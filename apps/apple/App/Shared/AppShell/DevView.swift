@@ -123,7 +123,9 @@ struct DevView: View {
             Section("Recent errors") {
                 Button("Preview error sheet") {
                     previewRetried = false
-                    model.presentDiagnostic(Self.previewError) { previewRetried = true }
+                    let diagnostic = KitchenSinkFixtures.sampleDiagnostic(
+                        worstCase: false, context: "dev.preview")
+                    model.presentDiagnostic(diagnostic) { previewRetried = true }
                 }
                 if previewRetried { Text("Preview retry completed.").font(.footnote) }
                 ForEach(Diagnostics.log.entries) { entry in
@@ -144,10 +146,6 @@ struct DevView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Dev")
-    }
-
-    private static var previewError: ErrorDiagnostic {
-        KitchenSinkFixtures.sampleDiagnostic(worstCase: false, context: "dev.preview")
     }
 
     /// Raw values stay selectable so a diagnostic can be copied out of the form.

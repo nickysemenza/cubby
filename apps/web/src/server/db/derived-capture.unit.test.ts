@@ -97,10 +97,11 @@ describe("derived capture", () => {
         through: expect.objectContaining({ table: "EntityLink" }),
       }),
     ]);
+    const recipeTotalsDependsOn = byTarget.get("recipe.totals")?.dependsOn;
+    expect(recipeTotalsDependsOn).toBeDefined();
+    expect(recipeTotalsDependsOn!.length).toBeGreaterThan(0);
     expect(
-      byTarget
-        .get("recipe.totals")
-        ?.dependsOn.every((dependency) => dependency.path?.length),
+      recipeTotalsDependsOn!.every((dependency) => dependency.path?.length),
     ).toBe(true);
   });
 

@@ -1,12 +1,8 @@
-import { Profiler, type ProfilerOnRenderCallback, type ReactNode } from "react";
+import { Profiler, type ReactNode } from "react";
 
 import { FLAGS } from "~/lib/flags";
 
 import { recordRender } from "./perf-store";
-
-const onRender: ProfilerOnRenderCallback = (id, phase, actualDuration) => {
-  recordRender(id, phase, actualDuration);
-};
 
 /**
  * Wraps a subtree in React's <Profiler> and feeds render counts/durations to the
@@ -23,7 +19,7 @@ export function PerfProfiler({
   const enabled = FLAGS.perfOverlay;
   if (!enabled) return <>{children}</>;
   return (
-    <Profiler id={id} onRender={onRender}>
+    <Profiler id={id} onRender={recordRender}>
       {children}
     </Profiler>
   );

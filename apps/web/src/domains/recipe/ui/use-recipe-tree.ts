@@ -4,7 +4,6 @@ import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { useMemo } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { getIngredientName } from "~/entity/presentation/recipe-utils";
 import type { RecipeCostingIngredient } from "~/lib/recipe-costing";
 import {
   computeRecipeCosting,
@@ -16,6 +15,7 @@ import {
   resolveLineChoice,
   resolveRecipeDecisions,
 } from "~/lib/recipe-decisions";
+import { getRecipeIngredientName } from "~/lib/recipe-graph";
 
 import { buildRecipeTree } from "./recipe-tree";
 import { WASM_YIELD_PORTS } from "./yield-ports";
@@ -80,18 +80,16 @@ const rebaseDecisionsForPrefix = (
  * `useRecipeCostingData` loaded — so it never refetches, and `RecipeDetail` can
  * call it alongside its existing single-root costing without double work.
  *
- * The key move: cost the WHOLE closure as roots
+ * Cost the closure as roots when no decisions apply
  * (`[scaledRoot, ...Object.values(recipeMap)]`) in one `computeRecipeCosting`
  * call, so the returned map has a `RecipeCosting` per recipe id — each
  * sub-recipe costed at its native batch, which the tree needs to render every
- * level. Gated behind `enabled` so the cheaper single-root path the other views
- * use isn't taxed when these views aren't open.
+ * level. Scoped decisions instead cost each expanded occurrence.
  */
 export function useRecipeTree(
   scaledRecipe: RecipeOut,
   ingMap: Record<string, RecipeCostingIngredient> | null,
   recipeMap: Record<string, RecipeGraphOut>,
-  enabled: boolean,
   decisions?: RecipeDecisions,
 ) {
   const substituteNames = useMemo(() => {
@@ -104,7 +102,7 @@ export function useRecipeTree(
   }, [ingMap]);
 
   const costingById = useMemo(() => {
-    if (!enabled || !ingMap) return null;
+    if (!ingMap) return null;
     if (!decisions || Object.keys(decisions).length === 0) {
       const subRecipes = Object.values(recipeMap).filter(
         ({ id }) => id !== scaledRecipe.id,
@@ -113,7 +111,7 @@ export function useRecipeTree(
         byId: computeRecipeCosting(
           [scaledRecipe, ...subRecipes],
           ingMap,
-          getIngredientName,
+          getRecipeIngredientName,
           recipeMap,
         ),
       };
@@ -126,7 +124,7 @@ export function useRecipeTree(
     const [rootCosting, ...childCosting] = computeRecipeCostingList(
       [scaledRecipe, ...occurrences.map(({ recipe }) => recipe)],
       ingMap,
-      getIngredientName,
+      getRecipeIngredientName,
       recipeMap,
       {
         rootDecisions: [
@@ -146,7 +144,7 @@ export function useRecipeTree(
         }),
       ),
     };
-  }, [enabled, scaledRecipe, ingMap, recipeMap, decisions]);
+  }, [scaledRecipe, ingMap, recipeMap, decisions]);
 
   const tree = useMemo(
     () =>

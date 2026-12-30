@@ -248,35 +248,26 @@ export class DatabaseFreshnessDurableObject
       );
     }
 
-    if (categories.some((category) => SOURCES_CATEGORIES.has(category))) {
+    const markForegroundOrDeferred = (selector: string) => {
       if (backgroundChurnOnly) {
         this.snapshots.exec(
-          `UPDATE observability_snapshots SET dirty=${deferredDirtySql} WHERE key='sources'`,
+          `UPDATE observability_snapshots SET dirty=${deferredDirtySql} WHERE ${selector}`,
           at,
           BACKGROUND_SNAPSHOT_COOLDOWN_MS,
         );
       } else {
         this.snapshots.exec(
-          "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key='sources'",
+          `UPDATE observability_snapshots SET dirty=? WHERE ${selector}`,
           at,
         );
       }
-    }
+    };
 
-    if (categories.some((category) => PULSE_CATEGORIES.has(category))) {
-      if (backgroundChurnOnly) {
-        this.snapshots.exec(
-          `UPDATE observability_snapshots SET dirty=${deferredDirtySql} WHERE key LIKE 'pulse:%'`,
-          at,
-          BACKGROUND_SNAPSHOT_COOLDOWN_MS,
-        );
-      } else {
-        this.snapshots.exec(
-          "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key LIKE 'pulse:%'",
-          at,
-        );
-      }
-    }
+    if (categories.some((category) => SOURCES_CATEGORIES.has(category)))
+      markForegroundOrDeferred("key='sources'");
+
+    if (categories.some((category) => PULSE_CATEGORIES.has(category)))
+      markForegroundOrDeferred("key LIKE 'pulse:%'");
   }
 
   async fetch(request: Request): Promise<Response> {

@@ -1,21 +1,29 @@
 import * as echarts from "echarts/core";
 import type { EChartsCoreOption } from "echarts/core";
 
-const ALL_SPECIALIST_KEYS = [
+const SPECIALIST_SERIES_KEYS = [
   "boxplot",
-  "calendar",
   "custom",
-  "graphic",
   "heatmap",
-  "labelLayout",
-  "legend",
   "pie",
   "sankey",
   "sunburst",
-  "svg",
   "tree",
   "treemap",
+] as const;
+
+const SPECIALIST_COMPONENT_KEYS = [
+  "calendar",
+  "graphic",
+  "legend",
   "visualMap",
+  "labelLayout",
+] as const;
+
+const ALL_SPECIALIST_KEYS = [
+  ...SPECIALIST_SERIES_KEYS,
+  ...SPECIALIST_COMPONENT_KEYS,
+  "svg",
 ] as const;
 export type EChartSpecialistKey = (typeof ALL_SPECIALIST_KEYS)[number];
 
@@ -44,25 +52,9 @@ export interface EChartSpecialistLoader {
   load(keys: readonly EChartSpecialistKey[]): Promise<void>;
 }
 
-const SPECIALIST_SERIES_TYPES: ReadonlySet<string> =
-  new Set<EChartSpecialistKey>([
-    "boxplot",
-    "custom",
-    "heatmap",
-    "pie",
-    "sankey",
-    "sunburst",
-    "tree",
-    "treemap",
-  ]);
-
-const SPECIALIST_COMPONENT_KEYS = [
-  "calendar",
-  "graphic",
-  "legend",
-  "visualMap",
-  "labelLayout",
-] as const satisfies readonly EChartSpecialistKey[];
+const SPECIALIST_SERIES_TYPES: ReadonlySet<string> = new Set(
+  SPECIALIST_SERIES_KEYS,
+);
 
 function hasOptionEntry(value: unknown): boolean {
   if (value == null || value === false) return false;
@@ -104,9 +96,7 @@ function collectOptionSpecialists(
     }
   }
 
-  if (opt.baseOption && typeof opt.baseOption === "object") {
-    collectOptionSpecialists(opt.baseOption, found);
-  }
+  collectOptionSpecialists(opt.baseOption, found);
   if (Array.isArray(opt.options)) {
     for (const sub of opt.options) {
       collectOptionSpecialists(sub, found);
@@ -161,17 +151,12 @@ export function createEChartSpecialistLoader(
       return true;
     },
     load(keys) {
-      const uniqueMissing: EChartSpecialistKey[] = [];
-      for (const key of keys) {
-        if (!loaded.has(key) && !uniqueMissing.includes(key)) {
-          uniqueMissing.push(key);
-        }
-      }
-      if (uniqueMissing.length === 0) {
+      const missing = keys.filter((key) => !loaded.has(key));
+      if (missing.length === 0) {
         return Promise.resolve();
       }
       return Promise.all(
-        uniqueMissing.map((key) => {
+        missing.map((key) => {
           const existing = inFlight.get(key);
           if (existing) return existing;
           const pending = loaders[key]()

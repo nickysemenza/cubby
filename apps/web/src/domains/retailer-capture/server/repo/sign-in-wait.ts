@@ -3,7 +3,6 @@ import {
   browserCommandStatus,
   purchaseRepairRunInput,
 } from "@cubby/schemas/browser-repair";
-import { purchaseShortcode } from "@cubby/schemas/identifier-fields";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import {
@@ -111,8 +110,7 @@ export async function readSignInWait(db: Database, runId: RunId) {
     input,
     kind:
       stop.reason === "captcha" ? ("captcha" as const) : ("sign_in" as const),
-    purchase: purchaseShortcode.safeParse(
-      "purchaseShortcode" in input ? input.purchaseShortcode : null,
-    ).data,
+    purchase:
+      "purchaseShortcode" in input ? input.purchaseShortcode : undefined,
   };
 }

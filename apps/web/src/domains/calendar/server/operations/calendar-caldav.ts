@@ -10,7 +10,6 @@ import {
   parseShortcodeFor,
   taskShortcode,
 } from "@cubby/schemas/identifiers";
-import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import { tradeSchema, type Trade } from "@cubby/schemas/task-fields";
 import { and, asc, eq, gte, inArray, isNotNull, isNull, or } from "drizzle-orm";
@@ -28,6 +27,7 @@ import {
   type CalendarEntity,
   type CalendarProjection,
   type MealProjection,
+  calDavMealTitle,
   type TaskProjection,
 } from "~/domains/calendar/server/repo/caldav-types";
 import { UID_DOMAIN } from "~/domains/calendar/server/repo/contracts";
@@ -133,18 +133,21 @@ export async function executeCalDavWrite(
     );
     const entity = CALDAV_COLLECTION_SPEC[write.collection].entity;
     const table = entity === "meal" ? meal : task;
-    const [receipt] = await getDb(transactionDb)
-      .select({ auditId: auditLog.id, shortcode: table.shortcode })
-      .from(auditLog)
-      .innerJoin(table, eq(auditLog.entityId, table.id))
-      .where(
-        and(
-          inArray(auditLog.id, auditIds),
-          eq(auditLog.entityKind, entity),
-          eq(auditLog.channel, "caldav"),
-          eq(table.shortcode, result.shortcode),
-        ),
-      );
+    const [receipt] =
+      auditIds.length === 0
+        ? []
+        : await getDb(transactionDb)
+            .select({ auditId: auditLog.id, shortcode: table.shortcode })
+            .from(auditLog)
+            .innerJoin(table, eq(auditLog.entityId, table.id))
+            .where(
+              and(
+                inArray(auditLog.id, auditIds),
+                eq(auditLog.entityKind, entity),
+                eq(auditLog.channel, "caldav"),
+                eq(table.shortcode, result.shortcode),
+              ),
+            );
     // Task writers omit audit rows when no rendered fields changed. An unchanged
     // PUT needs no commit proof; creating or changing a record still requires one.
     if (!receipt && (!write.expected || auditIds.length > 0))
@@ -173,12 +176,11 @@ export async function executeCalDavWrite(
       projection = written;
     }
     // Capture after validation/fences, but before COMMIT, including caller-owned boundaries.
-    if (receipt)
+    const prepareReceipt = ports.prepareReceipt;
+    if (receipt && prepareReceipt)
       await runBeforeCommitDatabase(
         transactionDb,
-        async () => {
-          await ports.prepareReceipt?.(receipt);
-        },
+        () => prepareReceipt(receipt),
         "publication",
       );
     return { ...result, projection };
@@ -228,7 +230,6 @@ const shiftDate = (value: string, days: number) => {
   }
 };
 
-const timestamp = (value: Date) => value.toISOString();
 const readDatabase = (db: Database | DrizzleTransaction): Database =>
   isTransaction(db) ? databaseForTransaction(db) : db;
 
@@ -283,7 +284,7 @@ function mealProjection(row: MealProjectionRow): MealProjection {
     kcalLabel,
     costLabel,
     macrosLabel: macroParts.length > 0 ? macroParts.join(" · ") : null,
-    updatedAt: timestamp(row.updatedAt),
+    updatedAt: row.updatedAt.toISOString(),
   };
 }
 
@@ -380,9 +381,7 @@ async function taskProjections(
           .from(task)
           .where(and(inArray(task.id, parentIds), notDeleted(task)))
       : [],
-    topLevelIds.length
-      ? taskSubtaskCounts(readDatabase(db), topLevelIds)
-      : new Map<TaskId, { count: number; doneCount: number }>(),
+    taskSubtaskCounts(readDatabase(db), topLevelIds),
   ]);
   const memberFor = new Map(members.map((row) => [row.id, row]));
   const projectFor = new Map(projects.map((row) => [row.id, row.name]));
@@ -414,7 +413,7 @@ async function taskProjections(
         : null,
       subtaskCount: counts?.count ?? 0,
       doneSubtaskCount: counts?.doneCount ?? 0,
-      updatedAt: timestamp(row.updatedAt),
+      updatedAt: row.updatedAt.toISOString(),
     };
   });
 }
@@ -501,16 +500,6 @@ const caldavContext = (
   };
   if (hooks) context.caldavHooks = hooks;
   return context;
-};
-
-const expectedProjection = (write: CalDavWrite) => {
-  if (!write.expected)
-    throw new CalDavError(
-      412,
-      "CalDAV resource no longer exists",
-      "etag-mismatch",
-    );
-  return write.expected.projection;
 };
 
 /**
@@ -682,13 +671,11 @@ async function mutateCalDavWrite(
     return { shortcode: created.item.id };
   }
 
-  const projection = expectedProjection(write);
+  const projection = write.expected.projection;
   const component = input.kind;
   if (projection.entity === "meal") {
     const event = eventInput(write);
-    const generatedName = projection.mealType
-      ? MEAL_TYPE_LABELS[projection.mealType]
-      : "Meal";
+    const generatedName = calDavMealTitle(projection.mealType);
     const name =
       projection.name === null && event.summary === generatedName
         ? null

@@ -17,7 +17,7 @@ import { createImageFixture } from "~/server/testing/repo.fixtures";
 import { buildEntityReport } from "./index";
 
 /**
- * Every domain `<entity>.operator` inspector over a record whose optional columns are all
+ * A set of domain `<entity>.operator` inspectors over records whose optional columns are
  * NULL, parsed through the public `entityReportOut`. A raw-SQL row schema that declares a
  * nullable column non-null, or a report that emits a shape the contract refuses, fails here
  * instead of as a production 500. Synthetic only: invented names, ids and amounts.
@@ -125,26 +125,25 @@ describe("operator reports over maximally-null records", () => {
           status: "pending",
         }),
       ]);
-    const codes: ReadonlyArray<readonly [Entity, string]> = [
-      ["product", product.shortcode],
-      ["vendor", vendor.shortcode],
-      ["recipe", recipe.shortcode],
-      ["shipment", shipment.shortcode],
-      ["image", image.shortcode],
-      ["purchase", purchase.shortcode],
-      ["financialTransaction", transaction.shortcode],
-      ["sourceTransactionRecord", sourceRecord.shortcode],
-      ["shopOrder", shopOrder.shortcode],
-      ["email", email.shortcode],
+    const codes: ReadonlyArray<readonly [Entity, string, string]> = [
+      ["product", product.shortcode, "operator:images"],
+      ["vendor", vendor.shortcode, "operator:logo"],
+      ["recipe", recipe.shortcode, "operator:source"],
+      ["shipment", shipment.shortcode, "operator:carrier"],
+      ["image", image.shortcode, "operator:integrity"],
+      ["purchase", purchase.shortcode, "operator:settlement"],
+      ["financialTransaction", transaction.shortcode, "operator:account"],
+      ["sourceTransactionRecord", sourceRecord.shortcode, "operator:claim"],
+      ["shopOrder", shopOrder.shortcode, "operator:parcels"],
+      ["email", email.shortcode, "operator:pipeline"],
     ];
     return codes;
   }
 
-  it("parses every domain inspector against the public report contract", async () => {
+  it("parses sparse records through their domain inspectors", async () => {
     const codes = await seedSparseRecords();
-    for (const [entity, code] of codes) {
+    for (const [entity, code, domainBlock] of codes) {
       const report = await operatorReport(entity, code);
-      // The deep inspector ran past its live-row read rather than short-circuiting.
       const notes = report.blocks.flatMap((block) =>
         block.kind === "note" ? [block.text] : [],
       );
@@ -152,7 +151,21 @@ describe("operator reports over maximally-null records", () => {
         expect.stringMatching(/is deleted/iu),
       );
       expect(report.operator, `${entity}.operator`).toBeDefined();
+      expect(report.blocks, `${entity}.operator`).toContainEqual(
+        expect.objectContaining({ key: domainBlock }),
+      );
     }
+  });
+
+  it("parses the sparse Meal operator report without a message intake receipt", async () => {
+    const meal = await insertWithShortcode(ctx.db, "meal", {
+      date: "2026-09-13",
+    });
+    const report = await operatorReport("meal", meal.shortcode);
+    expect(report.operator).toBeDefined();
+    expect(report.blocks).toContainEqual(
+      expect.objectContaining({ key: "operator:audit" }),
+    );
   });
 
   it("reads a Product whose kind is unset", async () => {

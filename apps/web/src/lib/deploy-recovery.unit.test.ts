@@ -179,23 +179,20 @@ describe("stale asset deployment recovery", () => {
     expect(attempt.reload).not.toHaveBeenCalled();
   });
 
-  it.each(["beforeunload", "pagehide"])(
-    "cancels pending recovery when %s starts the document leaving",
-    () => {
-      const attempt = createAttempt();
-      attempt.recovery.recover(STALE_CHUNK);
+  it("cancels pending recovery when the document starts leaving", () => {
+    const attempt = createAttempt();
+    attempt.recovery.recover(STALE_CHUNK);
 
-      attempt.recovery.handleDocumentLeaving();
-      expect(attempt.recovery.recover(STALE_CHUNK)).toBe("leaving");
-      vi.advanceTimersByTime(STALE_ASSET_RECOVERY_DELAY_MS);
+    attempt.recovery.handleDocumentLeaving();
+    expect(attempt.recovery.recover(STALE_CHUNK)).toBe("leaving");
+    vi.advanceTimersByTime(STALE_ASSET_RECOVERY_DELAY_MS);
 
-      expect(attempt.reload).not.toHaveBeenCalled();
-      expect(attempt.storage.removeItem).toHaveBeenCalledWith(
-        "cubby:stale-asset-reload",
-      );
-      expect(attempt.storage.value()).toBeNull();
-    },
-  );
+    expect(attempt.reload).not.toHaveBeenCalled();
+    expect(attempt.storage.removeItem).toHaveBeenCalledWith(
+      "cubby:stale-asset-reload",
+    );
+    expect(attempt.storage.value()).toBeNull();
+  });
 
   it("reloads at most once per release, however much time passes", () => {
     const storage = createStorage();

@@ -2,7 +2,7 @@ import CubbyAppServices
 import Foundation
 
 /// What the system Live Activity says about the work in progress.
-nonisolated struct DeviceSyncLabel: Equatable, Sendable {
+nonisolated struct DeviceSyncLabel: Sendable {
     let title: String
     let subtitle: String
 

@@ -202,7 +202,7 @@ export async function readRetailerShortlist(
       description,
       "accountCode", "memberName", "lastAttemptAt", "extractionStatus", "hasDocument"
     FROM candidate_purchases
-    ORDER BY "purchaseDate" DESC NULLS LAST, "amountMinor" DESC, "purchaseShortcode" ASC
+    ORDER BY "purchaseDate" DESC NULLS LAST, candidate_purchases."amountMinor" DESC, "purchaseShortcode" ASC
   `);
 
   const sessions = new Map<
@@ -215,7 +215,6 @@ export async function readRetailerShortlist(
       ordersListUrl: string | null;
       orderEvidence: "online_account" | "receipt_only" | "not_expected" | null;
       account: RetailerShortlistOut["retailers"][number]["account"];
-      openPurchaseCount: number;
       openTotalMinor: number;
       oldestPurchaseDate: string | null;
       newestPurchaseDate: string | null;
@@ -256,13 +255,11 @@ export async function readRetailerShortlist(
       website: row.website,
       ordersListUrl: row.ordersListUrl,
       orderEvidence: row.orderEvidence,
-      openPurchaseCount: 0,
       openTotalMinor: 0,
       oldestPurchaseDate: null,
       newestPurchaseDate: null,
       purchases: [],
     };
-    group.openPurchaseCount++;
     group.openTotalMinor += amountMinor;
     if (row.purchaseDate) {
       if (
@@ -283,7 +280,7 @@ export async function readRetailerShortlist(
   const ranked = [...sessions.values()].sort((a, b) => {
     if (input.order === "open_count") {
       return (
-        b.openPurchaseCount - a.openPurchaseCount ||
+        b.purchases.length - a.purchases.length ||
         b.openTotalMinor - a.openTotalMinor ||
         a.vendorName.localeCompare(b.vendorName)
       );
@@ -299,7 +296,7 @@ export async function readRetailerShortlist(
     }
     return (
       b.openTotalMinor - a.openTotalMinor ||
-      b.openPurchaseCount - a.openPurchaseCount ||
+      b.purchases.length - a.purchases.length ||
       (b.newestPurchaseDate ?? "").localeCompare(a.newestPurchaseDate ?? "") ||
       a.vendorName.localeCompare(b.vendorName)
     );
@@ -335,7 +332,7 @@ export async function readRetailerShortlist(
       website: group.website,
       ordersListUrl: group.ordersListUrl,
       orderEvidence: group.orderEvidence,
-      openPurchaseCount: group.openPurchaseCount,
+      openPurchaseCount: group.purchases.length,
       openTotalAmount: minorToDollars(group.openTotalMinor),
       oldestPurchaseDate: group.oldestPurchaseDate,
       newestPurchaseDate: group.newestPurchaseDate,

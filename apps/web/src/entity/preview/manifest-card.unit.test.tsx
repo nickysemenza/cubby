@@ -63,6 +63,19 @@ function seedSpendingCategoryTree() {
 }
 
 function buildSyntheticExpense() {
+  const mixedAllocatedField = () => ({
+    current: {
+      assignment: { kind: "inherit" as const },
+      controls: { kind: "readonly" as const, reason: "allocated" as const },
+    },
+    result: {
+      kind: "live" as const,
+      decision: {
+        outcome: { kind: "empty" as const, reason: "mixed" as const },
+        provenance: { kind: "allocated" as const },
+      },
+    },
+  });
   return {
     id: "EXP-2K4M",
     name: "Synthetic supply split",
@@ -75,32 +88,8 @@ function buildSyntheticExpense() {
     projectId: null,
     projectName: null,
     fields: {
-      spendingCategoryId: {
-        current: {
-          assignment: { kind: "inherit" },
-          controls: { kind: "readonly", reason: "allocated" },
-        },
-        result: {
-          kind: "live",
-          decision: {
-            outcome: { kind: "empty", reason: "mixed" },
-            provenance: { kind: "allocated" },
-          },
-        },
-      },
-      projectId: {
-        current: {
-          assignment: { kind: "inherit" },
-          controls: { kind: "readonly", reason: "allocated" },
-        },
-        result: {
-          kind: "live",
-          decision: {
-            outcome: { kind: "empty", reason: "mixed" },
-            provenance: { kind: "allocated" },
-          },
-        },
-      },
+      spendingCategoryId: mixedAllocatedField(),
+      projectId: mixedAllocatedField(),
     },
     spendingCategoryAllocations: [
       {
@@ -243,16 +232,17 @@ describe("Tight Ledger hover preview", () => {
   });
 
   it("keeps hierarchy parent text visible in default and mixed EntityPill hosts while eliding it in strip host", () => {
+    const pill = (
+      <EntityPill
+        entity="spendingCategory"
+        id="SPC-3K9P"
+        name="Tune-up"
+        parent="Mobility / Vehicle"
+        displayImage={null}
+      />
+    );
     const { rerender } = render(
-      <RecordPillHost host="default">
-        <EntityPill
-          entity="spendingCategory"
-          id="SPC-3K9P"
-          name="Tune-up"
-          parent="Mobility / Vehicle"
-          displayImage={null}
-        />
-      </RecordPillHost>,
+      <RecordPillHost host="default">{pill}</RecordPillHost>,
     );
 
     expect(screen.getByText("Tune-up")).toBeVisible();
@@ -261,31 +251,11 @@ describe("Tight Ledger hover preview", () => {
       screen.getByText("Tune-up").closest("[data-entity-pill]"),
     ).toHaveAttribute("title", "Mobility / Vehicle / Tune-up");
 
-    rerender(
-      <RecordPillHost host="mixed">
-        <EntityPill
-          entity="spendingCategory"
-          id="SPC-3K9P"
-          name="Tune-up"
-          parent="Mobility / Vehicle"
-          displayImage={null}
-        />
-      </RecordPillHost>,
-    );
+    rerender(<RecordPillHost host="mixed">{pill}</RecordPillHost>);
 
     expect(screen.getByText("Mobility / Vehicle")).toBeVisible();
 
-    rerender(
-      <RecordPillHost host="strip">
-        <EntityPill
-          entity="spendingCategory"
-          id="SPC-3K9P"
-          name="Tune-up"
-          parent="Mobility / Vehicle"
-          displayImage={null}
-        />
-      </RecordPillHost>,
-    );
+    rerender(<RecordPillHost host="strip">{pill}</RecordPillHost>);
 
     expect(screen.getByText("Tune-up")).toBeVisible();
     expect(screen.queryByText("Mobility / Vehicle")).toBeNull();

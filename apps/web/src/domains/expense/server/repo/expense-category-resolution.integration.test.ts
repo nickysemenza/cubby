@@ -58,6 +58,19 @@ const categoryPlanNode = z.object({
   },
 });
 
+const categoryPlan = z.array(z.object({ Plan: categoryPlanNode }));
+
+function visitCategoryPlan(
+  rows: readonly Record<string, unknown>[],
+  inspect: (node: z.infer<typeof categoryPlanNode>) => void,
+) {
+  const visit = (node: z.infer<typeof categoryPlanNode>) => {
+    inspect(node);
+    node.Plans?.forEach(visit);
+  };
+  visit(categoryPlan.parse(rows[0]?.["QUERY PLAN"])[0]!.Plan);
+}
+
 // Real SQL regressions: mixed retailer purchases must not flatten Product
 // classifications, blocked ancestors must remain unknown, and restaurant
 // context must classify Food without classifying unrelated merchandise. Bulk
@@ -279,16 +292,11 @@ describe("Expense category resolution", () => {
       SELECT ${effectiveExpenseSpendingCategorySql("e")} AS category FROM "Expense" e`,
       "objects",
     );
-    const plan = z
-      .array(z.object({ Plan: categoryPlanNode }))
-      .parse(result[0]?.["QUERY PLAN"])[0]!.Plan;
     let catalogLookups = 0;
-    const inspect = (node: z.infer<typeof categoryPlanNode>) => {
+    visitCategoryPlan(result, (node) => {
       if (node["Relation Name"] === "SpendingCategory")
         catalogLookups += node["Actual Loops"] ?? 0;
-      node.Plans?.forEach(inspect);
-    };
-    inspect(plan);
+    });
     // The four candidate catalog checks validate overrides and inherited IDs;
     // scalar reads must not also load labels and fallback provenance.
     expect(catalogLookups).toBeLessThanOrEqual(4);
@@ -347,12 +355,9 @@ describe("Expense category resolution", () => {
       sql`EXPLAIN (ANALYZE, FORMAT JSON) ${allocation}`,
       "objects",
     );
-    const plan = z
-      .array(z.object({ Plan: categoryPlanNode }))
-      .parse(result[0]?.["QUERY PLAN"])[0]!.Plan;
     let taxonomyScans = 0;
     let categoryLookups = 0;
-    const inspect = (node: z.infer<typeof categoryPlanNode>) => {
+    visitCategoryPlan(result, (node) => {
       if (node["Relation Name"] === "ProductCategory")
         taxonomyScans += node["Actual Loops"] ?? 0;
       // Output labels may use indexed per-share reads; the four validation
@@ -368,20 +373,21 @@ describe("Expense category resolution", () => {
       ) {
         categoryLookups += node["Actual Loops"] ?? 0;
       }
-      node.Plans?.forEach(inspect);
-    };
-    inspect(plan);
+    });
     expect(taxonomyScans).toBeLessThanOrEqual(8);
     expect(categoryLookups).toBeLessThanOrEqual(12);
     const stored = await unwrapDb(ctx.db).execute(allocation, "objects");
-    expect(stored).toHaveLength(ids.length);
+    const byExpense = (left: readonly unknown[], right: readonly unknown[]) =>
+      String(left[0]).localeCompare(String(right[0]));
+    const expectedPairs = (categoryId: string) =>
+      ids
+        .map((id) => [id, id === otherLine.id ? f.electronics.id : categoryId])
+        .sort(byExpense);
     expect(
-      stored.every(
-        (row) =>
-          row.spendingCategoryId ===
-          (row.expenseId === otherLine.id ? f.electronics.id : f.clothing.id),
-      ),
-    ).toBe(true);
+      stored
+        .map((row) => [row.expenseId, row.spendingCategoryId])
+        .sort(byExpense),
+    ).toEqual(expectedPairs(f.clothing.id));
     const preview = await unwrapDb(ctx.db).execute(
       expenseSpendingAllocationSql(ids, {
         productCategories: [
@@ -395,14 +401,11 @@ describe("Expense category resolution", () => {
       }),
       "objects",
     );
-    expect(preview).toHaveLength(ids.length);
     expect(
-      preview.every(
-        (row) =>
-          row.spendingCategoryId ===
-          (row.expenseId === otherLine.id ? f.electronics.id : f.gifts.id),
-      ),
-    ).toBe(true);
+      preview
+        .map((row) => [row.expenseId, row.spendingCategoryId])
+        .sort(byExpense),
+    ).toEqual(expectedPairs(f.gifts.id));
   });
 
   it("does not inherit Purchase category or trade for an unresolved receipt role", async () => {

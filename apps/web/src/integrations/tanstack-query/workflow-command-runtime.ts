@@ -1,10 +1,6 @@
 import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
-import type { WorkflowCommandRequest } from "@cubby/schemas/workflow-command";
-import type { z } from "zod";
-type WorkflowCommandResult = z.output<z.ZodUnknown>;
 
 import { OPERATIONS } from "~/lib/generated/operation-registry.gen";
-import { parseOperationInput } from "~/lib/operation-error";
 import type { OperationRegistry } from "~/lib/operation-registry-types";
 
 import type { MutationDescriptor } from "./operation-catalog";
@@ -37,13 +33,5 @@ export async function workflowCommandOptions(operation: string) {
   return {
     ...mutation.mutationOptions(),
     command,
-    mutationFn: async (
-      body: WorkflowCommandRequest["body"],
-    ): Promise<WorkflowCommandResult> =>
-      mutation.call(
-        parseOperationInput(operation, () =>
-          mutation.definition.input.parse(body),
-        ),
-      ),
   };
 }

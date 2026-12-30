@@ -7,12 +7,14 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "vite-plus/test";
 import {
   generatedHeader,
   removeExtraArtifacts,
+  tsModule,
   writeArtifacts,
 } from "./artifacts.ts";
 
@@ -111,4 +113,32 @@ test("publishing repairs missing and edited files and leaves the rest untouched"
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("root pruning preserves the claimed generated file", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cubby-artifact-root-"));
+  try {
+    const source = generatedHeader + "export const current = true;\n";
+    await writeArtifacts(root, [
+      { relativePath: "current.gen.ts", source },
+      { relativePath: "retired.gen.ts", source },
+    ]);
+    assert.deepEqual(
+      await removeExtraArtifacts(root, [{ relativePath: "./current.gen.ts" }]),
+      ["retired.gen.ts"],
+    );
+    assert.equal(await readFile(join(root, "current.gen.ts"), "utf8"), source);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a data module preserves an own __proto__ key", async () => {
+  const value = { ["__proto__"]: { synthetic: true } };
+  const source = tsModule({ consts: [{ name: "fixture", value }] });
+  const { fixture } = await import(
+    `data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(source))}`
+  );
+  assert.deepEqual(fixture, value);
+  assert.equal(Object.getPrototypeOf(fixture), Object.prototype);
 });

@@ -22,7 +22,6 @@ export function normalizeRuleText(value: string): string {
 
 const CLUSTER_SLUG_MAX = 60;
 
-/** `normalizeRuleText` as a dash slug capped at 60 characters. */
 function normalizeClusterSlug(value: string): string {
   const slug = normalizeRuleText(value)
     .replaceAll(" ", "-")
@@ -44,7 +43,7 @@ export function financeClusterKey(input: {
   return `finance:${account}:${normalizeClusterSlug(input.descriptor)}:${input.direction}`;
 }
 
-/** Inputs longer than this never reach a regex, bounding backtracking cost. */
+/** Only this prefix of the input reaches the regex engine. */
 const REGEX_INPUT_MAX = 512;
 const REGEX_PATTERN_MAX = 200;
 /** Nested quantifiers such as `(a+)+` or `(a*)*{` are refused outright. */
@@ -62,7 +61,6 @@ function compileRulePattern(pattern: string): RegExp | null {
       compiled = new RegExp(pattern, "i");
     } catch {
       // SILENT: an invalid member/AI pattern compiles to null and never matches.
-      compiled = null;
     }
   }
   if (regexCache.size > 500) regexCache.clear();
@@ -125,15 +123,6 @@ function byPriorityThenCreated<T extends StandingRuleRecord>(
 
 type FinanceRule = StandingRuleRecord & { match: FinanceRuleMatch };
 
-function isActiveFinanceRule(rule: StandingRuleRecord): rule is FinanceRule {
-  return (
-    rule.status === "active" &&
-    rule.domain === "finance" &&
-    rule.match.domain === "finance" &&
-    rule.outcome.domain === "finance"
-  );
-}
-
 export type FinanceRuleCandidate = {
   accountId?: string | null;
   accountKind?: string | null;
@@ -167,15 +156,23 @@ function financeRuleMatches(
 }
 
 /**
- * The winning active finance rule for one statement record, or null. Rules
- * sort by `priority` ascending, then specificity, then `createdAt` ascending.
+ * The winning active finance rule for one statement record, or null. Preview
+ * can explicitly request proposed rules. Rules sort by priority, specificity,
+ * then creation date.
  */
 export function matchFinanceStandingRule(
   rules: readonly StandingRuleRecord[],
   candidate: FinanceRuleCandidate,
+  status: "active" | "proposed" = "active",
 ): StandingRuleRecord | null {
   const ordered = rules
-    .filter(isActiveFinanceRule)
+    .filter(
+      (rule): rule is FinanceRule =>
+        rule.status === status &&
+        rule.domain === "finance" &&
+        rule.match.domain === "finance" &&
+        rule.outcome.domain === "finance",
+    )
     .sort(byPriorityThenCreated((rule) => financeSpecificityRank(rule.match)));
   return (
     ordered.find((rule) => financeRuleMatches(rule.match, candidate)) ?? null

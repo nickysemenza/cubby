@@ -93,6 +93,7 @@ import { ReceiptIcon } from "~/ui/icons/receipt.gen";
 import { RefundIcon } from "~/ui/icons/refund.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
   // oxlint-disable-next-line cubby/no-raw-table-primitive -- clickable category rows with stopPropagation drill/inspect controls
@@ -1493,8 +1494,7 @@ export function SpendingWorkbench({
                 dateTo={dateTo}
                 categoryTableLens={categoryTableLens}
                 onCategoryTableLensChange={setCategoryTableLens}
-                categoryMatrixData={categoryMatrixQuery.data}
-                categoryMatrixLoading={categoryMatrixQuery.isLoading}
+                categoryMatrixQuery={categoryMatrixQuery}
                 categoryFilters={categoryFilters}
                 scopeLabel={attributionLabel}
                 categorySeries={categorySeries}
@@ -1551,8 +1551,7 @@ export function SpendingWorkbench({
                   title={`Vendor × ${role === "funder" ? "Funder" : "Attribution"} matrix`}
                   subtitle="Top vendors broken down by party · click any cell to inspect expenses below"
                   rowLabel="Vendor"
-                  data={vendorMatrixQuery.data}
-                  isLoading={vendorMatrixQuery.isLoading}
+                  query={vendorMatrixQuery}
                   parties={parties}
                   selectedParties={selectedParties}
                   effectiveHouseholdSplit={effectiveHouseholdSplit}
@@ -1593,8 +1592,7 @@ export function SpendingWorkbench({
                   title={`Project × ${role === "funder" ? "Funder" : "Attribution"} matrix`}
                   subtitle="Allocated project spend broken down by party · click any cell to inspect expenses below"
                   rowLabel="Project"
-                  data={projectMatrixQuery.data}
-                  isLoading={projectMatrixQuery.isLoading}
+                  query={projectMatrixQuery}
                   parties={parties}
                   selectedParties={selectedParties}
                   effectiveHouseholdSplit={effectiveHouseholdSplit}
@@ -1674,11 +1672,19 @@ function AttributionMatrixWithSlice({
   requestFilters,
   scopeLabel,
   onInspectInDrawer,
+  query,
   ...matrixProps
 }: Omit<
   ComponentProps<typeof SpendingAttributionMatrix>,
-  "onInspectSeries" | "selectedSeriesKey"
+  "onInspectSeries" | "selectedSeriesKey" | "data" | "isLoading"
 > & {
+  query: {
+    data: PlotQueryOutput | undefined;
+    isLoading: boolean;
+    isError: boolean;
+    error: unknown;
+    refetch: () => unknown;
+  };
   scopeKey: string;
   requestFilters: PlotSeriesRequest["filters"];
   scopeLabel?: string;
@@ -1717,12 +1723,17 @@ function AttributionMatrixWithSlice({
     });
   };
 
-  const queryData = matrixProps.data;
+  if (query.isError) {
+    return <QueryError query={query} title={matrixProps.title} />;
+  }
+  const queryData = query.data;
 
   return (
     <Stack gap="sm">
       <SpendingAttributionMatrix
         {...matrixProps}
+        data={queryData}
+        isLoading={query.isLoading}
         onInspectSeries={handleSelect}
         selectedSeriesKey={activeSelection?.series.id ?? null}
       />
@@ -1770,8 +1781,7 @@ function SpendingCategoriesTab({
   dateTo,
   categoryTableLens,
   onCategoryTableLensChange,
-  categoryMatrixData,
-  categoryMatrixLoading,
+  categoryMatrixQuery,
   categoryFilters,
   scopeLabel,
   categorySeries,
@@ -1810,8 +1820,9 @@ function SpendingCategoriesTab({
   dateTo: string;
   categoryTableLens: "matrix" | "trend";
   onCategoryTableLensChange: (lens: "matrix" | "trend") => void;
-  categoryMatrixData: PlotQueryOutput | undefined;
-  categoryMatrixLoading: boolean;
+  categoryMatrixQuery: ComponentProps<
+    typeof AttributionMatrixWithSlice
+  >["query"];
   categoryFilters: PlotSeriesRequest["filters"];
   scopeLabel?: string;
   categorySeries: readonly PlotSeriesOut[];
@@ -1891,6 +1902,7 @@ function SpendingCategoriesTab({
         />
       ) : null}
 
+      <div>{lensControl}</div>
       {categoryTableLens === "matrix" ? (
         <AttributionMatrixWithSlice
           scopeKey={matrixScopeKey}
@@ -1907,13 +1919,11 @@ function SpendingCategoriesTab({
               : "Click any party cell to inspect expenses below · click a category to drill into subcategories"
           }
           rowLabel={parentCode ? "Subcategory" : "Category"}
-          data={categoryMatrixData}
-          isLoading={categoryMatrixLoading}
+          query={categoryMatrixQuery}
           parties={parties}
           selectedParties={selectedParties}
           effectiveHouseholdSplit={effectiveHouseholdSplit}
           authoritativePartyTotals={authoritativePartyTotals}
-          headerExtra={lensControl}
           canDrillRow={canDrill}
           onDrillRow={onDrill}
           onInspectInDrawer={onInspectMatrix}
@@ -1930,7 +1940,6 @@ function SpendingCategoriesTab({
           canDrill={canDrill}
           onDrill={onDrill}
           onInspect={onInspectCategory}
-          lensControl={lensControl}
         />
       ) : null}
 
@@ -2637,7 +2646,6 @@ function SpendingCategoryTable({
   canDrill,
   onDrill,
   onInspect,
-  lensControl,
 }: {
   series: readonly PlotSeriesOut[];
   buckets: readonly PlotBucket[];
@@ -2648,7 +2656,6 @@ function SpendingCategoryTable({
   canDrill: (s: PlotSeriesOut) => boolean;
   onDrill: (s: PlotSeriesOut) => void;
   onInspect: (s: PlotSeriesOut) => void;
-  lensControl?: ReactNode;
 }) {
   const tokens = useChartTokens();
   const periods = useMemo(() => buckets.map((b) => b.key), [buckets]);
@@ -2710,7 +2717,6 @@ function SpendingCategoryTable({
           </p>
         </div>
         <Row gap="xs" align="center" className="flex-wrap">
-          {lensControl}
           {bucket ? (
             <Badge
               variant="secondary"

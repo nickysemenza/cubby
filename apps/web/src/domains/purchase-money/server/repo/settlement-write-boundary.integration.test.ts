@@ -2,11 +2,16 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { buildActorContext } from "@cubby/schemas/context";
 import { financialBookingInput } from "@cubby/schemas/financial-booking";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type LedgerPartyId,
+  type FinancialAccountId,
+} from "@cubby/schemas/identifiers";
 import { plotExpenseRowsOutputSchema } from "@cubby/schemas/plot";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, like } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -28,7 +33,10 @@ import { loadExpenseAllocations } from "~/domains/household-contribution/server/
 import { householdContributionLedger } from "~/domains/household-contribution/server/repo/reports";
 import { createLedgerTransfer } from "~/domains/ledger-transfer/server/repo/ledger-transfer";
 import { executePlotExpenseRows } from "~/domains/plot/server/expense-rows";
-import { orderObservationFactKeys } from "~/domains/purchase-money/server/policy/payment-keys";
+import {
+  orderEventKey,
+  orderObservationFactKeys,
+} from "~/domains/purchase-money/server/policy/payment-keys";
 import {
   deletePurchases,
   readPurchaseById,
@@ -74,6 +82,45 @@ import * as settleOrderEvidenceModule from "./settle-order-evidence";
 const sha256 = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 
+async function memberVendorVisa(
+  ctx: ReturnType<typeof withTestDb>,
+  memberName: string,
+  vendorName: string,
+  cardName: string,
+) {
+  const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+    name: memberName,
+    kind: "member",
+    userId: ctx.actor.userId,
+  });
+  const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+    name: vendorName,
+  });
+  const card = await insertFieldsFixture(ctx.db, "financialAccount", {
+    name: cardName,
+    identity: { kind: "credit_card", network: "visa" },
+    ledgerPartyId: member.id,
+  });
+  return { member, vendor, card };
+}
+
+function cardWithNumber(
+  db: ReturnType<typeof withTestDb>["db"],
+  ledgerPartyId: LedgerPartyId,
+  name: string,
+  network: "visa" | "mastercard" | "amex",
+  last4: string,
+) {
+  return insertFieldsFixture(db, "financialAccount", {
+    name,
+    identity: { kind: "credit_card", network },
+    ledgerPartyId,
+    cardNumbers: [
+      { last4, kind: "primary", validFrom: null, validTo: null, note: null },
+    ],
+  });
+}
+
 describe("settlement write-boundary parity (commitSettlementAllocations & commitFinancialBooking)", () => {
   const ctx = withTestDb();
 
@@ -87,19 +134,12 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
     const db = getDb(ctx.db);
     const fxDate = "2026-08-12";
     const postDate = "2026-08-13";
-    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
-      name: "Synthetic FX Member",
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
-    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Euro Studio",
-    });
-    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
-      name: "Synthetic Travel Card",
-      identity: { kind: "credit_card", network: "visa" },
-      ledgerPartyId: member.id,
-    });
+    const { member, vendor, card } = await memberVendorVisa(
+      ctx,
+      "Synthetic FX Member",
+      "Synthetic Euro Studio",
+      "Synthetic Travel Card",
+    );
 
     await db
       .insert(exchangeRate)
@@ -191,7 +231,6 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
     expect(booked.purchaseId).toBe(foreignPurchase.shortcode);
     expect(booked.replayed).toBe(false);
 
-    // 1. Exact bigint minor-unit allocation written.
     const allocs = await db
       .select()
       .from(financialTransactionAllocation)
@@ -284,48 +323,27 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Hardware Co",
     });
-    const cardA = await insertFieldsFixture(ctx.db, "financialAccount", {
-      name: "Synthetic Alpha Card",
-      identity: { kind: "credit_card", network: "visa" },
-      ledgerPartyId: memberA.id,
-      cardNumbers: [
-        {
-          last4: "1111",
-          kind: "primary",
-          validFrom: null,
-          validTo: null,
-          note: null,
-        },
-      ],
-    });
-    const cardB = await insertFieldsFixture(ctx.db, "financialAccount", {
-      name: "Synthetic Beta Card",
-      identity: { kind: "credit_card", network: "mastercard" },
-      ledgerPartyId: memberB.id,
-      cardNumbers: [
-        {
-          last4: "2222",
-          kind: "primary",
-          validFrom: null,
-          validTo: null,
-          note: null,
-        },
-      ],
-    });
-    const cardA2 = await insertFieldsFixture(ctx.db, "financialAccount", {
-      name: "Synthetic Alpha Backup Card",
-      identity: { kind: "credit_card", network: "amex" },
-      ledgerPartyId: memberA.id,
-      cardNumbers: [
-        {
-          last4: "3333",
-          kind: "primary",
-          validFrom: null,
-          validTo: null,
-          note: null,
-        },
-      ],
-    });
+    const cardA = await cardWithNumber(
+      ctx.db,
+      memberA.id,
+      "Synthetic Alpha Card",
+      "visa",
+      "1111",
+    );
+    const cardB = await cardWithNumber(
+      ctx.db,
+      memberB.id,
+      "Synthetic Beta Card",
+      "mastercard",
+      "2222",
+    );
+    const cardA2 = await cardWithNumber(
+      ctx.db,
+      memberA.id,
+      "Synthetic Alpha Backup Card",
+      "amex",
+      "3333",
+    );
 
     // 1. Deleted Purchase refused by assertPurchasesLive (PURCHASE_NOT_FOUND).
     const deletedPurchase = await createPurchaseEventRecord(
@@ -470,19 +488,13 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
 
   it("refuses unexpected pre-existing splits, preserves allocation IDs on in-place updates, and supports empty sets and valid mixed-sign income splits", async () => {
     const db = getDb(ctx.db);
-    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
-      name: "Synthetic Split Member",
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
-    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Split Supply",
-    });
-    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
-      name: "Synthetic Split Card",
-      identity: { kind: "credit_card", network: "visa" },
-      ledgerPartyId: member.id,
-    });
+    const { member, vendor, card } = await memberVendorVisa(
+      ctx,
+      "Synthetic Split Member",
+      "Synthetic Split Supply",
+      "Synthetic Split Card",
+    );
+
     const [p1, p2] = await createPurchaseEventRecords(
       ctx.db,
       "purchase",
@@ -660,8 +672,7 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
       ]),
     );
 
-    // Post-settleOrderEvidence reload in commitFinancialBooking preserves allocation ID
-    // and upgrades confirmsMerchant from false -> true with normalized audit.
+    // Booking upgrades the existing allocation in place and audits the merchant confirmation.
     const bistroVendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Post-Settle Cafe",
     });
@@ -770,19 +781,13 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
   });
 
   it("keeps explicit reviewed confirmsMerchant authority distinct from automated resolveAllocationConfirmsMerchant policy", async () => {
-    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
-      name: "Synthetic Bakery Member",
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
-    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Artisan Bakery",
-    });
-    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
-      name: "Synthetic Bakery Card",
-      identity: { kind: "credit_card", network: "visa" },
-      ledgerPartyId: member.id,
-    });
+    const { member, vendor, card } = await memberVendorVisa(
+      ctx,
+      "Synthetic Bakery Member",
+      "Synthetic Artisan Bakery",
+      "Synthetic Bakery Card",
+    );
+
     const unmatchedDescriptor = "SYNTHETIC GATEWAY 9912";
 
     // Automated policy refuses confirmsMerchant: true on unmatched merchant text.
@@ -883,21 +888,15 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
     });
   });
 
-  it("acquires exclusive money lock before row locks and triggers production financial-booking assertBefore when settleOrderEvidence introduces a split", async () => {
+  it("refuses allocation writes inside a shared money scope and rolls back booking when order settlement introduces a split", async () => {
     const db = getDb(ctx.db);
-    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
-      name: "Synthetic Lock Member",
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
-    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Lock Vendor",
-    });
-    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
-      name: "Synthetic Lock Card",
-      identity: { kind: "credit_card", network: "visa" },
-      ledgerPartyId: member.id,
-    });
+    const { member, vendor, card } = await memberVendorVisa(
+      ctx,
+      "Synthetic Lock Member",
+      "Synthetic Lock Vendor",
+      "Synthetic Lock Card",
+    );
+
     const [targetPurchase, siblingPurchase] = await createPurchaseEventRecords(
       ctx.db,
       "purchase",
@@ -926,8 +925,7 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
       merchant: vendor.name,
     });
 
-    // 1. Money lock ordering: calling commitSettlementAllocations inside a shared
-    // money scope rejects immediately with MoneyLockUpgradeError BEFORE taking row locks.
+    // A shared money scope cannot upgrade to the exclusive lock.
     await expect(
       withMoneyScope(ctx.db, [`purchase:${targetPurchase!.id}`], (scopedDb) =>
         commitSettlementAllocations(
@@ -1070,22 +1068,15 @@ describe("command recovery, replay idempotency, and dependency-tested undo", () 
 
   it("replays lost-acknowledgement financialTransaction.commitBooking idempotently, rejects conflicting attempt IDs, and restores Expense/Purchase state on reversal", async () => {
     const db = getDb(ctx.db);
-    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
-      name: "Synthetic Recovery Member",
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
+    const { member, vendor, card } = await memberVendorVisa(
+      ctx,
+      "Synthetic Recovery Member",
+      "Synthetic Recovery Vendor",
+      "Synthetic Recovery Card",
+    );
     const recipient = await createRepoEntity(ctx, "ledgerParty", {
       name: "Synthetic Transfer Recipient",
       kind: "guest",
-    });
-    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Recovery Vendor",
-    });
-    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
-      name: "Synthetic Recovery Card",
-      identity: { kind: "credit_card", network: "visa" },
-      ledgerPartyId: member.id,
     });
     const tx1 = await seedBankTransaction(ctx.db, {
       accountId: card.id,
@@ -1120,32 +1111,24 @@ describe("command recovery, replay idempotency, and dependency-tested undo", () 
     );
 
     const attemptId = "synthetic-booking-attempt-001";
-    const first = await recordSessionOperation(
-      ctx.db,
-      ctx.actor,
-      {
-        operation: "financialTransaction.commitBooking",
-        operationId: attemptId,
-        input: review1,
-        external: false,
-      },
-      (database) => commitFinancialBooking(database, review1, ctx.actor),
-    );
+    const submit = (review: typeof review1) =>
+      recordSessionOperation(
+        ctx.db,
+        ctx.actor,
+        {
+          operation: "financialTransaction.commitBooking",
+          operationId: attemptId,
+          input: review,
+          external: false,
+        },
+        (database) => commitFinancialBooking(database, review, ctx.actor),
+      );
+    const first = await submit(review1);
     expect(first.replayed).toBe(false);
     expect(first.expenseId).not.toBeNull();
 
     // Lost-acknowledgement retry with identical operationId + payload returns original receipt with zero duplicates.
-    const retried = await recordSessionOperation(
-      ctx.db,
-      ctx.actor,
-      {
-        operation: "financialTransaction.commitBooking",
-        operationId: attemptId,
-        input: review1,
-        external: false,
-      },
-      (database) => commitFinancialBooking(database, review1, ctx.actor),
-    );
+    const retried = await submit(review1);
     expect(retried).toEqual(first);
 
     // Direct booking replay also idempotently returns the saved receipt without duplicating allocations/expenses.
@@ -1180,19 +1163,9 @@ describe("command recovery, replay idempotency, and dependency-tested undo", () 
     expect(expenses).toHaveLength(1);
 
     // Reusing the same attemptId with a conflicting payload is rejected.
-    await expect(
-      recordSessionOperation(
-        ctx.db,
-        ctx.actor,
-        {
-          operation: "financialTransaction.commitBooking",
-          operationId: attemptId,
-          input: review2,
-          external: false,
-        },
-        (database) => commitFinancialBooking(database, review2, ctx.actor),
-      ),
-    ).rejects.toMatchObject({ reason: "RUN_OPERATION_REPLAY_CONFLICT" });
+    await expect(submit(review2)).rejects.toMatchObject({
+      reason: "RUN_OPERATION_REPLAY_CONFLICT",
+    });
 
     // Booking reversal via commitFinancialBookingCorrection (convert_to_transfer):
     // retires the booking Expense, clears the settlement allocation, converts the
@@ -1371,36 +1344,60 @@ describe("command recovery, replay idempotency, and dependency-tested undo", () 
 describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix", () => {
   const ctx = withTestDb();
 
-  const plotCtx = () =>
-    ({
-      db: ctx.db,
-      actorContext: ctx.actor,
-    }) as AuthenticatedOperationContext;
+  const readSpending = (
+    dateFrom: string,
+    dateTo: string,
+    mode: "contributions" | "expenses",
+  ) =>
+    executePlotExpenseRows(
+      { db: ctx.db, actorContext: ctx.actor } as AuthenticatedOperationContext,
+      {
+        metric: "expense.spending_net",
+        dateFrom,
+        dateTo,
+        mode,
+        page: 1,
+        pageSize: 100,
+        sortBy: "date",
+        sortDirection: "desc",
+      },
+    ).then((out) => plotExpenseRowsOutputSchema.parse(out));
 
   const readSpendingCents = async (dateFrom: string, dateTo: string) => {
     const [contributions, expenses] = await Promise.all([
-      executePlotExpenseRows(plotCtx(), {
-        metric: "expense.spending_net",
-        dateFrom,
-        dateTo,
-        mode: "contributions",
-        page: 1,
-        pageSize: 100,
-        sortBy: "date",
-        sortDirection: "desc",
-      }).then((out) => plotExpenseRowsOutputSchema.parse(out)),
-      executePlotExpenseRows(plotCtx(), {
-        metric: "expense.spending_net",
-        dateFrom,
-        dateTo,
-        mode: "expenses",
-        page: 1,
-        pageSize: 100,
-        sortBy: "date",
-        sortDirection: "desc",
-      }).then((out) => plotExpenseRowsOutputSchema.parse(out)),
+      readSpending(dateFrom, dateTo, "contributions"),
+      readSpending(dateFrom, dateTo, "expenses"),
     ]);
     return { contributions, expenses };
+  };
+
+  const bookMarketCharge = async (
+    accountId: FinancialAccountId,
+    vendorCode: string,
+    grocer: string,
+    orderDate: string,
+    postDate: string,
+  ) => {
+    const bankCharge = await seedBankTransaction(ctx.db, {
+      accountId: accountId,
+      merchant: grocer,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: orderDate,
+      postedDate: postDate,
+      amount: 4450n,
+    });
+    return commitFinancialBooking(
+      ctx.db,
+      await previewFinancialBooking(
+        ctx.db,
+        financialBookingInput.parse({
+          transactionId: bankCharge.shortcode,
+          vendorId: vendorCode,
+        }),
+      ),
+      ctx.actor,
+    );
   };
 
   it("#5355: converges estimate -> bank posting -> final receipt into one exact spend contribution with clean contribution readback", async () => {
@@ -1418,20 +1415,13 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: grocer,
     });
-    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
-      name: "Synthetic Market Card",
-      identity: { kind: "credit_card", network: "amex" },
-      ledgerPartyId: member.id,
-      cardNumbers: [
-        {
-          last4: "4455",
-          kind: "primary",
-          validFrom: null,
-          validTo: null,
-          note: null,
-        },
-      ],
-    });
+    const card = await cardWithNumber(
+      ctx.db,
+      member.id,
+      "Synthetic Market Card",
+      "amex",
+      "4455",
+    );
 
     // 1. Estimated order confirmation arrives ($42.00 estimate).
     const estimatePurchase = await createPurchaseEventRecord(
@@ -1521,25 +1511,12 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
     });
 
     // 2. Bank posting arrives for final weighted amount ($44.50) and is booked as a bank lump.
-    const bankCharge = await seedBankTransaction(ctx.db, {
-      accountId: card.id,
-      merchant: grocer,
-      kind: "purchase",
-      status: "posted",
-      transactionDate: orderDate,
-      postedDate: postDate,
-      amount: 4450n,
-    });
-    const lumpBooking = await commitFinancialBooking(
-      ctx.db,
-      await previewFinancialBooking(
-        ctx.db,
-        financialBookingInput.parse({
-          transactionId: bankCharge.shortcode,
-          vendorId: vendor.shortcode,
-        }),
-      ),
-      ctx.actor,
+    const lumpBooking = await bookMarketCharge(
+      card.id,
+      vendor.shortcode,
+      grocer,
+      orderDate,
+      postDate,
     );
     expect(lumpBooking.purchaseId).not.toBe(estimatePurchase.shortcode);
 
@@ -1906,20 +1883,13 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: merchant,
     });
-    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
-      name: "Synthetic Primary Card",
-      identity: { kind: "credit_card", network: "visa" },
-      ledgerPartyId: member.id,
-      cardNumbers: [
-        {
-          last4: "7788",
-          kind: "primary",
-          validFrom: null,
-          validTo: null,
-          note: null,
-        },
-      ],
-    });
+    const card = await cardWithNumber(
+      ctx.db,
+      member.id,
+      "Synthetic Primary Card",
+      "visa",
+      "7788",
+    );
     const storedValue = await insertFieldsFixture(ctx.db, "financialAccount", {
       name: "Synthetic Store Credit",
       identity: { kind: "stored_value" },
@@ -2053,7 +2023,6 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
       { kind: "order", observationId: svObsId },
       { actor: ctx.actor },
     );
-    expect(svEnriched.kind).toBe("enriched_bank_purchase");
     if (svEnriched.kind !== "enriched_bank_purchase") {
       throw new Error(
         "Expected enriched_bank_purchase for stored_value + card",
@@ -2088,91 +2057,114 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
     ).toBe(90);
 
     // Part B: #5431 multi-charge card fold (2 bank lumps $55 + $35 = $90) + dependency-tested undo.
-    const leg1 = await seedVerifiedLeg({
-      accountId: card.id,
-      amountMinor: 5500n,
-      txDate: "2026-12-10",
-      providerId: "syn-5431-multi-1",
-      rawDescription: `${merchant} LEG 1`,
-    });
-    const leg2 = await seedVerifiedLeg({
-      accountId: card.id,
-      amountMinor: 3500n,
-      txDate: "2026-12-10",
-      providerId: "syn-5431-multi-2",
-      rawDescription: `${merchant} LEG 2`,
-    });
-    const lump1 = await reconcilePurchaseOrder(
-      ctx.db,
-      { kind: "transaction", transactionId: leg1.id },
-      { actor: ctx.actor },
-    );
-    const lump2 = await reconcilePurchaseOrder(
-      ctx.db,
-      { kind: "transaction", transactionId: leg2.id },
-      { actor: ctx.actor },
-    );
-    expect(lump1.kind).toBe("created_from_transaction");
-    expect(lump2.kind).toBe("created_from_transaction");
-
-    const multiObsId = randomUUID();
-    const multiObs = {
-      id: multiObsId,
-      vendorId: vendor.id,
-      orderKey: "SYN-5431-MULTI-CARD-1",
-      purchaseId: null,
-      sourceKind: "vendor_export" as const,
-      sourceExternalKey: "synthetic:5431-multi-card",
-      sourceClaimId: null,
-      ledgerPartyId: member.id,
-      extraction: {
-        status: "ready" as const,
-        candidate: {
-          orderId: "SYN-5431-MULTI-CARD-1",
-          merchant,
-          orderedAt: "2026-12-10",
-          currency: "USD",
-          sourceEvent: "confirmation" as const,
-          printedGrandTotal: 90,
-          lines: [
-            { title: "Synthetic luggage A", amount: 55, lineKind: "principal" },
-            { title: "Synthetic luggage B", amount: 35, lineKind: "principal" },
-          ],
-          payments: [
-            {
-              amount: 55,
-              tender: "card",
-              cardLastFour: "7788",
-              chargedAt: "2026-12-10T12:00:00.000Z",
-              description: "Leg 1",
-            },
-            {
-              amount: 35,
-              tender: "card",
-              cardLastFour: "7788",
-              chargedAt: "2026-12-10T12:00:00.000Z",
-              description: "Leg 2",
-            },
-          ],
-        } satisfies ExtractedOrderCandidate,
-      },
+    type Leg = {
+      title: string;
+      amount: number;
+      label: string;
+      providerId: string;
     };
-    await db.insert(sourceOrderObservation).values({
-      ...multiObs,
-      checksum: sha256("5431-multi-card"),
-      contentFingerprint: sha256("5431-multi-card"),
-      productBindings: [],
-      factKeys: [
-        `row:SourceOrderObservation:${multiObsId}`,
-        ...orderObservationFactKeys(multiObs),
+    const seedCardFold = async (input: {
+      day: string;
+      key: string;
+      orderId: string;
+      legs: readonly [Leg, Leg];
+    }) => {
+      const [first, second] = input.legs;
+      const seed = (leg: Leg) =>
+        seedVerifiedLeg({
+          accountId: card.id,
+          amountMinor: moneyToMinor(leg.amount),
+          txDate: input.day,
+          providerId: leg.providerId,
+          rawDescription: `${merchant} ${leg.label.toUpperCase()}`,
+        });
+      const leg1 = await seed(first);
+      const leg2 = await seed(second);
+      for (const leg of [leg1, leg2]) {
+        const result = await reconcilePurchaseOrder(
+          ctx.db,
+          {
+            kind: "transaction",
+            transactionId: leg.id,
+          },
+          { actor: ctx.actor },
+        );
+        expect(result.kind).toBe("created_from_transaction");
+      }
+      const id = randomUUID();
+      const observation = {
+        id,
+        vendorId: vendor.id,
+        orderKey: input.orderId,
+        purchaseId: null,
+        sourceKind: "vendor_export" as const,
+        sourceExternalKey: `synthetic:${input.key}`,
+        sourceClaimId: null,
+        ledgerPartyId: member.id,
+        extraction: {
+          status: "ready" as const,
+          candidate: {
+            orderId: input.orderId,
+            merchant,
+            orderedAt: input.day,
+            currency: "USD",
+            sourceEvent: "confirmation",
+            printedGrandTotal: first.amount + second.amount,
+            lines: input.legs.map(({ title, amount }) => ({
+              title,
+              amount,
+              lineKind: "principal",
+            })),
+            payments: input.legs.map(({ amount, label }) => ({
+              amount,
+              tender: "card",
+              cardLastFour: "7788",
+              chargedAt: `${input.day}T12:00:00.000Z`,
+              description: label,
+            })),
+          } satisfies ExtractedOrderCandidate,
+        },
+      };
+      const checksum = sha256(input.key);
+      await db.insert(sourceOrderObservation).values({
+        ...observation,
+        checksum,
+        contentFingerprint: checksum,
+        productBindings: [],
+        factKeys: [
+          `row:SourceOrderObservation:${id}`,
+          ...orderObservationFactKeys(observation),
+        ],
+      });
+      const folded = await reconcilePurchaseOrder(
+        ctx.db,
+        {
+          kind: "order",
+          observationId: id,
+        },
+        { actor: ctx.actor },
+      );
+      return { leg1, leg2, folded };
+    };
+    const { folded } = await seedCardFold({
+      day: "2026-12-10",
+      key: "5431-multi-card",
+      orderId: "SYN-5431-MULTI-CARD-1",
+      legs: [
+        {
+          title: "Synthetic luggage A",
+          amount: 55,
+          label: "Leg 1",
+          providerId: "syn-5431-multi-1",
+        },
+        {
+          title: "Synthetic luggage B",
+          amount: 35,
+          label: "Leg 2",
+          providerId: "syn-5431-multi-2",
+        },
       ],
     });
-    const folded = await reconcilePurchaseOrder(
-      ctx.db,
-      { kind: "order", observationId: multiObsId },
-      { actor: ctx.actor },
-    );
-    expect(folded.kind).toBe("merged_duplicate");
     if (folded.kind !== "merged_duplicate" || !folded.settlementFoldId) {
       throw new Error("Expected merged_duplicate with settlementFoldId");
     }
@@ -2238,88 +2230,25 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
     expect(afterUndoPlot.contributions.summary.allocatedNetCents).toBe(18000);
 
     // Re-fold on a second multi-charge order, mutate dependent Expense, and verify undo refuses cleanly.
-    const driftLeg1 = await seedVerifiedLeg({
-      accountId: card.id,
-      amountMinor: 2000n,
-      txDate: "2026-12-15",
-      providerId: "syn-5431-drift-1",
-      rawDescription: `${merchant} DRIFT 1`,
-    });
-    const driftLeg2 = await seedVerifiedLeg({
-      accountId: card.id,
-      amountMinor: 3000n,
-      txDate: "2026-12-15",
-      providerId: "syn-5431-drift-2",
-      rawDescription: `${merchant} DRIFT 2`,
-    });
-    await reconcilePurchaseOrder(
-      ctx.db,
-      { kind: "transaction", transactionId: driftLeg1.id },
-      { actor: ctx.actor },
-    );
-    await reconcilePurchaseOrder(
-      ctx.db,
-      { kind: "transaction", transactionId: driftLeg2.id },
-      { actor: ctx.actor },
-    );
-    const driftObsId = randomUUID();
-    const driftObs = {
-      id: driftObsId,
-      vendorId: vendor.id,
-      orderKey: "SYN-5431-DRIFT-1",
-      purchaseId: null,
-      sourceKind: "vendor_export" as const,
-      sourceExternalKey: "synthetic:5431-drift",
-      sourceClaimId: null,
-      ledgerPartyId: member.id,
-      extraction: {
-        status: "ready" as const,
-        candidate: {
-          orderId: "SYN-5431-DRIFT-1",
-          merchant,
-          orderedAt: "2026-12-15",
-          currency: "USD",
-          sourceEvent: "confirmation" as const,
-          printedGrandTotal: 50,
-          lines: [
-            { title: "Synthetic lamp A", amount: 20, lineKind: "principal" },
-            { title: "Synthetic lamp B", amount: 30, lineKind: "principal" },
-          ],
-          payments: [
-            {
-              amount: 20,
-              tender: "card",
-              cardLastFour: "7788",
-              chargedAt: "2026-12-15T12:00:00.000Z",
-              description: "Drift 1",
-            },
-            {
-              amount: 30,
-              tender: "card",
-              cardLastFour: "7788",
-              chargedAt: "2026-12-15T12:00:00.000Z",
-              description: "Drift 2",
-            },
-          ],
-        } satisfies ExtractedOrderCandidate,
-      },
-    };
-    await db.insert(sourceOrderObservation).values({
-      ...driftObs,
-      checksum: sha256("5431-drift"),
-      contentFingerprint: sha256("5431-drift"),
-      productBindings: [],
-      factKeys: [
-        `row:SourceOrderObservation:${driftObsId}`,
-        ...orderObservationFactKeys(driftObs),
+    const { folded: driftFolded } = await seedCardFold({
+      day: "2026-12-15",
+      key: "5431-drift",
+      orderId: "SYN-5431-DRIFT-1",
+      legs: [
+        {
+          title: "Synthetic lamp A",
+          amount: 20,
+          label: "Drift 1",
+          providerId: "syn-5431-drift-1",
+        },
+        {
+          title: "Synthetic lamp B",
+          amount: 30,
+          label: "Drift 2",
+          providerId: "syn-5431-drift-2",
+        },
       ],
     });
-    const driftFolded = await reconcilePurchaseOrder(
-      ctx.db,
-      { kind: "order", observationId: driftObsId },
-      { actor: ctx.actor },
-    );
-    expect(driftFolded.kind).toBe("merged_duplicate");
     if (
       driftFolded.kind !== "merged_duplicate" ||
       !driftFolded.settlementFoldId
@@ -2359,20 +2288,13 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
       name: "Synthetic General Outfitters",
     });
     const unmatchedVendor = "SYNTHETIC UNMATCHED KIOSK";
-    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
-      name: "Synthetic Edge Card",
-      identity: { kind: "credit_card", network: "visa" },
-      ledgerPartyId: member.id,
-      cardNumbers: [
-        {
-          last4: "6611",
-          kind: "primary",
-          validFrom: null,
-          validTo: null,
-          note: null,
-        },
-      ],
-    });
+    const card = await cardWithNumber(
+      ctx.db,
+      member.id,
+      "Synthetic Edge Card",
+      "visa",
+      "6611",
+    );
 
     // 1. Cancelled order without a Purchase stays waiting and creates zero spend.
     const cancelledObsId = randomUUID();
@@ -2503,7 +2425,6 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
       { kind: "order", observationId: lumpObsId },
       { actor: ctx.actor },
     );
-    expect(enriched.kind).toBe("enriched_bank_purchase");
     if (enriched.kind !== "enriched_bank_purchase") {
       throw new Error("Expected enriched_bank_purchase");
     }
@@ -2512,6 +2433,29 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
       .from(purchase)
       .where(eq(purchase.id, parseEntityId("purchase", enriched.purchaseId)));
     expect(enrichedRow!.shortcode).toBe(bookedLump.purchaseId);
+    const [retiredLump] = await db
+      .select({ shortcode: expense.shortcode, deletedAt: expense.deletedAt })
+      .from(expense)
+      .where(
+        eq(expense.id, parseEntityId("expense", enriched.replacedExpenseId)),
+      );
+    expect(retiredLump).toEqual({
+      shortcode: bookedLump.expenseId,
+      deletedAt: expect.any(Date),
+    });
+    const itemized = await db
+      .select({
+        name: expense.name,
+        cost: expense.cost,
+        basis: expense.lineBasis,
+      })
+      .from(expense)
+      .where(and(eq(expense.purchaseId, enrichedRow!.id), notDeleted(expense)))
+      .orderBy(expense.name);
+    expect(itemized).toEqual([
+      { name: "Synthetic carafe", cost: 2500n, basis: "item_line" },
+      { name: "Synthetic kettle", cost: 5225n, basis: "item_line" },
+    ]);
 
     // 3. Unmatched charge stays visible as unallocated (zero fabricated allocations).
     const unmatchedCharge = await seedBankTransaction(ctx.db, {
@@ -2653,21 +2597,14 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
     ).toHaveLength(0);
   });
 
-  // Guard against any accidental bypass helper left unused.
-  it("keeps insertPurchaseEventRows helper limited to test setup and preserves conservation on commitSettlementAllocations", async () => {
-    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
-      name: "Synthetic Guard Member",
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
-    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Guard Vendor",
-    });
-    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
-      name: "Synthetic Guard Card",
-      identity: { kind: "credit_card", network: "visa" },
-      ledgerPartyId: member.id,
-    });
+  it("refuses previewing a booking over an existing split", async () => {
+    const { member, vendor, card } = await memberVendorVisa(
+      ctx,
+      "Synthetic Guard Member",
+      "Synthetic Guard Vendor",
+      "Synthetic Guard Card",
+    );
+
     const [p1, p2] = await createPurchaseEventRecords(
       ctx.db,
       "purchase",
@@ -2693,7 +2630,7 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
       amount: moneyToMinor(40),
       merchant: vendor.name,
     });
-    // Seed an unexpected 2-way split and prove commitFinancialBooking refuses to overwrite it.
+    // Preview must refuse when the charge already settles two Purchases.
     await insertPurchaseEventRows(
       ctx.db,
       "FinancialTransactionAllocation",
@@ -2729,41 +2666,21 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: grocer,
     });
-    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
-      name: "Synthetic Market Card Two",
-      identity: { kind: "credit_card", network: "amex" },
-      ledgerPartyId: member.id,
-      cardNumbers: [
-        {
-          last4: "5544",
-          kind: "primary",
-          validFrom: null,
-          validTo: null,
-          note: null,
-        },
-      ],
-    });
+    const card = await cardWithNumber(
+      ctx.db,
+      member.id,
+      "Synthetic Market Card Two",
+      "amex",
+      "5544",
+    );
 
     // 1. Bank posting arrives FIRST ($44.50) and is booked as a replaceable bank lump.
-    const bankCharge = await seedBankTransaction(ctx.db, {
-      accountId: card.id,
-      merchant: grocer,
-      kind: "purchase",
-      status: "posted",
-      transactionDate: orderDate,
-      postedDate: postDate,
-      amount: 4450n,
-    });
-    const lumpBooking = await commitFinancialBooking(
-      ctx.db,
-      await previewFinancialBooking(
-        ctx.db,
-        financialBookingInput.parse({
-          transactionId: bankCharge.shortcode,
-          vendorId: vendor.shortcode,
-        }),
-      ),
-      ctx.actor,
+    const lumpBooking = await bookMarketCharge(
+      card.id,
+      vendor.shortcode,
+      grocer,
+      orderDate,
+      postDate,
     );
 
     // 2. Final receipt arrives SECOND ($44.50) -> enriches the bank lump in place.
@@ -2823,7 +2740,6 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
       { kind: "order", observationId: finalObsId },
       { actor: ctx.actor },
     );
-    expect(enriched.kind).toBe("enriched_bank_purchase");
     if (enriched.kind !== "enriched_bank_purchase") {
       throw new Error(
         "Expected enriched_bank_purchase for final-first receipt",
@@ -2919,19 +2835,16 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
 
     // (a) Partial exchange & replacement:
     // Original order ($80 + $40 = $120) + partial return refund (-$40) + replacement ($45) = exact $125.00 net.
-    const exchangeMember = await insertFieldsFixture(ctx.db, "ledgerParty", {
-      name: "Synthetic Exchange Member",
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
-    const apparelVendor = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Apparel Co",
-    });
-    const exchangeCard = await insertFieldsFixture(ctx.db, "financialAccount", {
-      name: "Synthetic Exchange Card",
-      identity: { kind: "credit_card", network: "visa" },
-      ledgerPartyId: exchangeMember.id,
-    });
+    const {
+      member: exchangeMember,
+      vendor: apparelVendor,
+      card: exchangeCard,
+    } = await memberVendorVisa(
+      ctx,
+      "Synthetic Exchange Member",
+      "Synthetic Apparel Co",
+      "Synthetic Exchange Card",
+    );
     const origPurchase = await createPurchaseEventRecord(
       ctx.db,
       "purchase",
@@ -3164,33 +3077,21 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
       },
       ctx.actor,
     );
-    await createPurchaseEventRecords(
+    const bowl = {
+      purchaseId: ambLinePurchase.id,
+      name: "Synthetic ceramic bowl",
+      cost: 2400n,
+      date: "2026-02-14",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+      lineBasis: "item_line",
+      economicRole: "vendor",
+    } as const;
+    const originalBowls = await createPurchaseEventRecords(
       ctx.db,
       "expense",
-      [
-        {
-          purchaseId: ambLinePurchase.id,
-          name: "Synthetic ceramic bowl",
-          cost: 2400n,
-          date: "2026-02-14",
-          costType: "materials",
-          trade: "other",
-          lineKind: "principal",
-          lineBasis: "item_line",
-          economicRole: "vendor",
-        },
-        {
-          purchaseId: ambLinePurchase.id,
-          name: "Synthetic ceramic bowl",
-          cost: 2400n,
-          date: "2026-02-14",
-          costType: "materials",
-          trade: "other",
-          lineKind: "principal",
-          lineBasis: "item_line",
-          economicRole: "vendor",
-        },
-      ],
+      [bowl, bowl],
       ctx.actor,
     );
     const ambLineObsId = randomUUID();
@@ -3252,13 +3153,41 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
         }),
       ]),
     });
-    // Still exactly the 2 original recorded lines — zero guessed link or fabricated 3rd line.
     const liveBowls = await db
       .select()
       .from(expense)
       .where(
         and(eq(expense.purchaseId, ambLinePurchase.id), notDeleted(expense)),
       );
-    expect(liveBowls).toHaveLength(2);
+    expect(
+      liveBowls.map(({ id, name, cost, lineBasis }) => ({
+        id,
+        name,
+        cost,
+        lineBasis,
+      })),
+    ).toEqual(
+      expect.arrayContaining(
+        originalBowls.map(({ id }) => ({
+          id,
+          name: "Synthetic ceramic bowl",
+          cost: 2400n,
+          lineBasis: "item_line",
+        })),
+      ),
+    );
+    expect(liveBowls).toHaveLength(originalBowls.length);
+    const guessedAssignments = await db
+      .select({ id: decision.id })
+      .from(decision)
+      .where(
+        and(
+          eq(decision.subject, `purchaseEvent:${orderEventKey(ambLineObs)}`),
+          eq(decision.channel, "assignment"),
+          eq(decision.kind, "set"),
+          like(decision.slot, "line-record:%"),
+        ),
+      );
+    expect(guessedAssignments).toEqual([]);
   });
 });

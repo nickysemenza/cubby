@@ -142,6 +142,8 @@ const fullCategory = (description = "Couplings kept for repairs.") =>
         name: "Synthetic fittings",
         description,
         aliases: ["pipe parts"],
+        inventoryTagPresets: [],
+        hiddenInventoryTagPresets: [],
         parentId: PARENT,
         sortOrder: 0,
         groupOnly: false,
@@ -183,6 +185,8 @@ const sparseCategory = () =>
         name: "Synthetic netting",
         description: null,
         aliases: [],
+        inventoryTagPresets: [],
+        hiddenInventoryTagPresets: [],
         parentId: null,
         sortOrder: 0,
         groupOnly: false,
@@ -320,7 +324,7 @@ const review = (
   categoryDeltas: [],
 });
 
-const never = () => new Promise(() => {});
+const never = () => new Promise<never>(() => {});
 
 type Answer = (input: unknown) => unknown;
 /** Per-test answers: a value, a throw, or a promise that never settles. */
@@ -377,7 +381,7 @@ beforeEach(async () => {
     calls.push({ operation, input });
     const answer = answers[operation];
     // Reads outside this page's concern stay pending instead of failing it.
-    if (!answer) return new Promise(() => {});
+    if (!answer) return never();
     return { ok: true, data: await answer(input) } as never;
   });
   unsubscribe = harness.router.history.subscribe(() => {
@@ -929,55 +933,17 @@ it("offers retry on a failed figure and keeps stale data visible on refetch erro
 });
 
 it("gives an uncounted relation a View all tab from its list count and switches to full page size", async () => {
-  const manyChildren = Array.from({ length: 10 }, (_, index) =>
-    testShortcode("productCategory", `many-child-${index}`),
-  );
   // Simulate an overridden relation that countedDetailRelations skips.
-  const metaOptions = entityMetadataQueryOptions("productCategory");
-  const originalMeta = harness.queryClient.getQueryData(metaOptions.queryKey);
-  if (originalMeta) {
-    harness.queryClient.setQueryData(metaOptions.queryKey, {
-      ...originalMeta,
-      primary: {
-        ...originalMeta.primary,
-        summary: {
-          ...originalMeta.primary.summary,
-          detail: {
-            ...originalMeta.primary.summary.detail,
-            relationFilterOverrides: { children: { descriptor: "parentId" } },
-          },
-        },
-      },
-    });
-  }
+  uncountChildren();
   const listPageSizes: number[] = [];
+  const listChildren = childList(10);
   answers["entity.list"] = (input) => {
-    const { entity, fields, pagination } = input as {
+    const { entity, pagination } = input as {
       entity: string;
-      fields?: string[];
       pagination: { pageIndex: number; pageSize: number };
     };
-    if (entity !== "productCategory") return never();
-    listPageSizes.push(pagination.pageSize);
-    const start = pagination.pageIndex * pagination.pageSize;
-    const slice = manyChildren.slice(start, start + pagination.pageSize);
-    return {
-      selectedFields: fields,
-      items: slice.map((id, index) => ({
-        ...mock(categoryItem, {
-          seed: start + index + 1,
-          overrides: { id, name: `Synthetic branch ${start + index + 1}` },
-        }),
-        actions: [],
-      })),
-      meta: {
-        hasNextPage: start + slice.length < manyChildren.length,
-        pageIndex: pagination.pageIndex,
-        pageSize: pagination.pageSize,
-        totalCount: manyChildren.length,
-        sums: {},
-      },
-    };
+    if (entity === "productCategory") listPageSizes.push(pagination.pageSize);
+    return listChildren(input);
   };
 
   open(fullCategory());
@@ -1112,12 +1078,6 @@ it("implements ARIA tabs with roving tabindex and keeps focus when choosing All 
 });
 
 it("observes and focuses a fragment target that mounts asynchronously later", async () => {
-  let resolveChildren: ((value: unknown) => void) | undefined;
-  const listRead = answers["entity.list"];
-  answers["entity.list"] = (input) =>
-    new Promise((resolve) => {
-      resolveChildren = () => resolve(listRead?.(input));
-    });
   await harness.router.navigate({ to: ".", hash: "late-target" });
   open(fullCategory());
 
@@ -1129,7 +1089,6 @@ it("observes and focuses a fragment target that mounts asynchronously later", as
   document.querySelector("[data-record-workspace]")?.append(late);
 
   await waitFor(() => expect(document.activeElement).toBe(late));
-  resolveChildren?.(undefined);
 });
 
 it("does not trigger Enter on a previously selected row that is now hidden", async () => {
@@ -1163,6 +1122,8 @@ it("keeps fallback-only images visible and supports viewer order, keyboard and t
       name: "Fallback category",
       description: null,
       aliases: [],
+      inventoryTagPresets: [],
+      hiddenInventoryTagPresets: [],
       parentId: null,
       sortOrder: 0,
       groupOnly: false,
@@ -1231,31 +1192,15 @@ it("keeps fallback-only images visible and supports viewer order, keyboard and t
 
 it("keeps a tab-only workflow section mounted when leaving its tab so edits survive", async () => {
   // Mark Category's `spending-classification` section as tab-only + workflow: true for this test.
-  const metaOptions = entityMetadataQueryOptions("productCategory");
-  const originalMeta = harness.queryClient.getQueryData(metaOptions.queryKey);
-  if (originalMeta) {
-    harness.queryClient.setQueryData(metaOptions.queryKey, {
-      ...originalMeta,
-      primary: {
-        ...originalMeta.primary,
-        summary: {
-          ...originalMeta.primary.summary,
-          page: {
-            ...originalMeta.primary.summary.page,
-            sections: originalMeta.primary.summary.page.sections.map((sec) =>
-              sec.id === "spending-classification" && sec.body.kind === "custom"
-                ? {
-                    ...sec,
-                    tab: true,
-                    body: { ...sec.body, workflow: true },
-                  }
-                : sec,
-            ),
-          },
-        },
-      },
-    });
-  }
+  editSection("spending-classification", (sec) =>
+    sec.body.kind === "custom"
+      ? {
+          ...sec,
+          tab: true,
+          body: { ...sec.body, workflow: true },
+        }
+      : sec,
+  );
 
   open(sparseCategory());
   const spendingTab = await waitFor(() => tab(/^Spending/u));
@@ -1873,7 +1818,12 @@ it("offers no Add anywhere to a member who may not create", async () => {
 it("adds a first record from the empty section, a revealed one, and More", async () => {
   open(sparseCategory());
   const dialogFor = async (name: RegExp) => {
-    const dialog = await screen.findByRole("dialog", { name });
+    // Opening the first editor also loads its lazy dialog and field chunks.
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name },
+      { timeout: 10_000 },
+    );
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     return dialog;

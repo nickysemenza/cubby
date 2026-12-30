@@ -3,11 +3,7 @@ import {
   parseShortcodeFor,
   type RecipeId,
 } from "@cubby/schemas/identifiers";
-import type {
-  MealKind,
-  MealRecipeYieldDetails,
-  MealType,
-} from "@cubby/schemas/meal";
+import type { MealRecipeYieldDetails } from "@cubby/schemas/meal";
 import { type RawMealRecipeOut } from "@cubby/schemas/meal-raw-read";
 import {
   type NutritionTotals,
@@ -25,16 +21,7 @@ import {
   scaleTotals,
 } from "~/lib/nutrition-estimates";
 import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
-import type { MappableImageRecord } from "~/server/db/helpers/transform";
 import { mealCostLabel } from "~/server/generic/list/repo/list-display-labels";
-
-const scaledRecipeTotals = (
-  totals: StoredRecipeTotals | null,
-  totalsComputedAt: Date | null,
-  scale: number,
-): NutritionTotals => {
-  return scaleTotals(totalsForRead(totals, totalsComputedAt), scale);
-};
 
 /** A planned occurrence's stored totals inputs: its decisions' and its recipe's. */
 type MealRecipeTotalsSource = {
@@ -81,7 +68,7 @@ const scaledMealRecipeTotals = (
   entry: MealRecipeTotalsSource & { scale: number },
 ): NutritionTotals => {
   const { totals, computedAt } = effectiveMealRecipeTotals(entry);
-  return scaledRecipeTotals(totals, computedAt, entry.scale);
+  return scaleTotals(totalsForRead(totals, computedAt), entry.scale);
 };
 
 type PlannedRecipeForTotals = MealRecipeTotalsSource & {
@@ -104,17 +91,9 @@ export const rollupMealTotals = (
 ): NutritionTotals =>
   aggregateTotals(livePlannedRecipes(recipes).map(scaledMealRecipeTotals));
 
-/** Shape of a meal row loaded with `relations.meal.full`. */
-type MealRow = {
-  id: MealId;
+/** Fields of the full meal relation needed to project its recipes. */
+type MealRecipeFieldsRow = {
   shortcode: string;
-  date: string;
-  name: string | null;
-  sortOrder: number | null;
-  mealType: MealType | null;
-  mealKind: MealKind;
-  createdAt: Date;
-  updatedAt: Date;
   recipes: Array<{
     id: RawMealRecipeOut["id"];
     mealId: MealId;
@@ -145,46 +124,48 @@ type MealRow = {
       deletedAt: Date | null;
     };
   }>;
-  images: Array<{ image: MappableImageRecord; deletedAt: Date | null }>;
 };
 
-export const mealRecipeFields = (
-  row: Pick<MealRow, "shortcode" | "recipes">,
-) => {
-  const recipes: RawMealRecipeOut[] = livePlannedRecipes(row.recipes)
+export const mealRecipeFields = (row: MealRecipeFieldsRow) => {
+  const liveRecipes = livePlannedRecipes(row.recipes);
+  let mealId: RawMealRecipeOut["mealId"] | undefined;
+  const recipes: RawMealRecipeOut[] = liveRecipes
     // `relations.meal.full.recipes` already filters soft-deleted occurrences
     // (`where: notDeleted(mealRecipe)`); the to-one `recipe` join can't be
     // filtered in `with`, so `mr.recipe.deletedAt` is the backstop here.
-    .map((mr) => ({
-      id: mr.id,
-      mealId: parseShortcodeFor("meal", row.shortcode),
-      recipeId: parseShortcodeFor("recipe", mr.recipe.shortcode),
-      estimatedYieldGrams: mr.estimatedYieldGrams,
-      actualYieldGrams: mr.actualYieldGrams,
-      yieldDetails: mr.yieldDetails,
-      cookNote: mr.cookNote,
-      sharedGrams: mr.sharedGrams,
-      closedAt: mr.closedAt,
-      ...(mr.decisions ? { decisions: mr.decisions } : {}),
-      recipe: {
-        id: parseShortcodeFor("recipe", mr.recipe.shortcode),
-        name: mr.recipe.name,
-        servings: mr.recipe.servings,
-        yield: mr.recipe.yield,
-        totals:
-          mr.recipe.totals && mr.recipe.totalsPublishedAt
-            ? withMacros(mr.recipe.totals)
-            : null,
-        storedProjectionVersions: {
-          totals: mr.recipe.totalsPublishedAt?.toISOString() ?? null,
+    .map((mr) => {
+      const recipeId = parseShortcodeFor("recipe", mr.recipe.shortcode);
+      return {
+        id: mr.id,
+        mealId: (mealId ??= parseShortcodeFor("meal", row.shortcode)),
+        recipeId,
+        estimatedYieldGrams: mr.estimatedYieldGrams,
+        actualYieldGrams: mr.actualYieldGrams,
+        yieldDetails: mr.yieldDetails,
+        cookNote: mr.cookNote,
+        sharedGrams: mr.sharedGrams,
+        closedAt: mr.closedAt,
+        ...(mr.decisions ? { decisions: mr.decisions } : {}),
+        recipe: {
+          id: recipeId,
+          name: mr.recipe.name,
+          servings: mr.recipe.servings,
+          yield: mr.recipe.yield,
+          totals:
+            mr.recipe.totals && mr.recipe.totalsPublishedAt
+              ? withMacros(mr.recipe.totals)
+              : null,
+          storedProjectionVersions: {
+            totals: mr.recipe.totalsPublishedAt?.toISOString() ?? null,
+          },
         },
-      },
-      scale: mr.scale,
-      sortOrder: mr.sortOrder,
-      scaledTotals: scaledMealRecipeTotals(mr),
-      createdAt: mr.createdAt,
-      updatedAt: mr.updatedAt,
-    }));
+        scale: mr.scale,
+        sortOrder: mr.sortOrder,
+        scaledTotals: scaledMealRecipeTotals(mr),
+        createdAt: mr.createdAt,
+        updatedAt: mr.updatedAt,
+      };
+    });
 
   return { recipes, recipeNames: recipes.map((recipe) => recipe.recipe.name) };
 };

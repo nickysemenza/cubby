@@ -67,7 +67,6 @@ function inspectOpenedBook(
   options: ExtractOptions,
 ): { info: OpenedBookInfo; transfer: Transferable[] } {
   const outline = book.outline();
-  const layout = book.layout();
   const sha256 = book.sha256();
 
   let estimate: Estimate | undefined;
@@ -93,7 +92,6 @@ function inspectOpenedBook(
     info: {
       outline,
       ...(estimate !== undefined ? { estimate } : {}),
-      layout,
       sha256,
       ...(cover !== undefined ? { cover } : {}),
     },
@@ -116,28 +114,23 @@ function rejectPendingRpcs(error: Error) {
 async function handleCommand(command: CookbookWorkerCommand) {
   try {
     switch (command.op) {
-      case "open_epub": {
-        const [wasm, buffer] = await Promise.all([
-          loadCookbookWasm(),
-          command.file.arrayBuffer(),
-        ]);
-        const nextBook = wasm.open_book(new Uint8Array(buffer), command.label);
-        replaceBook(nextBook);
-        const { info, transfer } = inspectOpenedBook(nextBook, command.options);
-        post({ id: command.id, ok: true, result: info }, transfer);
-        return;
-      }
-
+      case "open_epub":
       case "open_pdf": {
         const [wasm, buffer] = await Promise.all([
           loadCookbookWasm(),
           command.file.arrayBuffer(),
         ]);
-        const { pages, metadata } = await extractTextLayerPdf(
-          new Uint8Array(buffer),
-          command.label,
-        );
-        const nextBook = wasm.open_pages(pages, metadata);
+        const bytes = new Uint8Array(buffer);
+        let nextBook: Book;
+        if (command.op === "open_epub") {
+          nextBook = wasm.open_book(bytes, command.label);
+        } else {
+          const { pages, metadata } = await extractTextLayerPdf(
+            bytes,
+            command.label,
+          );
+          nextBook = wasm.open_pages(pages, metadata);
+        }
         replaceBook(nextBook);
         const { info, transfer } = inspectOpenedBook(nextBook, command.options);
         post({ id: command.id, ok: true, result: info }, transfer);
@@ -175,9 +168,11 @@ async function handleCommand(command: CookbookWorkerCommand) {
             if (raw) {
               const rawMime = book.image_mime(request.path) ?? request.mime;
               const prepared = await prepareImageForTriage(raw, rawMime);
-              imageBytes = copyToTransferableUint8Array(prepared.bytes);
-              imageMime = prepared.mime;
-              transfer.push(imageBytes.buffer);
+              if (prepared) {
+                imageBytes = copyToTransferableUint8Array(prepared.bytes);
+                imageMime = prepared.mime;
+                transfer.push(imageBytes.buffer);
+              }
             }
           }
 

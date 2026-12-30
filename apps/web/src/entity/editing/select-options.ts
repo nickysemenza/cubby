@@ -31,47 +31,35 @@ export function presentEntitySelectOptions(
   declaredOptions: readonly EntitySelectOption[] = [],
   mode?: "create" | "edit",
 ): EntitySelectOption[] {
-  const richOptions = entitySelectOptionsFor(entity, key, mode) ?? [];
-  const richByValue = new Map(
-    richOptions.map((option) => [option.value, option]),
-  );
+  const sentinels = entitySelectOptionsFor(entity, key, mode) ?? [];
+  const [sentinel] = sentinels;
   const seen = new Set<string>();
-  const merged = [...declaredOptions, ...richOptions]
-    .filter((option) => {
-      if (seen.has(option.value)) return false;
-      seen.add(option.value);
-      return true;
-    })
-    .map((declaredOption) => {
-      const richOption = richByValue.get(declaredOption.value);
-      return { ...richOption, ...declaredOption };
-    });
-  return merged.map((option) => {
+  const options: EntitySelectOption[] = [];
+  for (const declared of [...declaredOptions, ...sentinels]) {
+    if (seen.has(declared.value)) continue;
+    seen.add(declared.value);
+    const option =
+      sentinel?.value === declared.value
+        ? { ...sentinel, ...declared }
+        : declared;
     const glyph =
       option.icon === undefined ? optionGlyphName(option.glyph) : null;
-    return glyph
-      ? {
-          ...option,
-          icon: createElement(OptionGlyph, {
-            name: glyph,
-            color: option.color,
-          }),
-        }
-      : option;
-  });
+    options.push(
+      glyph
+        ? {
+            ...option,
+            icon: createElement(OptionGlyph, {
+              name: glyph,
+              color: option.color,
+            }),
+          }
+        : option,
+    );
+  }
+  return options;
 }
 
-/**
- * Web-only editor sentinels. Labels, colors and glyphs belong to the
- * declarations (`control.options[].glyph`), so every client draws the same
- * mark; only choices the stored schema never holds live here. The generic
- * editor, bulk edit and inline `select` editors all read this one source.
- */
-const ENTITY_SELECT_OPTIONS = {
-  // The capture form's `"auto"` sentinel asks the server's role Decision
-  // before create; `buildData` strips it before validation.
-  "expense.lineKind": [expenseLineAutoOption],
-} satisfies Readonly<Record<string, readonly EntitySelectOption[]>>;
+const EXPENSE_LINE_CREATE_OPTIONS = [expenseLineAutoOption];
 
 /**
  * `mode` filters out create-only sentinel options (`"expense.lineKind"`'s
@@ -85,14 +73,6 @@ export function entitySelectOptionsFor(
   key: string,
   mode?: "create" | "edit",
 ): readonly EntitySelectOption[] | undefined {
-  const optionsKey = `${entity}.${key}`;
-  if (!Object.hasOwn(ENTITY_SELECT_OPTIONS, optionsKey)) return undefined;
-  // SAFETY: the `Object.hasOwn` check above proves `optionsKey` is one of
-  // `ENTITY_SELECT_OPTIONS`'s own declared keys, not an arbitrary string.
-  const options =
-    ENTITY_SELECT_OPTIONS[optionsKey as keyof typeof ENTITY_SELECT_OPTIONS];
-  if (optionsKey === "expense.lineKind" && mode === "edit") {
-    return options.filter((option) => option.value !== "auto");
-  }
-  return options;
+  if (entity !== "expense" || key !== "lineKind") return undefined;
+  return mode === "edit" ? [] : EXPENSE_LINE_CREATE_OPTIONS;
 }

@@ -14,7 +14,6 @@ import {
   Panel,
   ReactFlow,
   type ReactFlowInstance,
-  useViewportStore,
 } from "@xyflow/react";
 import { cn } from "cn";
 import {
@@ -45,6 +44,7 @@ import { useColorScheme } from "~/lib/hooks/use-appearance";
 import {
   edgeHandlesBetween,
   GraphDockButton,
+  GraphZoomReadout,
   HiddenNodeHandles,
   parallelEdgeSlots,
   parallelEdgeGeometry,
@@ -248,7 +248,7 @@ const SchemaEntityNode = memo(function SchemaEntityNode({
               <EntityIcon entity={data.entity} className="size-4" />
             ) : (
               <span className="font-mono text-2xs font-semibold uppercase">
-                {data.abbreviation || data.entity.slice(0, 2)}
+                {data.abbreviation}
               </span>
             )}
           </span>
@@ -394,7 +394,7 @@ const SchemaRelationEdge = memo(function SchemaRelationEdge({
         style={strokeStyle}
       />
 
-      {isActive && !isDimmed ? (
+      {isActive ? (
         <path
           d={edgePath}
           fill="none"
@@ -411,7 +411,7 @@ const SchemaRelationEdge = memo(function SchemaRelationEdge({
             className="nodrag nopan pointer-events-auto absolute"
             style={{
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
-              zIndex: isEdgeHovered ? 20 : isActive ? 10 : 1,
+              zIndex: isEdgeHovered ? 20 : 10,
             }}
             onMouseEnter={() => actions.onHoverEdge(id)}
             onMouseLeave={() => actions.onHoverEdge(undefined)}
@@ -453,26 +453,6 @@ function LayoutModeIcon({ mode }: { mode: GraphMapLayoutMode }) {
   if (mode === "radial")
     return <HierarchyIcon className="size-3.5 shrink-0" aria-hidden />;
   return <ClusterIcon className="size-3.5 shrink-0" aria-hidden />;
-}
-
-function ZoomReadoutButton({ onReset }: { onReset: () => void }) {
-  const zoomPercent = useViewportStore((state) =>
-    Math.round(state.transform[2] * 100),
-  );
-  return (
-    <LazyTooltip content="Reset zoom to 100%">
-      <Button
-        variant="ghost"
-        size="sm"
-        mobileSize="compact"
-        aria-label={`Zoom ${zoomPercent}%, reset to 100%`}
-        onClick={onReset}
-        className="min-w-11 px-1.5 font-mono text-2xs tabular-nums"
-      >
-        {zoomPercent}%
-      </Button>
-    </LazyTooltip>
-  );
 }
 
 function SchemaCanvasDock({
@@ -519,6 +499,7 @@ function SchemaCanvasDock({
               variant={layoutMode === option.value ? "secondary" : "ghost"}
               size="sm"
               mobileSize="compact"
+              aria-label={option.label}
               aria-pressed={layoutMode === option.value}
               onClick={() => onLayoutModeChange(option.value)}
               className="gap-1 px-2 text-2xs"
@@ -538,7 +519,7 @@ function SchemaCanvasDock({
           <GraphDockButton label="Zoom out" onClick={onZoomOut}>
             <ZoomOutIcon aria-hidden />
           </GraphDockButton>
-          <ZoomReadoutButton onReset={onZoomReset} />
+          <GraphZoomReadout onReset={onZoomReset} />
           <GraphDockButton label="Zoom in" onClick={onZoomIn}>
             <ZoomInIcon aria-hidden />
           </GraphDockButton>
@@ -647,7 +628,6 @@ export function EntityReferenceFlowCanvas({
     [],
   );
 
-  // Extract normalized inter-node edges, self-references, and incoming/outgoing degree counts.
   const topology = useMemo(() => {
     const validEntities = new Set<Entity>(graph.map((entry) => entry.entity));
     const incomingCounts = new Map<Entity, number>();
@@ -704,7 +684,6 @@ export function EntityReferenceFlowCanvas({
     };
   }, [graph]);
 
-  // Synchronous deterministic layout via placeGraphMap.
   const basePositions = useMemo(() => {
     const ordered = [...graph].sort((a, b) => {
       const degA =
@@ -765,6 +744,7 @@ export function EntityReferenceFlowCanvas({
     let spotlightActive = false;
 
     const hasFilter = filterQuery.trim().length > 0;
+    const focusedNodeId = hoveredNodeId ?? (hasFilter ? null : selected);
 
     if (hoveredEdgeId) {
       spotlightActive = true;
@@ -774,13 +754,13 @@ export function EntityReferenceFlowCanvas({
         highlightedNodeIds.add(edge.source);
         highlightedNodeIds.add(edge.target);
       }
-    } else if (hoveredNodeId) {
+    } else if (focusedNodeId) {
       spotlightActive = true;
-      highlightedNodeIds.add(hoveredNodeId);
-      for (const neighbor of topology.adjacency.get(hoveredNodeId) ?? []) {
+      highlightedNodeIds.add(focusedNodeId);
+      for (const neighbor of topology.adjacency.get(focusedNodeId) ?? []) {
         highlightedNodeIds.add(neighbor);
       }
-      for (const edgeId of topology.incidentEdges.get(hoveredNodeId) ?? []) {
+      for (const edgeId of topology.incidentEdges.get(focusedNodeId) ?? []) {
         highlightedEdgeIds.add(edgeId);
       }
     } else if (hasFilter) {
@@ -790,15 +770,6 @@ export function EntityReferenceFlowCanvas({
         for (const edgeId of topology.incidentEdges.get(entity) ?? []) {
           highlightedEdgeIds.add(edgeId);
         }
-      }
-    } else if (selected) {
-      spotlightActive = true;
-      highlightedNodeIds.add(selected);
-      for (const neighbor of topology.adjacency.get(selected) ?? []) {
-        highlightedNodeIds.add(neighbor);
-      }
-      for (const edgeId of topology.incidentEdges.get(selected) ?? []) {
-        highlightedEdgeIds.add(edgeId);
       }
     }
 
@@ -994,12 +965,7 @@ export function EntityReferenceFlowCanvas({
             onInit={(instance) => {
               flowRef.current = instance;
               requestAnimationFrame(() => {
-                void instance.fitView({
-                  padding: "6.14%",
-                  minZoom: MIN_ZOOM,
-                  maxZoom: 1.25,
-                  duration: 0,
-                });
+                fitAll(0);
                 setReady(true);
               });
             }}

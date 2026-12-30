@@ -635,15 +635,10 @@ describe("composed Work queue engine", () => {
     const empty = await readDiagnostics({ reason: "dependencyCycles" });
     expect(empty.items).toEqual([]);
     expect(empty.meta.incompleteDiagnosticSources).toEqual([]);
-    const facts = await loadWorkDiagnosticFacts(ctx.db);
-    expect(facts).toMatchObject({
-      stale: false,
-      pending: false,
-      error: null,
-      counts: {
-        cancellationConservationViolations: 0,
-        duplicateSettledMoney: 0,
-      },
+    const counts = await loadWorkDiagnosticFacts(ctx.db);
+    expect(counts).toMatchObject({
+      cancellationConservationViolations: 0,
+      duplicateSettledMoney: 0,
     });
   });
 

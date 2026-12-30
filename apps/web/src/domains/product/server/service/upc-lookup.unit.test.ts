@@ -32,20 +32,20 @@ describe("UpcLookupService.lookupBatch", () => {
       async () => [],
     );
 
-    let deferred: UpcBatchDeferredError | undefined;
-    try {
-      await service.lookupBatch(
-        Array.from({ length: 26 }, (_, index) => `upc-${index}`),
-      );
-    } catch (error) {
-      if (error instanceof UpcBatchDeferredError) deferred = error;
-      else throw error;
-    }
-
+    const failure = service.lookupBatch(
+      Array.from({ length: 26 }, (_, index) => `upc-${index}`),
+    );
+    await expect(failure).rejects.toBeInstanceOf(UpcBatchDeferredError);
     expect(upstream).toHaveBeenCalledTimes(25);
-    expect(deferred?.completedUpcs).toHaveLength(25);
-    expect(deferred?.results).toHaveProperty("size", 25);
-    expect(deferred?.failedUpcs).toEqual(["upc-25"]);
+    await expect(failure).rejects.toMatchObject({
+      completedUpcs: expect.arrayContaining(["upc-0", "upc-24"]),
+      failedUpcs: ["upc-25"],
+    });
+    const deferred = (await failure.catch(
+      (error) => error,
+    )) as UpcBatchDeferredError;
+    expect(deferred.completedUpcs).toHaveLength(25);
+    expect(deferred.results).toHaveProperty("size", 25);
   });
 
   it("defers the remainder and keeps completed results on a provider rate limit", async () => {

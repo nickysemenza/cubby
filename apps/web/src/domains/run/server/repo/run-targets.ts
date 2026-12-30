@@ -2,9 +2,8 @@ import { vendorAccountId, type RunId } from "@cubby/schemas/identifiers";
 import { inArray } from "drizzle-orm";
 
 import type { RunTargetRow } from "~/domains/run/server/repo/purpose-lifecycle";
-import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
+import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
-import { getDb } from "~/server/db/helpers/core";
 import { entityIdentity, vendorAccount } from "~/server/db/schema";
 import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
@@ -45,23 +44,28 @@ async function receiptTargets(
         .from(vendorAccount)
         .where(inArray(vendorAccount.id, accountIds))
     : [];
-  return receipts.map((receipt) => ({
-    ...receipt,
-    position: receipt.position ?? null,
-    vendorAccountId: receipt.vendorAccountId ?? null,
-    vendorAccountCode:
-      accounts.find((account) => account.id === receipt.vendorAccountId)
-        ?.shortcode ?? null,
-    vendorAccountLabel:
-      accounts.find((account) => account.id === receipt.vendorAccountId)
-        ?.label ?? null,
-    sourceKind: receipt.sourceKind ?? null,
-    sourceExternalKey: receipt.sourceExternalKey ?? null,
-    entityCode:
-      identities.find((identity) => identity.id === receipt.entityId)
-        ?.shortcode ?? null,
-    completedAt: receipt.completedAt ? new Date(receipt.completedAt) : null,
-  }));
+  const accountsById = new Map<string, (typeof accounts)[number]>(
+    accounts.map((account) => [account.id, account]),
+  );
+  const identitiesById = new Map(
+    identities.map((identity) => [identity.id, identity.shortcode]),
+  );
+  return receipts.map((receipt) => {
+    const account = receipt.vendorAccountId
+      ? accountsById.get(receipt.vendorAccountId)
+      : undefined;
+    return {
+      ...receipt,
+      position: receipt.position ?? null,
+      vendorAccountId: receipt.vendorAccountId ?? null,
+      vendorAccountCode: account?.shortcode ?? null,
+      vendorAccountLabel: account?.label ?? null,
+      sourceKind: receipt.sourceKind ?? null,
+      sourceExternalKey: receipt.sourceExternalKey ?? null,
+      entityCode: identitiesById.get(receipt.entityId) ?? null,
+      completedAt: receipt.completedAt ? new Date(receipt.completedAt) : null,
+    };
+  });
 }
 
 /**
@@ -76,12 +80,4 @@ export async function runTargets(
   return lifecycle
     ? lifecycle.targets(client, run.id)
     : receiptTargets(client, run.id);
-}
-
-/** The authoritative roster and latest applicable outcomes used by shared Run progress. */
-export function readRunProgressTargets(
-  db: Database,
-  run: { id: RunId; purpose: string },
-) {
-  return runTargets(getDb(db), run);
 }

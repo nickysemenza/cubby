@@ -24,14 +24,14 @@ export function SourceSyncStrip({
   status,
   facts,
   actions,
-  sourcesLinkLabel = "View source log",
+  sourcesLinkLabel,
   sourcesView,
   sourcesSource,
 }: {
   status: SourceSyncState;
   facts: readonly Fact[];
   actions?: ReactNode;
-  sourcesLinkLabel?: string;
+  sourcesLinkLabel: string;
   sourcesView?: SourcesView;
   sourcesSource?: SourceId;
 }) {

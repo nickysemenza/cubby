@@ -35,7 +35,7 @@ export function joinMachineQueue(queue: MachineQueue): void {
     if (error) throw error;
     if (signal) process.exit(signalStatus(signal));
     // EX_TEMPFAIL: another process holds the lock.
-    if (status !== 0 && status !== 75)
+    if (status !== 0 && !(status === 75 && mode === "LOCK_EX | LOCK_NB"))
       throw new Error(`Could not lock ${path} (flock exited ${status})`);
     return status === 0;
   };

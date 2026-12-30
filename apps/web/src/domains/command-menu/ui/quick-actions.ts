@@ -1,7 +1,4 @@
-import {
-  type ActionItem,
-  actionsForSurface,
-} from "~/entity/actions/action-items";
+import { actionsForSurface } from "~/entity/actions/action-items";
 
 /**
  * Command-palette quick actions — the `palette-quick` slice of the canonical
@@ -9,6 +6,4 @@ import {
  * its "Go to" leaves against these paths without the navbar-only create actions
  * doubling up.
  */
-export type QuickAction = ActionItem;
-
-export const quickActions: QuickAction[] = actionsForSurface("palette-quick");
+export const quickActions = actionsForSurface("palette-quick");

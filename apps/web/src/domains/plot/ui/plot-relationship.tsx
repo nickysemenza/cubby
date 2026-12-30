@@ -40,6 +40,7 @@ import { EmptyState } from "~/ui/primitives/empty-state";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { MAX_RELATIONSHIP_LAG } from "./explore-search";
 import {
   canInspectPlotSeries,
   describeEvidenceTimeBasis,
@@ -126,8 +127,6 @@ export interface PlotRelationshipViewProps {
   onInspectPair?: (target: PlotRelationshipPairInspection) => void;
   onInspectSeries?: (series: PlotSeriesOut, bucketIndex: number) => void;
 }
-
-const MAX_LAG = 7;
 
 function isMemberScopedMetric(metric: PlotSeriesOut["metric"]): boolean {
   const descriptor = PLOT_METRIC_BY_ID.get(metric);
@@ -1155,7 +1154,10 @@ function findRelationshipPairIndex(
 }
 
 function relationshipOptions(state: PlotRelationshipState) {
-  const lag = Math.max(-MAX_LAG, Math.min(MAX_LAG, Math.trunc(state.lag ?? 0)));
+  const lag = Math.max(
+    -MAX_RELATIONSHIP_LAG,
+    Math.min(MAX_RELATIONSHIP_LAG, Math.trunc(state.lag ?? 0)),
+  );
   const transform: RelationshipTransform = state.transform ?? "levels";
   const showFit = state.showFit ?? false;
   const excludePartial = state.excludePartial ?? true;
@@ -1505,9 +1507,11 @@ export function PlotRelationshipView({
             type="button"
             size="xs"
             variant="outline"
-            disabled={lag <= -MAX_LAG}
+            disabled={lag <= -MAX_RELATIONSHIP_LAG}
             aria-label="Decrease lag"
-            onClick={() => updateState({ lag: Math.max(-MAX_LAG, lag - 1) })}
+            onClick={() =>
+              updateState({ lag: Math.max(-MAX_RELATIONSHIP_LAG, lag - 1) })
+            }
           >
             −
           </Button>
@@ -1518,9 +1522,11 @@ export function PlotRelationshipView({
             type="button"
             size="xs"
             variant="outline"
-            disabled={lag >= MAX_LAG}
+            disabled={lag >= MAX_RELATIONSHIP_LAG}
             aria-label="Increase lag"
-            onClick={() => updateState({ lag: Math.min(MAX_LAG, lag + 1) })}
+            onClick={() =>
+              updateState({ lag: Math.min(MAX_RELATIONSHIP_LAG, lag + 1) })
+            }
           >
             +
           </Button>

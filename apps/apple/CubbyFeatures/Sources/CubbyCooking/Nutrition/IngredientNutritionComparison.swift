@@ -455,7 +455,7 @@ private struct IngredientNutrientEvidenceSheet: View {
             }
             if let description = product.display?["usda"]?["description"]?.stringValue,
                 product.display?["source"]?.stringValue == "usda"
-                    || product.source(for: item.key) == "USDA supplement"
+                    || source == "USDA supplement"
             {
                 Text(description).font(.caption).foregroundStyle(.secondary)
             }

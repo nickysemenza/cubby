@@ -30,7 +30,7 @@ describe("Workflow effect admission", () => {
     );
   });
 
-  // Workflow context must retain the RunDO fence across cancellation and replacement.
+  // Workflow context must retain the Postgres claim generation across cancellation and replacement.
   it("rechecks current Run authority inside every publication transaction", async () => {
     const runId = await ensureRun(ctx.db, ctx.actor, {
       purpose: "maintenance",

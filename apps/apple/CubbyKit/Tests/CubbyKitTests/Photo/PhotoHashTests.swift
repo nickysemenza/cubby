@@ -73,7 +73,7 @@ struct HashIndexTests {
                 sourceFingerprint: SourceFingerprint(hash: base, aspectRatio: 0.5)),
             ImageHashEntry(id: ImageCode("IMG-FAR"), perceptualHash: far, width: 1000, height: 500),
         ]
-        let index = try HashIndex(entries: entries)
+        let index = HashIndex(entries: entries)
         let candidates = index.candidates(
             for: HashQuery(
                 perceptualHash: base,
@@ -106,7 +106,7 @@ struct HashIndexTests {
     @Test func comparesEditedSourcesAcrossStoredContentAndSourceFields() throws {
         let original = PerceptualHash64(value: 0)
         let edit = PerceptualHash64(value: 0xff00)
-        let index = try HashIndex(entries: [
+        let index = HashIndex(entries: [
             ImageHashEntry(
                 id: ImageCode("IMG-ORIGINAL"), perceptualHash: original, width: 600, height: 400),
             ImageHashEntry(
@@ -137,7 +137,7 @@ struct HashIndexTests {
     @Test func exactContentMatchSortsAheadOfSourceEvidenceForTheSameImage() throws {
         let hash = PerceptualHash64(value: 42)
         let fingerprint = SourceFingerprint(hash: hash, aspectRatio: 1.5)
-        let index = try HashIndex(entries: [
+        let index = HashIndex(entries: [
             ImageHashEntry(
                 id: ImageCode("IMG-BOTH"), perceptualHash: hash,
                 sourceFingerprint: fingerprint, width: 600, height: 400)
@@ -194,18 +194,24 @@ struct PhotoMatchDiagnosticsTests {
         let query = HashQuery(perceptualHash: .init(value: 0), aspectRatio: 1.5)
         let input = PhotoMatchDiagnosticReport.HashInput(
             actualHash: query.perceptualHash, width: 150, height: 100)
-        let report = PhotoMatchDiagnostics.report(
-            initial: .init(state: "unchecked", registeredQuery: query),
-            inputs: .init(file: input, thumbnail: input, materialized: input),
-            loadedServerEntries: [entry], expectedOwnerShortcode: "PRD-2345")
+        let report = PhotoMatchDiagnostics.evaluate(
+            .init(
+                initial: .init(state: "unchecked", registeredQuery: query),
+                inputs: .init(file: input, thumbnail: input, materialized: input),
+                loadedServerEntries: [entry], expectedOwnerShortcode: "PRD-2345"))
         let evaluation = try #require(report.entries.first)
-        let candidate = try HashIndex(entries: [entry]).candidates(for: query).first
+        let candidate = HashIndex(entries: [entry]).candidates(for: query).first
         #expect(evaluation.thumbnailToContent?.distance == distance)
         #expect(evaluation.thumbnailToContent?.verdict.candidateConfidence == candidate?.confidence)
         #expect(evaluation.registeredQueryToContent?.verdict == evaluation.thumbnailToContent?.verdict)
         #expect(evaluation.thumbnailToSource == nil)
         #expect(evaluation.materializedToSource == nil)
         #expect(report.thumbnailToMaterializedDistance == 0)
+
+        var missingThumbnail = report
+        let empty = PhotoMatchDiagnosticReport.HashInput(actualHash: nil, width: nil, height: nil)
+        missingThumbnail.inputs = .init(file: input, thumbnail: empty, materialized: input)
+        #expect(PhotoMatchDiagnostics.evaluate(missingThumbnail).thumbnailToMaterializedDistance == nil)
     }
 
     @Test func freshIndexNeverOverwritesLoadedEvidenceAndExpectedOwnerIncludesRejectedMatches() throws {
@@ -219,12 +225,13 @@ struct PhotoMatchDiagnosticsTests {
             directOwnerShortcodes: ["GDE-2345"])
         let input = PhotoMatchDiagnosticReport.HashInput(actualHash: .init(value: 0), width: 100, height: 100)
         let issue = PhotoMatchDiagnosticReport.Issue(stage: .cacheRead, message: "Synthetic cache failure")
-        let report = PhotoMatchDiagnostics.report(
-            initial: .init(state: "unchecked"),
-            inputs: .init(file: input, thumbnail: input, materialized: input),
-            loadedServerEntries: [loaded, far],
-            freshServerIndex: .init(status: .success, algorithmRevision: 1, entries: [fresh]),
-            expectedOwnerShortcode: " gde-2345 ", issues: [issue])
+        let report = PhotoMatchDiagnostics.evaluate(
+            .init(
+                initial: .init(state: "unchecked"),
+                inputs: .init(file: input, thumbnail: input, materialized: input),
+                loadedServerEntries: [loaded, far],
+                freshServerIndex: .init(status: .success, algorithmRevision: 1, entries: [fresh]),
+                expectedOwnerShortcode: " gde-2345 ", issues: [issue]))
         #expect(report.loadedServerEntries == [loaded, far])
         #expect(report.entries.map(\.entry.id) == [loaded.id, far.id, fresh.id])
         #expect(report.entries.map(\.indexSource) == [.loaded, .loaded, .fresh])
@@ -244,10 +251,13 @@ struct PhotoMatchDiagnosticsTests {
             id: ImageCode("IMG-2345"), sourceFingerprint: .init(hash: .init(value: 0), aspectRatio: 2))
         let empty = PhotoMatchDiagnosticReport.HashInput(actualHash: nil, width: nil, height: nil)
         let input = PhotoMatchDiagnosticReport.HashInput(actualHash: .init(value: 7), width: 200, height: 100)
-        let report = PhotoMatchDiagnostics.report(
-            initial: .init(state: "unavailable"),
-            inputs: .init(file: input, thumbnail: empty, materialized: input),
-            loadedServerEntries: [entry])
+        let report = PhotoMatchDiagnostics.evaluate(
+            .init(
+                initial: .init(state: "unavailable"),
+                inputs: .init(file: input, thumbnail: empty, materialized: input),
+                loadedServerEntries: [entry]))
+        #expect(report.entries.first?.selectedBecauseCandidate == true)
+        #expect(report.entries.first?.selectedBecauseExpectedOwner == false)
         #expect(report.entries.first?.materializedToSource?.verdict.confidence == .strong)
         #expect(report.entries.first?.thumbnailToSource == nil)
     }
@@ -309,48 +319,46 @@ struct PhotoFileTests {
     }
 
     @Test func rejectsFilesOverFiftyMiBBeforeIO() {
-        #expect(
-            throws: PhotoFile.Failure.tooLarge(
-                actual: PhotoFile.maximumByteCount + 1, maximum: PhotoFile.maximumByteCount)
-        ) {
+        let limit = 50 * 1024 * 1024
+        #expect(throws: PhotoFile.Failure.tooLarge(actual: limit + 1, maximum: limit)) {
             _ = try PhotoFile(
                 url: URL(fileURLWithPath: "/tmp/oversize.jpg"),
                 filename: "oversize.jpg",
                 contentType: "image/jpeg",
-                size: PhotoFile.maximumByteCount + 1,
+                size: limit + 1,
                 width: 1,
                 height: 1)
         }
     }
 
-    @Test func readsExifCaptureDate() throws {
+    private func materializeTestJPEG(
+        filename: String, properties: [CFString: Any]
+    ) throws -> PhotoFile {
         let image = TestImages.canvas(width: 80, height: 40, subject: true)
         let data = NSMutableData()
         let destination = try #require(
             CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
-        let properties: [CFString: Any] = [
-            kCGImagePropertyExifDictionary: [
-                kCGImagePropertyExifDateTimeOriginal: "2024:03:02 01:02:03",
-                kCGImagePropertyExifOffsetTimeOriginal: "+02:30",
-            ]
-        ]
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
-        #expect(CGImageDestinationFinalize(destination))
-        let photo = try PhotoFile.materialize(
-            data as Data, filename: "dated.jpg", contentType: "image/jpeg")
+        try #require(CGImageDestinationFinalize(destination))
+        return try PhotoFile.materialize(
+            data as Data, filename: filename, contentType: "image/jpeg")
+    }
+
+    @Test func readsExifCaptureDate() throws {
+        let photo = try materializeTestJPEG(
+            filename: "dated.jpg",
+            properties: [
+                kCGImagePropertyExifDictionary: [
+                    kCGImagePropertyExifDateTimeOriginal: "2024:03:02 01:02:03",
+                    kCGImagePropertyExifOffsetTimeOriginal: "+02:30",
+                ]
+            ])
         #expect(photo.capturedAt == Date(timeIntervalSince1970: 1_709_332_323))
     }
 
     @Test func fullResolutionDecodeAppliesExifOrientation() throws {
-        let image = TestImages.canvas(width: 80, height: 40, subject: true)
-        let data = NSMutableData()
-        let destination = try #require(
-            CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(
-            destination, image, [kCGImagePropertyOrientation: 6] as CFDictionary)
-        #expect(CGImageDestinationFinalize(destination))
-        let photo = try PhotoFile.materialize(
-            data: data as Data, filename: "portrait.jpg", contentType: "image/jpeg")
+        let photo = try materializeTestJPEG(
+            filename: "portrait.jpg", properties: [kCGImagePropertyOrientation: 6])
 
         #expect(photo.width == 40)
         #expect(photo.height == 80)

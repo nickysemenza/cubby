@@ -1,10 +1,6 @@
 name: Setup Playwright Chromium
 description: Restore or install exact Chromium in a user-independent workspace cache
 inputs:
-  workspace:
-    description: Workspace directory owning @playwright/test
-    required: false
-    default: apps/web
   package:
     description: pnpm workspace filter for playwright install
     required: false
@@ -22,8 +18,11 @@ runs:
     - name: Resolve installed Playwright version
       id: playwright
       shell: bash
-      working-directory: ${{ inputs.workspace }}
-      run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      env:
+        PLAYWRIGHT_PACKAGE: ${{ inputs.package }}
+      run: |
+        version="$(pnpm --filter "$PLAYWRIGHT_PACKAGE" --fail-if-no-match exec node -p "require('@playwright/test/package.json').version")"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
     - name: Cache the exact Playwright browser
       id: browser-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6

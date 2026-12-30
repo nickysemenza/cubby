@@ -2,6 +2,7 @@ import type { AgentConversationMessage } from "@cubby/schemas/agent-conversation
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { toolSummary } from "./agent-tool-renderers";
 import {
   AgentToolTimeline,
   buildToolTimeline,
@@ -9,6 +10,30 @@ import {
   formatRelativeOffset,
   traceToolEventId,
 } from "./agent-tool-timeline";
+
+it("keeps omitted read results distinct from unstarted reads in the trace", () => {
+  expect(
+    toolSummary({
+      name: "entity_read.get",
+      input: { items: [] },
+      output: {
+        summary: {
+          requested: 4,
+          succeeded: 1,
+          failed: 0,
+          omitted: 2,
+          notStarted: 1,
+        },
+        results: [
+          { index: 0, status: "succeeded", reference: "PRD-A3F2" },
+          { index: 1, status: "omitted" },
+          { index: 2, status: "omitted" },
+          { index: 3, status: "not_started" },
+        ],
+      },
+    }),
+  ).toBe("1 result · 2 omitted from response · 1 not started");
+});
 
 const ORIGIN = Date.parse("2026-09-01T12:00:00.000Z");
 const atOffset = (offsetMs: number) =>

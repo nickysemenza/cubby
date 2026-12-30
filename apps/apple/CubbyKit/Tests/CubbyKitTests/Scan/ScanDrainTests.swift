@@ -47,11 +47,16 @@ struct ScanDrainTests {
     }
 
     @Test func tokensIdentifyOutcomes() async throws {
-        let drain = ScanDrain<String>(anchor: shelf) { $0.raw.uppercased() }
+        var readID: UUID?
+        let drain = ScanDrain<String>(anchor: shelf) {
+            readID = $0.id
+            return $0.raw.uppercased()
+        }
         var outcomes: [UUID: String] = [:]
         drain.onSettle = { token, value in outcomes[token] = value }
         let token = try #require(drain.submit("abc"))
         await drain.idle()
+        #expect(readID == token)
         #expect(outcomes[token] == "ABC")
     }
 

@@ -40,14 +40,12 @@ import {
   useResolveIngredientNames,
 } from "../use-resolve-ingredient-names";
 import {
-  alternateIngredientNames,
   type ParsedIngredientLine,
   parsedIngredientLinesFromSection,
   parsedIngredientNames,
-  parsedIngredientToFormItem,
   parseIngredientLines,
   primaryIngredientName,
-  resolveParsedIngredientGroups,
+  resolvedIngredientFormItem,
 } from "./ingredient-line-utils";
 import type { IngItem } from "./types";
 
@@ -104,18 +102,16 @@ interface ParsedIngredientWithMatch {
   isLoading: boolean;
 }
 
-interface IngredientPreviewTableProps {
-  ingredientLines: string[];
-}
-
 export function IngredientPreviewTable({
-  ingredientLines,
-}: IngredientPreviewTableProps) {
+  preview,
+}: {
+  preview: ReturnType<typeof useParsedIngredientMatches>;
+}) {
   const {
     parsedIngredients,
     ingredientMatchMap,
     isLoading: isLoadingIngredients,
-  } = useParsedIngredientMatches(ingredientLines);
+  } = preview;
 
   const ingredientsWithMatch: ParsedIngredientWithMatch[] = useMemo(() => {
     const occurrences = new Map<string, number>();
@@ -145,7 +141,6 @@ export function IngredientPreviewTable({
 
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [selectedIngredientName, setSelectedIngredientName] = useState("");
-  // Whether the optional "Raw" carve column is shown (off by default).
   const [showRaw, setShowRaw] = useState(false);
 
   const handleCreateIngredient = (name: string) => {
@@ -153,7 +148,7 @@ export function IngredientPreviewTable({
     setCreateDialogOpen(true);
   };
 
-  if (ingredientLines.length === 0) {
+  if (parsedIngredients.length === 0) {
     return <Description as="div">Enter ingredients to see preview</Description>;
   }
 
@@ -296,12 +291,11 @@ function IngredientNameCell({
   displayImage: ImageUrlSummary | null;
   onCreateClick: () => void;
 }) {
-  const isLoading = item.isLoading;
   const name = primaryIngredientName(item.parsed);
   return (
     <>
       <Row align="center" gap="sm" className="min-w-0">
-        {isLoading ? (
+        {item.isLoading ? (
           <>
             <Spinner className="text-muted-foreground" />
             <span className="min-w-0 truncate">{name}</span>
@@ -340,19 +334,16 @@ function IngredientNameCell({
   );
 }
 
-// Export helper to get structured ingredients for form
 export function useIngredientImport(ingredientLines: string[]) {
-  const { parsedIngredients, ingredientMatchMap, isLoading } =
-    useParsedIngredientMatches(ingredientLines);
+  const preview = useParsedIngredientMatches(ingredientLines);
+  const { parsedIngredients, ingredientMatchMap, isLoading } = preview;
 
   const { namesForHighlighting, missingIngredients } = useMemo(() => {
     // Names to highlight in instructions: parsed names + matched canonical names + aliases
     const names = new Set<string>();
     parsedIngredients.forEach((p) => {
       const name = primaryIngredientName(p.parsed);
-      if (name.length > 0) {
-        names.add(name);
-      }
+      names.add(name);
       const match = ingredientMatchMap.get(name);
       if (match) {
         names.add(match.name);
@@ -381,41 +372,21 @@ export function useIngredientImport(ingredientLines: string[]) {
   // server costs the same one round-trip and keeps the import off the cached
   // match map, which can lag a create this same form just made.
   const importAll = async (): Promise<IngItem[]> => {
-    const rows = parsedIngredients.filter(
-      (p) => primaryIngredientName(p.parsed).length > 0,
-    );
+    const rows = parsedIngredients;
     const matches = await resolveNames(parsedIngredientNames(rows));
 
-    return rows.map((p) => {
-      const name = primaryIngredientName(p.parsed);
-      const match = matches.get(ingredientNameKey(name));
-      if (!match) {
-        throw new Error(`No match found for ingredient: ${name}`);
-      }
-      const options = alternateIngredientNames(p.parsed)
-        .map((altName) => matches.get(ingredientNameKey(altName)))
-        .filter((altMatch): altMatch is NonNullable<typeof altMatch> =>
-          Boolean(altMatch),
-        )
-        .map((altMatch) => ({
-          type: "ingredient" as const,
-          ingredientId: altMatch.id,
-          name: altMatch.name,
-        }));
-      return parsedIngredientToFormItem(p, match, options);
-    });
+    return rows.map((item) => resolvedIngredientFormItem(item, matches));
   };
 
   return {
+    preview,
     isLoading,
     missingCount: missingIngredients.length,
     matchedCount: parsedIngredients.filter((p) => {
       const name = primaryIngredientName(p.parsed);
       return Boolean(ingredientMatchMap.get(name));
     }).length,
-    totalCount: parsedIngredients.filter(
-      (p) => primaryIngredientName(p.parsed).length > 0,
-    ).length,
+    totalCount: parsedIngredients.length,
     namesForHighlighting,
     importAll,
     isImporting: isResolving,
@@ -440,10 +411,7 @@ export type IngredientResolveGroup =
 export function useIngredientResolver() {
   const { resolveNames, isResolving } = useResolveIngredientNames();
   // How many names the in-flight resolve covers, for user-visible feedback.
-  const [progress, setProgress] = useState<{ done: number; total: number }>({
-    done: 0,
-    total: 0,
-  });
+  const [pendingCount, setPendingCount] = useState(0);
 
   const resolveGroups = async (
     groups: readonly IngredientResolveGroup[],
@@ -454,19 +422,16 @@ export function useIngredientResolver() {
         : parsedIngredientLinesFromSection(group, { requireName: true }),
     );
     const uniqueNames = parsedIngredientNames(parsedGroups.flat());
-    setProgress({ done: 0, total: uniqueNames.length });
-
-    const matches = await resolveNames(uniqueNames);
-    setProgress({ done: uniqueNames.length, total: uniqueNames.length });
-
-    return resolveParsedIngredientGroups(parsedGroups, async (name) => {
-      const match = matches.get(ingredientNameKey(name));
-      if (!match) {
-        throw new Error(`Failed to resolve ingredient: ${name}`);
-      }
-      return match;
-    });
+    setPendingCount(uniqueNames.length);
+    try {
+      const matches = await resolveNames(uniqueNames);
+      return parsedGroups.map((group) =>
+        group.map((item) => resolvedIngredientFormItem(item, matches)),
+      );
+    } finally {
+      setPendingCount(0);
+    }
   };
 
-  return { resolveGroups, isResolving, progress };
+  return { resolveGroups, isResolving, pendingCount };
 }

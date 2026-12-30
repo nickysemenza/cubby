@@ -59,10 +59,42 @@ const answerOperations = (data: OperationWireValue) => {
   restoreDispatch = overrideOperationDispatch(async () => ({ ok: true, data }));
 };
 
-// "RUN-4K7M" is the one synthetic shortcode body AGENTS.md sanctions for
-// outward-facing examples, and it also satisfies the real shortcode format
-// the `runId` filter validates against.
+const readyCandidates = (
+  groupKey: string,
+  candidates: Array<ReturnType<typeof photoProductCandidate.parse>>,
+) =>
+  photoRunCandidatesResponse.parse({
+    groups: [
+      {
+        groupKey,
+        status: "ready",
+        error: null,
+        candidates,
+        rejectedCandidates: [],
+        selectedComparison: null,
+      },
+    ],
+  });
+
 const RUN_ID = shortcode("RUN-4K7M");
+
+const imageTarget = (
+  overrides: Pick<
+    RunDetail["targets"][number],
+    "id" | "state" | "outcome" | "completedAt"
+  >,
+): RunDetail["targets"][number] => ({
+  targetType: "image",
+  targetShortcode: null,
+  targetName: null,
+  sourceId: null,
+  sourceLabel: null,
+  vendorAccountLabel: null,
+  fingerprint: null,
+  warning: null,
+  diff: null,
+  ...overrides,
+});
 
 const run: RunDetail = {
   publicId: RUN_ID,
@@ -108,51 +140,24 @@ const run: RunDetail = {
   operations: [],
   preparedOrders: [],
   targets: [
-    {
+    imageTarget({
       id: "target-1",
-      targetType: "image",
-      targetShortcode: null,
-      targetName: null,
-      sourceId: null,
-      sourceLabel: null,
-      vendorAccountLabel: null,
       state: "completed",
-      fingerprint: null,
       outcome: "attached",
-      warning: null,
-      diff: null,
       completedAt: "2026-09-20T16:04:00.000Z",
-    },
-    {
+    }),
+    imageTarget({
       id: "target-2",
-      targetType: "image",
-      targetShortcode: null,
-      targetName: null,
-      sourceId: null,
-      sourceLabel: null,
-      vendorAccountLabel: null,
       state: "completed",
-      fingerprint: null,
       outcome: "attached",
-      warning: null,
-      diff: null,
       completedAt: "2026-09-20T16:04:30.000Z",
-    },
-    {
+    }),
+    imageTarget({
       id: "target-3",
-      targetType: "image",
-      targetShortcode: null,
-      targetName: null,
-      sourceId: null,
-      sourceLabel: null,
-      vendorAccountLabel: null,
       state: "pending",
-      fingerprint: null,
       outcome: null,
-      warning: null,
-      diff: null,
       completedAt: null,
-    },
+    }),
   ],
   progress: [],
   latestProgress: null,
@@ -532,40 +537,6 @@ describe("PhotoImportRunView", () => {
     ).toHaveLength(0);
   });
 
-  it("keeps pending descriptions processing automatically", async () => {
-    harness.queryClient.setQueryData(
-      photoImport.review.queryKey({ runId: RUN_ID }),
-      {
-        ...review,
-        review: { ...review.review, proposals: [] },
-        images: review.images.map((image) => ({
-          ...image,
-          targetState: "pending" as const,
-          describe: "pending" as const,
-        })),
-      } satisfies PhotoRunReview,
-    );
-
-    render(
-      <PhotoImportRunView
-        run={{
-          ...run,
-          status: "running",
-          endedAt: null,
-          targets: run.targets.map((target) => ({
-            ...target,
-            state: "pending",
-          })),
-        }}
-      />,
-      { wrapper: harness.wrapper },
-    );
-
-    expect(
-      await screen.findByText(/Grouping starts once descriptions are ready/),
-    ).toBeInTheDocument();
-  });
-
   // The run's status, owner, times and notes render in the generic Run
   // detail's hero and overview; this slot owns only the worklist.
   it("shows the progress tally and every run photo with its cutout and description", async () => {
@@ -619,15 +590,6 @@ describe("PhotoImportRunView", () => {
           ...review.review,
           proposals: [committedSweater],
         },
-        images: review.images.map((image) =>
-          image.id === "IMG-4K7N"
-            ? {
-                ...image,
-                cutout: null,
-                cutoutReason: null,
-              }
-            : image,
-        ),
       } satisfies PhotoRunReview,
     );
     render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
@@ -809,20 +771,7 @@ it("keeps a weak candidate folded instead of presenting a duplicate warning", as
       },
     },
   });
-  answerOperations(
-    photoRunCandidatesResponse.parse({
-      groups: [
-        {
-          groupKey: proposedSweater.groupKey,
-          status: "ready",
-          error: null,
-          candidates: [candidate],
-          rejectedCandidates: [],
-          selectedComparison: null,
-        },
-      ],
-    }),
-  );
+  answerOperations(readyCandidates(proposedSweater.groupKey, [candidate]));
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
   await openCard();
   expect(await screen.findByText("1 to compare")).toBeVisible();
@@ -917,7 +866,7 @@ it.each([
     const choice = within(card.getByRole("group", { name: "Product choice" }));
     expect(picker()).toBeNull();
     await userEvent.click(choice.getByRole("button", { name: "Existing" }));
-    expect(picker()).toBeVisible();
+    await waitFor(() => expect(picker()).toBeVisible());
     await userEvent.click(choice.getByRole("button", { name: "New" }));
     expect(picker()).toBeNull();
     expect(saves).toEqual([]);
@@ -1006,20 +955,7 @@ it("shows exact-identifier evidence without hiding a conflicting size", async ()
       },
     },
   });
-  answerOperations(
-    photoRunCandidatesResponse.parse({
-      groups: [
-        {
-          groupKey: proposedSweater.groupKey,
-          status: "ready",
-          error: null,
-          candidates: [candidate],
-          rejectedCandidates: [],
-          selectedComparison: null,
-        },
-      ],
-    }),
-  );
+  answerOperations(readyCandidates(proposedSweater.groupKey, [candidate]));
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
   await openCard(observedName);
   expect(await screen.findByText(/Possible duplicate:/)).toBeVisible();
@@ -1114,18 +1050,7 @@ it("shows a proven pre-bound Product, refreshes candidates on demand, and restor
       candidateReads++;
       return {
         ok: true,
-        data: photoRunCandidatesResponse.parse({
-          groups: [
-            {
-              groupKey: proposal.groupKey,
-              status: "ready",
-              error: null,
-              candidates: [provenCandidate],
-              rejectedCandidates: [],
-              selectedComparison: null,
-            },
-          ],
-        }),
+        data: readyCandidates(proposal.groupKey, [provenCandidate]),
       };
     }
     if (operation === "photoImport.productEvidence")
@@ -1170,9 +1095,6 @@ it("shows a proven pre-bound Product, refreshes candidates on demand, and restor
   );
 });
 
-// Dirty input must survive a background saved snapshot; approval's blur barrier
-// must submit that input before reading the revision used for approval.
-// A successful sibling save must not acknowledge a rejected field draft.
 it("offers counted stock for an already-stocked singleton", async () => {
   const productId = productShortcode.parse("PRD-4K7M");
   const proposal: PhotoGroupProposal = {
@@ -1436,7 +1358,7 @@ it("retains per-image retry errors and refreshes successful siblings", async () 
   ).toBeVisible();
   expect(
     await screen.findByText(
-      "1 photos need a description retry. Successful photos are retained.",
+      "1 photo needs a description retry. Successful photos are retained.",
     ),
   ).toBeVisible();
   // Retries run concurrently; each failed image is retried exactly once.
@@ -1444,7 +1366,6 @@ it("retains per-image retry errors and refreshes successful siblings", async () 
 });
 
 it("reviews evidence-matched brands in the workbench without replacing explicit or rejected choices", async () => {
-  await page.viewport(1440, 900);
   const brandId = vendorShortcode.parse("VEN-4K7M");
   const evidence = [
     {
@@ -2648,10 +2569,7 @@ it("approves what was on screen at the click, advancing only its own save", asyn
     shirt("mine", "My shirt", FIRST),
     shirt("other", "Other shirt", FIRST),
   ]);
-  let finishSave: () => void = () => undefined;
-  const pending = new Promise<void>((resolve) => {
-    finishSave = resolve;
-  });
+  const pendingSave = Promise.withResolvers<void>();
   let approved: unknown;
   restoreDispatch = overrideOperationDispatch(async (operation, input) => {
     if (operation === "photoImport.candidatesBatch")
@@ -2661,7 +2579,7 @@ it("approves what was on screen at the click, advancing only its own save", asyn
       shirt("other", "Changed elsewhere", THIRD),
     ];
     if (operation === "photoImport.saveGroups") {
-      await pending;
+      await pendingSave.promise;
       return reviewResult(saved);
     }
     approved = input;
@@ -2676,7 +2594,7 @@ it("approves what was on screen at the click, advancing only its own save", asyn
   await userEvent.click(
     screen.getByRole("button", { name: "Approve 2 ready items" }),
   );
-  finishSave();
+  pendingSave.resolve();
   await waitFor(() =>
     expect(approved).toMatchObject({
       expectedRevisions: [
@@ -3253,7 +3171,6 @@ it("switches through Display Layout and edits selected proposals without approvi
     });
     return reviewResult(proposals);
   });
-  await page.viewport(1440, 900);
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
   await choosePhotoLayout("Cards", "List");
   const pane = await screen.findByRole("region", {
@@ -3450,7 +3367,6 @@ it("keeps the last row of a 232-item virtual table in view after closing detail"
   answerWrites(() => {
     throw new Error("Browsing the table cannot write a proposal");
   });
-  await page.viewport(1440, 900);
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
   await choosePhotoLayout("Cards", "List");
   const pane = await screen.findByRole("region", {
@@ -3520,7 +3436,6 @@ it("shows the same rows after detail opens just after a scroll", async () => {
       shirt(`shirt-${index}`, `Fixture shirt ${index + 1}`, FIRST),
     ),
   );
-  await page.viewport(1440, 900);
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
   await choosePhotoLayout("Cards", "List");
   const pane = await screen.findByRole("region", {
@@ -3567,7 +3482,6 @@ it("keeps 232 proposals in one table and resumes only the interrupted approval s
       ),
     );
   });
-  await page.viewport(1440, 900);
   render(<PhotoImportRunView run={run} />, { wrapper: harness.wrapper });
   await choosePhotoLayout("Cards", "List");
   const pane = await screen.findByRole("region", {

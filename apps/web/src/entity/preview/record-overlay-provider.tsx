@@ -36,7 +36,7 @@ const defaultSlots: RecordOverlaySlots = {
  */
 export function RecordOverlayProvider({ children }: { children: ReactNode }) {
   return (
-    <RecordOverlaySlotsProvider slots={defaultSlots}>
+    <RecordOverlaySlotsProvider value={defaultSlots}>
       {children}
     </RecordOverlaySlotsProvider>
   );

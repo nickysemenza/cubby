@@ -79,7 +79,6 @@ type CaptureLine = {
   amount: number;
   imageUrl?: string;
   productUrl?: string;
-  sku?: string;
   productCode?: string;
 };
 

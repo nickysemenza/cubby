@@ -24,7 +24,6 @@ const event = (
   startAt: null,
   endAt: null,
   startTimeZone: LA,
-  endTimeZone: LA,
   recurrence: null,
   recurringEventId: null,
   originalStartDate: null,
@@ -57,7 +56,6 @@ const allDay = (
     startDate,
     endDateExclusive,
     startTimeZone: null,
-    endTimeZone: null,
     ...extra,
   });
 
@@ -458,7 +456,14 @@ describe("exceptions", () => {
     const retitled = { ...master, summary: "New name" };
     const ids = (m: CalendarEventRecord) =>
       expand([m], "2026-01-01", "2026-02-01").map((o) => o.occurrenceId);
-    expect(ids(retitled)).toEqual(ids(master));
+    const expected = [
+      "weekly_20260105T180000Z",
+      "weekly_20260112T180000Z",
+      "weekly_20260119T180000Z",
+      "weekly_20260126T180000Z",
+    ];
+    expect(ids(master)).toEqual(expected);
+    expect(ids(retitled)).toEqual(expected);
   });
 
   it("suppresses cancelled and declined exceptions without emitting them", () => {

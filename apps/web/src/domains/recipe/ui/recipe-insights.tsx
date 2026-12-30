@@ -14,37 +14,10 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { RecipeCoverage } from "./recipe-coverage";
 
-/** How complete the household's recipes are and how they use their
- * ingredients. */
-function RecipeInsights() {
-  return (
-    <Stack gap="md">
-      <RecipeCoverage />
-      <Grid cols="pair" gap="md">
-        <Section
-          headingAs="h2"
-          title="Ingredient co-occurrence"
-          caption="Top co-occurring ingredients by shared recipe count."
-        >
-          <IngredientNetwork />
-        </Section>
-        <Section
-          headingAs="h2"
-          title="Ingredients by recipe"
-          caption="How many recipes use each ingredient, optionally within one cookbook."
-        >
-          <IngredientUsageSection />
-        </Section>
-      </Grid>
-    </Stack>
-  );
-}
-
 function IngredientUsageSection() {
   const [cookbookId, setCookbookId] = useState<CookbookShortcode | undefined>();
   return (
     <Stack>
-      {/* The picker reads cookbook metadata before it renders. */}
       <QuerySection
         title="the cookbook picker"
         fallback={
@@ -64,7 +37,25 @@ function IngredientUsageSection() {
 export function RecipeInsightsPage() {
   return (
     <Page variant="list" title="Recipe insights" layout="full">
-      <RecipeInsights />
+      <Stack gap="md">
+        <RecipeCoverage />
+        <Grid cols="pair" gap="md">
+          <Section
+            headingAs="h2"
+            title="Ingredient co-occurrence"
+            caption="Top co-occurring ingredients by shared recipe count."
+          >
+            <IngredientNetwork />
+          </Section>
+          <Section
+            headingAs="h2"
+            title="Ingredients by recipe"
+            caption="How many recipes use each ingredient, optionally within one cookbook."
+          >
+            <IngredientUsageSection />
+          </Section>
+        </Grid>
+      </Stack>
     </Page>
   );
 }

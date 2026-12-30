@@ -1,3 +1,4 @@
+import { runStatusLabel } from "../../run-fields";
 import { defineEntityFilters } from "../definition.js";
 import { booleanOptions, presenceOptions } from "../filter-helpers";
 
@@ -22,37 +23,49 @@ export const runFilters = defineEntityFilters({
       deriveSchema: true,
       schemaFromRead: true,
       options: [
-        { value: "running", label: "Running", color: "var(--info)" },
-        { value: "paused", label: "Paused", color: "var(--warning)" },
+        {
+          value: "running",
+          label: runStatusLabel("running"),
+          color: "var(--info)",
+        },
+        {
+          value: "paused",
+          label: runStatusLabel("paused"),
+          color: "var(--warning)",
+        },
         {
           value: "paused_auth",
-          label: "Agent authorization needed",
+          label: runStatusLabel("paused_auth"),
           color: "var(--warning)",
         },
         {
           value: "paused_offline",
-          label: "Paused offline",
+          label: runStatusLabel("paused_offline"),
           color: "var(--warning)",
         },
         {
           value: "needs_review",
-          label: "Needs review",
+          label: runStatusLabel("needs_review"),
           color: "var(--warning)",
         },
         {
           value: "completed",
-          label: "Completed",
+          label: runStatusLabel("completed"),
           color: "var(--positive)",
         },
         {
           value: "cancelled",
-          label: "Cancelled",
+          label: runStatusLabel("cancelled"),
           color: "var(--muted-foreground)",
         },
-        { value: "failed", label: "Failed", color: "var(--destructive)" },
+        {
+          value: "failed",
+          label: runStatusLabel("failed"),
+          color: "var(--destructive)",
+        },
         {
           value: "dispatch_failed",
-          label: "Dispatch failed",
+          label: runStatusLabel("dispatch_failed"),
           color: "var(--destructive)",
         },
       ],

@@ -24,7 +24,6 @@ import { entityMetadata } from "~/entity/metadata";
 import { formatInstant } from "~/lib/date-format";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { knownStockValue } from "~/lib/pricing-counts";
-import { NotRecordedValue } from "~/ui/domain/facts";
 
 import { readPathValue } from "../read-path";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
@@ -100,6 +99,7 @@ export function recordStateOf<E extends GenericDetailEntity>(
     state.wait === undefined
       ? undefined
       : runWaitingOn.safeParse(valueOf(state.wait));
+  const stage = optionStage(option);
   return {
     option: {
       label:
@@ -108,13 +108,13 @@ export function recordStateOf<E extends GenericDetailEntity>(
         raw === "match"
           ? "Receipt reconciles"
           : (option?.label ?? raw),
-      stage: optionStage(option),
+      stage,
     },
     phase: option ? optionPhase(option) : "active",
     reason: text(state.reason),
     wait: wait?.success ? wait.data : undefined,
     stalled: state.stalled !== undefined && valueOf(state.stalled) === true,
-    failed: optionStage(option) === "stuck",
+    failed: stage === "stuck",
   };
 }
 
@@ -181,10 +181,8 @@ function lineValue<E extends GenericDetailEntity>(
   entity: E,
   record: DetailRecordOf<E>,
   field: Field,
+  raw: unknown,
 ): ReactNode {
-  const raw = readField(record, field);
-  if (raw === null || raw === undefined || raw === "")
-    return <NotRecordedValue />;
   if (typeof raw === "string") return raw;
   const item = displayItem.safeParse(raw);
   if (item.success) {
@@ -216,7 +214,6 @@ function headerLinesOf<E extends GenericDetailEntity>(
   record: DetailRecordOf<E>,
 ): {
   label: string;
-  icon: CrossPlatformIconName;
   value: ReactNode;
   figure: boolean;
 }[] {
@@ -231,8 +228,7 @@ function headerLinesOf<E extends GenericDetailEntity>(
       ? [
           {
             label: line.label,
-            icon: field.icon,
-            value: lineValue(queryClient, entity, record, field),
+            value: lineValue(queryClient, entity, record, field, raw),
             figure: field.kind === "number",
           },
         ]

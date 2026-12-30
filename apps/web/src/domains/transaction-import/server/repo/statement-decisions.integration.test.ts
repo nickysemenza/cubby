@@ -268,34 +268,22 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
       rawDescription: "SYN PROVISIONS TIP",
     });
 
-    const res1 = await decideStatement(
-      ctx.db,
-      ctx.actor,
-      statementDecisionInput.parse({
-        observationId: charge1!.shortcode,
-        accountId: cardA.output.id,
-        application: {
-          action: "book",
-          kindOverride: "purchase",
-          booking: { purchaseId: splitPurchase.output.id },
-        },
-      }),
-    );
-    const res2 = await decideStatement(
-      ctx.db,
-      ctx.actor,
-      statementDecisionInput.parse({
-        observationId: charge2!.shortcode,
-        accountId: cardA.output.id,
-        application: {
-          action: "book",
-          kindOverride: "purchase",
-          booking: { purchaseId: splitPurchase.output.id },
-        },
-      }),
-    );
-    expect(res1).toMatchObject({ status: "applied", gaps: [] });
-    expect(res2).toMatchObject({ status: "applied", gaps: [] });
+    for (const charge of [charge1, charge2]) {
+      const result = await decideStatement(
+        ctx.db,
+        ctx.actor,
+        statementDecisionInput.parse({
+          observationId: charge!.shortcode,
+          accountId: cardA.output.id,
+          application: {
+            action: "book",
+            kindOverride: "purchase",
+            booking: { purchaseId: splitPurchase.output.id },
+          },
+        }),
+      );
+      expect(result).toMatchObject({ status: "applied", gaps: [] });
+    }
 
     const q = getDb(ctx.db);
     expect(
@@ -445,32 +433,35 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
       merchant: "Synthetic Provisions",
       rawDescription: "SYN PROVISIONS 1",
     });
-    await expect(
-      decideStatement(
-        ctx.db,
-        ctx.actor,
-        statementDecisionInput.parse({
-          observationId: missingObs!.shortcode,
-          accountId: cardA.output.id,
-          application: {
-            action: "book",
-            kindOverride: "purchase",
-            booking: {
-              purchaseId: parseShortcodeFor("purchase", "PUR-ZZZZ"),
+    const assertRefusedBooking = async (purchaseId: string) => {
+      await expect(
+        decideStatement(
+          ctx.db,
+          ctx.actor,
+          statementDecisionInput.parse({
+            observationId: missingObs!.shortcode,
+            accountId: cardA.output.id,
+            application: {
+              action: "book",
+              kindOverride: "purchase",
+              booking: {
+                purchaseId,
+              },
             },
-          },
-        }),
-      ),
-    ).rejects.toThrow("The selected Purchase is not live.");
-    expect(
-      await q.select().from(purchase).where(notDeleted(purchase)),
-    ).toHaveLength(0);
-    expect(
-      await q
-        .select()
-        .from(financialTransaction)
-        .where(notDeleted(financialTransaction)),
-    ).toHaveLength(0);
+          }),
+        ),
+      ).rejects.toThrow("The selected Purchase is not live.");
+      expect(
+        await q.select().from(purchase).where(notDeleted(purchase)),
+      ).toHaveLength(0);
+      expect(
+        await q
+          .select()
+          .from(financialTransaction)
+          .where(notDeleted(financialTransaction)),
+      ).toHaveLength(0);
+    };
+    await assertRefusedBooking("PUR-ZZZZ");
 
     // 2. Soft-deleted Purchase throws and creates no bare Purchase.
     const deletedPurchase = await createRepoEntity(ctx, "purchase", {
@@ -481,24 +472,7 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
     await deleteThroughKernel(ctx.db, ctx.actor, "purchase", [
       deletedPurchase.output.id,
     ]);
-    await expect(
-      decideStatement(
-        ctx.db,
-        ctx.actor,
-        statementDecisionInput.parse({
-          observationId: missingObs!.shortcode,
-          accountId: cardA.output.id,
-          application: {
-            action: "book",
-            kindOverride: "purchase",
-            booking: { purchaseId: deletedPurchase.output.id },
-          },
-        }),
-      ),
-    ).rejects.toThrow("The selected Purchase is not live.");
-    expect(
-      await q.select().from(purchase).where(notDeleted(purchase)),
-    ).toHaveLength(0);
+    await assertRefusedBooking(deletedPurchase.output.id);
 
     // 3. Partial conservation mismatch (Purchase has $40 unsettled Expense, charge is $60):
     // returns status="waiting" with gap, NO allocation, NO duplicate bare Purchase.
@@ -767,7 +741,6 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
     const { cardA } = await seedBasics();
     const q = getDb(ctx.db);
 
-    // 1. Initial Monarch pull with two pending transactions.
     await recordMonarchRow({
       fingerprint: "syn-pending-pull-1",
       providerTransactionId: "mon-promote-same",
@@ -829,7 +802,6 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
       observedAt: "2026-06-03T10:00:00.000Z",
     });
 
-    // Preview accurately reports the promotable row as wouldAccept=1, newBookings=0.
     const preview = await acceptStatementHistory(ctx.db, ctx.actor, {
       accountId: cardA.output.id,
       preview: true,
@@ -862,7 +834,7 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
       amount: 4_000n,
     });
 
-    // Replaying acceptStatementHistory is idempotent (0 accepted, 1 alreadyBooked in preview).
+    // Replaying the accepted promotion creates no new booking.
     const replay = await acceptStatementHistory(ctx.db, ctx.actor, {
       accounts: "all",
     });
@@ -2055,9 +2027,7 @@ describe("finance.apply (decideStatement) explicit booking.purchaseId & booking 
     const { memberA, memberB, cardA, cardB, vendorRow } = await seedBasics();
     const q = getDb(ctx.db);
 
-    // 1. Accepted pending allocated purchase with a conflicting assignment:kind decision
-    // returns needs_review (kind_change_blocked) without throwing, leaves the row unchanged,
-    // surfaces in acceptStatementHistory.skipped, and returns a readable gap in decideStatement.
+    // An accepted allocated charge can post while its incompatible kind stays pinned.
     const pur = await createRepoEntity(ctx, "purchase", {
       vendorId: vendorRow.output.id,
       date: "2026-10-01",

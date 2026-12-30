@@ -4,7 +4,6 @@ import {
   fitBradleyTerry,
   logPosteriorAt,
   outcomesFromComparisons,
-  winProbability,
   type BradleyTerryFit,
   type BradleyTerryItem,
   type BradleyTerryOutcome,
@@ -14,18 +13,12 @@ import { fitConsensus } from "./consensus";
 import {
   concertSortKey,
   headToHead,
-  rankMovement,
   ranksFromFit,
   SESSION_GAP_MS,
   splitSessions,
   type TimedComparison,
 } from "./insights";
-import {
-  getComparisonStats,
-  pairKey,
-  selectNextMatch,
-  type RankableItem,
-} from "./matchmaking";
+import { pairKey, selectNextMatch, type RankableItem } from "./matchmaking";
 import {
   applyRecencyToStars,
   getRecencyBoost,
@@ -183,6 +176,27 @@ function expectSameFit(
 }
 
 describe("fitBradleyTerry", () => {
+  it.each([NaN, Infinity, -Infinity, 1000, -1000])(
+    "rejects an unrepresentable prior (%s)",
+    (seedTheta) => {
+      expect(() => fitBradleyTerry([{ id: "a", seedTheta }], [])).toThrow(
+        "seedTheta must give a representable prior",
+      );
+    },
+  );
+
+  it("accumulates mixed-scale fractional weights deterministically", () => {
+    const items = ["a", "b"].map((id) => ({ id, seedTheta: 0 }));
+    const comparisons = [10_000, 1e-12, 1e-12].map((weight) => ({
+      winnerId: "a",
+      loserId: "b",
+      weight,
+    }));
+    expect(fitBradleyTerry(items, comparisons)).toEqual(
+      fitBradleyTerry(items, comparisons.toReversed()),
+    );
+  });
+
   it("matches the legacy solver at weight 1 and alpha 2, regardless of input order", () => {
     const fit = fitBradleyTerry(GOLDEN_ITEMS, GOLDEN_OUTCOMES);
     expect(fit.converged).toBe(true);
@@ -216,11 +230,12 @@ describe("fitBradleyTerry", () => {
       maxIterations: 200,
       onIteration: ({ logPosterior }) => seen.push(logPosterior),
     });
+    expect(seen.length).toBeGreaterThanOrEqual(2);
     for (let i = 1; i < seen.length; i++) {
       expect(seen[i]!).toBeGreaterThanOrEqual(seen[i - 1]! - 1e-9);
     }
 
-    const fit = fitBradleyTerry(GOLDEN_ITEMS, GOLDEN_OUTCOMES);
+    const fit = fitBradleyTerry(items, outcomes);
     const theta = new Map(
       [...fit.items].map(([id, entry]) => [id, entry.theta] as const),
     );
@@ -229,7 +244,7 @@ describe("fitBradleyTerry", () => {
       const bump = (d: number) => {
         const probe = new Map(theta);
         probe.set(id, base + d);
-        return logPosteriorAt(GOLDEN_ITEMS, GOLDEN_OUTCOMES, probe, 2);
+        return logPosteriorAt(items, outcomes, probe, 2);
       };
       expect(Math.abs((bump(h) - bump(-h)) / (2 * h))).toBeLessThan(1e-5);
     }
@@ -349,7 +364,7 @@ describe("fitBradleyTerry", () => {
 });
 
 describe("comparison adapters, matchmaking, and scale", () => {
-  it("drops orphans, rejects unknown winners, and computes win probability", () => {
+  it("drops orphans and rejects unknown winners", () => {
     const { outcomes, orphans } = outcomesFromComparisons(
       [
         { a: "a", b: "b", winner: "b" },
@@ -366,11 +381,9 @@ describe("comparison adapters, matchmaking, and scale", () => {
         new Set(["a", "b", "c"]),
       ),
     ).toThrow(/neither/);
-    expect(winProbability(0, 0)).toBe(0.5);
-    expect(winProbability(1, 0)).toBeCloseTo(1 / (1 + Math.exp(-1)), 15);
   });
 
-  it("selects under-compared near-equal pairs, falls through exhausted items, and reports stats", () => {
+  it("selects under-compared near-equal pairs and falls through exhausted items", () => {
     const rankable = (
       id: string,
       theta: number,
@@ -418,20 +431,6 @@ describe("comparison adapters, matchmaking, and scale", () => {
     expect(fallthrough && pairKey(fallthrough[0].id, fallthrough[1].id)).toBe(
       pairKey("b", "c"),
     );
-
-    expect(
-      getComparisonStats([
-        rankable("a", 0, 0),
-        rankable("b", 0, 2),
-        rankable("c", 0, 6),
-      ]),
-    ).toEqual({
-      totalComparisons: 4,
-      itemsWithComparisons: 2,
-      averageComparisons: 2.7,
-      coveragePercent: 67,
-      stabilityPercent: 27,
-    });
   });
 
   it("calibrates concert stars, clamps only at display, and applies recency boost", () => {
@@ -456,7 +455,7 @@ describe("comparison adapters, matchmaking, and scale", () => {
   });
 });
 
-describe("insights (headToHead, splitSessions, rankMovement)", () => {
+describe("insights (headToHead, splitSessions, concertSortKey)", () => {
   it("deduplicates head-to-head by latest verdict and splits sessions on >6h gaps", () => {
     const records = headToHead([
       { a: "a", b: "b", winner: "a", timestamp: 1 },
@@ -495,7 +494,7 @@ describe("insights (headToHead, splitSessions, rankMovement)", () => {
     ]);
   });
 
-  it("reports session movement and applies concert recency sort keys", () => {
+  it("applies concert recency sort keys to flip older vs recent sets", () => {
     const items = [
       item("x", 0.3),
       item("y", 0),
@@ -504,36 +503,16 @@ describe("insights (headToHead, splitSessions, rankMovement)", () => {
     ];
     const day1 = 1_000_000;
     const day2 = day1 + 60_000 + SESSION_GAP_MS + 1;
-    const firstSession: TimedComparison[] = [
+    const comparisons: TimedComparison[] = [
       { a: "x", b: "y", winner: "x", timestamp: day1 },
       { a: "y", b: "z", winner: "y", timestamp: day1 + 60_000 },
-    ];
-    expect(
-      rankMovement({
-        comparisons: firstSession,
-        fitItems: items,
-        rankedIds: ["x", "y", "z"],
-      }).size,
-    ).toBe(0);
-
-    const comparisons: TimedComparison[] = [
-      ...firstSession,
       ...Array.from({ length: 4 }, (_, i) => ({
         a: "z",
         b: "x",
         winner: "z",
         timestamp: day2 + i,
       })),
-      { a: "z", b: "orphan", winner: "z", timestamp: day2 + 10 },
     ];
-    const movement = rankMovement({
-      comparisons,
-      fitItems: items,
-      rankedIds: ["x", "y", "z"],
-    });
-    expect(movement.get("z")).toBe(2);
-    expect(movement.get("x")).toBe(-2);
-    expect(movement.has("y")).toBe(false);
 
     const now = new Date("2026-06-01T00:00:00Z");
     const dates = new Map([
@@ -546,12 +525,17 @@ describe("insights (headToHead, splitSessions, rankMovement)", () => {
       new Set(items.map((e) => e.id)),
     );
     const fit = fitBradleyTerry(items, outcomes);
+    expect([...ranksFromFit(fit, ["x", "y", "z"]).keys()]).toEqual([
+      "z",
+      "y",
+      "x",
+    ]);
     const ranks = ranksFromFit(
       fit,
       ["x", "y", "z"],
       concertSortKey(dates, now),
     );
-    expect(ranks.size).toBe(3);
+    expect([...ranks.keys()]).toEqual(["y", "z", "x"]);
     expect(() => concertSortKey(new Map(), now)("x", 0)).toThrow(
       /missing concert date/,
     );

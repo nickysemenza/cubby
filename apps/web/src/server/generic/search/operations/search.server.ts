@@ -33,18 +33,14 @@ export async function requestEmbeddingRefreshWorkflow(
 ) {
   const entityId = await resolveOrThrow(db, input.entityKind, input.entityId);
   // Acknowledgment means the durable intent committed, even if the queue wake is lost.
-  await publishBackgroundTasks(
-    db,
-    [
-      {
-        kind: "entity-embedding.refresh",
-        requestedAt: new Date().toISOString(),
-        entityKind: input.entityKind,
-        entityId,
-      },
-    ],
-    { source: "relatedness.indexNow" },
-  );
+  await publishBackgroundTasks(db, [
+    {
+      kind: "entity-embedding.refresh",
+      requestedAt: new Date().toISOString(),
+      entityKind: input.entityKind,
+      entityId,
+    },
+  ]);
   return { accepted: true as const };
 }
 

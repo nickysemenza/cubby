@@ -65,7 +65,6 @@ DECLARE
   owner_kinds text[] := TG_ARGV[3]::text[];
   by_owner boolean := false;
   moved_ids boolean := false;
-  known_owners boolean;
   written uuid[];
   changed text[];
   prior jsonb;
@@ -81,40 +80,44 @@ BEGIN
     SELECT array_agg(DISTINCT o.id) INTO written FROM derived_old o;
   ELSE
     WITH pairs AS MATERIALIZED (
-      SELECT n.id, to_jsonb(n) AS after, to_jsonb(o) AS before
-      FROM derived_new n JOIN derived_old o ON o.id = n.id
+      SELECT n.id, o.id AS old_id, to_jsonb(n) AS after, to_jsonb(o) AS before
+      FROM derived_new n LEFT JOIN derived_old o ON o.id = n.id
     ), diff AS (
       SELECT p.id, field.key
       FROM pairs p CROSS JOIN LATERAL jsonb_each(p.after) AS field(key, value)
-      WHERE p.after IS DISTINCT FROM p.before
+      WHERE p.old_id IS NOT NULL
+        AND p.after IS DISTINCT FROM p.before
         AND p.before -> field.key IS DISTINCT FROM field.value
         AND field.key <> ALL(ignored)
         AND (watched IS NULL OR field.key = ANY(watched))
     )
-    SELECT array_agg(DISTINCT diff.id), array_agg(DISTINCT diff.key)
-    INTO written, changed FROM diff;
-    IF owner_kinds IS NOT NULL THEN
-      -- An aggregate encourages a hash join of the transition tables.
-      SELECT count(o.id) <> count(*), bool_and(n."entityKind" = ANY(owner_kinds))
-      INTO moved_ids, known_owners
-      FROM derived_new n LEFT JOIN derived_old o ON o.id = n.id;
-    END IF;
+    SELECT d.written, d.changed, m.moved
+    INTO written, changed, moved_ids
+    FROM (
+      SELECT array_agg(DISTINCT diff.id) AS written, array_agg(DISTINCT diff.key) AS changed
+      FROM diff
+    ) d
+    CROSS JOIN (
+      SELECT EXISTS (SELECT 1 FROM pairs WHERE old_id IS NULL) AS moved
+    ) m;
   END IF;
   IF written IS NULL AND NOT moved_ids THEN
     RETURN NULL;
   END IF;
   PERFORM pg_advisory_xact_lock_shared(hashtext('cubby:derived-src:' || TG_TABLE_NAME));
-  IF known_owners AND NOT moved_ids
+  IF owner_kinds IS NOT NULL AND NOT moved_ids
     AND cardinality(written) BETWEEN ${DERIVED_CAPTURE_MAX_IDS + 1} AND ${DERIVED_CAPTURE_MAX_OWNED_IDS}
     AND 'reason' = ANY(changed) AND changed <@ '${textArray(OWNER_STABLE_COLUMNS)}'::text[] THEN
-    by_owner := true;
+    SELECT COALESCE(bool_and(n."entityKind" = ANY(owner_kinds)), false)
+    INTO by_owner
+    FROM derived_new n;
   END IF;
   IF NOT by_owner AND TG_OP <> 'INSERT' AND cardinality(matched) > 0 THEN
     SELECT jsonb_object_agg(seen.key, seen.values) INTO prior FROM (
       SELECT m.key, jsonb_agg(DISTINCT v.value #>> '{}') AS values
       FROM derived_old o CROSS JOIN unnest(matched) AS m(key)
       CROSS JOIN LATERAL jsonb_path_query(to_jsonb(o), ('$.' || m.key)::jsonpath) AS v(value)
-      WHERE o.id = ANY(written) AND jsonb_typeof(v.value) <> 'null'
+      WHERE (moved_ids OR o.id = ANY(written)) AND jsonb_typeof(v.value) <> 'null'
       GROUP BY m.key
     ) seen;
   END IF;
@@ -138,7 +141,7 @@ BEGIN
       target_compute,
       '${DERIVED_BROAD_ENTITY_ID}'::uuid,
       write_op,
-      changed,
+      CASE WHEN moved_ids THEN NULL ELSE changed END,
       prior,
       clock_timestamp()
     )

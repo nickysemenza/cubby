@@ -4,7 +4,6 @@ import type { FunctionComponent } from "react";
 import { AiDescriptionSection } from "~/domains/location/ui/ai-description-section";
 import type { CollectionActionProps } from "~/entity/entity-detail/collection-actions";
 
-/** Analyze action of the AI description report: the photo analysis and its proposal review. */
 export const AnalyzeLocationAction: FunctionComponent<
   CollectionActionProps<"location">
 > = ({ record: location }) => {

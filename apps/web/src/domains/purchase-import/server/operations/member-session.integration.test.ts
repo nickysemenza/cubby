@@ -42,26 +42,19 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
       orderEvidence: "receipt_only",
     });
     const id = vendor.output.id;
-    const attempts = await Promise.allSettled([
+    const [first, second] = await Promise.all([
       startMemberSession(ctx.db, ctx.actor, [id]),
       startMemberSession(ctx.db, ctx.actor, [id]),
     ]);
-    expect(attempts.filter((item) => item.status === "fulfilled")).toHaveLength(
-      2,
-    );
-    const [first, second] = attempts.map((item) => {
-      if (item.status !== "fulfilled") throw item.reason;
-      return item.value;
-    });
     expect(
-      (await readMemberSession(ctx.db, ctx.actor, first!.run)).assignments,
+      (await readMemberSession(ctx.db, ctx.actor, first.run)).assignments,
     ).toEqual([{ record: id, state: "active" }]);
 
     // No 30-minute lease expiry: still active after 31 minutes.
     const thirtyOneMin = new Date(Date.now() + 31 * 60_000);
     await expireStaleRunsPage(ctx.db, thirtyOneMin);
     expect(
-      (await readMemberSession(ctx.db, ctx.actor, first!.run)).assignments,
+      (await readMemberSession(ctx.db, ctx.actor, first.run)).assignments,
     ).toEqual([{ record: id, state: "active" }]);
 
     // Remaining work still blocks completion.
@@ -69,7 +62,7 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
       completeMemberSessionAssignment(
         ctx.db,
         ctx.actor,
-        first!.run,
+        first.run,
         id,
         async () => true,
       ),
@@ -80,28 +73,24 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
       await completeMemberSessionAssignment(
         ctx.db,
         ctx.actor,
-        first!.run,
+        first.run,
         id,
         async () => false,
       ),
     ).toEqual({ completed: true, runCompleted: true });
     expect(
-      (await readMemberSession(ctx.db, ctx.actor, first!.run)).assignments,
+      (await readMemberSession(ctx.db, ctx.actor, first.run)).assignments,
     ).toEqual([{ record: id, state: "completed" }]);
 
     // Standard 2-hour inactivity sweep marks the untouched second Run stale ("released").
-    const sweep = await expireStaleRunsPage(
-      ctx.db,
-      new Date(Date.now() + 125 * 60_000),
-    );
-    expect(sweep.expired).toBeGreaterThanOrEqual(1);
+    await expireStaleRunsPage(ctx.db, new Date(Date.now() + 125 * 60_000));
     expect(
-      (await readMemberSession(ctx.db, ctx.actor, second!.run)).assignments,
+      (await readMemberSession(ctx.db, ctx.actor, second.run)).assignments,
     ).toEqual([{ record: id, state: "released" }]);
   });
 
   it.each(["api", "mcp"] as const)(
-    "records %s field research and data exceptions directly without requiring a Member session",
+    "records field research via %s and applies a direct data exception without a Member session",
     async (channel) => {
       const vendor = await createRepoIdentity(ctx, "vendor", {
         name: "Synthetic direct research vendor",

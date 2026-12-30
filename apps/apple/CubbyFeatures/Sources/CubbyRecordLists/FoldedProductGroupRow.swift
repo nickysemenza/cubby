@@ -123,12 +123,11 @@ package struct FoldedProductGroupStatusRow: View {
             switch state {
             case .loading:
                 LoadingIndicator(label: "Loading sizes")
-                    .padding(.vertical, CubbyTokens.Space.xs)
             case .failed(let message, let retry):
                 InlineLoadFailure(message: message, retry: retry)
-                    .padding(.vertical, CubbyTokens.Space.xs)
             }
         }
+        .padding(.vertical, CubbyTokens.Space.xs)
         .padding(.leading, CubbyTokens.Space.md)
         .overlay(alignment: .leading) {
             Rectangle()

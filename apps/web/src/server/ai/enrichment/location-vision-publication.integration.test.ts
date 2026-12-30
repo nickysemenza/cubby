@@ -218,11 +218,8 @@ describe("Location vision publication", () => {
 
   it("reports zero accepted backfill jobs when the queue binding is absent", async () => {
     const { entityId } = await shelf("Synthetic backfill shelf", 1);
-    expect(
-      await enqueueLocationDescriptionBackfill(ctx.db, [entityId]),
-    ).toEqual({
-      enqueued: 0,
-      total: 1,
-    });
+    await expect(enqueueLocationDescriptionBackfill([entityId])).resolves.toBe(
+      0,
+    );
   });
 });

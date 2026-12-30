@@ -4,42 +4,10 @@ import { createWorkersCimdClientDiscovery } from "./cimd-discovery";
 import {
   MAX_CIMD_RESOURCE_BYTES,
   createCimdResourceFetcher,
-  isNonPublicRfc6890Ip,
   validateCimdResourceUrl,
 } from "./cimd-fetch";
 
 describe("SEP-991 CIMD SSRF & transport guards", () => {
-  it("classifies RFC 6890 special-use IPv4 and IPv6 literals as non-public", () => {
-    const blocked = [
-      "0.0.0.1",
-      "10.0.0.1",
-      "100.64.0.1",
-      "127.0.0.1",
-      "169.254.169.254",
-      "172.16.0.1",
-      "192.0.2.1",
-      "192.168.1.1",
-      "198.18.0.1",
-      "203.0.113.5",
-      "224.0.0.1",
-      "240.0.0.1",
-      "::",
-      "::1",
-      "[::1]",
-      "::ffff:127.0.0.1",
-      "::ffff:1.1.1.1",
-      "fc00::1",
-      "fe80::1",
-      "2001:db8::1",
-      "ff02::1",
-    ];
-    for (const ip of blocked) {
-      expect(isNonPublicRfc6890Ip(ip)).toBe(true);
-    }
-    expect(isNonPublicRfc6890Ip("1.1.1.1")).toBe(false);
-    expect(isNonPublicRfc6890Ip("2606:4700:4700::1111")).toBe(false);
-  });
-
   it("enforces HTTPS public domain hostnames without credentials, fragments, or IP literals", () => {
     expect(
       validateCimdResourceUrl("https://client.example.com/oauth/client.json")
@@ -57,6 +25,12 @@ describe("SEP-991 CIMD SSRF & transport guards", () => {
       "https://127.0.0.1/client.json",
       "https://169.254.169.254/latest/meta-data",
       "https://[::1]/client.json",
+      "https://[::ffff:1.1.1.1]/client.json",
+      "https://[2001:db8::1]/client.json",
+      "https://ip6-localhost/client.json",
+      "https://ip6-loopback/client.json",
+      "https://metadata.google.internal/client.json",
+      "https://metadata.goog/client.json",
       "https://1.1.1.1/client.json",
       "https://intranet/client.json",
       "not-a-url",
@@ -129,11 +103,7 @@ describe("SEP-991 CIMD SSRF & transport guards", () => {
   });
 
   it("advertises client_id_metadata_document_supported and matches HTTPS client IDs", () => {
-    const discovery = createWorkersCimdClientDiscovery({
-      fetchClientMetadataResource: createCimdResourceFetcher({
-        fetcher: vi.fn(async () => new Response("{}", { status: 200 })),
-      }),
-    });
+    const discovery = createWorkersCimdClientDiscovery();
 
     expect(discovery.id).toBe("cimd");
     expect(discovery.discoveryMetadata).toMatchObject({

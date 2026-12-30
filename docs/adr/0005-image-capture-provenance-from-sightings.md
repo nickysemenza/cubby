@@ -75,12 +75,12 @@ not given explicitly; unlike Device ownership, an unlinked login is refused
 rather than silently accepted, because there is no such thing as an unowned
 photo-library report.
 
-Both `Device` and `ImageSighting` are declared as ordinary manifest entities
+The original implementation declared both `Device` and `ImageSighting` as ordinary manifest entities
 — generated columns, schemas, OpenAPI, Swift types, routes, editor, MCP
 `entity` tool, filters, edges — rather than one-off tables. Hand-written code
 is limited to the derivation function itself, the sighting adapter's upsert,
 the photo-import commit's per-item `library` block, and (later PRs) EXIF
-parsing and filename heuristics.
+parsing and filename heuristics. The [amendment below](#amendment-sightings-are-not-entities) supersedes the entity treatment for sightings.
 
 ## Amendment: sightings are not entities
 

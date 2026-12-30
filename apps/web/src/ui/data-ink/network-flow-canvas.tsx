@@ -44,7 +44,6 @@ interface NetworkNodeData extends Record<string, unknown> {
 type NetworkFlowNode = Node<NetworkNodeData, "network">;
 
 interface HoverContextValue {
-  hoveredId?: string;
   activeIds: ReadonlySet<string>;
   dimOthers: boolean;
 }
@@ -136,7 +135,7 @@ function ZoomReadout() {
   );
 }
 
-/** Deterministic spring-force layout settled synchronously in O(iters * (N + E)). */
+/** Deterministic spring-force layout settled synchronously in O(iters * (N² + E)). */
 function layoutNetwork(
   nodes: readonly NetworkChartNode[],
   links: readonly NetworkChartLink[],
@@ -317,7 +316,6 @@ export function NetworkFlowCanvas({
       }
     }
     return {
-      hoveredId,
       activeIds,
       dimOthers: Boolean(hoveredId),
     };

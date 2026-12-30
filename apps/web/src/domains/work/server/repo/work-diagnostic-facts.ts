@@ -109,14 +109,7 @@ export const loadWorkDiagnosticFacts = async (
   if (cancellations !== null)
     counts.cancellationConservationViolations = cancellations;
   if (duplicateMoney !== null) counts.duplicateSettledMoney = duplicateMoney;
-  return {
-    id: "",
-    counts,
-    computedAt: new Date().toISOString(),
-    stale: false,
-    pending: false,
-    error: null,
-  };
+  return counts;
 };
 
 /** Filter live private diagnostic findings through current-owner visibility in SQL. */

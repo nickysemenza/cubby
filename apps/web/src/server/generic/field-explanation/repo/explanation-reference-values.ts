@@ -26,14 +26,12 @@ function mapStrings(
   map: (value: string, property?: string) => string,
   property?: string,
 ): Json {
-  const text = z.string().safeParse(value);
-  if (text.success) return map(text.data, property);
+  if (typeof value === "string") return map(value, property);
   if (Array.isArray(value))
     return value.map((item) => mapStrings(item, map, property));
-  const record = z.record(z.string(), z.json()).safeParse(value);
-  if (record.success)
+  if (value !== null && typeof value === "object")
     return Object.fromEntries(
-      Object.entries(record.data).map(([key, item]) => [
+      Object.entries(value).map(([key, item]) => [
         key,
         mapStrings(item, map, key),
       ]),

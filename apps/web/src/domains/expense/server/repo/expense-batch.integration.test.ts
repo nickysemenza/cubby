@@ -276,7 +276,15 @@ describe("Expense batch saves", () => {
         data,
       });
     const db = unwrapDb(ctx.db);
-    const read = async () => (await snapshot(ctx.db, [entityId])).rows[0];
+    const read = async () => {
+      const [row] = await db
+        .select()
+        .from(expense)
+        .where(eq(expense.id, entityId));
+      if (!row) throw new Error("Expected the Expense under test");
+      const { updatedAt: _updatedAt, ...fields } = row;
+      return fields;
+    };
     const before = await read();
     await update({ productQuantityUnit: "lb" });
     expect(await read()).toEqual({ ...before, productQuantityUnit: "lb" });

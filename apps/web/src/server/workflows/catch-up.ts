@@ -175,6 +175,13 @@ const discoveryCursor = z.object({
   phase: discoveryPhase.catch("pending_emails"),
   after: z.uuid().nullable().default(null),
   photoAfter: z.string().max(256).nullable().default(null),
+  deliveredMailAfter: z
+    .object({
+      emailId: z.uuid(),
+      purchaseId: z.uuid(),
+    })
+    .nullable()
+    .default(null),
   financeAfter: z.string().max(256).nullable().default(null),
   /** Whether this walk of unlinked Shipments linked one, and the walks before it. */
   shipmentLinked: z.boolean().default(false),
@@ -205,6 +212,7 @@ const startPhase = (
   phase,
   after: null,
   photoAfter: null,
+  deliveredMailAfter: null,
   financeAfter: null,
   shipmentLinked: false,
   shipmentWalks: 0,
@@ -240,6 +248,11 @@ type StepOutcome =
   | { kind: "continue"; next: DiscoveryCursor }
   | { kind: "return"; next: DiscoveryCursor | null; availableAt?: Date };
 
+type ConvergenceOutcome = {
+  kind: "continue" | "return";
+  next: DiscoveryCursor;
+};
+
 async function runConvergencePhase(
   db: Database,
   phase: ConvergencePhase,
@@ -247,7 +260,7 @@ async function runConvergencePhase(
   sweep: SweepMetadata,
   claim: DirectPageClaim,
   pageSteps: number,
-): Promise<StepOutcome> {
+): Promise<ConvergenceOutcome> {
   return observeDatabasePhase("purchase_discovery", phase, async (report) => {
     const nextPhaseMap: Record<ConvergencePhase, DiscoveryCursor["phase"]> = {
       shipments: "shipment_deliveries",
@@ -272,7 +285,7 @@ async function runConvergencePhase(
       return { kind: "return", next: cursor };
     }
     report({ counts: { pages: 1 } });
-    const continueAfter = (after: string | null): StepOutcome =>
+    const continueAfter = (after: string | null): ConvergenceOutcome =>
       after
         ? {
             kind: "return",
@@ -308,10 +321,37 @@ async function runConvergencePhase(
             };
       }
       case "shipment_deliveries": {
+        const afterShipment = cursor.after
+          ? parseEntityId("shipment", cursor.after)
+          : null;
         const after = await convergeShipmentDeliveriesPage(
           db,
-          cursor.after ? parseEntityId("shipment", cursor.after) : null,
+          cursor.deliveredMailAfter
+            ? {
+                afterShipment,
+                afterMail: {
+                  emailId: parseEntityId(
+                    "email",
+                    cursor.deliveredMailAfter.emailId,
+                  ),
+                  purchaseId: parseEntityId(
+                    "purchase",
+                    cursor.deliveredMailAfter.purchaseId,
+                  ),
+                },
+              }
+            : afterShipment,
         );
+        if (after && typeof after === "object") {
+          return {
+            kind: "return",
+            next: {
+              ...cursor,
+              after: after.afterShipment,
+              deliveredMailAfter: after.afterMail,
+            },
+          };
+        }
         return continueAfter(after);
       }
       case "shop_orders": {
@@ -684,9 +724,7 @@ export async function discoverPurchases(
           claim,
           pageSteps,
         );
-        if (outcome.kind === "return") {
-          return page(outcome.next, outcome.availableAt);
-        }
+        if (outcome.kind === "return") return page(outcome.next);
         cursor = outcome.next;
         break;
       }
@@ -722,8 +760,8 @@ export async function discoverPurchases(
 }
 
 /**
- * Bounded stale-Run expiry page for maintenance's `runs` step, preserving
- * live-coordinator exemptions without running Pass reconciliation per page.
+ * Bounded stale-Run expiry page for maintenance's `runs` step.
+ * Maintenance reconciles the hosted coordinators separately.
  */
 export async function expireStaleRunsPageForMaintenance(
   db: Database,

@@ -35,7 +35,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import {
-  deferEmailStateReconcile,
+  gmailPublicationTransaction,
   isRunLockedInGmailPublication,
   joinGmailPublication,
 } from "./publication-context";
@@ -50,21 +50,30 @@ export async function snapshotStoredEmailPrediction(
     email.classificationStage,
   );
 
-  const history = await tx
+  const observations = emailClassificationObservation;
+  const storedStage = stage.success ? stage.data : null;
+  // Re-retrieved bytes can replace the stored prediction without changing the Email's original checksum.
+  const [previous] = await tx
     .select()
-    .from(emailClassificationObservation)
-    .where(eq(emailClassificationObservation.emailId, email.id))
-    .orderBy(desc(emailClassificationObservation.createdAt));
-  // A stored prediction can describe re-retrieved bytes rather than Email’s
-  // first observation; do not fabricate a duplicate at the original checksum.
-  const previous = history.find(
-    (row) =>
-      row.classification === email.classification &&
-      row.stage === (stage.success ? stage.data : null) &&
-      row.reason === email.classificationReason &&
-      row.classificationVersion === email.classificationVersion,
-  );
+    .from(observations)
+    .where(
+      and(
+        eq(observations.emailId, email.id),
+        eq(observations.classification, email.classification),
+        sql`${observations.stage} IS NOT DISTINCT FROM ${storedStage}`,
+        sql`${observations.reason} IS NOT DISTINCT FROM ${email.classificationReason}`,
+        sql`${observations.classificationVersion} IS NOT DISTINCT FROM ${email.classificationVersion}`,
+      ),
+    )
+    .orderBy(desc(observations.createdAt))
+    .limit(1);
   if (previous) return previous;
+  const [latest] = await tx
+    .select({ createdAt: observations.createdAt })
+    .from(observations)
+    .where(eq(observations.emailId, email.id))
+    .orderBy(desc(observations.createdAt))
+    .limit(1);
   const [owner] = email.runId
     ? await tx
         .select({ id: run.id })
@@ -83,23 +92,18 @@ export async function snapshotStoredEmailPrediction(
       runId: owner?.id ?? null,
       checksum: email.checksum,
       classification: email.classification,
-      stage: stage.success ? stage.data : null,
+      stage: storedStage,
       reason: email.classificationReason,
       classificationVersion: email.classificationVersion,
     }),
     createdAt: new Date(
-      Math.max(Date.now(), (history[0]?.createdAt.getTime() ?? 0) + 1),
+      Math.max(Date.now(), (latest?.createdAt.getTime() ?? 0) + 1),
     ),
   };
-  const id = crypto.randomUUID();
-  await tx
-    .insert(emailClassificationObservation)
-    .values({ ...values, id })
-    .onConflictDoNothing();
   const [snapshot] = await tx
-    .select()
-    .from(emailClassificationObservation)
-    .where(eq(emailClassificationObservation.id, id));
+    .insert(emailClassificationObservation)
+    .values({ ...values, id: crypto.randomUUID() })
+    .returning();
   if (!snapshot)
     throw new Error("Email historical prediction insert returned no row");
   await recordChange(tx, { kind: "source", categories: ["email"] });
@@ -125,6 +129,25 @@ function sameClassificationObservation(
   );
 }
 
+async function requireClassificationRunOwner(
+  tx: DrizzleTransaction,
+  runId: string,
+  ownerId: typeof emailTable.$inferSelect.ledgerPartyId,
+) {
+  const [owner] = await tx
+    .select({ id: run.id })
+    .from(run)
+    .where(
+      and(eq(run.id, runEntityId.parse(runId)), eq(run.ledgerPartyId, ownerId)),
+    )
+    .for("update")
+    .limit(1);
+  if (!owner)
+    throw new Error(
+      "Email classification observation Run ownership does not match",
+    );
+}
+
 /** Append predictions independently of effective routing and member labels. */
 export async function recordEmailClassificationObservation(
   db: Database,
@@ -148,23 +171,12 @@ export async function recordEmailClassificationObservation(
       lockedEmail.id === parseEntityId("email", parsed.emailId)
     ) {
       email = lockedEmail;
-      if (parsed.runId && !runAlreadyVerified) {
-        const [owner] = await tx
-          .select({ id: run.id })
-          .from(run)
-          .where(
-            and(
-              eq(run.id, runEntityId.parse(parsed.runId)),
-              eq(run.ledgerPartyId, email.ledgerPartyId),
-            ),
-          )
-          .for("update")
-          .limit(1);
-        if (!owner)
-          throw new Error(
-            "Email classification observation Run ownership does not match",
-          );
-      }
+      if (parsed.runId && !runAlreadyVerified)
+        await requireClassificationRunOwner(
+          tx,
+          parsed.runId,
+          email.ledgerPartyId,
+        );
     } else if (parsed.runId && !runAlreadyVerified) {
       const [initial] = await tx
         .select()
@@ -173,21 +185,11 @@ export async function recordEmailClassificationObservation(
         .limit(1);
       if (!initial)
         throw new Error("Email classification observation has no Email");
-      const [owner] = await tx
-        .select({ id: run.id })
-        .from(run)
-        .where(
-          and(
-            eq(run.id, runEntityId.parse(parsed.runId)),
-            eq(run.ledgerPartyId, initial.ledgerPartyId),
-          ),
-        )
-        .for("update")
-        .limit(1);
-      if (!owner)
-        throw new Error(
-          "Email classification observation Run ownership does not match",
-        );
+      await requireClassificationRunOwner(
+        tx,
+        parsed.runId,
+        initial.ledgerPartyId,
+      );
       [email] = await tx
         .select()
         .from(emailTable)
@@ -241,12 +243,11 @@ export async function recordEmailClassificationObservation(
       : parsed.runId
         ? "automatic"
         : "unknown";
-    const id = crypto.randomUUID();
-    await tx
+    const [observation] = await tx
       .insert(emailClassificationObservation)
       .values({
         ...parsed,
-        id,
+        id: crypto.randomUUID(),
         publication: suppliedEvidence,
         application:
           parsed.stage === "resolution" && resolutionAuthority === "automatic"
@@ -256,11 +257,11 @@ export async function recordEmailClassificationObservation(
           Math.max(Date.now(), (previous?.createdAt.getTime() ?? 0) + 1),
         ),
       })
-      .onConflictDoNothing();
-    const [observation] = await tx
-      .select()
-      .from(emailClassificationObservation)
-      .where(eq(emailClassificationObservation.id, id));
+      .returning();
+    if (!observation)
+      throw new Error(
+        "Email classification observation insert returned no row",
+      );
     if (parsed.stage === "resolution" && actor && !actor.runId) {
       const actorKind =
         actor.channel === "system"
@@ -286,10 +287,6 @@ export async function recordEmailClassificationObservation(
         })),
       );
     }
-    if (!observation)
-      throw new Error(
-        "Email classification observation insert returned no row",
-      );
     if (parsed.stage === "resolution")
       await appendEmailReview(databaseForTransaction(tx), {
         family: "email_relevance",
@@ -332,7 +329,7 @@ export async function recordEmailClassificationApplication(
   options: { reconcile?: false } = {},
 ) {
   return joinGmailPublication(db, async (tx) => {
-    const rows = await tx
+    const [applied] = await tx
       .update(emailClassificationObservation)
       .set({ application: "applied" })
       .where(
@@ -341,25 +338,17 @@ export async function recordEmailClassificationApplication(
           ne(emailClassificationObservation.application, "applied"),
         ),
       )
-      .returning();
-    const emailIds = rows.length
-      ? [...new Set(rows.map((row) => row.emailId))]
-      : (
-          await tx
-            .select({ emailId: emailClassificationObservation.emailId })
-            .from(emailClassificationObservation)
-            .where(eq(emailClassificationObservation.id, predictionId))
-            .limit(1)
-        ).map((row) => row.emailId);
-    if (!emailIds.length) return;
-    const database = databaseForTransaction(tx);
-    const shouldReconcile =
-      options.reconcile !== false && !deferEmailStateReconcile(db, emailIds);
-    if (shouldReconcile) {
-      for (const id of emailIds) {
-        await reconcileEmail(database, id);
-      }
-    }
+      .returning({ emailId: emailClassificationObservation.emailId });
+    if (options.reconcile === false || gmailPublicationTransaction(db)) return;
+    const [prediction] = applied
+      ? [applied]
+      : await tx
+          .select({ emailId: emailClassificationObservation.emailId })
+          .from(emailClassificationObservation)
+          .where(eq(emailClassificationObservation.id, predictionId))
+          .limit(1);
+    if (prediction)
+      await reconcileEmail(databaseForTransaction(tx), prediction.emailId);
   });
 }
 
@@ -473,7 +462,7 @@ export async function recordEmailCandidateObservation(
       throw new Error(
         "Email candidate evidence roster changed before persistence",
       );
-    if (preview.runId) {
+    if (preview.runId && !isRunLockedInGmailPublication(db, preview.runId)) {
       const [owner] = await tx
         .select()
         .from(run)

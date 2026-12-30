@@ -6,7 +6,7 @@ import {
 import { relatedRecordSignalSchema } from "./related-record-signals";
 import { traversableProvenance } from "./relationship-paths";
 import { z } from "zod";
-import { type Entity, entitySchema } from "./entity-core";
+import { type Entity } from "./entity-core";
 export {
   entityKernelFacts,
   type EntityKernelAction,
@@ -205,11 +205,7 @@ export const localRelationshipByKey = (
   return { ...relationship, provenance };
 };
 
-const isEntity = (value: string): value is Entity =>
-  entitySchema.safeParse(value).success;
-
-export const allEntities: readonly Entity[] =
-  Object.keys(entityManifest).filter(isEntity);
+export const allEntities: readonly Entity[] = entityKeys;
 
 export {
   auditableEntities,

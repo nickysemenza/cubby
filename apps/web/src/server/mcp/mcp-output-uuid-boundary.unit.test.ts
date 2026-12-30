@@ -171,8 +171,6 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "image_read.correction.owner.priorCorrectionApplicationFeedbackId",
 ]);
 
-const NOT_YET_CUT_OVER: string[] = [];
-
 /** Recursively walk a JSON Schema (draft-7, as advertised by `tools/list`),
  * resolving `$ref`/`$defs` and `anyOf`/`oneOf`/`allOf` branches, collecting
  * every leaf typed `{format: "uuid"}` — the signature `z.uuid()` (and every
@@ -397,7 +395,7 @@ describe("MCP output schemas expose shortcodes, not uuids, outside declared exce
           (v) => `  ${v.tool}: ${v.path} (siblings: ${v.siblings.join(", ")})`,
         )
         .join("\n")}`,
-    ).toEqual([...NOT_YET_CUT_OVER].sort());
+    ).toEqual([]);
 
     // The other half of "keeps the list shrinking", which the assertion above
     // cannot see: a declared path whose field is no longer uuid-shaped never

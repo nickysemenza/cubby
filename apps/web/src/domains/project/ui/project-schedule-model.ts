@@ -29,20 +29,15 @@ export function scheduleGridRows(rows: readonly ProjectScheduleEntry[]) {
 /** The server already selected and paged the filtered forest by root. */
 export function buildPortfolioScheduleRows(
   projects: PortfolioProject[],
-  collapsed: ReadonlySet<string>,
-): ProjectScheduleEntry[] {
-  const rows: ProjectScheduleEntry[] = [];
+): ProjectScheduleRow[] {
+  const rows: ProjectScheduleRow[] = [];
   const walk = (
     project: ReturnType<typeof buildProjectTree<PortfolioProject>>[number],
     depth: number,
   ) => {
     const expandable = project.subRows.length > 0;
-    const expanded = expandable && !collapsed.has(project.id);
-    rows.push({
-      ...projectScheduleRow(project, depth, expandable),
-      expanded,
-    });
-    if (expanded) for (const child of project.subRows) walk(child, depth + 1);
+    rows.push(projectScheduleRow(project, depth, expandable));
+    for (const child of project.subRows) walk(child, depth + 1);
   };
   for (const root of buildProjectTree(projects)) walk(root, 0);
   return rows;

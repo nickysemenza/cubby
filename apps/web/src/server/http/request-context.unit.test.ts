@@ -97,6 +97,12 @@ describe("resolveRequestDevice read-path decoupling", () => {
     expect(
       isDeviceLastSeenStale("2026-05-01 11:55:00.000", now.getTime()),
     ).toBe(true);
+    expect(
+      isDeviceLastSeenStale(
+        new Date("2026-05-01T11:55:00.000Z"),
+        now.getTime(),
+      ),
+    ).toBe(true);
     expect(isDeviceLastSeenStale(null, now.getTime())).toBe(true);
   });
 
@@ -180,7 +186,13 @@ describe("resolveRequestDevice read-path decoupling", () => {
 
     expect(strongDb.queries).toHaveLength(1);
     expect(strongDb.queries[0]).toContain('UPDATE "DeviceInstall"');
-    expect(strongDb.queries[0]).toContain("interval '5 minutes'");
+    expect(strongDb.queries[0]).toContain('di."lastSeenAt" <=');
+    const [query] = strongDb.execute.mock.calls;
+    if (!query) throw new Error("Expected a device touch");
+    expect(dialect.sqlToQuery(query[0]).params).toEqual([
+      deviceInstallId,
+      300_000,
+    ]);
   });
 
   it("falls back to strongDb on a bounded-stale miss and skips bumping when bumpLastSeen is false", async () => {

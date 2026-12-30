@@ -54,7 +54,6 @@ describe("OperatorSection", () => {
     const trigger = screen.getByRole("button", {
       name: /Pipeline and provenance/i,
     });
-    expect(trigger).toBeInTheDocument();
     expect(calls).toHaveLength(0);
     expect(screen.queryByText("Operator details body")).toBeNull();
 

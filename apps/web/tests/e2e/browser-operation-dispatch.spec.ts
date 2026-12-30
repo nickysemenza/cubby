@@ -9,18 +9,31 @@ import { ensureMemberParty } from "./fixtures/core";
 import { entityApi } from "./support/entity-api";
 import { expect, test } from "./support/e2e-test";
 
+async function createVendor(
+  requestContext: Parameters<typeof entityApi>[0],
+  baseURL: string,
+  label: string,
+) {
+  const api = entityApi(requestContext);
+  const headers = { Origin: baseURL };
+  const name = `${label} ${Date.now()}`;
+  const created = await api.create("vendor", { name }, { headers });
+  expect(created.status(), await created.text()).toBe(200);
+  const id = z
+    .object({ item: z.object({ id: z.string() }) })
+    .parse(created.parsedBody).item.id;
+  return { api, headers, name, id };
+}
+
 test("browser dispatch restores plain JSON dates and gates outdated Apple writes", async ({
   page,
   baseURL,
 }) => {
-  const api = entityApi(page.request);
-  const headers = { Origin: baseURL! };
-  const name = `Operation date ${Date.now()}`;
-  const created = await api.create("vendor", { name }, { headers });
-  expect(created.status(), await created.text()).toBe(200);
-  const shortcode = z
-    .object({ item: z.object({ id: z.string() }) })
-    .parse(created.parsedBody).item.id;
+  const {
+    api,
+    headers,
+    id: shortcode,
+  } = await createVendor(page.request, baseURL!, "Operation date");
   const outdatedHeaders = {
     Origin: baseURL!,
     "User-Agent": "cubby-apple/0.0.0 (iOS; synthetic-install)",
@@ -91,14 +104,11 @@ test("JSON operation calls round-trip entities and enforce HTTP auth", async ({
   page,
   baseURL,
 }) => {
-  const api = entityApi(page.request);
-  const headers = { Origin: baseURL! };
-  const name = `Operation wire ${Date.now()}`;
-  const created = await api.create("vendor", { name }, { headers });
-  expect(created.status(), await created.text()).toBe(200);
-  const id = z
-    .object({ item: z.object({ id: z.string() }) })
-    .parse(created.parsedBody).item.id;
+  const { api, headers, name, id } = await createVendor(
+    page.request,
+    baseURL!,
+    "Operation wire",
+  );
 
   try {
     const detail = await api.get("vendor", id, { headers });

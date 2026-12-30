@@ -65,7 +65,11 @@ const PORTAL_HOSTS: readonly [ShipmentTrackingPortalKind, RegExp][] = [
 const SHOPIFY_ORDER_PATH =
   /^(?:\/\d+)?\/orders\/([0-9a-f]{20,64})(?:\/[a-z_]*)?\/?$/iu;
 
-const parse = (href: string): URL | null => {
+const parse = (href: string | URL): URL | null => {
+  if (href instanceof URL)
+    return href.protocol === "https:" || href.protocol === "http:"
+      ? href
+      : null;
   try {
     const url = new URL(href);
     return url.protocol === "https:" || url.protocol === "http:" ? url : null;
@@ -84,7 +88,7 @@ export function isBrandedSendgrid(url: URL) {
 }
 
 /** Whether the href is a known click-tracking wrapper. */
-export function isClickWrapper(href: string): boolean {
+export function isClickWrapper(href: string | URL): boolean {
   const url = parse(href);
   if (!url) return false;
   const host = url.hostname.toLowerCase();
@@ -93,7 +97,7 @@ export function isClickWrapper(href: string): boolean {
 }
 
 /** Whether the URL's path or query reads as an action link Cubby never opens. */
-export function isUnsafeTrackingTarget(href: string): boolean {
+export function isUnsafeTrackingTarget(href: string | URL): boolean {
   const url = parse(href);
   if (!url) return true;
   let target = `${url.pathname}${url.search}`;

@@ -55,7 +55,7 @@ struct BinStraysSheet: View {
     }
 
     private var moveTitle: String {
-        session.strays.count == 1 ? "Move 1 here now" : "Move \(session.strays.count) here now"
+        "Move \(session.strays.count) here now"
     }
 
     @ViewBuilder

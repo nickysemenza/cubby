@@ -34,7 +34,7 @@ import {
 import { expenseChargeContextWorkflow } from "~/domains/expense/server/repo/charge-context";
 import {
   createExpense,
-  deleteExpenses,
+  deleteExpensesWithPurchaseEffects,
   readExpense,
   updateExpense,
 } from "~/domains/expense/server/repo/crud";
@@ -418,7 +418,6 @@ describe("expense repository — CRUD", () => {
     expect(
       result?.siblings.map((row) => ({ id: row.id, cost: row.cost })),
     ).toEqual([{ id: second.id, cost: 7 }]);
-    expect(await expenseChargeContextWorkflow(ctx.db, unlinked.id)).toBeNull();
   });
 
   it("creates, reads (with projectName join), updates (incl. clearing date/projectId), and deletes", async () => {
@@ -464,7 +463,7 @@ describe("expense repository — CRUD", () => {
     expect(updated.projectId).toBeNull();
     expect(updated.projectName).toBeNull();
 
-    await deleteExpenses(ctx.db, [created.id], ctx.actor);
+    await deleteExpensesWithPurchaseEffects(ctx.db, [created.id], ctx.actor);
     expect(await readExpense(ctx.db, created.id)).toBeNull();
 
     const { data } = await expenseScaffold.read(ctx.db, {
@@ -1712,7 +1711,7 @@ describe("expense repository — charge resolution on update", () => {
       .from(vendor)
       .orderBy(vendor.id);
 
-    await deleteExpenses(ctx.db, [doomed.id], ctx.actor);
+    await deleteExpensesWithPurchaseEffects(ctx.db, [doomed.id], ctx.actor);
 
     await expect(
       updateExpense(

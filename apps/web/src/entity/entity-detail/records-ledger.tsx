@@ -53,8 +53,6 @@ import { type ChoiceAnswerState, ChoiceControl } from "./report-choices";
 import { CommandButton, type ReportCommands } from "./report-commands";
 import { ReportVerb } from "./report-verb";
 
-export { ReportVerb };
-
 /** A row's declared entity, when the browser has a detail route for it. */
 const routedEntity = (entity: string | null): BrowserRoutedEntity | null => {
   if (entity === null || !Object.hasOwn(entities, entity)) return null;
@@ -517,7 +515,12 @@ function ReportRecordLine({
         lineCount === 1 && !blockText ? <ReportRowText row={row} /> : null
       }
       trailing={
-        <RowTrailing row={row} sharedDay={groupedDay || context.day !== null} />
+        row.trailing || row.at || row.time ? (
+          <RowTrailing
+            row={row}
+            sharedDay={groupedDay || context.day !== null}
+          />
+        ) : null
       }
       actions={
         hasLinks || verbs.length > 0 ? (
@@ -634,20 +637,18 @@ export function RecordLedger({
   // oxlint-disable-next-line react/purity -- server and pre-subscription fallback until the shared display clock ticks
   const now = useDisplayNow() ?? Date.now();
   const currentYear = householdLocalDate(new Date(now)).slice(0, 4);
+  const formatDayHeading = (day: string) =>
+    formatCalendarDay(
+      day,
+      day.startsWith(currentYear) ? "weekdayMonthDay" : "dateShort",
+    );
   const keys = rowKeys(rows);
   const grouped = timeline ? groupTimelineByDay(rows, keys) : null;
   if (grouped) {
     return (
       <RecordList variant="timeline">
         {grouped.groups.map((group, groupIndex) => {
-          const label = group.day
-            ? formatCalendarDay(
-                group.day,
-                group.day.startsWith(currentYear)
-                  ? "weekdayMonthDay"
-                  : "dateShort",
-              )
-            : "Undated";
+          const label = group.day ? formatDayHeading(group.day) : "Undated";
           return (
             <RecordGroup
               key={`${group.day ?? "undated"}:${group.entries[0]?.key ?? ""}`}
@@ -678,14 +679,7 @@ export function RecordLedger({
   return (
     <RecordList variant={timeline ? "timeline" : "plain"}>
       {context.day && dayHeading ? (
-        <RecordHeading
-          label={formatCalendarDay(
-            context.day,
-            context.day.startsWith(currentYear)
-              ? "weekdayMonthDay"
-              : "dateShort",
-          )}
-        />
+        <RecordHeading label={formatDayHeading(context.day)} />
       ) : null}
       {rows.map((row, index) => (
         <ReportRecordLine

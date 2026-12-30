@@ -1,5 +1,4 @@
 import type { ProductVariantComparison } from "@cubby/schemas/product-variant-comparison";
-import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 
 import {
   type DecisionChoiceResult,
@@ -22,6 +21,7 @@ import {
   PRODUCT_VARIANT_TITLE_LIMIT,
   productVariantRelationPrompt,
   UPC_OFFER_COMPARABILITY_CHOICES,
+  UPC_OFFER_TITLE_LIMIT,
   upcOfferComparabilityPrompt,
   type ImageProvenanceDecisionInput,
   type ProductVariantRelationChoice,
@@ -34,7 +34,6 @@ const choice = async <Value extends string>(args: {
   values: readonly Value[];
   usage: AiRunContext;
   port?: DecisionPort;
-  decisionModel?: SupportedDecisionModel;
 }): Promise<{ value: Value | null; result: DecisionChoiceResult }> => {
   if (
     !decisionChoiceFitsContext({
@@ -58,7 +57,6 @@ const choice = async <Value extends string>(args: {
     ...args.prompt,
     usage: args.usage,
     allowNone: false,
-    decisionModel: args.decisionModel,
     port: args.port,
   });
   const selected =
@@ -74,7 +72,10 @@ export async function decideUpcOfferComparability(args: {
   usage: AiRunContext;
   port?: DecisionPort;
 }) {
-  if (args.itemTitle.length > 400 || args.offerTitle.length > 400)
+  if (
+    args.itemTitle.length > UPC_OFFER_TITLE_LIMIT ||
+    args.offerTitle.length > UPC_OFFER_TITLE_LIMIT
+  )
     return "unknown" as const;
   const result = await choice({
     feature: UPC_OFFER_COMPARABILITY_FEATURE,
@@ -91,9 +92,10 @@ export async function decideImageProvenanceWithEvidence(args: {
   usage: AiRunContext;
   port?: DecisionPort;
 }) {
+  const prompt = imageProvenancePrompt(args.input);
   const question = {
     feature: IMAGE_PROVENANCE_CLASSIFICATION_FEATURE,
-    ...imageProvenancePrompt(args.input),
+    ...prompt,
     allowNone: false,
     port: args.port,
   };
@@ -110,7 +112,7 @@ export async function decideImageProvenanceWithEvidence(args: {
   }
   const result = await choice({
     feature: IMAGE_PROVENANCE_CLASSIFICATION_FEATURE,
-    prompt: imageProvenancePrompt(args.input),
+    prompt,
     values: IMAGE_PROVENANCE_CHOICES,
     usage: args.usage,
     port: args.port,

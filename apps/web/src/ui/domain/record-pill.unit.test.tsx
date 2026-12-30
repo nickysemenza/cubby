@@ -58,15 +58,12 @@ describe("shared record layout components", () => {
 
     const name = screen.getByText("Sample Neighborhood Grocer Order");
     const qualifier = screen.getByText("ORDER-000123456789");
-    const fact = screen.getByText("$1,234.56");
     const pill = name.closest("[data-entity-pill]");
 
     expect(name.className).not.toContain("truncate");
     expect(qualifier.className).not.toContain("truncate");
     expect(name.parentElement?.className).toContain("break-words");
     expect(pill).toHaveAttribute("data-wrap", "words");
-    expect(fact.className).toContain("shrink-0");
-    expect(fact.className).toContain("whitespace-nowrap");
 
     // Dense table cells keep single-line truncation even if wrap="words" is requested.
     rerender(
@@ -88,32 +85,17 @@ describe("shared record layout components", () => {
     expect(screen.getByText("REF-999").className).toContain("truncate");
   });
 
-  it("preserves single-line truncation in dense table cells and explicit oneLine pills", () => {
-    const { rerender } = render(
-      <DenseCellContext.Provider value={DEFAULT_DENSE_CELL}>
+  it("preserves single-line truncation when explicit oneLine overrides wrap='words'", () => {
+    render(
+      <RecordPillHost host="default" wrap="words">
         <RecordPill
-          type="PUR"
-          name="Compact Table Record"
-          qualifier="REF-999"
-          fact={{ text: "$42.00" }}
+          oneLine
+          type="VEN"
+          name="Explicit One Line Record"
+          qualifier="SUB-100"
           mark={mark}
         />
-      </DenseCellContext.Provider>,
-    );
-
-    expect(screen.getByText("Compact Table Record").className).toContain(
-      "truncate",
-    );
-    expect(screen.getByText("REF-999").className).toContain("truncate");
-
-    rerender(
-      <RecordPill
-        oneLine
-        type="VEN"
-        name="Explicit One Line Record"
-        qualifier="SUB-100"
-        mark={mark}
-      />,
+      </RecordPillHost>,
     );
 
     expect(screen.getByText("Explicit One Line Record").className).toContain(

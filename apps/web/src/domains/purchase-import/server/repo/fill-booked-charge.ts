@@ -577,41 +577,44 @@ async function beginBookedFill(
     if (createdExpenseIds?.length)
       await carryChoices(tx, actor, choices, createdExpenseIds);
     const after = await read();
-    const receipt =
+    let receipt;
+    if (
       createdExpenseIds &&
       result &&
       "purchaseId" in result &&
       result.purchaseId === purchaseId &&
       before.kept === after.kept
-        ? await recordItemization(tx, actor, {
-            runId: run.id,
-            requestKey: `${run.operationId}:${observation.id}`,
-            requestDigest: digestValue(observation.extraction),
-            pageRef: null,
-            commandId: null,
-            mail: {
-              emailId: mail.emailId,
-              checksum: mail.rawChecksum,
-              imported: true,
-            },
-            closedQuestions: await closedQuestions(),
-            claimModel: null,
-            readerModel: fill.extractionRevision,
-            readingDigest: digestValue(observation.extraction),
-            includedDiscount: null,
-            generation: run.operationId,
-            observationId: observation.id,
-            effectiveVendorId: fill.vendorId,
-            createdExpenseIds: [...createdExpenseIds],
-            closedReviews: [],
-            joined: null,
-            purchaseId,
-            heldCopies: [],
-            orderSubjects,
-            before: before.graph,
-            after: after.graph,
-          })
-        : null;
+    ) {
+      const extractionDigest = digestValue(observation.extraction);
+      receipt = await recordItemization(tx, actor, {
+        runId: run.id,
+        requestKey: `${run.operationId}:${observation.id}`,
+        requestDigest: extractionDigest,
+        pageRef: null,
+        commandId: null,
+        mail: {
+          emailId: mail.emailId,
+          checksum: mail.rawChecksum,
+          imported: true,
+        },
+        closedQuestions: await closedQuestions(),
+        claimModel: null,
+        readerModel: fill.extractionRevision,
+        readingDigest: extractionDigest,
+        includedDiscount: null,
+        generation: run.operationId,
+        observationId: observation.id,
+        effectiveVendorId: fill.vendorId,
+        createdExpenseIds: [...createdExpenseIds],
+        closedReviews: [],
+        joined: null,
+        purchaseId,
+        heldCopies: [],
+        orderSubjects,
+        before: before.graph,
+        after: after.graph,
+      });
+    }
     if (!receipt)
       throw asks(
         "A booked charge fits this order, but Cubby could not fill it in a way it can undo.",

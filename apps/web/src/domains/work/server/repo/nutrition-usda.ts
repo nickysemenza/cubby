@@ -108,7 +108,11 @@ export function matchesBrandedLabel(
   const serving = food.brandedFoodInfo?.serving;
   if (
     serving?.serving_size_unit?.trim().toLowerCase() !== "g" ||
-    serving.serving_size !== label.servingGrams ||
+    !(
+      label.servingGrams > 0 &&
+      (serving.serving_size === label.servingGrams ||
+        serving.serving_size === Math.fround(label.servingGrams))
+    ) ||
     !(
       label.nutrients.kcal &&
       [

@@ -43,8 +43,8 @@ function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
   const orderPageSize = 25;
   const [selected, setSelected] = useState<string>();
   const [title, empty] = labels[lane];
-  const read = useQuery({
-    ...work.retailerShortlist.queryOptions({
+  const read = useQuery(
+    work.retailerShortlist.queryOptions({
       lane,
       offset,
       limit: pageSize,
@@ -53,7 +53,7 @@ function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
       orderOffset,
       includeReceiptOnly: false,
     }),
-  });
+  );
   if (!read.data)
     return read.isError ? (
       <QueryError query={read} title={title} />
@@ -63,6 +63,11 @@ function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
   const { retailers, totalSessions } = read.data;
   const active =
     retailers.find((item) => sessionKey(item) === selected) ?? retailers[0];
+  if (orderOffset > 0 && (!active || sessionKey(active) !== selected)) {
+    setOrderOffset(0);
+    setSelected(active ? sessionKey(active) : undefined);
+    return null;
+  }
   const url = active && lane === "laptop" ? orderHistory(active) : null;
   return (
     <section aria-label={title} className="grid min-w-0 gap-2">
@@ -226,7 +231,10 @@ function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
                   disabled={
                     orderOffset + orderPageSize >= active.openPurchaseCount
                   }
-                  onClick={() => setOrderOffset(orderOffset + orderPageSize)}
+                  onClick={() => {
+                    setSelected(sessionKey(active));
+                    setOrderOffset(orderOffset + orderPageSize);
+                  }}
                 >
                   Next orders
                 </Button>

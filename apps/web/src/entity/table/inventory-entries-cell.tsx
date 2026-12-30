@@ -268,7 +268,6 @@ function InventoryEntriesCellBody<
         items={entries.map((entry, index) => ({
           key: String(index),
           node: renderEntry(entry),
-          overflow: renderEntry(entry),
         }))}
       />
     );
@@ -289,28 +288,14 @@ function InventoryEntriesCellBody<
       return related ? [related] : [];
     },
   );
-  const relatedList = (() => {
-    if (entity === "location") {
-      const locations = relatedEntities;
-      return (
-        <ListRefLink
-          entity="location"
-          items={locations}
-          compact
-          resolveImages={false}
-        />
-      );
-    }
-    const products = relatedEntities;
-    return (
-      <ListRefLink
-        entity="product"
-        items={products}
-        compact
-        resolveImages={false}
-      />
-    );
-  })();
+  const relatedList = (
+    <ListRefLink
+      entity={entity}
+      items={relatedEntities}
+      compact
+      resolveImages={false}
+    />
+  );
   return (
     <Stack gap="tight">
       <Stack gap="tight" className="text-xs">

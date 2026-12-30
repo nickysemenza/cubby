@@ -25,6 +25,7 @@ const SKILLS_CACHE_HINT = {
 } as const;
 
 const HEADING = /^(#{1,6})\s+(.+?)\s*#*\s*$/u;
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)\r?$/u;
 
 function canonicalSkillUri(uri: string): string | undefined {
   try {
@@ -68,8 +69,9 @@ for (const skill of PLAYBOOK_SKILLS) {
 const FILE_BY_UNIQUE_RELATIVE_PATH = new Map<string, string>();
 for (const [relative, files] of RELATIVE_PATH_MATCHES) {
   if (files.size === 1) {
-    const [only] = files;
-    if (only) FILE_BY_UNIQUE_RELATIVE_PATH.set(relative, only);
+    for (const only of files) {
+      FILE_BY_UNIQUE_RELATIVE_PATH.set(relative, only);
+    }
   }
 }
 
@@ -141,23 +143,47 @@ const headingSlug = (text: string) =>
 
 /** Headings outside fenced code blocks, with their line index. */
 function headings(lines: readonly string[]) {
-  const found: { index: number; level: number; text: string }[] = [];
-  let fenced = false;
+  const found: { index: number; level: number; text: string; slug: string }[] =
+    [];
+  const slugs = new Map<string, number>();
+  let fence: string | undefined;
   lines.forEach((line, index) => {
-    if (/^\s*(?:```|~~~)/u.test(line)) fenced = !fenced;
-    const match = fenced ? null : HEADING.exec(line);
-    if (match?.[1] && match[2])
-      found.push({ index, level: match[1].length, text: match[2] });
+    const marker = FENCE.exec(line);
+    const run = marker?.[1];
+    const remainder = marker?.[2] ?? "";
+    if (fence) {
+      if (run?.startsWith(fence) && !remainder.trim()) fence = undefined;
+      return;
+    }
+    if (run && (run.startsWith("~") || !remainder.includes("`"))) {
+      fence = run;
+      return;
+    }
+    const match = HEADING.exec(line);
+    if (!match?.[1] || !match[2]) return;
+    const base = headingSlug(match[2]);
+    let slug = base;
+    let suffix = slugs.get(base) ?? 0;
+    while (slugs.has(slug)) slug = `${base}-${++suffix}`;
+    slugs.set(base, suffix);
+    slugs.set(slug, 0);
+    found.push({ index, level: match[1].length, text: match[2], slug });
   });
   return found;
 }
 
 /** One section by anchor slug or heading text, through its last subsection. */
-function markdownSection(markdown: string, heading: string) {
+export function markdownSection(markdown: string, heading: string) {
   const lines = markdown.split("\n");
   const all = headings(lines);
   const wanted = headingSlug(heading.replace(/^#/u, ""));
-  const start = all.findIndex((entry) => headingSlug(entry.text) === wanted);
+  const textMatch = heading.startsWith("#")
+    ? -1
+    : all.findIndex((entry) => headingSlug(entry.text) === wanted);
+  const start =
+    textMatch >= 0
+      ? textMatch
+      : all.findIndex((entry) => entry.slug === wanted);
   const head = all[start];
   if (!head) return null;
   const end = all
@@ -194,13 +220,19 @@ export const listPlaybooks = () =>
   }));
 
 export function getPlaybook(name: string) {
-  const skill = listPlaybooks().find((entry) => entry.name === name);
+  const skill = PLAYBOOK_SKILLS.find((entry) => entry.name === name);
   if (!skill)
     throw createAppError(
       "PLAYBOOK_NOT_FOUND",
       `No playbook ${name}; playbook.list names ${PLAYBOOK_SKILLS.map((entry) => entry.name).join(", ")}`,
     );
-  return { ...skill, content: PLAYBOOK_FILES[skill.path] ?? "" };
+  return {
+    name: skill.name,
+    description: skill.description,
+    path: skill.path,
+    files: [...skill.files],
+    content: PLAYBOOK_FILES[skill.path] ?? "",
+  };
 }
 
 export function readPlaybookFile(path: string, heading?: string) {

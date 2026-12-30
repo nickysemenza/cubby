@@ -15,6 +15,7 @@ import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.g
 import { formatCalendarDay } from "~/lib/date-format";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { scaleTotals } from "~/lib/nutrition-estimates";
+import { formatDisplayQuantity } from "~/lib/quantity-presentation";
 import { Button } from "~/ui/primitives/button";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -22,7 +23,6 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { SpokenMeasure } from "../meal-contributions";
-import { formatAmount } from "../meal-format";
 import { mealEstimateText } from "../meal-measurement";
 import type { MealPreparation } from "./types";
 import type { PreparationDecisionReview } from "./use-meal-preparation-controller";
@@ -107,7 +107,7 @@ function ImpactRows({
               </dt>
               <dd>
                 {INTAKE_LABELS[intakeState]} ·{" "}
-                {formatAmount(amount.value, amount.unit)}
+                {formatDisplayQuantity(amount.value, amount.unit)}
               </dd>
               <dd>
                 <EstimateImpact
@@ -124,7 +124,7 @@ function ImpactRows({
           <dd>
             {remainingAmount ? (
               <>
-                {formatAmount(remainingAmount.value, "g")} ·{" "}
+                {formatDisplayQuantity(remainingAmount.value, "g")} ·{" "}
                 <EstimateImpact
                   before={
                     portionNutrition(batch, batch.totals, remainingAmount).kcal

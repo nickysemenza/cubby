@@ -248,21 +248,37 @@ const registrationFor = async (
   return row?.registration ?? null;
 };
 
+async function seedAdditionalMember(
+  db: Db,
+  seed: string,
+  name: string,
+  email: string,
+) {
+  const memberUserId = testUserId(seed);
+  await getDb(db).insert(user).values({
+    id: memberUserId,
+    name,
+    email,
+    emailVerified: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  return insertWithShortcode(db, "ledgerParty", {
+    name,
+    kind: "member",
+    userId: memberUserId,
+  });
+}
+
 describe("Parcel tracking sync", () => {
   const ctx = withTestDb();
 
   it("repeats an unchanged carrier_api poll instead of inserting it again", async () => {
     const normalized = () =>
-      normalizeParcelDelivery(
-        {
-          ...upsDelivery(),
-          events: upsDelivery().events,
-        },
-        {
-          externalAccountKey: "parcel:synthetic-member",
-          capturedAt: new Date(Date.now() - 60_000),
-        },
-      );
+      normalizeParcelDelivery(upsDelivery(), {
+        externalAccountKey: "parcel:synthetic-member",
+        capturedAt: new Date(Date.now() - 60_000),
+      });
     const first = normalized();
     const input = {
       source: first.source,
@@ -506,7 +522,7 @@ async function seedUpsShipment(
   extraTrackingNumbers: ShipmentEvidence["extraTrackingNumbers"] = [],
 ) {
   const normalized = normalizeParcelDelivery(
-    { ...upsDelivery({ tracking_number: number, events }) },
+    upsDelivery({ tracking_number: number, events }),
     {
       externalAccountKey: "parcel:synthetic-seed",
       capturedAt: new Date(Date.now() - 60_000),
@@ -1080,20 +1096,12 @@ describe("Parcel registration safety", () => {
       .set({ deletedAt: new Date() })
       .where(eq(shipment.id, seeded.id));
 
-    const otherUserId = testUserId("synthetic-parcel-replay-member");
-    await getDb(ctx.db).insert(user).values({
-      id: otherUserId,
-      name: "Synthetic Parcel member",
-      email: "parcel-replay-member@example.test",
-      emailVerified: true,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    });
-    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
-      name: "Synthetic Parcel member",
-      kind: "member",
-      userId: otherUserId,
-    });
+    const other = await seedAdditionalMember(
+      ctx.db,
+      "synthetic-parcel-replay-member",
+      "Synthetic Parcel member",
+      "parcel-replay-member@example.test",
+    );
     const [summary] = await runParcelSync(
       ctx.db,
       "manual",
@@ -1213,20 +1221,12 @@ describe("Parcel registration safety", () => {
 
   it("defers a Shipment whose purchaser's account is unreadable instead of using the household default", async () => {
     const world = await memberImportWorld(ctx.db, ctx.actor);
-    const otherUserId = testUserId("synthetic-unreachable-parcel-member");
-    await getDb(ctx.db).insert(user).values({
-      id: otherUserId,
-      name: "Synthetic unreachable member",
-      email: "unreachable-parcel@example.test",
-      emailVerified: true,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    });
-    const purchaser = await insertWithShortcode(ctx.db, "ledgerParty", {
-      name: "Synthetic unreachable member",
-      kind: "member",
-      userId: otherUserId,
-    });
+    const purchaser = await seedAdditionalMember(
+      ctx.db,
+      "synthetic-unreachable-parcel-member",
+      "Synthetic unreachable member",
+      "unreachable-parcel@example.test",
+    );
     const owned = await seedUpsShipment(ctx.db, ctx.actor, upsNumber(4), [
       { event: "Arrived at Facility", date: isoLike(1) },
     ]);
@@ -1457,11 +1457,12 @@ function fakeParcelHandle(): {
 const trackingApiBlock = (
   report: Awaited<ReturnType<typeof shipmentOperatorReport>>,
 ) =>
-  report.blocks.flatMap((block) =>
-    block.kind === "records" && block.key === "operator:tracking-api"
-      ? [block]
-      : [],
-  )[0];
+  report.blocks.find(
+    (
+      block,
+    ): block is Extract<(typeof report.blocks)[number], { kind: "records" }> =>
+      block.kind === "records" && block.key === "operator:tracking-api",
+  );
 
 describe("Parcel account and operator surfaces", () => {
   const ctx = withTestDb();
@@ -1880,17 +1881,22 @@ describe("Parcel add outcomes and connections", () => {
     const waiting = await seedUpsShipment(ctx.db, ctx.actor, upsNumber(402), [
       { event: "Arrived at Facility", date: isoLike(1) },
     ]);
-    const { ports, added } = parcelPorts(() => []);
+    const { ports } = parcelPorts(() => []);
+    const attemptedUrls: string[] = [];
     const failing = {
       ...ports,
-      fetch: (async () =>
-        new Response("<html>maintenance</html>", {
+      fetch: (async (input: RequestInfo | URL) => {
+        attemptedUrls.push(new Request(input).url);
+        return new Response("<html>maintenance</html>", {
           status: 200,
-        })) as typeof fetch,
+        });
+      }) as typeof fetch,
     };
     const [summary] = await runParcelSync(ctx.db, "hourly", {}, failing);
     expect(summary?.error).toMatch(/deliveries envelope/u);
-    expect(added).toEqual([]);
+    expect(attemptedUrls).toEqual([
+      "https://api.parcel.app/external/deliveries/?filter_mode=recent",
+    ]);
     expect(await registrationFor(ctx.db, waiting.shortcode)).toBeNull();
   });
 
@@ -2011,7 +2017,7 @@ describe("Parcel add outcomes and connections", () => {
     });
   });
 
-  it("releases pending and synced registrations when a key is replaced", async () => {
+  it("releases synced registrations when a key is replaced", async () => {
     const world = await memberImportWorld(ctx.db, ctx.actor);
     const fake = fakeParcelHandle();
     const householdDefault = memoryHouseholdDefault();
@@ -2127,20 +2133,12 @@ describe("Parcel add outcomes and connections", () => {
 
   it("only adds under the member a member-scoped sync pulled", async () => {
     const world = await memberImportWorld(ctx.db, ctx.actor);
-    const otherUserId = testUserId("synthetic-second-parcel-member");
-    await getDb(ctx.db).insert(user).values({
-      id: otherUserId,
-      name: "Synthetic second member",
-      email: "second-parcel@example.test",
-      emailVerified: true,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    });
-    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
-      name: "Synthetic second member",
-      kind: "member",
-      userId: otherUserId,
-    });
+    const other = await seedAdditionalMember(
+      ctx.db,
+      "synthetic-second-parcel-member",
+      "Synthetic second member",
+      "second-parcel@example.test",
+    );
     const owned = await seedUpsShipment(ctx.db, ctx.actor, upsNumber(408), [
       { event: "Arrived at Facility", date: isoLike(1) },
     ]);

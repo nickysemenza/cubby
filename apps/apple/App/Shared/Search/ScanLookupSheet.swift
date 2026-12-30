@@ -17,7 +17,7 @@ import SwiftUI
     struct ScanLookupSheet: View {
         /// Called when the resolved value is plain text (not a code at all); the caller feeds it back
         /// into `SearchModel.query` so the field's search takes over.
-        var onTextResolved: (String) -> Void = { _ in }
+        let onTextResolved: (String) -> Void
 
         @Environment(AppModel.self) private var model
         @Environment(\.dismiss) private var dismiss
@@ -28,7 +28,6 @@ import SwiftUI
         var body: some View {
             NavigationStack {
                 content
-                    .cubbyScreen()
                     .navigationTitle("Scan a code")
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {

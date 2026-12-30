@@ -23,11 +23,7 @@ package struct NutritionTrendView: View {
         var id: String { date?.rawValue ?? "current" }
     }
 
-    package init() {
-        self.initialMemberId = nil
-    }
-
-    package init(initialMemberId: String?) {
+    package init(initialMemberId: String? = nil) {
         self.initialMemberId = initialMemberId
     }
 
@@ -151,6 +147,13 @@ package struct NutritionTrendView: View {
 
     private func controlsSection(model: NutritionTrendModel, overview: CoachingOverviewOut) -> some View {
         Section {
+            if let failure = model.membersLoad.failure {
+                InlineLoadFailure(
+                    message: "Couldn’t load household members. " + failure,
+                    isRetrying: model.membersLoad.isLoading
+                ) { await model.refreshMembers() }
+                .sunroomRowOnPhone()
+            }
             if model.members.count > 1 {
                 ChoiceStrip(
                     "Member",
@@ -393,7 +396,7 @@ package struct NutritionTrendView: View {
         hasHistoricalData: Bool
     ) -> some View {
         let latest = overview.latestState
-        let trendContext: String? = {
+        let trendContext: String = {
             var parts: [String] = []
             if let velocity = latest?.weightVelocityKgPerWeek {
                 parts.append(CoachingFormat.velocity(velocity))
@@ -829,31 +832,38 @@ private struct TargetMacroGrid: View {
     let target: DailyMacroTarget
 
     var body: some View {
+        let calories = cell(.calories, value: CoachingFormat.kcalNumber(target.kcal), unit: "kcal")
+        let protein = cell(.protein, value: "\(target.proteinG)", unit: "g")
+        let carbs = cell(.carbs, value: "\(target.carbsG)", unit: "g")
+        let fat = cell(.fat, value: "\(target.fatG)", unit: "g")
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: CubbyTokens.Space.lg) { cells }
+            HStack(alignment: .top, spacing: CubbyTokens.Space.lg) {
+                calories
+                protein
+                carbs
+                fat
+            }
             Grid(
                 alignment: .leading,
                 horizontalSpacing: CubbyTokens.Space.lg,
                 verticalSpacing: CubbyTokens.Space.sm
             ) {
                 GridRow {
-                    cell(.calories, value: CoachingFormat.kcalNumber(target.kcal), unit: "kcal")
-                    cell(.protein, value: "\(target.proteinG)", unit: "g")
+                    calories
+                    protein
                 }
                 GridRow {
-                    cell(.carbs, value: "\(target.carbsG)", unit: "g")
-                    cell(.fat, value: "\(target.fatG)", unit: "g")
+                    carbs
+                    fat
                 }
             }
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) { cells }
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                calories
+                protein
+                carbs
+                fat
+            }
         }
-    }
-
-    @ViewBuilder private var cells: some View {
-        cell(.calories, value: CoachingFormat.kcalNumber(target.kcal), unit: "kcal")
-        cell(.protein, value: "\(target.proteinG)", unit: "g")
-        cell(.carbs, value: "\(target.carbsG)", unit: "g")
-        cell(.fat, value: "\(target.fatG)", unit: "g")
     }
 
     private func cell(_ nutrient: DiaryNutrient, value: String, unit: String) -> some View {

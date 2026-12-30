@@ -119,6 +119,14 @@ it.each([QUALITY_MODEL, FAST_MODEL] as const)(
     expect(
       input.filter((item) => !planInputItem.safeParse(item).success),
     ).toEqual([]);
+    expect(
+      JSON.stringify(input.find((item) => item.role === "user")),
+    ).toContain("Synthetic question");
+    expect(
+      JSON.stringify(
+        input.find((item) => item.type === "function_call_output"),
+      ),
+    ).toContain("Synthetic result");
     // pi-ai pins reasoning.effort while updates carry the requested level.
     expect(reasoning.effort).toBe("low");
   },

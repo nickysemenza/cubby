@@ -49,9 +49,7 @@ export type ParcelAccountHandle = Pick<
   | "burstState"
 >;
 
-export function parcelAccount(
-  ledgerPartyId: string,
-): ParcelAccountHandle | null {
+export function parcelAccount(ledgerPartyId: string) {
   // SAFETY: the stub's RPC methods return the ExternalAccountCoreRpc shapes;
   // every argument and result is structured-cloneable plain data.
   return externalAccountStub("parcel", ledgerPartyId);
@@ -103,8 +101,8 @@ const iso = (ms: number | null | undefined) =>
 async function parcelStatus(
   account: ParcelAccountHandle,
   input: { ledgerPartyId: string; defaultPartyId: string | null },
-  now = Date.now(),
 ): Promise<ParcelStatusOut> {
+  const now = Date.now();
   const [state, gate, quotas, burst] = await Promise.all([
     account.getAccountState(),
     account.gateState(),

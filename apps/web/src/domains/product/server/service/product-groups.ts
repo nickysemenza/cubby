@@ -435,14 +435,6 @@ function brandSets(
 }
 
 /**
- * Regroup one page of whole brands, the only place existing groups are cut
- * again. Every Product examined gets an entry, so one without was never placed.
- * Brands page in id order, so no edit moves a Product past the cursor except to
- * a brand whose own job places it. A dry run returns every group it would leave
- * and writes nothing but the model's `Answer`s, so applying the same page asks
- * nothing new.
- */
-/**
  * Load only the brands needed for a targeted regrouping call. Unfiltered
  * catalog sweeps still load all branded Products because `remaining` and
  * `nextAfterBrandId` count every remaining brand's candidate sets in JS.
@@ -487,6 +479,14 @@ async function loadRegroupInputs(
   return loadAllGroupInputs(db);
 }
 
+/**
+ * Regroup one page of whole brands, the only place existing groups are cut
+ * again. Every Product examined gets an entry, so one without was never placed.
+ * Brands page in id order, so no edit moves a Product past the cursor except to
+ * a brand whose own job places it. A dry run returns every group it would leave
+ * and writes nothing but the model's `Answer`s, so applying the same page asks
+ * nothing new.
+ */
 export async function regroupProducts(
   db: Database,
   actor: ActorContext,
@@ -501,9 +501,12 @@ export async function regroupProducts(
 ): Promise<RegroupPage> {
   const corrections = await loadGroupCorrections(db);
   const brands = new Map<VendorId, GroupInput[]>();
-  for (const row of await loadRegroupInputs(db, input))
-    if (row.brandId)
-      brands.set(row.brandId, [...(brands.get(row.brandId) ?? []), row]);
+  for (const row of await loadRegroupInputs(db, input)) {
+    if (!row.brandId) continue;
+    const bucket = brands.get(row.brandId);
+    if (bucket) bucket.push(row);
+    else brands.set(row.brandId, [row]);
+  }
   const wantedBrands = input.brandIds && new Set(input.brandIds);
   const wantedIds = input.productIds && new Set(input.productIds);
   const work = [...brands]
@@ -551,7 +554,7 @@ export async function regroupProducts(
     ungrouped: [],
     failures: [],
     remaining: rest.reduce((sum, { size }) => sum + size, 0),
-    nextAfterBrandId: rest.length ? (page.at(-1)?.brandId ?? null) : null,
+    nextAfterBrandId: rest.length ? page.at(-1)!.brandId : null,
   };
 
   const deadline = Date.now() + ASK_FOR_MS;
@@ -619,13 +622,15 @@ export async function regroupProducts(
     for (const placement of placements) {
       const { row, groupKey } = placement;
       if (placementChanges(placement)) result.changed += 1;
-      if (groupKey)
-        members.set(groupKey, [...(members.get(groupKey) ?? []), placement]);
-      else if (row.entry?.groupKey) result.ungrouped.push(row);
+      if (groupKey) {
+        const bucket = members.get(groupKey);
+        if (bucket) bucket.push(placement);
+        else members.set(groupKey, [placement]);
+      } else if (row.entry?.groupKey) result.ungrouped.push(row);
     }
     for (const group of members.values())
       result.groups.push({
-        brand: group[0]?.row.brand ?? null,
+        brand: group[0]!.row.brand,
         members: group,
       });
   }

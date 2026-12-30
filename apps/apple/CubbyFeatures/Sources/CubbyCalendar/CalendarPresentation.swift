@@ -5,7 +5,7 @@ import SwiftUI
 
 /// How calendar items and days read: the tinted kind mark, colour from the shared kind spec,
 /// money and day labels in the household's calendar.
-enum CalendarStyle {
+package enum CalendarStyle {
     /// The kind's colour from `CalendarKindSpec`, its planned or overdue colour when that applies.
     static func color(_ entry: CalendarEntry, today: EpochDay) -> Color {
         guard let event = entry.event(today: today) else { return CubbyTokens.graphiteSecondary }
@@ -117,6 +117,45 @@ enum CalendarStyle {
         if summary.plannedSpend != 0 { parts.append("\(money(summary.plannedSpend)) planned") }
         return parts.joined(separator: ", ")
     }
+
+    /// The row's spoken summary: kind, title, status, context, money, gap, detail and people.
+    /// Project cards carry `statusLabel` as the leading segment of `context` for web and visual
+    /// rows; strip that leading duplicate here so VoiceOver announces project status once while
+    /// keeping any trailing kind text and keeping status when context is absent.
+    package static func accessibilityLabel(
+        entry: CalendarEntry, card: CalendarCard, late: Int?
+    ) -> String {
+        var parts = [entry.kind.entity.map { EntityCatalog[$0].singular } ?? "Event", entry.title]
+        if let label = card.statusLabel { parts.append(label) }
+        if let late { parts.append(lateLabel(late)) }
+        if entry.isDone, card.statusLabel == nil { parts.append("done") }
+        if let mark = card.contextMark { parts.append(mark.name) }
+        if let context = spokenContext(for: entry, card: card) { parts.append(context) }
+        if let money = card.money { parts.append(money.text) }
+        if let gap = card.gap { parts.append(gap) }
+        if let detail = card.detail { parts.append(detail) }
+        parts.append(contentsOf: card.people.map(\.label))
+        return parts.joined(separator: ", ")
+    }
+
+    private static func spokenContext(for entry: CalendarEntry, card: CalendarCard) -> String? {
+        guard let context = card.contextFull ?? card.context else { return nil }
+        guard entry.kind == .project, let statusLabel = card.statusLabel else { return context }
+        let normalizedStatus = normalizedSegment(statusLabel)
+        guard !normalizedStatus.isEmpty else { return context }
+        let segments = context.split(separator: " · ", omittingEmptySubsequences: false)
+        guard let first = segments.first, normalizedSegment(first) == normalizedStatus else {
+            return context
+        }
+        let remainder = segments.dropFirst().joined(separator: " · ")
+        return remainder.isEmpty ? nil : remainder
+    }
+
+    private static func normalizedSegment<S: StringProtocol>(_ text: S) -> String {
+        let trimmed = text.drop(while: \.isWhitespace)
+        let endTrimmed = trimmed.reversed().drop(while: \.isWhitespace).reversed()
+        return String(endTrimmed).lowercased()
+    }
 }
 
 /// One item as web's calendar card, up to three lines: the record's image (or its tinted kind or
@@ -162,7 +201,7 @@ struct CalendarEntryRow: View {
         .frame(minHeight: CubbyTokens.hitTarget)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityText(card, late: late))
+        .accessibilityLabel(CalendarStyle.accessibilityLabel(entry: entry, card: card, late: late))
     }
 
     /// The record's image when it has one; otherwise its kind or status mark on a quiet tile of the
@@ -241,20 +280,6 @@ struct CalendarEntryRow: View {
     private func gapText(_ gap: String?) -> Text {
         guard let gap else { return Text("") }
         return Text("\(Image(.notStarted)) \(gap)").foregroundStyle(CubbyTokens.warningInk)
-    }
-
-    private func accessibilityText(_ card: CalendarCard, late: Int?) -> String {
-        var parts = [entry.kind.entity.map { EntityCatalog[$0].singular } ?? "Event", entry.title]
-        if let label = card.statusLabel { parts.append(label) }
-        if let late { parts.append(CalendarStyle.lateLabel(late)) }
-        if entry.isDone, card.statusLabel == nil { parts.append("done") }
-        if let mark = card.contextMark { parts.append(mark.name) }
-        if let context = card.contextFull ?? card.context { parts.append(context) }
-        if let money = card.money { parts.append(money.text) }
-        if let gap = card.gap { parts.append(gap) }
-        if let detail = card.detail { parts.append(detail) }
-        parts.append(contentsOf: card.people.map(\.label))
-        return parts.joined(separator: ", ")
     }
 }
 

@@ -2,28 +2,24 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   canSupersedeAutomatedBooking,
-  fungibleEquivalenceKey,
+  fungibleMerchantKey,
   isDuplicateAttachAllowed,
-  matchFungibleClass,
   pickFungibleAttachCandidate,
   sourceAuthorityTier,
   type FungibleExistingTx,
   type FungibleIncomingRow,
 } from "./fungible-dedup";
 
-const row = (
-  id: string,
-  date: string,
-  snapshotKey: string,
-  source = "copilot",
-): FungibleIncomingRow => ({ id, date, snapshotKey, source });
+const row = (date: string, snapshotKey: string): FungibleIncomingRow => ({
+  date,
+  snapshotKey,
+});
 
 const tx = (
   id: string,
   date: string,
   bookedBySnapshots: string[] = [],
-  bookedBySources: string[] = [],
-): FungibleExistingTx => ({ id, date, bookedBySnapshots, bookedBySources });
+): FungibleExistingTx => ({ id, date, bookedBySnapshots });
 
 describe("sourceAuthorityTier", () => {
   it("ranks issuer exports over live sync over aggregator CSVs", () => {
@@ -92,17 +88,11 @@ describe("canSupersedeAutomatedBooking", () => {
   });
 });
 
-describe("fungibleEquivalenceKey", () => {
-  const key = (merchant: string | null, rawDescription: string | null) =>
-    fungibleEquivalenceKey({
-      accountId: "acc-1",
-      amountMinor: -290n,
-      merchant,
-      rawDescription,
-    });
+describe("fungibleMerchantKey", () => {
+  const key = fungibleMerchantKey;
 
   it("folds transit spellings across sources into one class", () => {
-    const expected = "acc-1:-290:mta";
+    const expected = "mta";
     expect(key(null, "NYCT PAYGO")).toBe(expected);
     expect(key(null, "APLPAY NYCT PAYGO")).toBe(expected);
     expect(key(null, "MTA*NYCT PAYGO")).toBe(expected);
@@ -118,112 +108,10 @@ describe("fungibleEquivalenceKey", () => {
     );
   });
 
-  it("matches a raw descriptor to its cleaned name and keeps amount and account apart", () => {
+  it("matches a raw descriptor to its cleaned name", () => {
     expect(key(null, "APLPAY MAPLE LANE CAFE 0042 SAN FRANCISCO CA")).toBe(
       key("Maple Lane Cafe", null),
     );
-    expect(
-      fungibleEquivalenceKey({
-        accountId: "acc-1",
-        amountMinor: 290n,
-        merchant: "Maple Lane Cafe",
-        rawDescription: null,
-      }),
-    ).not.toBe(key("Maple Lane Cafe", null));
-  });
-});
-
-describe("matchFungibleClass", () => {
-  it("attaches each snapshot's taps 1:1 and creates the extra tap", () => {
-    // Monarch booked two $2.90 taps; Copilot lists three that day.
-    const result = matchFungibleClass({
-      existing: [
-        tx("t-2", "2026-03-04", ["monarch:1"], ["monarch"]),
-        tx("t-1", "2026-03-04", ["monarch:1"], ["monarch"]),
-      ],
-      incoming: [
-        row("c-3", "2026-03-04", "copilot:1"),
-        row("c-1", "2026-03-04", "copilot:1"),
-        row("c-2", "2026-03-04", "copilot:1"),
-      ],
-      windowDays: 3,
-    });
-    expect(result.matches).toEqual([
-      { incomingId: "c-1", existingTxId: "t-1" },
-      { incomingId: "c-2", existingTxId: "t-2" },
-    ]);
-    expect(result.unmatchedIncomingIds).toEqual(["c-3"]);
-  });
-
-  it("never attaches a row to a transaction its own snapshot already books", () => {
-    const result = matchFungibleClass({
-      existing: [tx("t-1", "2026-03-04", ["copilot:1"], ["copilot"])],
-      incoming: [row("c-2", "2026-03-04", "copilot:1")],
-      windowDays: 3,
-    });
-    expect(result.matches).toEqual([]);
-    expect(result.unmatchedIncomingIds).toEqual(["c-2"]);
-  });
-
-  it("finds the maximum matching where closest-first greedy would not", () => {
-    // Closest-first pairs r-1 (03-05) with t-b (03-05), stranding t-a
-    // (03-02) beyond r-2's window. The two-pointer walk pairs both.
-    const result = matchFungibleClass({
-      existing: [tx("t-a", "2026-03-02"), tx("t-b", "2026-03-05")],
-      incoming: [
-        row("r-1", "2026-03-05", "issuer:1", "apple-card"),
-        row("r-2", "2026-03-08", "issuer:1", "apple-card"),
-      ],
-      windowDays: 3,
-    });
-    expect(result.matches).toEqual([
-      { incomingId: "r-1", existingTxId: "t-a" },
-      { incomingId: "r-2", existingTxId: "t-b" },
-    ]);
-    expect(result.unmatchedIncomingIds).toEqual([]);
-  });
-
-  it("leaves rows outside the window unmatched", () => {
-    const result = matchFungibleClass({
-      existing: [tx("t-1", "2026-03-01")],
-      incoming: [row("r-1", "2026-03-09", "copilot:1")],
-      windowDays: 3,
-    });
-    expect(result.matches).toEqual([]);
-    expect(result.unmatchedIncomingIds).toEqual(["r-1"]);
-  });
-
-  it("folds the most authoritative snapshot first and lets later snapshots attach to rows it created", () => {
-    const result = matchFungibleClass({
-      existing: [],
-      incoming: [
-        row("m-1", "2026-03-04", "monarch:1", "monarch"),
-        row("m-2", "2026-03-04", "monarch:1", "monarch"),
-        row("a-1", "2026-03-04", "apple:1", "apple-card"),
-      ],
-      windowDays: 3,
-    });
-    // The Apple Card row creates the first charge; one Monarch row attaches
-    // to it and the other is a second real charge.
-    expect(result.matches).toEqual([
-      { incomingId: "m-1", existingTxId: "a-1" },
-    ]);
-    expect(result.unmatchedIncomingIds).toEqual(["a-1", "m-2"]);
-  });
-
-  it("is deterministic under input order", () => {
-    const incoming = [
-      row("r-2", "2026-03-04", "copilot:1"),
-      row("r-1", "2026-03-04", "copilot:1"),
-    ];
-    const existing = [tx("t-2", "2026-03-04"), tx("t-1", "2026-03-04")];
-    const forward = matchFungibleClass({ incoming, existing, windowDays: 2 });
-    const reversed = matchFungibleClass({
-      incoming: [...incoming].reverse(),
-      existing: [...existing].reverse(),
-      windowDays: 2,
-    });
-    expect(reversed).toEqual(forward);
   });
 });
 
@@ -231,7 +119,7 @@ describe("pickFungibleAttachCandidate", () => {
   it("creates a distinct charge when every candidate already holds the snapshot", () => {
     expect(
       pickFungibleAttachCandidate({
-        incoming: row("c-3", "2026-03-04", "copilot:1"),
+        incoming: row("2026-03-04", "copilot:1"),
         candidates: [
           tx("t-1", "2026-03-04", ["monarch:1", "copilot:1"]),
           tx("t-2", "2026-03-04", ["monarch:1", "copilot:1"]),
@@ -242,21 +130,10 @@ describe("pickFungibleAttachCandidate", () => {
     ).toEqual({ kind: "create_distinct" });
   });
 
-  it("falls back to the source when the snapshot is unknown", () => {
-    expect(
-      pickFungibleAttachCandidate({
-        incoming: row("c-3", "2026-03-04", "", "copilot"),
-        candidates: [tx("t-1", "2026-03-04", [], ["monarch", "copilot"])],
-        windowDays: 3,
-        sameSnapshotPeerCount: 0,
-      }),
-    ).toEqual({ kind: "create_distinct" });
-  });
-
   it("attaches to the closest-dated, lowest-id identical candidate", () => {
     expect(
       pickFungibleAttachCandidate({
-        incoming: row("c-1", "2026-03-04", "copilot:1"),
+        incoming: row("2026-03-04", "copilot:1"),
         candidates: [
           tx("t-9", "2026-03-04", ["monarch:1"]),
           tx("t-3", "2026-03-04", ["monarch:1"]),
@@ -268,7 +145,7 @@ describe("pickFungibleAttachCandidate", () => {
     ).toEqual({ kind: "attach", existingTxId: "t-3" });
     expect(
       pickFungibleAttachCandidate({
-        incoming: row("c-1", "2026-03-04", "copilot:1"),
+        incoming: row("2026-03-04", "copilot:1"),
         candidates: [tx("t-1", "2026-03-01"), tx("t-2", "2026-03-05")],
         windowDays: 3,
         sameSnapshotPeerCount: 0,
@@ -276,10 +153,10 @@ describe("pickFungibleAttachCandidate", () => {
     ).toEqual({ kind: "attach", existingTxId: "t-2" });
   });
 
-  it("defers to the class fold when peers remain and candidate dates differ", () => {
+  it("returns ambiguity when peers remain and candidate dates differ", () => {
     expect(
       pickFungibleAttachCandidate({
-        incoming: row("c-1", "2026-03-04", "copilot:1"),
+        incoming: row("2026-03-04", "copilot:1"),
         candidates: [tx("t-1", "2026-03-02"), tx("t-2", "2026-03-05")],
         windowDays: 3,
         sameSnapshotPeerCount: 1,

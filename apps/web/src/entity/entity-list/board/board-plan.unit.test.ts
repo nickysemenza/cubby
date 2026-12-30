@@ -36,23 +36,20 @@ describe("declared board plan", () => {
     caps: [{ field: "status", value: "done", limit: 20 }],
     sort: [{ orderBy: "sortOrder", direction: "asc" as const }],
     filters: { topLevelOnly: true },
-    reorder: { operation: "task.bulkReorder" },
   };
-  it("caps a group's cards without changing its full filtered count", () => {
-    const group = { key: "done", label: "Done", count: 81 };
+  it("caps a group's cards at its declared limit", () => {
     const input = boardGroupPage(
       view,
       { assigneeId: ["@me"] },
       "status",
       "status",
-      group,
+      "done",
       0,
     );
     expect(input).toMatchObject({
       filters: { assigneeId: ["@me"], topLevelOnly: true, status: ["done"] },
       pagination: { pageIndex: 0, pageSize: 20 },
     });
-    expect(group.count).toBe(81);
   });
   it("uses declared cap order for every capped page", () => {
     const capped = {
@@ -68,14 +65,7 @@ describe("declared board plan", () => {
       ],
     };
     expect(
-      boardGroupPage(
-        capped,
-        {},
-        "status",
-        "status",
-        { key: "done", count: 81 },
-        3,
-      ),
+      boardGroupPage(capped, {}, "status", "status", "done", 3),
     ).toMatchObject({
       sort: [{ orderBy: "updatedAt", direction: "asc" }],
       pagination: { pageIndex: 0, pageSize: 20 },
@@ -101,7 +91,7 @@ describe("declared board plan", () => {
         { search: "Shelf" },
         "status",
         "status",
-        { key: "blocked", count: 65 },
+        "blocked",
         1,
       ),
     ).toMatchObject({

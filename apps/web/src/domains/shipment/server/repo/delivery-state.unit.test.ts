@@ -5,7 +5,6 @@ import {
   deriveEffectiveDeliveryStatus,
   deriveShipmentDeliveryState,
   resolveDeliveryEstimate,
-  resolveEtaWindow,
 } from "./delivery-state";
 import { datedDeliveryEstimate } from "./estimate";
 
@@ -36,7 +35,7 @@ describe("deriveShipmentDeliveryState", () => {
     });
   });
 
-  it("keeps a parcel with a future ETA active", () => {
+  it("keeps a parcel with a recently elapsed ETA active", () => {
     expect(
       deriveShipmentDeliveryState(row({ etaDay: "2026-12-05" }), "2026-12-09")
         .lifecycle,
@@ -57,10 +56,10 @@ describe("deriveShipmentDeliveryState", () => {
   });
 });
 
-describe("resolveEtaWindow", () => {
+describe("resolveDeliveryEstimate window", () => {
   it("keeps an SMS delivery range even when a newer carrier poll has only one clock time", () => {
     expect(
-      resolveEtaWindow("2026-12-11", [
+      resolveDeliveryEstimate("2026-12-11", [
         {
           day: "2026-12-11",
           rawStatus: "Expected delivery 2026-12-11 14:45:00",
@@ -74,13 +73,13 @@ describe("resolveEtaWindow", () => {
           timeKind: "local",
           timeValue: "2026-12-11T10:45",
         },
-      ]),
+      ]).window,
     ).toBe("10:45 AM – 2:45 PM");
   });
 
   it("extracts between/and ranges, deadline wording, and local clock fallbacks", () => {
     expect(
-      resolveEtaWindow("2026-12-12", [
+      resolveDeliveryEstimate("2026-12-12", [
         {
           day: "2026-12-12",
           rawStatus:
@@ -88,37 +87,37 @@ describe("resolveEtaWindow", () => {
           timeKind: "local",
           timeValue: "2026-12-12T14:00",
         },
-      ]),
+      ]).window,
     ).toBe("2:00 PM – 6:00 PM");
     expect(
-      resolveEtaWindow("2026-12-12", [
+      resolveDeliveryEstimate("2026-12-12", [
         {
           day: "2026-12-12",
           rawStatus: "Scheduled delivery by 8:00 PM",
           timeKind: "local",
           timeValue: "2026-12-12T20:00",
         },
-      ]),
+      ]).window,
     ).toBe("by 8:00 PM");
     expect(
-      resolveEtaWindow("2026-12-12", [
+      resolveDeliveryEstimate("2026-12-12", [
         {
           day: "2026-12-12",
           rawStatus: "Expected delivery 2026-12-12 14:45:00",
           timeKind: "local",
           timeValue: "2026-12-12T14:45:00",
         },
-      ]),
+      ]).window,
     ).toBe("2:45 PM");
     expect(
-      resolveEtaWindow("2026-12-12", [
+      resolveDeliveryEstimate("2026-12-12", [
         {
           day: "2026-12-12",
           rawStatus: "Expected delivery",
           timeKind: "local",
           timeValue: "2026-12-12T23:59:00",
         },
-      ]),
+      ]).window,
     ).toBeNull();
   });
 });
@@ -128,21 +127,21 @@ describe("delivery estimate revisions", () => {
 
   it("uses the newest carrier window instead of a merchant window for the same day", () => {
     expect(
-      resolveEtaWindow(day, [
+      resolveDeliveryEstimate(day, [
         { day, rawStatus: "Expected between 2 PM and 4 PM", carrier: false },
         { day, rawStatus: "Revised delivery by 8 PM", carrier: true },
         { day, rawStatus: "Expected between 9 AM and 12 PM", carrier: true },
-      ]),
+      ]).window,
     ).toBe("by 8:00 PM");
   });
 
   it("lets a newer explicit deadline replace an older range even after a placeholder poll", () => {
     expect(
-      resolveEtaWindow(day, [
+      resolveDeliveryEstimate(day, [
         { day, timeKind: "local", timeValue: `${day}T00:00:00` },
         { day, rawStatus: "Revised delivery by 8 PM" },
         { day, rawStatus: "Expected between 2 PM and 4 PM" },
-      ]),
+      ]).window,
     ).toBe("by 8:00 PM");
   });
 

@@ -50,15 +50,3 @@ export function splitExpenseSpend(expenses: SpendableExpense[]): SpendSplit {
     net: actual + committed - credits,
   };
 }
-
-/**
- * Estimate minus net spend. Null when there is no estimate to measure against
- * (so callers can render a dash rather than a misleading "$X remaining").
- */
-export function budgetRemaining(
-  estimate: number | null,
-  split: SpendSplit,
-): number | null {
-  if (estimate == null) return null;
-  return estimate - split.net;
-}

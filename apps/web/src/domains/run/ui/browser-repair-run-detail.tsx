@@ -915,7 +915,7 @@ function RepairFindingsList({
                   page.url === finding.sourceUrl && page.inspectedDetail,
               ) ?? visitedPages.find((page) => page.url === finding.sourceUrl))
             : undefined;
-          const linkUrl = finding.sourceUrl ?? matchedPage?.url ?? null;
+          const linkUrl = finding.sourceUrl ?? null;
           const linkText = linkUrl
             ? formatLinkLabel(linkUrl, matchedPage?.title)
             : null;

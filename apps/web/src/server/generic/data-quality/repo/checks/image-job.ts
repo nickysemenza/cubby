@@ -16,9 +16,6 @@ const loadImageJobQualityRecords = qualityRecords(
     resultReason: sql<
       string | null
     >`nullif(${imageProcessingJob.result}->>'reason', '')`,
-    imageContentType: sql<
-      string | null
-    >`(SELECT img."contentType" FROM "Image" img WHERE img."id" = ${imageProcessingJob.imageId})`,
   },
 );
 

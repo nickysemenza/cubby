@@ -40,7 +40,6 @@ export type CalendarEventRecord = {
   startAt: Date | null;
   endAt: Date | null;
   startTimeZone: string | null;
-  endTimeZone: string | null;
   recurrence: string[] | null;
   recurringEventId: string | null;
   originalStartDate: string | null;
@@ -112,9 +111,9 @@ type Wall = {
 
 const pad = (value: number, width = 2) => String(value).padStart(width, "0");
 
-const wallKey = (w: Wall) =>
-  `${pad(w.year, 4)}-${pad(w.month)}-${pad(w.day)}T${pad(w.hour)}:${pad(w.minute)}:${pad(w.second)}`;
 const wallDate = (w: Wall) => `${pad(w.year, 4)}-${pad(w.month)}-${pad(w.day)}`;
+const wallKey = (w: Wall) =>
+  `${wallDate(w)}T${pad(w.hour)}:${pad(w.minute)}:${pad(w.second)}`;
 
 /** Wall-clock as if it were UTC, for zone-free arithmetic. */
 const wallMs = (w: Wall) =>
@@ -348,7 +347,6 @@ const prepareRule = (
     });
   const keys = new Set(parts.map((part) => part.split("=")[0]?.toUpperCase()));
   if (
-    keys.has("FREQ") &&
     parts.some((part) => part.toUpperCase() === "FREQ=YEARLY") &&
     start.month === 2 &&
     start.day === 29 &&
@@ -408,9 +406,6 @@ const occurrenceIdFor = (
   originalStartKey === null
     ? masterRemoteEventId
     : `${masterRemoteEventId}_${originalStartKey}`;
-
-const isMaster = (event: CalendarEventRecord) =>
-  !event.recurringEventId && (event.recurrence?.length ?? 0) > 0;
 
 type Placement = {
   allDay: boolean;
@@ -501,9 +496,8 @@ function* allDaySlots(
   const extra = lines.rdates
     .map((v) => valueToDate(v, zone))
     .filter((date) => date < stopBefore);
-  const rules = lines.rrules.length ? lines.rrules : [];
-  if (!rules.length) yield* emit(startDate);
-  for (const rule of rules) {
+  if (!lines.rrules.length) yield* emit(startDate);
+  for (const rule of lines.rrules) {
     const { recur, until } = prepareRule(rule, { month, day });
     const untilDate = until ? valueToDate(until, zone) : null;
     const iterator = recur.iterator(ICAL.Time.fromDateString(startDate));
@@ -778,7 +772,7 @@ export function expandCalendarEvents(
       const key = originalStartKeyOf(event);
       if (key) exceptionSlots.add(exceptionKey(event.recurringEventId, key));
       exceptions.push(event);
-    } else if (isMaster(event)) masters.push(event);
+    } else if (event.recurrence?.length) masters.push(event);
     else singles.push(event);
   }
   const out: ExpandedOccurrence[] = [];
@@ -786,28 +780,17 @@ export function expandCalendarEvents(
     if (isHiddenCalendarEvent(master)) continue;
     out.push(...expandMaster(master, exceptionSlots, options));
   }
-  for (const exception of exceptions) {
+  for (const event of [...exceptions, ...singles]) {
     // A cancelled or declined exception suppresses its slot and shows nothing.
-    if (isHiddenCalendarEvent(exception)) continue;
-    const placement = placeSingle(exception, options);
+    if (isHiddenCalendarEvent(event)) continue;
+    const placement = placeSingle(event, options);
     if (!placement || !overlaps(placement, options.window)) continue;
+    const recurring = event.recurringEventId !== null;
     out.push(
-      toOccurrence(exception, placement, {
-        masterRemoteEventId: exception.recurringEventId!,
-        originalStartKey: originalStartKeyOf(exception),
-        recurring: true,
-      }),
-    );
-  }
-  for (const single of singles) {
-    if (isHiddenCalendarEvent(single)) continue;
-    const placement = placeSingle(single, options);
-    if (!placement || !overlaps(placement, options.window)) continue;
-    out.push(
-      toOccurrence(single, placement, {
-        masterRemoteEventId: single.remoteEventId,
-        originalStartKey: null,
-        recurring: false,
+      toOccurrence(event, placement, {
+        masterRemoteEventId: event.recurringEventId ?? event.remoteEventId,
+        originalStartKey: recurring ? originalStartKeyOf(event) : null,
+        recurring,
       }),
     );
   }
@@ -824,9 +807,7 @@ export function expandCalendarEvents(
  * `[currentYear - 2, currentYear + 2]`.
  */
 export function materializedHorizon(now: Date = new Date()): ExpansionWindow {
-  const year = Number(
-    wallDate(instantToWall(now.getTime(), HOUSEHOLD_TIMEZONE)).slice(0, 4),
-  );
+  const { year } = instantToWall(now.getTime(), HOUSEHOLD_TIMEZONE);
   return {
     startDate: `${year - 2}-01-01`,
     endDateExclusive: `${year + 3}-01-01`,

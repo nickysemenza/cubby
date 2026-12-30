@@ -33,10 +33,6 @@ export function relationalSql<T>(
     ]),
   );
   const bindChunk = (chunk: SQLChunk): SQLChunk => {
-    if (chunk instanceof OuterColumnSql) {
-      const column = columns.get(chunk.column);
-      return column ? outer(column) : chunk;
-    }
     if (chunk instanceof Column) return columns.get(chunk) ?? chunk;
     if (chunk instanceof SQL) return bind(chunk);
     if (chunk instanceof SQL.Aliased)

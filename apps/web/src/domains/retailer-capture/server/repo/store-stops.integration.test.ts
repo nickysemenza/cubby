@@ -4,6 +4,7 @@ import {
   browserEvidenceRefusal,
 } from "@cubby/schemas/browser-repair";
 import { entitySchema } from "@cubby/schemas/entity";
+import type { VendorId } from "@cubby/schemas/identifiers";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import { and, eq, sql, type SQL } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -18,6 +19,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run, vendor, vendorAccount } from "~/server/db/schema";
 
+import { explainSharedBuffers } from "./explain-buffers.fixtures";
 import { mayOpen } from "./repair-admission";
 import { memberStartedSince, stoppedAccounts } from "./store-stops";
 
@@ -88,26 +90,9 @@ const legacyStoppedAccounts = (forListings = false) => sql`(
       AND (stop.other_login OR NOT EXISTS (SELECT 1 FROM ${browserCompanionGrant} met
         WHERE met.id::text = stop.browser AND met."revokedAt" IS NULL))))`;
 
-type PlanNode = {
-  "Shared Hit Blocks"?: number;
-  "Shared Read Blocks"?: number;
-  Plans?: PlanNode[];
-};
-
-function totalSharedBuffers(node: PlanNode): number {
-  return (node["Shared Hit Blocks"] ?? 0) + (node["Shared Read Blocks"] ?? 0);
-}
-
 describe("store-stops old-versus-new parity and buffer reduction", () => {
-  async function explainBuffers(query: SQL): Promise<number> {
-    const q = getDb(ctx.db);
-    const { rows } = await q.execute<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(
-      sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${query}`,
-    );
-    const plan = rows[0]?.["QUERY PLAN"]?.[0]?.Plan;
-    if (!plan) throw new Error("Missing EXPLAIN plan");
-    return totalSharedBuffers(plan);
-  }
+  const explainBuffers = (query: SQL) =>
+    explainSharedBuffers(getDb(ctx.db), query);
 
   it("matches legacy stoppedAccounts across identity, other-login, listing, revoked-grant, reopen, and shared-domain branches", async () => {
     const q = getDb(ctx.db);
@@ -271,19 +256,25 @@ describe("store-stops old-versus-new parity and buffer reduction", () => {
         "userId" | "generation" | "piTaskId" | "kind" | "expiresAt"
       >,
     ) => {
-      const [row] = await q
-        .insert(browserAgentCommand)
-        .values({
-          userId: ctx.actor.userId,
-          generation: "gen-1",
-          piTaskId: `task-${crypto.randomUUID().slice(0, 8)}`,
-          kind: "read",
-          expiresAt: t(600),
-          ...values,
-        })
-        .returning();
-      return row!;
+      await q.insert(browserAgentCommand).values({
+        userId: ctx.actor.userId,
+        generation: "gen-1",
+        piTaskId: `task-${crypto.randomUUID().slice(0, 8)}`,
+        kind: "read",
+        expiresAt: t(600),
+        ...values,
+      });
     };
+
+    const insertManualRepairAt30 = (vendorId: VendorId) =>
+      insertRun({
+        purpose: "purchase_repair",
+        trigger: "manual",
+        status: "completed",
+        vendorId,
+        createdAt: t(30),
+        input: { purchaseId: crypto.randomUUID() },
+      });
 
     // Case 1: Active command stop
     const run1 = await insertRun({
@@ -389,17 +380,7 @@ describe("store-stops old-versus-new parity and buffer reduction", () => {
         result: { kind: "refused", reason: "identity" },
       },
     });
-    const manual5 = await insertRun({
-      purpose: "purchase_repair",
-      trigger: "manual",
-      status: "completed",
-      vendorId: otherLoginReopenedManual.store.id,
-      input: { purchaseId: crypto.randomUUID() },
-    });
-    await q
-      .update(run)
-      .set({ createdAt: t(30) })
-      .where(eq(run.id, manual5.id));
+    await insertManualRepairAt30(otherLoginReopenedManual.store.id);
 
     // Case 6: Challenge stop by revoked grant reopened by member-started manual repair
     await insertRun({
@@ -414,17 +395,7 @@ describe("store-stops old-versus-new parity and buffer reduction", () => {
         result: { kind: "refused", reason: "challenge" },
       },
     });
-    const manual6 = await insertRun({
-      purpose: "purchase_repair",
-      trigger: "manual",
-      status: "completed",
-      vendorId: revokedGrantReopened.store.id,
-      input: { purchaseId: crypto.randomUUID() },
-    });
-    await q
-      .update(run)
-      .set({ createdAt: t(30) })
-      .where(eq(run.id, manual6.id));
+    await insertManualRepairAt30(revokedGrantReopened.store.id);
 
     // Case 7: Challenge stop by active grant + member-started repair (still stopped because grant is not revoked)
     await insertRun({
@@ -439,17 +410,7 @@ describe("store-stops old-versus-new parity and buffer reduction", () => {
         result: { kind: "refused", reason: "challenge" },
       },
     });
-    const manual7 = await insertRun({
-      purpose: "purchase_repair",
-      trigger: "manual",
-      status: "completed",
-      vendorId: activeGrantStaysStopped.store.id,
-      input: { purchaseId: crypto.randomUUID() },
-    });
-    await q
-      .update(run)
-      .set({ createdAt: t(30) })
-      .where(eq(run.id, manual7.id));
+    await insertManualRepairAt30(activeGrantStaysStopped.store.id);
 
     // Case 8: Challenge stop reopened by manual completed order page read on same browser & store host
     await insertRun({
@@ -549,74 +510,32 @@ describe("store-stops old-versus-new parity and buffer reduction", () => {
       completedAt: t(0),
     });
 
+    const memberACases = [
+      ["activeCmdStop", activeCmdStop],
+      ["listingOnlyStop", listingOnlyStop],
+      ["otherLoginStopped", otherLoginStopped],
+      ["otherLoginReopenedRun", otherLoginReopenedRun],
+      ["otherLoginReopenedManual", otherLoginReopenedManual],
+      ["revokedGrantReopened", revokedGrantReopened],
+      ["activeGrantStaysStopped", activeGrantStaysStopped],
+      ["pageReadReopened", pageReadReopened],
+      ["sharedPine", sharedPine],
+      ["sharedOak", sharedOak],
+      ["hostFallbackStore", hostFallbackStore],
+      ["cleanAccount", cleanAccount],
+    ] as const;
     const allCases = [
-      {
-        label: "activeCmdStop",
-        ...activeCmdStop,
+      ...memberACases.map(([label, fixture]) => ({
+        label,
+        account: fixture.account,
         member: memberA,
         grant: grantA1,
-      },
-      {
-        label: "listingOnlyStop",
-        ...listingOnlyStop,
-        member: memberA,
-        grant: grantA1,
-      },
-      {
-        label: "otherLoginStopped",
-        ...otherLoginStopped,
-        member: memberA,
-        grant: grantA1,
-      },
-      {
-        label: "otherLoginReopenedRun",
-        ...otherLoginReopenedRun,
-        member: memberA,
-        grant: grantA1,
-      },
-      {
-        label: "otherLoginReopenedManual",
-        ...otherLoginReopenedManual,
-        member: memberA,
-        grant: grantA1,
-      },
-      {
-        label: "revokedGrantReopened",
-        ...revokedGrantReopened,
-        member: memberA,
-        grant: grantA1,
-      },
-      {
-        label: "activeGrantStaysStopped",
-        ...activeGrantStaysStopped,
-        member: memberA,
-        grant: grantA1,
-      },
-      {
-        label: "pageReadReopened",
-        ...pageReadReopened,
-        member: memberA,
-        grant: grantA1,
-      },
-      { label: "sharedPine", ...sharedPine, member: memberA, grant: grantA1 },
-      { label: "sharedOak", ...sharedOak, member: memberA, grant: grantA1 },
-      {
-        label: "hostFallbackStore",
-        ...hostFallbackStore,
-        member: memberA,
-        grant: grantA1,
-      },
+      })),
       {
         label: "otherMemberStop",
-        ...otherMemberStop,
+        account: otherMemberStop.account,
         member: memberB,
         grant: grantB1,
-      },
-      {
-        label: "cleanAccount",
-        ...cleanAccount,
-        member: memberA,
-        grant: grantA1,
       },
     ];
 
@@ -645,18 +564,11 @@ describe("store-stops old-versus-new parity and buffer reduction", () => {
         otherMemberStop.account.id,
       ].sort();
       expect(newRows.rows.map((r) => r.id)).toEqual(expectedStopped);
+      const stoppedSet = new Set(expectedStopped);
 
       // 2) Per-account scoped parity (both accountId-only and full scope + mayOpen)
       for (const item of allCases) {
-        const oldCount = await q.$count(
-          vendorAccount,
-          and(
-            eq(vendorAccount.id, item.account.id),
-            eq(vendorAccount.ledgerPartyId, item.member.id),
-            notDeleted(vendorAccount),
-            sql`NOT EXISTS (SELECT 1 FROM ${legacyStoppedAccounts(forListings)} stopped WHERE stopped.id = ${item.account.id})`,
-          ),
-        );
+        const expectedOpen = stoppedSet.has(item.account.id) ? 0 : 1;
         const newAccountOnlyCount = await q.$count(
           vendorAccount,
           and(
@@ -681,11 +593,11 @@ describe("store-stops old-versus-new parity and buffer reduction", () => {
         expect(
           newAccountOnlyCount,
           `${item.label} (forListings=${forListings})`,
-        ).toBe(oldCount);
+        ).toBe(expectedOpen);
         expect(
           newMayOpen,
           `mayOpen ${item.label} (forListings=${forListings})`,
-        ).toBe(oldCount);
+        ).toBe(expectedOpen);
       }
     }
   });
@@ -763,7 +675,6 @@ describe("store-stops old-versus-new parity and buffer reduction", () => {
       FROM series
     `);
 
-    // Add a handful of background and purchase_repair runs + browser commands
     const repairRun = await insert(ctx.db, "run", {
       actorUserId: ctx.actor.userId,
       actorName: "Synthetic member",
@@ -799,7 +710,7 @@ describe("store-stops old-versus-new parity and buffer reduction", () => {
       sql`ANALYZE "Run", "BrowserAgentCommand", "VendorAccount", "Vendor", "BrowserCompanionGrant"`,
     );
 
-    const legacyQuery = sql`
+    const openCheckQuery = (stoppedPredicate: SQL) => sql`
       SELECT count(*)
       FROM ${vendorAccount}
       WHERE ${vendorAccount.id} = ${accountA.id}
@@ -808,24 +719,20 @@ describe("store-stops old-versus-new parity and buffer reduction", () => {
         AND EXISTS (SELECT 1 FROM ${browserCompanionGrant}
           WHERE ${browserCompanionGrant.id} = ${grantA!.id}
             AND ${browserCompanionGrant.revokedAt} IS NULL)
-        AND NOT EXISTS (SELECT 1 FROM ${legacyStoppedAccounts(false)} stopped
-          WHERE stopped.id = ${accountA.id})
+        AND NOT EXISTS (${stoppedPredicate})
     `;
 
-    const scopedQuery = sql`
-      SELECT count(*)
-      FROM ${vendorAccount}
-      WHERE ${vendorAccount.id} = ${accountA.id}
-        AND ${vendorAccount.ledgerPartyId} = ${memberA.id}
-        AND ${notDeleted(vendorAccount)}
-        AND EXISTS (SELECT 1 FROM ${browserCompanionGrant}
-          WHERE ${browserCompanionGrant.id} = ${grantA!.id}
-            AND ${browserCompanionGrant.revokedAt} IS NULL)
-        AND NOT EXISTS (SELECT 1 FROM ${stoppedAccounts(false, {
-          accountId: accountA.id,
-          ledgerPartyId: memberA.id,
-        })} stopped)
-    `;
+    const legacyQuery = openCheckQuery(
+      sql`SELECT 1 FROM ${legacyStoppedAccounts(false)} stopped
+        WHERE stopped.id = ${accountA.id}`,
+    );
+
+    const scopedQuery = openCheckQuery(
+      sql`SELECT 1 FROM ${stoppedAccounts(false, {
+        accountId: accountA.id,
+        ledgerPartyId: memberA.id,
+      })} stopped`,
+    );
 
     const [legacyBuffers, scopedBuffers] = await Promise.all([
       explainBuffers(legacyQuery),

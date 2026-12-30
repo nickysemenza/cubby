@@ -77,6 +77,19 @@ const isColumnDimension = (
 ): dimension is ExpenseAnalyzeColumnDimension =>
   expenseAnalyzeColumnDimensionSchema.safeParse(dimension).success;
 
+export function canCompareExpenseAnalysis(
+  dates: ExpenseAnalyzeDateScope,
+  row: ExpenseAnalyzeRowDimension,
+  column: ExpenseAnalyzeColumnDimension | null,
+) {
+  return (
+    (Boolean(dates.dateFrom && dates.dateTo) ||
+      isExpenseDateRangePreset(dates.date)) &&
+    row !== "month" &&
+    column !== "month"
+  );
+}
+
 export function normalizeExpenseAnalyzeConfig(
   config: ExpenseAnalyzeConfig,
   dates: ExpenseAnalyzeDateScope,
@@ -85,13 +98,10 @@ export function normalizeExpenseAnalyzeConfig(
     config.columnDimension === config.rowDimension
       ? null
       : config.columnDimension;
-  const boundedDates =
-    Boolean(dates.dateFrom && dates.dateTo) ||
-    isExpenseDateRangePreset(dates.date);
-  const comparisonAllowed = Boolean(
-    boundedDates &&
-    config.rowDimension !== "month" &&
-    columnDimension !== "month",
+  const comparisonAllowed = canCompareExpenseAnalysis(
+    dates,
+    config.rowDimension,
+    columnDimension,
   );
   const comparison = comparisonAllowed ? config.comparison : "none";
   const projection =
@@ -109,7 +119,7 @@ export function normalizeExpenseAnalyzeConfig(
 
 export function expenseAnalyzeConfigFromSearch(
   search: ExpenseAnalyzeSearchLike,
-  resolvedDates: ExpenseAnalyzeDateScope = search,
+  resolvedDates: ExpenseAnalyzeDateScope,
 ): ExpenseAnalyzeConfig {
   return normalizeExpenseAnalyzeConfig(
     {
@@ -157,17 +167,13 @@ export function canSwapExpenseAnalyzeAxes(config: ExpenseAnalyzeConfig) {
 
 export function swapExpenseAnalyzeAxes(
   config: ExpenseAnalyzeConfig,
-  dates: Pick<ExpenseAnalyzeSearchLike, "dateFrom" | "dateTo">,
 ): ExpenseAnalyzeConfig {
   if (!config.columnDimension || !isColumnDimension(config.rowDimension)) {
     return config;
   }
-  return normalizeExpenseAnalyzeConfig(
-    {
-      ...config,
-      rowDimension: config.columnDimension,
-      columnDimension: config.rowDimension,
-    },
-    dates,
-  );
+  return {
+    ...config,
+    rowDimension: config.columnDimension,
+    columnDimension: config.rowDimension,
+  };
 }

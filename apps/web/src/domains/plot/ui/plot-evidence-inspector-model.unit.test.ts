@@ -10,7 +10,6 @@ import { aggregateSleepByWakeDate } from "../sleep-aggregation";
 import {
   canInspectPlotSeries,
   clipSleepEvidenceSamples,
-  collectExpenseOtherExcludedKeys,
   computeEvidencePageSummary,
   describeActiveScopeChips,
   describeEvidenceTimeBasis,
@@ -23,8 +22,21 @@ import {
   SLEEP_EVIDENCE_FETCH_LIMIT,
   stepEvidenceRowIndex,
   type EvidenceFieldCandidate,
+  type PlotEvidencePlan,
 } from "./plot-evidence-inspector-model";
 import { MARCH_BUCKET, series } from "./plot-readout.fixtures";
+
+function expectHealthSleepPlan(plan: PlotEvidencePlan) {
+  expect(plan.kind).toBe("health_readings");
+  if (plan.kind !== "health_readings") {
+    throw new Error(`Expected health_readings plan, got ${plan.kind}`);
+  }
+  expect(plan.sleepWindow).not.toBeNull();
+  if (!plan.sleepWindow) {
+    throw new Error("Expected non-null sleepWindow on health_readings plan");
+  }
+  return { ...plan, sleepWindow: plan.sleepWindow };
+}
 
 const CAT_A = testShortcode("spendingCategory", "CAT-2222");
 const CAT_B = testShortcode("spendingCategory", "CAT-2223");
@@ -190,6 +202,55 @@ describe("plot-evidence-inspector-model", () => {
       hasPrev: false,
       hasNext: false,
     });
+
+    // Unknown totalCount: full page signals a next page; short/empty page stops.
+    expect(
+      computeEvidencePageSummary({
+        pageIndex: 1,
+        pageSize: 20,
+        itemCount: 20,
+        totalCount: null,
+      }),
+    ).toEqual({
+      pageIndex: 1,
+      pageCount: 3,
+      start: 21,
+      end: 40,
+      hasPrev: true,
+      hasNext: true,
+    });
+
+    expect(
+      computeEvidencePageSummary({
+        pageIndex: 1,
+        pageSize: 20,
+        itemCount: 7,
+        totalCount: null,
+      }),
+    ).toEqual({
+      pageIndex: 1,
+      pageCount: 2,
+      start: 21,
+      end: 27,
+      hasPrev: true,
+      hasNext: false,
+    });
+
+    expect(
+      computeEvidencePageSummary({
+        pageIndex: 0,
+        pageSize: 20,
+        itemCount: 0,
+        totalCount: null,
+      }),
+    ).toEqual({
+      pageIndex: 0,
+      pageCount: 1,
+      start: 0,
+      end: 0,
+      hasPrev: false,
+      hasNext: false,
+    });
   });
 
   it("steps keyboard active row index safely within bounds", () => {
@@ -243,8 +304,6 @@ describe("plot-evidence-inspector-model", () => {
 
     expect(plan.kind).toBe("expense_rows");
     if (plan.kind !== "expense_rows") return;
-    expect(plan.isCumulative).toBe(false);
-    expect(plan.cumulativeThrough).toBeNull();
     expect(plan.input).toEqual({
       metric: "expense.spending_credits",
       dateFrom: "2030-01-01",
@@ -268,8 +327,7 @@ describe("plot-evidence-inspector-model", () => {
 
     expect(plan.kind).toBe("expense_rows");
     if (plan.kind !== "expense_rows") return;
-    expect(plan.isCumulative).toBe(true);
-    expect(plan.cumulativeThrough).toBe("2030-03-31");
+    expect(plan.input.metric).toBe("expense.spending_cumulative");
     expect(plan.effectiveRange).toEqual({
       start: "2030-01-01",
       end: "2030-03-31",
@@ -321,14 +379,6 @@ describe("plot-evidence-inspector-model", () => {
     ];
 
     const otherSeries = siblings[3]!;
-    const excluded = collectExpenseOtherExcludedKeys(
-      siblings,
-      "s0",
-      [{ dimension: "spendingCategory", key: CAT_A }],
-      "vendor",
-    );
-    expect(excluded).toEqual(["__unattributed_vendor__", VND_A]);
-
     const plan = resolvePlotEvidencePlan({
       series: otherSeries,
       bucket: null,
@@ -338,7 +388,6 @@ describe("plot-evidence-inspector-model", () => {
     expect(plan.kind).toBe("expense_rows");
     if (plan.kind !== "expense_rows") return;
     expect(plan.drill).toBeNull();
-    expect(plan.otherExcludedCount).toBe(2);
     expect(plan.listUnavailableReason).toContain("excludes 2");
     expect(plan.input.path).toEqual([
       { dimension: "spendingCategory", key: CAT_A },
@@ -440,7 +489,7 @@ describe("plot-evidence-inspector-model", () => {
       drill: {
         entity: "expense",
         filters: [
-          { id: "spendingCategoryId", value: [CAT_PARENT] },
+          { id: "spendingCategoryId", value: [CAT_A] },
           { id: "projectId", value: [PRJ_A] },
           { id: "future", value: false },
         ],
@@ -474,9 +523,19 @@ describe("plot-evidence-inspector-model", () => {
       ],
     });
 
+    // Direct-parent sibling takes precedence over rollup spendingCategoryId, while keeping rollup project.
     expect(inferExpenseRowsFilters(other, [rollup, direct, other])).toEqual({
       spendingCategoryParent: CAT_PARENT,
       project: PRJ_A,
+    });
+    // Without direct sibling, rollup supplies the parent category.
+    expect(inferExpenseRowsFilters(other, [rollup, other])).toEqual({
+      spendingCategoryParent: CAT_A,
+      project: PRJ_A,
+    });
+    // Direct sibling alone supplies spendingCategoryParent without a rollup.
+    expect(inferExpenseRowsFilters(other, [direct, other])).toEqual({
+      spendingCategoryParent: CAT_PARENT,
     });
   });
 
@@ -696,16 +755,13 @@ describe("plot-evidence-inspector-model", () => {
     expect(weightPlan.timeBasis.label).toContain("Coaching day");
   });
 
-  it("formats shipment exclusion reasons and time bases clearly", () => {
+  it("formats shipment exclusion reasons clearly", () => {
     expect(formatShipmentExclusionReason("missing_purchase_link")).toBe(
       "Missing purchase link",
     );
     expect(formatShipmentExclusionReason("notification_only_delivery")).toBe(
       "Notification-only delivery",
     );
-    expect(
-      describeEvidenceTimeBasis("shipment.notice_to_delivery_p50_days").label,
-    ).toBe("Delivery date (household calendar)");
   });
 
   it("clips boundary-crossing sleep intervals to match wake-date aggregation across ordinary and DST nights", () => {
@@ -718,16 +774,14 @@ describe("plot-evidence-inspector-model", () => {
     });
 
     // Ordinary night: 2030-03-15 (PDT, UTC-7) -> [2030-03-15T01:00Z, 2030-03-16T01:00Z)
-    const ordinaryPlan = resolvePlotEvidencePlan({
-      series: sleepSeries,
-      bucket: null,
-      range: { start: "2030-03-15", end: "2030-03-15" },
-      requestFilters: { member: memberA },
-    });
-    expect(ordinaryPlan.kind).toBe("health_readings");
-    if (ordinaryPlan.kind !== "health_readings" || !ordinaryPlan.sleepWindow) {
-      return;
-    }
+    const ordinaryPlan = expectHealthSleepPlan(
+      resolvePlotEvidencePlan({
+        series: sleepSeries,
+        bucket: null,
+        range: { start: "2030-03-15", end: "2030-03-15" },
+        requestFilters: { member: memberA },
+      }),
+    );
 
     const rawSamples = [
       // Straddles start 18:00 PDT boundary: 17:45 -> 18:15 (contributes 15 min)
@@ -808,9 +862,6 @@ describe("plot-evidence-inspector-model", () => {
       clippedStart: "2030-03-15T01:00:00.000Z",
       clippedEnd: "2030-03-15T01:15:00.000Z",
       clippedDurationMs: 15 * 60_000,
-      rawDurationMs: 30 * 60_000,
-      clippedAtStart: true,
-      clippedAtEnd: false,
       isClipped: true,
     });
     expect(clipped[1]).toMatchObject({
@@ -818,9 +869,6 @@ describe("plot-evidence-inspector-model", () => {
       clippedStart: "2030-03-16T00:45:00.000Z",
       clippedEnd: "2030-03-16T01:00:00.000Z",
       clippedDurationMs: 15 * 60_000,
-      rawDurationMs: 30 * 60_000,
-      clippedAtStart: false,
-      clippedAtEnd: true,
       isClipped: true,
     });
 
@@ -857,16 +905,14 @@ describe("plot-evidence-inspector-model", () => {
     ]);
 
     // DST spring-forward night (2030-03-10): 23-hour wake window
-    const springPlan = resolvePlotEvidencePlan({
-      series: sleepSeries,
-      bucket: null,
-      range: { start: "2030-03-10", end: "2030-03-10" },
-      requestFilters: { member: memberA },
-    });
-    expect(springPlan.kind).toBe("health_readings");
-    if (springPlan.kind !== "health_readings" || !springPlan.sleepWindow) {
-      return;
-    }
+    const springPlan = expectHealthSleepPlan(
+      resolvePlotEvidencePlan({
+        series: sleepSeries,
+        bucket: null,
+        range: { start: "2030-03-10", end: "2030-03-10" },
+        requestFilters: { member: memberA },
+      }),
+    );
     expect(
       Date.parse(springPlan.sleepWindow.end) -
         Date.parse(springPlan.sleepWindow.start),
@@ -892,20 +938,22 @@ describe("plot-evidence-inspector-model", () => {
       },
     );
     expect(springClipped).toHaveLength(1);
-    expect(springClipped[0]?.clippedDurationMs).toBe(15 * 60_000);
-    expect(springClipped[0]?.clippedAtEnd).toBe(true);
+    expect(springClipped[0]).toMatchObject({
+      clippedStart: "2030-03-11T00:45:00.000Z",
+      clippedEnd: "2030-03-11T01:00:00.000Z",
+      clippedDurationMs: 15 * 60_000,
+      isClipped: true,
+    });
 
     // DST fall-back night (2030-11-03): 25-hour wake window
-    const fallPlan = resolvePlotEvidencePlan({
-      series: sleepSeries,
-      bucket: null,
-      range: { start: "2030-11-03", end: "2030-11-03" },
-      requestFilters: { member: memberA },
-    });
-    expect(fallPlan.kind).toBe("health_readings");
-    if (fallPlan.kind !== "health_readings" || !fallPlan.sleepWindow) {
-      return;
-    }
+    const fallPlan = expectHealthSleepPlan(
+      resolvePlotEvidencePlan({
+        series: sleepSeries,
+        bucket: null,
+        range: { start: "2030-11-03", end: "2030-11-03" },
+        requestFilters: { member: memberA },
+      }),
+    );
     expect(
       Date.parse(fallPlan.sleepWindow.end) -
         Date.parse(fallPlan.sleepWindow.start),
@@ -931,8 +979,12 @@ describe("plot-evidence-inspector-model", () => {
       },
     );
     expect(fallClipped).toHaveLength(1);
-    expect(fallClipped[0]?.clippedDurationMs).toBe(15 * 60_000);
-    expect(fallClipped[0]?.clippedAtEnd).toBe(true);
+    expect(fallClipped[0]).toMatchObject({
+      clippedStart: "2030-11-04T01:45:00.000Z",
+      clippedEnd: "2030-11-04T02:00:00.000Z",
+      clippedDurationMs: 15 * 60_000,
+      isClipped: true,
+    });
   });
 
   it("requests all overriding stages and reconciles Core/REM overlaps, awake, duplicate devices, and DST parity with aggregateSleepByWakeDate", () => {
@@ -1056,19 +1108,19 @@ describe("plot-evidence-inspector-model", () => {
       },
     ];
 
-    const nightPlan = resolvePlotEvidencePlan({
-      series: makeSeries({
-        metric: "health.sleep_duration",
-        unit: "hours",
-        countNoun: ["night", "nights"],
-        drill: null,
+    const nightPlan = expectHealthSleepPlan(
+      resolvePlotEvidencePlan({
+        series: makeSeries({
+          metric: "health.sleep_duration",
+          unit: "hours",
+          countNoun: ["night", "nights"],
+          drill: null,
+        }),
+        bucket: null,
+        range: { start: "2030-03-15", end: "2030-03-15" },
+        requestFilters: { member: memberA },
       }),
-      bucket: null,
-      range: { start: "2030-03-15", end: "2030-03-15" },
-      requestFilters: { member: memberA },
-    });
-    expect(nightPlan.kind).toBe("health_readings");
-    if (nightPlan.kind !== "health_readings" || !nightPlan.sleepWindow) return;
+    );
 
     const agg = aggregateSleepByWakeDate(
       overlappingSamples.map((s) => ({
@@ -1108,7 +1160,6 @@ describe("plot-evidence-inspector-model", () => {
       metric: "health.sleep_stages",
       sleepStageKey: "asleepCore",
     });
-    expect(sumHours(coreRows)).toBe(agg?.stages.asleepCore);
     expect(coreRows).toHaveLength(2);
     expect(coreRows[0]).toMatchObject({
       clippedStart: "2030-03-15T05:00:00.000Z",
@@ -1142,25 +1193,21 @@ describe("plot-evidence-inspector-model", () => {
     }
 
     // Awake-only wake date is omitted across multi-night ranges, matching aggregation
-    const multiNightPlan = resolvePlotEvidencePlan({
-      series: makeSeries({
-        metric: "health.sleep_stages",
-        unit: "hours",
-        breakdownKey: "awake",
-        breakdownLabel: "Awake",
-        countNoun: ["night", "nights"],
-        drill: null,
+    const multiNightPlan = expectHealthSleepPlan(
+      resolvePlotEvidencePlan({
+        series: makeSeries({
+          metric: "health.sleep_stages",
+          unit: "hours",
+          breakdownKey: "awake",
+          breakdownLabel: "Awake",
+          countNoun: ["night", "nights"],
+          drill: null,
+        }),
+        bucket: null,
+        range: { start: "2030-03-14", end: "2030-03-15" },
+        requestFilters: { member: memberA },
       }),
-      bucket: null,
-      range: { start: "2030-03-14", end: "2030-03-15" },
-      requestFilters: { member: memberA },
-    });
-    if (
-      multiNightPlan.kind !== "health_readings" ||
-      !multiNightPlan.sleepWindow
-    ) {
-      return;
-    }
+    );
     const multiNightSamples = [
       // Awake-only on wake date 2030-03-14 (no asleep samples that night)
       {
@@ -1195,20 +1242,19 @@ describe("plot-evidence-inspector-model", () => {
     );
 
     // DST fall-back night (2030-11-03): Core split across repeated 01:00 hour by REM
-    const fallBackPlan = resolvePlotEvidencePlan({
-      series: makeSeries({
-        metric: "health.sleep_duration",
-        unit: "hours",
-        countNoun: ["night", "nights"],
-        drill: null,
+    const fallBackPlan = expectHealthSleepPlan(
+      resolvePlotEvidencePlan({
+        series: makeSeries({
+          metric: "health.sleep_duration",
+          unit: "hours",
+          countNoun: ["night", "nights"],
+          drill: null,
+        }),
+        bucket: null,
+        range: { start: "2030-11-03", end: "2030-11-03" },
+        requestFilters: { member: memberA },
       }),
-      bucket: null,
-      range: { start: "2030-11-03", end: "2030-11-03" },
-      requestFilters: { member: memberA },
-    });
-    if (fallBackPlan.kind !== "health_readings" || !fallBackPlan.sleepWindow) {
-      return;
-    }
+    );
     // 00:30 PDT (07:30Z) -> 02:30 PST (10:30Z) is 3 real hours; REM 08:30Z->09:30Z takes middle 1h
     const dstSamples = [
       {

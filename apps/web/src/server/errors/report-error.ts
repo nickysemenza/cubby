@@ -36,8 +36,8 @@ type ReportContext = {
   retryExhausted?: boolean;
 };
 
-export function reportServerError<TError>(
-  error: TError,
+export function reportServerError(
+  error: unknown,
   context: ReportContext = {},
 ): string | undefined {
   const unreported = unreportedReason(error);
@@ -55,15 +55,16 @@ export function reportServerError<TError>(
     return undefined;
   }
   const store = reports.getStore()?.events;
+  if (!store) return captureError(error, context);
   const key = `${context.operation ?? ""}:${context.batchIndex ?? ""}`;
-  const previous = store?.get(error);
+  const previous = store.get(error);
   if (previous?.has(key)) return previous.get(key);
   if (!context.operation && previous?.size)
     return previous.values().next().value;
   const eventId = captureError(error, context);
   const captures = previous ?? new Map<string, string | undefined>();
   captures.set(key, eventId);
-  store?.set(error, captures);
+  store.set(error, captures);
   return eventId;
 }
 
@@ -123,13 +124,13 @@ function describeZodError(error: z.ZodError, context: ReportContext) {
       "zod-error",
       context.operation ?? "unknown",
       context.stage ?? "unknown",
-      issuePath(error.issues[0]?.path ?? [], true),
+      boundedLine(issuePath(error.issues[0]?.path ?? [], true), 120),
     ],
   };
 }
 
-function captureError<TError>(
-  error: TError,
+function captureError(
+  error: unknown,
   context: ReportContext,
 ): string | undefined {
   // Telemetry must never replace the original failure.
@@ -195,7 +196,7 @@ function captureError<TError>(
  * its id is returned, so the id is best-effort: a deduped error's id finds
  * nothing, though its identical predecessor's event is in Sentry.
  */
-function sentrySends<TError>(error: TError): boolean {
+function sentrySends(error: unknown): boolean {
   const options = Sentry.getClient()?.getOptions();
   if (!options?.dsn || options.enabled === false) return false;
   if (options.sampleRate !== undefined && options.sampleRate < 1) return false;

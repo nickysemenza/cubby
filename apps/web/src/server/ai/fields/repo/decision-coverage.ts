@@ -15,6 +15,7 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { decidedExpenseSpendingCategoriesSql } from "~/domains/expense/server/repo/expense-category-resolution";
 import { savedCategorySuggestionsSql } from "~/domains/expense/server/repo/expense-category-suggestion-sql";
+import { isGarmentDecisionField } from "~/domains/product/server/repo/garment-evidence";
 import {
   decisionChannel,
   decisionKind,
@@ -171,9 +172,19 @@ export async function readDecisionCoverage(
   db: Database,
 ): Promise<DecisionCoverage[]> {
   const slots = suggestFieldKeys.map((key, ord) => {
-    const [entity = "", field = ""] = key.split(".");
+    const [entity, field] = key.split(".");
+    if (!entity || !field) {
+      throw new Error(`Malformed suggest field key: ${key}`);
+    }
     const undecided = fieldPlan(entity, field)?.field.undecided ?? null;
-    return { ord, key, entity, field, undecided };
+    return {
+      ord,
+      key,
+      entity,
+      field,
+      undecided,
+      garment: isGarmentDecisionField(entity, field),
+    };
   });
   const entities = slots.map((slot) => slot.entity);
   const fields = slots.map((slot) => slot.field);
@@ -183,18 +194,18 @@ export async function readDecisionCoverage(
     queries.execute<FieldsRow>(sql`
       WITH slot AS (
         SELECT * FROM jsonb_to_recordset(${JSON.stringify(slots)}::jsonb)
-          AS s(ord int, key text, entity text, field text, undecided text)
+          AS s(ord int, key text, entity text, field text, undecided text, garment boolean)
       ), live AS (
         SELECT e.kind, count(*)::int AS total FROM "Entity" e
         WHERE e.kind = ANY(${textArrayParam(entities)}) AND ${notDeleted("e")}
         GROUP BY e.kind
       ), latest AS (
-        SELECT DISTINCT ON (a."recordKey", a.field)
-          a."recordKey", a.field, a."promptVersion", a.output->'proposal'->'value' AS value
+        SELECT DISTINCT ON (a."recordKey", a.field, a.producer)
+          a."recordKey", a.field, a.producer, a."promptVersion", a.output->'proposal'->'value' AS value
         FROM "Answer" a
-        WHERE a.feature = ${feature} AND a.producer = ${MODEL}
+        WHERE a.feature = ${feature} AND a.producer IN (${MODEL}, ${SOURCE})
           AND a."recordKey" IS NOT NULL AND a.field = ANY(${textArrayParam(fields)})
-        ORDER BY a."recordKey", a.field, a."createdAt" DESC, a."inputHash" DESC
+        ORDER BY a."recordKey", a.field, a.producer, a."createdAt" DESC, a."inputHash" DESC
       ), answered AS (
         SELECT slot.key, count(*)::int AS answers,
           count(*) FILTER (WHERE CASE jsonb_typeof(latest.value)
@@ -206,6 +217,7 @@ export async function readDecisionCoverage(
         JOIN "Entity" e ON latest."recordKey" = e.kind || ':' || e.id
           AND e.kind = ANY(${textArrayParam(entities)}) AND ${notDeleted("e")}
         JOIN slot ON slot.entity = e.kind AND slot.field = latest.field
+          AND latest.producer = CASE WHEN slot.garment THEN ${SOURCE} ELSE ${MODEL} END
         GROUP BY slot.key
       ), linked AS (
         -- An ordinary edit has no proposal link. Leave unmeasurable acceptance null.
@@ -216,7 +228,8 @@ export async function readDecisionCoverage(
           AND d."proposalHash" IS NOT NULL
         JOIN "Answer" a ON a."inputHash" = d."proposalHash"
           AND a."recordKey" = d.subject AND a.field = d.slot
-          AND a.feature = ${feature} AND a.producer = ${MODEL}
+          AND a.feature = ${feature}
+          AND a.producer = CASE WHEN slot.garment THEN ${SOURCE} ELSE ${MODEL} END
         JOIN "Entity" e ON d.subject = e.kind || ':' || e.id
           AND e.kind = slot.entity AND ${notDeleted("e")}
         GROUP BY slot.key
@@ -239,15 +252,16 @@ export async function readDecisionCoverage(
       historyKept: number;
     }>(expenseCategorySuggestionAccuracySql()),
   ]);
-  const acc = accuracyResult.rows[0];
+  const [acc] = accuracyResult.rows;
+  if (!acc) throw new Error("Missing expense category accuracy aggregates");
   const expenseAccuracy = {
     ai: {
-      reviewed: acc?.aiReviewed ?? 0,
-      kept: acc?.aiKept ?? 0,
+      reviewed: acc.aiReviewed,
+      kept: acc.aiKept,
     },
     history: {
-      reviewed: acc?.historyReviewed ?? 0,
-      kept: acc?.historyKept ?? 0,
+      reviewed: acc.historyReviewed,
+      kept: acc.historyKept,
     },
   };
   return decisionCoverageOut.parse(

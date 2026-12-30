@@ -36,6 +36,34 @@ export interface FlattenMatrixTreeOptions<T> {
   compare?: (a: MatrixTreeNode<T>, b: MatrixTreeNode<T>) => number;
 }
 
+/** Normalize each parent edge once, and remove the edge that closes a cycle. */
+function matrixParents<T>(nodes: readonly MatrixTreeNode<T>[]) {
+  const ids = new Set(nodes.map(({ id }) => id));
+  const parents = new Map(
+    nodes.map(({ id, parentId }) => [
+      id,
+      parentId && parentId !== id && ids.has(parentId) ? parentId : null,
+    ]),
+  );
+  const done = new Set<string>();
+  for (const { id } of nodes) {
+    const path = new Set<string>();
+    let current: string | null = id;
+    while (current !== null && !done.has(current)) {
+      path.add(current);
+      const parent: string | null = parents.get(current) ?? null;
+      if (parent !== null && path.has(parent)) {
+        // Use the first member reached as the root of the cyclic component.
+        parents.set(parent, null);
+        break;
+      }
+      current = parent;
+    }
+    for (const visited of path) done.add(visited);
+  }
+  return parents;
+}
+
 /**
  * Flatten a parent-linked forest into display rows, keeping ancestor context
  * whenever a predicate filters the tree and guarding against parent cycles.
@@ -56,6 +84,7 @@ export function flattenMatrixTree<T>(
     byId.set(node.id, node);
   }
 
+  const parents = matrixParents(nodes);
   const childrenByParent = new Map<string | null, MatrixTreeNode<T>[]>();
   const pushChild = (parentId: string | null, node: MatrixTreeNode<T>) => {
     const list = childrenByParent.get(parentId);
@@ -63,13 +92,7 @@ export function flattenMatrixTree<T>(
     else childrenByParent.set(parentId, [node]);
   };
 
-  for (const node of nodes) {
-    const parentId =
-      node.parentId && node.parentId !== node.id && byId.has(node.parentId)
-        ? node.parentId
-        : null;
-    pushChild(parentId, node);
-  }
+  for (const node of nodes) pushChild(parents.get(node.id) ?? null, node);
 
   if (compare) {
     for (const siblings of childrenByParent.values()) {
@@ -87,7 +110,7 @@ export function flattenMatrixTree<T>(
       directMatch.add(node.id);
       visible.add(node.id);
       const seen = new Set<string>([node.id]);
-      let parentId = node.parentId;
+      let parentId = parents.get(node.id) ?? null;
       while (parentId && !seen.has(parentId)) {
         seen.add(parentId);
         const parent = byId.get(parentId);
@@ -96,27 +119,9 @@ export function flattenMatrixTree<T>(
         if (expandMatchingAncestors) {
           expandForFilter.add(parent.id);
         }
-        parentId = parent.parentId;
+        parentId = parents.get(parent.id) ?? null;
       }
     }
-  }
-
-  const reachableFromRoot = new Set<string>();
-  const markReachable = (parentId: string | null) => {
-    for (const node of childrenByParent.get(parentId) ?? []) {
-      if (reachableFromRoot.has(node.id)) continue;
-      reachableFromRoot.add(node.id);
-      markReachable(node.id);
-    }
-  };
-  markReachable(null);
-
-  // Break any disconnected parent cycles by promoting their members to root.
-  for (const node of nodes) {
-    if (reachableFromRoot.has(node.id)) continue;
-    pushChild(null, node);
-    reachableFromRoot.add(node.id);
-    markReachable(node.id);
   }
 
   const rows: FlattenedMatrixRow<T>[] = [];
@@ -165,12 +170,9 @@ export function flattenMatrixTree<T>(
 export function collectBranchIds<T>(
   nodes: readonly MatrixTreeNode<T>[],
 ): string[] {
-  const ids = new Set(nodes.map((node) => node.id));
   const branches = new Set<string>();
-  for (const node of nodes) {
-    if (node.parentId && node.parentId !== node.id && ids.has(node.parentId)) {
-      branches.add(node.parentId);
-    }
+  for (const parent of matrixParents(nodes).values()) {
+    if (parent !== null) branches.add(parent);
   }
   return [...branches];
 }

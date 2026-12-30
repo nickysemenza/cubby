@@ -9,7 +9,7 @@ import {
   patternFill,
 } from "~/ui/data-ink/chart-card";
 
-import { hireOutRows } from "./report-figures";
+import { hireOutRows, uncoveredSpend } from "./report-figures";
 import {
   ESTIMATE_COLOR,
   money,
@@ -101,9 +101,16 @@ function TotalRow({
   );
 }
 
+type ReportComparison = NonNullable<ProjectReportOut["comparison"]>;
+
 /** What was paid against what hiring it out may have cost, in total and by trade. */
-export function HireOutCost({ report }: { report: ProjectReportOut }) {
-  const comparison = report.comparison!;
+export function HireOutCost({
+  report,
+  comparison,
+}: {
+  report: ProjectReportOut;
+  comparison: ReportComparison;
+}) {
   const { paid, direct, gcMarkup, withGc } = comparison;
   const rows = hireOutRows(report);
   const totalScale = Math.max(1, paid, direct.likely, withGc.likely);
@@ -175,7 +182,7 @@ export function HireOutCost({ report }: { report: ProjectReportOut }) {
           ) : null}
         </div>
       ) : null}
-      <ScopeNote report={report} />
+      <ScopeNote report={report} comparison={comparison} />
     </div>
   );
 }
@@ -259,14 +266,19 @@ function Figure({
   );
 }
 
-function ScopeNote({ report }: { report: ProjectReportOut }) {
-  const comparison = report.comparison!;
-  const unpriced = report.net - comparison.paid;
+function ScopeNote({
+  report,
+  comparison,
+}: {
+  report: ProjectReportOut;
+  comparison: ReportComparison;
+}) {
+  const unpriced = uncoveredSpend(report, comparison);
   const sentences = [
     comparison.tools > 0
       ? `What you paid includes ${money(comparison.tools)} of tools.`
       : null,
-    Math.abs(unpriced) >= 1
+    unpriced !== null
       ? `The estimate does not cover ${money(unpriced)} of what you paid, so this leaves it out.`
       : null,
     report.committed > 0

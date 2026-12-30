@@ -189,6 +189,7 @@ function buildExpenseCoreFacts(input: {
       id: "cost-role",
       label: "Booked cost & role",
       effectiveValue: `${formatMinorDollars(expenseRow.cost)} (${expenseRow.lineKind})`,
+      state: expenseRow.cost === null ? "unset" : "resolved",
       whyField: "lineKind",
       candidates: [
         makeCandidate({
@@ -198,7 +199,7 @@ function buildExpenseCoreFacts(input: {
             ? `Purchase ${expenseRow.purchaseShortcode}`
             : "Expense ledger line",
           value: `${formatMinorDollars(expenseRow.cost)} · ${expenseRow.lineKind}`,
-          status: "won",
+          status: expenseRow.cost === null ? "unset" : "won",
           entityRef: expenseRow.purchaseShortcode
             ? {
                 entityKind: "purchase",

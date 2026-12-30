@@ -4,9 +4,9 @@
 use std::{collections::HashSet, str::FromStr};
 
 use ingredient::unit::{
-    ConversionStep, Measure, MeasureConversions, MeasureKind, convert_measure_with_graph,
-    convert_measure_with_qualifier_explained, find_connected_components, is_valid,
-    known_aliases_for_kinds, make_graph,
+    ConversionStep, Measure, MeasureConversions, MeasureGraph, MeasureKind,
+    convert_measure_with_graph, convert_measure_with_qualifier_explained,
+    find_connected_components, is_valid, known_aliases_for_kinds, make_graph,
 };
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
@@ -79,9 +79,8 @@ type AmountKind = "weight" | "volume" | "money" | "calories" | "time" | "tempera
 #[serde(transparent)]
 pub struct WUnitIslands(pub Vec<Vec<String>>);
 
-/// Detect disconnected components (islands) in the unit-mapping graph. Infallible
-/// — `find_connected_components` always returns (an empty list when the graph is
-/// fully connected or has <2 nodes).
+/// Return all connected components in the unit-mapping graph. An empty graph
+/// has no components. A connected graph has one.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn detect_unit_mapping_islands(mappings: WUnitMappings) -> WUnitIslands {
     WUnitIslands(find_connected_components(&make_graph(&mappings.to_pairs())))
@@ -230,6 +229,28 @@ pub fn conv_amounts_to_kind(
     conv_to_kind_core_batch(&mappings.to_pairs(), &kind_str, &measures).map(WMeasureResults)
 }
 
+fn explain_conversion_to_kind(
+    measure: &Measure,
+    kind_str: &str,
+    graph: &MeasureGraph,
+) -> Result<WAmountExplained, String> {
+    // Defensive map_err — see conv_amount_to_kind: `from_str` is infallible today.
+    let kind =
+        MeasureKind::from_str(kind_str).map_err(|_| format!("Invalid amount kind: {kind_str}"))?;
+    Ok(
+        match convert_measure_with_qualifier_explained(measure, None, kind, graph) {
+            Some((m, steps)) => WAmountExplained {
+                result: Some(m.into()),
+                path: Some(steps.into_iter().map(WConversionStep::from).collect()),
+            },
+            None => WAmountExplained {
+                result: None,
+                path: None,
+            },
+        },
+    )
+}
+
 /// Convert an amount to a target kind AND return the conversion path traversed
 /// (which unit-mapping edges, with their factors). Result/path are null when no
 /// path exists. Powers the costing debug/explain surfaces.
@@ -242,23 +263,8 @@ pub fn conv_amount_explain(
 ) -> Result<WAmountExplained, String> {
     let measure = amount_w.to_measure();
     let kind_str: String = from_js(target_kind_w, "amount kind")?;
-    // Defensive map_err — see conv_amount_to_kind: `from_str` is infallible today.
-    let kind =
-        MeasureKind::from_str(&kind_str).map_err(|_| format!("Invalid amount kind: {kind_str}"))?;
     let graph = make_graph(&mappings.to_pairs());
-
-    Ok(
-        match convert_measure_with_qualifier_explained(&measure, None, kind, &graph) {
-            Some((m, steps)) => WAmountExplained {
-                result: Some(m.into()),
-                path: Some(steps.into_iter().map(WConversionStep::from).collect()),
-            },
-            None => WAmountExplained {
-                result: None,
-                path: None,
-            },
-        },
-    )
+    explain_conversion_to_kind(&measure, &kind_str, &graph)
 }
 
 /// One base-kind directional probe result from [`unit_graph_diagnostics`].
@@ -346,16 +352,8 @@ pub fn conv_amount_explain_kinds(
     let graph = make_graph(&mappings.to_pairs());
     let mut out = Vec::with_capacity(target_kinds.len());
     for kind_str in target_kinds {
-        let kind = MeasureKind::from_str(&kind_str)
-            .map_err(|_| format!("Invalid amount kind: {kind_str}"))?;
-        let (result, path) =
-            match convert_measure_with_qualifier_explained(&measure, None, kind, &graph) {
-                Some((m, steps)) => (
-                    Some(m.into()),
-                    Some(steps.into_iter().map(WConversionStep::from).collect()),
-                ),
-                None => (None, None),
-            };
+        let WAmountExplained { result, path } =
+            explain_conversion_to_kind(&measure, &kind_str, &graph)?;
         out.push(WAmountExplainedKind {
             kind: kind_str,
             result,

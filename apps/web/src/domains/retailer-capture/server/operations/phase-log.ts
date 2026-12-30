@@ -3,6 +3,10 @@ import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("capture-timing");
 
+type AsyncPortMethods = {
+  [key: string]: ((...args: never[]) => Promise<unknown>) | undefined;
+};
+
 /** Logs how long each step of one Capture request took, with no page content. */
 export function phaseLog(request: string) {
   const before = requestTimings();
@@ -18,8 +22,8 @@ export function phaseLog(request: string) {
     count(name: string) {
       steps[name] = (steps[name] ?? 0) + 1;
     },
-    /** The same functions, each adding its own time under its name. */
-    timed<T extends object>(calls: T): T {
+    /** The same async port functions, each adding its own time under its name. */
+    timed<T extends AsyncPortMethods>(calls: T): T {
       return new Proxy(calls, {
         get(target, name, receiver) {
           const call: unknown = Reflect.get(target, name, receiver);

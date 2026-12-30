@@ -37,12 +37,12 @@ package struct PhotoCaptureContext: Sendable, Hashable {
     /// stored at or describing the capture Location.
     package func bias(for entity: EntityKey, row: EntityRow) -> Double {
         var bias = 0.0
-        if let captureHint, captureHint.favoredTypes.contains(entity) { bias = max(bias, 0.2) }
+        if let captureHint, captureHint.favoredTypes.contains(entity) { bias = 0.2 }
         if let locationID {
             let referenced =
                 row.id == locationID || row.raw["locationId"]?.stringValue == locationID
                 || row.raw["location"]?["id"]?.stringValue == locationID
-            if referenced { bias = max(bias, 0.35) }
+            if referenced { bias = 0.35 }
         }
         return bias
     }

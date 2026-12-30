@@ -6,7 +6,6 @@ import type {
   VendorId,
 } from "@cubby/schemas/identifiers";
 import type { SenderAttribution } from "@cubby/schemas/mail-coverage";
-import { vendorHasDomain } from "@cubby/schemas/retailer-intake";
 import { and, eq, or, sql } from "drizzle-orm";
 
 import {
@@ -259,7 +258,8 @@ function allLetters({ subject, sender, content }: Mail, read: string[]) {
   // A link may spell a name in percent codes, and a link inside it again.
   const decode = (text: string) =>
     new URLSearchParams(`t=${text.replace(/&(?:#?\w+;)?/gu, " ")}`).get("t")!;
-  const [once, twice] = [decode(all), decode(decode(all))];
+  const once = decode(all);
+  const twice = decode(once);
   return letters([all, once, twice, decode(twice)].join(" "));
 }
 
@@ -268,8 +268,10 @@ export function printsName(text: string, name: string) {
   const read = text
     .split(/\s+/u)
     .filter((word) => !/[/@]|[\p{L}\p{N}]\.[\p{L}\p{N}]/u.test(word));
+  const normalizedName = words(name);
   return (
-    !!words(name) && ` ${words(read.join(" "))} `.includes(` ${words(name)} `)
+    !!normalizedName &&
+    ` ${words(read.join(" "))} `.includes(` ${normalizedName} `)
   );
 }
 
@@ -405,10 +407,11 @@ async function resolveSiblingMailProof(
     requireStrictAuth: boolean;
     excludedVendorCodes: readonly string[];
     orderId?: string | null;
+    fullEvidence?: ReturnType<typeof readFullMailEvidence>;
   },
 ): Promise<SiblingMailProofResult> {
   if (!isLessSpecificSiblingVendor(baseVendor)) return { handled: false };
-  const full = readFullMailEvidence(mail.content);
+  const full = options.fullEvidence ?? readFullMailEvidence(mail.content);
   if (full.truncated)
     return options.requireStrictAuth
       ? { handled: true, proof: null }
@@ -441,10 +444,7 @@ async function resolveSiblingMailProof(
   if (targetDomain) {
     // Never promote a Purchase to a more-specific sibling from unauthenticated
     // or forwarded mail.
-    if (doubt)
-      return options.requireStrictAuth
-        ? { handled: true, proof: null }
-        : { handled: false };
+    if (doubt) return { handled: false };
     const sibling = await resolveMoreSpecificSiblingVendor(
       db,
       baseVendor,
@@ -535,7 +535,7 @@ async function siblingSharedSenderVendor(
   mail: Mail,
   address: string,
   details: SenderAttributionDetails | undefined,
-  orderId?: string | null,
+  options?: MailProofOptions,
 ): Promise<SiblingMailProofResult> {
   const domain = distinctSenderDomain(address);
   if (!domain || !details || details.allVendorCodes.length < 1)
@@ -579,15 +579,20 @@ async function siblingSharedSenderVendor(
   return resolveSiblingMailProof(db, mail, address, baseVendor, {
     requireStrictAuth: true,
     excludedVendorCodes: details.excludedVendorCodes,
-    orderId,
+    ...options,
   });
 }
+
+type MailProofOptions = {
+  orderId?: string | null;
+  fullEvidence?: ReturnType<typeof readFullMailEvidence>;
+};
 
 /** The Vendor this Email's sender proves, by its address or by its own text. */
 export async function mailProofVendor(
   db: Db,
   mail: Mail,
-  options?: { orderId?: string | null },
+  options?: MailProofOptions,
 ): Promise<MailVendorProof | null> {
   const address = senderAddress(mail.sender);
   if (!address) return null;
@@ -601,7 +606,7 @@ export async function mailProofVendor(
       mail,
       address,
       details,
-      options?.orderId,
+      options,
     );
     if (siblingResult.handled) return siblingResult.proof;
     if (sender.state === "disputed")
@@ -631,7 +636,7 @@ export async function mailProofVendor(
         {
           requireStrictAuth: learnedOnSibling,
           excludedVendorCodes,
-          orderId: options?.orderId,
+          ...options,
         },
       );
       if (siblingResult.handled) return siblingResult.proof;
@@ -686,7 +691,6 @@ export async function resolveSiblingDomainFromOrderMails(
   const keyPredicate =
     normKey && input.purchaserId
       ? and(
-          eq(email.ledgerPartyId, input.purchaserId),
           sql`jsonb_typeof(${email.orderKeys}) = 'array'`,
           sql`jsonb_array_length(${email.orderKeys}) = 1`,
           sql`${email.orderKeys} ? ${normKey}`,
@@ -763,17 +767,14 @@ export async function resolveSiblingDomainFromOrderMails(
     }
     const proof = await mailProofVendor(db, mail, {
       orderId: input.canonOrderId,
+      fullEvidence: full,
     });
     if (!proof) continue;
     if (proof.promotedSiblingVendor?.id === wfmVendor.id) {
       sawWfm = true;
       continue;
     }
-    if (
-      proof.vendor.id === wfmVendor.id &&
-      authenticated &&
-      vendorHasDomain(wfmVendor, "wholefoodsmarket.com")
-    ) {
+    if (proof.vendor.id === wfmVendor.id && authenticated) {
       sawWfm = true;
     }
   }

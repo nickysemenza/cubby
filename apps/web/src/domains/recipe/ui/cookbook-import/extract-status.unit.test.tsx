@@ -1,4 +1,5 @@
 import type { Progress } from "@cubby/recipebridge/cookbook";
+import { cookbookRunReportSchema } from "@cubby/schemas/cookbook";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { FAST_MODEL } from "@cubby/schemas/values/ai/models";
 import { cleanup, render, screen } from "@testing-library/react";
@@ -41,8 +42,8 @@ function makeLive(overrides: Partial<ExtractLiveState> = {}): ExtractLiveState {
   return {
     startingRun: false,
     activeStage: "triage",
-    triage: { done: 0, total: 12, inFlight: 0, started: false },
-    images: { done: 0, total: 0, inFlight: 0, started: false },
+    triage: { done: 0, total: 12, inFlight: 0 },
+    images: { done: 0, total: 0, inFlight: 0 },
     extractProgress: null,
     progress: null,
     ...overrides,
@@ -105,10 +106,9 @@ describe("cookbook extract stage strip and live progress", () => {
         runId: SYNTHETIC_RUN_ID,
         extract: {
           status: "extracting",
-          progress: null,
           live: makeLive({
             activeStage: "triage",
-            triage: { done: 4, total: 12, inFlight: 2, started: true },
+            triage: { done: 4, total: 12, inFlight: 2 },
           }),
         },
       }),
@@ -127,10 +127,9 @@ describe("cookbook extract stage strip and live progress", () => {
         runId: SYNTHETIC_RUN_ID,
         extract: {
           status: "extracting",
-          progress: sampleExtractProgress,
           live: makeLive({
             activeStage: "extract",
-            triage: { done: 12, total: 12, inFlight: 0, started: true },
+            triage: { done: 12, total: 12, inFlight: 0 },
             extractProgress: sampleExtractProgress,
             progress: sampleExtractProgress,
           }),
@@ -151,11 +150,10 @@ describe("cookbook extract stage strip and live progress", () => {
         runId: SYNTHETIC_RUN_ID,
         extract: {
           status: "extracting",
-          progress: sampleExtractProgress,
           live: makeLive({
             activeStage: "images",
-            triage: { done: 12, total: 12, inFlight: 0, started: true },
-            images: { done: 3, total: 7, inFlight: 2, started: true },
+            triage: { done: 12, total: 12, inFlight: 0 },
+            images: { done: 3, total: 7, inFlight: 2 },
             extractProgress: { ...sampleExtractProgress, done: 19 },
             progress: sampleExtractProgress,
           }),
@@ -186,7 +184,31 @@ describe("cookbook extract stage strip and live progress", () => {
     ]);
   });
 
-  it("marks extract and ready as error when report has failed chunks or extraction throws", () => {
+  it("marks extract and ready as errors when a completed run reports a failed chunk", () => {
+    const report = cookbookRunReportSchema.parse({
+      run_id: "synthetic",
+      started_at: "2026-01-01T00:00:00Z",
+      finished_at: "2026-01-01T00:00:01Z",
+      chunks: [{ id: "chunk-1", status: "failed" }],
+      crosscheck: { nav_titles: 0, matched: 0 },
+      wall_ms: 1000,
+      incomplete: true,
+      cancelled: false,
+      total_cost_usd: 0,
+      cost_complete: true,
+    });
+    const stages = deriveExtractStages(
+      makeBook({ report, extract: { status: "ready" } }),
+    );
+    expect(
+      stages.filter(({ key }) => key === "extract" || key === "ready"),
+    ).toMatchObject([
+      { key: "extract", state: "error", detail: "1 failed" },
+      { key: "ready", state: "error", detail: "1 failed" },
+    ]);
+  });
+
+  it("marks extract and ready as errors when extraction throws", () => {
     const errored = deriveExtractStages(
       makeBook({
         runId: SYNTHETIC_RUN_ID,
@@ -213,10 +235,9 @@ describe("cookbook extract stage strip and live progress", () => {
           runId: SYNTHETIC_RUN_ID,
           extract: {
             status: "extracting",
-            progress: null,
             live: makeLive({
               activeStage: "triage",
-              triage: { done: 3, total: 12, inFlight: 1, started: true },
+              triage: { done: 3, total: 12, inFlight: 1 },
             }),
           },
         })}
@@ -247,7 +268,7 @@ describe("cookbook extract stage strip and live progress", () => {
         live={makeLive({
           startingRun: false,
           activeStage: "triage",
-          triage: { done: 2, total: 10, inFlight: 2, started: true },
+          triage: { done: 2, total: 10, inFlight: 2 },
         })}
         onCancel={vi.fn()}
       />,

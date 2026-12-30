@@ -29,11 +29,6 @@ export const pkUuid = <T extends string = string>() =>
 const entityIdColumn = () => uuid("entityId");
 const entityKindColumn = <K extends string>() => text("entityKind").$type<K>();
 
-interface EntityRefOptions<K extends string> {
-  nullable: boolean;
-  /** Type-level narrowing of `entityKind`; the table's own CHECK enforces it. */
-  kinds?: readonly K[];
-}
 interface RequiredEntityRef<K extends string> {
   entityId: ReturnType<ReturnType<typeof entityIdColumn>["notNull"]>;
   entityKind: ReturnType<ReturnType<typeof entityKindColumn<K>>["notNull"]>;
@@ -50,15 +45,15 @@ interface NullableEntityRef<K extends string> {
  * entity of a kind it is not. A nullable ref (an AI call with no subject)
  * passes the composite FK by MATCH SIMPLE while either half is null.
  */
-export function entityRef<K extends string = ShortcodeType>(
-  options: EntityRefOptions<K> & { nullable: false },
-): RequiredEntityRef<K>;
-export function entityRef<K extends string = ShortcodeType>(
-  options: EntityRefOptions<K> & { nullable: true },
-): NullableEntityRef<K>;
-export function entityRef<K extends string>(
-  options: EntityRefOptions<K>,
-): RequiredEntityRef<K> | NullableEntityRef<K> {
+export function entityRef<K extends string = ShortcodeType>(options: {
+  nullable: false;
+}): RequiredEntityRef<K>;
+export function entityRef<K extends string = ShortcodeType>(options: {
+  nullable: true;
+}): NullableEntityRef<K>;
+export function entityRef<K extends string>(options: {
+  nullable: boolean;
+}): RequiredEntityRef<K> | NullableEntityRef<K> {
   return options.nullable
     ? { entityId: entityIdColumn(), entityKind: entityKindColumn<K>() }
     : {

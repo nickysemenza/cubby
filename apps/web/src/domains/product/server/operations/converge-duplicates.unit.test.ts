@@ -70,7 +70,7 @@ describe("productPairDedupeKey", () => {
 });
 
 describe("isReviewQuestionPair", () => {
-  it("opens review cards only for inferred matches and multi-rival proven ties", () => {
+  it("accepts inferred and proven proof tiers from the review queue", () => {
     expect(isReviewQuestionPair({ evaluation: { proofTier: "proven" } })).toBe(
       true,
     );
@@ -111,7 +111,6 @@ it("resumes after a whole page of blocked merge previews and surfaces unexpected
       hasOwnPhoto: photo,
       hasPhotoImport: photo,
       hasPurchase: !photo,
-      hasInventory: false,
       verifiedIdentifiers: { gtins: [gtin] },
     });
     const photoProduct = createSide(index * 2 + 1, true);
@@ -171,4 +170,121 @@ it("resumes after a whole page of blocked merge previews and surfaces unexpected
   } finally {
     for (const mock of mocks) mock.mockRestore();
   }
+});
+
+it("advances an independent visual cursor after a page with no duplicate pairs", async ({
+  onTestFinished,
+}) => {
+  const findPairs = vi.spyOn(convergence, "findPhotoPurchaseDuplicatePairs");
+  const loadVisual = vi.spyOn(
+    convergence,
+    "loadEmbeddedSameBrandPhotoPurchaseCandidates",
+  );
+  onTestFinished(() => {
+    findPairs.mockRestore();
+    loadVisual.mockRestore();
+  });
+  const photoProductId = parseEntityId(
+    "product",
+    "00000000-0000-4000-8000-000000000010",
+  );
+  const purchaseProductId = parseEntityId(
+    "product",
+    "00000000-0000-4000-8000-000000000020",
+  );
+  const pair = {
+    photoProductId,
+    purchaseProductId,
+    photoImageIds: ["00000000-0000-4000-8000-000000000030"],
+    purchaseImageIds: ["00000000-0000-4000-8000-000000000040"],
+  };
+  findPairs.mockResolvedValue({
+    autoMerge: [],
+    reviewQueue: [],
+    scannedProductCount: 0,
+    nextCatalogWindow: null,
+  });
+  loadVisual
+    .mockResolvedValueOnce(Array.from({ length: 2001 }, () => pair))
+    .mockResolvedValueOnce([]);
+  const db = {} as Database;
+  const options = {
+    dryRun: true,
+    vectorStore: {
+      configured: () => true,
+      getByIds: vi.fn().mockResolvedValue([]),
+    },
+  };
+
+  const first = await convergePhotoPurchaseDuplicatesPage(db, options);
+  expect(first.nextAfter).not.toBeNull();
+  const second = await convergePhotoPurchaseDuplicatesPage(db, {
+    ...options,
+    after: first.nextAfter,
+  });
+  expect(loadVisual).toHaveBeenNthCalledWith(
+    2,
+    db,
+    { photoProductId, purchaseProductId },
+    2001,
+  );
+  expect(findPairs.mock.calls[1]?.[1]?.catalogWindow).toBeNull();
+  expect(second.nextAfter).toBeNull();
+  expect(first.visualDegraded).toBeUndefined();
+  expect(second.visualDegraded).toBeUndefined();
+});
+
+it("preserves text fallback and reports visualDegraded when a configured vector store fails", async ({
+  onTestFinished,
+}) => {
+  const findPairs = vi.spyOn(convergence, "findPhotoPurchaseDuplicatePairs");
+  const loadVisual = vi.spyOn(
+    convergence,
+    "loadEmbeddedSameBrandPhotoPurchaseCandidates",
+  );
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => {
+    findPairs.mockRestore();
+    loadVisual.mockRestore();
+    warn.mockRestore();
+  });
+  const photoProductId = parseEntityId(
+    "product",
+    "00000000-0000-4000-8000-000000000051",
+  );
+  const purchaseProductId = parseEntityId(
+    "product",
+    "00000000-0000-4000-8000-000000000052",
+  );
+  loadVisual.mockResolvedValue([
+    {
+      photoProductId,
+      purchaseProductId,
+      photoImageIds: ["00000000-0000-4000-8000-000000000053"],
+      purchaseImageIds: ["00000000-0000-4000-8000-000000000054"],
+    },
+  ]);
+  findPairs.mockResolvedValue({
+    autoMerge: [],
+    reviewQueue: [],
+    scannedProductCount: 2,
+    nextCatalogWindow: null,
+  });
+
+  const result = await convergePhotoPurchaseDuplicatesPage({} as Database, {
+    dryRun: true,
+    vectorStore: {
+      configured: () => true,
+      getByIds: vi
+        .fn()
+        .mockRejectedValue(new Error("Synthetic vector store outage")),
+    },
+  });
+
+  expect(result.visualDegraded).toBe(true);
+  expect(findPairs).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ visualSimilarities: undefined }),
+  );
+  expect(warn).toHaveBeenCalled();
 });

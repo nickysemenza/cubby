@@ -40,39 +40,27 @@ export function rectsOverlap(
 /**
  * The shift along the axis of least overlap that separates `b` from `a` by
  * `2 * halfGap`, or undefined when they are already apart or both locked.
- * `tieDir` breaks coincident centres deterministically.
  */
 function separatePair(
   a: LayoutRect,
   b: LayoutRect,
   halfGap: number,
-  tieDir: number,
   aLocked = false,
   bLocked = false,
 ): { dx: number; dy: number } | undefined {
   if (aLocked && bLocked) return undefined;
 
+  const centerDeltaX = b.x + b.width / 2 - (a.x + a.width / 2);
+  const centerDeltaY = b.y + b.height / 2 - (a.y + a.height / 2);
   const overlapX =
-    Math.min(a.x + a.width + halfGap, b.x + b.width + halfGap) -
-    Math.max(a.x - halfGap, b.x - halfGap);
-  if (overlapX <= 0) return undefined;
-
+    (a.width + b.width) / 2 + 2 * halfGap - Math.abs(centerDeltaX);
   const overlapY =
-    Math.min(a.y + a.height + halfGap, b.y + b.height + halfGap) -
-    Math.max(a.y - halfGap, b.y - halfGap);
-  if (overlapY <= 0) return undefined;
+    (a.height + b.height) / 2 + 2 * halfGap - Math.abs(centerDeltaY);
+  if (overlapX <= 0 || overlapY <= 0) return undefined;
 
-  const acx = a.x + a.width / 2;
-  const acy = a.y + a.height / 2;
-  const bcx = b.x + b.width / 2;
-  const bcy = b.y + b.height / 2;
-
-  if (overlapX <= overlapY) {
-    const dir = bcx > acx || (bcx === acx && tieDir > 0) ? 1 : -1;
-    return { dx: dir * (overlapX + 0.5), dy: 0 };
-  }
-  const dir = bcy > acy || (bcy === acy && tieDir > 0) ? 1 : -1;
-  return { dx: 0, dy: dir * (overlapY + 0.5) };
+  return overlapX <= overlapY
+    ? { dx: Math.sign(centerDeltaX || 1) * (overlapX + 0.5), dy: 0 }
+    : { dx: 0, dy: Math.sign(centerDeltaY || 1) * (overlapY + 0.5) };
 }
 
 /**
@@ -110,10 +98,8 @@ export function resolveRectCollisions(
       if (!idA || !a) continue;
 
       if (!locked.has(idA)) {
-        for (let k = 0; k < obstacles.length; k++) {
-          const obstacle = obstacles[k];
-          if (!obstacle) continue;
-          const sep = separatePair(obstacle, a, halfGap, i + k + 1, true);
+        for (const obstacle of obstacles) {
+          const sep = separatePair(obstacle, a, halfGap, true);
           if (!sep) continue;
           moved = true;
           move(idA, a, sep.dx, sep.dy);
@@ -127,7 +113,7 @@ export function resolveRectCollisions(
 
         const aLocked = locked.has(idA);
         const bLocked = locked.has(idB);
-        const sep = separatePair(a, b, halfGap, j - i, aLocked, bLocked);
+        const sep = separatePair(a, b, halfGap, aLocked, bLocked);
         if (!sep) continue;
 
         moved = true;

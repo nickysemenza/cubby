@@ -110,19 +110,21 @@ describe("FileDropField", () => {
       />,
     );
     const dropzone = screen.getByRole("button", { name: /upload/i });
-    fireEvent.drop(dropzone, {
-      dataTransfer: {
-        files: [file("one.png", "image/png"), file("two.png", "image/png")],
-        items: [
-          {
+    const drop = (files: File[]) => {
+      fireEvent.drop(dropzone, {
+        dataTransfer: {
+          files,
+          items: files.map((item) => ({
             kind: "file",
-            type: "image/png",
-            getAsFile: () => file("one.png", "image/png"),
-          },
-        ],
-        types: ["Files"],
-      },
-    });
+            type: item.type,
+            getAsFile: () => item,
+          })),
+          types: ["Files"],
+        },
+      });
+    };
+    drop([file("one.png", "image/png"), file("two.png", "image/png")]);
+    expect(await screen.findByRole("alert")).toHaveTextContent("up to 1 file");
     await waitFor(() =>
       expect(onFilesAdded).toHaveBeenCalledWith([
         expect.objectContaining({ name: "one.png" }),

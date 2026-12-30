@@ -33,7 +33,17 @@ export async function buildWorkerForRun(): Promise<void> {
     label: "E2E Worker build",
   });
   try {
-    const earlier = await readFile(outcomeFile, "utf8").catch(() => undefined);
+    const earlier = await readFile(outcomeFile, "utf8").catch(
+      (error: unknown) => {
+        if (
+          error instanceof Error &&
+          "code" in error &&
+          error.code === "ENOENT"
+        )
+          return undefined;
+        throw error;
+      },
+    );
     if (earlier === "ok") return;
     if (earlier !== undefined)
       throw new Error(`Worker build failed earlier in this run: ${earlier}`);

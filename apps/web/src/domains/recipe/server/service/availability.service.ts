@@ -73,11 +73,6 @@ import {
   expandRecipeNeeds,
 } from "~/server/lib/recipe-availability";
 
-const resolveIngredientIds = async (
-  db: Database,
-  shortcodes: IngredientShortcode[],
-): Promise<IngredientId[]> => resolveAllPresent(db, "ingredient", shortcodes);
-
 /** One planned recipe to make, at a scale, with optional cook/plan decisions. */
 export type PlannedLine = {
   recipeId: RecipeShortcode;
@@ -322,6 +317,9 @@ export const aggregatedNeedSources = (
     return [
       {
         lineIndex: contribution.lineIndex,
+        ...(contribution.linePath === undefined
+          ? {}
+          : { linePath: contribution.linePath }),
         needValue: source?.need_value ?? null,
         needUpperValue: source?.need_upper_value ?? null,
         amount: alternateAmount ?? contribution.amount,
@@ -501,9 +499,6 @@ const toVia = (via: { recipe_id: string; name: string }[]): NeedVia[] =>
     recipeId: parseShortcodeFor("recipe", v.recipe_id),
     name: v.name,
   }));
-
-// Output types live in @cubby/schemas/availability (single source of
-// truth, shared with the suggestions router's .output()).
 
 /**
  * Cross-references planned recipes against current inventory, reconciling units
@@ -949,7 +944,8 @@ export const evaluateBatchAvailabilityGroups = (
   for (const { lineIndex, group } of groups) {
     const canonical = canonicalByKey.get(group.key);
     const result = canonical ? evaluated.get(canonical) : undefined;
-    if (!result) continue;
+    if (!result)
+      throw new Error(`Missing availability result for group ${group.key}`);
     out.set(
       group.key,
       canonical === group.key
@@ -972,7 +968,10 @@ export class AvailabilityService {
    */
   private async loadExpandedInputs(
     lines: readonly PlannedLine[],
-    { pricing }: { pricing: boolean },
+    {
+      pricing,
+      resolvedRecipeIds,
+    }: { pricing: boolean; resolvedRecipeIds?: RecipeId[] },
   ): Promise<ExpandedInputs> {
     const empty: ExpandedInputs = {
       contributions: [],
@@ -984,11 +983,14 @@ export class AvailabilityService {
     };
     if (lines.length === 0) return empty;
 
-    const distinctRecipeIds = uniq(lines.map((l) => l.recipeId));
-    const roots = await getRecipesForCosting(
-      this.db,
-      await resolveAllPresent(this.db, "recipe", distinctRecipeIds),
-    );
+    const recipeIds =
+      resolvedRecipeIds ??
+      (await resolveAllPresent(
+        this.db,
+        "recipe",
+        uniq(lines.map((line) => line.recipeId)),
+      ));
+    const roots = await getRecipesForCosting(this.db, recipeIds);
     const rootsByShortcode = new Map(roots.map((r) => [r.id, r]));
     if (roots.length === 0) return empty;
 
@@ -1095,15 +1097,19 @@ export class AvailabilityService {
     // Load each distinct primary + alternate + decision-substitute ingredient
     // (food-enriched, for density mappings) beside one inventory read across
     // all their products.
+    const substituteIdSet = new Set(
+      lines.flatMap((line) => collectDecisionSubstituteIds(line.decisions)),
+    );
     const distinctIngredientIds = uniq([
       ...contributions.map((c) => c.ingredientId),
       ...contributions.flatMap((c) =>
         c.alternateOptions.map((opt) => opt.ingredientId),
       ),
-      ...lines.flatMap((l) => collectDecisionSubstituteIds(l.decisions)),
+      ...substituteIdSet,
     ]);
-    const ingredientIds = await resolveIngredientIds(
+    const ingredientIds = await resolveAllPresent(
       this.db,
+      "ingredient",
       distinctIngredientIds,
     );
     const [initialIngredientEntries, initialInventory] = await Promise.all([
@@ -1146,9 +1152,6 @@ export class AvailabilityService {
 
     // For ad-hoc decision substitutes that didn't carry a name into WASM,
     // prefer the loaded ingredient's canonical name.
-    const substituteIdSet = new Set(
-      lines.flatMap((l) => collectDecisionSubstituteIds(l.decisions)),
-    );
     if (substituteIdSet.size > 0) {
       for (const c of contributions) {
         if (substituteIdSet.has(c.ingredientId)) {
@@ -1193,7 +1196,10 @@ export class AvailabilityService {
    * equally the reason a single recipe listing flour twice can't score each
    * mention against the whole shelf.
    */
-  private async evaluateNeeds(lines: PlannedLine[]): Promise<EvaluatedNeeds> {
+  private async evaluateNeeds(
+    lines: PlannedLine[],
+    resolvedRecipeIds?: RecipeId[],
+  ): Promise<EvaluatedNeeds> {
     const {
       contributions,
       blocked,
@@ -1201,7 +1207,10 @@ export class AvailabilityService {
       rootsByShortcode,
       ingMap,
       inventoryByProduct,
-    } = await this.loadExpandedInputs(lines, { pricing: true });
+    } = await this.loadExpandedInputs(lines, {
+      pricing: true,
+      resolvedRecipeIds,
+    });
     if (contributions.length === 0) {
       return {
         groups: [],
@@ -1212,7 +1221,10 @@ export class AvailabilityService {
     }
 
     // Group by ingredient (and exact product), preserving first-appearance order.
-    const byGroup = new Map<string, NeedContribution[]>();
+    const byGroup = new Map<
+      string,
+      [NeedContribution, ...NeedContribution[]]
+    >();
     for (const c of contributions) {
       const key = needGroupKey(c);
       const list = byGroup.get(key);
@@ -1220,21 +1232,14 @@ export class AvailabilityService {
       else byGroup.set(key, [c]);
     }
 
-    const evaluable = Array.from(byGroup.entries()).flatMap(([key, all]) => {
-      const first = all[0];
-      return first
-        ? [
-            {
-              key,
-              ingredientId: first.ingredientId,
-              all,
-              withAmount: all.filter(
-                (c): c is AmountedContribution => c.amount != null,
-              ),
-            },
-          ]
-        : [];
-    });
+    const evaluable = Array.from(byGroup, ([key, all]) => ({
+      key,
+      ingredientId: all[0].ingredientId,
+      all,
+      withAmount: all.filter(
+        (c): c is AmountedContribution => c.amount != null,
+      ),
+    }));
 
     const groupsInput = withStockScope(
       evaluable
@@ -1353,15 +1358,12 @@ export class AvailabilityService {
         ),
         String(lineIndex),
       );
-      for (const [index, entry] of amounted.entries()) {
-        const group = lineGroups[index];
-        if (group) {
-          batchGroups.push({
-            ingredientId: entry.ingredientId,
-            lineIndex,
-            group,
-          });
-        }
+      for (const [index, group] of lineGroups.entries()) {
+        batchGroups.push({
+          ingredientId: amounted[index]!.ingredientId,
+          lineIndex,
+          group,
+        });
       }
       evaluableByLine.set(lineIndex, entries);
     }
@@ -1402,10 +1404,12 @@ export class AvailabilityService {
   ): Promise<RecipeAvailability> {
     // Resolve first so a missing recipe 404s rather than returning an empty
     // availability that reads as "nothing needed".
-    if (!resolvedId) await resolveOrThrow(this.db, "recipe", recipeShortcode);
-    const { groups, blocked, rootsByShortcode } = await this.evaluateNeeds([
-      { recipeId: recipeShortcode, scale, decisions },
-    ]);
+    const id =
+      resolvedId ?? (await resolveOrThrow(this.db, "recipe", recipeShortcode));
+    const { groups, blocked, rootsByShortcode } = await this.evaluateNeeds(
+      [{ recipeId: recipeShortcode, scale, decisions }],
+      [id],
+    );
     const recipe = rootsByShortcode.get(recipeShortcode);
     if (!recipe) {
       throw createAppError(

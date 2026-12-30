@@ -144,7 +144,7 @@ export interface UpsertHistoryRowInput {
   restore: boolean;
 }
 
-interface HistoryBatchInsertInput {
+export interface HistoryBatchInsertInput {
   memberId: LedgerPartyId;
   batchKey: string;
   source: string;
@@ -443,31 +443,14 @@ export function createPostgresCoachingRepository(
           )
           .limit(1);
 
+        const { memberId, effectiveFrom, ...changes } = input;
         if (existing[0]) {
           const [updated] = await tx
             .update(coachingProgram)
-            .set({
-              goalKind: input.goalKind,
-              targetWeightKg: input.targetWeightKg,
-              weeklyRatePct: input.weeklyRatePct,
-              initialExpenditureKcal: input.initialExpenditureKcal,
-              calorieFloorKcal: input.calorieFloorKcal,
-              proteinTargetMode: input.proteinTargetMode,
-              proteinTargetValue: input.proteinTargetValue,
-              fatSharePct: input.fatSharePct,
-              dayDistribution: input.dayDistribution,
-              checkInWeekday: input.checkInWeekday,
-              coachingMode: input.coachingMode,
-              cutoverDate: input.cutoverDate,
-              sourcePrecedence: input.sourcePrecedence,
-              activeTargetKcal: input.activeTargetKcal,
-              activeMacroTargets: input.activeMacroTargets,
-              notes: input.notes,
-              updatedAt: new Date(),
-            })
+            .set({ ...changes, updatedAt: new Date() })
             .where(eq(coachingProgram.id, existing[0].id))
             .returning();
-          await markMemberReplayDirty(tx, input.memberId, input.effectiveFrom);
+          await markMemberReplayDirty(tx, memberId, effectiveFrom);
           return updated!;
         }
 
@@ -504,29 +487,9 @@ export function createPostgresCoachingRepository(
 
         const [inserted] = await tx
           .insert(coachingProgram)
-          .values({
-            memberId: input.memberId,
-            effectiveFrom: input.effectiveFrom,
-            effectiveTo: next?.end ?? null,
-            goalKind: input.goalKind,
-            targetWeightKg: input.targetWeightKg,
-            weeklyRatePct: input.weeklyRatePct,
-            initialExpenditureKcal: input.initialExpenditureKcal,
-            calorieFloorKcal: input.calorieFloorKcal,
-            proteinTargetMode: input.proteinTargetMode,
-            proteinTargetValue: input.proteinTargetValue,
-            fatSharePct: input.fatSharePct,
-            dayDistribution: input.dayDistribution,
-            checkInWeekday: input.checkInWeekday,
-            coachingMode: input.coachingMode,
-            cutoverDate: input.cutoverDate,
-            sourcePrecedence: input.sourcePrecedence,
-            activeTargetKcal: input.activeTargetKcal,
-            activeMacroTargets: input.activeMacroTargets,
-            notes: input.notes,
-          })
+          .values({ ...input, effectiveTo: next?.end ?? null })
           .returning();
-        await markMemberReplayDirty(tx, input.memberId, input.effectiveFrom);
+        await markMemberReplayDirty(tx, memberId, effectiveFrom);
         return inserted!;
       });
     },
@@ -674,48 +637,22 @@ export function createPostgresCoachingRepository(
 
         if (existing[0] && existing[0].status !== "proposed")
           return existing[0];
+        const { memberId, checkInDate, ...changes } = input;
         if (existing[0]) {
           const [updated] = await tx
             .update(coachingCheckIn)
-            .set({
-              programId: input.programId,
-              windowFrom: input.windowFrom,
-              windowTo: input.windowTo,
-              algorithmVersion: input.algorithmVersion,
-              status: input.status,
-              proposal: input.proposal,
-              acceptedTargetKcal: input.acceptedTargetKcal,
-              acceptedMacroTargets: input.acceptedMacroTargets,
-              editedReason: input.editedReason,
-              decidedByUserId: input.decidedByUserId,
-              decidedAt: input.decidedAt,
-              updatedAt: new Date(),
-            })
+            .set({ ...changes, updatedAt: new Date() })
             .where(eq(coachingCheckIn.id, existing[0].id))
             .returning();
-          await markMemberReplayDirty(tx, input.memberId, input.checkInDate);
+          await markMemberReplayDirty(tx, memberId, checkInDate);
           return updated!;
         }
 
         const [inserted] = await tx
           .insert(coachingCheckIn)
-          .values({
-            memberId: input.memberId,
-            programId: input.programId,
-            checkInDate: input.checkInDate,
-            windowFrom: input.windowFrom,
-            windowTo: input.windowTo,
-            algorithmVersion: input.algorithmVersion,
-            status: input.status,
-            proposal: input.proposal,
-            acceptedTargetKcal: input.acceptedTargetKcal,
-            acceptedMacroTargets: input.acceptedMacroTargets,
-            editedReason: input.editedReason,
-            decidedByUserId: input.decidedByUserId,
-            decidedAt: input.decidedAt,
-          })
+          .values(input)
           .returning();
-        await markMemberReplayDirty(tx, input.memberId, input.checkInDate);
+        await markMemberReplayDirty(tx, memberId, checkInDate);
         return inserted!;
       });
     },
@@ -1070,7 +1007,6 @@ export function createPostgresCoachingRepository(
         );
       }
 
-      // When includeDeleted is true, tombstones are explicitly requested by caller.
       const rows = await repositoryQueries(db)
         .select()
         .from(coachingHistoryRecord)
@@ -1118,11 +1054,8 @@ export function createPostgresCoachingRepository(
       };
       let earliestDate: string | null = null;
       let latestDate: string | null = null;
-      let total = 0;
-
       for (const row of result.rows) {
         counts[row.recordKind] = row.cnt;
-        total += row.cnt;
         if (row.minDate && (!earliestDate || row.minDate < earliestDate)) {
           earliestDate = row.minDate;
         }
@@ -1132,7 +1065,7 @@ export function createPostgresCoachingRepository(
       }
 
       return {
-        hasHistoricalData: total > 0,
+        hasHistoricalData: result.rows.length > 0,
         earliestDate,
         latestDate,
         dailyIntakeCount: counts.daily_intake,
@@ -1197,18 +1130,7 @@ export function createPostgresCoachingRepository(
             });
         }
 
-        await tx.insert(coachingHistoryBatch).values({
-          memberId: batch.memberId,
-          batchKey: batch.batchKey,
-          source: batch.source,
-          requestHash: batch.requestHash,
-          affectedFrom: batch.affectedFrom,
-          affectedTo: batch.affectedTo,
-          counts: batch.counts,
-          recomputedDays: batch.recomputedDays,
-          actorUserId: batch.actorUserId,
-          oauthClientId: batch.oauthClientId,
-        });
+        await tx.insert(coachingHistoryBatch).values(batch);
         if (batch.affectedFrom)
           await markMemberReplayDirty(tx, batch.memberId, batch.affectedFrom);
       });
@@ -1245,18 +1167,7 @@ export function createPostgresCoachingRepository(
             );
         }
 
-        await tx.insert(coachingHistoryBatch).values({
-          memberId: batch.memberId,
-          batchKey: batch.batchKey,
-          source: batch.source,
-          requestHash: batch.requestHash,
-          affectedFrom: batch.affectedFrom,
-          affectedTo: batch.affectedTo,
-          counts: batch.counts,
-          recomputedDays: batch.recomputedDays,
-          actorUserId: batch.actorUserId,
-          oauthClientId: batch.oauthClientId,
-        });
+        await tx.insert(coachingHistoryBatch).values(batch);
         if (batch.affectedFrom)
           await markMemberReplayDirty(tx, batch.memberId, batch.affectedFrom);
       });

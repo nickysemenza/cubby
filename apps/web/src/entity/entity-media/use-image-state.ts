@@ -17,28 +17,6 @@ export function useImageState() {
   const [pendingDocuments, setPendingDocuments] = useState<PendingImage[]>([]);
   const [removedDocumentIds, setRemovedDocumentIds] = useState<string[]>([]);
 
-  const handlePendingImagesChange = (images: PendingImage[]) => {
-    setPendingImages(images);
-  };
-
-  const handleRemovedImagesChange = (ids: string[]) => {
-    setRemovedImageIds(ids);
-  };
-
-  const handleExistingImagePurposesChange = (
-    purposes: Record<string, ProductImagePurpose>,
-  ) => {
-    setExistingImagePurposes(purposes);
-  };
-
-  const handlePendingDocumentsChange = (documents: PendingImage[]) => {
-    setPendingDocuments(documents);
-  };
-
-  const handleRemovedDocumentsChange = (ids: string[]) => {
-    setRemovedDocumentIds(ids);
-  };
-
   const getImageData = (isCreate = false): Partial<UpdateInputImages> => {
     const imageData: Partial<UpdateInputImages> = {};
 
@@ -111,11 +89,11 @@ export function useImageState() {
   return {
     pendingImages,
     removedImageIds,
-    handlePendingImagesChange,
-    handleRemovedImagesChange,
-    handleExistingImagePurposesChange,
-    handlePendingDocumentsChange,
-    handleRemovedDocumentsChange,
+    handlePendingImagesChange: setPendingImages,
+    handleRemovedImagesChange: setRemovedImageIds,
+    handleExistingImagePurposesChange: setExistingImagePurposes,
+    handlePendingDocumentsChange: setPendingDocuments,
+    handleRemovedDocumentsChange: setRemovedDocumentIds,
     getImageData,
     getPendingImagePurposes,
     hasImageChanges,

@@ -1,6 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { WishlistItemCreateInput } from "@cubby/schemas/entities/wishlistItem";
 import { wishlistItemRawOut as rawWishlistItemOut } from "@cubby/schemas/entity-contracts/wishlistItem";
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -15,7 +16,7 @@ import {
 import type { Database } from "~/server/db";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { outer, related } from "~/server/db/helpers/related";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import {
@@ -49,8 +50,26 @@ const wishlistItemTitleSql = sql<string>`COALESCE(
   ${outer(wishlistItem.shortcode)}
 )`;
 
+/** Mirrors the batch `latestPurchaseId != null` acquisition check in SQL so
+ * `effectiveBought` filters apply before pagination and grouping. */
+const wishlistItemHasVendorPurchaseSql = sql<boolean>`EXISTS (
+  SELECT 1
+  FROM "Expense" e
+  INNER JOIN "Purchase" p
+    ON p."id" = e."purchaseId"
+   AND ${notDeleted("p")}
+  WHERE e."productId" = "WishlistItem"."productId"
+    AND ${notDeleted("e")}
+    AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
+    AND e."costMinor" > 0
+    AND ${sql.raw(actualExpenseSql("e"))}
+)`;
+
 export const wishlistItemScaffold = listScaffold("wishlistItem", wishlistItem, {
   readSchema: wishlistItemRepositoryReadSchema,
+  derived: {
+    effectiveBought: sql<boolean>`(${wishlistItem.boughtAt} IS NOT NULL OR ${wishlistItemHasVendorPurchaseSql})`,
+  },
   read: {
     columns: { displayName: wishlistItemTitleSql },
     bindings: (bind) => {

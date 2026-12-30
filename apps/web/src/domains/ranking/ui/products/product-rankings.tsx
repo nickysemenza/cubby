@@ -2,6 +2,7 @@ import type {
   ProductCategoryShortcode,
   ProductShortcode,
 } from "@cubby/schemas/identifiers";
+import type { RankingScopesOut } from "@cubby/schemas/ranking";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
@@ -339,12 +340,15 @@ function ReopenedExperience({
 }
 
 /** Lets a category without a setup take one, which is an ordinary category edit. */
-function SetupPicker({ scope }: { scope: ProductScope }) {
+function SetupPicker({
+  scope,
+  profiles,
+}: {
+  scope: ProductScope;
+  profiles: RankingScopesOut["profiles"];
+}) {
   const commands = useEntityActionCommands("productCategory");
   const [pending, setPending] = useState(false);
-  const profiles =
-    useQuery(ranking.scopes.queryOptions({ categoryId: scope.categoryId })).data
-      ?.profiles ?? [];
   if (scope.profileKey !== null || profiles.length === 0) return null;
   const write = async (ratingProfile: ProductScope["profileKey"]) => {
     setPending(true);
@@ -389,10 +393,12 @@ function SetupPicker({ scope }: { scope: ProductScope }) {
 
 function CategoryRankings({
   scope,
+  profiles,
   search,
   onSearchChange,
 }: {
   scope: ProductScope;
+  profiles: RankingScopesOut["profiles"];
   search: RankingsSearch;
   onSearchChange: SearchChange;
 }) {
@@ -421,7 +427,7 @@ function CategoryRankings({
         >
           Change category
         </Button>
-        <SetupPicker scope={scope} />
+        <SetupPicker scope={scope} profiles={profiles} />
         <span className="ml-auto">
           <LogLink scope={scope} />
         </span>
@@ -548,6 +554,7 @@ function ResolvedCategory({
       // Nothing one category loaded or left open carries into another.
       key={scope.categoryId}
       scope={scope}
+      profiles={query.data?.profiles ?? []}
       search={search}
       onSearchChange={onSearchChange}
     />

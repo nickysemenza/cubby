@@ -299,6 +299,29 @@ describe("recipe-decisions pure helpers", () => {
       "r-sauce/r-spice-in-sauce": { optionIndex: 0 },
       "r-spice-direct": { optionIndex: 1 },
     });
+
+    // Layer 1: explicit decision overrides recipe_default on the nested path.
+    const explicitResolved = resolveLineChoice(
+      nestedRow,
+      "r-sauce/r-spice-in-sauce",
+      recipeMap,
+      allHomemade,
+    );
+    expect(explicitResolved.decisionSource).toBe("decision");
+    expect(explicitResolved.activeOptionIndex).toBe(0);
+    expect(explicitResolved.targetId).toBe(spiceId);
+
+    // Layer 3: primary fallback when neither explicit decision nor recipe default applies.
+    const sauceRow = rootRecipe.sections[0]!.ingredients[0]!;
+    const primaryResolved = resolveLineChoice(
+      sauceRow,
+      "r-sauce",
+      recipeMap,
+      {},
+    );
+    expect(primaryResolved.decisionSource).toBe("primary");
+    expect(primaryResolved.activeOptionIndex).toBe(0);
+    expect(primaryResolved.targetId).toBe(sauceId);
   });
 
   it("includes defaultSubstituteIngredientId in recipeLinkSignature", () => {

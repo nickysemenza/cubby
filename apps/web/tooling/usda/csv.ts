@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { compose } from "node:stream";
 import { parse } from "csv-parse";
 import { z } from "zod";
 
@@ -16,7 +17,8 @@ export async function* readCsv<const C extends string>(
   file: string,
   columns: readonly C[],
 ): AsyncGenerator<CsvRow<C>> {
-  const parser = fs.createReadStream(file).pipe(
+  const parser = compose(
+    fs.createReadStream(file),
     parse({
       skip_empty_lines: true,
       trim: true,

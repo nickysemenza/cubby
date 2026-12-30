@@ -1,13 +1,11 @@
 /**
  * `ai.suggestExternalIdKind`: classify one external identifier's `kind` from
- * its shape and source. Three shapes are unambiguous — an ASIN's `B0`
- * prefix, a barcode's digit count, Home Depot's 9-digit internet number —
- * and resolve at `probability: 1` with no model call. Everything else (a
- * brandName's own item number, a distributor's catalog number, a
- * retailer's SKU) is genuine judgment and goes to the decision model, same as every other
- * enum `control.suggest` target (`fields/registry.ts`), except this
- * one has no manifest field behind it — `externalIds[]` is a repeatable
- * array, not a singular reference/enum column `resolveEnumTarget` can name.
+ * its shape and source. Deterministic fast paths (ASIN, Home Depot 9-digit
+ * internet number, GS1 check-digit GTIN via `isGtin`) resolve at
+ * `probability: 1` without a model call; ambiguous SKUs go to the decision
+ * model. This lives outside `fields/registry.ts` because `externalIds[]` is a
+ * repeatable array, not a singular reference/enum column `resolveEnumTarget`
+ * can name.
  */
 import type {
   ExternalIdKindSuggestionInput,

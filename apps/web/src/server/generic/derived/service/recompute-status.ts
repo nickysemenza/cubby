@@ -146,12 +146,13 @@ export async function recoverStrandedSweeps(
   const recovered: string[] = [];
   for (const target of await overdueSweepTargets(db, SWEEP_RECOVERY_MS)) {
     if (await running(target)) continue;
-    await enqueueBackgroundJob({
+    const enqueued = await enqueueBackgroundJob({
       version: BACKGROUND_JOB_MESSAGE_VERSION,
       kind: "derived_target_sweep",
       target,
     });
-    recovered.push(target);
+    if (enqueued) recovered.push(target);
+    else log.warn("could not re-request stranded derived sweep", { target });
   }
   if (recovered.length)
     log.warn("re-requested stranded derived sweeps", { targets: recovered });

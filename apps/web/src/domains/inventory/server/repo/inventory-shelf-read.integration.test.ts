@@ -508,14 +508,15 @@ describe("Inventory shelf reads", () => {
     const ids = async (savedViewId: string) =>
       (await read({ savedViewId })).items.map(({ id }) => id);
 
+    const books = await read({ savedViewId: "books" });
     expect(await ids("wardrobe")).toEqual([]);
-    expect(await ids("books")).toEqual(
+    expect(books.items.map(({ id }) => id)).toEqual(
       expect.arrayContaining([
         entries.inherited.shortcode,
         entries.sharedBook.shortcode,
       ]),
     );
-    expect(await read({ savedViewId: "books" })).toMatchObject({
+    expect(books).toMatchObject({
       scope: "mineAndShared",
       count: 2,
     });

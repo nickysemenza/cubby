@@ -319,10 +319,9 @@ export const loadProductInventoryEntries = async (
           ),
         ),
     },
-    orderBy: (table: PgTable) =>
-      [inventoryEntry.createdAt]
-        .flat()
-        .map((value) => relationalSql(table, value)),
+    orderBy: (table: PgTable) => [
+      relationalSql(table, inventoryEntry.createdAt),
+    ],
     with: { location: true },
   });
   const valuations = await loadStoredInventoryValuations(

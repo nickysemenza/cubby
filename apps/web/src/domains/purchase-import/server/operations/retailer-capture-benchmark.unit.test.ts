@@ -179,8 +179,6 @@ function createInstrumentedDb(state: SyntheticFixtureState) {
           amountMinor: BigInt(row.settledMinor),
           merchant: "Synthetic Retailer",
         }));
-      case "FinancialTransaction":
-      case "Decision":
       default:
         return [];
     }
@@ -199,6 +197,7 @@ function createInstrumentedDb(state: SyntheticFixtureState) {
     return chain;
   };
 
+  let inTransaction = false;
   const dbObj = {
     select: () => ({
       from: (table: unknown) => {
@@ -244,8 +243,15 @@ function createInstrumentedDb(state: SyntheticFixtureState) {
         })),
       };
     },
-    transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> =>
-      fn(dbObj),
+    transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
+      const nested = inTransaction;
+      inTransaction = true;
+      try {
+        return await fn(dbObj);
+      } finally {
+        inTransaction = nested;
+      }
+    },
   };
 
   const client = fromAny<DatabaseClient, typeof dbObj>(dbObj);
@@ -257,6 +263,7 @@ function createInstrumentedDb(state: SyntheticFixtureState) {
   return {
     db,
     queries,
+    inTransaction: () => inTransaction,
     resetQueries: () => {
       queries.length = 0;
     },
@@ -308,7 +315,7 @@ function buildSyntheticCohort(orderCount: number) {
     ];
 
     const netMinor = isCancelled ? 0n : 3_000n;
-    const settledMinor = isCancelled ? 0n : isUnsettled ? 0n : 3_000n;
+    const settledMinor = isUnsettled ? 0n : netMinor;
 
     purchases.push({
       id: purchaseUuid,
@@ -433,18 +440,14 @@ function buildSyntheticCohort(orderCount: number) {
 }
 
 describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark", () => {
-  it("scales ref-resolution SQL queries O(1), cuts MCP round-trips >=75%, and returns compact convergence receipts", async () => {
+  it("keeps measured reference SQL counts constant and returns compact convergence receipts", async () => {
     const actor = buildActorContext(testUserId("bench-user"), "mcp");
     const memberPartyId = SYNTHETIC_MEMBER_PARTY_ID;
 
     const results: Array<{
       orders: number;
       lines: number;
-      baselineMcpCalls: number;
-      batchedMcpCalls: number;
-      mcpReductionPct: number;
       ingestRefQueries: number;
-      baselineRefQueries: number;
       previewQueries: number;
       dedupDistinctLines: number;
       deduplicatedLineCount: number;
@@ -491,8 +494,7 @@ describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark",
           ]),
       };
 
-      // 1. Bulk retailer preview (1 MCP call for up to 100 orders)
-      instrumented.resetQueries();
+      // 1. Bulk retailer preview
       const preview = await readRetailerPreview(
         instrumented.db,
         retailerPreviewInput.parse({ orders: cohort.previewOrders }),
@@ -503,7 +505,8 @@ describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark",
       );
       const previewQueries = instrumented.queries.length;
       expect(preview.summary.totalOrders).toBe(orderCount);
-      expect(preview.summary.distinctLines).toBeLessThanOrEqual(6);
+      const distinctLines = orderCount === 1 ? 3 : 6;
+      expect(preview.summary.distinctLines).toBe(distinctLines);
 
       // Verify bulk Product candidate lookup deduplication directly
       const dedupSample = cohort.previewOrders
@@ -520,10 +523,9 @@ describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark",
         { items: dedupSample, maxCandidatesPerItem: 3 },
         candidateDeps,
       );
-      expect(bulkCandidates.distinctCount).toBeLessThanOrEqual(6);
-      const expectedMinDedup = orderCount >= 10 ? 1 : 0;
-      expect(bulkCandidates.deduplicatedCount).toBeGreaterThanOrEqual(
-        expectedMinDedup,
+      expect(bulkCandidates.distinctCount).toBe(distinctLines);
+      expect(bulkCandidates.deduplicatedCount).toBe(
+        dedupSample.length - distinctLines,
       );
 
       // 2. Batched ingestRetailerCapture (max 50 orders per call: 1 call for <=50, 2 calls for 100)
@@ -597,8 +599,7 @@ describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark",
         expect(refQueryCount).toBeLessThanOrEqual(7);
       }
 
-      // 3. Single compact convergence readback (1 MCP call for the entire batch)
-      instrumented.resetQueries();
+      // 3. Single compact convergence readback
       const compactReceipt = await readCaptureConvergenceReceipt(
         instrumented.db,
         captureConvergenceInput.parse({
@@ -633,29 +634,19 @@ describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark",
         expectedUnresolved,
       );
 
-      const compactBytes = JSON.stringify(compactReceipt).length;
-      const verboseBytes = JSON.stringify(verboseReceipt).length;
+      const utf8 = new TextEncoder();
+      const compactBytes = utf8.encode(JSON.stringify(compactReceipt)).length;
+      const verboseBytes = utf8.encode(JSON.stringify(verboseReceipt)).length;
       expect(compactBytes).toBeLessThan(verboseBytes);
 
       const totalLines = cohort.captureOrders.reduce(
         (sum, order) => sum + order.lines.length,
         0,
       );
-      const baselineMcpCalls = orderCount * 3;
-      const batchedMcpCalls = 1 + chunks.length + 1;
-      const mcpReductionPct =
-        ((baselineMcpCalls - batchedMcpCalls) / baselineMcpCalls) * 100;
-      const baselineRefQueries =
-        1 + 5 * Math.min(orderCount, 50) + Math.min(totalLines, 150);
-
       results.push({
         orders: orderCount,
         lines: totalLines,
-        baselineMcpCalls,
-        batchedMcpCalls,
-        mcpReductionPct: Math.round(mcpReductionPct * 10) / 10,
         ingestRefQueries: ingestRefQueriesFirstBatch,
-        baselineRefQueries,
         previewQueries,
         dedupDistinctLines: preview.summary.distinctLines,
         deduplicatedLineCount: bulkCandidates.deduplicatedCount,
@@ -669,13 +660,7 @@ describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark",
     expect(new Set(refCounts).size).toBe(1);
     expect(refCounts[0]).toBe(7);
 
-    // Prove >=75% MCP/model round-trip reduction on 50 orders (and 100 orders).
     const fifty = results.find((r) => r.orders === 50)!;
-    const hundred = results.find((r) => r.orders === 100)!;
-    expect(fifty.batchedMcpCalls).toBe(3);
-    expect(fifty.mcpReductionPct).toBeGreaterThanOrEqual(75);
-    expect(hundred.batchedMcpCalls).toBe(4);
-    expect(hundred.mcpReductionPct).toBeGreaterThanOrEqual(75);
     expect(fifty.convergenceCompactBytes).toBeLessThan(
       fifty.convergenceVerboseBytes / 5,
     );
@@ -703,6 +688,7 @@ describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark",
     };
     const committed: string[] = [];
     const requestLineEnrichment = vi.fn(async () => {
+      expect(instrumented.inTransaction()).toBe(true);
       committed.push("enrichment");
       return { requestedCovers: [], conflicts: [] };
     });

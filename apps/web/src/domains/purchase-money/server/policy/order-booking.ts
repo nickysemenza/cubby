@@ -108,10 +108,9 @@ export function orderBookingInput(
       : moneyToMinor(candidate.printedGrandTotal);
   // A priced foreign order books its source amounts; its USD stays unknown
   // here and is filled by the FX layer (estimated, then settled).
-  const sourceCurrency =
-    policy.foreignPriced && candidate?.currency && candidate.currency !== "USD"
-      ? candidate.currency
-      : null;
+  const sourceCurrency = policy.foreignPriced
+    ? policy.semanticPlan.currency
+    : null;
   return {
     purchaseOwner: context.purchaseOwner,
     sourceCurrency,

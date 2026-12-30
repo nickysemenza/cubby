@@ -882,7 +882,7 @@ describe("Email data quality refresh scope", () => {
       classificationReason: BROAD_MAIL_DEFERRED_REASON,
       status: "pending",
     });
-    const sibling = await home.message("synthetic-non-deferred");
+    await home.message("synthetic-non-deferred");
     await drain();
     expect(await checksOf(deferred.id)).toMatchObject({
       email_relevance_undecided: "not_applicable",
@@ -910,7 +910,6 @@ describe("Email data quality refresh scope", () => {
       email_relevance_undecided: "not_applicable",
       email_original_missing: "not_applicable",
     });
-    expect(sibling.id).not.toBe(deferred.id);
   });
 
   it("escalates historical mail import toggle to an Email quality sweep past 250 deferred Emails", async () => {
@@ -951,7 +950,7 @@ describe("Email data quality refresh scope", () => {
     const order = await home.importedPurchase("SYN-CARRIED");
     const first = await home.message("synthetic-carried-first");
     const second = await home.message("synthetic-carried-second");
-    const sibling = await home.message("synthetic-carried-sibling");
+    await home.message("synthetic-carried-sibling");
     const [event] = await q
       .insert(orderMailEvent)
       .values({
@@ -1001,7 +1000,6 @@ describe("Email data quality refresh scope", () => {
       .where(eq(purchaseTable.id, order.id));
     expect(await drain()).toEqual(only(second.id));
     expect(await imported(second.id)).toBe("gap");
-    expect(sibling.id).not.toBe(second.id);
 
     // Move the original back so first holds first.originalId and second holds second.originalId.
     await q
@@ -1123,28 +1121,20 @@ describe("quality status: TS and SQL agree", () => {
     "excepted",
   ] as const satisfies readonly QualityTerm["state"][];
 
-  /** A deterministic spread of term sets: empty, single and mixed records. */
-  const cases = (): QualityTerm[][] => {
-    let seed = 7;
-    const next = (length: number) => {
-      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
-      return seed % length;
-    };
-    const result: QualityTerm[][] = [[]];
-    for (let index = 0; index < 160; index++) {
-      result.push(
-        Array.from({ length: 1 + next(4) }, () => ({
-          assessed: next(2) === 0,
-          defect: next(3) === 0,
-          state: states[next(states.length)]!,
-        })),
-      );
-    }
-    return result;
-  };
-
-  it("computes the same status for every term set", async () => {
-    const all = cases();
+  it("computes the same status for empty, single and paired term sets", async () => {
+    const flags = [false, true];
+    const terms = states.flatMap((state) =>
+      flags.flatMap((assessed) =>
+        flags.map((defect): QualityTerm => ({ state, assessed, defect })),
+      ),
+    );
+    const all = [
+      [],
+      ...terms.map((term) => [term]),
+      ...terms.flatMap((left, index) =>
+        terms.slice(index).map((right) => [left, right]),
+      ),
+    ];
     const rows = sql.join(
       all.map((terms, index) => {
         const sqlTerms = terms.map((term) => ({
@@ -1163,12 +1153,8 @@ describe("quality status: TS and SQL agree", () => {
         }),
       )
       .parse(await unwrapDb(ctx.db).execute(rows, "objects"));
-    expect(result).toHaveLength(all.length);
-    for (const row of result) {
-      expect({ index: row.index, status: row.status }).toEqual({
-        index: row.index,
-        status: qualityStatusOf(all[row.index]!),
-      });
-    }
+    expect(result.sort((left, right) => left.index - right.index)).toEqual(
+      all.map((terms, index) => ({ index, status: qualityStatusOf(terms) })),
+    );
   });
 });

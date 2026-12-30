@@ -37,23 +37,17 @@ function VisualFallback({ location }: { location: LocationTreeNode }) {
   );
 }
 
+type ResolvedLocationVisual = ReturnType<typeof resolveLocationVisual>;
+
 function SourceLink({
   location,
+  visual,
   children,
 }: {
   location: LocationTreeNode;
+  visual: ResolvedLocationVisual;
   children: ReactNode;
 }) {
-  const image = useEntityDisplayImage(
-    {
-      entityKind: "location",
-      entityId: location.id,
-    },
-    location.fields.displayImages.result.kind === "missing"
-      ? undefined
-      : (fieldValueOf(location.fields.displayImages)?.[0] ?? null),
-  );
-  const visual = resolveLocationVisual(location, image);
   const product = fieldValueOf(location.fields.product);
   if (visual.primarySource === "product" && product) {
     return (
@@ -90,21 +84,13 @@ function SourceLink({
 
 function PrimaryImage({
   location,
+  visual,
   displayWidth,
 }: {
   location: LocationTreeNode;
+  visual: ResolvedLocationVisual;
   displayWidth: number;
 }) {
-  const image = useEntityDisplayImage(
-    {
-      entityKind: "location",
-      entityId: location.id,
-    },
-    location.fields.displayImages.result.kind === "missing"
-      ? undefined
-      : (fieldValueOf(location.fields.displayImages)?.[0] ?? null),
-  );
-  const visual = resolveLocationVisual(location, image);
   const sourceLabel =
     visual.primarySource === "product"
       ? `Product image of ${fieldValueOf(location.fields.product)?.name ?? location.name}`
@@ -125,22 +111,12 @@ function PrimaryImage({
 }
 
 function ChildContactSheet({
-  location,
+  visual,
   interactive,
 }: {
-  location: LocationTreeNode;
+  visual: ResolvedLocationVisual;
   interactive: boolean;
 }) {
-  const image = useEntityDisplayImage(
-    {
-      entityKind: "location",
-      entityId: location.id,
-    },
-    location.fields.displayImages.result.kind === "missing"
-      ? undefined
-      : (fieldValueOf(location.fields.displayImages)?.[0] ?? null),
-  );
-  const visual = resolveLocationVisual(location, image);
   if (visual.childVisuals.length === 0) return null;
 
   return (
@@ -182,19 +158,12 @@ function ChildContactSheet({
 
 function LocationVisualMedia({
   location,
+  visual,
   variant,
   interactive,
-}: Pick<LocationVisualProps, "location" | "variant" | "interactive">) {
-  const image = useEntityDisplayImage(
-    {
-      entityKind: "location",
-      entityId: location.id,
-    },
-    location.fields.displayImages.result.kind === "missing"
-      ? undefined
-      : (fieldValueOf(location.fields.displayImages)?.[0] ?? null),
-  );
-  const visual = resolveLocationVisual(location, image);
+}: Pick<LocationVisualProps, "location" | "variant" | "interactive"> & {
+  visual: ResolvedLocationVisual;
+}) {
   const hasIdentity =
     visual.primarySource === "location" || visual.primarySource === "product";
   const hasChildren = visual.childVisuals.length > 0;
@@ -205,7 +174,11 @@ function LocationVisualMedia({
   // other variant is a card or rail tile.
   const primaryDisplayWidth = variant === "hero" ? 640 : 320;
   const primaryImage = (
-    <PrimaryImage location={location} displayWidth={primaryDisplayWidth} />
+    <PrimaryImage
+      location={location}
+      visual={visual}
+      displayWidth={primaryDisplayWidth}
+    />
   );
   return (
     <div
@@ -219,7 +192,9 @@ function LocationVisualMedia({
       {hasIdentity && (
         <div className="relative min-h-0 overflow-hidden border-r border-border">
           {interactive ? (
-            <SourceLink location={location}>{primaryImage}</SourceLink>
+            <SourceLink location={location} visual={visual}>
+              {primaryImage}
+            </SourceLink>
           ) : (
             primaryImage
           )}
@@ -234,17 +209,9 @@ function LocationVisualMedia({
         </div>
       )}
       {hasChildren ? (
-        <ChildContactSheet
-          location={location}
-          interactive={interactive ?? false}
-        />
+        <ChildContactSheet visual={visual} interactive={interactive ?? false} />
       ) : (
-        !hasIdentity && (
-          <PrimaryImage
-            location={location}
-            displayWidth={primaryDisplayWidth}
-          />
-        )
+        !hasIdentity && primaryImage
       )}
     </div>
   );
@@ -283,7 +250,7 @@ export function LocationVisual({
         )}
         style={{ width: size, height: size }}
       >
-        <PrimaryImage location={location} displayWidth={size} />
+        <PrimaryImage location={location} visual={visual} displayWidth={size} />
         {showChildCount && visual.childCount > 0 && (
           <span
             className="absolute right-0 bottom-0 flex min-w-4 items-center justify-center bg-foreground px-1 font-mono text-2xs text-background tabular-nums"
@@ -299,6 +266,7 @@ export function LocationVisual({
   const media = (
     <LocationVisualMedia
       location={location}
+      visual={visual}
       variant={variant}
       interactive={interactive}
     />

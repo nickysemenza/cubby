@@ -26,8 +26,6 @@ export interface ReportBucket {
   label: string;
   start: string;
   end: string;
-  /** Spend outside the phases, folded into one column at either edge. */
-  edge?: "before" | "after";
 }
 
 const monthIndex = (month: string) => {
@@ -37,9 +35,6 @@ const monthIndex = (month: string) => {
 const monthOf = (index: number) =>
   `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, "0")}`;
 const nameOf = (index: number) => MONTH_NAMES[index % 12] ?? "";
-/** `2024-05` as `May 2024`. */
-export const monthLabel = (month: string) =>
-  `${nameOf(monthIndex(month))} ${month.slice(0, 4)}`;
 const shortYear = (index: number) =>
   `’${String(Math.floor(index / 12)).slice(-2)}`;
 
@@ -85,7 +80,6 @@ export function reportBuckets(
       label: "Before",
       start: monthOf(firstSpend),
       end: first.start,
-      edge: "before",
     });
   if (lastSpend !== undefined && monthOf(lastSpend) >= last.end)
     buckets.push({
@@ -93,7 +87,6 @@ export function reportBuckets(
       label: "After",
       start: last.end,
       end: monthOf(lastSpend + 1),
-      edge: "after",
     });
   return buckets;
 }
@@ -144,6 +137,24 @@ export const comparedRange = (
   if (row.trade === "appliances")
     return { low: passThrough, likely: passThrough, high: passThrough };
   return row.handsOff;
+};
+
+/** Signed likely hired-out difference for one trade; null when unpriced. */
+export const comparedDifference = (
+  row: ProjectReportTrade,
+  comparison: NonNullable<ProjectReportOut["comparison"]>,
+): number | null => {
+  const compared = comparedRange(row, comparison);
+  return compared ? compared.likely - row.net : null;
+};
+
+/** Spend left out of the comparison, or null when under the $1 display threshold. */
+export const uncoveredSpend = (
+  report: Pick<ProjectReportOut, "net">,
+  comparison: NonNullable<ProjectReportOut["comparison"]>,
+): number | null => {
+  const unpriced = report.net - comparison.paid;
+  return Math.abs(unpriced) >= 1 ? unpriced : null;
 };
 
 /** One trade on the paid against hired-out chart, or every trade left over. */

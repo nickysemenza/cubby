@@ -230,6 +230,18 @@ describe("formatPlainDate edge cases", () => {
 });
 
 describe("formatLocalWallTime", () => {
+  it.each(["0099-01-01T25:01", "2026-12-20T09:61", "2026-12-20T09:33:60"])(
+    "preserves invalid wall times (%s)",
+    (value) => {
+      expect(formatLocalWallTime(value)).toBe(value);
+      expect(localWallTimeDay(value)).toBeNull();
+    },
+  );
+
+  it("formats valid early Gregorian years with non-lexical presets", () => {
+    expect(formatCalendarDay("0099-01-01", "monthDay")).toBe("Jan 1");
+  });
+
   it("formats ISO local wall-clock strings without timezone conversion", () => {
     expect(
       formatLocalWallTime("2026-12-13T14:15", { currentYear: "2026" }),

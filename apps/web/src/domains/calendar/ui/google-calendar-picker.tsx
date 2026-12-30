@@ -47,7 +47,10 @@ export function CalendarSwatch({ color }: { color: string }) {
 }
 
 export function useGrantGoogleCalendar(
-  callbackURL: "/calendar" | "/settings/account#sign-in",
+  callbackURL:
+    | "/calendar"
+    | "/settings/account#sign-in"
+    | "/settings/purchases#purchase-email",
 ) {
   return useMutation({
     mutationFn: () =>
@@ -166,6 +169,7 @@ export function GoogleCalendarPicker({
       ({ canManage, calendarScopeGranted }) =>
         canManage && calendarScopeGranted,
     );
+  const accessReady = accounts.isSuccess && query.isSuccess;
   const busy = discover.isPending || update.isPending;
 
   const visibleConnections = useMemo(
@@ -266,7 +270,7 @@ export function GoogleCalendarPicker({
           to authorized MCP clients.
         </p>
         <div className="flex items-center gap-2">
-          {accounts.isSuccess && query.isSuccess && !connected && showGrant && (
+          {accessReady && !connected && showGrant && (
             <Button
               variant="outline"
               size="xs"
@@ -293,14 +297,14 @@ export function GoogleCalendarPicker({
         </div>
       </div>
 
-      {showGrant && accounts.isSuccess && !connected && (
+      {showGrant && accessReady && !connected && (
         <p className="text-xs text-muted-foreground">
           Gmail {gmail ? "connected" : "access not granted"} · Calendar access
           not granted.
         </p>
       )}
 
-      {!showGrant && accounts.isSuccess && query.isSuccess && !connected && (
+      {!showGrant && accessReady && !connected && (
         <p className="text-xs text-muted-foreground">
           Grant Calendar access above to choose which Google calendars to
           import.
@@ -333,7 +337,7 @@ export function GoogleCalendarPicker({
                 <span className="font-sans"> · {singleAccountEmail}</span>
               ) : null}
             </span>
-            {allRows.length >= 8 && (
+            {(allRows.length >= 8 || filter !== "") && (
               <Input
                 type="search"
                 value={filter}
@@ -373,20 +377,23 @@ export function GoogleCalendarPicker({
                         Primary
                       </span>
                     )}
-                    {importedElsewhere && !source.enabled && (
+                    {importedElsewhere && (
                       <span
-                        className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground"
-                        title={`Already imported from ${importedElsewhere}`}
+                        className={cn(
+                          "shrink-0 text-[11px] font-normal",
+                          source.enabled
+                            ? "text-warning-ink"
+                            : "rounded-sm bg-muted px-1.5 py-0.5 text-muted-foreground",
+                        )}
+                        title={
+                          source.enabled
+                            ? `Also imported from ${importedElsewhere} — events are deduplicated, so only one needs to be enabled.`
+                            : `Already imported from ${importedElsewhere}`
+                        }
                       >
-                        Already imported
-                      </span>
-                    )}
-                    {importedElsewhere && source.enabled && (
-                      <span
-                        className="shrink-0 text-[11px] font-normal text-warning-ink"
-                        title={`Also imported from ${importedElsewhere} — events are deduplicated, so only one needs to be enabled.`}
-                      >
-                        Duplicate import
+                        {source.enabled
+                          ? "Duplicate import"
+                          : "Already imported"}
                       </span>
                     )}
                     {source.isCubbySubscription && (

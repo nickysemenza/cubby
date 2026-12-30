@@ -22,8 +22,8 @@ struct PhotoGroupingReadinessTests {
         ])
     }
 
-    private func image(_ id: String, _ describe: ImageProcessingJobState) -> PhotoRunImage {
-        try! imageJSON(id, describe).decoded()
+    private func image(_ id: String, _ describe: ImageProcessingJobState) throws -> PhotoRunImage {
+        try imageJSON(id, describe).decoded()
     }
 
     // CUBBY-1BJ: the console's automatic start ignored the Run's processor choice and asked the
@@ -33,8 +33,8 @@ struct PhotoGroupingReadinessTests {
         let snapshot = try RunSnapshot([
             "runId": "RUN-2345", "purpose": "photo_inventory", "status": "running", "operations": [],
         ])
-        func session(_ processor: PhotoRunProcessor?) -> RunConsoleSession {
-            let review: PhotoRunReviewResponse = try! JSONValue.object([
+        func session(_ processor: PhotoRunProcessor?) throws -> RunConsoleSession {
+            let review: PhotoRunReviewResponse = try JSONValue.object([
                 "review": [
                     "runId": "RUN-2345", "runStatus": "running", "proposals": [], "unassignedImageIds": [],
                 ],
@@ -49,15 +49,15 @@ struct PhotoGroupingReadinessTests {
             ]).decoded()
             return RunConsoleSession(snapshot: snapshot, review: review)
         }
-        #expect(session(nil).groupingReadiness == .readyToStart)
-        #expect(session(.external).groupingReadiness == nil)
-        #expect(session(.cubby).groupingReadiness == nil)
+        #expect(try session(nil).groupingReadiness == .readyToStart)
+        #expect(try session(.external).groupingReadiness == nil)
+        #expect(try session(.cubby).groupingReadiness == nil)
     }
 
-    @Test func groupingReadinessHoldsForSkippedAndFailedDescriptions() {
-        let ready = image("IMG-2345", .ready)
-        let skipped = image("IMG-2346", .skipped)
-        let failed = image("IMG-2347", .failed)
+    @Test func groupingReadinessHoldsForSkippedAndFailedDescriptions() throws {
+        let ready = try image("IMG-2345", .ready)
+        let skipped = try image("IMG-2346", .skipped)
+        let failed = try image("IMG-2347", .failed)
 
         #expect(
             PhotoGroupingReadiness(images: [ready, skipped], runStatus: .running)
@@ -69,7 +69,7 @@ struct PhotoGroupingReadinessTests {
         // Still processing elsewhere: no answer is asked for yet.
         #expect(
             PhotoGroupingReadiness(
-                images: [skipped, image("IMG-2348", .leased)], runStatus: .running) == .processing)
+                images: [skipped, try image("IMG-2348", .leased)], runStatus: .running) == .processing)
         // Continued without: an excluded photo no longer holds grouping.
         var excluded = skipped
         excluded.targetState = .skipped

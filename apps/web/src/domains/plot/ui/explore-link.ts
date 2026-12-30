@@ -1,7 +1,6 @@
 import {
   PLOT_FORMULA_MAX_FORMULAS,
   PLOT_FORMULA_STARTER_BY_ID,
-  PLOT_FORMULA_URL_MAX_LENGTH,
   PLOT_PRESETS,
   PLOT_METRIC_BY_ID,
   decodeStarterUrlState,
@@ -38,6 +37,7 @@ import {
 import { ALL_TIME_SEARCH_VALUE } from "./plot-format";
 import type { PlotRelationshipState } from "./plot-relationship";
 import {
+  isHealthPlotReport,
   plotReportStateSchema,
   type PlotReportState,
 } from "./plot-report-state";
@@ -54,7 +54,6 @@ import {
 
 export const MAX_SERIES = 6;
 export const MAX_DIMENSIONS = 3;
-export const EXPLORE_LINK_RECOMMENDED_MAX_LENGTH = PLOT_FORMULA_URL_MAX_LENGTH;
 
 export type ExploreFilterKey = PlotMetricDescriptor["supportedFilters"][number];
 
@@ -146,13 +145,6 @@ export interface SerializeExploreStateOptions {
   starters?: ReadonlyMap<string, PlotFormulaStarter>;
 }
 
-export interface BuiltExploreLink {
-  search: ExploreSearch;
-  queryString: string;
-  length: number;
-  exceedsRecommendedLength: boolean;
-}
-
 const DEFAULT_SERIES: PlotSeriesRequest[] = [
   { metric: "expense.spending_net", groupBy: "spendingCategory", topN: 7 },
 ];
@@ -226,10 +218,12 @@ export function compatibleGranularities(
 
   for (const g of all) {
     const blocking: string[] = [];
+    let firstBlockingDesc: PlotMetricDescriptor | undefined;
     for (const s of series) {
       const desc = metricById.get(s.metric);
       if (desc && !desc.supportedGranularities.includes(g)) {
         blocking.push(desc.shortLabel);
+        firstBlockingDesc ??= desc;
       }
     }
     if (blocking.length === 0) {
@@ -240,12 +234,7 @@ export function compatibleGranularities(
         uniqueBlocking.length === 1
           ? uniqueBlocking[0]!
           : uniqueBlocking.slice(0, 2).join(" & ");
-      const fallbackDesc = series
-        .map((s) => metricById.get(s.metric))
-        .find((d) => d && !d.supportedGranularities.includes(g));
-      const supportedList = (
-        fallbackDesc?.supportedGranularities ?? ["week", "month"]
-      )
+      const supportedList = firstBlockingDesc!.supportedGranularities
         .map((x) => EXPLORE_GRANULARITY_LABELS[x])
         .join(" or ");
       disabledReasons[g] = `${label} requires ${supportedList}`;
@@ -394,7 +383,6 @@ function allocateNextFallbackKey(used: Set<string>): string {
 export function assignStableSeriesKeys(
   series: readonly PlotSeriesRequest[],
 ): PlotSeriesRequest[] {
-  if (series.length === 0) return [];
   const reserved = new Set<string>();
   for (const s of series) {
     const key = normalizeExplicitSeriesKey(s.seriesKey);
@@ -408,7 +396,6 @@ export function assignStableSeriesKeys(
         ? explicit
         : allocateNextFallbackKey(reserved);
     emitted.add(seriesKey);
-    reserved.add(seriesKey);
     return cloneSeriesRequest({ ...s, seriesKey });
   });
 }
@@ -670,12 +657,6 @@ function validateRawSeriesFilters(
   if (!check.success || !check.data.filters) {
     return { ok: false };
   }
-  const parsedFilters = check.data.filters as Record<string, unknown>;
-  for (const key of definedKeys) {
-    if (parsedFilters[key] === undefined) {
-      return { ok: false };
-    }
-  }
   return { ok: true, filters: check.data.filters };
 }
 
@@ -718,40 +699,44 @@ function repairSeriesList(
         ? (item as Record<string, unknown>)
         : null;
 
+    const metric =
+      typeof rawObj?.metric === "string"
+        ? (rawObj.metric as PlotMetricId)
+        : undefined;
+    if (
+      metric !== undefined &&
+      options?.healthAuthorized === false &&
+      isHealthRestrictedMetric(metric)
+    ) {
+      unauthorizedRequestIds.add(assignedKey);
+      droppedRequestIds.add(assignedKey);
+      repairs.push({
+        code: "unauthorized_metric",
+        message: `Skipped "${metric}" because health data access is not enabled.`,
+      });
+      continue;
+    }
+    const filterCheck =
+      metric !== undefined && rawObj?.filters !== undefined
+        ? validateRawSeriesFilters(metric, rawObj.filters)
+        : undefined;
+    if (filterCheck?.ok === false) {
+      const desc = metric === undefined ? undefined : metricById.get(metric);
+      droppedInvalidFilterCount += 1;
+      droppedRequestIds.add(assignedKey);
+      repairs.push({
+        code: "dropped_invalid_series_filter",
+        message: `Skipped "${desc?.shortLabel ?? metric}" because its linked filter is invalid; did not broaden to unrestricted data.`,
+      });
+      continue;
+    }
+
     const parsed = plotSeriesRequestSchema.safeParse(
       rawObj ? { ...rawObj, seriesKey: assignedKey } : item,
     );
     if (!parsed.success) {
-      if (rawObj && typeof rawObj.metric === "string") {
-        const candidateMetric = rawObj.metric as PlotMetricId;
-        if (
-          options?.healthAuthorized === false &&
-          isHealthRestrictedMetric(candidateMetric)
-        ) {
-          unauthorizedRequestIds.add(assignedKey);
-          droppedRequestIds.add(assignedKey);
-          repairs.push({
-            code: "unauthorized_metric",
-            message: `Skipped "${candidateMetric}" because health data access is not enabled.`,
-          });
-          continue;
-        }
-        const desc = metricById.get(candidateMetric);
-        if (rawObj.filters !== undefined) {
-          const filterCheck = validateRawSeriesFilters(
-            candidateMetric,
-            rawObj.filters,
-          );
-          if (!filterCheck.ok) {
-            droppedInvalidFilterCount += 1;
-            droppedRequestIds.add(assignedKey);
-            repairs.push({
-              code: "dropped_invalid_series_filter",
-              message: `Skipped "${desc?.shortLabel ?? candidateMetric}" because its linked filter is invalid; did not broaden to unrestricted data.`,
-            });
-            continue;
-          }
-        }
+      if (rawObj && metric !== undefined) {
+        const desc = metricById.get(metric);
         if (desc) {
           const rawDims = Array.isArray(rawObj.dimensions)
             ? rawObj.dimensions.filter(
@@ -766,7 +751,7 @@ function repairSeriesList(
               : [];
           const baseReq: PlotSeriesRequest = {
             seriesKey: assignedKey,
-            metric: candidateMetric,
+            metric,
             ...(typeof rawObj.topN === "number" &&
             Number.isInteger(rawObj.topN) &&
             rawObj.topN >= 1 &&
@@ -774,15 +759,7 @@ function repairSeriesList(
               ? { topN: rawObj.topN }
               : {}),
           };
-          if (rawObj.filters !== undefined) {
-            const filterCheck = validateRawSeriesFilters(
-              candidateMetric,
-              rawObj.filters,
-            );
-            if (filterCheck.ok && filterCheck.filters) {
-              baseReq.filters = filterCheck.filters;
-            }
-          }
+          if (filterCheck?.filters) baseReq.filters = filterCheck.filters;
           repaired.push(
             cloneSeriesRequest(withSeriesDimensions(baseReq, rawDims)),
           );
@@ -805,33 +782,6 @@ function repairSeriesList(
       ...parsed.data,
       seriesKey: assignedKey,
     };
-
-    if (
-      options?.healthAuthorized === false &&
-      isHealthRestrictedMetric(req.metric)
-    ) {
-      unauthorizedRequestIds.add(assignedKey);
-      droppedRequestIds.add(assignedKey);
-      repairs.push({
-        code: "unauthorized_metric",
-        message: `Skipped "${req.metric}" because health data access is not enabled.`,
-      });
-      continue;
-    }
-
-    if (rawObj && rawObj.filters !== undefined) {
-      const filterCheck = validateRawSeriesFilters(req.metric, rawObj.filters);
-      if (!filterCheck.ok) {
-        const desc = metricById.get(req.metric);
-        droppedInvalidFilterCount += 1;
-        droppedRequestIds.add(assignedKey);
-        repairs.push({
-          code: "dropped_invalid_series_filter",
-          message: `Skipped "${desc?.shortLabel ?? req.metric}" because its linked filter is invalid; did not broaden to unrestricted data.`,
-        });
-        continue;
-      }
-    }
 
     const desc = metricById.get(req.metric);
     if (metricById.size > 0 && !desc) {
@@ -1027,10 +977,7 @@ function parseReportParam(
       });
       return undefined;
     }
-    if (
-      healthAuthorized === false &&
-      ["festival-activity", "sleep-after-concerts"].includes(parsed.data.id)
-    ) {
+    if (healthAuthorized === false && isHealthPlotReport(parsed.data.id)) {
       repairs.push({
         code: "unauthorized_report",
         message:
@@ -1140,13 +1087,6 @@ function parsePanelsParam(
   repairs: ExploreRepairNotice[],
 ): ParsedPanelsResult {
   if (rawPanels === undefined) return { status: "absent", panels: [] };
-  if (rawPanels.trim() === "") {
-    repairs.push({
-      code: "malformed_panels_json",
-      message: "Ignored malformed panel parameter in link.",
-    });
-    return { status: "rejected", panels: [] };
-  }
   try {
     const rawJson: unknown = JSON.parse(rawPanels);
     const arr = z.array(serializedPanelSchema).min(1).max(3).safeParse(rawJson);
@@ -1185,13 +1125,9 @@ function parsePanelsParam(
             ? matchedPreset.series
             : [];
 
-      const {
-        series: repairedSeries,
-        droppedRequestIds,
-        unauthorizedRequestIds,
-      } = repairSeriesList(rawSeriesInput, metricById, repairs, options);
+      const { series, droppedRequestIds, unauthorizedRequestIds } =
+        repairSeriesList(rawSeriesInput, metricById, repairs, options);
 
-      const series = repairedSeries;
       if (!rawSeriesInput.length) {
         repairs.push({
           code: "invalid_panels_param",
@@ -1299,13 +1235,6 @@ function parseLegacySeriesParam(
   if (rawSeriesParam === undefined) {
     return emptyLegacySeriesResult("absent");
   }
-  if (rawSeriesParam.trim() === "") {
-    repairs.push({
-      code: "malformed_series_json",
-      message: "Ignored malformed series parameter in link.",
-    });
-    return emptyLegacySeriesResult("rejected");
-  }
   try {
     const rawSeries: unknown = JSON.parse(rawSeriesParam);
     if (Array.isArray(rawSeries)) {
@@ -1351,13 +1280,6 @@ function parseFiltersParam(
   repairs: ExploreRepairNotice[],
 ): ParsedFiltersResult {
   if (rawFilters === undefined) return { status: "absent", filters: [] };
-  if (rawFilters.trim() === "") {
-    repairs.push({
-      code: "malformed_filters_json",
-      message: "Ignored malformed report filters in link.",
-    });
-    return { status: "rejected", filters: [] };
-  }
   try {
     const rawJson: unknown = JSON.parse(rawFilters);
     const parsed = z
@@ -1465,8 +1387,6 @@ function parseOverlaysParam(
 
 function decodeSinglePanelStarterContext(
   search: ExploreSearch,
-  from: string | undefined,
-  to: string | undefined,
   starters: ReadonlyMap<string, PlotFormulaStarter>,
   options: ParseExploreSearchOptions | undefined,
   repairs: ExploreRepairNotice[],
@@ -1484,12 +1404,6 @@ function decodeSinglePanelStarterContext(
   const decoded = decodeStarterUrlState(
     {
       starter: search.starter,
-      preset: search.preset,
-      from,
-      to,
-      granularity: search.granularity,
-      compare: search.compare,
-      layout: search.layout,
       formula: search.formula,
       fv: search.fv,
     },
@@ -1596,14 +1510,8 @@ function buildSinglePanelFromSearch(params: {
       repairs,
       options,
     );
-    droppedRequestIds = new Set([
-      ...droppedRequestIds,
-      ...starterSeriesRes.droppedRequestIds,
-    ]);
-    unauthorizedRequestIds = new Set([
-      ...unauthorizedRequestIds,
-      ...starterSeriesRes.unauthorizedRequestIds,
-    ]);
+    droppedRequestIds = starterSeriesRes.droppedRequestIds;
+    unauthorizedRequestIds = starterSeriesRes.unauthorizedRequestIds;
     primarySeries =
       starterSeriesRes.series.length > 0
         ? starterSeriesRes.series
@@ -1730,8 +1638,6 @@ export function parseExploreSearch(
   const { from, to } = parseDateRangeParams(search.from, search.to, repairs);
   const { matchedStarter, decodedFormulas } = decodeSinglePanelStarterContext(
     search,
-    from,
-    to,
     starters,
     options,
     repairs,
@@ -1873,20 +1779,6 @@ export function parseExploreSearch(
   };
 }
 
-/**
- * Serialize `ExploreDeskState` back to compact URL search parameters.
- *
- * - Keeps simple single-panel focus links clean and v1-compatible (`preset` / `series`).
- * - Uses `encodeStarterUrlState` for single-panel starter/formula links and omits
- *   starter defaults while preserving custom formulas, stable `seriesKey`,
- *   multi-dimensions, and per-series grouped `filters`.
- * - Preserves explicit `trendline: "none"` on `"lanes"` layouts.
- * - Keeps per-panel `granularity`/`compare` overrides scoped to their panel in
- *   multi-panel layouts without leaking into desk-level params.
- * - Preserves `activePanelId`, swappable panel IDs, `scaleMode`, `gapMode`,
- *   `relationship`, and `report`.
- * - NEVER writes transient highlights, tooltips, or private event payloads.
- */
 function serializeMultiPanelEntry(
   p: ExplorePanelState,
   presets: readonly PlotPreset[],
@@ -1979,6 +1871,11 @@ function serializeMultiPanelExploreState(
   };
 }
 
+/**
+ * Serialize `ExploreDeskState` to compact URL search parameters (v1 focus,
+ * starter/formula, or v2 multi-panel), omitting defaults and never writing
+ * transient UI highlights or private event payloads.
+ */
 export function serializeExploreState(
   state: ExploreDeskState,
   presets: readonly PlotPreset[] = PLOT_PRESETS,
@@ -2046,12 +1943,6 @@ export function serializeExploreState(
         granularity: primaryGranularity,
         compare: primaryCompare,
         layout: primary.layout,
-        series: stablePrimarySeries.map((s) => ({
-          ...(s.seriesKey ? { seriesKey: s.seriesKey } : {}),
-          metric: s.metric,
-          ...(s.groupBy ? { groupBy: s.groupBy } : {}),
-          ...(s.topN !== undefined ? { topN: s.topN } : {}),
-        })),
         formulas: primary.formulas,
       },
       starters,
@@ -2139,55 +2030,4 @@ export function serializeExploreState(
     report: serializedReport,
     shippingRows: state.shippingRows || undefined,
   };
-}
-
-/** Serialize an `ExploreDeskState` into search params + query string with length diagnostics. */
-export function buildExploreLink(
-  state: ExploreDeskState,
-  presets: readonly PlotPreset[] = PLOT_PRESETS,
-  options?: SerializeExploreStateOptions,
-): BuiltExploreLink {
-  const search = serializeExploreState(state, presets, options);
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(search)) {
-    if (value === undefined) continue;
-    params.set(
-      key,
-      typeof value === "object" ? JSON.stringify(value) : String(value),
-    );
-  }
-  const queryString = params.toString();
-  const length = queryString.length;
-  return {
-    search,
-    queryString,
-    length,
-    exceedsRecommendedLength: length > EXPLORE_LINK_RECOMMENDED_MAX_LENGTH,
-  };
-}
-
-/** Parse a raw URL query string (`?starter=...` or `v=2&desk=...`) into a typed `ExploreDeskState`. */
-export function parseExploreQueryString(
-  queryString: string,
-  presets: readonly PlotPreset[] = PLOT_PRESETS,
-  metrics: readonly PlotMetricDescriptor[] = [],
-  options?: ParseExploreSearchOptions,
-): ExploreDeskState {
-  const normalized = queryString.startsWith("?")
-    ? queryString.slice(1)
-    : queryString;
-  const params = new URLSearchParams(normalized);
-  const raw: Record<string, unknown> = {};
-  for (const [key, value] of params.entries()) {
-    if (key === "ledger" || key === "facets" || key === "seriesDisplay") {
-      try {
-        raw[key] = JSON.parse(value);
-      } catch {
-        // SILENT: Invalid optional chart presentation resets to defaults without altering data scope.
-        raw[key] = undefined;
-      }
-    } else raw[key] = value;
-  }
-  const validated = exploreSearchSchema.parse(raw);
-  return parseExploreSearch(validated, presets, metrics, options);
 }

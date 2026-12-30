@@ -9,8 +9,6 @@ import {
   isNotNull,
   isNull,
   lt,
-  ne,
-  notInArray,
   or,
   sql,
 } from "drizzle-orm";
@@ -30,13 +28,6 @@ export const ACTIVE_MAINTENANCE_STATUSES = ["running", "paused_auth"] as const;
 const STALE_RUN_REAP_MS = 6 * 60 * 60 * 1000;
 const ORPHANED_EMAIL_REAP_MS = 2 * 60 * 60 * 1000;
 
-type MaintenanceReapResult = {
-  reapedRuns: number;
-  clearedResearchingCompleted: number;
-  clearedResearchingUnsettled: number;
-  clearedOrphanedSourceHeld: number;
-};
-
 /**
  * Idempotent daily maintenance reaper:
  * (a) fails runs stuck `status = 'running'` with `updatedAt` (and `heartbeatAt`) older than 6 hours (`failureCode: "stale_run_reaped"`),
@@ -44,15 +35,8 @@ type MaintenanceReapResult = {
  * (b) clears `Email.status = 'researching'` back to `'completed'` (if already linked/imported) or `'unsettled'` when `runId` is null or points to an ended/retired Run older than 2 hours (or just reaped),
  * (c) releases orphaned `waiting` / `source_held` emails whose holding Run already ended.
  */
-async function reapStaleRunsAndOrphanedEmails(
-  db: Database,
-  options: {
-    now?: Date;
-    excludeRunId?: RunId;
-    liveHostedRunIds?: readonly RunId[];
-  } = {},
-): Promise<MaintenanceReapResult> {
-  const now = options.now ?? new Date();
+async function reapStaleRunsAndOrphanedEmails(db: Database): Promise<void> {
+  const now = new Date();
   const staleRunCutoff = new Date(now.getTime() - STALE_RUN_REAP_MS);
   const orphanedEmailCutoff = new Date(now.getTime() - ORPHANED_EMAIL_REAP_MS);
   const q = getDb(db);
@@ -75,10 +59,6 @@ async function reapStaleRunsAndOrphanedEmails(
         or(isNull(run.heartbeatAt), lt(run.heartbeatAt, staleRunCutoff)),
         // Respect scheduled provider rate-limit / quiet-hours waits recorded on the Run.
         sql`(${run.progress}->>'waitingUntil' IS NULL OR (${run.progress}->>'waitingUntil')::timestamptz < ${staleRunCutoff.toISOString()}::timestamptz)`,
-        options.excludeRunId ? ne(run.id, options.excludeRunId) : undefined,
-        options.liveHostedRunIds?.length
-          ? notInArray(run.id, [...options.liveHostedRunIds])
-          : undefined,
       ),
     )
     .returning({
@@ -89,11 +69,7 @@ async function reapStaleRunsAndOrphanedEmails(
       ledgerPartyId: run.ledgerPartyId,
     });
 
-  for (const reaped of reapedRuns)
-    await stopHostedRunWork(db, reaped, {
-      kind: "cancel",
-      reason: "stale_run_reaped",
-    });
+  for (const reaped of reapedRuns) await stopHostedRunWork(db, reaped);
 
   const endedStatusesSql = sql.join(
     ENDED_RUN_STATUSES.map((status) => sql`${status}`),
@@ -147,16 +123,16 @@ async function reapStaleRunsAndOrphanedEmails(
         AND target."runId" IS NOT DISTINCT FROM candidates."runId"
         AND target."updatedAt" = candidates."updatedAt"
         AND target.checksum IS NOT DISTINCT FROM candidates.checksum
-      RETURNING target.id, target.status
+      RETURNING 1
     `)
   ).rows;
 
   const orphanedSourceHeld = (
-    await q.execute<{ id: string; runId: string }>(sql`
+    await q.execute<{ runId: string }>(sql`
       WITH latest_outcome AS (
         SELECT DISTINCT ON (e.id)
           e.id,
-          e."runId" AS "runId", e."updatedAt", e.checksum,
+          e."runId", e."updatedAt", e.checksum,
           outcome.result #> '{mailOutcome,judgment}' AS judgment
         FROM "Email" e
         JOIN "Run" holder ON holder.id = e."runId"
@@ -168,7 +144,6 @@ async function reapStaleRunsAndOrphanedEmails(
           AND outcome.result #>> '{mailOutcome,checksum}' = e.checksum
         WHERE e.status = ${"unsettled"}
           AND ${notDeleted("e")}
-          AND e."runId" IS NOT NULL
           AND (holder.status IN (${endedStatusesSql}) OR holder."retiredAt" IS NOT NULL OR holder."deletedAt" IS NOT NULL)
         ORDER BY e.id, outcome."completedAt" DESC NULLS LAST, outcome.id DESC
       ),
@@ -178,22 +153,19 @@ async function reapStaleRunsAndOrphanedEmails(
         WHERE judgment->>'kind' = ${"unresolved"}
           AND judgment->>'category' = ${"source_held"}
           AND jsonb_typeof(judgment->'waitingOn') IS DISTINCT FROM 'object'
-      ),
-      released AS (
-        UPDATE "Email" target
-        SET "runId" = NULL,
-            status = ${"pending"},
-            "updatedAt" = ${now.toISOString()}::timestamp
-        FROM orphaned
-        WHERE target.id = orphaned.id
-          AND ${notDeleted("target")}
-          AND target.status = ${"unsettled"}
-          AND target."runId" = orphaned."runId"
-          AND target."updatedAt" = orphaned."updatedAt"
-          AND target.checksum IS NOT DISTINCT FROM orphaned.checksum
-        RETURNING target.id, orphaned."runId" AS "runId"
       )
-      SELECT id, "runId" FROM released
+      UPDATE "Email" target
+      SET "runId" = NULL,
+          status = ${"pending"},
+          "updatedAt" = ${now.toISOString()}::timestamp
+      FROM orphaned
+      WHERE target.id = orphaned.id
+        AND ${notDeleted("target")}
+        AND target.status = ${"unsettled"}
+        AND target."runId" = orphaned."runId"
+        AND target."updatedAt" = orphaned."updatedAt"
+        AND target.checksum IS NOT DISTINCT FROM orphaned.checksum
+      RETURNING orphaned."runId" AS "runId"
     `)
   ).rows;
 
@@ -207,32 +179,17 @@ async function reapStaleRunsAndOrphanedEmails(
       .where(and(inArray(run.id, holderRunIds), isNotNull(run.clientKey)));
   }
 
-  const changedEmailIds = [
-    ...new Set([
-      ...researchingCleared.map((row) => row.id),
-      ...orphanedSourceHeld.map((row) => row.id),
-    ]),
-  ];
-  if (reapedRuns.length || changedEmailIds.length) {
+  const changedEmails =
+    researchingCleared.length > 0 || orphanedSourceHeld.length > 0;
+  if (reapedRuns.length || changedEmails) {
     await recordChange(db, {
       kind: "source",
       categories: [
         ...(reapedRuns.length ? (["run"] as const) : []),
-        ...(changedEmailIds.length ? (["email"] as const) : []),
+        ...(changedEmails ? (["email"] as const) : []),
       ],
     });
   }
-
-  return {
-    reapedRuns: reapedRuns.length,
-    clearedResearchingCompleted: researchingCleared.filter(
-      (row) => row.status === "completed",
-    ).length,
-    clearedResearchingUnsettled: researchingCleared.filter(
-      (row) => row.status === "unsettled",
-    ).length,
-    clearedOrphanedSourceHeld: orphanedSourceHeld.length,
-  };
 }
 
 /** The newest maintenance pass, or the active one when `activeOnly`. */

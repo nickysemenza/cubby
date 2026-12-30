@@ -128,25 +128,9 @@ export async function revokeConnectedApp(
     // Only drop the client once nothing at all references it — another user's
     // consent or leftover tokens would both make the delete fail. Anything left
     // behind is picked up later by pruneOrphanedOAuthClients.
-    const [remaining] = await tx
-      .select({
-        refs: sql<number>`(
-          (select count(*) from ${oauthConsent} where ${oauthConsent.clientId} = ${clientId})
-          + (select count(*) from ${oauthRefreshToken} where ${oauthRefreshToken.clientId} = ${clientId})
-          + (select count(*) from ${oauthAccessToken} where ${oauthAccessToken.clientId} = ${clientId})
-        )::int`,
-      })
-      .from(oauthClient)
-      .where(eq(oauthClient.clientId, clientId))
-      .limit(1);
-
-    if ((remaining?.refs ?? 1) === 0) {
-      await tx
-        .delete(oauthClient)
-        .where(
-          and(eq(oauthClient.clientId, clientId), isNull(oauthClient.userId)),
-        );
-    }
+    await tx
+      .delete(oauthClient)
+      .where(and(eq(oauthClient.clientId, clientId), orphanedClient));
 
     return { revoked: true };
   });

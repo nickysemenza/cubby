@@ -150,8 +150,10 @@ describe("evaluatePlotFormula", () => {
       values: [100, 900, 100],
     });
 
-    const ratioOfSumsReq: PlotFormulaRequest = {
-      id: "refund-rate-sums",
+    const refundRate = (
+      mode: "ratio_of_sums" | "average_of_ratios",
+    ): PlotFormulaRequest => ({
+      id: `refund-rate-${mode}`,
       label: "Refund rate",
       expression: {
         nodes: [
@@ -162,14 +164,14 @@ describe("evaluatePlotFormula", () => {
             op: "ratio",
             numerator: 1,
             denominator: 2,
-            mode: "ratio_of_sums",
+            mode,
             scale: "percent",
           },
         ],
         root: 3,
       },
-    };
-    const sumsOut = evaluatePlotFormula(ratioOfSumsReq, {
+    });
+    const sumsOut = evaluatePlotFormula(refundRate("ratio_of_sums"), {
       bucketCount: 3,
       granularity: "month",
       series: [num, den],
@@ -193,25 +195,7 @@ describe("evaluatePlotFormula", () => {
     ]);
 
     const avgOfRatiosOut = evaluatePlotFormula(
-      {
-        ...ratioOfSumsReq,
-        id: "refund-rate-avg",
-        expression: {
-          nodes: [
-            { op: "ref", requestId: "credits" },
-            { op: "abs", input: 0 },
-            { op: "ref", requestId: "gross" },
-            {
-              op: "ratio",
-              numerator: 1,
-              denominator: 2,
-              mode: "average_of_ratios",
-              scale: "percent",
-            },
-          ],
-          root: 3,
-        },
-      },
+      refundRate("average_of_ratios"),
       { bucketCount: 3, granularity: "month", series: [num, den] },
     );
     expect(avgOfRatiosOut.total).toBeCloseTo(70 / 3, 5);
@@ -424,7 +408,6 @@ describe("evaluatePlotFormula", () => {
     expect(ambiguous.formula.status).toBe("unavailable");
     expect(ambiguous.formula.reasonCode).toBe("ambiguous_dependency");
 
-    // Explicit breakdownKey resolves cleanly.
     const explicit = evaluatePlotFormula(
       {
         id: "explicit-rem",
@@ -557,14 +540,15 @@ describe("starter library and URL serialization", () => {
       (s) => s.id === "money-refund-rate",
     )!;
     // Unmodified starter emits only `?starter=money-refund-rate`
-    const minimal = encodeStarterUrlState({
+    const starterState = {
       starterId: starter.id,
       granularity: starter.granularity,
       compare: starter.compare,
       layout: starter.layout,
       series: starter.series,
       formulas: starter.formulas,
-    });
+    };
+    const minimal = encodeStarterUrlState(starterState);
     expect(minimal.params.starter).toBe("money-refund-rate");
     expect(minimal.params.series).toBeUndefined();
     expect(minimal.params.formula).toBeUndefined();
@@ -573,15 +557,13 @@ describe("starter library and URL serialization", () => {
 
     // Override only granularity -> only granularity is serialized alongside starter
     const withOverride = encodeStarterUrlState({
-      starterId: starter.id,
+      ...starterState,
       granularity: "week",
-      compare: starter.compare,
-      layout: starter.layout,
-      series: starter.series,
-      formulas: starter.formulas,
     });
-    expect(withOverride.params.granularity).toBe("week");
-    expect(withOverride.params.formula).toBeUndefined();
+    expect(withOverride.params).toEqual({
+      ...minimal.params,
+      granularity: "week",
+    });
     const decodedOverride = decodeStarterUrlState(
       withOverride.params as Record<string, string | undefined>,
     );

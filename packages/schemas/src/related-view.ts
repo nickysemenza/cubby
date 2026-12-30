@@ -161,19 +161,10 @@ const relatedSummaryRow = z
     unknownAcquisitionQuantityCount: z.number().int().nonnegative(),
   })
   .strict();
-const relatedSummaryTotals = z
-  .object({
-    expenseCount: z.number().int().nonnegative(),
-    purchaseCount: z.number().int().nonnegative(),
-    unpricedExpenseCount: z.number().int().nonnegative(),
-    itemSpend: money,
-    sharedChargeSpend: money,
-    netSpend: money,
-    incomplete: z.boolean(),
-    knownAcquiredUnits: nonNegativeQuantity,
-    unknownAcquisitionQuantityCount: z.number().int().nonnegative(),
-  })
-  .strict();
+const relatedSummaryTotals = relatedSummaryRow.omit({
+  target: true,
+  latestActivity: true,
+});
 export const relatedSummaryOutput = z
   .object({
     data: z.array(relatedSummaryRow),
@@ -185,5 +176,4 @@ export const relatedSummaryOutput = z
 export type RelatedSummaryOutput = z.infer<typeof relatedSummaryOutput>;
 export type RelatedBranchOutput = z.infer<typeof relatedBranchOutput>;
 
-export const relatedFilterPrefix = (view: RelatedViewDefinition): string =>
-  view.filterPrefix ?? view.target;
+export { relatedFilterPrefix } from "./entity-definitions/relationship-shape";

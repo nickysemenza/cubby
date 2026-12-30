@@ -1976,3 +1976,55 @@ describe("evaluatePlotFormula accumulation guards (Opus E)", () => {
     expect(dayOut.values).toEqual([null, 4000]);
   });
 });
+
+describe("formula malformed input and finite results", () => {
+  it("reports malformed expressions without dereferencing their nodes", () => {
+    const request = {
+      id: "invalid",
+      label: "Invalid",
+      expression: null,
+    } as unknown as PlotFormulaRequest;
+    expect(validateFormulaRequest(request, []).reasonCode).toBe(
+      "invalid_expression",
+    );
+    expect(() =>
+      evaluatePlotFormula(request, {
+        bucketCount: 0,
+        granularity: "day",
+        series: [],
+      }),
+    ).toThrow(/expected object/i);
+  });
+
+  it("marks overflowing cumulative and rolling buckets unavailable and keeps observed history across a gap", () => {
+    const source = makeSeries({
+      requestId: "a",
+      values: [1e308, 1e308, null],
+      total: null,
+    });
+    for (const node of [
+      { op: "cumulative", input: 0, resetOnGap: true } as const,
+      {
+        op: "rolling_sum",
+        input: 0,
+        window: 2,
+        requireCurrent: true,
+        minCoverage: 0.5,
+      } as const,
+    ]) {
+      const result = evaluatePlotFormula(
+        {
+          id: "f",
+          label: "F",
+          expression: { nodes: [{ op: "ref", requestId: "a" }, node] },
+        },
+        { bucketCount: 3, granularity: "day", series: [source] },
+      );
+      expect(result.values[1]).toBeNull();
+      expect(result.formula.warnings.join(" ")).not.toContain(
+        "no observed buckets",
+      );
+      expect(plotFormulaSeriesOutSchema.safeParse(result).success).toBe(true);
+    }
+  });
+});

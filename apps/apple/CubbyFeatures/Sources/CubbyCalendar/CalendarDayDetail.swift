@@ -122,6 +122,7 @@ struct CalendarDayContent: View {
             Group(
                 id: "money", title: "Spending", entries: money,
                 trailing: money.isEmpty ? nil : CalendarStyle.money(spent)),
+            Group(id: "outing", title: "Outings", entries: of([.outing])),
             Group(id: "garden", title: "Garden", entries: of([.planting])),
             Group(id: "shipment", title: "Deliveries", entries: of([.shipment])),
             Group(id: "project", title: "Projects", entries: of([.project])),

@@ -594,7 +594,6 @@ package struct EntityFieldControl: View {
                     .foregroundStyle(.secondary)
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Clear \(field.label)")
-                    .accessibilityHidden(id.isEmpty)
                 }
             }
             if let id = value.stringValue, let message = selectionResolution.errors[id] {
@@ -706,9 +705,7 @@ package struct EntityFieldControl: View {
         } else {
             RecordSelectionIdentity(
                 id: id, descriptor: EntityCatalog[reference.entity], resolver: selectionResolution
-            ) {
-                await resolveReference([id], reference: reference, retry: true)
-            }
+            )
         }
     }
 
@@ -760,7 +757,7 @@ package struct EntityFieldControl: View {
             title: label, icon: field.icon, singular: field.label.lowercased(),
             entryID: "editor.\(model.descriptor.key.rawValue).\(key).add",
             tokens: value.arrayValue?.compactMap(\.stringValue) ?? [],
-            draft: $newToken, normalize: { $0.trimmingCharacters(in: .whitespaces) }
+            draft: $newToken
         ) { model.draft[key] = .array($0.map(JSONValue.string)) }
     }
 
@@ -775,7 +772,6 @@ package struct EntityFieldControl: View {
             title: "Tags", icon: field.icon, singular: "tag",
             entryID: "editor.\(model.descriptor.key.rawValue).\(key).add",
             tokens: tokens, draft: $newToken,
-            normalize: { $0.trimmingCharacters(in: .whitespaces) },
             warning: { redundant[$0].map(RedundantTokens.warning) }
         ) { model.draft[key] = .array($0.map(JSONValue.string)) }
     }
@@ -965,7 +961,6 @@ private struct TokenListRow: View {
     let entryID: String
     let tokens: [String]
     @Binding var draft: String
-    let normalize: (String) -> String
     /// Why a token deserves a second look (a tag restating the brand), or nil.
     var warning: (String) -> String? = { _ in nil }
     let commit: ([String]) -> Void
@@ -1009,7 +1004,7 @@ private struct TokenListRow: View {
             TextField("Add \(singular)", text: $draft)
                 .accessibilityIdentifier(entryID)
                 .onSubmit {
-                    let entry = normalize(draft)
+                    let entry = draft.trimmingCharacters(in: .whitespaces)
                     guard !entry.isEmpty, !tokens.contains(entry) else { return }
                     commit(tokens + [entry])
                     draft = ""

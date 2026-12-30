@@ -171,8 +171,8 @@ describe("shop-order-emails matching helpers", () => {
 });
 
 describe("shop order content-match windows", () => {
-  // A synthetic page spanning ~4 months for two members, with mail every 2
-  // hours plus messages right at each order's window edges.
+  // A synthetic page spanning ~4 months for two members, with mail every
+  // 30 minutes plus messages right at each order's window edges.
   const parties = [
     testEntityId("ledgerParty", "member-a"),
     testEntityId("ledgerParty", "member-b"),
@@ -189,13 +189,14 @@ describe("shop order content-match windows", () => {
     placedAt: i === 13 ? null : new Date(start + i * 3 * DAY + (i % 3) * HOUR),
   }));
   const edgeOffsets = [-5 * 60_000, 30 * 60_000, -2 * DAY, 5 * DAY, 60_000];
+  const interval = HOUR / 2;
   const emails = [
-    ...Array.from({ length: (130 * DAY) / (2 * HOUR) }, (_, k) => k * 2 * HOUR),
+    ...Array.from({ length: (130 * DAY) / interval }, (_, k) => k * interval),
     ...orders.flatMap((order) =>
       order.placedAt
         ? edgeOffsets.flatMap((offset) => [
-            order.placedAt!.getTime() + offset,
-            order.placedAt!.getTime() + offset + (offset < 0 ? -1 : 1),
+            order.placedAt!.getTime() - start + offset,
+            order.placedAt!.getTime() - start + offset + (offset < 0 ? -1 : 1),
           ])
         : [],
     ),

@@ -104,7 +104,8 @@ pub fn inspect_image_bytes(bytes: &[u8], options: WInspectImageOptions) -> WImag
     let mut height = None;
 
     if options.read_dimensions
-        && let Some((dims_type, w, h)) = read_dimensions(bytes)
+        && let Some(mime) = signature
+        && let Some((dims_type, w, h)) = read_dimensions(bytes, mime)
     {
         width = Some(w);
         height = Some(h);
@@ -230,7 +231,7 @@ fn iso_base_media_content_type(bytes: &[u8]) -> Option<&'static str> {
         return None;
     }
     let major = bytes.get(8..12)?;
-    let ftyp_size = read_be_u32(bytes, 0).map_or(bytes.len(), |s| (s as usize).min(bytes.len()));
+    let ftyp_size = (read_be_u32(bytes, 0)? as usize).min(bytes.len());
     let mut has_avif_compat = false;
     let mut has_heic_compat = false;
     if let Some(compat_bytes) = bytes.get(16..ftyp_size) {
@@ -262,23 +263,23 @@ pub fn signature_content_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 8 && bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
         return Some("image/png");
     }
-    if bytes.len() >= 3 && bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return Some("image/jpeg");
     }
-    if bytes.len() >= 6 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         return Some("image/gif");
     }
     if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
         return Some("image/webp");
     }
-    if bytes.len() >= 5 && bytes.starts_with(b"%PDF-") {
+    if bytes.starts_with(b"%PDF-") {
         return Some(PDF_CONTENT_TYPE);
     }
     iso_base_media_content_type(bytes)
 }
 
-fn read_dimensions(bytes: &[u8]) -> Option<(&'static str, u32, u32)> {
-    match signature_content_type(bytes)? {
+fn read_dimensions(bytes: &[u8], mime: &'static str) -> Option<(&'static str, u32, u32)> {
+    match mime {
         "image/png" => read_png_dimensions(bytes).map(|(w, h)| ("image/png", w, h)),
         "image/gif" => read_gif_dimensions(bytes).map(|(w, h)| ("image/gif", w, h)),
         "image/jpeg" => read_jpeg_dimensions(bytes).map(|(w, h)| ("image/jpeg", w, h)),

@@ -366,8 +366,7 @@ export function deriveImageCapture(
  * directly, so this still resolves to one transaction-bound client whether
  * the caller passed a real `DrizzleTransaction` (every `repo/image-sighting.ts`
  * / `repo/device.ts` call site) or the photo-import commit's own transaction
- * wrapper's `Database` handle (`repo/photo-import.ts`'s
- * `withPhotoImportTransaction`).
+ * wrapper's `Database` handle (`withTransactionDatabase`).
  */
 export async function deriveAndStoreImageCapture(
   tx: Database | DrizzleTransaction,

@@ -72,24 +72,31 @@ export const distinctSenderDomain = (address: string): string | null =>
 export const broadcastSender = (address: string): boolean =>
   GENERIC_SENDER_ADDRESSES.has(address.trim().toLowerCase());
 
-export const vendorWebsiteDomain = (website: string | null): string | null => {
+const parseVendorWebsite = (
+  website: string | null,
+): { hostname: string; pathname: string; domain: string } | null => {
   if (!website) return null;
   try {
     const url = new URL(website);
     if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-    return getDomain(url.hostname, { allowPrivateDomains: true });
+    const domain = getDomain(url.hostname, { allowPrivateDomains: true });
+    if (!domain) return null;
+    return { hostname: url.hostname, pathname: url.pathname, domain };
   } catch {
     return null;
   }
 };
 
+export const vendorWebsiteDomain = (website: string | null): string | null =>
+  parseVendorWebsite(website)?.domain ?? null;
+
 /** The domain a website is all of; a storefront page or host on it is not. */
 export const wholeSiteDomain = (website: string | null): string | null => {
-  const domain = vendorWebsiteDomain(website);
-  if (!website || !domain) return null;
-  const { hostname, pathname } = new URL(website);
-  return pathname === "/" && hostname.replace(/^www\./u, "") === domain
-    ? domain
+  const parsed = parseVendorWebsite(website);
+  if (!parsed) return null;
+  return parsed.pathname === "/" &&
+    parsed.hostname.replace(/^www\./u, "") === parsed.domain
+    ? parsed.domain
     : null;
 };
 

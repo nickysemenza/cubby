@@ -18,6 +18,7 @@ import type {
   TaskFilters,
 } from "@cubby/schemas/project";
 import type { PurchaseFilters } from "@cubby/schemas/purchase";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
 
 import { expenseScaffold } from "~/domains/expense/server/repo/lookup";
@@ -37,6 +38,8 @@ import type { RecipeFilters } from "~/domains/recipe/server/repo/internal-types"
 import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import { mockWhereDatabase, renderWhereSql } from "~/server/testing/mock-db";
 
+const dialect = new PgDialect();
+
 /**
  * Table-driven consolidation of the 14 per-entity `build<Entity>Where` test
  * files (B1). The "no filters -> defined base predicate" case that every one
@@ -47,7 +50,7 @@ import { mockWhereDatabase, renderWhereSql } from "~/server/testing/mock-db";
 
 describe("financialAccountScaffold.where", () => {
   const where = (filters: FinancialAccountFilters) =>
-    Promise.resolve(renderWhereSql(financialAccountScaffold.where(filters)));
+    renderWhereSql(financialAccountScaffold.where(filters));
 
   it.each([
     {
@@ -61,31 +64,29 @@ describe("financialAccountScaffold.where", () => {
       contains:
         'NOT COALESCE((jsonb_array_length("FinancialAccount"."sourceAliases") > 0), false)',
     },
-  ])("compiles $name from its declaration", async ({ filters, contains }) => {
-    expect(await where(filters)).toContain(contains);
+  ])("compiles $name from its declaration", ({ filters, contains }) => {
+    expect(where(filters)).toContain(contains);
   });
 });
 
 describe("financialTransactionScaffold.where", () => {
   const where = (filters: FinancialTransactionFilters) =>
-    Promise.resolve(
-      renderWhereSql(financialTransactionScaffold.where(filters)),
-    );
+    renderWhereSql(financialTransactionScaffold.where(filters));
 
-  it("filters purchases through live allocations, not the mirror column", async () => {
-    const rendered = await where({
+  it("filters purchases through live allocations, not the mirror column", () => {
+    const rendered = where({
       purchaseId: [parseShortcodeFor("purchase", "PUR-2345")],
     });
     expect(rendered).toContain('"FinancialTransactionAllocation"');
     expect(rendered).not.toContain('"FinancialTransaction"."purchaseId"');
-    expect(await where({ purchasePresenceFilter: "none" })).toMatch(
+    expect(where({ purchasePresenceFilter: "none" })).toMatch(
       /NOT EXISTS \(SELECT 1 FROM "FinancialTransaction"/,
     );
   });
 
-  it("resolves account codes inside the query", async () => {
+  it("resolves account codes inside the query", () => {
     expect(
-      await where({
+      where({
         accountId: [parseShortcodeFor("financialAccount", "FAC-2345")],
       }),
     ).toMatch(/"accountId" in \(select ref\."id" from "FinancialAccount" ref/i);
@@ -93,20 +94,23 @@ describe("financialTransactionScaffold.where", () => {
 });
 
 describe("imageScaffold.where", () => {
-  const where = async (filters: ImageListFilters) =>
-    renderWhereSql(
-      imageScaffold.where(filters, {
-        context: await imageScaffold.context(mockWhereDatabase(), {
-          filters,
-          readIntent: "count",
-        }),
-      }),
+  it("narrows by targetState through correlated PhotoRunImage rows", async () => {
+    const filters: ImageListFilters = { targetState: "pending" };
+    const context = await imageScaffold.context(mockWhereDatabase(), {
+      filters,
+      readIntent: "count",
+    });
+    const predicate = imageScaffold.where(filters, { context });
+    expect(predicate).toBeDefined();
+    const query = dialect.sqlToQuery(predicate!);
+    expect(query.sql).toMatch(
+      /exists\s*\(select 1 from "PhotoRunImage".*"imageId"\s*=\s*"Image"\."id"/is,
     );
-
-  it("narrows by targetState via a PhotoRunImage EXISTS clause", async () => {
-    const sqlText = await where({ targetState: "pending" });
-    expect(sqlText).toContain("PhotoRunImage");
-    expect(sqlText).toContain('"state"');
+    const stateParameter = query.sql.match(
+      /"state"\s*=\s*any\s*\(\$(\d+)/i,
+    )?.[1];
+    expect(stateParameter).toBeDefined();
+    expect(query.params[Number(stateParameter) - 1]).toBe('{"pending"}');
   });
 });
 
@@ -115,33 +119,38 @@ describe("ledgerPartyScaffold.where", () => {
   // shortcodes, and every filter field is optional, so the schema accepts
   // the partial set under test.
   const where = (filters: Partial<LedgerPartyFilters>) =>
-    Promise.resolve(
-      renderWhereSql(
-        ledgerPartyScaffold.where(ledgerPartyFiltersSchema.parse(filters)),
-      ),
+    renderWhereSql(
+      ledgerPartyScaffold.where(ledgerPartyFiltersSchema.parse(filters)),
     );
 
-  it("trims a whitespace-only search to no filter", async () => {
-    expect(await where({ search: "   " })).toBe(await where({}));
+  it("trims a whitespace-only search to no filter", () => {
+    expect(where({ search: "   " })).toBe(where({}));
   });
 });
 
 describe("purchaseScaffold.where", () => {
   const where = (filters: PurchaseFilters) =>
-    Promise.resolve(renderWhereSql(purchaseScaffold.where(filters)));
+    renderWhereSql(purchaseScaffold.where(filters));
 
-  it("resolves vendor codes against live vendors inside the query", async () => {
-    expect(
-      await where({ vendorId: [parseShortcodeFor("vendor", "VEN-2345")] }),
-    ).toMatch(/"vendorId" in \(select ref\."id" from "Vendor" ref/i);
+  it("resolves vendor codes against live vendors inside the query", () => {
+    const rendered = where({
+      vendorId: [parseShortcodeFor("vendor", "VEN-2345")],
+    });
+    expect(rendered).toMatch(
+      /"vendorId" in \(select ref\."id" from "Vendor" ref/i,
+    );
+    expect(rendered).toMatch(/"?ref"?\."deletedAt" is null/i);
   });
 
-  it("bounds the expense total of priced purchases only", async () => {
-    const predicate = await where({ expenseTotalMin: 100 });
-    expect(predicate).toMatch(
+  it("bounds the expense total of priced purchases only", () => {
+    const predicate = purchaseScaffold.where({ expenseTotalMin: 100 });
+    expect(predicate).toBeDefined();
+    const query = dialect.sqlToQuery(predicate!);
+    expect(query.sql).toMatch(
       /CASE WHEN prs\."expenseCount" > prs\."unpricedExpenseCount" THEN .* END/s,
     );
-    expect(predicate).toMatch(/CASE WHEN .* > .* THEN .* END.*>= \$\d+/s);
+    expect(query.sql).toMatch(/CASE WHEN .* > .* THEN .* END.*>= \$\d+/s);
+    expect(query.params).toContain(100);
   });
 
   it.each([
@@ -165,12 +174,12 @@ describe("purchaseScaffold.where", () => {
       filters: { financialReconciliation: "mismatch" as const },
       contains: "::text END = ANY(",
     },
-  ])("compiles $name from its declaration", async ({ filters, contains }) => {
-    expect(await where(filters)).toContain(contains);
+  ])("compiles $name from its declaration", ({ filters, contains }) => {
+    expect(where(filters)).toContain(contains);
   });
 
-  it("searches order id or label (declared stored)", async () => {
-    const rendered = await where({ search: "order" });
+  it("searches order id or label (declared stored)", () => {
+    const rendered = where({ search: "order" });
     expect(rendered).toContain('"orderId" ilike');
     expect(rendered).toContain('"displayLabel" ilike');
   });
@@ -232,30 +241,30 @@ describe("locationScaffold.where", () => {
 
 describe("recipeScaffold.where", () => {
   const where = (filters: RecipeFilters) =>
-    Promise.resolve(renderWhereSql(recipeScaffold.where(filters)));
+    renderWhereSql(recipeScaffold.where(filters));
 
-  it("resolves cookbook codes against live cookbooks inside the query", async () => {
-    const rendered = await where({
+  it("resolves cookbook codes against live cookbooks inside the query", () => {
+    const rendered = where({
       cookbookId: [parseShortcodeFor("cookbook", "CKB-2345")],
     });
     expect(rendered).toMatch(
       /"cookbookId" in \(select ref\."id" from "Cookbook" ref/i,
     );
     expect(rendered).toMatch(/"?ref"?\."deletedAt" is null/i);
-    expect(await where({ sourcePresenceFilter: "none" })).toMatch(
+    expect(where({ sourcePresenceFilter: "none" })).toMatch(
       /"cookbookId" is null or not/i,
     );
   });
 
-  it("drops sub-recipes with subRecipe=false", async () => {
-    const rendered = await where({ subRecipe: false });
+  it("drops sub-recipes with subRecipe=false", () => {
+    const rendered = where({ subRecipe: false });
     expect(rendered).toContain(
       'NOT COALESCE((COALESCE(("Recipe"."id" in (select "RecipeSectionIngredient"."subRecipeId"',
     );
   });
 
-  it("matches name or notes (declared stored text filter)", async () => {
-    const rendered = await where({ nameFilter: "soup" });
+  it("matches name or notes (declared stored text filter)", () => {
+    const rendered = where({ nameFilter: "soup" });
     expect(rendered).toContain('"name"');
     expect(rendered).toContain('"notes"');
   });
@@ -263,24 +272,22 @@ describe("recipeScaffold.where", () => {
 
 describe("productScaffold.where", () => {
   const where = (filters: ProductFilters) =>
-    Promise.resolve(renderWhereSql(productScaffold.where(filters)));
+    renderWhereSql(productScaffold.where(filters));
 
-  it("reads stored scalar presence filters", async () => {
-    expect(await where({ modelPresenceFilter: "has" })).toContain(
+  it("reads stored scalar presence filters", () => {
+    expect(where({ modelPresenceFilter: "has" })).toContain(
       '"model" is not null',
     );
-    expect(await where({ notesPresenceFilter: "none" })).toContain(
-      '"notes" is null',
-    );
+    expect(where({ notesPresenceFilter: "none" })).toContain('"notes" is null');
   });
 });
 
 describe("mealScaffold.where", () => {
   const where = (filters: MealFilters) =>
-    Promise.resolve(renderWhereSql(mealScaffold.where(filters)));
+    renderWhereSql(mealScaffold.where(filters));
 
-  it("recipeCostCoverage=true queries live MealRecipe and Recipe cost coverage", async () => {
-    const rendered = await where({ recipeCostCoverage: true });
+  it("recipeCostCoverage=true queries live MealRecipe and Recipe cost coverage", () => {
+    const rendered = where({ recipeCostCoverage: true });
     expect(rendered).toContain('"MealRecipe"');
     expect(rendered).toContain('"Recipe"');
     expect(rendered).not.toContain('"QualitySnapshot"');
@@ -306,14 +313,12 @@ describe("ingredientScaffold.where", () => {
   // shortcodes, and every filter field is optional, so the schema accepts
   // the partial set under test.
   const where = (filters: Partial<IngredientFilters>) =>
-    Promise.resolve(
-      renderWhereSql(
-        ingredientScaffold.where(ingredientFiltersSchema.parse(filters)),
-      ),
+    renderWhereSql(
+      ingredientScaffold.where(ingredientFiltersSchema.parse(filters)),
     );
 
-  it("matches the name or any alias", async () => {
-    const rendered = await where({ nameFilter: "scallion" });
+  it("matches the name or any alias", () => {
+    const rendered = where({ nameFilter: "scallion" });
     expect(rendered).toContain('"Ingredient"."name" ilike');
     expect(rendered).toContain('unnest("Ingredient"."aliases")');
   });
@@ -322,21 +327,32 @@ describe("ingredientScaffold.where", () => {
     {
       name: "productPresenceFilter",
       filters: { productPresenceFilter: "none" as const },
+      column: "liveProductCount",
     },
     {
       name: "recipePresenceFilter",
       filters: { recipePresenceFilter: "has" as const },
+      column: "appearsInRecipesCount",
     },
     {
       name: "ownRecipePresenceFilter",
       filters: { ownRecipePresenceFilter: "has" as const },
+      column: "ownRecipeCount",
     },
-    { name: "mappingGap", filters: { mappingGap: true } },
-  ])("compiles $name from its declared derived value", async ({ filters }) => {
-    const rendered = await where(filters);
-    expect(rendered).toContain('"IngredientReadSnapshot"');
-    expect(rendered).toMatch(/ELSE \(+"Ingredient"\."id" in \(select/);
-  });
+    {
+      name: "mappingGap",
+      filters: { mappingGap: true },
+      column: "hasCompleteProduct",
+    },
+  ])(
+    "compiles $name from its declared derived value",
+    ({ filters, column }) => {
+      const rendered = where(filters);
+      expect(rendered).toContain('"IngredientReadSnapshot"');
+      expect(rendered).toContain(`irs."${column}"`);
+      expect(rendered).toMatch(/ELSE \(+"Ingredient"\."id" in \(select/);
+    },
+  );
 });
 
 describe("expenseScaffold.prepareWhere", () => {

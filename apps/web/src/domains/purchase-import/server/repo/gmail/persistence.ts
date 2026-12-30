@@ -87,6 +87,7 @@ import {
 import { isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { writeGoogleOAuthTokens } from "~/server/lib/google-oauth";
+import { createLogger } from "~/server/observability/log";
 
 import { deferClassificationRefresh } from "./admitted-source";
 import {
@@ -135,6 +136,8 @@ const mailboxWhere = (input: GmailMailboxIdentity & { provider?: string }) =>
   );
 
 /** Compare-and-swap the complete coverage, including page tokens, under its row lock. */
+const log = createLogger("gmail-persistence");
+
 export async function checkpointMailboxCoverage(
   db: Database,
   input: GmailMailboxIdentity & {
@@ -325,16 +328,14 @@ export async function saveEmail(
         row.id,
       );
     // Routine routing and provider removal cannot resolve historical ownership.
-    const nextUpdatedAt =
-      unchanged && status === row.status ? row.updatedAt : new Date();
+    const updatedAt =
+      unchanged && status === row.status ? undefined : new Date();
     await writeEmailStateWhere(
       tx,
       {
         ...fields,
         status,
-        ...(unchanged && status === row.status
-          ? {}
-          : { updatedAt: nextUpdatedAt }),
+        updatedAt,
       },
       and(
         eq(emailTable.id, row.id),
@@ -355,7 +356,7 @@ export async function saveEmail(
           ...(fields.orderMailId !== undefined
             ? { orderMailId: fields.orderMailId }
             : {}),
-          updatedAt: nextUpdatedAt,
+          updatedAt: updatedAt ?? row.updatedAt,
         };
   });
 }
@@ -439,9 +440,9 @@ export async function saveMailboxMetadata(
       fields.labelIds.some((label, index) => label !== row.labelIds?.[index]);
     const changed =
       labelsChanged ||
-      (
-        ["orderMailId", "historyId", "executionPolicy", "searchOrigin"] as const
-      ).some((key) => fields[key] !== row[key]) ||
+      (["historyId", "executionPolicy", "searchOrigin"] as const).some(
+        (key) => fields[key] !== row[key],
+      ) ||
       fields.searchExpiresAt?.getTime() !== row.searchExpiresAt?.getTime();
     const nextUpdatedAt = changed ? new Date() : row.updatedAt;
     if (changed)
@@ -462,7 +463,6 @@ function mailboxMetadataFields(
   row: typeof emailTable.$inferSelect,
 ) {
   return {
-    orderMailId: row.orderMailId,
     historyId: input.mail.historyId ?? row.historyId,
     labelIds: [...input.mail.labelIds],
     executionPolicy: input.executionPolicy,
@@ -486,8 +486,8 @@ async function isUnrelatedOriginalProtected(
     mailboxId: input.mailboxId,
     messageId: input.messageId,
   });
-  if (!original) return false;
-  if (await mailSourceIdentityBlocked(getDb(db), original)) return true;
+  if (original && (await mailSourceIdentityBlocked(getDb(db), original)))
+    return true;
   return hasAcceptedEmailAssociation(db, input);
 }
 
@@ -633,6 +633,18 @@ async function disposeOriginal(
   });
 }
 
+/** Only a durable pending key that is no longer live may be deleted. */
+async function deleteRetiredUpload(
+  storage: Pick<OrderMailContentStorage, "delete">,
+  key: string,
+  pending: { key: string | null } | undefined,
+  clearReceipt: () => PromiseLike<unknown>,
+) {
+  if (!pending || pending.key === key) return;
+  await storage.delete(key);
+  await clearReceipt();
+}
+
 /** Only the exact retired content upload is disposable; its durable receipt survives errors/crashes. */
 export async function deleteRetiredContentKey(
   db: Database,
@@ -649,14 +661,14 @@ export async function deleteRetiredContentKey(
       ),
     )
     .limit(1);
-  if (!pending || pending.key === retired.key) return;
-  await storage.delete(retired.key);
-  await getDb(db)
-    .update(orderMail)
-    .set({
-      pendingDeleteKeys: sql`array_remove(${orderMail.pendingDeleteKeys}, ${retired.key})`,
-    })
-    .where(eq(orderMail.id, retired.id));
+  await deleteRetiredUpload(storage, retired.key, pending, () =>
+    getDb(db)
+      .update(orderMail)
+      .set({
+        pendingDeleteKeys: sql`array_remove(${orderMail.pendingDeleteKeys}, ${retired.key})`,
+      })
+      .where(eq(orderMail.id, retired.id)),
+  );
 }
 
 /** Only the exact retired upload is disposable; its durable receipt survives errors/crashes. */
@@ -677,14 +689,14 @@ async function deleteRetiredAttachmentKey(
       ),
     )
     .limit(1);
-  if (!pending || pending.key === retired.key) return;
-  await storage.delete(retired.key);
-  await getDb(db)
-    .update(orderMailAttachment)
-    .set({
-      pendingDeleteKeys: sql`array_remove(${orderMailAttachment.pendingDeleteKeys}, ${retired.key})`,
-    })
-    .where(eq(orderMailAttachment.id, retired.id));
+  await deleteRetiredUpload(storage, retired.key, pending, () =>
+    getDb(db)
+      .update(orderMailAttachment)
+      .set({
+        pendingDeleteKeys: sql`array_remove(${orderMailAttachment.pendingDeleteKeys}, ${retired.key})`,
+      })
+      .where(eq(orderMailAttachment.id, retired.id)),
+  );
 }
 
 const ORIGINAL_DISPOSAL_PAGE_SIZE = 50;
@@ -885,19 +897,6 @@ export async function disposeUnrelatedOriginalsPage(
   };
 }
 
-/**
- * Durable retry for disposal: an unrelated Email whose original
- * survived (disposal failed after its disposition committed) is disposed of
- * again; a protected original is kept, as at resolve time.
- */
-export async function disposeUnrelatedOriginals(
-  db: Database,
-  storage: OrderMailAttachmentStorage,
-  limit = ORIGINAL_DISPOSAL_PAGE_SIZE,
-) {
-  return (await disposeUnrelatedOriginalsPage(db, storage, { limit })).cleared;
-}
-
 /** Paged expiry disposal for abandoned member-search caches; assigned import evidence stays frozen. */
 export async function disposeExpiredSearchOriginalsPage(
   db: Database,
@@ -938,7 +937,6 @@ export async function disposeExpiredSearchOriginalsPage(
           "classification_only",
           candidate,
         )) ||
-        (await hasAcceptedEmailAssociation(db, candidate)) ||
         (await isUnrelatedOriginalProtected(db, candidate))
       )
         continue;
@@ -1027,6 +1025,20 @@ export type PreparedOrderMailContent =
     };
 
 /** Stage `OrderMail` content bytes in R2 before source publication; reservation fences cleaner during PUT. */
+async function discardOwnedMailContentUpload(
+  db: Database,
+  key: string,
+  storage: OrderMailContentStorage,
+) {
+  try {
+    await discardMailContentUpload(db, key, storage);
+  } catch (error) {
+    log.warn("Gmail content upload cleanup will retry during maintenance", {
+      error: describeErrorCauses(error),
+    });
+  }
+}
+
 export async function prepareOrderMailContent(
   db: Database,
   input: {
@@ -1085,11 +1097,7 @@ export async function prepareOrderMailContent(
       headers: compactOrderMailHeaders(parsedContent.headers),
     };
   } catch (error) {
-    try {
-      await discardMailContentUpload(db, key, storage);
-    } catch {
-      // SILENT: abandoned reservation will be reaped by maintenance cleanup.
-    }
+    await discardOwnedMailContentUpload(db, key, storage);
     throw error;
   }
 }
@@ -1128,8 +1136,6 @@ export const upsertOrderMail = async (
         .select({
           id: emailTable.id,
           orderMailId: emailTable.orderMailId,
-          mailboxId: emailTable.mailboxId,
-          messageId: emailTable.messageId,
         })
         .from(emailTable)
         .where(
@@ -1185,17 +1191,18 @@ export const upsertOrderMail = async (
         );
       }
       await lockMailContentUpload(tx, staged.key);
+      const contentFields = {
+        contentObjectKey: staged.key,
+        hasRetainedText: staged.hasRetainedText,
+        hasRetainedBody: staged.hasRetainedBody,
+        headers: staged.headers,
+      };
       let id: string;
-      if (sameChecksum && needsRestore && existing) {
+      if (needsRestore) {
         id = existing.id;
         await tx
           .update(orderMail)
-          .set({
-            contentObjectKey: staged.key,
-            hasRetainedText: staged.hasRetainedText,
-            hasRetainedBody: staged.hasRetainedBody,
-            headers: staged.headers,
-          })
+          .set(contentFields)
           .where(eq(orderMail.id, existing.id));
         await finalizeMailContentUpload(tx, staged.key);
       } else {
@@ -1206,10 +1213,7 @@ export const upsertOrderMail = async (
             id,
             ledgerPartyId: ownerId,
             rawChecksum,
-            contentObjectKey: staged.key,
-            hasRetainedText: staged.hasRetainedText,
-            hasRetainedBody: staged.hasRetainedBody,
-            headers: staged.headers,
+            ...contentFields,
           })
           .returning({ id: orderMail.id });
         if (!inserted.some((fact) => fact.id === id))
@@ -1218,8 +1222,8 @@ export const upsertOrderMail = async (
         await assertMailSourceIdentityReady(tx, {
           id,
           ledgerPartyId: ownerId,
-          mailboxId: email.mailboxId,
-          messageId: email.messageId,
+          mailboxId: mail.mailboxId,
+          messageId: mail.messageId,
         });
       }
       await tx
@@ -1231,9 +1235,7 @@ export const upsertOrderMail = async (
     });
   } finally {
     if (ownedUploadKey) {
-      await discardMailContentUpload(db, ownedUploadKey, contentStorage).catch(
-        () => undefined,
-      );
+      await discardOwnedMailContentUpload(db, ownedUploadKey, contentStorage);
     }
   }
 };

@@ -201,15 +201,8 @@ export function availableSpendingMinor(
   );
 }
 
-export type AuthoritativeCapacityGraph = {
-  purchaseDate?: string | null;
-  statedTotalMinor?: bigint | null;
-  sourceCurrency?: string | null;
-  sourceStatedTotalMinor?: number | null;
-  lines: readonly (CapacityRead["lines"][number] & {
-    offsetsExpenseId: string | null;
-  })[];
-  settlements: CapacityRead["settlements"];
+export type AuthoritativeCapacityGraph = Omit<CapacityRead, "lines"> & {
+  lines: readonly (CapacityLine & { offsetsExpenseId: string | null })[];
 };
 
 export type AuthoritativeOrderCapacity = {
@@ -265,10 +258,7 @@ export function computeAuthoritativeOrderCapacity(
     (sum, line) => sum + (line.costMinor ?? 0n),
     0n,
   );
-  if (incurredTotal <= 0n) return null;
-
   const settled = incurredTotal - remaining;
-  if (settled < 0n) return null;
 
   return {
     orderTotalMinor: Number(incurredTotal),

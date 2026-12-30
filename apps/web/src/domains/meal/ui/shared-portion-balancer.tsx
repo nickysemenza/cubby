@@ -34,8 +34,13 @@ import {
   computeDiaryPersonBudget,
   type DiaryPersonBudget,
 } from "./diary-model";
+import { preparationFoodAmountSource } from "./food-amount-editor";
 import { BudgetImpactValue, SpokenMeasure } from "./meal-contributions";
-import { amountRange, mealEstimateText } from "./meal-measurement";
+import {
+  amountRange,
+  MEAL_MEASURES,
+  mealEstimateText,
+} from "./meal-measurement";
 import {
   planPortions,
   portionDrafts,
@@ -60,14 +65,9 @@ export type DiaryPreparationTarget = {
 type BalancerProps = DiaryPreparationTarget & {
   budgets: readonly DiaryPersonBudget[];
   onClose: () => void;
-  onOpenFullSheet?: () => void;
 };
 
-export function SharedPortionBalancer({
-  open,
-  ...props
-}: BalancerProps & { open: boolean }) {
-  if (!open) return null;
+export function SharedPortionBalancer(props: BalancerProps) {
   const { targetMealId, targetSlot, mealRecipeId } = props;
   return (
     <SharedPortionBalancerContent
@@ -84,14 +84,30 @@ const leftoverText = (value: number, unit: "g" | "serving") =>
 
 function invalidPortions(
   previews: readonly { raw: string; value: number }[],
-  sharedGramsText: string,
+  sharedGrams: number,
 ) {
   return (
     previews.some(
       ({ raw, value }) => raw !== "" && value === 0 && Number(raw) !== 0,
     ) ||
-    !Number.isInteger(Number(sharedGramsText)) ||
-    Number(sharedGramsText) < 0
+    !Number.isInteger(sharedGrams) ||
+    sharedGrams < 0
+  );
+}
+
+function CaloriesProteinSummary({
+  nutrition,
+  className,
+}: {
+  nutrition: MealRecipePreparationOut["totals"]["nutrition"];
+  className: string;
+}) {
+  return (
+    <span className={className}>
+      <SpokenMeasure {...mealEstimateText(nutrition.kcal, "kcal", "kcal")} />
+      {" · Protein "}
+      <SpokenMeasure {...mealEstimateText(nutrition.protein, "macro", "g")} />
+    </span>
   );
 }
 
@@ -241,7 +257,6 @@ function SharedPortionBalancerContent({
   mealRecipeId,
   budgets,
   onClose,
-  onOpenFullSheet,
 }: BalancerProps) {
   const invalidate = useInvalidateMeals();
   const prepQuery = useQuery(
@@ -264,6 +279,7 @@ function SharedPortionBalancerContent({
   const sharedGramsText =
     sharedGramsEdit ??
     (preparation?.sharedGrams ? String(preparation.sharedGrams) : "");
+  const sharedGrams = Number(sharedGramsText);
   const [initialized, setInitialized] = useState(false);
   // Until someone edits, the fields follow the suggested fit.
   const [suggesting, setSuggesting] = useState(false);
@@ -328,12 +344,12 @@ function SharedPortionBalancerContent({
             portionSupply(preparation, {
               targetMealId,
               eaterIds,
-              sharedGrams: Number(sharedGramsText),
+              sharedGrams,
             }),
             baseBudgets,
           )
         : null,
-    [preparation, targetMealId, eaterIds, sharedGramsText, baseBudgets],
+    [preparation, targetMealId, eaterIds, sharedGrams, baseBudgets],
   );
   const fit = useMemo(
     () => (request ? planPortions(request, "fit_budgets") : null),
@@ -354,15 +370,7 @@ function SharedPortionBalancerContent({
       const calc = valid
         ? calculateFoodAmount(
             { value: parsed, unit: defaultUnit },
-            {
-              kind: "recipe",
-              batch: preparation.totals,
-              yieldBasis: preparation.yieldBasis,
-              recipeYield: preparation.recipeYield,
-              servings: preparation.recipeServings,
-              servingsUpper: preparation.recipeServingsUpper,
-              scale: preparation.scale,
-            },
+            preparationFoodAmountSource(preparation),
           )
         : null;
       const impact = computeBudgetImpact(
@@ -409,7 +417,7 @@ function SharedPortionBalancerContent({
     if (plan.status === "planned")
       editPortions(portionDrafts(plan, baseBudgets));
   };
-  const invalidDraft = invalidPortions(previews, sharedGramsText);
+  const invalidDraft = invalidPortions(previews, sharedGrams);
   const canSave =
     initialized &&
     preparation != null &&
@@ -421,7 +429,7 @@ function SharedPortionBalancerContent({
     const input = {
       mealRecipeId: preparation.mealRecipeId,
       ...(preparation.preparedHere && sharedGramsEdit !== undefined
-        ? { sharedGrams: Number(sharedGramsEdit) }
+        ? { sharedGrams }
         : {}),
     };
     if (targetSlot) {
@@ -484,21 +492,6 @@ function SharedPortionBalancerContent({
         disabled: !canSave,
         onClick: handleSubmit,
       }}
-      footer={
-        onOpenFullSheet ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              onClose();
-              onOpenFullSheet();
-            }}
-          >
-            Yield & containers
-          </Button>
-        ) : undefined
-      }
     >
       {prepQuery.isLoading ? (
         <LoadingLine label="Loading recipe preparation…" />
@@ -534,23 +527,10 @@ function SharedPortionBalancerContent({
               <span className="font-medium text-foreground-strong">
                 Batch ({formatCount(preparation.scale, 2)}×)
               </span>
-              <span className="font-mono text-muted-foreground tabular-nums">
-                <SpokenMeasure
-                  {...mealEstimateText(
-                    preparation.totals.nutrition.kcal,
-                    "kcal",
-                    "kcal",
-                  )}
-                />
-                {" · Protein "}
-                <SpokenMeasure
-                  {...mealEstimateText(
-                    preparation.totals.nutrition.protein,
-                    "macro",
-                    "g",
-                  )}
-                />
-              </span>
+              <CaloriesProteinSummary
+                nutrition={preparation.totals.nutrition}
+                className="font-mono text-muted-foreground tabular-nums"
+              />
               {batchGrams != null ? (
                 <Badge variant="secondary" size="xs">
                   <SpokenMeasure
@@ -598,23 +578,10 @@ function SharedPortionBalancerContent({
                         {row.eater.name}
                       </span>
                       {row.calc ? (
-                        <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                          <SpokenMeasure
-                            {...mealEstimateText(
-                              row.calc.totals.nutrition.kcal,
-                              "kcal",
-                              "kcal",
-                            )}
-                          />
-                          {" · Protein "}
-                          <SpokenMeasure
-                            {...mealEstimateText(
-                              row.calc.totals.nutrition.protein,
-                              "macro",
-                              "g",
-                            )}
-                          />
-                        </span>
+                        <CaloriesProteinSummary
+                          nutrition={row.calc.totals.nutrition}
+                          className="font-mono text-xs text-muted-foreground tabular-nums"
+                        />
                       ) : (
                         <span className="text-2xs text-muted-foreground">
                           Not eating
@@ -675,28 +642,19 @@ function SharedPortionBalancerContent({
                       flush
                       className="grid grid-cols-2 gap-2 p-2 text-2xs"
                     >
-                      <div>
-                        <div className="text-muted-foreground">
-                          After · Calories
+                      {(["kcal", "protein"] as const).map((nutrient) => (
+                        <div key={nutrient}>
+                          <div className="text-muted-foreground">
+                            After · {MEAL_MEASURES[nutrient].label}
+                          </div>
+                          <div className="font-mono font-medium tabular-nums">
+                            <BudgetImpactValue
+                              value={row.impact[nutrient]}
+                              nutrient={nutrient}
+                            />
+                          </div>
                         </div>
-                        <div className="font-mono font-medium tabular-nums">
-                          <BudgetImpactValue
-                            value={row.impact.kcal}
-                            nutrient="kcal"
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-muted-foreground">
-                          After · Protein
-                        </div>
-                        <div className="font-mono font-medium tabular-nums">
-                          <BudgetImpactValue
-                            value={row.impact.protein}
-                            nutrient="protein"
-                          />
-                        </div>
-                      </div>
+                      ))}
                     </Panel>
                   </Stack>
                 </Panel>

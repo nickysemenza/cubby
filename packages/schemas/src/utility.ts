@@ -94,12 +94,9 @@ const utilityBillSchema = z
       .describe("The payment's Purchase; null until it is booked."),
     lines: z.array(utilityBillLineSchema).min(1).max(4),
   })
-  .refine(
-    (bill) =>
-      new Set(bill.lines.map((line) => line.service)).size ===
-      bill.lines.length,
-    { message: "Each service has one line" },
-  )
+  .refine((bill) => hasNoRepeats(bill.lines.map((line) => line.service)), {
+    message: "Each service has one line",
+  })
   .refine(
     (bill) =>
       bill.lines.reduce(

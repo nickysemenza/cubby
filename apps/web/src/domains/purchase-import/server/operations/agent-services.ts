@@ -233,7 +233,6 @@ export function wakeWaitingDispatch(
     await startOrResumeRunActor({
       runId: current.id,
       purpose: parsedPurpose.data,
-      preferStart: true,
       reason,
     });
     if (options.memberRequested)
@@ -942,11 +941,6 @@ export function runServicesFor(
             const { stopRunForReview } = await import("./run-review");
             return stopRunForReview(db, {
               runId,
-              operationId: payload.operationId,
-              kind:
-                payload.reason === "navigation_ambiguity"
-                  ? "expected_order_not_found"
-                  : "other",
               summary: payload.detail ?? payload.reason.replaceAll("_", " "),
               dispatchEventId: scope.public.dispatchEventId,
             });

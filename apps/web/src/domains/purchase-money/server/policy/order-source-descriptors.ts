@@ -9,32 +9,25 @@ type OrderSourceDescriptor = {
     | "itemized_complete"
     | "itemized_lump_adjustment"
     | "aggregate_only";
-  purchaserProofBasis:
-    | "direct_mail"
-    | "authenticated_aggregator_account"
-    | "member_decision_only";
   shipmentTrust: { requiresEmbeddedLink: boolean; allowsRunCapture: boolean };
-  paymentProcessorHint: string | null;
 };
 
 const memberSource = {
   authorityTier: "itemized_complete",
-  purchaserProofBasis: "member_decision_only",
+
   shipmentTrust: { requiresEmbeddedLink: true, allowsRunCapture: false },
-  paymentProcessorHint: null,
 } as const;
 const mailSource = {
   ...memberSource,
-  purchaserProofBasis: "direct_mail",
+
   shipmentTrust: { requiresEmbeddedLink: true, allowsRunCapture: true },
 } as const;
 
 export const ORDER_SOURCE_DESCRIPTORS = {
   shop_order: {
     authorityTier: "itemized_lump_adjustment",
-    purchaserProofBasis: "authenticated_aggregator_account",
+
     shipmentTrust: { requiresEmbeddedLink: false, allowsRunCapture: true },
-    paymentProcessorHint: "shopify",
   },
   browser_order: memberSource,
   receipt_photo: memberSource,
@@ -99,20 +92,18 @@ export function canRefineOrderPrincipals(
   const keyOf = (line: PrincipalRefinementLine) =>
     `${line.title.trim().toLowerCase()}\u0000${line.quantity ?? 1}`;
 
-  const coarserByKey = new Map<string, (bigint | null)[]>();
-  for (const line of coarserPrincipals) {
-    const key = keyOf(line);
-    const list = coarserByKey.get(key) ?? [];
-    list.push(line.amountMinor);
-    coarserByKey.set(key, list);
-  }
-  const refinedByKey = new Map<string, (bigint | null)[]>();
-  for (const line of refinedPrincipals) {
-    const key = keyOf(line);
-    const list = refinedByKey.get(key) ?? [];
-    list.push(line.amountMinor);
-    refinedByKey.set(key, list);
-  }
+  const principalAmountsByKey = (lines: PrincipalRefinementLine[]) => {
+    const amountsByKey = new Map<string, (bigint | null)[]>();
+    for (const line of lines) {
+      const key = keyOf(line);
+      const amounts = amountsByKey.get(key) ?? [];
+      amounts.push(line.amountMinor);
+      amountsByKey.set(key, amounts);
+    }
+    return amountsByKey;
+  };
+  const coarserByKey = principalAmountsByKey(coarserPrincipals);
+  const refinedByKey = principalAmountsByKey(refinedPrincipals);
   if (coarserByKey.size !== refinedByKey.size) return false;
 
   for (const [key, coarserAmounts] of coarserByKey) {
@@ -125,13 +116,11 @@ export function canRefineOrderPrincipals(
     const knownCoarser = coarserAmounts.filter(
       (amount): amount is bigint => amount !== null,
     );
-    const nullCoarserCount = coarserAmounts.length - knownCoarser.length;
     for (const amount of knownCoarser) {
       const idx = remaining.indexOf(amount);
       if (idx === -1) return false;
       remaining.splice(idx, 1);
     }
-    if (remaining.length !== nullCoarserCount) return false;
     // Null coarser lines may stay null or upgrade to a known price (any
     // remaining value is allowed; known-to-null was already rejected above).
   }

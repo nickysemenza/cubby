@@ -2,7 +2,7 @@ import { type FinancialAccountSourceAlias } from "@cubby/schemas/financial-accou
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { testShortcode } from "@cubby/schemas/testing";
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -34,6 +34,7 @@ import {
   readVendorById,
 } from "~/domains/vendor/server/repo/vendor";
 import { getDb } from "~/server/db/helpers/core";
+import { auditLog } from "~/server/db/schema";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { deleteThroughKernel } from "~/server/testing/entity-kernel";
 
@@ -103,6 +104,27 @@ describe("financial repositories — critical invariants", () => {
         reason: "FINANCIAL_ACCOUNT_SOURCE_ALIAS_CONFLICT",
       },
     });
+  });
+
+  it("writes one detailed create audit for a direct transaction", async () => {
+    const account = await createRepoEntity(ctx, "financialAccount");
+    const transaction = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: account.output.id,
+      amount: 10,
+      kind: "purchase",
+    });
+    const audits = await getDb(ctx.db)
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityId, transaction.entityId),
+          eq(auditLog.action, "create"),
+        ),
+      );
+
+    expect(audits).toHaveLength(1);
+    expect(audits[0]?.changes).toMatchObject({ kind: { to: "purchase" } });
   });
 
   it("serializes concurrent transaction source-reference claims", async () => {
@@ -363,8 +385,6 @@ describe("financial repositories — critical invariants", () => {
       await createFinancialAccount(ctx.db, account("Reconcile Visa"), ctx.actor)
     ).output;
     const vendorId = await findOrCreateVendor(ctx.db, "Reconcile Vendor");
-    const { readVendorById } =
-      await import("~/domains/vendor/server/repo/vendor");
     const vendor = await readVendorById(ctx.db, vendorId);
     const p1 = (
       await createRepoEntity(ctx, "purchase", {
@@ -449,6 +469,7 @@ describe("financial repositories — critical invariants", () => {
       ctx.actor,
     );
     expect(split.output.purchaseId).toBeNull();
+    expect(split.output.purchasePresence).toBe(true);
     expect(await unmatched()).toEqual({ count: 1, netCents: -215 });
     await updateFinancialTransaction(
       ctx.db,
@@ -477,14 +498,15 @@ describe("financial repositories — critical invariants", () => {
     ]);
     await deletePurchases(ctx.db, [p1.id], ctx.actor);
     expect(await unmatched()).toEqual({ count: 2, netCents: 785 });
-    const txs = await (
-      await import("./financial-transaction")
-    ).financialTransactionScaffold.read(ctx.db, {
+    const txs = await financialTransactionScaffold.read(ctx.db, {
       filters: { purchasePresenceFilter: "none" },
       sorts: [],
       pagination: { pageIndex: 0, pageSize: 100 },
     });
-    expect(txs.data.some((row) => row.purchaseId === null)).toBe(true);
+    expect(
+      txs.data.find((row) => row.id === transaction.output.id)
+        ?.purchasePresence,
+    ).toBe(false);
   });
 
   it("reports unknown, pending, and mismatch in cents while excluding void and deleted evidence", async () => {

@@ -15,6 +15,8 @@ import {
 } from "@cubby/schemas/product-color";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 
+import { sumStockQuantities } from "./stock-quantity";
+
 const UNKNOWN = "@unknown";
 const ALL = "@all";
 
@@ -38,7 +40,7 @@ function tally(tally: Tally, unit: string, quantity: number) {
     tally.unit = "";
     tally.quantity = 0;
   } else {
-    tally.quantity += quantity;
+    tally.quantity = sumStockQuantities(tally.quantity, quantity);
   }
 }
 
@@ -84,7 +86,7 @@ export function selectInventoryShelfRows<Row extends FacetItem>(
     const tags = new Map<string, number>();
     for (const group of row.groups) {
       for (const tag of new Set(group.tags))
-        tags.set(tag, (tags.get(tag) ?? 0) + group.quantity);
+        tags.set(tag, sumStockQuantities(tags.get(tag) ?? 0, group.quantity));
     }
     const options: Record<(typeof facetSpecs)[number]["field"], ChoiceValue[]> =
       {
@@ -175,17 +177,20 @@ export function selectInventoryShelfRows<Row extends FacetItem>(
       ] as const;
     },
   );
+  const byKey = Object.fromEntries(choices) as Record<
+    (typeof facetSpecs)[number]["key"],
+    Choice[]
+  >;
   return {
     rows: matching,
     count: total.count,
     quantity: total.quantity,
     facets: {
-      makers: [],
-      colors: [],
-      types: [],
-      tags: [],
-      categories: [],
-      ...Object.fromEntries(choices),
+      makers: byKey.makers,
+      colors: byKey.colors,
+      types: byKey.types,
+      tags: byKey.tags,
+      categories: byKey.categories,
     },
     choices: {
       colors: [...productColorFamily.options],
@@ -307,6 +312,13 @@ export type InventoryShelfDescriptorDecisions = {
   type: boolean;
 };
 
+export function inventoryShelfSearchIdentity(text: string | undefined) {
+  const code = text ? parseShortcode(text) : null;
+  return code?.type === "inventory" || code?.type === "product"
+    ? code.shortcode
+    : null;
+}
+
 type ShelfFallback = Partial<
   Pick<SearchableItem, "colorFamily" | "secondaryColorFamily" | "type">
 >;
@@ -323,11 +335,7 @@ const decidesColor = (
 
 export function inventoryShelfTextFilter(text: string | undefined) {
   const query = normalizedWords(text ?? "");
-  const code = text ? parseShortcode(text) : null;
-  const identity =
-    code?.type === "inventory" || code?.type === "product"
-      ? code.shortcode
-      : null;
+  const identity = inventoryShelfSearchIdentity(text);
   return (
     row: SearchableItem,
     decisions?: InventoryShelfDescriptorDecisions,
@@ -401,10 +409,7 @@ export function inventoryShelfTextFilter(text: string | undefined) {
         if (!indexed.some((token) => token.startsWith(term))) return false;
         continue;
       }
-      if (sizes.includes(term)) continue;
-
-      // An isolated letter must match a real size. Initials can also join
-      // into a maker name, a model code or a garment term such as T-shirt.
+      // Try joined initials before treating an isolated letter as a size.
       let end = start + 1;
       while (end < query.length && singleLetter.test(query[end]!)) end++;
       const joined = query.slice(start, end + 1).join("");
@@ -412,13 +417,15 @@ export function inventoryShelfTextFilter(text: string | undefined) {
         typesWithInitials.some((key) => key.startsWith(joined)) &&
         indexed.some((token) => token.startsWith(joined));
       if (
-        joined.length < 2 ||
-        (!knownType &&
-          !makers.some((key) => key.startsWith(joined)) &&
-          !identifierKeys.some((key) => key.startsWith(joined)))
-      )
+        joined.length >= 2 &&
+        (knownType ||
+          makers.some((key) => key.startsWith(joined)) ||
+          identifierKeys.some((key) => key.startsWith(joined)))
+      ) {
+        start = end;
+      } else if (!sizes.includes(term)) {
         return false;
-      start = end;
+      }
     }
     return true;
   };

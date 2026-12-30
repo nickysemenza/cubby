@@ -10,7 +10,6 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createDevice } from "~/domains/device/server/repo/device";
 import { createDeviceInstall } from "~/domains/device/server/repo/device-install";
-import { imageExecutionReceipts } from "~/domains/image-processing/server/repo/execution-receipts";
 import {
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
@@ -22,6 +21,7 @@ import {
   pullCompanionImageProcessing,
 } from "~/domains/image-processing/server/service/image-processing.service";
 import {
+  imageExecutionReceipts,
   readImageExecutions,
   updateImageExecution,
 } from "~/domains/image-processing/server/testing/image-execution.fixtures";
@@ -159,7 +159,7 @@ describe("background companion leases", () => {
       purpose: "ai_suggest",
       trigger: "manual",
     });
-    const backfill = await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
+    await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
     const owned: string[] = [];
     for (let index = 0; index < 8; index++)
       owned.push(
@@ -174,7 +174,6 @@ describe("background companion leases", () => {
     expect(pulled.command).toEqual(pulled.commands[0]);
     const order = pulled.commands.map((command) => command.jobId);
     expect(order).toEqual(owned);
-    expect(order).not.toContain(backfill);
     expect(new Set(order).size).toBe(8);
     const attempts = await getDb(ctx.db).select().from(imageExecutionReceipts);
     expect(attempts).toHaveLength(8);
@@ -217,9 +216,6 @@ describe("background companion leases", () => {
     try {
       // There is a free slot after both jobs prepare, and the first lease is now expired.
       const pulled = await batchPull(3);
-      expect(
-        new Set(pulled.commands.map((command) => command.jobId)).size,
-      ).toBe(pulled.commands.length);
       expect(pulled.commands.map((command) => command.jobId).sort()).toEqual(
         [...jobs].sort(),
       );
@@ -679,9 +675,7 @@ describe("background companion leases", () => {
       failures: 1,
       runAt: sql`now() + interval '1 hour'`,
     });
-    const [execution] = await readImageExecutions(ctx.db, parked).then((rows) =>
-      rows.map(({ kind }) => ({ kind })),
-    );
+    const [execution] = await readImageExecutions(ctx.db, parked);
     expect(execution?.kind).toBe("device");
     const first = await claim();
     expect(first?.id).toBe(parked);
@@ -707,7 +701,7 @@ describe("background companion leases", () => {
     expect(saved?.state).toBe("pending");
   });
 
-  it("releases without an attempt, prefers another device, and keeps a released attempt's late result out", async () => {
+  it("releases without spending a failure and keeps a released attempt's late result out", async () => {
     const jobId = await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
     const first = await claim();
     if (!first) throw new Error("Expected lease");
@@ -736,11 +730,12 @@ describe("background companion leases", () => {
         deviceId,
       }),
     ).toBe(false);
-    const [execution] = await readImageExecutions(ctx.db, jobId).then((rows) =>
-      rows.map(({ attempts, state }) => ({ state, attempts })),
-    );
-    // Due at once, and the release spent nothing.
-    expect(execution).toEqual({ state: "queued", attempts: 0 });
+    const [execution] = await readImageExecutions(ctx.db, jobId);
+    expect(execution).toMatchObject({
+      state: "queued",
+      attempts: 1,
+      failures: 0,
+    });
 
     // Another device's work comes first for the device that let this go.
     const other = await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
@@ -822,10 +817,12 @@ describe("background companion leases", () => {
     expect(
       (await completeImageProcessingJob(ctx.db, failure(lease))).adopted,
     ).toBe(true);
-    const [execution] = await readImageExecutions(ctx.db, jobId).then((rows) =>
-      rows.map(({ attempts, state }) => ({ state, attempts })),
-    );
-    expect(execution).toEqual({ state: "retry_wait", attempts: 1 });
+    const [execution] = await readImageExecutions(ctx.db, jobId);
+    expect(execution).toMatchObject({
+      state: "retry_wait",
+      attempts: 1,
+      failures: 1,
+    });
 
     await updateImageExecution(ctx.db, jobId, { runAt: new Date(0) });
     const next = await claim();

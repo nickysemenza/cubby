@@ -3,6 +3,10 @@ import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import type { FieldResolution } from "@cubby/schemas/field-resolution";
 import {
+  financialTransactionItemization,
+  type FinancialTransactionItemization,
+} from "@cubby/schemas/financial-transaction-fields";
+import {
   spendingCategorySummaryLabels,
   spendingCategorySummarySchema,
 } from "@cubby/schemas/spending-classification";
@@ -92,7 +96,7 @@ const itemizationInterpretations = {
       "Open the purchase and review all of its confirmed settlement allocations together.",
     ],
   },
-} satisfies Record<string, InterpretationCopy>;
+} satisfies Record<FinancialTransactionItemization, InterpretationCopy>;
 
 function declaredInterpretation(
   field: ExplainedField,
@@ -100,9 +104,7 @@ function declaredInterpretation(
 ): InterpretationCopy | null {
   if (field.explanation?.ruleId !== "financial-transaction.itemization")
     return null;
-  const state = z
-    .enum(["bare", "lump", "itemized_match", "itemized_mismatch", "shared"])
-    .safeParse(value);
+  const state = financialTransactionItemization.safeParse(value);
   return state.success ? itemizationInterpretations[state.data] : null;
 }
 

@@ -25,7 +25,6 @@ describe("recurring integrity detectors", () => {
 
     for (const [key, diagnostic] of expected) {
       const def = definitions.find((entry) => entry.key === key);
-      expect(def).toBeDefined();
       expect(def?.executionLane).toBe("fast");
       expect(def?.source).toMatchObject({ kind: "derived", diagnostic });
       expect(diagnosticModules.has(diagnostic)).toBe(true);

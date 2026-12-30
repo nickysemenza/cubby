@@ -52,8 +52,6 @@ const amount = <const K extends string>(
     ...(display ? { display } : {}),
   });
 
-const deliveryStatusOptions = [...SHOP_DELIVERY_STATUS_OPTIONS];
-
 const { definition, readSchemas } = defineEntityModel({
   key: "shopOrder",
   names: { singular: "Shop order", plural: "Shop orders" },
@@ -384,7 +382,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnLabel: "Delivery",
           optionRole: "status",
           optionColor: "neutral-status",
-          valueOptions: deliveryStatusOptions,
+          valueOptions: [...SHOP_DELIVERY_STATUS_OPTIONS],
         },
       }),
       // Cubby's cross-source projection from linked Shipments; `deliveryStatus`

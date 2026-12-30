@@ -57,15 +57,20 @@ function VitalSpark({
   series,
   buckets,
   normal,
+  granularity,
 }: {
   series: PlotSeriesOut | undefined;
   buckets: readonly PlotBucket[];
   /** Draw the 30-day personal normal pill under the spark (vitals). */
   normal?: boolean;
+  granularity?: PlotGranularity;
 }): ReactNode {
   if (!series || !series.values.some((v) => v != null)) return null;
   const periods = buckets.map((b) => b.key);
-  const range = normal ? personalNormal(series.values, buckets) : null;
+  const range =
+    normal && granularity === "day"
+      ? personalNormal(series.values, buckets)
+      : null;
   const format = (v: number) => formatPlotValue(v, series.unit);
   return (
     <span className="flex flex-col items-start gap-1">
@@ -266,7 +271,14 @@ export function HealthSleepTrends({
         label: "Resting HR",
         icon: HeartRateIcon,
         value: formatPlotValue(rhrSeries?.total, "bpm"),
-        spark: <VitalSpark series={rhrSeries} buckets={buckets} normal />,
+        spark: (
+          <VitalSpark
+            series={rhrSeries}
+            buckets={buckets}
+            granularity={granularity}
+            normal
+          />
+        ),
         context: weekContext(rhrSeries, buckets, granularity, "Daily mean"),
       },
       {
@@ -274,7 +286,14 @@ export function HealthSleepTrends({
         label: "HRV (SDNN)",
         icon: HeartRateVariabilityIcon,
         value: formatPlotValue(hrvSeries?.total, "ms"),
-        spark: <VitalSpark series={hrvSeries} buckets={buckets} normal />,
+        spark: (
+          <VitalSpark
+            series={hrvSeries}
+            buckets={buckets}
+            granularity={granularity}
+            normal
+          />
+        ),
         context: weekContext(hrvSeries, buckets, granularity, "Daily mean"),
       },
     ];

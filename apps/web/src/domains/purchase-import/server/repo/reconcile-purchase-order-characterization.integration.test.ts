@@ -176,11 +176,11 @@ describe("purchase order reconciliation characterization", () => {
     expect(recorded.allocations.map((row) => row.amountMinor)).toEqual([4000n]);
 
     const foreign: ExtractedOrderCandidate = { ...candidate, currency: "EUR" };
-    const receipt = { externalKey: "synthetic:eur" };
-    const first = await submit("eur-receipt", "b".repeat(64), foreign, {
-      kind: "receipt_photo",
-      externalKey: receipt.externalKey,
-    });
+    const receipt = {
+      kind: "receipt_photo" as const,
+      externalKey: "synthetic:eur",
+    };
+    const first = await submit("eur-receipt", "b".repeat(64), foreign, receipt);
     expect(first.committed).toMatchObject({
       status: "needs_review",
       items: [{ outcome: "conflict", findingCount: 1 }],
@@ -201,10 +201,7 @@ describe("purchase order reconciliation characterization", () => {
     expect(held.payments).toEqual(recorded.payments);
 
     // Replaying the identical receipt is a no-op over the held state.
-    await submit("eur-receipt", "b".repeat(64), foreign, {
-      kind: "receipt_photo",
-      externalKey: receipt.externalKey,
-    });
+    await submit("eur-receipt", "b".repeat(64), foreign, receipt);
     expect(await ledger()).toEqual(held);
   });
 
@@ -426,16 +423,19 @@ describe("purchase order reconciliation characterization", () => {
     await submit("twins", "e".repeat(64), twins, source);
     const recorded = await ledger();
     expect(
-      recorded.expenses.map((row) => [row.name, row.cost, row.lineKind]),
-    ).toEqual(
-      expect.arrayContaining([
-        ["Synthetic token", 1500n, "principal"],
-        ["Synthetic sleeve", 1000n, "principal"],
-      ]),
-    );
-    expect(
-      recorded.expenses.filter((row) => row.name === "Synthetic token"),
-    ).toHaveLength(2);
+      recorded.expenses
+        .map((row) => [row.name, row.cost, row.lineKind] as const)
+        .sort(
+          (a, b) =>
+            a[0].localeCompare(b[0]) ||
+            Number((a[1] ?? 0n) - (b[1] ?? 0n)) ||
+            a[2].localeCompare(b[2]),
+        ),
+    ).toEqual([
+      ["Synthetic sleeve", 1000n, "principal"],
+      ["Synthetic token", 1500n, "principal"],
+      ["Synthetic token", 1500n, "principal"],
+    ]);
     expect(recorded.allocations.map((row) => row.amountMinor)).toEqual([4000n]);
 
     // A reworded sleeve forces the line-matching path, not a byte replay.

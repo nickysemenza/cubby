@@ -12,21 +12,15 @@ private typealias FoldStub = StubURLProtocol<ProductGroupFoldTests>
 @MainActor
 struct ProductGroupFoldTests {
     private func makeClient() throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        let credentials = CredentialProvider(host: "localhost:3000", store: store)
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!,
-            credentials: credentials,
-            session: FoldStub.session(parking: true)
-        )
+        try Fixtures.client(session: FoldStub.session(parking: true))
     }
 
     private nonisolated static func requestBody(_ request: URLRequest) -> JSONValue {
-        guard let data = try? StubNetworking.requestBody(request),
-            let envelope = try? JSONDecoder().decode(JSONValue.self, from: data)
-        else { return .null }
-        return envelope["input"] ?? .null
+        guard let input = StubNetworking.operationInput(of: request) else {
+            Issue.record("Failed to decode operation input from request")
+            return .null
+        }
+        return input
     }
 
     private static func listResponse(
@@ -130,7 +124,7 @@ struct ProductGroupFoldTests {
         #expect(model.foldsProductGroups == true)
 
         await model.loadInitial()
-        #expect(model.rows.count == 2)
+        try #require(model.rows.count == 2)
         #expect(model.rows[0].groupFold == ProductGroupFold(count: 2, kind: .sizes))
 
         let initialRequest = try #require(requests.withLock { $0.first })
@@ -147,6 +141,7 @@ struct ProductGroupFoldTests {
         #expect(expandRequest["foldGroupLeaderId"] == .string("PRD-2A10"))
         #expect(expandRequest["foldGroups"] == nil)
         #expect(expandRequest["filters"]?["brandId"] == ["VEN-2A01"])
+        #expect(expandRequest["sort"] == [["orderBy": "name", "direction": "desc"]])
 
         // Collapse and re-expand reuses cached members without another network round trip.
         let countBeforeToggle = requests.withLock { $0.count }
@@ -191,7 +186,8 @@ struct ProductGroupFoldTests {
         let vendors = GenericEntityListModel(descriptor: EntityCatalog[.vendor], client: client)
         #expect(vendors.foldsProductGroups == false)
         await vendors.loadInitial()
-        #expect(requests.withLock { $0.first?["foldGroups"] } == nil)
+        let vendorRequest = try #require(requests.withLock { $0.first })
+        #expect(vendorRequest["foldGroups"] == nil)
     }
 
     @Test func failedMemberLoadRecordsErrorAndCanRetry() async throws {
@@ -311,10 +307,14 @@ struct ProductGroupFoldTests {
         #expect(model.foldsProductGroups == true)
         #expect(requests.withLock { $0.last?["foldGroups"] } == .bool(true))
 
+        await model.toggleFoldedGroup(leaderID: "PRD-2F10")
+        try #require(model.expandedFoldedGroupIDs.contains("PRD-2F10"))
+
         let groupKey = try #require(EntityCatalog[.product].grouping.first?.id)
         await model.apply(groupBy: groupKey)
         #expect(model.foldsProductGroups == false)
-        #expect(requests.withLock { $0.last?["foldGroups"] } == nil)
+        let groupedRequest = try #require(requests.withLock { $0.last })
+        #expect(groupedRequest["foldGroups"] == nil)
         #expect(model.expandedFoldedGroupIDs.isEmpty)
     }
 
@@ -411,7 +411,6 @@ struct ProductGroupFoldTests {
                         }
                         maxConcurrent.withLock { $0 = max($0, current) }
                         if current >= 2 {
-                            bothArrived.signal()
                             bothArrived.signal()
                         } else {
                             _ = bothArrived.wait(timeout: .now() + 2)

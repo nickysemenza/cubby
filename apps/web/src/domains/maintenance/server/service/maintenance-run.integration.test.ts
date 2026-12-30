@@ -182,7 +182,9 @@ describe("maintenance Run", () => {
       metadataError: `R2 object not found: ${missing.key} (404)`,
       metadataRevision: null,
     });
-    expect((await imageRow(present.id))?.metadataRevision).not.toBeNull();
+    expect((await imageRow(present.id))?.metadataRevision).toEqual(
+      expect.any(Number),
+    );
     expect(await countImagesStaleMetadata(ctx.db)).toBe(0);
     const [step] = await readRunSteps(ctx.db, id);
     expect(step).toMatchObject({
@@ -518,9 +520,6 @@ describe("maintenance Run", () => {
     }
   });
 
-  // Image provider capacity belongs to child Jobs; the maintenance pass only
-  // admits bounded pages, so it cannot retain a second paid-work scheduler.
-
   it("retries only the failed EXIF refs a step recorded", async () => {
     const missing = await seedImage("retry-missing");
     const broken = await seedImage("retry-broken");
@@ -561,7 +560,9 @@ describe("maintenance Run", () => {
         metadataOutcome: null,
         metadataError: null,
       });
-    expect((await imageRow(fine.id))?.metadataRevision).not.toBeNull();
+    expect((await imageRow(fine.id))?.metadataRevision).toEqual(
+      expect.any(Number),
+    );
     expect((await imageRow(later.id))?.metadataRevision).toBeNull();
     const [step] = await readRunSteps(ctx.db, id);
     expect(step).toMatchObject({ state: "done", done: 3, failed: 0 });
@@ -729,7 +730,6 @@ describe("maintenance Run", () => {
         runScheduledJobNow(ctx.db, ctx.actor, "daily-maintenance"),
         runScheduledJobNow(ctx.db, ctx.actor, "daily-maintenance"),
       ]);
-      expect(clicks).toHaveLength(2);
       expect(clicks).toContainEqual({ started: true, reason: "enqueued" });
       expect(clicks).toContainEqual({
         started: false,

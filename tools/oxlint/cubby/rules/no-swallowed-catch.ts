@@ -42,11 +42,39 @@ const SILENT_COMMENT_OWNER_KINDS = new Set([
   "ThrowStatement",
   "PropertyDefinition",
 ]);
-const FUNCTION_KINDS = new Set([
-  "ArrowFunctionExpression",
-  "FunctionExpression",
-  "FunctionDeclaration",
-]);
+// Track terminal paths through ordinary catch statements. Complex statements
+// such as loops and try/finally are left to the error-reference check.
+type EscapePaths = { fallsThrough: boolean; swallows: boolean };
+
+function escapePaths(statement: ESTree.Statement): EscapePaths {
+  switch (statement.type) {
+    case "ThrowStatement":
+      return { fallsThrough: false, swallows: false };
+    case "ReturnStatement":
+      return { fallsThrough: false, swallows: statement.argument === null };
+    case "IfStatement": {
+      const yes = escapePaths(statement.consequent);
+      const no = statement.alternate
+        ? escapePaths(statement.alternate)
+        : { fallsThrough: true, swallows: false };
+      return {
+        fallsThrough: yes.fallsThrough || no.fallsThrough,
+        swallows: yes.swallows || no.swallows,
+      };
+    }
+    case "BlockStatement": {
+      let swallows = false;
+      for (const child of statement.body) {
+        const paths = escapePaths(child);
+        swallows ||= paths.swallows;
+        if (!paths.fallsThrough) return { fallsThrough: false, swallows };
+      }
+      return { fallsThrough: true, swallows };
+    }
+    default:
+      return { fallsThrough: true, swallows: false };
+  }
+}
 
 /** `undefined`, `null`, or `void 0` as a concise arrow body. */
 function isNothingLiteral(node: ESTree.Expression): boolean {
@@ -61,8 +89,7 @@ function isDiscardedResult(node: ESTree.CallExpression): boolean {
   const { parent } = node;
   return (
     parent.type === "ExpressionStatement" ||
-    (parent.type === "UnaryExpression" && parent.operator === "void") ||
-    (parent.type === "ArrowFunctionExpression" && parent.body === node)
+    (parent.type === "UnaryExpression" && parent.operator === "void")
   );
 }
 
@@ -91,7 +118,7 @@ function isConsoleCallee(callee: ESTree.Expression): boolean {
 function isConsoleLoggingReference(node: ESTree.Node): boolean {
   let current: ESTree.Node = node;
   while (
-    current.parent.type === "MemberExpression" &&
+    current.parent?.type === "MemberExpression" &&
     !current.parent.computed &&
     current.parent.object === current
   ) {
@@ -99,7 +126,7 @@ function isConsoleLoggingReference(node: ESTree.Node): boolean {
   }
   const { parent } = current;
   return (
-    parent.type === "CallExpression" &&
+    parent?.type === "CallExpression" &&
     isConsoleCallee(parent.callee) &&
     parent.arguments.some((argument) => argument === current)
   );
@@ -149,17 +176,8 @@ function hasTrailingSameLineSilentComment(
  * callback — so a reason never has to sit between `}` and `catch`. */
 function hasSilentCommentInsideBody(
   allComments: readonly ESTree.Comment[],
-  node: ESTree.CatchClause | ESTree.CallExpression,
+  body: ESTree.BlockStatement,
 ): boolean {
-  const body =
-    node.type === "CatchClause"
-      ? node.body
-      : (node.arguments[0]?.type === "ArrowFunctionExpression" ||
-            node.arguments[0]?.type === "FunctionExpression") &&
-          node.arguments[0].body.type === "BlockStatement"
-        ? node.arguments[0].body
-        : undefined;
-  if (!body) return false;
   return allComments.some(
     (comment) =>
       comment.start > body.start &&
@@ -182,33 +200,26 @@ export const noSwallowedCatchRule = defineRule({
     },
   },
   createOnce(context) {
-    // A throw or valued return escapes the nearest catch body or callback.
-    let escaped = new WeakSet<ESTree.Node>();
-    let catchDepth = 0;
-    const isBlockCatchCallback = (node: ESTree.CallExpression) => {
+    const blockCallback = (node: ESTree.CallExpression) => {
       const [callback] = node.arguments;
-      return (
-        isPromiseCatchCall(node) &&
+      if (
         (callback?.type === "ArrowFunctionExpression" ||
           callback?.type === "FunctionExpression") &&
         callback.body?.type === "BlockStatement"
-      );
-    };
-    const markEscape = (node: ESTree.Node) => {
-      if (catchDepth === 0) return;
-      for (let cur = node.parent; cur; cur = cur.parent)
-        if (cur.type === "CatchClause" || FUNCTION_KINDS.has(cur.type)) {
-          escaped.add(cur);
-          return;
-        }
+      ) {
+        return { owner: callback, body: callback.body };
+      }
+      return undefined;
     };
 
     function evaluate(
       reportNode: ESTree.CatchClause | ESTree.CallExpression,
       owner: ESTree.Node,
+      body: ESTree.BlockStatement,
       param: ESTree.Node | null | undefined,
     ) {
-      if (escaped.has(owner)) return;
+      const paths = escapePaths(body);
+      if (!paths.fallsThrough && !paths.swallows) return;
       // Destructured bindings are not analyzed: skipped, never guessed at.
       if (param && param.type !== "Identifier") return;
       if (
@@ -225,35 +236,19 @@ export const noSwallowedCatchRule = defineRule({
       if (
         hasLeadingSilentComment(context.sourceCode, reportNode) ||
         hasTrailingSameLineSilentComment(comments, reportNode) ||
-        hasSilentCommentInsideBody(comments, reportNode)
+        hasSilentCommentInsideBody(comments, body)
       )
         return;
       context.report({ node: reportNode, messageId: "swallowedCatch" });
     }
 
     return {
-      Program() {
-        escaped = new WeakSet();
-        catchDepth = 0;
-      },
-      CatchClause() {
-        catchDepth++;
-      },
-      ThrowStatement: markEscape,
-      ReturnStatement(node) {
-        if (catchDepth > 0 && node.argument !== null) markEscape(node);
-      },
       "CatchClause:exit"(node) {
-        catchDepth--;
-        evaluate(node, node, node.param);
+        evaluate(node, node, node.body, node.param);
       },
       CallExpression(node) {
         if (!isPromiseCatchCall(node)) return;
         const [callback] = node.arguments;
-        if (isBlockCatchCallback(node)) {
-          catchDepth++;
-          return;
-        }
         if (
           callback?.type !== "ArrowFunctionExpression" ||
           callback.body.type === "BlockStatement"
@@ -274,16 +269,10 @@ export const noSwallowedCatchRule = defineRule({
           context.report({ node, messageId: "swallowedCatch" });
       },
       "CallExpression:exit"(node) {
-        if (isBlockCatchCallback(node)) {
-          catchDepth--;
-          const [callback] = node.arguments;
-          if (
-            callback?.type === "ArrowFunctionExpression" ||
-            callback?.type === "FunctionExpression"
-          ) {
-            evaluate(node, callback, callback.params[0]);
-          }
-        }
+        if (!isPromiseCatchCall(node)) return;
+        const callback = blockCallback(node);
+        if (!callback) return;
+        evaluate(node, callback.owner, callback.body, callback.owner.params[0]);
       },
     };
   },

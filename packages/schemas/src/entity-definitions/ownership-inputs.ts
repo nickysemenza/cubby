@@ -7,6 +7,21 @@ const linkedProducts = {
   to: "toEntityId",
   where: { kind: "purchaseProduct" },
 };
+const purchaseVendorAccount = {
+  table: "Purchase",
+  from: "vendorAccountId",
+  to: "id",
+};
+const transactionAccount = {
+  table: "FinancialTransaction",
+  from: "accountId",
+  to: "id",
+};
+const allocationTransaction = {
+  table: "FinancialTransactionAllocation",
+  from: "transactionId",
+  to: "purchaseId",
+};
 const purchasePaths = [[expenses], [linkedProducts]];
 const expensePaths = [
   [{ table: "Expense", from: "id", to: "productId" }],
@@ -33,7 +48,7 @@ export const PRODUCT_OWNERSHIP_INPUTS: DerivedStoredInput[] = [
     {
       table: "VendorAccount",
       match: { id: "id" },
-      path: [{ table: "Purchase", from: "vendorAccountId", to: "id" }, ...path],
+      path: [purchaseVendorAccount, ...path],
     },
     {
       table: "FinancialTransactionAllocation",
@@ -43,27 +58,12 @@ export const PRODUCT_OWNERSHIP_INPUTS: DerivedStoredInput[] = [
     {
       table: "FinancialTransaction",
       match: { id: "id" },
-      path: [
-        {
-          table: "FinancialTransactionAllocation",
-          from: "transactionId",
-          to: "purchaseId",
-        },
-        ...path,
-      ],
+      path: [allocationTransaction, ...path],
     },
     {
       table: "FinancialAccount",
       match: { id: "id" },
-      path: [
-        { table: "FinancialTransaction", from: "accountId", to: "id" },
-        {
-          table: "FinancialTransactionAllocation",
-          from: "transactionId",
-          to: "purchaseId",
-        },
-        ...path,
-      ],
+      path: [transactionAccount, allocationTransaction, ...path],
     },
   ]),
   {
@@ -85,17 +85,13 @@ export const PRODUCT_OWNERSHIP_INPUTS: DerivedStoredInput[] = [
     ...purchasePaths.flatMap((path) => [
       [
         { table: "VendorAccount", from: "ledgerPartyId", to: "id" },
-        { table: "Purchase", from: "vendorAccountId", to: "id" },
+        purchaseVendorAccount,
         ...path,
       ],
       [
         { table: "FinancialAccount", from: "ledgerPartyId", to: "id" },
-        { table: "FinancialTransaction", from: "accountId", to: "id" },
-        {
-          table: "FinancialTransactionAllocation",
-          from: "transactionId",
-          to: "purchaseId",
-        },
+        transactionAccount,
+        allocationTransaction,
         ...path,
       ],
     ]),

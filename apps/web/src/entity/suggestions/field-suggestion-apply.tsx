@@ -1,6 +1,5 @@
 import type { FieldSuggestion } from "@cubby/schemas/ai";
 import { fieldGuessInput } from "@cubby/schemas/field-authority";
-import type { FieldGuess } from "@cubby/schemas/field-authority";
 import { financeReviewContext } from "@cubby/schemas/field-suggestion-policy";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
@@ -39,7 +38,6 @@ const chip = (confidence: number | null) => {
 };
 
 interface FieldGuessRows {
-  guess: FieldGuess | null;
   /** The guess and its stored runner-up, guess first. */
   ids: readonly string[];
   /** Fixed options with the guess rows pinned first. */
@@ -143,7 +141,6 @@ export function useFieldGuess(
     [rows, ids],
   );
   return {
-    guess,
     ids,
     pinOptions,
     pinItems,
@@ -190,15 +187,8 @@ export function DraftFieldSuggestion({
       suggestion={suggestion}
       applied={Boolean(suggestion?.value && currentValue === suggestion.value)}
       pending={isFetching}
-      onApply={
-        suggestion
-          ? async () => {
-              onApply(suggestion);
-            }
-          : undefined
-      }
+      onApply={suggestion ? () => onApply(suggestion) : undefined}
       outcome={target ? (outcomes[target] ?? null) : null}
-      surface="line"
     />
   );
 }

@@ -1,10 +1,8 @@
 import type { EChartsCoreOption } from "echarts/core";
-import type { ComponentProps } from "react";
 
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 
 import { ChartSkeleton } from "./chart-skeleton";
-import type EChartClient from "./echarts-client";
 import type { EChartClickEvent, EChartProps } from "./echarts-client";
 
 export type { EChartClickEvent, EChartProps, EChartsCoreOption };
@@ -19,13 +17,17 @@ function MicroBox() {
  * completely and keeps server isolate startup lean. Full-size charts hold an
  * axis skeleton until hydrated; SVG micro-charts hold an empty box.
  */
-const LazyEChart = browserOnlyLazy<ComponentProps<typeof EChartClient>>(
-  import.meta.env.SSR ? null : () => import("./echarts-client"),
+const loadEChartClient = import.meta.env.SSR
+  ? null
+  : () => import("./echarts-client");
+
+const LazyEChart = browserOnlyLazy<EChartProps>(
+  loadEChartClient,
   ChartSkeleton,
 );
 
-const LazyMicroEChart = browserOnlyLazy<ComponentProps<typeof EChartClient>>(
-  import.meta.env.SSR ? null : () => import("./echarts-client"),
+const LazyMicroEChart = browserOnlyLazy<EChartProps>(
+  loadEChartClient,
   MicroBox,
 );
 

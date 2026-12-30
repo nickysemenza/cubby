@@ -101,11 +101,8 @@ export async function selectEmailEvidenceCandidate(
       reason: "model_abstained",
       decision,
     });
-  const candidate = prepared.candidates[decision.selectedIndex];
-  if (!candidate)
-    throw new Error(
-      "Email candidate index is outside its closed evidence roster",
-    );
+  // The parsed roster is dense and the accepted index was bounds-checked.
+  const candidate = prepared.candidates[decision.selectedIndex]!;
   return emailCandidatePreview.parse({
     ...base,
     status: "selected",
@@ -131,7 +128,7 @@ export async function extractEmailCandidatePreview(
   const production = input.runId
     ? await productionCandidateChoice(db, input.runId, input)
     : null;
-  if (!input.runId || !prepared.candidates.length)
+  if (!production || !prepared.candidates.length)
     return emailCandidatePreview.parse({
       ...metadata,
       runId: input.runId ?? null,
@@ -143,19 +140,16 @@ export async function extractEmailCandidatePreview(
       reason: prepared.reason ?? "execution_required",
       decision: null,
     });
-  if (!production) throw new Error("Candidate execution context unavailable");
   const preview = await selectEmailEvidenceCandidate(
     prepared,
     readCurrent,
     ports.choose ?? production.choose,
   );
+  const model = production.model;
   return emailCandidatePreview.parse({
     ...preview,
     runId: input.runId,
-    model: ports.choose || !production.didRequest() ? null : production.model,
-    promptVersion:
-      ports.choose || !production.didRequest()
-        ? null
-        : production.promptVersion,
+    model,
+    promptVersion: model === null ? null : production.promptVersion,
   });
 }

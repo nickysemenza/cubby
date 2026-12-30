@@ -241,13 +241,6 @@ final class CameraModel {
             captureHint: hints.count == 1 ? hints.first ?? nil : nil)
     }
 
-    /// Opens a review of the tray. Shots stay in the tray until they are assigned, so closing
-    /// the review keeps every one of them. Shots still committing from an earlier review are kept
-    /// apart, so a new review never loses them.
-    func beginReview() -> [PhotoSelectionItem] {
-        shots
-    }
-
     /// Assigned shots leave the tray but are held until their job confirms.
     func markAssigned(_ ids: Set<String>) {
         for shot in shots where ids.contains(shot.id) { assignedShots[shot.id] = shot }
@@ -270,6 +263,7 @@ final class CameraModel {
             assignedShots.removeValue(forKey: id)
             shotTags.removeValue(forKey: id)
             shotContexts.removeValue(forKey: id)
+            shotOrder.removeValue(forKey: id)
         }
     }
 

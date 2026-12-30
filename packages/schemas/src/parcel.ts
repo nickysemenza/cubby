@@ -17,32 +17,7 @@ export type TrackingApiProvider = z.infer<typeof trackingApiProvider>;
  * (Amazon Logistics) is read-only: Parcel syncs it from the member's own
  * Amazon login and rejects it on `add-delivery`.
  */
-const parcelCarrierCode = z.enum([
-  "usps",
-  "ups",
-  "upsmi",
-  "fedex",
-  "dhl",
-  "dhlgm",
-  "gofous",
-  "cirro",
-  "uniuni",
-  "speedx",
-  "ont",
-  "laser",
-  "veho",
-  "bettert",
-  "gso",
-  "pbi",
-  "aliex",
-  "swiship",
-  "amzlus",
-  "yanwen",
-]);
-export type ParcelCarrierCode = z.infer<typeof parcelCarrierCode>;
-
-/** The carrier name a Parcel code stands for, as Cubby's carrier Vendors spell it. */
-const PARCEL_CARRIER_NAMES: Record<ParcelCarrierCode, string> = {
+const PARCEL_CARRIER_NAMES = {
   usps: "USPS",
   ups: "UPS",
   upsmi: "UPS Mail Innovations",
@@ -63,12 +38,14 @@ const PARCEL_CARRIER_NAMES: Record<ParcelCarrierCode, string> = {
   swiship: "Amazon Shipping",
   amzlus: "Amazon Logistics",
   yanwen: "Yanwen",
-};
+} as const;
+export type ParcelCarrierCode = keyof typeof PARCEL_CARRIER_NAMES;
 
 /** The carrier name for a Parcel carrier code, or null for an unknown code. */
 export function parcelCarrierName(code: string): string | null {
-  const parsed = parcelCarrierCode.safeParse(code);
-  return parsed.success ? PARCEL_CARRIER_NAMES[parsed.data] : null;
+  return Object.hasOwn(PARCEL_CARRIER_NAMES, code)
+    ? PARCEL_CARRIER_NAMES[code as ParcelCarrierCode]
+    : null;
 }
 
 /**
@@ -170,9 +147,7 @@ export const parcelConnectInput = z.strictObject({
 });
 export type ParcelConnectInput = z.infer<typeof parcelConnectInput>;
 
-/** One completed Parcel sync; the receipt row's own id stays storage-only. */
-const parcelSyncReceiptOut = z.object({
-  runId: runShortcode.nullable(),
+const parcelSyncFields = {
   ledgerPartyId: ledgerPartyShortcode,
   mode: parcelSyncMode,
   deliveriesSeen: count,
@@ -182,7 +157,14 @@ const parcelSyncReceiptOut = z.object({
   upstream429Count: count,
   localDeferralCount: count,
   capWarning: z.boolean(),
-  error: z.string().nullable(),
+};
+const parcelSyncError = z.string().nullable();
+
+/** One completed Parcel sync; the receipt row's own id stays storage-only. */
+const parcelSyncReceiptOut = z.object({
+  runId: runShortcode.nullable(),
+  ...parcelSyncFields,
+  error: parcelSyncError,
   /** Deliveries the sync could not place, such as a scanless completion with no Shipment. */
   warning: z.string().nullable(),
   completedAt: timestamp,
@@ -190,17 +172,9 @@ const parcelSyncReceiptOut = z.object({
 
 /** One member's Parcel sync, as "Sync now" reports it. */
 export const parcelSyncSummaryOut = z.object({
-  ledgerPartyId: ledgerPartyShortcode,
-  mode: parcelSyncMode,
-  deliveriesSeen: count,
-  registeredCount: count,
-  updatedShipments: count,
-  standaloneShipments: count,
-  upstream429Count: count,
-  localDeferralCount: count,
-  capWarning: z.boolean(),
+  ...parcelSyncFields,
   burst: z.boolean(),
-  error: z.string().nullable(),
+  error: parcelSyncError,
   /** Deliveries the sync could not place, such as a scanless completion with no Shipment. */
   warnings: z.array(z.string()),
 });

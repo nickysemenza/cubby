@@ -113,8 +113,6 @@ const storedCreate = commitPhotoGroupProduct.options[1].shape.create;
 export async function stageExistingProductReview(
   txDb: Database,
   input: {
-    runId: RunId;
-    groupKey: string;
     productCode: string;
     review: PhotoGroupReview;
     imageCodes: string[];
@@ -158,8 +156,6 @@ export async function stageExistingProductReview(
     }),
   );
   review.fieldSuggestions = await photoProductSuggestions(txDb, {
-    runId: input.runId,
-    groupKey: input.groupKey,
     productId: input.productCode,
     review,
     imageIds: input.imageCodes,
@@ -566,7 +562,6 @@ async function findProvenPhotoBinding(
     categoryId: ProductCategoryId | null;
     vetoedProductIds: readonly string[];
     previous?: ProvenMatch | null;
-    now?: Date;
   },
 ): Promise<ProvenPhotoBinding | null> {
   const fields = provenFieldsForObserved(input.observed, input);
@@ -602,7 +597,7 @@ async function findProvenPhotoBinding(
       basis: winner.basis,
       matchedAt: keepPrevious
         ? input.previous!.matchedAt
-        : (input.now ?? new Date()).toISOString(),
+        : new Date().toISOString(),
       matchedIdentifier: winner.matchedIdentifier?.slice(0, 200) ?? null,
     },
     productChanges,
@@ -739,7 +734,7 @@ export type ConvergeOpenPhotoProposalsResult = {
 };
 
 type RunContext = {
-  run: { id: RunId; shortcode: string };
+  runId: RunId;
   imageCodeById: Map<ImageId, string>;
   imageIdByCode: Map<string, ImageId>;
   vetoes: Map<ImageId, Set<ProductId>>;
@@ -898,8 +893,6 @@ async function prepareBindingReview(
     row.productKind === "existing" &&
     row.productId === binding.winner.productId;
   await stageExistingProductReview(db, {
-    runId: ctx.run.id,
-    groupKey: row.groupKey,
     productCode: binding.provenMatch.productId,
     review: next,
     imageCodes: liveImageCodes(row, ctx),
@@ -1020,7 +1013,7 @@ async function convergeRow(
     const [locked] = await getDb(txDb)
       .select({ status: runTable.status, purpose: runTable.purpose })
       .from(runTable)
-      .where(and(eq(runTable.id, ctx.run.id), notDeleted(runTable)))
+      .where(and(eq(runTable.id, ctx.runId), notDeleted(runTable)))
       .for("update");
     if (
       !locked ||
@@ -1045,7 +1038,7 @@ async function convergeRow(
       )
       .where(
         and(
-          eq(photoRunImage.runId, ctx.run.id),
+          eq(photoRunImage.runId, ctx.runId),
           inArray(
             photoRunImage.imageId,
             row.images.map(({ imageId }) => imageId),
@@ -1056,7 +1049,7 @@ async function convergeRow(
     const freshCtx: RunContext = {
       ...ctx,
       imageCodeById: new Map(live.map(({ id, shortcode }) => [id, shortcode])),
-      vetoes: await loadPhotoProductVetoes(txDb, ctx.run.id),
+      vetoes: await loadPhotoProductVetoes(txDb, ctx.runId),
     };
     const plan = await planRow(txDb, row, freshCtx);
     const outcome =
@@ -1077,10 +1070,10 @@ async function convergeRow(
 
 async function loadRunContexts(
   db: Database,
-  runs: readonly { id: RunId; shortcode: string }[],
+  runIds: readonly RunId[],
 ): Promise<Map<RunId, RunContext>> {
   const out = new Map<RunId, RunContext>();
-  if (!runs.length) return out;
+  if (!runIds.length) return out;
   const rows = await getDb(db)
     .select({
       runId: photoRunImage.runId,
@@ -1090,18 +1083,13 @@ async function loadRunContexts(
     })
     .from(photoRunImage)
     .innerJoin(image, eq(image.id, photoRunImage.imageId))
-    .where(
-      inArray(
-        photoRunImage.runId,
-        runs.map((run) => run.id),
-      ),
-    );
-  for (const run of runs) {
-    out.set(run.id, {
-      run,
+    .where(inArray(photoRunImage.runId, runIds));
+  for (const runId of runIds) {
+    out.set(runId, {
+      runId,
       imageCodeById: new Map(),
       imageIdByCode: new Map(),
-      vetoes: await loadPhotoProductVetoes(db, run.id),
+      vetoes: await loadPhotoProductVetoes(db, runId),
     });
   }
   for (const row of rows) {
@@ -1164,10 +1152,9 @@ function mayProveAgainst(
 }
 
 /**
- * Pre-bind and re-stage open photo proposals. With `productIds`, only
- * proposals those Products can affect are considered: `create` rows that may
- * now be proven to one of them, and pre-bound rows targeting one of them (or
- * a since-deleted/merged Product).
+ * Pre-bind and re-stage open photo proposals. With `productIds`, narrow
+ * new-Product proposals to likely matches. Recheck all pre-bound proposals
+ * because a changed Product can become a rival to an existing match.
  */
 export async function convergeOpenPhotoProposalsForProducts(
   db: Database,
@@ -1201,7 +1188,7 @@ export async function convergeOpenPhotoProposalsForProducts(
   // make a pre-bound proposal targeting live Product A ambiguous and require
   // reverting it back to `create`.
   const rows = await getDb(db)
-    .select({ row: photoGroupProposal, runShortcode: runTable.shortcode })
+    .select({ row: photoGroupProposal })
     .from(photoGroupProposal)
     .innerJoin(runTable, eq(runTable.id, photoGroupProposal.runId))
     .where(
@@ -1233,15 +1220,8 @@ export async function convergeOpenPhotoProposalsForProducts(
       ? mayProveAgainst(row, targets)
       : true,
   );
-  const runs = [
-    ...new Map(
-      candidates.map(({ row, runShortcode }) => [
-        row.runId,
-        { id: row.runId, shortcode: runShortcode },
-      ]),
-    ).values(),
-  ];
-  const contexts = await loadRunContexts(db, runs);
+  const runIds = [...new Set(candidates.map(({ row }) => row.runId))];
+  const contexts = await loadRunContexts(db, runIds);
   let changed = false;
   let index = 0;
   for (

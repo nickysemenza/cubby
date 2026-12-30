@@ -36,6 +36,7 @@ export interface StaleAssetRecoveryRuntime {
 export interface StaleAssetRecovery {
   recover: (error: unknown) => StaleAssetRecoveryDecision;
   handleDocumentLeaving: () => void;
+  handleDocumentRestored: () => void;
 }
 
 const STALE_MODULE_MESSAGES = [
@@ -206,6 +207,10 @@ export function createStaleAssetRecovery(
       if (attempt.timer !== undefined) runtime.cancel(attempt.timer);
       removeOwnedMarker(attempt.marker);
     },
+
+    handleDocumentRestored() {
+      documentLeaving = false;
+    },
   };
 }
 
@@ -266,6 +271,8 @@ export function installStaleAssetRecovery({
   window.addEventListener("unhandledrejection", (event) => {
     recoverFromStaleAsset(event.reason);
   });
-  window.addEventListener("beforeunload", recovery.handleDocumentLeaving);
   window.addEventListener("pagehide", recovery.handleDocumentLeaving);
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) recovery.handleDocumentRestored();
+  });
 }

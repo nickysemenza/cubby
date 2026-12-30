@@ -2,7 +2,7 @@ import { displayImagesField } from "@cubby/schemas/display-images";
 import type { Entity } from "@cubby/schemas/entity";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
-import { useCallback, useState } from "react";
+import { useState } from "react";
 
 import type { EntityActionRow } from "~/entity/actions/entity-actions";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
@@ -51,15 +51,6 @@ export function EntityPeek({
   const step = useTableRowStep();
   const [name, setName] = useState<string | undefined>();
   const [record, setRecord] = useState<EntityActionRow | undefined>();
-  const onNameResolved = useCallback(
-    (next: string) => setName((current) => (current === next ? current : next)),
-    [],
-  );
-  const onRecordResolved = useCallback(
-    (next: EntityActionRow | undefined) =>
-      setRecord((current) => (current === next ? current : next)),
-    [],
-  );
   const label = entityLabel(entity);
   const title = name ?? seedName ?? label;
   const domain = entityRoster[entity].domain ?? undefined;
@@ -77,6 +68,7 @@ export function EntityPeek({
           entity={entity}
           id={id}
           name={title}
+          record={record}
           displayImage={displayImage}
           pixels={36}
           fallback={<MonogramTile label={title} domain={domain} size="md" />}
@@ -105,8 +97,8 @@ export function EntityPeek({
             density="rich"
             showOpenAction={false}
             showIdentityHeader={false}
-            onNameResolved={onNameResolved}
-            onRecordResolved={onRecordResolved}
+            onNameResolved={setName}
+            onRecordResolved={setRecord}
           />
         ) : null}
       </div>

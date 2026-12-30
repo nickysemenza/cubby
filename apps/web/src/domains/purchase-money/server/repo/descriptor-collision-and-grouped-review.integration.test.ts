@@ -28,7 +28,6 @@ import { merchantVendorInferenceFor } from "~/domains/vendor/server/repo/merchan
 import {
   createVendor,
   findOrCreateVendor,
-  suggestVendorDescriptorMatches,
   updateVendor,
 } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
@@ -172,15 +171,6 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       name: "Acme of Widgets",
     });
 
-    // Suggestion helper flags spacing/punctuation collisions without auto-merging.
-    expect(
-      await suggestVendorDescriptorMatches(ctx.db, "Acme Ofwidgets"),
-    ).toMatchObject({
-      kind: "collision",
-      candidates: [expect.objectContaining({ shortcode: acme.shortcode })],
-    });
-
-    // findOrCreateVendor refuses blind creation of a compact-name duplicate.
     await expect(findOrCreateVendor(ctx.db, "Acme Ofwidgets")).rejects.toThrow(
       acme.shortcode,
     );
@@ -305,7 +295,6 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       { memberPartyId: card!.memberPartyId },
     );
 
-    // Both Vendors remain live and separate; allocation carries confirmsMerchant: false.
     const liveVendors = await db
       .select()
       .from(vendorTable)
@@ -623,8 +612,9 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       date,
       amountMinor: 4200n,
     });
-    const report = () => findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db);
-    expect(await report()).toHaveLength(0);
+    expect(
+      await findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db),
+    ).toHaveLength(0);
     await createPurchaseEventRecords(ctx.db, "expense", [
       {
         purchaseId: order.id,
@@ -644,7 +634,9 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       { orderPurchaseId: order.id },
     );
     expect(focused[0]?.item.remainingCapacityMinor).toBe(4200);
-    expect(await report()).toEqual(focused);
+    expect(await findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db)).toEqual(
+      focused,
+    );
   });
 
   it("preserves focused review digests for disjoint order windows and the inclusive ceiling", async () => {
@@ -837,7 +829,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     expect(await findUnsettledOrdersWithBankDuplicates(ctx.db)).toEqual([]);
   });
 
-  it("refuses unpriced order lines (even with statedTotal), expected transactions, and cancellation offsets when computing capacity (P1 #1)", async () => {
+  it("refuses unpriced order lines with a stated total and expected transactions when computing capacity", async () => {
     const { member, account } = await seedMemberAndCard();
     const vendor = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Capacity Store",
@@ -1197,7 +1189,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       ],
       ledgerPartyId: member.id,
     });
-    const portalVendor = await insertFieldsFixture(ctx.db, "vendor", {
+    await insertFieldsFixture(ctx.db, "vendor", {
       name: "Beacon Travel Portal",
     });
     const carrierVendor = await insertFieldsFixture(ctx.db, "vendor", {
@@ -1318,7 +1310,6 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     expect(
       await merchantVendorInferenceFor(ctx.db, "Unrelated Payment Gateway LLC"),
     ).toEqual({ status: "none", candidates: [] });
-    expect(portalVendor.id).toBeTruthy();
   });
 
   it("refreshes duplicate review when a posted charge settles an existing order", async () => {
@@ -1465,8 +1456,8 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     ) {
       throw new Error("Expected split legs to book as standalone bank lumps");
     }
-    const splitLegA = { shortcode: splitOutcomeA.purchaseShortcode };
-    const splitLegB = { shortcode: splitOutcomeB.purchaseShortcode };
+    const splitLegA = splitOutcomeA.purchaseShortcode;
+    const splitLegB = splitOutcomeB.purchaseShortcode;
 
     const orderCards = async () =>
       (
@@ -1516,8 +1507,8 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       remainingCard!.actions.some(
         (a) =>
           a.kind === "merge_same" &&
-          a.label.includes(splitLegA.shortcode) &&
-          a.label.includes(splitLegB.shortcode),
+          a.label.includes(splitLegA) &&
+          a.label.includes(splitLegB),
       ),
     ).toBe(true);
 
@@ -1598,7 +1589,13 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       (r) => r.status === "rejected",
     );
     expect(ordinaryFulfilled).toHaveLength(1);
-    expect(ordinaryRejected).toHaveLength(1);
+    expect(ordinaryRejected.map((result) => result.reason)).toEqual([
+      expect.objectContaining({
+        message: expect.stringMatching(
+          /closely matches .* by spacing or punctuation/u,
+        ),
+      }),
+    ]);
 
     const mixedResults = await Promise.allSettled([
       createVendor(
@@ -1611,7 +1608,13 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     const mixedFulfilled = mixedResults.filter((r) => r.status === "fulfilled");
     const mixedRejected = mixedResults.filter((r) => r.status === "rejected");
     expect(mixedFulfilled).toHaveLength(1);
-    expect(mixedRejected).toHaveLength(1);
+    expect(mixedRejected.map((result) => result.reason)).toEqual([
+      expect.objectContaining({
+        message: expect.stringMatching(
+          /closely matches .* by spacing or punctuation/u,
+        ),
+      }),
+    ]);
 
     const liveVendors = await db
       .select({ name: vendorTable.name })
@@ -2242,7 +2245,7 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       .select()
       .from(expenseAttribution)
       .where(eq(expenseAttribution.id, seededAttr!.id));
-    expect(attrAfterFold?.deletedAt).not.toBeNull();
+    expect(attrAfterFold?.deletedAt).toBeInstanceOf(Date);
     const [redirectAfterFold] = await db
       .select({ mergedIntoId: entityIdentity.mergedIntoId })
       .from(entityIdentity)

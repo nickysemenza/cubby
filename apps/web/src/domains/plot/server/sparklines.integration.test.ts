@@ -21,7 +21,7 @@ describe("batched plot reads", () => {
     granularity: "month",
   } as const;
 
-  it("prepares canonical plant titles even on an empty grouped plot", async () => {
+  it("runs an empty grouped planting.count plot read without failing", async () => {
     const result = await executePlotQuery(
       { db: ctx.db, actorContext: ctx.actor } as AuthenticatedOperationContext,
       {
@@ -297,9 +297,9 @@ describe("batched plot reads", () => {
         });
       const small = await measure(5);
       expect(small).toBeGreaterThan(0);
-      expect({ metric, count: await measure(50) }).toEqual({
+      expect({ metric, queryCount: await measure(50) }).toEqual({
         metric,
-        count: small,
+        queryCount: small,
       });
     }
   });

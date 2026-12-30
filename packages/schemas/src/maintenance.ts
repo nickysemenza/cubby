@@ -317,10 +317,12 @@ export const convergeProductIdentityInputSchema = z.object({
   reconsiderUnboundOrderLines: z.boolean().default(true),
   /** Merge proven duplicate Products; inferred pairs open a question instead. */
   convergeDuplicateProducts: z.boolean().default(true),
-  /** Rows each step handles per call; rerun while any step reports `remaining`. */
+  /** Rows each step handles per call. Resume duplicate discovery with its separate cursor. */
   batchSize: z.number().int().positive().max(200).default(50),
   /** Keyset cursor for `backfillStructuredIdentity`: resume after this Product. */
   afterProductId: productShortcode.optional(),
+  /** Opaque continuation from duplicateProducts.nextAfter. */
+  duplicateProductsAfter: z.string().max(256).optional(),
 });
 const convergeStepCounts = {
   scanned: z.number().int().nonnegative(),
@@ -362,6 +364,8 @@ export const convergeProductIdentityOutSchema = z.object({
     skippedDistinct: z.number().int().nonnegative(),
     /** Distinct skip reasons, without entity identifiers. */
     skipReasons: z.array(z.string()),
+    /** Resume even when the current candidate window had no pairs. */
+    nextAfter: z.string().max(256).nullable(),
   }),
 });
 export type ConvergeProductIdentityInput = z.infer<

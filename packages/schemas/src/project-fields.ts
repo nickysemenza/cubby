@@ -12,12 +12,14 @@ const isProviderUrl = (
   }
 };
 
-export const googleDriveFolderUrl = z
+const normalizedProjectUrl = z
   .string()
   .trim()
   .transform((value) => (value === "" ? null : value))
   .pipe(z.string().nullable())
-  .nullable()
+  .nullable();
+
+export const googleDriveFolderUrl = normalizedProjectUrl
   .refine(
     (value) =>
       value === null ||
@@ -33,12 +35,7 @@ export const googleDriveFolderUrl = z
     "Complete HTTPS drive.google.com folder URL; empty input clears the field",
   );
 
-export const portfolioUrl = z
-  .string()
-  .trim()
-  .transform((value) => (value === "" ? null : value))
-  .pipe(z.string().nullable())
-  .nullable()
+export const portfolioUrl = normalizedProjectUrl
   .refine(
     (value) =>
       value === null ||

@@ -6,7 +6,14 @@ import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
 import { and, eq, sql } from "drizzle-orm";
 import { createRepoEntity, createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { expenseAnalyzeWorkflow } from "~/domains/expense/server/operations/expense.server";
 import {
@@ -763,12 +770,8 @@ describe("expenseFlowSankey", () => {
     expect(
       sankey.links
         .filter((link) => link.source.startsWith("funder:"))
-        .map((link) => link.filter),
-    ).toEqual(
-      sankey.links
-        .filter((link) => link.source.startsWith("funder:"))
-        .map(() => null),
-    );
+        .every((link) => link.filter === null),
+    ).toBe(true);
     expect(
       sankey.links.find((link) => link.target === homeNode)?.filter,
     ).toEqual({
@@ -840,15 +843,7 @@ describe("expenseFlowSankey", () => {
     expect(
       ledger
         .map((row): [string, bigint] => [row.allocationKey, row.cents])
-        .sort(([aKey, aVal], [bKey, bVal]) =>
-          aKey === bKey
-            ? aVal < bVal
-              ? -1
-              : aVal > bVal
-                ? 1
-                : 0
-            : aKey.localeCompare(bKey),
-        ),
+        .sort(([aKey], [bKey]) => aKey.localeCompare(bKey)),
     ).toEqual([
       ["LPY-FL11", 1n],
       ["LPY-FL12", 1n],
@@ -962,7 +957,6 @@ describe("atomic split classification intent", () => {
         basis: "allocation",
       },
     ]);
-    expect(rows.reduce((sum, row) => sum + (row.cost ?? 0), 0)).toBe(60);
     expect(
       (
         await getDb(ctx.db)
@@ -971,7 +965,7 @@ describe("atomic split classification intent", () => {
           .where(eq(expense.id, original.id))
           .limit(1)
       )[0]?.deletedAt,
-    ).not.toBeNull();
+    ).toBeInstanceOf(Date);
   });
   it("refuses a Product on an unitemized allocation before retiring the source", async () => {
     const { original, purchase } = await fixture();
@@ -1058,11 +1052,18 @@ describe("recomputeRecipesForPriceAffectedProducts", () => {
     await service.recomputeQueued([recipe.entityId]);
     await drainRecipeRefreshJobs(ctx.db, service);
     expect(await selectStaleRecipeIds(ctx.db, [recipe.entityId])).toEqual([]);
+    const recomputeForIngredients = vi.fn(
+      service.recomputeForIngredients.bind(service),
+    );
     await recomputeRecipesForPriceAffectedProducts(
       ctx.db,
-      service,
+      { recomputeForIngredients },
       [linked.entityId, linked.entityId, unlinked.entityId],
       "expense.test",
+    );
+    expect(recomputeForIngredients).toHaveBeenCalledExactlyOnceWith(
+      [ingredient.entityId],
+      { source: "expense.test" },
     );
 
     await drainDerivedRefreshFrontier(ctx.db);

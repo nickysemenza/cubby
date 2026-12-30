@@ -270,7 +270,7 @@ describe("photo product candidate ranking", () => {
     });
   });
 
-  it("converges reordered brand/category titles symmetrically and blocks conflicting structured apparel variants", () => {
+  it("converges reordered brand/category titles and blocks conflicting structured apparel variants", () => {
     const categoryId = parseEntityId(
       "productCategory",
       "00000000-0000-4000-8000-000000000055",

@@ -18,7 +18,7 @@ function SkeletonLedgerRow({ index }: { index: number }) {
   );
 }
 
-function SkeletonGrid({ count = 6 }: { count?: number }) {
+function SkeletonGrid({ count }: { count: number }) {
   return (
     <div>
       {Array.from({ length: count }, (_, i) => (

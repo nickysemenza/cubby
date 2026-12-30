@@ -23,6 +23,7 @@ import type {
   StoredMealEntryEvidence,
   StoredMealFoodNutrients,
 } from "@cubby/schemas/meal-fields";
+import { mealIntakeIntent } from "@cubby/schemas/meal-shared";
 import type { ProductGroupFacts } from "@cubby/schemas/product-group";
 import type {
   DensityQualifier,
@@ -67,10 +68,9 @@ import {
   recipe,
 } from "~/server/generated/entity-table-definitions.gen";
 
-import { sqlEnumConstant } from "../sql-enum";
+import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
 
 const mealFoodSourceKind = z.enum(["ingredient", "product", "manual"]);
-const mealIntakeIntentValues = z.enum(["logged", "planned", "skipped"]);
 
 export const productUnitMappings = pgTable(
   "ProductUnitMapping",
@@ -443,10 +443,7 @@ export const recipeSectionIngredientOption = pgTable(
 export const mealRecipe = pgTable(
   "MealRecipe",
   {
-    id: uuid("id")
-      .primaryKey()
-      .$type<MealRecipeId>()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid<MealRecipeId>(),
     mealId: uuid("mealId").notNull().$type<MealId>(),
     recipeId: uuid("recipeId").notNull().$type<RecipeId>(),
     scale: real("scale").notNull().default(1),
@@ -505,10 +502,7 @@ export const mealRecipe = pgTable(
 export const mealRecipePortion = pgTable(
   "MealRecipePortion",
   {
-    id: uuid("id")
-      .primaryKey()
-      .$type<MealRecipePortionId>()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid<MealRecipePortionId>(),
     mealRecipeId: uuid("mealRecipeId").notNull().$type<MealRecipeId>(),
     mealId: uuid("mealId").notNull().$type<MealId>(),
     ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
@@ -572,7 +566,7 @@ export const mealRecipePortion = pgTable(
     ),
     check(
       "MealRecipePortion_intakeIntent_check",
-      sql`${table.intakeIntent} IS NULL OR ${table.intakeIntent} IN (${sqlEnumConstant(mealIntakeIntentValues, "logged")}, ${sqlEnumConstant(mealIntakeIntentValues, "planned")}, ${sqlEnumConstant(mealIntakeIntentValues, "skipped")})`,
+      sql`${table.intakeIntent} IS NULL OR ${table.intakeIntent} IN (${sqlEnumList(mealIntakeIntent)})`,
     ),
   ],
 );
@@ -580,15 +574,12 @@ export const mealRecipePortion = pgTable(
 export const mealFoodEntry = pgTable(
   "MealFoodEntry",
   {
-    id: uuid("id")
-      .primaryKey()
-      .$type<MealFoodEntryId>()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid<MealFoodEntryId>(),
     mealId: uuid("mealId").notNull().$type<MealId>(),
     ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
     sourceKind: text("sourceKind")
       .notNull()
-      .$type<"ingredient" | "product" | "manual">(),
+      .$type<z.infer<typeof mealFoodSourceKind>>(),
     ingredientId: uuid("ingredientId").$type<IngredientId>(),
     productId: uuid("productId").$type<ProductId>(),
     amountValue: doublePrecision("amountValue"),
@@ -668,7 +659,7 @@ export const mealFoodEntry = pgTable(
     ),
     check(
       "MealFoodEntry_intakeIntent_check",
-      sql`${table.intakeIntent} IS NULL OR ${table.intakeIntent} IN (${sqlEnumConstant(mealIntakeIntentValues, "logged")}, ${sqlEnumConstant(mealIntakeIntentValues, "planned")}, ${sqlEnumConstant(mealIntakeIntentValues, "skipped")})`,
+      sql`${table.intakeIntent} IS NULL OR ${table.intakeIntent} IN (${sqlEnumList(mealIntakeIntent)})`,
     ),
   ],
 );

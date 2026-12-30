@@ -92,12 +92,12 @@ function expectOrderIdentityViolation(error: unknown): void {
 describe("App-owned Purchase vendor+order identity guard", () => {
   const ctx = withTestDb();
 
-  async function setupMode() {
+  it("runs with application-owned order identity and no legacy guards", async () => {
     expect(await countTriggerAndFunctions(ctx.db)).toEqual({
       triggers: 0,
       functions: 0,
     });
-  }
+  });
 
   async function seedVendor(name: string) {
     return insertWithShortcode(ctx.db, "vendor", { name });
@@ -107,8 +107,6 @@ describe("App-owned Purchase vendor+order identity guard", () => {
     getDb(ctx.db)
       .select({
         id: purchase.id,
-        vendorId: purchase.vendorId,
-        orderId: purchase.orderId,
       })
       .from(purchase)
       .where(
@@ -119,7 +117,6 @@ describe("App-owned Purchase vendor+order identity guard", () => {
       );
 
   it("rejects equivalent normalized order IDs on insert, update, and vendor move and rolls back cleanly", async () => {
-    await setupMode();
     const vendorA = await seedVendor("Synthetic Hardware A");
     const vendorB = await seedVendor("Synthetic Hardware B");
 
@@ -239,7 +236,6 @@ describe("App-owned Purchase vendor+order identity guard", () => {
   });
 
   it("admits different Vendors, blank/prefix-only order IDs, and soft-deleted siblings", async () => {
-    await setupMode();
     const vendorA = await seedVendor("Synthetic Store Alpha");
     const vendorB = await seedVendor("Synthetic Store Beta");
 
@@ -298,7 +294,6 @@ describe("App-owned Purchase vendor+order identity guard", () => {
   });
 
   it("rejects restoring a soft-deleted Purchase that collides with an active Purchase", async () => {
-    await setupMode();
     const vendor = await seedVendor("Synthetic Restore Merchant");
 
     const original = await createPurchaseEventRecord(
@@ -320,6 +315,12 @@ describe("App-owned Purchase vendor+order identity guard", () => {
       { vendorId: vendor.id, orderId: "order no: 777" },
       ctx.actor,
     );
+
+    const [beforeRestore] = await getDb(ctx.db)
+      .select({ deletedAt: purchase.deletedAt })
+      .from(purchase)
+      .where(eq(purchase.id, original.id));
+    expect(beforeRestore?.deletedAt).toBeInstanceOf(Date);
 
     // Restore via updatePurchaseEventWhere (authored deletedAt: null) -> rejected.
     let restoreViaEventErr: unknown;
@@ -355,11 +356,10 @@ describe("App-owned Purchase vendor+order identity guard", () => {
       .select({ deletedAt: purchase.deletedAt })
       .from(purchase)
       .where(eq(purchase.id, original.id));
-    expect(afterRow?.deletedAt).not.toBeNull();
+    expect(afterRow).toEqual(beforeRestore);
   });
 
   it("admits a pair covered by a latest Member identity distinct Decision, and rejects non-member or superseded decisions", async () => {
-    await setupMode();
     const vendor = await seedVendor("Synthetic Decision Merchant");
 
     const first = await createPurchaseEventRecord(
@@ -454,7 +454,6 @@ describe("App-owned Purchase vendor+order identity guard", () => {
   });
 
   it("serializes concurrent two-connection READ COMMITTED races so exactly 1 commits and 1 fails", async () => {
-    await setupMode();
     const vendor = await seedVendor("Synthetic Race Merchant");
     const bothInserted = createBarrier(2);
 
@@ -494,7 +493,6 @@ describe("App-owned Purchase vendor+order identity guard", () => {
   });
 
   it("rejects REPEATABLE READ transactions with SQLSTATE 40001 serialization_failure", async () => {
-    await setupMode();
     const vendor = await seedVendor("Synthetic Isolation Merchant");
 
     let isolationErr: unknown;
@@ -549,7 +547,6 @@ describe("App-owned Purchase vendor+order identity guard", () => {
   });
 
   it("acquires advisory locks in deterministic sorted order for multi-row batches without deadlocking and rejects intra-batch duplicates", async () => {
-    await setupMode();
     const vendor = await seedVendor("Synthetic Batch Merchant");
 
     // 1. Intra-batch duplicate rejects and rolls back the whole batch.
@@ -665,7 +662,6 @@ describe("App-owned Purchase vendor+order identity guard", () => {
   });
 
   it("matches trigger multi-peer Decision parity when a 3rd Purchase has a Member distinct decision with P1 and P2 is undecided", async () => {
-    await setupMode();
     const vendor = await seedVendor("Synthetic Multi-Peer Merchant");
 
     const p1 = await createPurchaseEventRecord(
@@ -743,7 +739,6 @@ describe("App-owned Purchase vendor+order identity guard", () => {
   });
 
   it("defers validation to outer transaction commit for two-call swaps and combined colliding orderId + soft-delete", async () => {
-    await setupMode();
     const vendor = await seedVendor("Synthetic Deferred Merchant");
 
     // 1. Two successive updatePurchaseEventRecords calls in one transaction
@@ -834,12 +829,15 @@ describe("App-owned Purchase vendor+order identity guard", () => {
       .from(purchase)
       .where(eq(purchase.id, retiring.id));
     expect(retiredRow?.orderId).toBe("Order #peer-del-1");
-    expect(retiredRow?.deletedAt).not.toBeNull();
-    expect(peer.orderId).toBe("PEER-DEL-1");
+    expect(retiredRow?.deletedAt).toBeInstanceOf(Date);
+    const [peerAfter] = await getDb(ctx.db)
+      .select({ orderId: purchase.orderId, deletedAt: purchase.deletedAt })
+      .from(purchase)
+      .where(eq(purchase.id, peer.id));
+    expect(peerAfter).toEqual({ orderId: "PEER-DEL-1", deletedAt: null });
   });
 
   it("skips revalidation and REPEATABLE READ rejection on formatting-only orderId updates", async () => {
-    await setupMode();
     const vendor = await seedVendor("Synthetic Formatting Merchant");
 
     const row = await createPurchaseEventRecord(
@@ -908,7 +906,6 @@ describe("App-owned Purchase vendor+order identity guard", () => {
   });
 
   it("preserves actual identity transitions across coalesced round-trip updates (ABC -> XYZ -> ABC) under REPEATABLE READ and READ COMMITTED", async () => {
-    await setupMode();
     const vendor = await seedVendor("Synthetic Round-Trip Merchant");
 
     const row = await createPurchaseEventRecord(
@@ -1059,7 +1056,6 @@ describe("App-owned Purchase vendor+order identity guard", () => {
   });
 
   it("promotes deferred validation across repositorySavepoint (insertWithShortcode) on release and discards it on savepoint rollback", async () => {
-    await setupMode();
     const vendor = await seedVendor("Synthetic Savepoint Merchant");
 
     const original = await createPurchaseEventRecord(
@@ -1133,7 +1129,6 @@ describe("App-owned Purchase vendor+order identity guard", () => {
   });
 
   it("wraps pooled Database writes in a transaction inside exported guarded helpers so colliding writes roll back atomically", async () => {
-    await setupMode();
     const vendor = await seedVendor("Synthetic Pooled Helper Merchant");
 
     const first = await createPurchaseEventRecord(
@@ -1182,6 +1177,11 @@ describe("App-owned Purchase vendor+order identity guard", () => {
       eq(purchase.id, other.id),
       ctx.actor,
     );
+    const [beforeRestore] = await getDb(ctx.db)
+      .select({ deletedAt: purchase.deletedAt })
+      .from(purchase)
+      .where(eq(purchase.id, first.id));
+    expect(beforeRestore?.deletedAt).toBeInstanceOf(Date);
     let pooledRestoreErr: unknown;
     try {
       await restorePurchasesWithOrderIdentity(
@@ -1197,11 +1197,10 @@ describe("App-owned Purchase vendor+order identity guard", () => {
       .select({ deletedAt: purchase.deletedAt })
       .from(purchase)
       .where(eq(purchase.id, first.id));
-    expect(firstAfter?.deletedAt).not.toBeNull();
+    expect(firstAfter).toEqual(beforeRestore);
   });
 
   it("captures authoritative locked OLD rows inside the write tx so concurrent moves cannot suppress conflict validation", async () => {
-    await setupMode();
     const vendor = await seedVendor("Synthetic Stale Snapshot Merchant");
 
     const purchaseA = await createPurchaseEventRecord(

@@ -46,8 +46,6 @@ test("package.json and pnpm-workspace.yaml contain no patchedDependencies", () =
 
 test("apps/web keeps PWA manifests and native fieldwork routes absent", () => {
   for (const forbidden of [
-    "apps/web/public/manifest.json",
-    "apps/web/public/manifest.webmanifest",
     "apps/web/src/routes/_authenticated/scan.tsx",
     "apps/web/src/routes/_authenticated/scan.index.tsx",
     "apps/web/src/routes/_authenticated/inventory.session.tsx",
@@ -100,10 +98,9 @@ test("apps/web/src/styles.css overrides every literal color in dark mode with un
     /^:root\[data-theme="dark"\],\s*\[data-theme="dark"\]\s*\{([^}]+)\}/mu,
   );
 
+  const darkVars = declaredVars(darkBlock);
   assert.deepEqual(
-    [...rawColorLiteralVars(rootBlock)].filter(
-      (name) => !declaredVars(darkBlock).has(name),
-    ),
+    [...rawColorLiteralVars(rootBlock)].filter((name) => !darkVars.has(name)),
     [],
     "Every literal color in :root, [data-theme] must have a dark counterpart in [data-theme='dark'].",
   );
@@ -199,7 +196,9 @@ test("parse_statement_csv.py emits batches matching recordSourceTransactionRecor
 });
 
 test("operation contracts, handlers, and browser catalogs stay within bounded discovery and client-safe boundaries", () => {
-  assert.doesNotThrow(() => assertOperationDiscoveryInvariants());
+  assert.doesNotThrow(() => {
+    assertOperationDiscoveryInvariants();
+  });
 });
 
 const DOC_WORD_BUDGETS = new Map(

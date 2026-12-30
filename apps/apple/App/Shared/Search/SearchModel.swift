@@ -155,20 +155,6 @@ final class SearchModel {
         lookupTask?.cancel()
     }
 
-    #if DEBUG
-        init(
-            client: CubbyClient,
-            previewPhase: Phase,
-            previewRecents: [RecentRow] = [],
-            previewExpandedFoldedIDs: Set<String> = []
-        ) {
-            self.client = client
-            self.phase = previewPhase
-            self.recents = previewRecents
-            self.expandedFoldedIDs = previewExpandedFoldedIDs
-        }
-    #endif
-
     /// Starts one watcher and loads recents once. Returning from detail therefore preserves the
     /// current query, scope, results, and scroll-driving row identity.
     func start() async {
@@ -392,13 +378,21 @@ final class SearchModel {
     }
 
     private func loadRecents() async {
-        var rows: [RecentRow] = []
-        for id in RecentEntities.ids().prefix(10) {
-            guard let descriptor = EntityCatalog.descriptor(forShortcode: id) else { continue }
-            if let row = try? await client.row(descriptor, id: id) {
-                rows.append(RecentRow(key: descriptor.key, row: row))
+        do {
+            var rows: [RecentRow] = []
+            for id in RecentEntities.ids().prefix(10) {
+                try Task.checkCancellation()
+                guard let descriptor = EntityCatalog.descriptor(forShortcode: id) else { continue }
+                if let row = try await client.row(descriptor, id: id) {
+                    rows.append(RecentRow(key: descriptor.key, row: row))
+                }
+            }
+            try Task.checkCancellation()
+            recents = rows
+        } catch {
+            if !Task.isCancelled, !(error is CancellationError) {
+                Diagnostics.report(error, context: "search.recents")
             }
         }
-        recents = rows
     }
 }

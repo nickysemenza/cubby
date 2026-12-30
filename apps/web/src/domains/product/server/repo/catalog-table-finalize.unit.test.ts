@@ -175,6 +175,26 @@ describe("finalizeCatalogTableSection", () => {
     });
   });
 
+  it("groups apparel sizes without grouping similarly named models", () => {
+    const table = makeTableWithRows(
+      9,
+      (i) => {
+        const cell = { text: ["S", "Small", "M"][i % 3]!, sortValue: null };
+        return { size: cell, model: cell };
+      },
+      [
+        { key: "model", label: "Model", kind: "text", align: "start" },
+        { key: "size", label: "Size", kind: "text", align: "start" },
+      ],
+    );
+    expect(
+      table.filterColumns.find(({ key }) => key === "model")?.options,
+    ).toEqual(["M", "S", "Small"]);
+    expect(
+      table.filterColumns.find(({ key }) => key === "size")?.options,
+    ).toEqual(["S", "M"]);
+  });
+
   describe("filter chips rule (2 to 12 distinct values, at least 8 rows)", () => {
     const columns: CatalogTableSectionOut["specColumns"] = [
       { key: "single", label: "Single", kind: "text", align: "start" },

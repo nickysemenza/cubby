@@ -131,13 +131,19 @@ describe("resolveIngredientLinesBatch", () => {
         aliases: ["green onion"],
       },
     ];
-    const findExactIngredients = vi.fn(async () => exactRows);
+    const findExactIngredients = vi.fn(async (names: readonly string[]) => {
+      const keys = new Set(names.map((name) => name.toLowerCase()));
+      return exactRows.filter((row) =>
+        [row.name, ...row.aliases].some((name) => keys.has(name.toLowerCase())),
+      );
+    });
     const runDecisionChoices = vi.fn(async () => []);
     const ports = basePorts({ findExactIngredients, runDecisionChoices });
 
-    const lines = ["1 cup AP flour, sifted", "2 scallions, thinly sliced"].map(
-      (raw) => ({ raw, parsed: wasm.parse_ingredient(raw) }),
-    );
+    const lines = [
+      "1 cup AP flour, sifted",
+      "2 green onion, thinly sliced",
+    ].map((raw) => ({ raw, parsed: wasm.parse_ingredient(raw) }));
 
     const resolved = await resolveIngredientLinesBatch(lines, {
       db: fakeDb,
@@ -145,7 +151,9 @@ describe("resolveIngredientLinesBatch", () => {
       ports,
     });
 
-    expect(findExactIngredients).toHaveBeenCalledTimes(1);
+    expect(findExactIngredients).toHaveBeenCalledExactlyOnceWith(
+      expect.arrayContaining(["all-purpose flour", "green onion"]),
+    );
     expect(runDecisionChoices).not.toHaveBeenCalled();
     expect(resolved).toEqual([
       {
@@ -509,11 +517,12 @@ describe("resolveIngredientLinesBatch", () => {
     );
 
     // Escalation call ran once with VISION_DECISION_MODEL for the borderline case.
-    const escalatedCall = decisionCalls.find((batch) =>
+    const escalatedCalls = decisionCalls.filter((batch) =>
       batch.some((arg) => arg.decisionModel === VISION_DECISION_MODEL),
     );
-    expect(escalatedCall).toHaveLength(1);
-    expect(escalatedCall?.[0]?.subject).toContain("confectioners sugar");
+    expect(escalatedCalls).toHaveLength(1);
+    expect(escalatedCalls[0]).toHaveLength(1);
+    expect(escalatedCalls[0]?.[0]?.subject).toContain("confectioners sugar");
 
     // Clean canonical creation name used without prep noise ("finely diced" stripped).
     expect(findOrCreateIngredient).toHaveBeenCalledWith("yellow onion", []);
@@ -523,10 +532,12 @@ describe("resolveIngredientLinesBatch", () => {
     const ryeId = ingId("30");
     const ryeCode = ingCode("rye-flour");
     const appendAlias = vi.fn(async () => true);
-    const findOrCreateIngredient = vi.fn(async (name: string) => ({
-      id: ingId("98"),
-      shortcode: ingCode(`new-${name}`),
-    }));
+    const findOrCreateIngredient = vi.fn(
+      async (name: string, _aliases?: string[]) => ({
+        id: ingId("98"),
+        shortcode: ingCode(`new-${name}`),
+      }),
+    );
     const ports = basePorts({
       findLexicalIngredients: vi.fn(
         async () =>
@@ -595,16 +606,10 @@ describe("resolveIngredientLinesBatch", () => {
       matchStage: "ai_merge",
     });
     expect(appendAlias).not.toHaveBeenCalled();
-    expect(findOrCreateIngredient).toHaveBeenCalledWith(
-      "whole-grain kamut flour",
-      [],
-    );
-    expect(findOrCreateIngredient).toHaveBeenCalledWith("salt", []);
-    for (const [name, aliases] of findOrCreateIngredient.mock
-      .calls as unknown as Array<[string, string[]]>) {
-      expect(name).not.toMatch(/\||baker/iu);
-      for (const alias of aliases) expect(alias).not.toMatch(/\||baker/iu);
-    }
+    expect(findOrCreateIngredient.mock.calls).toEqual([
+      ["whole-grain kamut flour", []],
+      ["salt", []],
+    ]);
   });
 
   it("resolves alternate options for items_relation === 'alternate' in the same batch", async () => {

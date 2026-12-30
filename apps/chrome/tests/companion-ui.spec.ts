@@ -40,12 +40,12 @@ const purchase: NonNullable<MockContext["purchase"]> = {
   recommendedAction: "enrich",
 };
 
-const panelFor = async (harness: Harness, width = 320) => {
+const panelFor = async (harness: Harness) => {
   const panel = await harness.context.newPage();
   await panel.goto(
     `chrome-extension://${harness.extensionId}/options.html?surface=sidepanel`,
   );
-  await panel.setViewportSize({ width, height: 900 });
+  await panel.setViewportSize({ width: 320, height: 900 });
   return panel;
 };
 
@@ -534,7 +534,7 @@ const hold = async (harness: Harness, path: RegExp) => {
     await gate;
     await route.continue();
   });
-  return { held: () => held, release: () => release() };
+  return { held: () => held, release };
 };
 
 test("a Run that ends as another account signs in never sends it the open page", async () => {
@@ -702,12 +702,15 @@ test("a disabled browser opens no address", async () => {
     await expect(popup.locator("#answer-title")).toHaveText(
       "Cubby is off in this browser",
     );
-    expect(
-      await popup.evaluate(
-        (url) => chrome.runtime.sendMessage({ type: "open-url-tab", url }),
-        OTHER_URL,
-      ),
-    ).toBe(false);
+    const opened = await popup.evaluate(async (url) => {
+      const result = await chrome.runtime.sendMessage({
+        type: "open-url-tab",
+        url,
+      });
+      const targets = await chrome.tabs.query({ url });
+      return { result, tabs: targets.length };
+    }, OTHER_URL);
+    expect(opened).toEqual({ result: false, tabs: 0 });
   } finally {
     await harness.cleanup();
   }
@@ -785,7 +788,7 @@ test("a pending Pi order clip tracks Run status on its page without claiming sav
     await expect(popup.locator("#answer")).not.toContainText("Saved to Cubby");
     expect(await storedActivity(harness)).toHaveLength(0);
 
-    // Session storage keeps no raw order URL or order number.
+    // Session storage keeps the page URL and order number out of the clip scope.
     const activeRuns = await harness.worker.evaluate(
       async () =>
         ((await chrome.storage.session.get("activeRuns")).activeRuns ??

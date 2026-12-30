@@ -5,10 +5,6 @@ import { createPortal } from "react-dom";
 
 import { AddLabelsPopover } from "~/domains/labels/ui/add-labels-popover";
 import { FormatToggle } from "~/domains/labels/ui/format-toggle";
-import {
-  canExportLabels,
-  shouldMountLabelPrintPortal,
-} from "~/domains/labels/ui/label-export-state";
 import { LabelSheet } from "~/domains/labels/ui/label-sheet";
 import { LabelSummary } from "~/domains/labels/ui/label-summary";
 import { PrintStyles } from "~/domains/labels/ui/print-styles";
@@ -16,6 +12,7 @@ import { PtouchPreview } from "~/domains/labels/ui/ptouch-preview";
 import {
   isSheetFormat,
   SHEET_LAYOUTS,
+  type LabelItem,
 } from "~/domains/labels/ui/sheet-layouts";
 import { useQrUrls } from "~/domains/labels/ui/use-qr-urls";
 import { useShortcodeLookups } from "~/domains/labels/ui/use-shortcode-lookups";
@@ -34,15 +31,29 @@ import { LoadingLine } from "~/ui/primitives/loading-line";
 import { StatusText } from "~/ui/primitives/status-text";
 
 const route = getRouteApi("/_authenticated/labels");
+const MAX_LABEL_COPIES = 20;
+const NO_ITEMS: LabelItem[] = [];
 
 export function LabelsPage() {
-  const { codes, format = "pls134", skip = 0, copies = 1 } = route.useSearch();
+  const {
+    codes,
+    format = "pls134",
+    skip = 0,
+    copies: requestedCopies = 1,
+  } = route.useSearch();
+  const copies = Math.min(requestedCopies, MAX_LABEL_COPIES);
+  const sheetLayout = isSheetFormat(format) ? SHEET_LAYOUTS[format] : null;
+  const effectiveSkip = sheetLayout
+    ? Math.min(skip, sheetLayout.labelsPerSheet - 1)
+    : 0;
   const router = useRouter();
   const navigate = route.useNavigate();
   const [hidden, setHidden] = useState<Set<string>>(new Set());
 
   function handleCodesChange(newCodes: string) {
-    void navigate({ search: { codes: newCodes, format, skip, copies } });
+    void navigate({
+      search: { codes: newCodes, format, skip: effectiveSkip, copies },
+    });
   }
 
   const shortcodes = useMemo<string[]>(() => {
@@ -60,34 +71,27 @@ export function LabelsPage() {
     return shortcodes.filter((shortcode) => !resolved.has(shortcode)).length;
   }, [items, shortcodes]);
 
-  const exportItems = error ? [] : items;
-  const { qrUrls, allQrReady } = useQrUrls(exportItems, format);
-
-  const labelItems = useMemo(
-    () =>
-      exportItems.map((item) => ({ ...item, qrUrl: qrUrls[item.shortcode] })),
-    // oxlint-disable-next-line react/exhaustive-deps -- The fresh wrapper is intentionally excluded; stable semantic members and scalar keys govern this hook.
-    [exportItems, qrUrls],
+  const exportItems = error ? NO_ITEMS : items;
+  const visibleItems = useMemo(
+    () => exportItems.filter((item) => !hidden.has(item.shortcode)),
+    [exportItems, hidden],
   );
-
+  const qr = useQrUrls(visibleItems, format);
   const visibleLabelItems = useMemo(() => {
-    const filtered = labelItems.filter((item) => !hidden.has(item.shortcode));
-    if (copies <= 1) return filtered;
-    return filtered.flatMap((item) =>
-      Array.from({ length: copies }, (_, i) => ({
-        ...item,
-        copyKey: i === 0 ? item.shortcode : `${item.shortcode}#${i + 1}`,
-      })),
-    );
-  }, [labelItems, hidden, copies]);
-
-  const hiddenItems = useMemo(
-    () => labelItems.filter((item) => hidden.has(item.shortcode)),
-    [labelItems, hidden],
-  );
-
-  const effectiveSkip = isSheetFormat(format) ? skip : 0;
-  const sheetLayout = isSheetFormat(format) ? SHEET_LAYOUTS[format] : null;
+    return visibleItems.flatMap((item) => {
+      const label = { ...item, qrUrl: qr.qrUrls[item.shortcode] };
+      if (copies === 1) return [label];
+      return Array.from({ length: copies }, (_, index) => ({
+        ...label,
+        copyKey:
+          index === 0 ? item.shortcode : `${item.shortcode}#${index + 1}`,
+      }));
+    });
+  }, [visibleItems, qr.qrUrls, copies]);
+  const hiddenItems = exportItems.filter((item) => hidden.has(item.shortcode));
+  const hasExportRows = !isLoading && !error && visibleLabelItems.length > 0;
+  const canPrint =
+    hasExportRows && !qr.error && visibleLabelItems.every((item) => item.qrUrl);
 
   function toggleHidden(shortcode: string) {
     setHidden((prev) => toggleInSet(prev, shortcode));
@@ -137,7 +141,19 @@ export function LabelsPage() {
             <FormatToggle
               format={format}
               onChange={(f) =>
-                navigate({ search: { codes, format: f, skip, copies } })
+                navigate({
+                  search: {
+                    codes,
+                    format: f,
+                    copies,
+                    skip: isSheetFormat(f)
+                      ? Math.min(
+                          effectiveSkip,
+                          SHEET_LAYOUTS[f].labelsPerSheet - 1,
+                        )
+                      : 0,
+                  },
+                })
               }
             />
             {isSheetFormat(format) && (
@@ -157,7 +173,10 @@ export function LabelsPage() {
                         codes,
                         format,
                         copies,
-                        skip: Math.max(0, next ?? 0),
+                        skip: Math.min(
+                          SHEET_LAYOUTS[format].labelsPerSheet - 1,
+                          Math.max(0, next ?? 0),
+                        ),
                       },
                     })
                   }
@@ -173,15 +192,18 @@ export function LabelsPage() {
               <NumberInput
                 id="label-copies"
                 min={1}
-                max={20}
+                max={MAX_LABEL_COPIES}
                 value={copies}
                 onValueChange={(next) =>
                   navigate({
                     search: {
                       codes,
                       format,
-                      skip,
-                      copies: Math.max(1, next ?? 1),
+                      skip: effectiveSkip,
+                      copies: Math.min(
+                        MAX_LABEL_COPIES,
+                        Math.max(1, next ?? 1),
+                      ),
                     },
                   })
                 }
@@ -189,32 +211,12 @@ export function LabelsPage() {
               />
             </label>
             {format !== "ptouch" ? (
-              <Button
-                onClick={() => window.print()}
-                disabled={
-                  !canExportLabels({
-                    error,
-                    itemCount: exportItems.length,
-                    qrReady: allQrReady,
-                    sheetFormat: true,
-                  })
-                }
-              >
+              <Button onClick={() => window.print()} disabled={!canPrint}>
                 <PrintIcon className="mr-2 size-4" />
                 Print
               </Button>
             ) : (
-              <Button
-                onClick={handleDownloadCsv}
-                disabled={
-                  !canExportLabels({
-                    error,
-                    itemCount: exportItems.length,
-                    qrReady: true,
-                    sheetFormat: false,
-                  })
-                }
-              >
+              <Button onClick={handleDownloadCsv} disabled={!hasExportRows}>
                 <DownloadIcon className="mr-2 size-4" />
                 Download CSV
               </Button>
@@ -231,76 +233,84 @@ export function LabelsPage() {
               Retry label lookup
             </Button>
           </div>
-        ) : isSheetFormat(format) ? (
-          <>
-            {unresolvedCount > 0 && (
-              <StatusText tone="warning">
-                {unresolvedCount} selected code
-                {unresolvedCount === 1 ? " wasn't" : "s weren't"} found and
-                won't be printed.
-              </StatusText>
-            )}
-            <LabelSummary
-              labelCount={visibleLabelItems.length}
-              skip={effectiveSkip}
-              labelsPerSheet={SHEET_LAYOUTS[format].labelsPerSheet}
-            />
-            <LabelSheet
-              items={visibleLabelItems}
-              layout={SHEET_LAYOUTS[format]}
-              skip={effectiveSkip}
-              onToggle={toggleHidden}
-            />
-            {hiddenItems.length > 0 && (
-              <div className="mt-4 flex flex-wrap items-center gap-2">
-                <Description as="span" size="xs">
-                  Hidden:
-                </Description>
-                {hiddenItems.map((item) => (
-                  <Button
-                    key={item.shortcode}
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="font-mono"
-                    aria-label={`Restore ${item.name} label (${item.shortcode})`}
-                    onClick={() => toggleHidden(item.shortcode)}
-                  >
-                    Restore {item.name}
-                  </Button>
-                ))}
-              </div>
-            )}
-          </>
         ) : (
           <>
             {unresolvedCount > 0 && (
               <StatusText tone="warning">
                 {unresolvedCount} selected code
                 {unresolvedCount === 1 ? " wasn't" : "s weren't"} found and
-                won't be exported.
+                won't be {isSheetFormat(format) ? "printed" : "exported"}.
               </StatusText>
             )}
-            <PtouchPreview items={items} />
+            {isSheetFormat(format) ? (
+              <>
+                <LabelSummary
+                  labelCount={visibleLabelItems.length}
+                  skip={effectiveSkip}
+                  labelsPerSheet={SHEET_LAYOUTS[format].labelsPerSheet}
+                />
+                <LabelSheet
+                  items={visibleLabelItems}
+                  layout={SHEET_LAYOUTS[format]}
+                  skip={effectiveSkip}
+                  onToggle={toggleHidden}
+                />
+                {qr.error ? (
+                  <ErrorDisplay
+                    title="generating label QR codes"
+                    error={qr.error}
+                    live="alert"
+                    onRetry={qr.retry}
+                  />
+                ) : null}
+              </>
+            ) : (
+              <PtouchPreview items={visibleLabelItems} />
+            )}
           </>
+        )}
+        {hiddenItems.length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <Description as="span" size="xs">
+              Hidden:
+            </Description>
+            {hiddenItems.map((item) => (
+              <Button
+                key={item.shortcode}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="font-mono"
+                aria-label={`Restore ${item.name} label (${item.shortcode})`}
+                onClick={() => toggleHidden(item.shortcode)}
+              >
+                Restore {item.name}
+              </Button>
+            ))}
+          </div>
         )}
       </Page>
       {/* Portal to body so print CSS can hide everything else */}
       {sheetLayout &&
-        shouldMountLabelPrintPortal({
-          error,
-          isLoading,
-          sheetFormat: true,
-        }) &&
         createPortal(
           <>
             <PrintStyles layout={sheetLayout} />
-            <LabelSheet
-              items={visibleLabelItems}
-              layout={sheetLayout}
-              skip={effectiveSkip}
-              printOnly
-            />
+            {canPrint ? (
+              <LabelSheet
+                items={visibleLabelItems}
+                layout={sheetLayout}
+                skip={effectiveSkip}
+                printOnly
+              />
+            ) : (
+              <p className="label-sheet hidden">
+                {error || qr.error
+                  ? "Labels couldn’t be prepared. Return to Cubby and retry before printing."
+                  : isLoading || visibleLabelItems.length > 0
+                    ? "Preparing labels. Return to Cubby and wait before printing."
+                    : "There are no visible labels to print."}
+              </p>
+            )}
           </>,
           document.body,
         )}

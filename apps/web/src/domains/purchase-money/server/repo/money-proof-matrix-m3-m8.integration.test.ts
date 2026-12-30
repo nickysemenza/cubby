@@ -542,16 +542,19 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
       expect(sfRefundLines[0]?.id).toBe(originalSfRefundExpenseId);
       expect(sfRefundLines[0]?.date).toBe(refundIssuedDate);
 
-      const sfRefundDateAudits = await db
-        .select()
-        .from(auditLog)
-        .where(
-          and(
-            eq(auditLog.entityKind, "expense"),
-            eq(auditLog.entityId, originalSfRefundExpenseId),
-            eq(auditLog.action, "update"),
-          ),
-        );
+      const readRefundDateAudits = () =>
+        db
+          .select()
+          .from(auditLog)
+          .where(
+            and(
+              eq(auditLog.entityKind, "expense"),
+              eq(auditLog.entityId, originalSfRefundExpenseId),
+              eq(auditLog.action, "update"),
+            ),
+          )
+          .orderBy(auditLog.id);
+      const sfRefundDateAudits = await readRefundDateAudits();
       expect(sfRefundDateAudits).toHaveLength(1);
       expect(sfRefundDateAudits[0]?.changes).toEqual({
         date: { from: bankPostDate, to: refundIssuedDate },
@@ -573,7 +576,11 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
           ),
         );
       expect(sfRefundLinesAfterReplay).toHaveLength(1);
+      expect(sfRefundLinesAfterReplay[0]?.id).toBe(originalSfRefundExpenseId);
       expect(sfRefundLinesAfterReplay[0]?.date).toBe(refundIssuedDate);
+      expect((await readRefundDateAudits()).map(({ id }) => id)).toEqual(
+        sfRefundDateAudits.map(({ id }) => id),
+      );
 
       // Account movement retains Mar 2 postedDate while Monthly, Calendar, and Purchase
       // all converge on Jan ($100) + Feb 28 (-$20) with NO March bucket.
@@ -2018,10 +2025,10 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
             .from(financialTransactionAllocation)
             .where(
               and(
-                eq(
-                  financialTransactionAllocation.transactionId,
+                inArray(financialTransactionAllocation.transactionId, [
                   knownVendorUnmatchedRefundTx.id,
-                ),
+                  partialPlausibleRefundTx.id,
+                ]),
                 notDeleted(financialTransactionAllocation),
               ),
             ),
@@ -2171,9 +2178,6 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
           expect(res.refunds[0]).toMatchObject({ status: "created" });
         };
 
-        let cardRefundTxId: ReturnType<
-          typeof parseEntityId<"financialTransaction">
-        > | null = null;
         const settleCardLegToMemberB = async () => {
           const cardRefundTx = await seedBankTransaction(ctx.db, {
             accountId: cardBId,
@@ -2185,7 +2189,6 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
             merchant,
             rawDescription: `${merchant} CARD REFUND`,
           });
-          cardRefundTxId = cardRefundTx.id;
           // Record the receipt-first refund Expense line for the $25 card credit leg
           // WITHOUT manually setting `bookingTransactionCode` (matching the real
           // production receipt-first path linked via applyFinancialSettlementAllocation).
@@ -2479,7 +2482,6 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
           ledger.parties.find((p) => p.party.id === memberB.id)
             ?.initiallyOutlaid ?? 0,
         ).toBe(-25);
-        expect(cardRefundTxId).not.toBeNull();
       },
     );
 
@@ -2490,11 +2492,10 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         "ledgerParty",
         { name: "Synthetic M7 Amb Member A", kind: "member" },
       );
-      const { output: memberB, entityId: memberBId } = await createRepoEntity(
-        ctx,
-        "ledgerParty",
-        { name: "Synthetic M7 Amb Member B", kind: "member" },
-      );
+      const { output: memberB } = await createRepoEntity(ctx, "ledgerParty", {
+        name: "Synthetic M7 Amb Member B",
+        kind: "member",
+      });
       const { entityId: vendorId } = await createRepoEntity(ctx, "vendor", {
         name: merchant,
       });
@@ -2653,7 +2654,6 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
       ).toBe(0);
       expect(ledger.unattributed.funding).toBe(-40);
       expect(ledger.checks.expenseTotal).toBe(60);
-      expect(memberBId).not.toBeNull();
 
       // Conservation check (Item 4): one $25 refund allocation to Member B + TWO
       // unbooked refund lines (-$25 and -$15) -> -$25 funded by Member B, -$15
@@ -2877,9 +2877,9 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
             },
           ],
         });
-        return { item, settled };
+        return settled;
       });
-      const purchaseId = captured.settled.purchaseId!;
+      const purchaseId = captured.purchaseId!;
       const purchaseRow = await readPurchaseById(ctx.db, purchaseId);
       const origCharge = await seedBankTransaction(ctx.db, {
         accountId: cardAId,
@@ -3185,7 +3185,13 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         .where(
           and(eq(expense.purchaseId, estPurchase.id), notDeleted(expense)),
         );
-      expect(stillFuture.every((r) => r.future)).toBe(true);
+      expect(
+        stillFuture
+          .map(({ id, future }) => ({ id, future }))
+          .sort((a, b) => a.id.localeCompare(b.id)),
+      ).toEqual(
+        [estLine1.id, estLine2.id].sort().map((id) => ({ id, future: true })),
+      );
 
       // (b / Item 5b) Once that bank charge posts (transitioning pending -> posted),
       // retrying the SAME previously linked `finalObs` auto-finalizes the `future: true`
@@ -3195,7 +3201,6 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         .update(financialTransaction)
         .set({ status: "posted", postedDate: "2026-07-11" })
         .where(eq(financialTransaction.id, pendingBankTx.id));
-      const finalBankTx = pendingBankTx;
       const [reloadedFinalObs] = await db
         .select()
         .from(sourceOrderObservation)
@@ -3228,7 +3233,7 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
               and(
                 eq(
                   financialTransactionAllocation.transactionId,
-                  finalBankTx.id,
+                  pendingBankTx.id,
                 ),
                 notDeleted(financialTransactionAllocation),
               ),
@@ -3246,7 +3251,6 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
       expect(finalizedRows.map((r) => r.id).sort()).toEqual(
         [estLine1.id, estLine2.id].sort(),
       );
-      expect(finalizedRows.every((r) => !r.future)).toBe(true);
       expect(finalizedRows.find((r) => r.id === estLine1.id)).toMatchObject({
         cost: 3700n,
         future: false,

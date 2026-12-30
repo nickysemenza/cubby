@@ -6,6 +6,7 @@ import { Page } from "~/entity/page/page";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -23,11 +24,8 @@ export function UsdaAlternateIdRedirect({
   notFoundDescription: string;
 }) {
   const navigate = useNavigate();
-  const {
-    data: food,
-    isLoading,
-    error,
-  } = useQuery(usdaFood.alternateId.queryOptions(alternateId));
+  const query = useQuery(usdaFood.alternateId.queryOptions(alternateId));
+  const { data: food, isPending } = query;
 
   useEffect(() => {
     if (food?.fdc_id) {
@@ -39,7 +37,7 @@ export function UsdaAlternateIdRedirect({
     }
   }, [food, navigate]);
 
-  if (isLoading) {
+  if (isPending) {
     return (
       <Page variant="list" title="Looking up USDA food" entity="usda-food">
         <Stack>
@@ -50,7 +48,15 @@ export function UsdaAlternateIdRedirect({
     );
   }
 
-  if (error || !food) {
+  if (query.isError && !food) {
+    return (
+      <Page variant="list" title="USDA food lookup failed" entity="usda-food">
+        <QueryError query={query} title="USDA food lookup" />
+      </Page>
+    );
+  }
+
+  if (!food) {
     return (
       <Page variant="list" title="USDA food not found" entity="usda-food">
         <EmptyState size="page" description={notFoundDescription}>

@@ -9,10 +9,7 @@ import type {
 } from "@cubby/schemas/statement-answers";
 
 import { paymentAppVendorName } from "~/domains/financial-transaction/server/policy/p2p-stored-value";
-import {
-  statementEffectiveMovement,
-  type StatementEffectiveMovement,
-} from "~/domains/transaction-import/server/policy/statement-effective-movement";
+import { type StatementEffectiveMovement } from "~/domains/transaction-import/server/policy/statement-effective-movement";
 
 type KindRule = {
   kind: FinancialTransactionKind;
@@ -195,6 +192,17 @@ const descriptorKindRule = (input: {
   return null;
 };
 
+function admitsStatementKind(
+  kind: FinancialTransactionKind,
+  amountMinor: bigint,
+) {
+  return !financialTransactionSettlementViolation({
+    linked: false,
+    kind,
+    amount: amountMinor < 0n ? -1 : amountMinor > 0n ? 1 : 0,
+  });
+}
+
 /**
  * The kind a statement charge would be recorded as, and whether a rule chose
  * it. `sign` means no category spoke to it: only the amount's direction did,
@@ -215,13 +223,9 @@ export function statementTransactionKind(input: {
     direction === "outflow" ? "purchase" : "refund";
   const ruled = (kind: FinancialTransactionKind): StatementTransactionKind =>
     // A rule never proposes a kind the transaction schema would refuse.
-    financialTransactionSettlementViolation({
-      linked: false,
-      kind,
-      amount: input.amountMinor < 0n ? -1 : input.amountMinor > 0n ? 1 : 0,
-    })
-      ? { kind: signKind, kindSource: "sign" }
-      : { kind, kindSource: "rule" };
+    admitsStatementKind(kind, input.amountMinor)
+      ? { kind, kindSource: "rule" }
+      : { kind: signKind, kindSource: "sign" };
   const loanKind = input.movementClass
     ? LOAN_MOVEMENT_KINDS[input.movementClass]
     : undefined;
@@ -304,23 +308,6 @@ type OwnAccountMove = {
   ledgerTransfer: boolean;
 } | null;
 
-/** The loan statement's payment entry records a balance movement. */
-export function isLoanPayment(
-  account: { kind: string },
-  descriptor: StatementDescriptor,
-): boolean {
-  return (
-    account.kind === "loan" &&
-    statementEffectiveMovement({
-      providerAmountMinor: 100n,
-      description: descriptor.rawDescription,
-      merchant: descriptor.merchant,
-      sourceCategory: null,
-      loan: { providerVendorNames: [], proven: true },
-    }).movementClass === "loan_payment"
-  );
-}
-
 /** Rails a person can pay or be paid through: payment apps and checks. */
 const P2P_RAIL =
   / (venmo|zelle|cash ?app|square cash|paypal|apple cash|(check|chk) [0-9]+) /;
@@ -388,11 +375,7 @@ export function decideStatementKind(input: {
     (vote): vote is FinancialTransactionKind =>
       vote !== null &&
       vote !== "mixed" &&
-      !financialTransactionSettlementViolation({
-        linked: false,
-        kind: vote,
-        amount: input.amountMinor < 0n ? -1 : input.amountMinor > 0n ? 1 : 0,
-      }),
+      admitsStatementKind(vote, input.amountMinor),
   );
   const majority = cast.find(
     (kind) => cast.filter((vote) => vote === kind).length >= 2,
@@ -425,20 +408,20 @@ export function kindAgreed(
   pair: Pick<{ clean: boolean }, "clean"> | null = null,
 ): boolean {
   const { votes, counterparty } = create;
+  let isP2pRail: boolean | undefined;
   if (isMoneyMoveKind(create.kind)) {
     if (pair) return pair.clean;
     if (transfer?.ledgerTransfer) return false;
-    if (
-      create.rawDescription !== undefined &&
-      statementP2PRail(
+    if (create.rawDescription !== undefined) {
+      isP2pRail = statementP2PRail(
         {
           rawDescription: create.rawDescription,
           merchant: create.merchant ?? null,
         },
         counterparty,
-      )
-    )
-      return false;
+      );
+      if (isP2pRail) return false;
+    }
   } else if (transfer) return false;
   const cast = [votes.rule, votes.label, votes.history].filter(
     (vote) => vote !== null,
@@ -458,12 +441,15 @@ export function kindAgreed(
     (votes.rule === create.kind || votes.label === create.kind) &&
     (counterparty.label === "business" || Boolean(transfer)) &&
     create.rawDescription !== undefined &&
-    !statementP2PRail(
-      {
-        rawDescription: create.rawDescription,
-        merchant: create.merchant ?? null,
-      },
-      counterparty,
+    !(
+      isP2pRail ??
+      statementP2PRail(
+        {
+          rawDescription: create.rawDescription,
+          merchant: create.merchant ?? null,
+        },
+        counterparty,
+      )
     )
   )
     return true;
@@ -511,8 +497,8 @@ export function ownAccountNamed(
   accounts: readonly OwnAccount[],
 ): OwnAccountMove {
   if (!BALANCE_KINDS.has(account.kind)) return null;
-  if (!statementMayNameOwnAccount(descriptor)) return null;
   const text = words(descriptor);
+  if (!MOVE_WORDS.test(text)) return null;
   const named = accounts.filter(
     (other) =>
       other.id !== account.id &&

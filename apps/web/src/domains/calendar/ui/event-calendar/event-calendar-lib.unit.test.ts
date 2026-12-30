@@ -40,8 +40,7 @@ describe("week row span lanes", () => {
     priority,
   });
   const rows = (events: CalendarEvent[]) =>
-    buildEventIndex(events, range, { timeZone: zone, weekStartsOn: 0 })
-      .weekRows;
+    buildEventIndex(events, range, { timeZone: zone }).weekRows;
 
   it("breaks a span at the row edge and marks where it continues", () => {
     const [first, second] = rows([span("trip", "2026-03-06", "2026-03-10")]);
@@ -168,7 +167,6 @@ describe("buildEventIndex month boundaries", () => {
   const index = (events: CalendarEvent[]) =>
     buildEventIndex(events, range, {
       timeZone: "America/Los_Angeles",
-      weekStartsOn: 0,
     });
 
   it("keeps point events inside the range and excludes points at its end", () => {
@@ -228,7 +226,6 @@ describe("buildEventIndex month boundaries", () => {
 describe("weekly calendar ranges", () => {
   const options = {
     timeZone: "America/Los_Angeles",
-    weekStartsOn: 0 as const,
   };
 
   it("uses an exclusive Sunday boundary across spring-forward and draws the next week", () => {

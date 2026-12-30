@@ -15,10 +15,7 @@ import {
   sweepRunInput,
 } from "@cubby/schemas/run-fields";
 import type { RunWaitingOn } from "@cubby/schemas/run-health";
-import {
-  runWorkSamples,
-  readRunWorkPhase,
-} from "@cubby/schemas/run-work-progress";
+import { runWorkSamples } from "@cubby/schemas/run-work-progress";
 import { and, desc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -90,6 +87,7 @@ import {
 } from "./run-target";
 import {
   readRunStepWorkProgress,
+  readRunWorkProgressFromSamples,
   usesPhotoLifecycle,
   usesStepWorkProgress,
 } from "./work-progress";
@@ -253,11 +251,9 @@ const runRead = {
             .select({ runId: aiUsage.runId, ...aiChargedCostSql() })
             .from(aiUsage)
             .where(
-              and(
-                inArray(
-                  aiUsage.runId,
-                  rows.map((row) => row.id),
-                ),
+              inArray(
+                aiUsage.runId,
+                rows.map((row) => row.id),
               ),
             )
             .groupBy(aiUsage.runId)
@@ -318,7 +314,7 @@ const runRead = {
           : Promise.resolve([]),
         readRunRollups(
           isTransaction(db) ? databaseForTransaction(db) : db,
-          rows.map((row) => row.id),
+          ids,
         ),
       ]);
       const successorOf = new Map<string, string>();
@@ -352,18 +348,18 @@ const runRead = {
             sources.map((source) => source.orderMailId),
           );
       }
-      const importIds = rows.flatMap((row) => {
+      const importIdsByRun = new Map<string, string>();
+      for (const row of rows) {
         const families = sweepRunInput.safeParse(row.input).data?.families;
-        const statement = families?.find(
-          (entry) => entry.family === "statement_transaction",
-        );
-        const importId =
-          statement?.family === "statement_transaction" &&
-          typeof statement.scope.importId === "string"
-            ? statement.scope.importId
-            : undefined;
-        return importId ? [importId] : [];
-      });
+        for (const entry of families ?? []) {
+          if (entry.family !== "statement_transaction") continue;
+          const importId = entry.scope.importId;
+          if (typeof importId === "string" && importId.length > 0) {
+            importIdsByRun.set(row.id, importId);
+            break;
+          }
+        }
+      }
       const orderMailIds = [...new Set([...subjectIds.values()].flat())];
       const mailboxOf = new Map(
         rows.flatMap((row) => {
@@ -373,9 +369,14 @@ const runRead = {
         }),
       );
       const [imports, subjects, mailboxLabels] = await Promise.all([
-        lookupEntityReferences(db, "transactionImport", importIds, {
-          includeDeleted: true,
-        }),
+        lookupEntityReferences(
+          db,
+          "transactionImport",
+          [...new Set(importIdsByRun.values())],
+          {
+            includeDeleted: true,
+          },
+        ),
         orderMailIds.length
           ? unwrapDb(db)
               .select({
@@ -406,8 +407,11 @@ const runRead = {
             return label ? [[runId, label] as const] : [];
           }),
         ),
-        importCodeOf: new Map(
-          [...imports].map(([id, entry]) => [id, String(entry.id)]),
+        importCodeOfRun: new Map(
+          [...importIdsByRun].flatMap(([runId, importId]) => {
+            const ref = imports.get(importId);
+            return ref ? [[runId, String(ref.id)] as const] : [];
+          }),
         ),
         subjectsOf: new Map(
           [...subjectIds].map(([runId, ids]) => [
@@ -516,16 +520,7 @@ const runRead = {
           ? { entity: "run", code: found.id, label: found.name }
           : null;
       };
-      const importId = sweepRunInput
-        .safeParse(row.input)
-        .data?.families.flatMap((entry) =>
-          entry.family === "statement_transaction" &&
-          typeof entry.scope.importId === "string" &&
-          entry.scope.importId
-            ? [entry.scope.importId]
-            : [],
-        )[0];
-      const importCode = importId ? link.importCodeOf.get(importId) : undefined;
+      const importCode = link.importCodeOfRun.get(row.id);
       return {
         viewerUserId,
         vendorName: row.vendorId
@@ -544,10 +539,7 @@ const runRead = {
         successorCode: successor,
         displayStatus: runDisplayStatus.parse(row[DISPLAY_STATUS_INPUT]),
         stalled: rollup?.stalled ?? false,
-        outcomeCounts:
-          row.purpose === runPurpose.enum.mail_import
-            ? (outcome.get(row.id) ?? emptyMailRunOutcomeCounts())
-            : null,
+        outcomeCounts: mailOutcomeCountsOf(row, outcome),
         workProgress: runWorkProgressOf(
           row,
           step.byRun,
@@ -633,10 +625,7 @@ const runRead = {
       outcomes.fields(
         rawRunOut.pick({ outcomeCounts: true }),
         (row, loaded) => ({
-          outcomeCounts:
-            row.purpose === runPurpose.enum.mail_import
-              ? (loaded.get(row.id) ?? emptyMailRunOutcomeCounts())
-              : null,
+          outcomeCounts: mailOutcomeCountsOf(row, loaded),
         }),
       ),
       lineage.fields(
@@ -752,6 +741,14 @@ const runRead = {
   },
 } satisfies ListReadOptions<RunRow>;
 
+const mailOutcomeCountsOf = (
+  row: Pick<RunRow, "id" | "purpose">,
+  counts: ReadonlyMap<string, ReturnType<typeof emptyMailRunOutcomeCounts>>,
+) =>
+  row.purpose === runPurpose.enum.mail_import
+    ? (counts.get(row.id) ?? emptyMailRunOutcomeCounts())
+    : null;
+
 const runWallTime = (row: Pick<RunRow, "startedAt" | "endedAt">) =>
   row.endedAt
     ? formatDuration(
@@ -780,12 +777,7 @@ function runWorkProgressOf(
   return (
     readRunStepWorkProgress(runSteps, row.status, row.startedAt, now, hold) ??
     (samples
-      ? {
-          current: readRunWorkPhase(samples.current, row.status, now, hold),
-          completed: samples.completed.map((sample) =>
-            readRunWorkPhase(sample, "completed", now),
-          ),
-        }
+      ? readRunWorkProgressFromSamples(samples, row.status, now, hold)
       : null)
   );
 }
@@ -822,7 +814,7 @@ export const runScaffold = listScaffold("run", runTable, {
       : sql`true`;
   },
   derived: {
-    stalled: listReadValue(() => runStalledSql({ population: true })),
+    stalled: listReadValue(() => runStalledSql()),
     needsAttention: listReadValue(() => runNeedsAttentionSql()),
     displayStatus: listReadValue(() => ({
       sql: runDisplayStatusSql(),

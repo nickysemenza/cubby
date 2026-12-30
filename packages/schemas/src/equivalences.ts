@@ -33,10 +33,8 @@ const candidateEquivalenceSchema = z.object({
 });
 export type CandidateEquivalence = z.infer<typeof candidateEquivalenceSchema>;
 
-// The harvest result. `candidates` are the NOVEL equivalences — only those the
-// ingredient's existing conversion graph (products + USDA + manual mappings)
-// can't already derive; ones it covers are filtered out (they add nothing) and
-// tallied in `hiddenCovered` so the count is transparent.
+// Candidates include novel equivalences and disagreements with existing conversions.
+// Close agreements are filtered out and counted in `hiddenCovered`.
 export const equivalenceReportSchema = z.object({
   candidates: z.array(candidateEquivalenceSchema),
   hiddenCovered: z.number().int().nonnegative(),

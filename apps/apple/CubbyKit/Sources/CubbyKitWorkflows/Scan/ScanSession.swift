@@ -80,7 +80,7 @@ public final class ScanSession {
     /// Everything this sweep has learned per code, keyed by `key(forScanned:)`, so the camera
     /// overlay can label a barcode it has already seen without another request.
     public private(set) var scanned: [String: Seen] = [:]
-    private var rawByToken: [UUID: String] = [:]
+    private var scansByToken: [UUID: (raw: String, key: String)] = [:]
     private var strayQueue = StrayQueue()
     public var strays: [QueuedStray] { strayQueue.items }
     public private(set) var tally = Tally()
@@ -92,7 +92,7 @@ public final class ScanSession {
             if location != oldValue {
                 locationDefaults?.set(location?.rawValue, forKey: Self.locationKey)
                 drain.anchor = location
-                reset()
+                clearSession()
             }
         }
     }
@@ -133,9 +133,9 @@ public final class ScanSession {
         guard let token = drain.submit(raw, at: date) else { return false }
         let chip = Chip(id: token, label: raw, status: .pending)
         chips = Array(([chip] + chips).prefix(Self.recentLimit))
-        rawByToken[token] = raw
-        scanned[ScanCodes.key(forScanned: raw), default: Seen(label: raw, status: .pending, count: 0)]
-            .status = .pending
+        let key = ScanCodes.key(forScanned: raw)
+        scansByToken[token] = (raw, key)
+        scanned[key, default: Seen(label: raw, status: .pending, count: 0)].status = .pending
         return true
     }
 
@@ -144,9 +144,13 @@ public final class ScanSession {
 
     public func reset() {
         drain.reset()
+        clearSession()
+    }
+
+    private func clearSession() {
         chips.removeAll()
         scanned.removeAll()
-        rawByToken.removeAll()
+        scansByToken.removeAll()
         strayQueue = StrayQueue()
         tally = Tally()
         lastError = nil
@@ -214,9 +218,8 @@ public final class ScanSession {
     }
 
     private func note(_ chipID: UUID, _ change: (inout Seen) -> Void) {
-        guard let raw = rawByToken.removeValue(forKey: chipID) else { return }
-        change(
-            &scanned[ScanCodes.key(forScanned: raw), default: Seen(label: raw, status: .pending, count: 0)])
+        guard let scan = scansByToken.removeValue(forKey: chipID) else { return }
+        change(&scanned[scan.key, default: Seen(label: scan.raw, status: .pending, count: 0)])
     }
 
     private func patch(_ chipID: UUID, _ change: (inout Chip) -> Void) {

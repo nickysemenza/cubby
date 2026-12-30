@@ -77,12 +77,12 @@ export async function withKitPackageResolution<T>(
   } catch (error) {
     errors.push(error);
   }
-  if (errors.length === 1) throw errors[0];
-  if (errors.length)
+  if (errors.length || !result) {
+    if (errors.length === 1) throw errors[0];
     throw new AggregateError(
       errors,
       "Native build and package ownership verification failed",
     );
-  if (!result) throw new Error("Native build returned no outcome");
+  }
   return result.value;
 }

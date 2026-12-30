@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import {
   type ComponentProps,
+  type ReactElement,
   type ReactNode,
   useCallback,
   useState,
@@ -33,6 +34,7 @@ export type ImageProps = Omit<
 > &
   (
     | { displayWidth: number; unoptimized?: never }
+    /** Skip transformations for a known non-bucket URL or an intentional test. */
     | { displayWidth?: never; unoptimized: true }
   ) & {
     /**
@@ -57,8 +59,6 @@ export type ImageProps = Omit<
      * semantic entity icon so an image never creates a blank intermediate state.
      */
     loadingFallback?: ReactNode;
-    /** Skip transformations for a known non-bucket URL or an intentional test. */
-    unoptimized?: true;
   };
 
 // URLs that have successfully loaded this session. Virtualized tables
@@ -86,7 +86,7 @@ export function Image({
   fallback,
   loadingFallback,
   displayWidth,
-  unoptimized: _unoptimized,
+  unoptimized,
   preview,
   previewSide = "right",
   previewPositionerClassName,
@@ -118,7 +118,7 @@ export function Image({
   const errored = hasSrc && erroredFor === src;
 
   const transformedSrc =
-    hasSrc && displayWidth != null
+    hasSrc && !unoptimized && displayWidth != null
       ? transformedImageUrl(src, displayWidth)
       : srcUrl;
   const transformApplied = hasSrc && transformedSrc !== src;
@@ -131,13 +131,15 @@ export function Image({
   // Skip the placeholder entirely for images already loaded this session.
   // Keyed on the final (transformed) URL, so two placements that snap to the
   // same rung share the "already seen it" decision.
-  const [isLoading, setIsLoading] = useState(
-    () => !(effectiveSrc != null && loadedSrcs.has(effectiveSrc)),
-  );
+  const [loadedFor, setLoadedFor] = useState<string>();
+  const isLoading =
+    effectiveSrc != null &&
+    loadedFor !== effectiveSrc &&
+    !loadedSrcs.has(effectiveSrc);
 
   const markLoaded = useCallback(() => {
     if (effectiveSrc != null) loadedSrcs.add(effectiveSrc);
-    setIsLoading(false);
+    setLoadedFor(effectiveSrc ?? undefined);
   }, [effectiveSrc]);
 
   // Belt-and-suspenders for images the browser cached on a prior page load (not
@@ -152,6 +154,24 @@ export function Image({
   );
 
   const squareStyle = size == null ? undefined : { width: size, height: size };
+
+  const wrapThumbnail = (content: ReactElement) =>
+    to ? (
+      <Link
+        to={to}
+        params={params}
+        className="relative inline-flex shrink-0"
+        style={squareStyle}
+      >
+        {content}
+      </Link>
+    ) : size != null ? (
+      <span className="relative inline-flex shrink-0" style={squareStyle}>
+        {content}
+      </span>
+    ) : (
+      content
+    );
 
   if (!hasSrc || errored) {
     const accessibleAlt =
@@ -177,13 +197,7 @@ export function Image({
     );
     // A sized image is `absolute inset-0`; it needs its square wrapper here
     // too, or the placeholder escapes to the nearest positioned ancestor.
-    return size != null ? (
-      <span className="relative inline-flex shrink-0" style={squareStyle}>
-        {placeholder}
-      </span>
-    ) : (
-      placeholder
-    );
+    return wrapThumbnail(placeholder);
   }
 
   const image = (
@@ -200,7 +214,6 @@ export function Image({
           return;
         }
         setErroredFor(srcUrl ?? null);
-        setIsLoading(false);
       }}
       className={cn(
         // A hairline ring keeps a white-edged photo off a white surface.
@@ -222,23 +235,15 @@ export function Image({
       {loadingFallback ?? <Skeleton className="size-full rounded-none" />}
     </div>
   ) : null;
-  const trigger = to ? (
-    <Link
-      to={to}
-      params={params}
-      className="relative inline-flex shrink-0"
-      style={squareStyle}
-    >
-      {loading}
-      {image}
-    </Link>
-  ) : size != null ? (
-    <span className="relative inline-flex shrink-0" style={squareStyle}>
-      {loading}
-      {image}
-    </span>
-  ) : (
-    image
+  const trigger = wrapThumbnail(
+    to || size != null ? (
+      <>
+        {loading}
+        {image}
+      </>
+    ) : (
+      image
+    ),
   );
   // Only compact thumbnails (tables, lists, pickers, chains) benefit from a
   // 256px hover preview; card-sized images (> 96px) already show the photo and
@@ -287,9 +292,10 @@ export function ImagePreviewCard({
   fit?: "cover" | "contain";
   previewMeta?: ImagePreviewMeta;
 }) {
+  const trimmedAlt = alt.trim();
   const meaningfulAlt =
-    alt.trim().length > 0 && !GENERIC_ALT_TEXT.has(alt.trim().toLowerCase())
-      ? alt.trim()
+    trimmedAlt && !GENERIC_ALT_TEXT.has(trimmedAlt.toLowerCase())
+      ? trimmedAlt
       : undefined;
   const title = previewMeta?.title ?? meaningfulAlt;
   const subtitle = previewMeta?.subtitle;
@@ -316,12 +322,7 @@ export function ImagePreviewCard({
             alt={title ?? alt}
             displayWidth={256}
             fit={fit}
-            className={cn(
-              "h-full w-full",
-              fit === "contain"
-                ? "rounded-chip object-contain"
-                : "object-cover",
-            )}
+            className={cn("h-full w-full", fit === "contain" && "rounded-chip")}
           />
         </div>
         {photoCount != null && photoCount > 1 && (

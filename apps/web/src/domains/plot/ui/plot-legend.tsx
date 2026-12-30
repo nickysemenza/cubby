@@ -6,7 +6,6 @@ import {
   SuggestedSpendNote,
 } from "~/domains/expense/ui/suggested-spend";
 import { formatCalendarDay } from "~/lib/date-format";
-import { formatCount } from "~/lib/number-format";
 import {
   ChartSwatch,
   LineSwatch,
@@ -25,7 +24,6 @@ import {
   type EffectivePlotLayout,
 } from "./plot-layout";
 import type { BreakdownDisplayMode, PlotSeriesStyle } from "./plot-options";
-import type { PlotTrendlineMode } from "./plot-trendline";
 
 /** Quiet badge naming a non-named series' role: unresolved gap or remainder. */
 export function PlotSeriesRoleBadge({
@@ -140,16 +138,16 @@ export interface PlotLegendProps {
   styles: ReadonlyMap<string, PlotSeriesStyle>;
   layout: EffectivePlotLayout;
   breakdownMode: BreakdownDisplayMode;
-  trendline: PlotTrendlineMode;
   rollingLabel: string;
   showNetTotal: boolean;
   showCompareTotal: boolean;
   compareMode: PlotQueryOutput["compare"];
-  scatterR: number | null;
+  /** True when at least one overlay series emits a comparison line. */
+  showOverlayCompare?: boolean;
+  /** Distinct emitted overlay trendline modes across visible overlay lines. */
+  overlayTrendlines?: readonly ("rolling" | "linear")[];
   partialBucket: PlotQueryOutput["buckets"][number] | null;
   dateTo: string;
-  omittedDonutNegativeSum: number;
-  primaryUnit: PlotSeriesOut["unit"];
   /** Why the requested layout was swapped (e.g. Donut on averages). */
   layoutNote?: string | null;
   /** Explicit index=100 base note when in normalized layout. */
@@ -175,16 +173,14 @@ export function PlotLegend({
   styles,
   layout,
   breakdownMode,
-  trendline,
   rollingLabel,
   showNetTotal,
   showCompareTotal,
   compareMode,
-  scatterR,
+  showOverlayCompare = false,
+  overlayTrendlines = [],
   partialBucket,
   dateTo,
-  omittedDonutNegativeSum,
-  primaryUnit,
   layoutNote,
   indexBaseNote,
   gapBridgeNote,
@@ -239,7 +235,9 @@ export function PlotLegend({
                   s.count !== null ? formatSeriesSampleCount(s, s.count) : null,
                   canIsolate
                     ? isIsolated
-                      ? "Click to show all series"
+                      ? onSelectSeries
+                        ? "Option-click to show all series"
+                        : "Click to show all series"
                       : onSelectSeries
                         ? "Option-click to isolate"
                         : "Click to isolate"
@@ -294,7 +292,9 @@ export function PlotLegend({
           </span>
         ) : null}
 
-        {layout === "overlay" && compareMode !== "none" ? (
+        {layout === "overlay" &&
+        showOverlayCompare &&
+        compareMode !== "none" ? (
           <span className="inline-flex items-center gap-1.5">
             <LineSwatch color="var(--muted-foreground)" dashed />
             <span>
@@ -303,27 +303,20 @@ export function PlotLegend({
           </span>
         ) : null}
 
-        {layout === "overlay" && trendline !== "none" ? (
-          <span className="inline-flex items-center gap-1.5">
-            <LineSwatch
-              color="var(--foreground-secondary)"
-              dashed={trendline === "linear"}
-            />
-            <span>
-              {trendline === "linear" ? "Linear trend" : rollingLabel}
-            </span>
-          </span>
-        ) : null}
-
-        {scatterR !== null ? (
-          <span className="ml-auto font-mono text-xs text-foreground">
-            Pearson r = {formatCount(scatterR, 2)}
-          </span>
-        ) : null}
+        {layout === "overlay"
+          ? overlayTrendlines.map((mode) => (
+              <span key={mode} className="inline-flex items-center gap-1.5">
+                <LineSwatch
+                  color="var(--foreground-secondary)"
+                  dashed={mode === "linear"}
+                />
+                <span>{mode === "linear" ? "Linear trend" : rollingLabel}</span>
+              </span>
+            ))
+          : null}
       </div>
 
       {partialBucket ||
-      omittedDonutNegativeSum < 0 ||
       footnote ||
       layoutNote ||
       indexBaseNote ||
@@ -342,17 +335,6 @@ export function PlotLegend({
             <span>
               * {partialBucket.label} so far (through{" "}
               {formatCalendarDay(dateTo, "monthDay")})
-            </span>
-          ) : null}
-          {omittedDonutNegativeSum < 0 ? (
-            <span>
-              Excludes{" "}
-              {formatPlotValue(
-                Math.abs(omittedDonutNegativeSum),
-                primaryUnit,
-                true,
-              )}{" "}
-              in credits
             </span>
           ) : null}
           {footnote ? <span>{footnote}</span> : null}

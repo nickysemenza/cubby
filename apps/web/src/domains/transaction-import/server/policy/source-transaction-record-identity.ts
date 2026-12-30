@@ -4,7 +4,6 @@ import { z } from "zod";
 
 import { sha256Text as sha256Hex } from "~/server/lib/sha256-text";
 
-/** A unique legacy alias can join observations within the same source. */
 /**
  * Fold away the differences an export can introduce without the underlying
  * charge changing: unicode form, surrounding and repeated whitespace, case.
@@ -60,17 +59,6 @@ export function sourceTransactionRecordExternalId(
     canonical(row.originalStatement),
   ].join(SEPARATOR);
   return `v1:${sha256Hex(payload)}`;
-}
-
-/** Immutable observation identity. Provider IDs and content are reconciliation
- * evidence; neither may collapse two positions in the same export. */
-export function sourceTransactionRecordOccurrenceId(
-  source: string,
-  fingerprint: string,
-  rowPosition: number,
-): string {
-  const payload = JSON.stringify([source, "v2", fingerprint, rowPosition]);
-  return `v2:${sha256Hex(payload)}`;
 }
 
 const rawProviderIds = z.object({

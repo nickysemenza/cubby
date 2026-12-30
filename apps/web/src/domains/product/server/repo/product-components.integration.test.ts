@@ -162,9 +162,6 @@ describe("product ⟷ product component links (kit composition)", () => {
     );
     expect(first).toEqual({ changed: 2, attached: 2, alreadySatisfied: 0 });
 
-    // Idempotent: the partial unique absorbs the repeat rather than erroring.
-    // `alreadySatisfied: 1` is the substantiation for that idempotency claim —
-    // the one requested id that needed no write because it was already live.
     const repeat = await attachProductComponents(
       ctx.db,
       kit.entityId,
@@ -215,9 +212,6 @@ describe("product ⟷ product component links (kit composition)", () => {
     expect(detached).toEqual({ changed: 1, attached: 1, alreadySatisfied: 0 });
     expect(await livePairs(kit.entityId)).toHaveLength(1);
 
-    // Detaching something already gone is a no-op, not an error — and now
-    // `alreadySatisfied` says exactly that, rather than leaving `changed: 0`
-    // to stand for both "no-op" and "rejected".
     const again = await detachProductComponents(
       ctx.db,
       kit.entityId,
@@ -245,11 +239,6 @@ describe("product ⟷ product component links (kit composition)", () => {
       reason: "PRODUCT_COMPONENT_SELF_REFERENCE",
     });
   });
-
-  // The batched, list-shaped read behind kit row expansion. Distinct from
-  // `listProductComponents` above: that returns the 7-field detail projection,
-  // this returns whole product list rows so a component can render in the same
-  // columns as its parent.
 
   describe("multi-hop cycle guard — the DB CHECK only catches one hop", () => {
     it("refuses a two-step attach that closes a cycle several hops down", async () => {
@@ -388,6 +377,9 @@ describe("product ⟷ product component links (kit composition)", () => {
             ofLinkKind("productComponent"),
           ),
         );
+      expect(after.map(({ id }) => id).sort()).toEqual(
+        before.map(({ id }) => id).sort(),
+      );
       for (const row of after) {
         expect(row.deletedAt).not.toBeNull();
       }
@@ -510,25 +502,25 @@ describe("product ⟷ product component links (kit composition)", () => {
       // Two purchases attached to the kit, so the query must pick the more
       // recent one by date, not just the last one inserted.
       const vendorId = await findOrCreateVendor(ctx.db, "Provenance Vendor");
-      const earlierPurchase = await insertWithShortcode(ctx.db, "purchase", {
-        vendorId,
-        date: "2026-01-01",
-        orderId: "#EARLY",
-      });
       const laterPurchase = await insertWithShortcode(ctx.db, "purchase", {
         vendorId,
         date: "2026-01-05",
         orderId: "#LATE",
       });
+      const earlierPurchase = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId,
+        date: "2026-01-01",
+        orderId: "#EARLY",
+      });
       await attachPurchaseProducts(
         ctx.db,
-        earlierPurchase.id,
+        laterPurchase.id,
         [kit.entityId],
         ctx.actor,
       );
       await attachPurchaseProducts(
         ctx.db,
-        laterPurchase.id,
+        earlierPurchase.id,
         [kit.entityId],
         ctx.actor,
       );

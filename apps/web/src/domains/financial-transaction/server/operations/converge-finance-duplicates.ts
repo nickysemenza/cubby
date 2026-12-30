@@ -390,7 +390,7 @@ async function openOrderCardsPage(
     questionsLeft: false,
     skipped,
     remaining: remaining + left,
-    next: next ?? (left ? (batch.at(-1)?.key ?? null) : null),
+    next: next ?? (left ? batch.at(-1)!.key : null),
   };
 }
 
@@ -896,13 +896,13 @@ async function loadRefundPurchaseCandidates(
     purchase_id: string;
     purchase_shortcode: string;
     vendor_name: string | null;
-    charge_dates: string[] | null;
+    charge_dates: string[];
     charge_amount_minor: string;
     existing_refund_minor: string;
-    account_ids: string[] | null;
-    charge_descriptors:
-      | { merchant: string | null; rawDescription: string | null }[]
-      | null;
+    charge_descriptors: {
+      merchant: string | null;
+      rawDescription: string | null;
+    }[];
   }>(sql`
     WITH windowed_purchases AS (
       SELECT DISTINCT fta."purchaseId" AS purchase_id
@@ -932,7 +932,6 @@ async function loadRefundPurchaseCandidates(
           WHERE coalesce(ft."postedDate", ft."transactionDate") IS NOT NULL
         ) AS charge_dates,
         sum(fta."amountMinor")::text AS charge_amount_minor,
-        array_agg(DISTINCT ft."accountId"::text) AS account_ids,
         jsonb_agg(
           jsonb_build_object(
             'merchant', ft.merchant,
@@ -959,7 +958,6 @@ async function loadRefundPurchaseCandidates(
       pc.vendor_name,
       pc.charge_dates,
       pc.charge_amount_minor,
-      pc.account_ids,
       pc.charge_descriptors,
       coalesce((
         SELECT sum(abs(ref_fta."amountMinor"))
@@ -982,15 +980,22 @@ async function loadRefundPurchaseCandidates(
     return {
       purchaseId: row.purchase_id,
       purchaseShortcode: row.purchase_shortcode,
-      accountIds: row.account_ids ?? [],
-      chargeDates: row.charge_dates ?? [],
-      chargeAmountMinor: chargeAmount,
+      chargeDates: row.charge_dates,
       remainingChargeMinor: chargeAmount - existingRefund,
       vendorName: row.vendor_name,
-      chargeDescriptors: row.charge_descriptors ?? [],
+      chargeDescriptors: row.charge_descriptors,
     };
   });
 }
+
+type RefundRow = {
+  id: string;
+  shortcode: string;
+  amount_minor: string;
+  dt: string;
+  merchant: string | null;
+  raw_description: string | null;
+};
 
 /**
  * Bounded catch-up pass over unallocated posted `refund` rows. Each refund
@@ -1017,19 +1022,10 @@ export async function convergeRefundsPage(
   const q = repositoryQueries(db);
   const postedStatus = sqlEnumConstant(financialTransactionStatus, "posted");
   const refundKind = sqlEnumConstant(financialTransactionKind, "refund");
-  const refunds = await q.execute<{
-    id: string;
-    shortcode: string;
-    account_id: string;
-    amount_minor: string;
-    dt: string;
-    merchant: string | null;
-    raw_description: string | null;
-  }>(sql`
+  const eligibleRefunds = sql`
     SELECT
       ft.id,
       ft.shortcode,
-      ft."accountId" AS account_id,
       ft."amountMinor"::text AS amount_minor,
       coalesce(ft."postedDate", ft."transactionDate")::text AS dt,
       ft.merchant,
@@ -1051,6 +1047,9 @@ export async function convergeRefundsPage(
         SELECT 1 FROM "Expense" e
         WHERE e."bookingTransactionCode" = ft.shortcode AND ${notDeleted("e")}
       )
+  `;
+  const refunds = await q.execute<RefundRow>(sql`
+    ${eligibleRefunds}
     ${creditAfter(options.after)}
     ORDER BY coalesce(ft."postedDate", ft."transactionDate") DESC, ft.id
     LIMIT ${CREDIT_PAGE_SIZE}
@@ -1076,7 +1075,6 @@ export async function convergeRefundsPage(
     (row) =>
       matchRefundToPurchase(
         {
-          accountId: row.account_id,
           amountMinor: BigInt(row.amount_minor),
           date: row.dt,
           merchant: row.merchant,
@@ -1091,41 +1089,9 @@ export async function convergeRefundsPage(
   for (const row of candidateRefunds) {
     await page.attempt("vendor", creditKey(row), () =>
       withMoneyLock(db, async (tx) => {
-        const lockedRefund = await repositoryQueries(tx).execute<{
-          id: string;
-          shortcode: string;
-          account_id: string;
-          amount_minor: string;
-          dt: string;
-          merchant: string | null;
-          raw_description: string | null;
-        }>(sql`
-          SELECT
-            ft.id,
-            ft.shortcode,
-            ft."accountId" AS account_id,
-            ft."amountMinor"::text AS amount_minor,
-            coalesce(ft."postedDate", ft."transactionDate")::text AS dt,
-            ft.merchant,
-            ft."rawDescription" AS raw_description
-          FROM "FinancialTransaction" ft
-          JOIN "FinancialAccount" fa ON fa.id = ft."accountId"
-          WHERE ft.id = ${row.id}::uuid
-            AND ${notDeleted("ft")}
-            AND ${notDeleted("fa")}
-            AND ft.status = ${postedStatus}
-            AND ft.kind = ${refundKind}
-            AND ft."amountMinor" < 0
-            AND ft."ledgerTransferId" IS NULL
-            AND coalesce(ft."postedDate", ft."transactionDate") IS NOT NULL
-            AND NOT EXISTS (
-              SELECT 1 FROM "FinancialTransactionAllocation" fta
-              WHERE fta."transactionId" = ft.id AND ${notDeleted("fta")}
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM "Expense" e
-              WHERE e."bookingTransactionCode" = ft.shortcode AND ${notDeleted("e")}
-            )
+        const lockedRefund = await repositoryQueries(tx).execute<RefundRow>(sql`
+          ${eligibleRefunds}
+          AND ft.id = ${row.id}::uuid
         `);
         const liveRefund = lockedRefund.rows[0];
         if (!liveRefund) return false;
@@ -1142,7 +1108,6 @@ export async function convergeRefundsPage(
         });
         const liveMatch = matchRefundToPurchase(
           {
-            accountId: liveRefund.account_id,
             amountMinor: BigInt(liveRefund.amount_minor),
             date: liveRefund.dt,
             merchant: liveRefund.merchant,

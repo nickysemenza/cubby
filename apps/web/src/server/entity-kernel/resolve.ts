@@ -56,7 +56,6 @@ import {
   insertManyWithShortcode,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
 import {
-  matchesNameOrAlias,
   nameMatchesAnySql,
   textArrayMatchesAnySql,
   textArraySomeSql,
@@ -100,7 +99,9 @@ const matchRowSchema = z.object({
   id: z.string(),
   shortcode: z.string(),
   name: z.string(),
-  values: z.array(z.string().nullable()),
+  values: z.array(
+    z.union([z.string(), z.array(z.string().nullable())]).nullable(),
+  ),
   scope: z.record(z.string(), z.string().nullable()),
 });
 const candidateRowSchema = z.object({
@@ -172,8 +173,11 @@ const textList = (values: readonly string[]): SQL =>
     sql`, `,
   );
 
-const keyOf = (name: string, where: Readonly<Record<string, string>> = {}) =>
-  `${name.toLowerCase()}\u0000${JSON.stringify(
+const keyOf = (
+  normalizedName: string,
+  where: Readonly<Record<string, string>> = {},
+) =>
+  `${normalizedName}\u0000${JSON.stringify(
     Object.entries(where).sort(([a], [b]) => a.localeCompare(b)),
   )}`;
 
@@ -203,14 +207,10 @@ const selectMatches = async (
       id: plan.table.id,
       shortcode: plan.table.shortcode,
       name: plan.name.column,
-      values: sql`ARRAY[${sql.join(
-        plan.match.map(({ column, array }) =>
-          array
-            ? sql`array_to_string(${column}, chr(31))`
-            : sql`${column}::text`,
-        ),
+      values: sql`jsonb_build_array(${sql.join(
+        plan.match.map(({ column }) => sql`${column}`),
         sql`, `,
-      )}]`,
+      )})`,
       scope: sql`jsonb_build_object(${sql.join(
         scopeKeys.map(
           (key) => sql`${key}::text, ${plan.column(key).column}::text`,
@@ -226,9 +226,7 @@ const selectMatches = async (
     const row = matchRowSchema.parse(raw);
     return {
       ...row,
-      matchValues: row.values
-        .flatMap((value) => (value === null ? [] : value.split("\u001f")))
-        .filter((value) => value.length > 0),
+      matchValues: row.values.flat().flatMap((value) => (value ? [value] : [])),
     };
   });
 };
@@ -292,9 +290,9 @@ const createMiss = async <E extends ResolvableEntity>(
 
 /**
  * Create several misses with one insert, one audit insert and one read-back.
- * A miss whose name another miss's new row would store as a match value, a
- * scoped miss, or a lost name race takes the one-at-a-time find-or-create,
- * so the outcome matches creating each miss in request order.
+ * Scoped misses and misses with lazy insert values use find-or-create in
+ * request order. A previous create may satisfy a later lookup, in which case
+ * the later callback must never run.
  */
 const createMisses = async <E extends ResolvableEntity>(
   db: Db,
@@ -302,50 +300,22 @@ const createMisses = async <E extends ResolvableEntity>(
   misses: readonly ResolveRequest<E>[],
   actor: ActorContext,
 ): Promise<ResolvedRow<E>[]> => {
-  const extras: Partial<InferInsertModel<ShortcodeTableFor<E>>>[] = [];
-  for (const miss of misses) extras.push((await miss.values?.()) ?? {});
-  const values = misses.map((miss, index) => ({
-    ...Object.fromEntries(
-      plan.match.map(({ key, array }) => [key, array ? [] : miss.name]),
-    ),
-    ...extras[index],
-  }));
-  const one = async () => {
+  const oneAtATime = async () => {
     const rows: ResolvedRow<E>[] = [];
-    for (const [index, miss] of misses.entries())
-      rows.push(
-        await createMiss(
-          db,
-          plan,
-          { ...miss, values: async () => extras[index] ?? {} },
-          actor,
-        ),
-      );
+    for (const miss of misses)
+      rows.push(await createMiss(db, plan, miss, actor));
     return rows;
   };
-  const keys = new Set(plan.match.map(({ key }) => key));
-  const stored = values.map((row) =>
-    Object.entries(row).flatMap(([key, value]) =>
-      keys.has(key)
-        ? [value]
-            .flat()
-            .flatMap((entry) =>
-              typeof entry === "string" ? [entry.toLowerCase()] : [],
-            )
-        : [],
-    ),
-  );
   if (
     misses.length < 2 ||
-    misses.some((miss) => Object.keys(miss.where ?? {}).length) ||
-    misses.some((miss, index) =>
-      stored.some(
-        (matches, other) =>
-          other !== index && matches.includes(miss.name.toLowerCase()),
-      ),
-    )
+    misses.some((miss) => miss.values || Object.keys(miss.where ?? {}).length)
   )
-    return one();
+    return oneAtATime();
+  const values = misses.map((miss) =>
+    Object.fromEntries(
+      plan.match.map(({ key, array }) => [key, array ? [] : miss.name]),
+    ),
+  );
   let created;
   try {
     created = await insertManyWithShortcode(
@@ -353,12 +323,12 @@ const createMisses = async <E extends ResolvableEntity>(
       plan.entity,
       // SAFETY: as in `createMiss`, the name plus empty declared `text[]`
       // match columns are the entity's required inserts beyond the minted
-      // shortcode, and each miss's values are typed by its insert model.
+      // shortcode. Entities needing extra values use createMiss above.
       values as never,
     );
   } catch (error) {
     if (findPgError(error)?.code !== "23505") throw error;
-    return one();
+    return oneAtATime();
   }
   const ids = created.map((row) => z.object({ id: z.string() }).parse(row).id);
   if (isAuditableEntity(plan.entity))
@@ -382,14 +352,6 @@ const createMisses = async <E extends ResolvableEntity>(
     return resolvedRow(plan.entity, row, true);
   });
 };
-
-/**
- * Mint names the caller proved absent in this transaction, in its write
- * layer: one staged row per name (match arrays empty), the create audit, and
- * resolved rows from the inserted payload. The caller rechecks the names
- * after this; a unique-name race aborts the layer. A miss stored as another
- * miss's match value must take `resolveNames` instead.
- */
 
 /**
  * One batched candidate pass for every miss — not a round trip per name.
@@ -476,6 +438,26 @@ const candidatesFor = async <E extends ResolvableEntity>(
     else byKey.set(row.key, [entry]);
   };
 
+  const searchDocsCte = (source: "shortlist" | "surviving") => sql`
+    unique_ids AS MATERIALIZED (
+      SELECT DISTINCT id FROM ${sql.raw(source)}
+    ),
+    docs AS MATERIALIZED (
+      SELECT
+        u.id,
+        sd."searchVector" AS search_vector,
+        sd."normalizedText" AS normalized_text
+      FROM unique_ids u
+      JOIN LATERAL (
+        SELECT sd."searchVector", sd."normalizedText"
+        FROM "SearchDocument" sd
+        WHERE sd."entityKind" = ${entityKind}
+          AND sd."entityId" = u.id
+          AND ${notDeleted("sd")}
+        LIMIT 1
+      ) sd ON true
+    )`;
+
   // Pass 1: single scan of the entity table + targeted SearchDocument lookups.
   const probeResult = await unwrapDb(db).execute(
     sql`
@@ -558,24 +540,7 @@ const candidatesFor = async <E extends ResolvableEntity>(
         WHERE rn.rn <= ${probeK}
       ) s
     ),
-    unique_ids AS MATERIALIZED (
-      SELECT DISTINCT id FROM shortlist
-    ),
-    docs AS MATERIALIZED (
-      SELECT
-        u.id,
-        sd."searchVector" AS search_vector,
-        sd."normalizedText" AS normalized_text
-      FROM unique_ids u
-      JOIN LATERAL (
-        SELECT sd."searchVector", sd."normalizedText"
-        FROM "SearchDocument" sd
-        WHERE sd."entityKind" = ${entityKind}
-          AND sd."entityId" = u.id
-          AND ${notDeleted("sd")}
-        LIMIT 1
-      ) sd ON true
-    ),
+    ${searchDocsCte("shortlist")},
     evaluated AS MATERIALIZED (
       SELECT
         s.key,
@@ -740,24 +705,7 @@ const candidatesFor = async <E extends ResolvableEntity>(
       FROM ranked
       WHERE rk <= ${limit}
     ),
-    unique_ids AS MATERIALIZED (
-      SELECT DISTINCT id FROM surviving
-    ),
-    docs AS MATERIALIZED (
-      SELECT
-        u.id,
-        sd."searchVector" AS search_vector,
-        sd."normalizedText" AS normalized_text
-      FROM unique_ids u
-      JOIN LATERAL (
-        SELECT sd."searchVector", sd."normalizedText"
-        FROM "SearchDocument" sd
-        WHERE sd."entityKind" = ${entityKind}
-          AND sd."entityId" = u.id
-          AND ${notDeleted("sd")}
-        LIMIT 1
-      ) sd ON true
-    ),
+    ${searchDocsCte("surviving")},
     ordered AS (
       SELECT
         s.key,
@@ -872,8 +820,7 @@ const candidatesFor = async <E extends ResolvableEntity>(
   for (const row of z.array(candidateRowSchema).parse(tier3Result)) {
     const existing = byKey.get(row.key) ?? [];
     if (existing.length >= limit) continue;
-    const id = parseEntityId(plan.entity, row.id);
-    if (existing.some((entry) => entry.id === id)) continue;
+    if (existing.some((entry) => entry.id === row.id)) continue;
     appendRow(row);
   }
   return byKey;
@@ -939,11 +886,7 @@ export async function resolveNames<E extends ResolvableEntity>(
   const resolved = new Map<string, ResolvedName<E>>();
   const misses: ResolveRequest<E>[] = [];
   for (const [key, request] of unique) {
-    const lookupKey =
-      entity === "vendor"
-        ? normalize(request.name)
-        : request.name.toLowerCase();
-    const candidates = rowsByKey.get(lookupKey) ?? [];
+    const candidates = rowsByKey.get(normalize(request.name)) ?? [];
     const whereEntries = request.where ? Object.entries(request.where) : [];
     const matched =
       whereEntries.length === 0
@@ -953,16 +896,7 @@ export async function resolveNames<E extends ResolvableEntity>(
               ([column, value]) => row.scope[column] === value,
             ),
           );
-    const [first, ...rest] =
-      entity === "vendor"
-        ? matched
-        : matched.filter((row) =>
-            matchesNameOrAlias({
-              name: row.name,
-              aliases: row.matchValues,
-              query: lookupKey,
-            }),
-          );
+    const [first, ...rest] = matched;
     if (first)
       resolved.set(key, {
         name: request.name,

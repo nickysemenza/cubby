@@ -10,7 +10,14 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
@@ -56,8 +63,6 @@ beforeEach(() => {
           })),
         },
       };
-    if (operation === "run.command")
-      return { ok: true, data: { run: {}, successor: null } };
     if (operation === "run.commitPrepared")
       return {
         ok: true,
@@ -223,7 +228,20 @@ describe("EntityReportSlot records", () => {
                 url: "https://example.test/workflows/fixture",
               },
             },
-            row("operation", "Review operation"),
+            row("operation", "Review operation", [
+              {
+                id: "retry-op",
+                label: "Retry operation",
+                prominent: false,
+                confirm: null,
+                inputs: [],
+                request: {
+                  kind: "operation",
+                  operation: "purchaseImport.correctEmailRelevance",
+                  body: {},
+                },
+              },
+            ]),
           ],
         },
       ],
@@ -248,12 +266,17 @@ describe("EntityReportSlot records", () => {
     const link = await screen.findByRole("link", {
       name: "Open in Cloudflare",
     });
-    expect(
-      screen.getByRole("navigation", { name: "Entity actions" }),
-    ).toContainElement(link);
-    expect(
-      screen.getByRole("region", { name: "Progress" }),
-    ).not.toContainElement(link);
+    const actionBar = screen.getByRole("navigation", {
+      name: "Entity actions",
+    });
+    const progress = screen.getByRole("region", { name: "Progress" });
+    expect(actionBar).toContainElement(link);
+    expect(progress).not.toContainElement(link);
+    const operationButton = screen.getByRole("button", {
+      name: "Retry operation",
+    });
+    expect(progress).toContainElement(operationButton);
+    expect(actionBar).not.toContainElement(operationButton);
     expect(link.querySelector("svg")).not.toBeNull();
     expect(
       screen.getAllByRole("link", { name: "Open in Cloudflare" }),
@@ -768,89 +791,99 @@ describe("EntityReportSlot records", () => {
         throw new Error(`Unexpected operation: ${operation}`);
       });
 
-      render(
-        <>
-          <ReportDetailActions
-            slot="purchase.financial-settlement"
-            id={PURCHASE_ID}
-            status="pending"
-          />
-          <ReportDetailActions
-            slot="purchase.reconciliation"
-            id={PURCHASE_ID}
-            status="pending"
-          />
-          <EntityReportSlot
-            slot="purchase.financial-settlement"
-            id={PURCHASE_ID}
-            status="pending"
-          />
-          <EntityReportSlot
-            slot="purchase.reconciliation"
-            id={PURCHASE_ID}
-            status="pending"
-          />
-          <EntityReportSlot
-            slot="purchase.project-allocation"
-            id={PURCHASE_ID}
-            status="pending"
-          />
-        </>,
-        { wrapper: harness.wrapper },
-      );
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        render(
+          <>
+            <ReportDetailActions
+              slot="purchase.financial-settlement"
+              id={PURCHASE_ID}
+              status="pending"
+            />
+            <ReportDetailActions
+              slot="purchase.reconciliation"
+              id={PURCHASE_ID}
+              status="pending"
+            />
+            <EntityReportSlot
+              slot="purchase.financial-settlement"
+              id={PURCHASE_ID}
+              status="pending"
+            />
+            <EntityReportSlot
+              slot="purchase.reconciliation"
+              id={PURCHASE_ID}
+              status="pending"
+            />
+            <EntityReportSlot
+              slot="purchase.project-allocation"
+              id={PURCHASE_ID}
+              status="pending"
+            />
+          </>,
+          { wrapper: harness.wrapper },
+        );
 
-      expect(
-        await screen.findByText("Rendered purchase.financial-settlement"),
-      ).toBeInTheDocument();
-      expect(
-        screen.getByText("Rendered purchase.reconciliation"),
-      ).toBeInTheDocument();
-      expect(
-        screen.getByText("Rendered purchase.project-allocation"),
-      ).toBeInTheDocument();
-
-      const getManyCalls = calls.filter(
-        (call) => call.operation === "entityReport.getMany",
-      );
-      expect(getManyCalls).toHaveLength(1);
-      expect(getManyCalls[0]?.input).toEqual({
-        slots: ["purchase.financial-settlement", "purchase.reconciliation"],
-        id: PURCHASE_ID,
-      });
-      const getCalls = calls.filter(
-        (call) => call.operation === "entityReport.get",
-      );
-      expect(getCalls).toHaveLength(1);
-      expect(getCalls[0]?.input).toMatchObject({
-        slot: "purchase.project-allocation",
-        scope: { kind: "record", id: PURCHASE_ID },
-      });
-      expect(invalidateCalls).toBe(0);
-
-      // Verify cache invalidation matches purchase changes and ignores unrelated purchases.
-      const batchQuery = harness.queryClient
-        .getQueryCache()
-        .findAll()
-        .find((q) => q.meta?.operation === "entityReport.getMany");
-      expect(batchQuery).toBeDefined();
-      expect(
-        matchesDatabaseChanges({ purchase: [PURCHASE_ID] })(batchQuery!),
-      ).toBe(true);
-      expect(
-        matchesDatabaseChanges({ purchase: [shortcode("PUR-8N2R")] })(
-          batchQuery!,
-        ),
-      ).toBe(false);
-      expect(matchesDatabaseChanges({ expense: null })(batchQuery!)).toBe(true);
-
-      // Explicit tag invalidation refetches the batched Purchase query cleanly.
-      unsubscribe();
-      await invalidateOperationTags(harness.queryClient, ripple.purchase);
-      await waitFor(() =>
         expect(
-          calls.filter((call) => call.operation === "entityReport.getMany"),
-        ).toHaveLength(2),
-      );
+          await screen.findByText("Rendered purchase.financial-settlement"),
+        ).toBeInTheDocument();
+        expect(
+          screen.getByText("Rendered purchase.reconciliation"),
+        ).toBeInTheDocument();
+        expect(
+          screen.getByText("Rendered purchase.project-allocation"),
+        ).toBeInTheDocument();
+
+        // Advance past LIVE_REPORT_POLL_MS while mounted to prove Purchase never polls.
+        await vi.advanceTimersByTimeAsync(3_500);
+
+        const getManyCalls = calls.filter(
+          (call) => call.operation === "entityReport.getMany",
+        );
+        expect(getManyCalls).toHaveLength(1);
+        expect(getManyCalls[0]?.input).toEqual({
+          slots: ["purchase.financial-settlement", "purchase.reconciliation"],
+          id: PURCHASE_ID,
+        });
+        const getCalls = calls.filter(
+          (call) => call.operation === "entityReport.get",
+        );
+        expect(getCalls).toHaveLength(1);
+        expect(getCalls[0]?.input).toMatchObject({
+          slot: "purchase.project-allocation",
+          scope: { kind: "record", id: PURCHASE_ID },
+        });
+        expect(invalidateCalls).toBe(0);
+
+        // Verify cache invalidation matches purchase changes and ignores unrelated purchases.
+        const batchQuery = harness.queryClient
+          .getQueryCache()
+          .findAll()
+          .find((q) => q.meta?.operation === "entityReport.getMany");
+        expect(batchQuery).toBeDefined();
+        expect(
+          matchesDatabaseChanges({ purchase: [PURCHASE_ID] })(batchQuery!),
+        ).toBe(true);
+        expect(
+          matchesDatabaseChanges({ purchase: [shortcode("PUR-8N2R")] })(
+            batchQuery!,
+          ),
+        ).toBe(false);
+        expect(matchesDatabaseChanges({ expense: null })(batchQuery!)).toBe(
+          true,
+        );
+
+        // Explicit tag invalidation refetches the batched Purchase query cleanly.
+        unsubscribe();
+        await invalidateOperationTags(harness.queryClient, ripple.purchase);
+        await waitFor(() =>
+          expect(
+            calls.filter((call) => call.operation === "entityReport.getMany"),
+          ).toHaveLength(2),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

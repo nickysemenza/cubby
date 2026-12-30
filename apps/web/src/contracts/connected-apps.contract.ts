@@ -24,7 +24,6 @@ export const oauthContract = defineContract(
       output: revokeConnectedAppOut,
       invalidates: ["connectedApps"],
     }),
-    // Credentials and live operational state.
     countOrphanedClients: query({
       description:
         "Count OAuth client records that no longer have a connected app. This is a read-only preview of what prune_orphaned_clients would remove.",

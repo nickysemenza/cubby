@@ -762,19 +762,13 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           table: "Product",
           match: { id: "id" },
-          columns: ["deletedAt", "id"],
+          columns: ["deletedAt", "id", "brandId"],
           path: [{ table: "Planting", from: "sourceProductId", to: "id" }],
         },
         ...attachedImageInputs([
           { table: "Product", from: "id", to: "id" },
           { table: "Planting", from: "sourceProductId", to: "id" },
         ]),
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [{ table: "Planting", from: "sourceProductId", to: "id" }],
-        },
         {
           table: "Vendor",
           match: { id: "id" },

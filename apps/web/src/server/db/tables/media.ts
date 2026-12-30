@@ -1,3 +1,7 @@
+import {
+  entityImageCoverMode,
+  type EntityImageCoverMode,
+} from "@cubby/schemas/display-images";
 import type { Entity } from "@cubby/schemas/entity-core";
 import type { EntityId } from "@cubby/schemas/identifiers";
 import type {
@@ -6,6 +10,7 @@ import type {
   LedgerPartyId,
   ProductId,
 } from "@cubby/schemas/identifiers";
+import type { ImageCaptureLocation } from "@cubby/schemas/image-capture-fields";
 import {
   imageDerivativePurpose,
   imageDerivativeStatus,
@@ -17,7 +22,6 @@ import {
   imageSightingMatchKind,
   imageSightingSourceType,
   type ImageSightingCamera,
-  type ImageSightingLocation,
 } from "@cubby/schemas/image-sighting-fields";
 import { sql, getTableName } from "drizzle-orm";
 import {
@@ -49,8 +53,7 @@ import {
 import { entityIdentity } from "../entity-identity-schema";
 import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
 
-const entityImageCoverMode = z.enum(["auto", "pinned", "none"]);
-export type EntityImageCoverMode = z.infer<typeof entityImageCoverMode>;
+export type { EntityImageCoverMode };
 
 const imageProcessingSubmissionJobDisposition = z.enum([
   "new",
@@ -84,7 +87,7 @@ export const imageSighting = pgTable(
     capturedAt: timestamp("capturedAt", { mode: "date" }),
     capturedAtOffsetMinutes: integer("capturedAtOffsetMinutes"),
     addedAt: timestamp("addedAt", { mode: "date" }),
-    location: jsonb("location").$type<ImageSightingLocation | null>(),
+    location: jsonb("location").$type<ImageCaptureLocation | null>(),
     placeName: text("placeName"),
     camera: jsonb("camera").$type<ImageSightingCamera | null>(),
     matchKind: text("matchKind", {
@@ -323,8 +326,7 @@ export const entityImagePreference = pgTable(
     entityKind: text("entityKind").$type<Entity>().notNull(),
     coverMode: text("coverMode", { enum: ["auto", "pinned", "none"] as const })
       .notNull()
-      .default("auto")
-      .$type<EntityImageCoverMode>(),
+      .default("auto"),
     coverImageId: uuid("coverImageId").$type<ImageId>(),
     ...baseTimestamps(),
   },

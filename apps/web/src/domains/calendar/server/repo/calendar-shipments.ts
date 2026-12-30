@@ -39,7 +39,6 @@ async function loadShipmentPurchasers(
   db: Database,
   shipmentIds: readonly string[],
 ): Promise<Map<string, ShipmentCalendarPurchaser>> {
-  if (shipmentIds.length === 0) return new Map();
   const parties = await loadRecordParties(
     db,
     shipmentIds.map((entityId) => ({

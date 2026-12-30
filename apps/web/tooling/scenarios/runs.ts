@@ -12,7 +12,6 @@ import { sampleRunWork } from "~/domains/run/server/repo/work-progress";
 
 import type { KernelContext } from "./context";
 
-/** Synthetic Job kind: no handler, so only the fixture's own rows exist. */
 const MINUTE = 60_000;
 
 type SeededRun = {
@@ -35,8 +34,8 @@ type SeededRun = {
  * completed) beside one that needs review, a member's import whose Sweeps
  * batch beside a stalled and a needs-review Sweep, a long failure, a paused
  * Sweep, recent and older finished Runs, and progress at 12 units or fewer,
- * more, and unknown. Nothing dispatches: execution is off and the queued
- * Jobs are a handler-less kind.
+ * more, and unknown. Nothing dispatches: execution is off, so no Jobs are
+ * queued.
  */
 export async function seedRunPatterns(context: KernelContext): Promise<void> {
   const { db, actorContext } = context;

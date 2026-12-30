@@ -36,6 +36,25 @@ import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
 
+function searchLifecycleProps<TId extends string>(
+  search: EntitySearchResult<TId>,
+  onBlur: () => void,
+) {
+  return {
+    hasNextPage: search.hasNextPage,
+    isFetchingNextPage: search.isFetchingNextPage,
+    onLoadMore: search.onLoadMore,
+    error: search.error,
+    onRetry: search.onRetry,
+    onSearchChange: search.onSearchChange,
+    isLoading: search.isLoading,
+    onOpenChange(open: boolean) {
+      if (!open) onBlur();
+      search.onOpenChange(open);
+    },
+  };
+}
+
 type SearchProvider = (props: SearchProviderProps<string>) => ReactNode;
 
 interface PickerFieldBase<TFieldValues extends FieldValues> {
@@ -333,18 +352,8 @@ function RecordPickerField<TFieldValues extends FieldValues>({
               field.onChange(adapter.write(item));
               onSelect?.(item);
             }}
-            hasNextPage={search.hasNextPage}
-            isFetchingNextPage={search.isFetchingNextPage}
-            onLoadMore={search.onLoadMore}
-            error={search.error}
-            onRetry={search.onRetry}
-            onSearchChange={search.onSearchChange}
-            isLoading={search.isLoading}
+            {...searchLifecycleProps(search, field.onBlur)}
             onCreateNew={search.onCreateNew}
-            onOpenChange={(open) => {
-              if (!open) field.onBlur();
-              search.onOpenChange(open);
-            }}
             clearable={clearable}
             disabled={disabled}
           />
@@ -373,6 +382,8 @@ function VendorNamePickerField<TFieldValues extends FieldValues>({
   form,
   name,
   label = "Vendor",
+  hideLabel,
+  description,
   placeholder = "Where from?",
   disabled,
   suggestField,
@@ -401,45 +412,42 @@ function VendorNamePickerField<TFieldValues extends FieldValues>({
           <FormFieldGroup
             htmlFor={controlId}
             label={label}
+            hideLabel={hideLabel}
+            description={description}
             invalid={fieldState.invalid}
             error={fieldState.error}
           >
-            <Picker<VendorName>
-              inputId={controlId}
-              inputRef={field.ref}
-              entity="vendor"
-              label={label}
-              placeholder={placeholder}
-              items={search.items}
-              hasNextPage={search.hasNextPage}
-              isFetchingNextPage={search.isFetchingNextPage}
-              onLoadMore={search.onLoadMore}
-              error={search.error}
-              onRetry={search.onRetry}
-              onSearchChange={search.onSearchChange}
-              isLoading={search.isLoading}
-              value={selected}
-              // An empty string is what the callers' `.trim() || null` turns
-              // into a null vendor.
-              setValue={(item) => {
-                field.onBlur();
-                field.onChange(item?.id ?? "");
-              }}
-              onCreateNew={search.onCreateNew}
-              onOpenChange={(open) => {
-                if (!open) field.onBlur();
-                search.onOpenChange(open);
-              }}
-              clearable
-              disabled={disabled}
-            />
-            {suggestField && (
-              <AutoSuggestControls
-                form={form}
-                field={suggestField}
-                result={suggestion}
-                disabled={disabled}
-              />
+            {({ describedBy }) => (
+              <>
+                <Picker<VendorName>
+                  inputId={controlId}
+                  inputRef={field.ref}
+                  aria-describedby={describedBy}
+                  entity="vendor"
+                  label={label}
+                  placeholder={placeholder}
+                  items={search.items}
+                  {...searchLifecycleProps(search, field.onBlur)}
+                  value={selected}
+                  // An empty string is what the callers' `.trim() || null` turns
+                  // into a null vendor.
+                  setValue={(item) => {
+                    field.onBlur();
+                    field.onChange(item?.id ?? "");
+                  }}
+                  onCreateNew={search.onCreateNew}
+                  clearable
+                  disabled={disabled}
+                />
+                {suggestField && (
+                  <AutoSuggestControls
+                    form={form}
+                    field={suggestField}
+                    result={suggestion}
+                    disabled={disabled}
+                  />
+                )}
+              </>
             )}
           </FormFieldGroup>
         );
@@ -593,17 +601,7 @@ function MultiPickerField<TFieldValues extends FieldValues>({
               );
               update(next, nextOrder, item);
             }}
-            hasNextPage={search.hasNextPage}
-            isFetchingNextPage={search.isFetchingNextPage}
-            onLoadMore={search.onLoadMore}
-            error={search.error}
-            onRetry={search.onRetry}
-            onSearchChange={search.onSearchChange}
-            isLoading={search.isLoading}
-            onOpenChange={(open) => {
-              if (!open) field.onBlur();
-              search.onOpenChange(open);
-            }}
+            {...searchLifecycleProps(search, field.onBlur)}
             disabled={disabled}
           />
         </div>

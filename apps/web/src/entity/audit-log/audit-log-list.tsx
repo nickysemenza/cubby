@@ -458,7 +458,10 @@ export function AuditLogList({
         />
       )}
       {days.length === 0 ? (
-        <p className="text-xs/5 text-muted-foreground">No changes match.</p>
+        <>
+          <p className="text-xs/5 text-muted-foreground">No changes match.</p>
+          {loadMore}
+        </>
       ) : (
         list
       )}

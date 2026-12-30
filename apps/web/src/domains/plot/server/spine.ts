@@ -160,16 +160,14 @@ export function buildTimeSpine(
   }
 
   const firstStart = allBuckets[0]?.start ?? dateFrom;
-  const lastEnd = allBuckets.at(-1)?.end ?? dateTo;
   const effectiveDateFrom = firstStart > dateFrom ? firstStart : dateFrom;
-  const effectiveDateTo = lastEnd < dateTo ? lastEnd : dateTo;
 
   return {
     buckets: allBuckets,
     indexByKey,
     truncated,
     effectiveDateFrom,
-    effectiveDateTo,
+    effectiveDateTo: dateTo,
   };
 }
 

@@ -39,7 +39,7 @@ struct FoodIdentityTests {
                 ["a": ["value": 3, "unit": "slice"], "b": ["value": 90, "unit": "g"]],
             ]
         ]
-        #expect(FoodIdentityPresentation.packageServingWeight(raw) == 60)
+        #expect(ServingResolution.productGrams(raw) == 60)
     }
 
     @Test func onlyCanonicalUsdaServingsDriveQuickLog() {
@@ -135,18 +135,18 @@ struct FoodIdentityTests {
 
     @Test func servingUsesLabelOrExplicitServingMappingAndNeverPackageCount() {
         #expect(
-            FoodIdentityPresentation.packageServingWeight([
+            ServingResolution.productGrams([
                 "labelNutrition": ["servingGrams": 62]
             ]) == 62)
         #expect(
-            FoodIdentityPresentation.packageServingWeight([
+            ServingResolution.productGrams([
                 "unitMappings": [
                     ["a": ["value": 2, "unit": "serving"], "b": ["value": 128, "unit": "g"]],
                     ["a": ["value": 1, "unit": "each"], "b": ["value": 312, "unit": "g"]],
                 ]
             ]) == 64)
         #expect(
-            FoodIdentityPresentation.packageServingWeight([
+            ServingResolution.productGrams([
                 "unitMappings": [
                     ["a": ["value": 1, "unit": "each"], "b": ["value": 312, "unit": "g"]]
                 ]

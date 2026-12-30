@@ -50,11 +50,15 @@ const optionalCarrier = z
   .catch(undefined);
 
 const optionalExcludeCarriers = z
-  .unknown()
+  .preprocess(
+    (value) =>
+      typeof value === "string" ? (value ? value.split(",") : []) : value,
+    z.array(z.string()),
+  )
+  .optional()
   // An explicit but invalid list must reach the error state. Only an absent
   // list is allowed to derive a fresh complement from the current ranking.
-  .transform((value) => normalizeValidatedExcludeCarriers(value) ?? [])
-  .optional();
+  .catch([]);
 
 const shipmentsInsightsSearchSchema = z.object({
   from: optionalWindowFrom,

@@ -14,11 +14,6 @@ enum DetailActivityDate {
     }
 }
 
-extension DetailActivityEvent {
-    /// Whether Cubby (an agent or system write), not a member, made this change.
-    var madeByCubby: Bool { actor == .cubby }
-}
-
 /// A record's activity as list rows: day headings over the day's events, newest first. A run of
 /// consecutive changes Cubby made folds into one "Cubby made N changes" row that opens in place,
 /// so a member's own edits and dated records are not buried under field writes.
@@ -46,16 +41,13 @@ struct DetailActivitySection: View {
     }
 
     /// Events grouped by day in the order given, with each run of Cubby's changes folded.
-    static func days(
-        _ events: [DetailActivityEvent],
-        isCubby: (DetailActivityEvent) -> Bool = { $0.madeByCubby }
-    ) -> [Day] {
+    static func days(_ events: [DetailActivityEvent]) -> [Day] {
         var days: [Day] = []
         for event in events {
             let day = DetailActivityDate.day(for: event.date, allDay: event.allDay)
             if days.last?.id != day { days.append(Day(id: day, entries: [])) }
             let last = days.count - 1
-            if isCubby(event) {
+            if event.actor == .cubby {
                 if case .cubby(let run) = days[last].entries.last {
                     days[last].entries[days[last].entries.count - 1] = .cubby(run + [event])
                 } else {

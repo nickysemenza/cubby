@@ -61,10 +61,7 @@ export function isRunLockedInGmailPublication(
  * dirty for batched asynchronous reconciliation instead of reconciling inline.
  * Returns false outside a publication so direct member edits still reconcile.
  */
-export function deferEmailStateReconcile(
-  db: Database,
-  _emailIds: readonly string[],
-): boolean {
+export function deferEmailStateReconcile(db: Database): boolean {
   return Boolean(gmailPublicationTransaction(db));
 }
 

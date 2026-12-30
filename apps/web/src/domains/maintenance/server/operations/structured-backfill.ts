@@ -31,18 +31,20 @@ import {
   type SellerVendorRef,
 } from "~/domains/product/server/repo/proven-identity";
 import { vendorNamedSql } from "~/domains/vendor/server/repo/vendor-name-match";
+import {
+  assignmentsInForceByRecord,
+  enqueueFieldFillAfterCommit,
+} from "~/server/ai/fields/repo/field-decisions";
 import { fieldsPlanOf } from "~/server/ai/fields/repo/plan";
-import { afterResponse } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { textArrayParam } from "~/server/db/helpers/array-param";
-import { runAfterCommit, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { acquireMoneyScope } from "~/server/db/money-lock";
-import {
-  repositoryQueries,
-  type RepositoryQueryInput,
-} from "~/server/db/repository-access.boundary";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { vendor } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import {
@@ -50,10 +52,7 @@ import {
   logAuditEntries,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { createLogger } from "~/server/observability/log";
-import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
-const log = createLogger("structured-backfill");
 /** Product fields the backfill may fill from retained order lines. */
 const BACKFILL_FIELDS = ["brandId", "model", "color", "size"] as const;
 export const BACKFILL_HELD_FIELDS = [...BACKFILL_FIELDS, "sizeSystem"] as const;
@@ -439,7 +438,7 @@ export function selectPageBackfills(
  * are locked, the order `updateProduct` and a Vendor merge both take.
  */
 export async function loadBackfillGuards(
-  db: RepositoryQueryInput,
+  db: Database | DrizzleTransaction,
   candidates: readonly BackfillProductRow[],
   agreed: ReadonlyMap<string, AgreedStructuredIdentity>,
   options: { lock: boolean },
@@ -487,29 +486,16 @@ export async function loadBackfillGuards(
       )
       .map((row) => [row.id, row]),
   );
-  const held = new Map<string, Set<string>>();
-  for (const row of z
-    .array(
-      z.object({ productId: z.string(), slot: z.string(), kind: z.string() }),
-    )
-    .parse(
-      (
-        await q.execute<Record<string, unknown>>(sql`
-          SELECT DISTINCT ON (d.subject, d.slot)
-            substr(d.subject, ${"product:".length + 1}) AS "productId", d.slot, d.kind
-          FROM "Decision" d
-          WHERE d.channel = ${"assignment"}
-            AND d.subject = ANY(${textArrayParam(ids.map((id) => `product:${id}`))})
-            AND d.slot = ANY(${textArrayParam(BACKFILL_HELD_FIELDS)})
-          ORDER BY d.subject, d.slot, d.at DESC, d.id DESC`)
-      ).rows,
-    )) {
-    if (row.kind === "release") continue;
-    held.set(
-      row.productId,
-      (held.get(row.productId) ?? new Set()).add(row.slot),
-    );
-  }
+  const guardDb = "execute" in db ? databaseForTransaction(db) : db;
+  const heldAssignments = await assignmentsInForceByRecord(
+    guardDb,
+    "product",
+    ids,
+    BACKFILL_HELD_FIELDS,
+  );
+  const held = new Map(
+    [...heldAssignments].map(([id, byField]) => [id, new Set(byField.keys())]),
+  );
   const probes = candidates.flatMap((row) => {
     const live = current.get(row.id);
     if (!live) return [];
@@ -549,9 +535,6 @@ export async function loadBackfillGuards(
 // Set-based write
 // ---------------------------------------------------------------------------
 
-/** A page the set write refuses; the caller replays it per Product. */
-export class SetBackfillUnsupported extends Error {}
-
 type ProductFieldsPlan = NonNullable<ReturnType<typeof fieldsPlanOf>>;
 
 const actorKindOf = (
@@ -568,7 +551,6 @@ export function fieldSettlement(
   plan: ProductFieldsPlan | null | undefined,
   actor: ActorContext,
   productId: string,
-  before: Record<string, unknown>,
   patch: Record<string, unknown>,
 ): { decisions: (typeof decision.$inferInsert)[]; fill: boolean } {
   if (!plan) return { decisions: [], fill: false };
@@ -576,16 +558,6 @@ export function fieldSettlement(
   const decisions = plan.fields.flatMap((field) => {
     if (!Object.hasOwn(patch, field.key)) return [];
     const to = patch[field.key];
-    const from = before[field.key] ?? null;
-    if (
-      actor.channel !== "system" &&
-      field.apply === "auto" &&
-      !undecidedFieldValue("product", field.key, from) &&
-      String(from) !== String(to)
-    )
-      throw new SetBackfillUnsupported(
-        `Backfill of held ${field.key} needs a veto`,
-      );
     const none = undecidedFieldValue("product", field.key, to);
     return [
       {
@@ -623,13 +595,7 @@ async function writePlannedBackfills(
   const q = repositoryQueries(tx);
   const fieldsPlan = fieldsPlanOf("product");
   const settlements = planned.map((entry) =>
-    fieldSettlement(
-      fieldsPlan,
-      actor,
-      entry.before.id,
-      entry.before,
-      entry.patch,
-    ),
+    fieldSettlement(fieldsPlan, actor, entry.before.id, entry.patch),
   );
   const values = planned.map(({ before, patch }) => ({
     id: before.id,
@@ -684,44 +650,11 @@ async function writePlannedBackfills(
       ? [entry.before.id]
       : [],
   );
-  if (fills.length) await enqueueFieldFillsAfterCommit(tx, fills);
+  for (const recordId of new Set(fills))
+    await enqueueFieldFillAfterCommit(tx, "product", recordId);
   if (changedIds.size)
     await recordChange(tx, { kind: "source", categories: ["product"] });
   return [...changedIds];
-}
-
-/** `settleFieldEdits`' best-effort `field_fill` wake, once per page. */
-export async function enqueueFieldFillsAfterCommit(
-  tx: DrizzleTransaction,
-  productIds: readonly string[],
-) {
-  const send = async () => {
-    const ids = new Set(productIds);
-    let queued = 0;
-    for (const recordId of ids) {
-      const sent = await enqueueBackgroundJob({
-        version: 4,
-        kind: "field_fill",
-        entity: "product",
-        recordId,
-      });
-      if (sent) queued += 1;
-    }
-    if (queued >= 10)
-      log.info("field_fill_batch_enqueued", {
-        producer: "structured_backfill",
-        queued,
-        sources: { product: ids.size },
-        targets: { product: queued },
-      });
-  };
-  const publish = () =>
-    afterResponse(() =>
-      send().catch(() => {
-        // SILENT: Best-effort async field-fill enqueue; daily upkeep backstops missed fills.
-      }),
-    );
-  await runAfterCommit(tx, publish);
 }
 
 /**

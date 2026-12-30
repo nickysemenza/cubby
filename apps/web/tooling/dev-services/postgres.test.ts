@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "pg";
 import { test } from "vite-plus/test";
+import { withPostgresClient } from "../db/schema-template.ts";
 import {
   PREMIGRATED_TEMPLATE_DB,
   startPostgres,
@@ -17,13 +18,7 @@ test("local Postgres stops with its owner and reopens only that instance's files
     const directory = path.join(root, name);
     const db = await startPostgres(directory);
     try {
-      const client = new Client({ connectionString: db.url });
-      try {
-        await client.connect();
-        return await client.query(sql);
-      } finally {
-        await client.end();
-      }
+      return await withPostgresClient(db.url, (client) => client.query(sql));
     } finally {
       await db.stop();
       assert.ok(!existsSync(path.join(directory, "data/postmaster.pid")));

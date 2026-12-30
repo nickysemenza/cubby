@@ -76,7 +76,7 @@ struct PhotoRecordSearchTests {
         let row = EntityRow(
             id: "PRD-0001", title: "Sample Oat Bar", subtitle: nil, imageURL: nil, raw: ["id": "PRD-0001"])
         let match = PhotoRecordSearch.Match(
-            key: .product, row: row, hit: strong, queries: ["Sample Oat Bar", "oat"],
+            key: .product, row: row, hit: strong,
             hitsByQuery: ["sample oat bar": strong, "oat": weak])
         func evidence(_ id: String) -> PhotoSuggestionEngine.PhotoEvidence {
             PhotoSuggestionEngine.PhotoEvidence(

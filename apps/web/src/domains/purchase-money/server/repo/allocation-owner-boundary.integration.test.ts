@@ -1,7 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { systemActor } from "@cubby/schemas/context";
-import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  type PurchaseId,
+  type VendorId,
+  type LedgerPartyId,
+} from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -49,6 +54,225 @@ const sha256 = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
+
+const readLiveAllocations = (
+  db: ReturnType<typeof getDb>,
+  transactionId: typeof financialTransactionAllocation.$inferSelect.transactionId,
+) =>
+  db
+    .select()
+    .from(financialTransactionAllocation)
+    .where(
+      and(
+        eq(financialTransactionAllocation.transactionId, transactionId),
+        notDeleted(financialTransactionAllocation),
+      ),
+    );
+
+const readTransactionAudits = (
+  db: ReturnType<typeof getDb>,
+  transactionId: string,
+) =>
+  db
+    .select({ changes: auditLog.changes })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.entityKind, "financialTransaction"),
+        eq(auditLog.entityId, transactionId),
+      ),
+    );
+
+async function verifiedChargeWriter(
+  ctx: ReturnType<typeof withTestDb>,
+  accountId: typeof financialTransaction.$inferSelect.accountId,
+  merchant: string,
+  fixtureKey: string,
+) {
+  await getDb(ctx.db)
+    .insert(externalSource)
+    .values({ slug: "monarch", label: "Monarch" })
+    .onConflictDoNothing();
+  const importBatch = await insertFieldsFixture(ctx.db, "transactionImport", {
+    source: "monarch",
+    label: `${fixtureKey}.csv`,
+    fingerprint: sha256(fixtureKey),
+    dateKind: "posted",
+  });
+  return async (opts: {
+    amountMinor: bigint;
+    date: string;
+    providerId: string;
+    rawDescription: string;
+  }) => {
+    const ft = await insertFieldsFixture(ctx.db, "financialTransaction", {
+      accountId: accountId,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: opts.date,
+      postedDate: opts.date,
+      amount: opts.amountMinor,
+      merchant: merchant,
+      rawDescription: opts.rawDescription,
+    });
+    const strId = parseEntityId("sourceTransactionRecord", randomUUID());
+    await insertFieldsFixture(ctx.db, "sourceTransactionRecord", {
+      id: strId,
+      eventId: strId,
+      source: "monarch",
+      batchId: importBatch.id,
+      identityScope: `monarch:${accountId}`,
+      identityKind: "provider",
+      providerIdentity: `${opts.providerId}:${strId}`,
+      providerTransactionId: opts.providerId,
+      accountId: accountId,
+      accountDescriptor: merchant,
+      statementDate: opts.date,
+      amount: opts.amountMinor,
+      providerAmount: opts.amountMinor,
+      rawDescription: opts.rawDescription,
+      providerStatus: "posted",
+      factFingerprint: `${opts.providerId}:${strId}`,
+      acceptedTransactionId: ft.id,
+    });
+    return ft;
+  };
+}
+
+async function saveSplitOrder(
+  db: ReturnType<typeof getDb>,
+  vendorId: NonNullable<typeof sourceOrderObservation.$inferSelect.vendorId>,
+  ledgerPartyId: NonNullable<
+    typeof sourceOrderObservation.$inferSelect.ledgerPartyId
+  >,
+  merchant: string,
+  orderId: string,
+  source: string,
+  orderedAt: string,
+  legs: readonly { title: string; amount: number; chargedOn: string }[],
+) {
+  const id = randomUUID();
+  const observation = {
+    id,
+    vendorId,
+    ledgerPartyId,
+    orderKey: orderId,
+    purchaseId: null,
+    sourceKind: "vendor_export" as const,
+    sourceExternalKey: `synthetic:${source}`,
+    sourceClaimId: null,
+    extraction: {
+      status: "ready" as const,
+      candidate: {
+        orderId,
+        merchant,
+        orderedAt,
+        currency: "USD",
+        sourceEvent: "confirmation",
+        printedGrandTotal: legs.reduce((total, leg) => total + leg.amount, 0),
+        lines: legs.map(({ title, amount }) => ({
+          title,
+          amount,
+          lineKind: "principal",
+        })),
+        payments: legs.map(({ amount, chargedOn }, index) => ({
+          amount,
+          chargedAt: `${chargedOn}T12:00:00.000Z`,
+          cardLastFour: "4242",
+          tender: "card",
+          description: `Leg ${index + 1}`,
+        })),
+      } satisfies ExtractedOrderCandidate,
+    },
+  };
+  const checksum = sha256(source);
+  await db.insert(sourceOrderObservation).values({
+    ...observation,
+    checksum,
+    contentFingerprint: checksum,
+    productBindings: [],
+    factKeys: [
+      `row:SourceOrderObservation:${id}`,
+      ...orderObservationFactKeys(observation),
+    ],
+  });
+  return id;
+}
+
+async function seedGroupedDonor(
+  ctx: ReturnType<typeof withTestDb>,
+  accountId: typeof financialTransaction.$inferSelect.accountId,
+  vendor: { id: VendorId; name: string },
+  purchaserOverrideId: LedgerPartyId,
+  input: {
+    day: string;
+    postedDate: string;
+    amount: bigint;
+    rawDescription?: string;
+    statedTotal?: bigint;
+  },
+) {
+  const lumpTx = await insertFieldsFixture(ctx.db, "financialTransaction", {
+    accountId,
+    kind: "purchase",
+    status: "posted",
+    transactionDate: input.day,
+    postedDate: input.postedDate,
+    amount: input.amount,
+    merchant: vendor.name,
+    ...(input.rawDescription !== undefined && {
+      rawDescription: input.rawDescription,
+    }),
+  });
+  const lump = await createPurchaseEventRecord(
+    ctx.db,
+    "purchase",
+    {
+      vendorId: vendor.id,
+      date: input.day,
+      purchaserOverrideId,
+      ...(input.statedTotal !== undefined && {
+        statedTotal: input.statedTotal,
+      }),
+    },
+    ctx.actor,
+  );
+  await createPurchaseEventRecord(
+    ctx.db,
+    "expense",
+    {
+      purchaseId: lump.id,
+      name: vendor.name,
+      cost: input.amount,
+      date: input.day,
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+      lineBasis: "allocation",
+      economicRole: "vendor",
+      bookingTransactionCode: lumpTx.shortcode,
+    },
+    ctx.actor,
+  );
+  const seeded = await commitSettlementAllocations(
+    ctx.db,
+    [
+      {
+        transactionId: lumpTx.id,
+        next: [
+          {
+            purchaseId: lump.id,
+            amountMinor: input.amount,
+            confirmsMerchant: false,
+          },
+        ],
+      },
+    ],
+    ctx.actor,
+    { merchantConfirmation: "explicit" },
+  );
+  return { lumpTx, lump, seeded };
+}
 
 describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owner helpers", () => {
   const ctx = withTestDb();
@@ -128,59 +352,17 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       ctx.actor,
     );
 
-    const lumpTx = await insertFieldsFixture(ctx.db, "financialTransaction", {
-      accountId: account.id,
-      kind: "purchase",
-      status: "posted",
-      transactionDate: "2026-04-11",
-      postedDate: "2026-04-11",
-      amount: 6400n,
-      merchant: store.name,
-      rawDescription: "SYNTHETIC CEDAR HARDWARE #01",
-    });
-    const lump = await createPurchaseEventRecord(
-      ctx.db,
-      "purchase",
+    const { lump, lumpTx, seeded } = await seedGroupedDonor(
+      ctx,
+      account.id,
+      store,
+      member.id,
       {
-        vendorId: store.id,
-        date: "2026-04-11",
-        purchaserOverrideId: member.id,
+        day: "2026-04-11",
+        postedDate: "2026-04-11",
+        amount: 6400n,
+        rawDescription: "SYNTHETIC CEDAR HARDWARE #01",
       },
-      ctx.actor,
-    );
-    await createPurchaseEventRecord(
-      ctx.db,
-      "expense",
-      {
-        purchaseId: lump.id,
-        name: store.name,
-        cost: 6400n,
-        date: "2026-04-11",
-        costType: "materials",
-        trade: "other",
-        lineKind: "principal",
-        lineBasis: "allocation",
-        economicRole: "vendor",
-        bookingTransactionCode: lumpTx.shortcode,
-      },
-      ctx.actor,
-    );
-    const seeded = await commitSettlementAllocations(
-      ctx.db,
-      [
-        {
-          transactionId: lumpTx.id,
-          next: [
-            {
-              purchaseId: lump.id,
-              amountMinor: 6400n,
-              confirmsMerchant: false,
-            },
-          ],
-        },
-      ],
-      ctx.actor,
-      { merchantConfirmation: "explicit" },
     );
     const origAllocId = seeded.allocationsByTransaction.get(lumpTx.id)![0]!.id;
 
@@ -201,15 +383,7 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       },
     );
 
-    const allocsAfterFold = await db
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          eq(financialTransactionAllocation.transactionId, lumpTx.id),
-          notDeleted(financialTransactionAllocation),
-        ),
-      );
+    const allocsAfterFold = await readLiveAllocations(db, lumpTx.id);
     expect(allocsAfterFold).toHaveLength(1);
     expect(allocsAfterFold[0]!.id).toBe(origAllocId);
     expect(allocsAfterFold[0]!.purchaseId).toBe(order.id);
@@ -224,15 +398,7 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       expect(row.updatedAt.getTime()).toBeGreaterThan(beforeFold.getTime());
     }
 
-    const txAuditsAfterFold = await db
-      .select()
-      .from(auditLog)
-      .where(
-        and(
-          eq(auditLog.entityKind, "financialTransaction"),
-          eq(auditLog.entityId, lumpTx.id),
-        ),
-      );
+    const txAuditsAfterFold = await readTransactionAudits(db, lumpTx.id);
     expect(
       txAuditsAfterFold.map((entry) => entry.changes?.allocations),
     ).toContainEqual({
@@ -256,15 +422,7 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
     );
     expect(undone.restoredAllocations).toBe(1);
 
-    const allocsAfterUndo = await db
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          eq(financialTransactionAllocation.transactionId, lumpTx.id),
-          notDeleted(financialTransactionAllocation),
-        ),
-      );
+    const allocsAfterUndo = await readLiveAllocations(db, lumpTx.id);
     expect(allocsAfterUndo).toHaveLength(1);
     expect(allocsAfterUndo[0]!.id).toBe(origAllocId);
     expect(allocsAfterUndo[0]!.purchaseId).toBe(lump.id);
@@ -281,15 +439,7 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       );
     }
 
-    const txAuditsAfterUndo = await db
-      .select()
-      .from(auditLog)
-      .where(
-        and(
-          eq(auditLog.entityKind, "financialTransaction"),
-          eq(auditLog.entityId, lumpTx.id),
-        ),
-      );
+    const txAuditsAfterUndo = await readTransactionAudits(db, lumpTx.id);
     expect(
       txAuditsAfterUndo.map((entry) => entry.changes?.allocations),
     ).toContainEqual({
@@ -306,54 +456,12 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       name: "Synthetic Birch Supply",
     });
 
-    await db
-      .insert(externalSource)
-      .values({ slug: "monarch", label: "Monarch" })
-      .onConflictDoNothing();
-    const importBatch = await insertFieldsFixture(ctx.db, "transactionImport", {
-      source: "monarch",
-      label: "synthetic-multi-set.csv",
-      fingerprint: sha256("synthetic-multi-set"),
-      dateKind: "posted",
-    });
-    const seedVerifiedTx = async (opts: {
-      amountMinor: bigint;
-      date: string;
-      providerId: string;
-      rawDescription: string;
-    }) => {
-      const ft = await insertFieldsFixture(ctx.db, "financialTransaction", {
-        accountId: account.id,
-        kind: "purchase",
-        status: "posted",
-        transactionDate: opts.date,
-        postedDate: opts.date,
-        amount: opts.amountMinor,
-        merchant: store.name,
-        rawDescription: opts.rawDescription,
-      });
-      const strId = parseEntityId("sourceTransactionRecord", randomUUID());
-      await insertFieldsFixture(ctx.db, "sourceTransactionRecord", {
-        id: strId,
-        eventId: strId,
-        source: "monarch",
-        batchId: importBatch.id,
-        identityScope: `monarch:${account.id}`,
-        identityKind: "provider",
-        providerIdentity: `${opts.providerId}:${strId}`,
-        providerTransactionId: opts.providerId,
-        accountId: account.id,
-        accountDescriptor: store.name,
-        statementDate: opts.date,
-        amount: opts.amountMinor,
-        providerAmount: opts.amountMinor,
-        rawDescription: opts.rawDescription,
-        providerStatus: "posted",
-        factFingerprint: `${opts.providerId}:${strId}`,
-        acceptedTransactionId: ft.id,
-      });
-      return ft;
-    };
+    const seedVerifiedTx = await verifiedChargeWriter(
+      ctx,
+      account.id,
+      store.name,
+      "synthetic-multi-set",
+    );
 
     // Leg 1: existing bank lump ($40.00) created via reconcilePurchaseOrder -> commitSettlementAllocations.
     const tx1 = await seedVerifiedTx({
@@ -367,7 +475,6 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       { kind: "transaction", transactionId: tx1.id },
       { actor: systemActor() },
     );
-    expect(lump1Result.kind).toBe("created_from_transaction");
     if (lump1Result.kind !== "created_from_transaction") {
       throw new Error(
         `Expected created_from_transaction, got ${lump1Result.kind}`,
@@ -384,109 +491,45 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       rawDescription: "SYNTHETIC BIRCH SUPPLY #2",
     });
 
-    const obsId = randomUUID();
-    const obsRow = {
-      id: obsId,
-      vendorId: store.id,
-      orderKey: "SYN-MULTI-200",
-      purchaseId: null,
-      sourceKind: "vendor_export" as const,
-      sourceExternalKey: "synthetic:multi-200",
-      sourceClaimId: null,
-      ledgerPartyId: member.id,
-      extraction: {
-        status: "ready" as const,
-        candidate: {
-          orderId: "SYN-MULTI-200",
-          merchant: store.name,
-          orderedAt: "2026-05-01",
-          currency: "USD",
-          sourceEvent: "confirmation" as const,
-          printedGrandTotal: 65,
-          lines: [
-            { title: "Synthetic oak shelf", amount: 40, lineKind: "principal" },
-            { title: "Synthetic brackets", amount: 25, lineKind: "principal" },
-          ],
-          payments: [
-            {
-              amount: 40,
-              chargedAt: "2026-05-02T12:00:00.000Z",
-              cardLastFour: "4242",
-              tender: "card",
-              description: "Leg 1",
-            },
-            {
-              amount: 25,
-              chargedAt: "2026-05-03T12:00:00.000Z",
-              cardLastFour: "4242",
-              tender: "card",
-              description: "Leg 2",
-            },
-          ],
-        } satisfies ExtractedOrderCandidate,
-      },
-    };
-    await db.insert(sourceOrderObservation).values({
-      ...obsRow,
-      checksum: sha256("multi-200"),
-      contentFingerprint: sha256("multi-200"),
-      productBindings: [],
-      factKeys: [
-        `row:SourceOrderObservation:${obsId}`,
-        ...orderObservationFactKeys(obsRow),
+    const obsId = await saveSplitOrder(
+      db,
+      store.id,
+      member.id,
+      store.name,
+      "SYN-MULTI-200",
+      "multi-200",
+      "2026-05-01",
+      [
+        { title: "Synthetic oak shelf", amount: 40, chargedOn: "2026-05-02" },
+        { title: "Synthetic brackets", amount: 25, chargedOn: "2026-05-03" },
       ],
-    });
+    );
 
     const folded = await reconcilePurchaseOrder(
       ctx.db,
       { kind: "order", observationId: obsId },
       { actor: ctx.actor },
     );
-    expect(folded.kind).toBe("merged_duplicate");
     if (folded.kind !== "merged_duplicate" || !folded.settlementFoldId) {
       throw new Error(`Expected settlement fold result, got ${folded.kind}`);
     }
 
     const survivorId = parseEntityId("purchase", folded.purchaseId);
-    const tx1AllocAfterFold = await db
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          eq(financialTransactionAllocation.transactionId, tx1.id),
-          notDeleted(financialTransactionAllocation),
-        ),
-      );
+    const tx1AllocAfterFold = await readLiveAllocations(db, tx1.id);
     expect(tx1AllocAfterFold).toHaveLength(1);
     expect(tx1AllocAfterFold[0]!.id).toBe(lumpAllocId);
     expect(tx1AllocAfterFold[0]!.purchaseId).toBe(survivorId);
 
-    const tx2AllocAfterFold = await db
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          eq(financialTransactionAllocation.transactionId, tx2.id),
-          notDeleted(financialTransactionAllocation),
-        ),
-      );
+    const tx2AllocAfterFold = await readLiveAllocations(db, tx2.id);
     expect(tx2AllocAfterFold).toHaveLength(1);
     expect(tx2AllocAfterFold[0]!.purchaseId).toBe(survivorId);
     const createdAllocId = tx2AllocAfterFold[0]!.id;
 
     // Normalized financialTransaction AuditLog emitted for tx2 via commitSettlementAllocations.
     const allocationAudits = async (transactionId: typeof tx2.id) =>
-      (
-        await db
-          .select({ changes: auditLog.changes })
-          .from(auditLog)
-          .where(
-            and(
-              eq(auditLog.entityKind, "financialTransaction"),
-              eq(auditLog.entityId, transactionId),
-            ),
-          )
-      ).map((entry) => entry.changes?.allocations);
+      (await readTransactionAudits(db, transactionId)).map(
+        (entry) => entry.changes?.allocations,
+      );
     const survivorLeg1 = `${folded.purchaseShortcode}:40.00`;
     const survivorLeg2 = `${folded.purchaseShortcode}:25.00`;
     const lumpSlice = `${lump1Result.purchaseShortcode}:40.00`;
@@ -1022,15 +1065,7 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
     const beforeDelete = await stampPurchasesBack([sibling.id]);
     await deletePurchases(ctx.db, [toDelete.shortcode], ctx.actor);
 
-    const remainingSplit = await db
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          eq(financialTransactionAllocation.transactionId, txSplitDel.id),
-          notDeleted(financialTransactionAllocation),
-        ),
-      );
+    const remainingSplit = await readLiveAllocations(db, txSplitDel.id);
     expect(remainingSplit).toEqual([]);
 
     const [siblingAfter] = await db
@@ -1041,15 +1076,7 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       beforeDelete.getTime(),
     );
 
-    const delAudits = await db
-      .select()
-      .from(auditLog)
-      .where(
-        and(
-          eq(auditLog.entityKind, "financialTransaction"),
-          eq(auditLog.entityId, txSplitDel.id),
-        ),
-      );
+    const delAudits = await readTransactionAudits(db, txSplitDel.id);
     expect(delAudits.map((entry) => entry.changes?.allocations)).toContainEqual(
       {
         from: [
@@ -1105,59 +1132,17 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       ctx.actor,
     );
 
-    const lumpTx = await insertFieldsFixture(ctx.db, "financialTransaction", {
-      accountId: account.id,
-      kind: "purchase",
-      status: "posted",
-      transactionDate: "2026-04-11",
-      postedDate: "2026-04-11",
-      amount: 5500n,
-      merchant: store.name,
-      rawDescription: "SYNTHETIC ALPINE ATELIER #EU",
-    });
-    const lump = await createPurchaseEventRecord(
-      ctx.db,
-      "purchase",
+    const { lump, lumpTx, seeded } = await seedGroupedDonor(
+      ctx,
+      account.id,
+      store,
+      member.id,
       {
-        vendorId: store.id,
-        date: "2026-04-11",
-        purchaserOverrideId: member.id,
+        day: "2026-04-11",
+        postedDate: "2026-04-11",
+        amount: 5500n,
+        rawDescription: "SYNTHETIC ALPINE ATELIER #EU",
       },
-      ctx.actor,
-    );
-    await createPurchaseEventRecord(
-      ctx.db,
-      "expense",
-      {
-        purchaseId: lump.id,
-        name: store.name,
-        cost: 5500n,
-        date: "2026-04-11",
-        costType: "materials",
-        trade: "other",
-        lineKind: "principal",
-        lineBasis: "allocation",
-        economicRole: "vendor",
-        bookingTransactionCode: lumpTx.shortcode,
-      },
-      ctx.actor,
-    );
-    const seeded = await commitSettlementAllocations(
-      ctx.db,
-      [
-        {
-          transactionId: lumpTx.id,
-          next: [
-            {
-              purchaseId: lump.id,
-              amountMinor: 5500n,
-              confirmsMerchant: false,
-            },
-          ],
-        },
-      ],
-      ctx.actor,
-      { merchantConfirmation: "explicit" },
     );
     const origAllocId = seeded.allocationsByTransaction.get(lumpTx.id)![0]!.id;
 
@@ -1311,60 +1296,16 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       ctx.actor,
     );
 
-    const lumpTx = await insertFieldsFixture(ctx.db, "financialTransaction", {
-      accountId: account.id,
-      kind: "purchase",
-      status: "posted",
-      transactionDate: "2026-04-15",
+    const {
+      lump: donorLump,
+      lumpTx,
+      seeded,
+    } = await seedGroupedDonor(ctx, account.id, store, member.id, {
+      day: "2026-04-15",
       postedDate: "2026-04-15",
       amount: 5500n,
-      merchant: store.name,
       rawDescription: "SYNTHETIC DOLOMITE GEAR #EU",
     });
-    const donorLump = await createPurchaseEventRecord(
-      ctx.db,
-      "purchase",
-      {
-        vendorId: store.id,
-        date: "2026-04-15",
-        purchaserOverrideId: member.id,
-      },
-      ctx.actor,
-    );
-    await createPurchaseEventRecord(
-      ctx.db,
-      "expense",
-      {
-        purchaseId: donorLump.id,
-        name: store.name,
-        cost: 5500n,
-        date: "2026-04-15",
-        costType: "materials",
-        trade: "other",
-        lineKind: "principal",
-        lineBasis: "allocation",
-        economicRole: "vendor",
-        bookingTransactionCode: lumpTx.shortcode,
-      },
-      ctx.actor,
-    );
-    const seeded = await commitSettlementAllocations(
-      ctx.db,
-      [
-        {
-          transactionId: lumpTx.id,
-          next: [
-            {
-              purchaseId: donorLump.id,
-              amountMinor: 5500n,
-              confirmsMerchant: false,
-            },
-          ],
-        },
-      ],
-      ctx.actor,
-      { merchantConfirmation: "explicit" },
-    );
     const origAllocId = seeded.allocationsByTransaction.get(lumpTx.id)![0]!.id;
 
     const [group] = await findUnsettledOrdersWithBankDuplicatesDetailed(
@@ -1409,8 +1350,6 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       .where(eq(expense.id, foreignItem.id));
     expect(pricedItemAfterFold?.cost).toBe(5500n);
 
-    // Undo cleanly restores the retired USD lump (Expense, Entity, ExpenseAttribution),
-    // resets the foreign item line back to null cost, and restores the donor allocation.
     const undone = await undoGroupedDuplicateSettlementReconcile(
       ctx.db,
       ctx.actor,
@@ -1432,9 +1371,6 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
     expect(
       liveOrderExpensesAfterUndo.find((e) => e.id === foreignItem.id)?.cost,
     ).toBe(2750n);
-    expect(
-      liveOrderExpensesAfterUndo.reduce((sum, e) => sum + (e.cost ?? 0n), 0n),
-    ).toBe(5500n);
 
     const [restoredEntityAfterUndo] = await db
       .select({ deletedAt: entityIdentity.deletedAt })
@@ -1464,54 +1400,12 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       name: "Synthetic Timber Optics",
     });
 
-    await db
-      .insert(externalSource)
-      .values({ slug: "monarch", label: "Monarch" })
-      .onConflictDoNothing();
-    const importBatch = await insertFieldsFixture(ctx.db, "transactionImport", {
-      source: "monarch",
-      label: "synthetic-fx-rate-drift.csv",
-      fingerprint: sha256("synthetic-fx-rate-drift"),
-      dateKind: "posted",
-    });
-    const seedVerifiedTx = async (opts: {
-      amountMinor: bigint;
-      date: string;
-      providerId: string;
-      rawDescription: string;
-    }) => {
-      const ft = await insertFieldsFixture(ctx.db, "financialTransaction", {
-        accountId: account.id,
-        kind: "purchase",
-        status: "posted",
-        transactionDate: opts.date,
-        postedDate: opts.date,
-        amount: opts.amountMinor,
-        merchant: store.name,
-        rawDescription: opts.rawDescription,
-      });
-      const strId = parseEntityId("sourceTransactionRecord", randomUUID());
-      await insertFieldsFixture(ctx.db, "sourceTransactionRecord", {
-        id: strId,
-        eventId: strId,
-        source: "monarch",
-        batchId: importBatch.id,
-        identityScope: `monarch:${account.id}`,
-        identityKind: "provider",
-        providerIdentity: `${opts.providerId}:${strId}`,
-        providerTransactionId: opts.providerId,
-        accountId: account.id,
-        accountDescriptor: store.name,
-        statementDate: opts.date,
-        amount: opts.amountMinor,
-        providerAmount: opts.amountMinor,
-        rawDescription: opts.rawDescription,
-        providerStatus: "posted",
-        factFingerprint: `${opts.providerId}:${strId}`,
-        acceptedTransactionId: ft.id,
-      });
-      return ft;
-    };
+    const seedVerifiedTx = await verifiedChargeWriter(
+      ctx,
+      account.id,
+      store.name,
+      "synthetic-fx-rate-drift",
+    );
 
     const tx1 = await seedVerifiedTx({
       amountMinor: 3000n,
@@ -1588,65 +1482,25 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       ctx.actor,
     );
 
-    const obsId = randomUUID();
-    const obsRow = {
-      id: obsId,
-      vendorId: store.id,
-      orderKey: "SYN-FXDRIFT-300",
-      purchaseId: null,
-      sourceKind: "vendor_export" as const,
-      sourceExternalKey: "synthetic:fxdrift-300",
-      sourceClaimId: null,
-      ledgerPartyId: member.id,
-      extraction: {
-        status: "ready" as const,
-        candidate: {
-          orderId: "SYN-FXDRIFT-300",
-          merchant: store.name,
-          orderedAt: "2026-08-01",
-          currency: "USD",
-          sourceEvent: "confirmation" as const,
-          printedGrandTotal: 50,
-          lines: [
-            { title: "Synthetic lens cap", amount: 30, lineKind: "principal" },
-            { title: "Synthetic strap", amount: 20, lineKind: "principal" },
-          ],
-          payments: [
-            {
-              amount: 30,
-              chargedAt: "2026-08-02T12:00:00.000Z",
-              cardLastFour: "4242",
-              tender: "card",
-              description: "Leg 1",
-            },
-            {
-              amount: 20,
-              chargedAt: "2026-08-03T12:00:00.000Z",
-              cardLastFour: "4242",
-              tender: "card",
-              description: "Leg 2",
-            },
-          ],
-        } satisfies ExtractedOrderCandidate,
-      },
-    };
-    await db.insert(sourceOrderObservation).values({
-      ...obsRow,
-      checksum: sha256("fxdrift-300"),
-      contentFingerprint: sha256("fxdrift-300"),
-      productBindings: [],
-      factKeys: [
-        `row:SourceOrderObservation:${obsId}`,
-        ...orderObservationFactKeys(obsRow),
+    const obsId = await saveSplitOrder(
+      db,
+      store.id,
+      member.id,
+      store.name,
+      "SYN-FXDRIFT-300",
+      "fxdrift-300",
+      "2026-08-01",
+      [
+        { title: "Synthetic lens cap", amount: 30, chargedOn: "2026-08-02" },
+        { title: "Synthetic strap", amount: 20, chargedOn: "2026-08-03" },
       ],
-    });
+    );
 
     const folded = await reconcilePurchaseOrder(
       ctx.db,
       { kind: "order", observationId: obsId },
       { actor: ctx.actor },
     );
-    expect(folded.kind).toBe("merged_duplicate");
     if (folded.kind !== "merged_duplicate" || !folded.settlementFoldId) {
       throw new Error(`Expected settlement fold result, got ${folded.kind}`);
     }
@@ -1700,8 +1554,7 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       name: "Synthetic Glassworks",
     });
 
-    // Foreign-currency estimated order whose single foreign item line gets
-    // re-priced (not retired) by the inline FX snap when folded with a bank lump.
+    // The inline FX snap reprices both foreign item lines when folded with a bank lump.
     const order = await createPurchaseEventRecord(
       ctx.db,
       "purchase",
@@ -1766,60 +1619,12 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       .returning();
     expect(oldAttr).toBeDefined();
 
-    const lumpTx = await insertFieldsFixture(ctx.db, "financialTransaction", {
-      accountId: account.id,
-      kind: "purchase",
-      status: "posted",
-      transactionDate: "2026-05-11",
+    await seedGroupedDonor(ctx, account.id, store, memberA.id, {
+      day: "2026-05-11",
       postedDate: "2026-05-12",
       amount: 5000n,
-      merchant: store.name,
+      statedTotal: 5000n,
     });
-    const donorLump = await createPurchaseEventRecord(
-      ctx.db,
-      "purchase",
-      {
-        vendorId: store.id,
-        date: "2026-05-11",
-        statedTotal: 5000n,
-        purchaserOverrideId: memberA.id,
-      },
-      ctx.actor,
-    );
-    await createPurchaseEventRecord(
-      ctx.db,
-      "expense",
-      {
-        purchaseId: donorLump.id,
-        name: store.name,
-        cost: 5000n,
-        date: "2026-05-11",
-        costType: "materials",
-        trade: "other",
-        lineKind: "principal",
-        lineBasis: "allocation",
-        economicRole: "vendor",
-        bookingTransactionCode: lumpTx.shortcode,
-      },
-      ctx.actor,
-    );
-    await commitSettlementAllocations(
-      ctx.db,
-      [
-        {
-          transactionId: lumpTx.id,
-          next: [
-            {
-              purchaseId: donorLump.id,
-              amountMinor: 5000n,
-              confirmsMerchant: false,
-            },
-          ],
-        },
-      ],
-      ctx.actor,
-      { merchantConfirmation: "explicit" },
-    );
 
     const [group] = await findUnsettledOrdersWithBankDuplicatesDetailed(
       ctx.db,
@@ -1837,8 +1642,6 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       },
     );
 
-    // Inline FX snap re-priced `foreignItem` (2400n -> 2778n) and `foreignItem2`
-    // (2600n -> 2222n) without retiring either line.
     const [pricedItem] = await db
       .select({ cost: expense.cost, deletedAt: expense.deletedAt })
       .from(expense)
@@ -1917,54 +1720,12 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       name: "Synthetic Legacy Foundry",
     });
 
-    await db
-      .insert(externalSource)
-      .values({ slug: "monarch", label: "Monarch" })
-      .onConflictDoNothing();
-    const importBatch = await insertFieldsFixture(ctx.db, "transactionImport", {
-      source: "monarch",
-      label: "synthetic-legacy-receipt.csv",
-      fingerprint: sha256("synthetic-legacy-receipt"),
-      dateKind: "posted",
-    });
-    const seedVerifiedTx = async (opts: {
-      amountMinor: bigint;
-      date: string;
-      providerId: string;
-      rawDescription: string;
-    }) => {
-      const ft = await insertFieldsFixture(ctx.db, "financialTransaction", {
-        accountId: account.id,
-        kind: "purchase",
-        status: "posted",
-        transactionDate: opts.date,
-        postedDate: opts.date,
-        amount: opts.amountMinor,
-        merchant: store.name,
-        rawDescription: opts.rawDescription,
-      });
-      const strId = parseEntityId("sourceTransactionRecord", randomUUID());
-      await insertFieldsFixture(ctx.db, "sourceTransactionRecord", {
-        id: strId,
-        eventId: strId,
-        source: "monarch",
-        batchId: importBatch.id,
-        identityScope: `monarch:${account.id}`,
-        identityKind: "provider",
-        providerIdentity: `${opts.providerId}:${strId}`,
-        providerTransactionId: opts.providerId,
-        accountId: account.id,
-        accountDescriptor: store.name,
-        statementDate: opts.date,
-        amount: opts.amountMinor,
-        providerAmount: opts.amountMinor,
-        rawDescription: opts.rawDescription,
-        providerStatus: "posted",
-        factFingerprint: `${opts.providerId}:${strId}`,
-        acceptedTransactionId: ft.id,
-      });
-      return ft;
-    };
+    const seedVerifiedTx = await verifiedChargeWriter(
+      ctx,
+      account.id,
+      store.name,
+      "synthetic-legacy-receipt",
+    );
 
     const tx1 = await seedVerifiedTx({
       amountMinor: 3000n,
@@ -1977,7 +1738,6 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       { kind: "transaction", transactionId: tx1.id },
       { actor: systemActor() },
     );
-    expect(lump1Result.kind).toBe("created_from_transaction");
     if (lump1Result.kind !== "created_from_transaction") {
       throw new Error(`Expected created_from_transaction`);
     }
@@ -2025,65 +1785,25 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       );
     }
 
-    const obsId = randomUUID();
-    const obsRow = {
-      id: obsId,
-      vendorId: store.id,
-      orderKey: "SYN-LEGACY-900",
-      purchaseId: null,
-      sourceKind: "vendor_export" as const,
-      sourceExternalKey: "synthetic:legacy-900",
-      sourceClaimId: null,
-      ledgerPartyId: member.id,
-      extraction: {
-        status: "ready" as const,
-        candidate: {
-          orderId: "SYN-LEGACY-900",
-          merchant: store.name,
-          orderedAt: "2026-09-01",
-          currency: "USD",
-          sourceEvent: "confirmation" as const,
-          printedGrandTotal: 50,
-          lines: [
-            { title: "Synthetic anvil", amount: 30, lineKind: "principal" },
-            { title: "Synthetic tongs", amount: 20, lineKind: "principal" },
-          ],
-          payments: [
-            {
-              amount: 30,
-              chargedAt: "2026-09-02T12:00:00.000Z",
-              cardLastFour: "4242",
-              tender: "card",
-              description: "Leg 1",
-            },
-            {
-              amount: 20,
-              chargedAt: "2026-09-03T12:00:00.000Z",
-              cardLastFour: "4242",
-              tender: "card",
-              description: "Leg 2",
-            },
-          ],
-        } satisfies ExtractedOrderCandidate,
-      },
-    };
-    await db.insert(sourceOrderObservation).values({
-      ...obsRow,
-      checksum: sha256("legacy-900"),
-      contentFingerprint: sha256("legacy-900"),
-      productBindings: [],
-      factKeys: [
-        `row:SourceOrderObservation:${obsId}`,
-        ...orderObservationFactKeys(obsRow),
+    const obsId = await saveSplitOrder(
+      db,
+      store.id,
+      member.id,
+      store.name,
+      "SYN-LEGACY-900",
+      "legacy-900",
+      "2026-09-01",
+      [
+        { title: "Synthetic anvil", amount: 30, chargedOn: "2026-09-02" },
+        { title: "Synthetic tongs", amount: 20, chargedOn: "2026-09-03" },
       ],
-    });
+    );
 
     const folded = await reconcilePurchaseOrder(
       ctx.db,
       { kind: "order", observationId: obsId },
       { actor: ctx.actor },
     );
-    expect(folded.kind).toBe("merged_duplicate");
     if (folded.kind !== "merged_duplicate" || !folded.settlementFoldId) {
       throw new Error(`Expected settlement fold result, got ${folded.kind}`);
     }

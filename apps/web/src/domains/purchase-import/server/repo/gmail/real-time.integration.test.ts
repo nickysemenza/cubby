@@ -101,7 +101,7 @@ describe("exact owned transient Gmail original", () => {
     const factory = vi
       .spyOn(providers, "gmailProviderForUser")
       .mockResolvedValue(provider);
-    return { email, party, provider, getMessage, getAttachment, factory };
+    return { email, getMessage, getAttachment, factory };
   }
   async function evidence() {
     return {

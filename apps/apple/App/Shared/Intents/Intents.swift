@@ -158,7 +158,7 @@ struct ScanCodeIntent: AppIntent {
     @Parameter(title: "Code")
     var code: String
 
-    @Parameter(title: "Location")
+    @Parameter(title: "Location", query: LocationIntentQuery())
     var location: CubbyEntity
 
     nonisolated static var parameterSummary: some ParameterSummary {
@@ -213,10 +213,9 @@ struct LookUpCodeIntent: AppIntent {
         case .link(let link):
             await IntentContext.open(link)
         case .products(let rows, _) where rows.count == 1:
-            if let row = rows.first {
-                RecentEntities.record(row.id)
-                await IntentContext.open(.entity(.product, id: row.id))
-            }
+            let row = rows[0]
+            RecentEntities.record(row.id)
+            await IntentContext.open(.entity(.product, id: row.id))
         case .products, .unknownCode, .text:
             await IntentContext.openSearch(prefilling: code)
         }

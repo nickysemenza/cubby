@@ -1,7 +1,7 @@
 import { runEntityId, runShortcode } from "@cubby/schemas/identifiers";
+import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import type { AgentProgressEvent } from "@cubby/schemas/purchase-agent-services";
 import {
-  mailDiscoveryRunProgress,
   runProgressEvent,
   runStatus,
   type RunProgressEvent,
@@ -69,6 +69,7 @@ export async function getRunLiveProgress(
   db: Database,
   shortcode: string,
 ): Promise<RunLiveProgress | null> {
+  const code = runShortcode.parse(shortcode);
   const database = getDb(db);
   const [record] = await database
     .select({
@@ -76,7 +77,6 @@ export async function getRunLiveProgress(
         id: run.id,
         status: run.status,
         purpose: run.purpose,
-        shortcode: run.shortcode,
         progress: run.progress,
         progressHistory: run.progressHistory,
         dispatchError: run.dispatchError,
@@ -84,20 +84,18 @@ export async function getRunLiveProgress(
       },
     })
     .from(run)
-    .where(
-      and(eq(run.shortcode, runShortcode.parse(shortcode)), notDeleted(run)),
-    )
+    .where(and(eq(run.shortcode, code), notDeleted(run)))
     .limit(1);
   if (!record) return null;
   const discovery =
     record.run.purpose === "mail_discovery"
-      ? mailDiscoveryRunProgress.safeParse(record.run.progress).data
+      ? mailboxDiscoveryProgress.safeParse(record.run.progress).data
       : undefined;
   const workflow = readRunWorkflow(record.run);
   const events = record.run.progressHistory ?? [];
   return {
     status: runStatus.parse(record.run.status),
-    workProgress: await getRunWorkProgress(db, shortcode),
+    workProgress: await getRunWorkProgress(db, code),
     progress: events.map((event) => ({
       id: event.eventId,
       phase: event.phase,
@@ -140,7 +138,6 @@ export async function recordRunProgress(
       .select({
         purpose: run.purpose,
         shortcode: run.shortcode,
-        user: run.actorUserId,
         dispatchEventId: run.dispatchEventId,
         duplicate: sql<boolean>`coalesce(${run.progressEventIds} ? ${input.eventId}, false)`,
         stale: sql<boolean>`coalesce(

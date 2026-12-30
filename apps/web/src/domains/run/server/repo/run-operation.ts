@@ -5,7 +5,7 @@
  * owning writers).
  *
  * Identity is frozen for rows already written: the `(runId, operationId)`
- * key, the four states, and a fingerprint each caller computes from its own
+ * key, the operation states, and a fingerprint each caller computes from its own
  * input. These functions store that fingerprint verbatim; they never
  * canonicalize it and never add `kind` to the identity.
  */

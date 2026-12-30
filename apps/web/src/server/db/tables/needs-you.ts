@@ -18,10 +18,9 @@ import { z } from "zod";
 
 import { baseTimestamps, pkUuid } from "~/server/db/schema-primitives";
 
-import { sqlEnumConstant } from "../sql-enum";
+import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
 
-const needsYouQuestionKind = needsYouKindSchema;
-export type NeedsYouQuestionKind = z.infer<typeof needsYouQuestionKind>;
+export type NeedsYouQuestionKind = z.infer<typeof needsYouKindSchema>;
 
 /**
  * `alert` drives badges; `missing_fact` stays quiet until the member looks.
@@ -33,15 +32,12 @@ export type NeedsYouQuestionUrgency = z.infer<typeof needsYouQuestionUrgency>;
 export const needsYouQuestionStatus = z.enum(["open", "answered", "dismissed"]);
 export type NeedsYouQuestionStatus = z.infer<typeof needsYouQuestionStatus>;
 
-const needsYouQuestionActionSchema = z.object({
-  id: z.string().min(1),
-  label: z.string().min(1),
-  kind: needsYouActionKindSchema,
-  payload: z.record(z.string(), z.unknown()).default({}),
-});
-export type NeedsYouQuestionAction = z.infer<
-  typeof needsYouQuestionActionSchema
->;
+export type NeedsYouQuestionAction = {
+  id: string;
+  label: string;
+  kind: z.infer<typeof needsYouActionKindSchema>;
+  payload: Record<string, unknown>;
+};
 
 /**
  * One compared record on a multi-candidate `duplicate_or_conflict` card,
@@ -137,34 +133,19 @@ export const needsYouQuestion = pgTable(
       ),
     check(
       "NeedsYouQuestion_kind_check",
-      sql`${table.kind} IN (${sql.join(
-        needsYouQuestionKind.options.map((v) =>
-          sqlEnumConstant(needsYouQuestionKind, v),
-        ),
-        sql`, `,
-      )})`,
+      sql`${table.kind} IN (${sqlEnumList(needsYouKindSchema)})`,
     ),
     check(
       "NeedsYouQuestion_status_check",
-      sql`${table.status} IN (${sql.join(
-        needsYouQuestionStatus.options.map((v) =>
-          sqlEnumConstant(needsYouQuestionStatus, v),
-        ),
-        sql`, `,
-      )})`,
+      sql`${table.status} IN (${sqlEnumList(needsYouQuestionStatus)})`,
     ),
     check(
       "NeedsYouQuestion_urgency_check",
-      sql`${table.urgency} IN (${sql.join(
-        needsYouQuestionUrgency.options.map((v) =>
-          sqlEnumConstant(needsYouQuestionUrgency, v),
-        ),
-        sql`, `,
-      )})`,
+      sql`${table.urgency} IN (${sqlEnumList(needsYouQuestionUrgency)})`,
     ),
     check(
       "NeedsYouQuestion_secondary_pair_check",
-      sql`(${table.kind} <> ${sqlEnumConstant(needsYouQuestionKind, "duplicate_or_conflict")}) OR (${table.secondaryEntity} IS NOT NULL AND ${table.secondaryEntityId} IS NOT NULL AND ${table.secondaryShortcode} IS NOT NULL) OR (${table.secondaryEntity} IS NULL AND ${table.secondaryEntityId} IS NULL AND ${table.secondaryShortcode} IS NULL)`,
+      sql`(${table.kind} <> ${sqlEnumConstant(needsYouKindSchema, "duplicate_or_conflict")}) OR (${table.secondaryEntity} IS NOT NULL AND ${table.secondaryEntityId} IS NOT NULL AND ${table.secondaryShortcode} IS NOT NULL) OR (${table.secondaryEntity} IS NULL AND ${table.secondaryEntityId} IS NULL AND ${table.secondaryShortcode} IS NULL)`,
     ),
   ],
 );

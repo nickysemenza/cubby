@@ -11,10 +11,7 @@ import {
 } from "@cubby/schemas/ingredient-raw-read";
 import type { ProductLabelNutrition } from "@cubby/schemas/nutrition";
 import type { ProductPackageForm } from "@cubby/schemas/product-fields";
-import type {
-  RawProductWithMappings as ProductWithMappings,
-  RawProductWithMappingsAndFood,
-} from "@cubby/schemas/product-raw-read";
+import type { RawProductWithMappings as ProductWithMappings } from "@cubby/schemas/product-raw-read";
 import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -45,12 +42,24 @@ import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import { getIngredientsByIDsLean as getIngredientsByIDsLeanRepo } from "./search";
 
-const enrichProductsWithFood = async (
+function enrichIngredientProducts<
+  I extends { product: Parameters<typeof foodLookupParamFromProduct>[0][] },
+>(
   usdaClient: UsdaFoodBatchPort,
-  products: ProductWithMappings[],
-): Promise<RawProductWithMappingsAndFood[]> => {
-  return batchEnrichWithFood(products, foodLookupParamFromProduct, usdaClient);
-};
+  ingredients: readonly I[],
+): Promise<
+  (Omit<I, "product"> & {
+    product: (I["product"][number] & { food: FoodSummary | null })[];
+  })[]
+> {
+  return batchEnrichNestedItems(
+    [...ingredients],
+    (entry): I["product"][number][] => entry.product,
+    (products) =>
+      batchEnrichWithFood(products, foodLookupParamFromProduct, usdaClient),
+    (entry, product) => ({ ...entry, product }),
+  );
+}
 
 /**
  * Batched scaffold records with one cross-ingredient USDA enrichment pass.
@@ -69,22 +78,10 @@ export const getIngredientsByIDs = async (
     async (span) => {
       span.setAttribute("ingredient.requested_count", ids.length);
       const ingredients = await getIngredientsByIDsLeanRepo(db, ids);
-      return enrichPreparedIngredients(usdaClient, ingredients);
+      return enrichIngredientProducts(usdaClient, ingredients);
     },
   );
 };
-
-/** Enrich an already captured full ingredient snapshot without reading mutable inputs again. */
-const enrichPreparedIngredients = (
-  usdaClient: UsdaFoodBatchPort,
-  ingredients: Awaited<ReturnType<typeof getIngredientsByIDsLeanRepo>>,
-): Promise<IngredientWithFoodLeanOut[]> =>
-  batchEnrichNestedItems(
-    ingredients,
-    (ingredient) => ingredient.product,
-    (products) => enrichProductsWithFood(usdaClient, products),
-    (ingredient, product) => ({ ...ingredient, product }),
-  );
 
 /** Costing-only product projection: conversion, pricing, and USDA lookup inputs without quality or media. */
 type CostingProductLean = {
@@ -118,8 +115,10 @@ export type CostingIngredient = Omit<CostingIngredientLean, "product"> & {
   product: CostingProduct[];
 };
 
-type AvailabilityProduct = Omit<CostingProduct, "pricing"> & {
-  pricing?: { effectivePrice: number | null };
+type AvailabilityProductLean = Omit<CostingProductLean, "pricing"> &
+  Partial<Pick<CostingProductLean, "pricing">>;
+type AvailabilityProduct = AvailabilityProductLean & {
+  food: FoodSummary | null;
 };
 
 export type AvailabilityIngredient = {
@@ -141,26 +140,26 @@ export type AvailabilityIngredient = {
  * `statement_timeout`), stock-facts queries, attachments, image analyses,
  * display-image resolution, or field envelopes.
  */
-const loadCostingProductsForIngredients = async (
+function loadCostingProductsForIngredients(
+  db: Database,
+  ids: readonly IngredientId[],
+  options: { pricing: true },
+): Promise<Map<IngredientId, CostingProductLean[]>>;
+function loadCostingProductsForIngredients(
+  db: Database,
+  ids: readonly IngredientId[],
+  options: { pricing: boolean },
+): Promise<Map<IngredientId, AvailabilityProductLean[]>>;
+async function loadCostingProductsForIngredients(
   db: Database,
   ids: readonly IngredientId[],
   { pricing }: { pricing: boolean },
-): Promise<
-  Map<
-    IngredientId,
-    (Omit<CostingProductLean, "pricing"> & {
-      pricing?: { effectivePrice: number | null };
-    })[]
-  >
-> => {
+): Promise<Map<IngredientId, AvailabilityProductLean[]>> {
   const uniqueIds = uniq([...ids]);
   const empty = () =>
-    new Map<
-      IngredientId,
-      (Omit<CostingProductLean, "pricing"> & {
-        pricing?: { effectivePrice: number | null };
-      })[]
-    >(uniqueIds.map((id) => [id, []]));
+    new Map<IngredientId, AvailabilityProductLean[]>(
+      uniqueIds.map((id) => [id, []]),
+    );
   if (uniqueIds.length === 0) return empty();
 
   const rows = await unwrapDb(db)
@@ -174,7 +173,9 @@ const loadCostingProductsForIngredients = async (
       price: product.price,
       fdc_id: product.fdc_id,
       labelNutrition: product.labelNutrition,
-      service: serviceCategorySql(sql`${product.categoryId}`),
+      service: pricing
+        ? serviceCategorySql(sql`${product.categoryId}`)
+        : sql`false`,
     })
     .from(product)
     .where(and(inArray(product.ingredientId, uniqueIds), notDeleted(product)))
@@ -227,9 +228,7 @@ const loadCostingProductsForIngredients = async (
   for (const row of rows) {
     if (!row.ingredientId) continue;
     const shortcode = parseShortcodeFor("product", row.shortcode);
-    const entry: Omit<CostingProductLean, "pricing"> & {
-      pricing?: { effectivePrice: number | null };
-    } = {
+    const entry: AvailabilityProductLean = {
       id: shortcode,
       name: row.name,
       packageForm: row.packageForm,
@@ -259,7 +258,7 @@ const loadCostingProductsForIngredients = async (
     byIngredient.get(row.ingredientId)?.push(entry);
   }
   return byIngredient;
-};
+}
 
 /**
  * Lean costing-only ingredient read without USDA enrichment. Used by
@@ -305,10 +304,7 @@ export const getCostingIngredientsByIDsLean = async (
       return ids.flatMap((id) => {
         const row = byId.get(id);
         if (!row) return [];
-        const products = (productsById.get(id) ?? []).map((p) => ({
-          ...p,
-          pricing: p.pricing ?? { effectivePrice: p.price },
-        }));
+        const products = productsById.get(id) ?? [];
         return [
           {
             id: parseShortcodeFor("ingredient", row.shortcode),
@@ -331,13 +327,7 @@ export const enrichCostingIngredients = (
   usdaClient: UsdaFoodBatchPort,
   ingredients: readonly CostingIngredientLean[],
 ): Promise<CostingIngredient[]> =>
-  batchEnrichNestedItems(
-    [...ingredients],
-    (entry) => entry.product,
-    (products) =>
-      batchEnrichWithFood(products, foodLookupParamFromProduct, usdaClient),
-    (entry, product) => ({ ...entry, product }),
-  );
+  enrichIngredientProducts(usdaClient, ingredients);
 
 /**
  * Lean costing-only ingredient read with one cross-ingredient USDA enrichment
@@ -409,12 +399,6 @@ export const getIngredientAvailabilityInputs = async (
             ]
           : [];
       });
-      return batchEnrichNestedItems(
-        ingredients,
-        (entry) => entry.product,
-        (products) =>
-          batchEnrichWithFood(products, foodLookupParamFromProduct, usdaClient),
-        (entry, product) => ({ ...entry, product }),
-      );
+      return enrichIngredientProducts(usdaClient, ingredients);
     },
   );

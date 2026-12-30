@@ -5,6 +5,7 @@ import type {
 import type { EntityRef } from "@cubby/schemas/entity";
 import { cn } from "cn";
 
+import { graphRefKey } from "./entity-graph-state";
 import { GraphRecordLink } from "./graph-record-content";
 
 type ConnectedItem = ConnectedRecordsOutput["items"][number];
@@ -14,11 +15,7 @@ type ConnectedItem = ConnectedRecordsOutput["items"][number];
  */
 export function connectionRefs(items: readonly ConnectedItem[]): EntityRef[] {
   const refs = items.flatMap((item) => item.paths.flat());
-  return [
-    ...new Map(
-      refs.map((ref) => [`${ref.entityKind}:${ref.entityId}`, ref]),
-    ).values(),
-  ];
+  return [...new Map(refs.map((ref) => [graphRefKey(ref), ref])).values()];
 }
 
 /**
@@ -91,7 +88,7 @@ export function ambiguousConnectionLabels(
   const identities = new Map<string, Set<string>>();
   for (const node of nodes) {
     const refs = identities.get(node.label) ?? new Set<string>();
-    refs.add(`${node.entityKind}:${node.entityId}`);
+    refs.add(graphRefKey(node));
     identities.set(node.label, refs);
   }
   return new Set(

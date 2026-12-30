@@ -499,6 +499,8 @@ export function outsideBand(
   high: number | null | undefined,
 ) {
   if (!finite(value)) return false;
+  if (finite(low) && finite(high))
+    return value < Math.min(low, high) || value > Math.max(low, high);
   if (finite(low) && value < low) return true;
   if (finite(high) && value > high) return true;
   return false;

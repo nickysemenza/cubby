@@ -24,16 +24,18 @@ export async function reclassificationReceipt(
   removed = false,
 ) {
   const [[observed], [after]] = await Promise.all([
-    getDb(db)
-      .select()
-      .from(emailClassificationObservation)
-      .where(
-        eq(
-          emailClassificationObservation.id,
-          observationId ?? "00000000-0000-0000-0000-000000000000",
-        ),
-      )
-      .limit(1),
+    observationId
+      ? getDb(db)
+          .select({
+            id: emailClassificationObservation.id,
+            classification: emailClassificationObservation.classification,
+            stage: emailClassificationObservation.stage,
+            conflict: emailClassificationObservation.conflict,
+          })
+          .from(emailClassificationObservation)
+          .where(eq(emailClassificationObservation.id, observationId))
+          .limit(1)
+      : [],
     getDb(db).select().from(email).where(eq(email.id, before.id)).limit(1),
   ]);
   const outcome = removed
@@ -68,10 +70,10 @@ export const reclassificationReceiptKey = (
   checksum: string,
 ) => `${runId}:reclassification:${emailId}:${checksum}`;
 
+const storedReceipt = z.object({ result: emailReclassifyResult });
+
 const parsedReceiptRow = (row: typeof mailHandlingReceipt.$inferSelect) => {
-  const parsed = z
-    .object({ result: emailReclassifyResult })
-    .safeParse(row.receipt);
+  const parsed = storedReceipt.safeParse(row.receipt);
   return parsed.success
     ? { emailId: row.emailId, key: row.key, result: parsed.data.result }
     : null;
@@ -142,20 +144,4 @@ export async function readReclassificationReceiptsByKeys(
     if (parsed) byKey.set(parsed.key, parsed);
   }
   return byKey;
-}
-
-/** Durable per-source publication receipts, independent of a Run checkpoint. */
-export async function readReclassificationReceipts(
-  db: Database,
-  runId: string,
-) {
-  const rows = await getDb(db)
-    .select()
-    .from(mailHandlingReceipt)
-    .where(eq(mailHandlingReceipt.runId, runId));
-  return rows.flatMap((row) => {
-    if (!row.key.startsWith(`${runId}:reclassification:`)) return [];
-    const parsed = parsedReceiptRow(row);
-    return parsed ? [parsed] : [];
-  });
 }

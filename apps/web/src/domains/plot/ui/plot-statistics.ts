@@ -331,9 +331,20 @@ export function describeRelationshipLag(
 }
 
 /** Lag-1 autocorrelation for consecutive observed values; returns null if < 6 consecutive pairs. */
-function lagOneAutocorrelation(values: readonly number[]): number | null {
-  if (values.length < 6) return null;
-  return computePearsonR(values.slice(0, -1), values.slice(1));
+function lagOneAutocorrelation(
+  pairs: readonly RelationshipPair[],
+  axis: "x" | "y",
+): number | null {
+  const before: number[] = [];
+  const after: number[] = [];
+  for (let i = 1; i < pairs.length; i++) {
+    const previous = pairs[i - 1]!;
+    const current = pairs[i]!;
+    if (current.xBucketIndex !== previous.xBucketIndex + 1) continue;
+    before.push(previous[axis]);
+    after.push(current[axis]);
+  }
+  return before.length < 6 ? null : computePearsonR(before, after);
 }
 
 /**
@@ -603,9 +614,9 @@ export function analyzeRelationship(
           "Extreme values can pull Pearson r and the linear slope; compare with Spearman ρ.",
       });
     }
-    if (transform === "levels" && includedPairs >= 6) {
-      const acX = lagOneAutocorrelation(xs);
-      const acY = lagOneAutocorrelation(ys);
+    if (transform === "levels") {
+      const acX = lagOneAutocorrelation(pairs, "x");
+      const acY = lagOneAutocorrelation(pairs, "y");
       if (
         (acX !== null && Math.abs(acX) >= 0.5) ||
         (acY !== null && Math.abs(acY) >= 0.5)

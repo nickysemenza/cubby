@@ -23,7 +23,6 @@ import { type Database } from "~/server/db/database";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import { entityIdentity } from "~/server/db/retained-tables";
-import { redirectAndTombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 
 export type EntityIdentityResolution =
   | { state: "live"; kind: ShortcodeEntity; id: string; shortcode: string }
@@ -198,17 +197,4 @@ export async function describeUnresolvableCode(
     case "live":
       return null;
   }
-}
-
-/**
- * Point each loser identity at the survivor and path-compress any older
- * redirect that targeted a loser, so every redirect stays one hop. Tombstone
- * and redirect are written together after the losers' payload removal.
- */
-export async function recordMergeRedirects(
-  tx: DrizzleTransaction,
-  keepId: string,
-  loserIds: readonly string[],
-): Promise<{ id: string; kind: string; shortcode: string | null }[]> {
-  return redirectAndTombstoneEntityIdentities(tx, keepId, loserIds);
 }

@@ -147,7 +147,6 @@ struct PlotAdapterTests {
         let frame = try frame()
         #expect(frame.lanes[1].points[1].value == nil)
         #expect(frame.lanes[1].points[1].valueText == "—")
-        #expect(frame.lanes[0].points[1].value == 0)
     }
 
     @Test func purchasedWeightKeepsMissingTotalsAndFormatsKnownPounds() throws {
@@ -350,7 +349,7 @@ struct PlotAdapterTests {
         let bucket = frame.buckets[1]
         let locked = try #require(PlotDrillMapper.destination(drill, start: bucket.start, end: bucket.end))
         #expect(locked.entity == .expense)
-        #expect(locked.supportsPivot)
+        #expect(drill.supportsPivot)
         #expect(locked.filters["spendingCategoryId"] == ["SPC-AAAA"])
         guard case .range(let from, let to, _)? = EntityCatalog[.expense].filter("date")?.wire else {
             Issue.record("Expense declares no date range filter")

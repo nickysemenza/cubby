@@ -251,8 +251,8 @@ describe("duplicate fold of charges without a bank status", () => {
   it("asks about the same charges again after each Undo", async () => {
     const { order, books } = await seed(40);
     const before = await books();
-    let answer = await openCard(order.id);
     for (const answered of [["answered"], ["answered", "answered"]]) {
+      const answer = await openCard(order.id);
       await answer();
       expect(await questions()).toEqual(answered);
       const reconcileId = await readLiveDuplicateFold(ctx.db, order.shortcode);
@@ -262,7 +262,6 @@ describe("duplicate fold of charges without a bank status", () => {
       // The next pass keeps that question and adds none.
       await convergeFinanceDuplicatesPage(ctx.db);
       expect(await questions()).toEqual([...answered, "open"]);
-      answer = await openCard(order.id);
     }
   });
 

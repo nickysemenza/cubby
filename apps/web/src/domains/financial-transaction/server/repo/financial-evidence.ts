@@ -14,9 +14,6 @@ import { createAppError } from "~/server/errors/app-error";
  * a transaction-scoped advisory lock gives every app write the same atomic
  * check-then-write boundary without normalizing the evidence arrays solely to
  * obtain a unique index.
- *
- * Keys are sorted before locking so two writes carrying the same set in a
- * different order cannot deadlock each other; one statement takes every key.
  */
 export async function lockFinancialEvidenceKeys(
   tx: DrizzleTransaction,

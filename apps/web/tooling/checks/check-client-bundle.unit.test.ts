@@ -5,6 +5,44 @@ import { describe, expect, it } from "vite-plus/test";
 import { checkClientBundle } from "./check-client-bundle";
 import { checkServerClosure } from "./check-server-closure";
 
+// Minimal module with one empty function and one named function export.
+function wasmExport(name: string): Buffer {
+  const bytes = Buffer.from(name, "ascii");
+  return Buffer.from([
+    0,
+    97,
+    115,
+    109,
+    1,
+    0,
+    0,
+    0,
+    1,
+    4,
+    1,
+    96,
+    0,
+    0,
+    3,
+    2,
+    1,
+    0,
+    7,
+    bytes.length + 4,
+    1,
+    bytes.length,
+    ...bytes,
+    0,
+    0,
+    10,
+    4,
+    1,
+    2,
+    0,
+    11,
+  ]);
+}
+
 describe("client bundle boundary", () => {
   it("checks the build output for sourcemaps, server markers, dev routes, and misplaced wasm", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "cubby-check-client-pass-"));
@@ -28,9 +66,19 @@ describe("client bundle boundary", () => {
         [bundleDir, "cubby_html_bg-a.wasm", "compact_email_html"],
         [bundleDir, "cubby_media_bg-a.wasm", "prepare_model_image"],
       ] as const) {
-        await writeFile(path.join(directory, file), `\0asm${symbol}`);
+        await writeFile(path.join(directory, file), wasmExport(symbol));
       }
 
+      await expect(checkClientBundle(root, false)).resolves.toBeUndefined();
+
+      // A forbidden string in a custom section is metadata, not an export.
+      const name = Buffer.from("open_book", "ascii");
+      const custom = Buffer.from([0, name.length + 1, name.length, ...name]);
+      const workerWasm = path.join(bundleDir, "recipebridge_bg-a.wasm");
+      await writeFile(
+        workerWasm,
+        Buffer.concat([wasmExport("parse_ingredient"), custom]),
+      );
       await expect(checkClientBundle(root, false)).resolves.toBeUndefined();
 
       // Client sourcemap leak fails closed.
@@ -74,7 +122,7 @@ describe("client bundle boundary", () => {
         [assetsDir, "cubby_media_bg-e.wasm", "prepare_model_image"],
       ] as const) {
         const misplaced = path.join(directory, file);
-        await writeFile(misplaced, `\0asm${symbol}`);
+        await writeFile(misplaced, wasmExport(symbol));
         await expect(checkClientBundle(root, false)).rejects.toThrow(symbol);
         await rm(misplaced);
       }
@@ -129,9 +177,32 @@ describe("client bundle boundary", () => {
       await expect(
         checkServerClosure(root, false, { mapSourcesPromise: failingMaps }),
       ).rejects.toThrow(/boom rewriting maps/);
-      // Flush microtask/timer queue so any unhandledRejection would surface.
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Give Node an event-loop turn to report an unhandled rejection.
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(unhandled).toEqual([]);
+
+      // The same adapter reached statically belongs to both closures.
+      await writeFile(
+        path.join(bundleDir, "index.js"),
+        'import "./assets/server/operation-runtime/browser-operation-dispatch.js";\n',
+      );
+      await expect(
+        checkServerClosure(root, false, {
+          mapSourcesPromise: Promise.resolve(new Map()),
+        }),
+      ).rejects.toThrow("Missing source map");
+      await writeFile(path.join(bundleDir, "index.js.map"), '{"sources":[42]}');
+      await expect(checkServerClosure(root, false)).rejects.toThrow(
+        "Malformed source map",
+      );
+
+      await writeFile(
+        path.join(bundleDir, "index.js"),
+        'import "./missing.js";\n',
+      );
+      await expect(checkServerClosure(root, false)).rejects.toThrow(
+        "references missing local chunk missing.js",
+      );
     } finally {
       process.off("unhandledRejection", onUnhandled);
       await rm(root, { recursive: true, force: true, maxRetries: 5 });

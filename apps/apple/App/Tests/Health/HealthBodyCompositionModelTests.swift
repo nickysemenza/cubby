@@ -122,8 +122,8 @@ struct HealthBodyCompositionModelTests {
 
     @Test func refusalHidesWhileOtherErrorsOfferRetry() {
         let refused = CubbyAPIError(status: 403, operationID: "plot.query", detail: nil)
-        #expect(HealthBodyCompositionModel.failureMessage(for: refused) == nil)
+        #expect(HealthPresentation.chartFailureMessage(for: refused) == nil)
         let failed = CubbyAPIError(status: 500, operationID: "plot.query", detail: nil)
-        #expect(HealthBodyCompositionModel.failureMessage(for: failed) != nil)
+        #expect(HealthPresentation.chartFailureMessage(for: failed) != nil)
     }
 }

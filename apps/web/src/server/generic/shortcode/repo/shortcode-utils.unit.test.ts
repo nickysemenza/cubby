@@ -40,17 +40,12 @@ function createSavepointCheckingTx(options?: {
   const externalCommittedRows: StoredIngredient[] = [];
   const identities = new Set<string>();
   let activeSavepoints = 0;
-  let maxConcurrentSavepoints = 0;
   let savepointCount = 0;
   let externalRaceTriggered = false;
 
   const visibleRows = () => [...externalCommittedRows, ...rows];
 
-  const makeTx = (): RepositoryQueryTransaction & {
-    transaction: <T>(
-      run: (sp: RepositoryQueryTransaction) => Promise<T>,
-    ) => Promise<T>;
-  } => {
+  const makeTx = () => {
     const tx = {
       rollback() {
         throw new Error("rollback");
@@ -186,10 +181,6 @@ function createSavepointCheckingTx(options?: {
         }
         activeSavepoints += 1;
         savepointCount += 1;
-        maxConcurrentSavepoints = Math.max(
-          maxConcurrentSavepoints,
-          activeSavepoints,
-        );
         const rowsSnapshot = rows.length;
         const identitiesSnapshot = new Set(identities);
         try {
@@ -216,7 +207,7 @@ function createSavepointCheckingTx(options?: {
     tx: makeTx(),
     rows,
     identities,
-    stats: () => ({ maxConcurrentSavepoints, savepointCount }),
+    stats: () => ({ savepointCount }),
   };
 }
 
@@ -248,7 +239,6 @@ describe("findOrCreateWithShortcode transaction safety", () => {
     expect(second.row.id).toBe(first.row.id);
     expect(values).toHaveBeenCalledTimes(1);
     expect(sim.rows).toHaveLength(1);
-    expect(sim.stats().maxConcurrentSavepoints).toBe(1);
     expect(sim.stats().savepointCount).toBe(1);
   });
 

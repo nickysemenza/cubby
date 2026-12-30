@@ -32,6 +32,7 @@ export function useCategoryContextTree<
         // Server order owns matching siblings. A context ancestor follows its
         // first matching descendant, rather than a second unfiltered sort.
         const rank = new Map(matches.map((row, index) => [row.id, index]));
+        const brokenEdges = new Set<string>();
         for (const [index, match] of matches.entries()) {
           const visited = new Set<string>();
           let row: T | undefined = match;
@@ -44,21 +45,25 @@ export function useCategoryContextTree<
                 categoryContext: !matching.has(row.id),
                 subRows: [],
               });
-            row = row.parentId ? originals.get(row.parentId) : undefined;
+            const parent: T | undefined =
+              row.parentId && !brokenEdges.has(row.id)
+                ? originals.get(row.parentId)
+                : undefined;
+            if (parent && visited.has(parent.id)) {
+              brokenEdges.add(row.id);
+              break;
+            }
+            row = parent;
           }
         }
         const roots: CategoryContextRow<T>[] = [];
         for (const node of nodes.values()) {
           const parent = node.parentId ? nodes.get(node.parentId) : undefined;
-          if (parent && parent !== node) parent.subRows?.push(node);
+          if (parent && !brokenEdges.has(node.id)) parent.subRows?.push(node);
           else roots.push(node);
         }
         const order = (rows: CategoryContextRow<T>[]) => {
-          rows.sort(
-            (left, right) =>
-              (rank.get(left.id) ?? Number.MAX_SAFE_INTEGER) -
-              (rank.get(right.id) ?? Number.MAX_SAFE_INTEGER),
-          );
+          rows.sort((left, right) => rank.get(left.id)! - rank.get(right.id)!);
           for (const row of rows) if (row.subRows?.length) order(row.subRows);
         };
         order(roots);

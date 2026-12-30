@@ -1,9 +1,9 @@
+import type { AppleAppIdentity } from "@cubby/schemas/device-fields";
 import type { RunId } from "@cubby/schemas/identifiers";
 import {
   photoRunLiveActivityContentState,
   type PhotoRunLifecycle,
   type PhotoRunLiveActivityContentState,
-  type PhotoRunPushAppIdentity,
 } from "@cubby/schemas/photo-import-run";
 import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
 import { and, eq, isNull } from "drizzle-orm";
@@ -27,7 +27,7 @@ import {
 export type { ApnsTransport } from "~/server/generic/push/repo/apns";
 
 /** A build's standard alerts use its bundle id as the APNs topic. */
-const apnsAlertTopic = (identity: PhotoRunPushAppIdentity) =>
+const apnsAlertTopic = (identity: AppleAppIdentity) =>
   APPLE_APP_IDENTITIES[identity].bundleIdentifier;
 /** Live Activities exist only in the production app (iOS). */
 const APNS_LIVE_ACTIVITY_TOPIC = `${APPLE_APP_IDENTITIES.production.bundleIdentifier}.push-type.liveactivity`;
@@ -177,7 +177,7 @@ async function deliverPhotoRunPushes(
     kind: PushKind;
     pushToken: string;
     apnsEnvironment: ApnsEnvironment;
-    appIdentity: PhotoRunPushAppIdentity;
+    appIdentity: AppleAppIdentity;
     lastStateKey: string | null;
   }[],
   publicId: string,

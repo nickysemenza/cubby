@@ -7,19 +7,16 @@ import SwiftUI
 /// Specialist rows use the same manifest renderer and lazy explanation as ordinary entity rows.
 package struct EntityQualityFact: View {
     let key: EntityKey
-    let id: String
     let raw: JSONValue
 
-    package init(key: EntityKey, id: String, raw: JSONValue) {
+    package init(key: EntityKey, raw: JSONValue) {
         self.key = key
-        self.id = id
         self.raw = raw
     }
 
     package var body: some View {
         if EntityCatalog[key].field("dataQuality") != nil,
-            EntityRowPresentation.needsData(
-                in: EntityRow(id: id, title: "", subtitle: nil, imageURL: nil, raw: raw))
+            EntityRowPresentation.needsData(in: raw)
         {
             HStack(spacing: CubbyTokens.Space.xs) {
                 Circle().fill(CubbyTokens.warning).frame(width: 6, height: 6)
@@ -137,8 +134,9 @@ package struct EntityRowView: View {
             .union(stateKeys)
         let titleSubtitle = EntityRowPresentation.titleSubtitle(descriptor: descriptor, row: row)
             .flatMap { lineExcluded.contains($0.id) ? nil : $0 }
-        let mobileSubtitle = EntityRowPresentation.subtitleFact(
+        let subtitleCandidates = EntityRowPresentation.subtitleFacts(
             descriptor: descriptor, row: row, excluding: lineExcluded)
+        let mobileSubtitle = subtitleCandidates.first
         // Line 2 never repeats the title (an Expense named after its Product).
         func addsToTitle(_ fact: EntityRowPresentation.Fact) -> Bool {
             fact.flag != false && fact.id != descriptor.titleField
@@ -148,9 +146,7 @@ package struct EntityRowView: View {
         // A two-line row with a declared state reads its subtitle fields together (Why · Outcome).
         let secondary =
             descriptor.presentation.titleSubtitle && descriptor.presentation.recordState != nil
-            ? Array(
-                EntityRowPresentation.subtitleFacts(descriptor: descriptor, row: row, excluding: lineExcluded)
-                    .filter(addsToTitle).prefix(2)) : []
+            ? Array(subtitleCandidates.filter(addsToTitle).prefix(2)) : []
         let subtitle = [titleSubtitle, mobileSubtitle].compactMap { $0 }.first(where: addsToTitle)
         // An empty subtitle lets a composed title move its reference suffix to line 2.
         let titleParts = EntityRowPresentation.titleParts(
@@ -196,7 +192,7 @@ package struct EntityRowView: View {
                 EntityRowPresentation.isVisibleListFactValue($0) ? $0 : nil
             },
             rail: rail, trailingValue: trailingValue, date: date,
-            needsData: EntityRowPresentation.needsData(in: row),
+            needsData: EntityRowPresentation.needsData(in: row.raw),
             state: descriptor.recordState(in: row.raw), progress: descriptor.recordProgress(in: row.raw),
             provenanceFields: provenanceFields)
     }
@@ -221,7 +217,7 @@ package struct EntityRowView: View {
                 if layout.needsData {
                     Circle().fill(CubbyTokens.warning).frame(width: 6, height: 6)
                 }
-                let facts = lineFacts(layout)
+                let facts = lineItems(layout).map(\.text)
                 if !facts.isEmpty {
                     Text(facts.joined(separator: " · "))
                         .fixedSize(horizontal: false, vertical: true)
@@ -264,9 +260,6 @@ package struct EntityRowView: View {
                 + (FieldValueStatus.isUpdating(in: row.raw)
                     ? ", " + FieldEnvelopePresentation.staleLabel : ""))
     }
-
-    /// Line 2's facts after the status mark: placement or subtitle first, at most two in all.
-    private func lineFacts(_ layout: Layout) -> [String] { lineItems(layout).map(\.text) }
 
     /// Line 2 after the status mark, at most two items: Needs data, the declared breadcrumb (a
     /// Product's placement), the subtitle, then the remaining facts. `spoken` labels a fact.
@@ -360,7 +353,14 @@ package struct EntityRowView: View {
         parts += lineItems(layout).map(\.spoken)
         if let note { parts.append(note.text) }
         // Line 2 already spoke the trailing values an accessory displaced.
-        if accessory != nil { return parts.joined(separator: ", ") }
+        if let accessory {
+            switch accessory {
+            case .action(let label): parts.append(label)
+            case .choice(true): parts.append("Selected")
+            case .choice(false): break
+            }
+            return parts.joined(separator: ", ")
+        }
         parts += layout.rail.compactMap { cell in
             cell.value.map {
                 (["\(cell.label): \($0)"] + [cell.sub].compactMap { $0 }).joined(separator: ", ")

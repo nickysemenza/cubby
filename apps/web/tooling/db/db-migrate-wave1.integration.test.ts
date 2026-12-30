@@ -23,6 +23,17 @@ function writeCustomMigration(
   );
 }
 
+function pgErrorCode(error: unknown): string | undefined {
+  let current: unknown = error;
+  while (current && typeof current === "object") {
+    if ("code" in current && typeof current.code === "string") {
+      return current.code;
+    }
+    current = "cause" in current ? current.cause : undefined;
+  }
+  return undefined;
+}
+
 describe("db-migrate Wave 1 safety (#5293, #5257)", () => {
   it("flushes deferred triggers before later DDL without leaking IMMEDIATE mode into subsequent migrations", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cubby-migrate-deferred-"));
@@ -169,9 +180,14 @@ describe("db-migrate Wave 1 safety (#5293, #5257)", () => {
           migrationsFolder: dir,
           through: "20261218000011_shipment_index_and_write",
         });
-        await expect(
-          migrateDatabase(db, { migrationsFolder: dir }),
-        ).rejects.toThrow(/Failed query|period|Shipment/i);
+        let invalidError: unknown;
+        try {
+          await migrateDatabase(db, { migrationsFolder: dir });
+        } catch (error) {
+          invalidError = error;
+        }
+        expect(invalidError).toBeInstanceOf(Error);
+        expect(pgErrorCode(invalidError)).toBe("23514");
 
         const receipt = await client.query<{ name: string }>(
           `SELECT name FROM drizzle.__drizzle_migrations WHERE name = '20261218000012_invalid_shipment'`,
@@ -198,15 +214,29 @@ describe("db-migrate Wave 1 safety (#5293, #5257)", () => {
 
       await withMigrationDatabase(async (client) => {
         const db = drizzle({ client, paramsInErrors: true });
+        let attempts = 0;
+        const originalTransaction = db.transaction.bind(db);
+        const countedDb: typeof db = Object.assign(Object.create(db), {
+          transaction: ((...args: Parameters<typeof db.transaction>) => {
+            attempts += 1;
+            return originalTransaction(...args);
+          }) as typeof db.transaction,
+        });
         const started = performance.now();
-        await expect(
-          migrateDatabase(db, {
+        let timeoutError: unknown;
+        try {
+          await migrateDatabase(countedDb, {
             migrationsFolder: dir,
             timeoutMs: 250,
             lockRetryDelayMs: 0,
-          }),
-        ).rejects.toThrow(/Failed query|statement timeout|timed out/i);
+          });
+        } catch (error) {
+          timeoutError = error;
+        }
         const elapsed = performance.now() - started;
+        expect(timeoutError).toBeInstanceOf(Error);
+        expect(pgErrorCode(timeoutError)).toBe("57014");
+        expect(attempts).toBe(1);
         expect(elapsed).toBeLessThan(1500);
 
         const table = await client.query<{ exists: boolean }>(

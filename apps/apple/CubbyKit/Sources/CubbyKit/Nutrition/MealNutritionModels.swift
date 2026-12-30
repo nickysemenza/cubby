@@ -110,36 +110,6 @@ extension MealNutritionFood {
         }
     }
 
-    public var intakeIntent: MealIntakeIntent? {
-        switch self {
-        case .ingredient(let f): f.intakeIntent
-        case .manual(let f): f.intakeIntent
-        case .product(let f): f.intakeIntent
-        case .recipe(let f): f.intakeIntent
-        case .unrecognized: nil
-        }
-    }
-
-    public var intakeSource: MealIntakeSource {
-        switch self {
-        case .ingredient(let f): f.intakeSource
-        case .manual(let f): f.intakeSource
-        case .product(let f): f.intakeSource
-        case .recipe(let f): f.intakeSource
-        case .unrecognized: .unrecognized("unknown")
-        }
-    }
-
-    public var nextTransitionAt: Date? {
-        switch self {
-        case .ingredient(let f): f.nextTransitionAt
-        case .manual(let f): f.nextTransitionAt
-        case .product(let f): f.nextTransitionAt
-        case .recipe(let f): f.nextTransitionAt
-        case .unrecognized: nil
-        }
-    }
-
     public var countsAsActual: Bool { intakeState.countsAsActual }
     public var countsAsProjected: Bool { intakeState.countsAsProjected }
 }

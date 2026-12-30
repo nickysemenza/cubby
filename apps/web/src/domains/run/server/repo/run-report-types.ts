@@ -1,7 +1,5 @@
-import type {
-  mailDiscoveryRunProgress,
-  runStatus,
-} from "@cubby/schemas/run-fields";
+import type { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
+import type { runStatus } from "@cubby/schemas/run-fields";
 import type {
   RunStepError,
   RunStepMeta,
@@ -10,7 +8,7 @@ import type {
 import type { RunWorkProgress } from "@cubby/schemas/run-work-progress";
 import type { z } from "zod";
 
-type MailDiscoveryProgress = z.output<typeof mailDiscoveryRunProgress>;
+type MailDiscoveryProgress = z.output<typeof mailboxDiscoveryProgress>;
 type RunStatus = z.output<typeof runStatus>;
 
 export type RunWorkflowSnapshot = {

@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  existsSync,
   lstatSync,
   readdirSync,
   readFileSync,
@@ -28,8 +27,8 @@ export function walkFiles(
   target: string,
   { skip, includeSymlinks = false }: WalkOptions = {},
 ): string[] {
-  if (!existsSync(target)) return [];
-  const stat = lstatSync(target);
+  const stat = lstatIfExists(target);
+  if (!stat) return [];
   if (stat.isSymbolicLink()) return includeSymlinks ? [target] : [];
   if (stat.isFile()) return [target];
   return readdirSync(target, { withFileTypes: true })
@@ -82,7 +81,9 @@ export const digestTree = (
 function lstatIfExists(path: string): Stats | undefined {
   try {
     return lstatSync(path);
-  } catch {
-    return undefined;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    throw error;
   }
 }

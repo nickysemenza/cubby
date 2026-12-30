@@ -123,7 +123,6 @@ export async function classifyImageProvenance(
   const selected = await ports.select(db, limit + 1, input.afterId);
   const hasMore = selected.length > limit;
   const rows = selected.slice(0, limit);
-  const remainingBefore = await ports.count(db);
   if (rows.length === 0) {
     return {
       dryRun: input.dryRun,
@@ -132,7 +131,7 @@ export async function classifyImageProvenance(
       classified: 0,
       capturedAtSeeded: 0,
       unresolved: 0,
-      remaining: remainingBefore,
+      remaining: await ports.count(db),
       nextCursor: null,
       stopped: "complete",
     };
@@ -147,7 +146,7 @@ export async function classifyImageProvenance(
   };
   const analysisCapturedAt = await ports.loadAnalysisCapturedAt(
     db,
-    rows.map((row) => row.id),
+    rows.filter((row) => row.capturedAt === null).map((row) => row.id),
   );
   const prepared: ImageSourceClassificationPublication[] = [];
   let unresolved = 0;
@@ -201,9 +200,7 @@ export async function classifyImageProvenance(
         classified: preparedClassifications,
         capturedAtSeeded: preparedCaptureDates,
       }
-    : prepared.length === 0
-      ? { classified: 0, capturedAtSeeded: 0 }
-      : await ports.publish(db, prepared);
+    : await ports.publish(db, prepared);
   const remaining = await ports.count(db);
   return {
     dryRun: input.dryRun,

@@ -34,7 +34,6 @@ export const entityDetailHandlers = implementOperationDomain(
       // bounded-stale handle; other contexts stay authoritative.
       input: entityDetailInputSchema,
       run: async (context, input) => {
-        const schemas = await loadEntityDetailSchemas(input.entity);
         const result = await (
           await detailRead(input.entity)
         )(context, {
@@ -48,7 +47,11 @@ export const entityDetailHandlers = implementOperationDomain(
           : ({
               ...result.item,
               actions: recordPageActionStates(input.entity, result.item),
-            } as z.output<typeof schemas.detailOutput>);
+            } as z.output<
+              Awaited<
+                ReturnType<typeof loadEntityDetailSchemas>
+              >["detailOutput"]
+            >);
       },
     },
   },

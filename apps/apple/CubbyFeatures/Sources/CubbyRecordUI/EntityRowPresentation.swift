@@ -229,8 +229,8 @@ package struct EntityRowPresentation: Sendable, Hashable {
         return !hiddenListFactValues.contains(trimmed.lowercased())
     }
 
-    package static func needsData(in row: EntityRow) -> Bool {
-        row.raw.recordValue("dataQuality")?["status"]?.stringValue == "needs_data"
+    package static func needsData(in raw: JSONValue) -> Bool {
+        raw.recordValue("dataQuality")?["status"]?.stringValue == "needs_data"
     }
 
     /// One column's fact for `row`, the unit `resolve` assembles; a table cell asks for its own

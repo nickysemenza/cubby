@@ -322,9 +322,13 @@ export function snapshot(): PerfSnapshot {
     queriesOut[key] = { ...s, fanout: ts.length >= FANOUT_THRESHOLD };
   }
   return {
-    wasm: Object.fromEntries(wasm),
+    wasm: Object.fromEntries(
+      Array.from(wasm, ([key, stat]) => [key, { ...stat }]),
+    ),
     cacheSize,
-    renders: Object.fromEntries(renders),
+    renders: Object.fromEntries(
+      Array.from(renders, ([key, stat]) => [key, { ...stat }]),
+    ),
     queries: queriesOut,
     mutations: [...mutations].reverse(),
     navigation: { ...navigation, records: [...navigation.records] },

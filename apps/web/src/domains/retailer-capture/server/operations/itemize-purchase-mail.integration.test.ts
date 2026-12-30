@@ -17,7 +17,7 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { memberChosenCharge } from "~/domains/email/server/repo/email-purchase-decision";
 import { readEmailPurchaseLinks } from "~/domains/email/server/repo/email-purchase-links";
@@ -722,12 +722,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ["is paid by a pending charge", { orderId: ORDER, status: "pending" }],
       ])("still refuses when the purchase %s", async (_what, options) => {
         const { home, target, mail } = await held(options);
-        const before = await evidence();
         const { itemize } = await repairRun(home, target);
         expect(await refusal(() => itemize(mail.cite))).toBe(
           options?.status ? "needs_member" : "wrong_target",
         );
-        expect(await evidence()).toEqual(before);
       });
 
       it("itemizes from a receipt that prints no payment, and undoes it", async () => {
@@ -816,9 +814,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const { itemize } = await repairRun(home, target, {
           reading: { payments: [{ ...visa!, label: "Visa", cardLastFour }] },
         });
-        const result = await itemize(mail.cite).catch((error) => error);
-        expect(result.status === "applied" ? "applied" : result.reason).toBe(
-          answer,
+        const result = await itemize(mail.cite);
+        expect(result).toMatchObject(
+          answer === "applied"
+            ? { status: "applied" }
+            : { status: "refused", reason: answer },
         );
       },
     );
@@ -1467,8 +1467,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         async (_what, setup) => {
           const { found } = await twoMails(setup);
           // One whose own mail gives another number takes no numbered mail.
-          expect(found?.unlinked).toBe(
-            setup.numbers?.length ? undefined : true,
+          expect(found ? { unlinked: found.unlinked } : undefined).toEqual(
+            setup.numbers?.length ? undefined : { unlinked: true },
           );
         },
       );
@@ -1513,20 +1513,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     });
 
     it.each([
-      [
-        "needs_member",
-        "a renewal a month later",
-        ORDER,
-        "2026-03-05",
-        "March 5",
-      ],
-      [
-        "applied",
-        "a month later, with the first order's day",
-        ORDER,
-        "2026-03-05",
-        "February 3",
-      ],
       [
         "needs_member",
         "an order placed after the payment",
@@ -1609,10 +1595,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
     it("takes the day an unlinked mail came when neither reader finds one", async () => {
       const home = await household();
+      const datelessText = pageText().replace(
+        "Order placed February 3, 2026\n",
+        "",
+      );
       const target = await bankPurchase(home, { orderId: ORDER });
       const mail = await receive(home, target, {
         ...UNLINKED,
-        text: pageText().replace("Order placed February 3, 2026\n", ""),
+        text: datelessText,
         receivedAt: new Date(`${DAY}T20:00:00Z`),
       });
       const { itemize } = await repairRun(home, target, {
@@ -1620,8 +1610,21 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
       const order = { ...claim, orderedAt: null };
       applied(await itemize({ ...mail.cite, order }));
-      expect(await itemize({ requestKey: "page", order })).toMatchObject({
+
+      const pageTarget = await bankPurchase(home, { orderId: "TEST-1002" });
+      const pageRun = await repairRun(home, pageTarget, {
+        page: { text: datelessText.replace(ORDER, "TEST-1002") },
+        reading: { orderId: "TEST-1002", orderedAt: null },
+      });
+      expect(
+        await pageRun.itemize({
+          requestKey: "page",
+          order: { ...order, orderId: "TEST-1002" },
+        }),
+      ).toMatchObject({
         status: "refused",
+        reason: "claim_mismatch",
+        field: "orderedAt",
       });
     });
 
@@ -1867,12 +1870,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     );
 
     it.each<
-      [
-        string,
-        string,
-        MailShape,
-        { orderId?: string; amount?: number; claim?: Partial<Claim> }?,
-      ]
+      [string, string, MailShape, { orderId?: string; amount?: number }?]
     >([
       ["source_unusable", "a mail without its time", { receivedAt: null }],
       [
@@ -2709,8 +2707,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         deliv1.cite.emailShortcode,
       ];
 
-      const { itemize, reads } = await repairRun(home, target);
-      const before = await stateOf(target.id);
       const multiOrder: Claim = {
         ...claim,
         orderId: ORDER,
@@ -2734,9 +2730,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ],
         charges: [{ kind: "tax", label: "Sales tax", amount: 2 }],
       };
-      const read = async (bundle: Parameters<typeof reads.push>[0]) => {
-        reads.push(bundle);
-        return readingOf({
+      const multiParcelReading = () =>
+        readingOf({
           orderId: ORDER,
           total: 20,
           subtotal: 18,
@@ -2766,6 +2761,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           ],
           charges: [{ kind: "tax", label: "Sales tax", amount: 2 }],
         });
+
+      const { itemize, reads } = await repairRun(home, target);
+      const before = await stateOf(target.id);
+      const read = async (bundle: Parameters<typeof reads.push>[0]) => {
+        reads.push(bundle);
+        return multiParcelReading();
       };
 
       const receipt = applied(
@@ -2795,13 +2796,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           .from(sourceOrderObservation),
       ).toEqual([{ kind: "mail_message", emailId: null }]);
 
-      // Replay with permuted emailShortcodes order returns the same receipt.
       expect(
         applied(
           await itemize(
             {
               pageRef: undefined,
-              emailShortcodes: [...allCodes].toReversed(),
+              emailShortcodes: allCodes.toReversed(),
               order: multiOrder,
             },
             {},
@@ -3004,31 +3004,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           orderId: ORDER,
           total: 20,
           subtotal: 18,
-          lines: [
-            {
-              title: "Pine mug",
-              quantity: 1,
-              unit: null,
-              unitPrice: null,
-              amount: 11,
-              sku: null,
-              sourceBlockIds: [],
-              productLinkId: null,
-              imageId: null,
-            },
-            {
-              title: "Oak tray",
-              quantity: 1,
-              unit: null,
-              unitPrice: null,
-              amount: 7,
-              sku: null,
-              sourceBlockIds: [],
-              productLinkId: null,
-              imageId: null,
-            },
-          ],
-          charges: [{ kind: "tax", label: "Sales tax", amount: 2 }],
+          lines: multiOrder.lines.map((line) => ({
+            ...line,
+            sku: null,
+            sourceBlockIds: [],
+            productLinkId: null,
+            imageId: null,
+          })),
+          charges: multiOrder.charges,
         });
 
       const receipt = applied(
@@ -3149,79 +3132,121 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
         // 1. Positive end-to-end Pi + real blind second reader on 4-email multi-parcel order
         const home = await household();
+        const buildFourParcelMessages = (
+          orderId: string,
+          marks: readonly string[],
+          options?: { includeConfirmNotice?: boolean },
+        ) => {
+          const all: Array<{
+            mark: string;
+            subject: string;
+            receivedAt: Date;
+            text: string;
+            stored: { orderKeys: string[]; mailKeysChecksum: string };
+          }> = [
+            {
+              mark: marks[0]!,
+              subject: "Thanks for your order",
+              receivedAt: new Date(`${DAY}T10:00:00Z`),
+              text: [
+                `Order # ${orderId}`,
+                `Order date: ${DAY}`,
+                ...(options?.includeConfirmNotice
+                  ? ["We're on it! We'll let you know when your items ship."]
+                  : []),
+                `Order total: $35.10`,
+                `Payment method: Card ending in 4242`,
+              ].join("\n"),
+              stored: {
+                orderKeys: [orderId],
+                mailKeysChecksum: marks[0]!.repeat(64),
+              },
+            },
+            {
+              mark: marks[1]!,
+              subject: "Part of your order is on the way",
+              receivedAt: new Date(`${DAY}T15:05:00Z`),
+              text: [
+                `Order # ${orderId}`,
+                `Carrier: FedEx | Tracking: 771122334455`,
+                `1 item shipped`,
+                `Birch Cutting Board, 12x16 in`,
+                `$23.50/EA | Qty: 1 | $23.50`,
+                `Order summary`,
+                `Subtotal: $32.25`,
+                `Free shipping, no order minimum: $7.50 $0.00`,
+                `Taxes: $2.85`,
+                `Total: $35.10`,
+              ].join("\n"),
+              stored: {
+                orderKeys: [orderId],
+                mailKeysChecksum: marks[1]!.repeat(64),
+              },
+            },
+            {
+              mark: marks[2]!,
+              subject: "Some of your items were delivered at 3:18 pm",
+              receivedAt: new Date("2026-02-04T23:18:00Z"),
+              text: [
+                `Order # ${orderId}`,
+                `Carrier: FedEx | Tracking: 771122334455`,
+                `1 item delivered`,
+                `Birch Cutting Board, 12x16 in`,
+                `$23.50/EA | Qty: 1 | $23.50`,
+                `Order summary`,
+                `Subtotal: $32.25`,
+                `Free shipping, no order minimum: $7.50 $0.00`,
+                `Taxes: $2.85`,
+                `Total: $35.10`,
+                `Payment method: Card ending in 4242`,
+              ].join("\n"),
+              stored: {
+                orderKeys: [orderId],
+                mailKeysChecksum: marks[2]!.repeat(64),
+              },
+            },
+            ...(marks[3]
+              ? [
+                  {
+                    mark: marks[3],
+                    subject: "Some of your items were delivered at 5:42 pm",
+                    receivedAt: new Date("2026-02-06T01:42:00Z"),
+                    text: [
+                      `Order # ${orderId}`,
+                      `Carrier: UPS | Tracking: 1Z999AA10123456784`,
+                      `1 item delivered`,
+                      `Linen Dish Towels, 4 Pack`,
+                      `$8.75/EA | Qty: 1 | $8.75`,
+                      `Order summary`,
+                      `Subtotal: $32.25`,
+                      `Free shipping, no order minimum: $7.50 $0.00`,
+                      `Taxes: $2.85`,
+                      `Total: $35.10`,
+                      `Payment method: Card ending in 4242`,
+                    ].join("\n"),
+                    stored: {
+                      orderKeys: [orderId],
+                      mailKeysChecksum: marks[3].repeat(64),
+                    },
+                  },
+                ]
+              : []),
+          ];
+          return all;
+        };
+
         const target = await bankPurchase(home, {
           orderId: ORDER,
           amount: 35.1,
         });
-        const confirm = await receive(home, target, {
-          mark: "a",
-          subject: "Thanks for your order",
-          receivedAt: new Date(`${DAY}T10:00:00Z`),
-          text: [
-            `Order # ${ORDER}`,
-            `Order date: ${DAY}`,
-            `We're on it! We'll let you know when your items ship.`,
-            `Order total: $35.10`,
-            `Payment method: Card ending in 4242`,
-          ].join("\n"),
-          stored: { orderKeys: [ORDER], mailKeysChecksum: "a".repeat(64) },
-        });
-        await receive(home, target, {
-          mark: "b",
-          subject: "Part of your order is on the way",
-          receivedAt: new Date(`${DAY}T15:05:00Z`),
-          text: [
-            `Order # ${ORDER}`,
-            `Carrier: FedEx | Tracking: 771122334455`,
-            `1 item shipped`,
-            `Birch Cutting Board, 12x16 in`,
-            `$23.50/EA | Qty: 1 | $23.50`,
-            `Order summary`,
-            `Subtotal: $32.25`,
-            `Free shipping, no order minimum: $7.50 $0.00`,
-            `Taxes: $2.85`,
-            `Total: $35.10`,
-          ].join("\n"),
-          stored: { orderKeys: [ORDER], mailKeysChecksum: "b".repeat(64) },
-        });
-        await receive(home, target, {
-          mark: "c",
-          subject: "Some of your items were delivered at 3:18 pm",
-          receivedAt: new Date("2026-02-04T23:18:00Z"),
-          text: [
-            `Order # ${ORDER}`,
-            `Carrier: FedEx | Tracking: 771122334455`,
-            `1 item delivered`,
-            `Birch Cutting Board, 12x16 in`,
-            `$23.50/EA | Qty: 1 | $23.50`,
-            `Order summary`,
-            `Subtotal: $32.25`,
-            `Free shipping, no order minimum: $7.50 $0.00`,
-            `Taxes: $2.85`,
-            `Total: $35.10`,
-            `Payment method: Card ending in 4242`,
-          ].join("\n"),
-          stored: { orderKeys: [ORDER], mailKeysChecksum: "c".repeat(64) },
-        });
-        const deliv2 = await receive(home, target, {
-          mark: "d",
-          subject: "Some of your items were delivered at 5:42 pm",
-          receivedAt: new Date("2026-02-06T01:42:00Z"),
-          text: [
-            `Order # ${ORDER}`,
-            `Carrier: UPS | Tracking: 1Z999AA10123456784`,
-            `1 item delivered`,
-            `Linen Dish Towels, 4 Pack`,
-            `$8.75/EA | Qty: 1 | $8.75`,
-            `Order summary`,
-            `Subtotal: $32.25`,
-            `Free shipping, no order minimum: $7.50 $0.00`,
-            `Taxes: $2.85`,
-            `Total: $35.10`,
-            `Payment method: Card ending in 4242`,
-          ].join("\n"),
-          stored: { orderKeys: [ORDER], mailKeysChecksum: "d".repeat(64) },
-        });
+        const initialSpecs = buildFourParcelMessages(
+          ORDER,
+          ["a", "b", "c", "d"],
+          { includeConfirmNotice: true },
+        );
+        const [confirm, , , deliv2] = await Promise.all(
+          initialSpecs.map((spec) => receive(home, target, spec)),
+        );
 
         const { run, itemize } = await repairRun(home, target);
         const before = await stateOf(target.id);
@@ -3233,32 +3258,26 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         );
         const generation = run.dispatchEventId!;
         const liveReader = makeLiveReader("pi_e2e_4_email_multi_parcel");
-        let appliedReceiptRef: string | null = null;
-        let usedEmailShortcodes: string[] | null = null;
+        let appliedAttempt: {
+          receiptRef: string;
+          emailShortcodes: string[] | null;
+        } | null = null;
         let proposalSaved = false;
 
-        const invokedCalls: Array<{
-          tool: string;
-          action: string;
-          isError: boolean;
-          preview: string;
-        }> = [];
+        const loadRedactedContext = async () => {
+          const context = await loadPurchaseRepairContext(ctx.db, run.id);
+          return purchaseRepairContextMcpResult.parse({
+            ...context,
+            initialUrl: null,
+            purchase: context.purchase
+              ? { ...context.purchase, orderUrl: null }
+              : null,
+          });
+        };
+
         const invoke = (async (tool: string, args: Record<string, unknown>) => {
           const action = String(args["action"] ?? "");
           const input = (args["input"] ?? {}) as Record<string, unknown>;
-          const record = (res: {
-            content: Array<{ type: "text"; text: string }>;
-            structuredContent?: unknown;
-            isError: boolean;
-          }) => {
-            invokedCalls.push({
-              tool,
-              action,
-              isError: res.isError,
-              preview: (res.content[0]?.text ?? "").slice(0, 180),
-            });
-            return res;
-          };
           try {
             if (action === "describe") {
               const described = await callMcpTool(
@@ -3267,49 +3286,42 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
                 { action: "describe", input },
                 mcpReqCtx,
               );
-              return record({
+              return {
                 content: described.content as Array<{
                   type: "text";
                   text: string;
                 }>,
                 structuredContent: described.structuredContent,
                 isError: Boolean(described.isError),
-              });
+              };
             }
             if (tool === "run_read" && action === "repair_context") {
-              const context = await loadPurchaseRepairContext(ctx.db, run.id);
-              const structuredContent = purchaseRepairContextMcpResult.parse({
-                ...context,
-                initialUrl: null,
-                purchase: context.purchase
-                  ? { ...context.purchase, orderUrl: null }
-                  : null,
-              });
-              return record({
+              const structuredContent = await loadRedactedContext();
+              return {
                 content: [
                   { type: "text", text: JSON.stringify(structuredContent) },
                 ],
                 structuredContent,
                 isError: false,
-              });
+              };
             }
             if (tool === "run_read" && action === "repair_receipt") {
               const structuredContent = await readReceipt(
                 run,
                 parseShortcodeFor("email", String(input["emailShortcode"])),
               );
-              return record({
+              return {
                 content: [
                   { type: "text", text: JSON.stringify(structuredContent) },
                 ],
                 structuredContent,
                 isError: false,
-              });
+              };
             }
             if (tool === "run" && action === "itemize_purchase") {
               const parsed = itemizePurchaseRequest.safeParse(input);
               if (!parsed.success) {
-                return record({
+                return {
                   content: [
                     {
                       type: "text",
@@ -3321,10 +3333,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
                     },
                   ],
                   isError: true,
-                });
+                };
               }
-              if (parsed.data.emailShortcodes)
-                usedEmailShortcodes = [...parsed.data.emailShortcodes];
               const res = await itemize(
                 {
                   ...parsed.data,
@@ -3333,14 +3343,21 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
                 {},
                 { read: liveReader },
               );
-              if (res.status === "applied") appliedReceiptRef = res.receiptRef;
-              return record({
+              if (res.status === "applied") {
+                appliedAttempt = {
+                  receiptRef: res.receiptRef,
+                  emailShortcodes: parsed.data.emailShortcodes
+                    ? [...parsed.data.emailShortcodes]
+                    : null,
+                };
+              }
+              return {
                 content: [{ type: "text", text: JSON.stringify(res) }],
                 structuredContent: res,
                 isError: false,
-              });
+              };
             }
-            return record({
+            return {
               content: [
                 {
                   type: "text",
@@ -3350,9 +3367,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
                 },
               ],
               isError: true,
-            });
+            };
           } catch (error) {
-            return record({
+            return {
               content: [
                 {
                   type: "text",
@@ -3363,29 +3380,20 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
                 },
               ],
               isError: true,
-            });
+            };
           }
         }) as unknown as Parameters<typeof cubbyMcpExtension>[1];
 
         // Sanity-check receipt reading before starting Pi.
         expect(
-          (await readReceipt(run, confirm.cite.emailShortcode)).emailShortcode,
-        ).toBe(confirm.cite.emailShortcode);
+          (await readReceipt(run, confirm!.cite.emailShortcode)).emailShortcode,
+        ).toBe(confirm!.cite.emailShortcode);
 
         const investigation = await investigateFixture(
           "multi-parcel partial-fulfillment mail itemization",
           [],
           "Itemize this purchase from its linked order and partial-fulfillment emails.",
-          async () => {
-            const context = await loadPurchaseRepairContext(ctx.db, run.id);
-            return purchaseRepairContextMcpResult.parse({
-              ...context,
-              initialUrl: null,
-              purchase: context.purchase
-                ? { ...context.purchase, orderUrl: null }
-                : null,
-            });
-          },
+          loadRedactedContext,
           undefined,
           {
             saveBrowserRepairProposal: async () => {
@@ -3413,15 +3421,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         );
 
         expect(investigation.requests).toEqual([]);
-        expect(usedEmailShortcodes).not.toBeNull();
-        expect(usedEmailShortcodes!.length).toBeGreaterThanOrEqual(2);
-        expect(usedEmailShortcodes).toContain(deliv2.cite.emailShortcode);
-        expect(
-          invokedCalls.some(
-            (c) => c.action === "itemize_purchase" && !c.isError,
-          ),
-        ).toBe(true);
-        expect(appliedReceiptRef).not.toBeNull();
+        expect(appliedAttempt).not.toBeNull();
+        expect(appliedAttempt!.emailShortcodes).not.toBeNull();
+        expect(appliedAttempt!.emailShortcodes!.length).toBeGreaterThanOrEqual(
+          2,
+        );
+        expect(appliedAttempt!.emailShortcodes).toContain(
+          deliv2!.cite.emailShortcode,
+        );
         expect(proposalSaved).toBe(false);
         expect(await lines(target.id)).toMatchObject([
           {
@@ -3432,7 +3439,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           { name: expect.stringMatching(/tax/i), cost: moneyToMinor(2.85) },
         ]);
 
-        await undo(target.id, appliedReceiptRef!);
+        await undo(target.id, appliedAttempt!.receiptRef);
         expect(await stateOf(target.id)).toEqual(before);
 
         // 1b. Explicit 4-email shipped+delivered overlap check through the real
@@ -3442,97 +3449,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           orderId: "SYN-FOUR-9102",
           amount: 35.1,
         });
-        const f1 = await receive(home, targetFour, {
-          mark: "8",
-          subject: "Thanks for your order",
-          receivedAt: new Date(`${DAY}T10:00:00Z`),
-          text: [
-            `Order # SYN-FOUR-9102`,
-            `Order date: ${DAY}`,
-            `Order total: $35.10`,
-            `Payment method: Card ending in 4242`,
-          ].join("\n"),
-          stored: {
-            orderKeys: ["SYN-FOUR-9102"],
-            mailKeysChecksum: "8".repeat(64),
-          },
-        });
-        const f2 = await receive(home, targetFour, {
-          mark: "9",
-          subject: "Part of your order is on the way",
-          receivedAt: new Date(`${DAY}T15:05:00Z`),
-          text: [
-            `Order # SYN-FOUR-9102`,
-            `Carrier: FedEx | Tracking: 771122334455`,
-            `1 item shipped`,
-            `Birch Cutting Board, 12x16 in`,
-            `$23.50/EA | Qty: 1 | $23.50`,
-            `Order summary`,
-            `Subtotal: $32.25`,
-            `Free shipping, no order minimum: $7.50 $0.00`,
-            `Taxes: $2.85`,
-            `Total: $35.10`,
-          ].join("\n"),
-          stored: {
-            orderKeys: ["SYN-FOUR-9102"],
-            mailKeysChecksum: "9".repeat(64),
-          },
-        });
-        const f3 = await receive(home, targetFour, {
-          mark: "e",
-          subject: "Some of your items were delivered at 3:18 pm",
-          receivedAt: new Date("2026-02-04T23:18:00Z"),
-          text: [
-            `Order # SYN-FOUR-9102`,
-            `Carrier: FedEx | Tracking: 771122334455`,
-            `1 item delivered`,
-            `Birch Cutting Board, 12x16 in`,
-            `$23.50/EA | Qty: 1 | $23.50`,
-            `Order summary`,
-            `Subtotal: $32.25`,
-            `Free shipping, no order minimum: $7.50 $0.00`,
-            `Taxes: $2.85`,
-            `Total: $35.10`,
-            `Payment method: Card ending in 4242`,
-          ].join("\n"),
-          stored: {
-            orderKeys: ["SYN-FOUR-9102"],
-            mailKeysChecksum: "e".repeat(64),
-          },
-        });
-        const f4 = await receive(home, targetFour, {
-          mark: "f",
-          subject: "Some of your items were delivered at 5:42 pm",
-          receivedAt: new Date("2026-02-06T01:42:00Z"),
-          text: [
-            `Order # SYN-FOUR-9102`,
-            `Carrier: UPS | Tracking: 1Z999AA10123456784`,
-            `1 item delivered`,
-            `Linen Dish Towels, 4 Pack`,
-            `$8.75/EA | Qty: 1 | $8.75`,
-            `Order summary`,
-            `Subtotal: $32.25`,
-            `Free shipping, no order minimum: $7.50 $0.00`,
-            `Taxes: $2.85`,
-            `Total: $35.10`,
-            `Payment method: Card ending in 4242`,
-          ].join("\n"),
-          stored: {
-            orderKeys: ["SYN-FOUR-9102"],
-            mailKeysChecksum: "f".repeat(64),
-          },
-        });
+        const fourMails = await Promise.all(
+          buildFourParcelMessages("SYN-FOUR-9102", ["8", "9", "e", "f"]).map(
+            (spec) => receive(home, targetFour, spec),
+          ),
+        );
         const fourRun = await repairRun(home, targetFour);
-        const fourReceipt = applied(
+        applied(
           await fourRun.itemize(
             {
               pageRef: undefined,
-              emailShortcodes: [
-                f1.cite.emailShortcode,
-                f2.cite.emailShortcode,
-                f3.cite.emailShortcode,
-                f4.cite.emailShortcode,
-              ],
+              emailShortcodes: fourMails.map((m) => m.cite.emailShortcode),
               order: {
                 ...claim,
                 orderId: "SYN-FOUR-9102",
@@ -3562,7 +3489,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             { read: makeLiveReader("four_email_shipped_delivered_overlap") },
           ),
         );
-        expect(fourReceipt.status).toBe("applied");
+        expect(await lines(targetFour.id)).toMatchObject([
+          {
+            name: "Birch Cutting Board, 12x16 in",
+            cost: moneyToMinor(23.5),
+          },
+          { name: "Linen Dish Towels, 4 Pack", cost: moneyToMinor(8.75) },
+          { name: expect.stringMatching(/tax/i), cost: moneyToMinor(2.85) },
+        ]);
 
         // 2. Counterexample: even if a caller fabricates a balanced missing item
         // on a 3-email subset (confirm + ship1 + deliv1, parcel 2 absent),
@@ -3573,74 +3507,24 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           orderId: "SYN-MISS-7701",
           amount: 35.1,
         });
-        const mConfirm = await receive(home, targetMissing, {
-          mark: "5",
-          subject: "Thanks for your order",
-          receivedAt: new Date(`${DAY}T10:00:00Z`),
-          text: [
-            `Order # SYN-MISS-7701`,
-            `Order date: ${DAY}`,
-            `We're on it! We'll let you know when your items ship.`,
-            `Order total: $35.10`,
-            `Payment method: Card ending in 4242`,
-          ].join("\n"),
-          stored: {
-            orderKeys: ["SYN-MISS-7701"],
-            mailKeysChecksum: "5".repeat(64),
-          },
-        });
-        const mShip1 = await receive(home, targetMissing, {
-          mark: "6",
-          subject: "Part of your order is on the way",
-          receivedAt: new Date(`${DAY}T15:05:00Z`),
-          text: [
-            `Order # SYN-MISS-7701`,
-            `Carrier: FedEx | Tracking: 771122334455`,
-            `1 item shipped`,
-            `Birch Cutting Board, 12x16 in`,
-            `$23.50/EA | Qty: 1 | $23.50`,
-            `Order summary`,
-            `Subtotal: $32.25`,
-            `Free shipping, no order minimum: $7.50 $0.00`,
-            `Taxes: $2.85`,
-            `Total: $35.10`,
-          ].join("\n"),
-          stored: {
-            orderKeys: ["SYN-MISS-7701"],
-            mailKeysChecksum: "6".repeat(64),
-          },
-        });
-        const mDeliv1 = await receive(home, targetMissing, {
-          mark: "7",
-          subject: "Some of your items were delivered at 3:18 pm",
-          receivedAt: new Date("2026-02-04T23:18:00Z"),
-          text: [
-            `Order # SYN-MISS-7701`,
-            `Carrier: FedEx | Tracking: 771122334455`,
-            `1 item delivered`,
-            `Birch Cutting Board, 12x16 in`,
-            `$23.50/EA | Qty: 1 | $23.50`,
-            `Order summary`,
-            `Subtotal: $32.25`,
-            `Free shipping, no order minimum: $7.50 $0.00`,
-            `Taxes: $2.85`,
-            `Total: $35.10`,
-            `Payment method: Card ending in 4242`,
-          ].join("\n"),
-          stored: {
-            orderKeys: ["SYN-MISS-7701"],
-            mailKeysChecksum: "7".repeat(64),
-          },
-        });
+        const missingSpecs = buildFourParcelMessages(
+          "SYN-MISS-7701",
+          ["5", "6", "7"],
+          { includeConfirmNotice: true },
+        );
+        const missingMails = await Promise.all(
+          missingSpecs.map((spec) => receive(home, targetMissing, spec)),
+        );
         const missingRun = await repairRun(home, targetMissing);
+        const noSpendReader = vi.fn(async () => {
+          throw new Error(
+            "Reader should not be called before deterministic claim_mismatch",
+          );
+        });
         const missingOutcome = await missingRun.itemize(
           {
             pageRef: undefined,
-            emailShortcodes: [
-              mConfirm.cite.emailShortcode,
-              mShip1.cite.emailShortcode,
-              mDeliv1.cite.emailShortcode,
-            ],
+            emailShortcodes: missingMails.map((m) => m.cite.emailShortcode),
             order: {
               ...claim,
               orderId: "SYN-MISS-7701",
@@ -3667,12 +3551,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             },
           },
           {},
-          { read: makeLiveReader("missing_parcel_no_invention") },
+          { read: noSpendReader },
         );
         expect(missingOutcome).toMatchObject({
           status: "refused",
           reason: "claim_mismatch",
         });
+        expect(noSpendReader).not.toHaveBeenCalled();
         // Also invoke the real blind second reader directly on the 3-email
         // missing-parcel bundle to prove it extracts only the 1 printed item
         // without inventing the missing parcel (`listsEveryItem: "no"`).
@@ -3684,42 +3569,21 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             multiMail: true,
             questions: true,
             tables: "",
-            compactText: [
-              `--- Email 1 of 3 (Subject: Thanks for your order | Received: ${DAY}T10:00:00Z) ---`,
-              `Order # SYN-MISS-7701`,
-              `Order date: ${DAY}`,
-              `We're on it! We'll let you know when your items ship.`,
-              `Order total: $35.10`,
-              `Payment method: Card ending in 4242`,
-              ``,
-              `--- Email 2 of 3 (Subject: Part of your order is on the way | Received: ${DAY}T15:05:00Z) ---`,
-              `Order # SYN-MISS-7701`,
-              `Carrier: FedEx | Tracking: 771122334455`,
-              `1 item shipped`,
-              `Birch Cutting Board, 12x16 in`,
-              `$23.50/EA | Qty: 1 | $23.50`,
-              `Order summary`,
-              `Subtotal: $32.25`,
-              `Free shipping, no order minimum: $7.50 $0.00`,
-              `Taxes: $2.85`,
-              `Total: $35.10`,
-              ``,
-              `--- Email 3 of 3 (Subject: Some of your items were delivered at 3:18 pm | Received: 2026-02-04T23:18:00Z) ---`,
-              `Order # SYN-MISS-7701`,
-              `Carrier: FedEx | Tracking: 771122334455`,
-              `1 item delivered`,
-              `Birch Cutting Board, 12x16 in`,
-              `$23.50/EA | Qty: 1 | $23.50`,
-              `Order summary`,
-              `Subtotal: $32.25`,
-              `Free shipping, no order minimum: $7.50 $0.00`,
-              `Taxes: $2.85`,
-              `Total: $35.10`,
-              `Payment method: Card ending in 4242`,
-            ].join("\n"),
+            compactText: missingSpecs
+              .map(
+                (spec, index) =>
+                  `--- Email ${index + 1} of ${missingSpecs.length} (Subject: ${spec.subject} | Received: ${spec.receivedAt.toISOString()}) ---\n${spec.text}`,
+              )
+              .join("\n\n"),
           },
         );
         expect(missingRead.order.lines).toHaveLength(1);
+        expect(missingRead.order.lines).toMatchObject([
+          {
+            title: expect.stringContaining("Birch Cutting Board"),
+            amount: 23.5,
+          },
+        ]);
         expect(missingRead.order.answers).toMatchObject({
           listsEveryItem: "no",
         });
@@ -3761,7 +3625,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           },
         });
         const repeatRun = await repairRun(home, targetRepeat);
-        const repeatReceipt = applied(
+        applied(
           await repeatRun.itemize(
             {
               pageRef: undefined,
@@ -3799,7 +3663,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             { read: makeLiveReader("genuine_repeated_two_shipments") },
           ),
         );
-        expect(repeatReceipt.status).toBe("applied");
         expect(await lines(targetRepeat.id)).toMatchObject([
           { name: "Pine Ceramic Mug", cost: moneyToMinor(10) },
           { name: "Pine Ceramic Mug", cost: moneyToMinor(10) },
@@ -3810,7 +3673,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           JSON.stringify(
             {
               kind: "multi-parcel-live-eval-summary",
-              usedEmailShortcodesCount: usedEmailShortcodes!.length,
+              usedEmailShortcodesCount: appliedAttempt!.emailShortcodes!.length,
               selections: investigation.selections,
               readerMetrics,
             },

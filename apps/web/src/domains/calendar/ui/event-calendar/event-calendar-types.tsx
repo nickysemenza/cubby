@@ -15,6 +15,8 @@ interface EventCalendarDateRange {
 interface CalendarEvent<TData = unknown> {
   id: EventCalendarEventId;
   title: string;
+  /** Source-provided tooltip and accessible name. */
+  label?: string;
   start: Date;
   /** Exclusive; must be >= start. */
   end: Date;
@@ -47,7 +49,6 @@ interface EventCalendarSegment<TData = unknown> {
   continuesAfter: boolean;
   /** Month lane index. */
   lane?: number;
-  rowIndex?: number;
   colStart?: number;
   colSpan?: number;
   /** Columns the bar's label may cover: past `colSpan` it spills into free cells. */
@@ -59,24 +60,16 @@ interface EventCalendarDragState<TData = unknown> {
   occurrence: EventCalendarOccurrence<TData>;
   proposedStart: Date;
   proposedEnd: Date;
-  proposedAllDay: boolean;
-  proposedDayGranular: boolean;
   valid: boolean;
 }
 
 interface EventCalendarProposedUpdate<TData = unknown> {
   event: CalendarEvent<TData>;
-  occurrence: EventCalendarOccurrence<TData> | null;
+  occurrence: EventCalendarOccurrence<TData>;
   start: Date;
   end: Date;
   allDay: boolean;
-  source: "drag" | "api";
 }
-
-type EventCalendarUpdateResult =
-  | boolean
-  | void
-  | { start?: Date; end?: Date; allDay?: boolean };
 
 interface EventCalendarSlotInfo {
   date: Date;
@@ -90,10 +83,8 @@ export type {
   EventCalendarDateRange,
   EventCalendarDensity,
   EventCalendarDragState,
-  EventCalendarEventId,
   EventCalendarOccurrence,
   EventCalendarProposedUpdate,
   EventCalendarSegment,
   EventCalendarSlotInfo,
-  EventCalendarUpdateResult,
 };

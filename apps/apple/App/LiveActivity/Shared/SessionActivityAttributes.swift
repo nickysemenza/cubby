@@ -49,12 +49,10 @@ extension CookActivityAttributes {
 
 extension CountActivityAttributes {
     nonisolated func presentation(for state: ContentState) -> DeviceWorkPresentation {
-        .init(
+        let suffix = state.isComplete ? " · done" : (state.binName.isEmpty ? "" : " · now \(state.binName)")
+        return .init(
             title: "Counting \(scopeName)",
-            detail: state.isComplete
-                ? "\(state.counted) of \(state.total) bins counted · done"
-                : "\(state.counted) of \(state.total) bins counted"
-                    + (state.binName.isEmpty ? "" : " · now \(state.binName)"),
+            detail: "\(state.counted) of \(state.total) bins counted" + suffix,
             systemName: state.isComplete ? CubbyIcon.approve.systemName : CubbyIcon.task.systemName,
             progress: state.total > 0 ? min(1, Double(state.counted) / Double(state.total)) : nil,
             isRunning: !state.isComplete,

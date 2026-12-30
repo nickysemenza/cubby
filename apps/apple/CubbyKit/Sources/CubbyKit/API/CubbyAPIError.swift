@@ -188,8 +188,8 @@ public struct CubbyAPIError: Error, LocalizedError, Sendable {
         }
     }
 
-    /// The `ApiError` body, hand-decoded so a body that is merely *shaped* like JSON still
-    /// degrades to `detail == nil` instead of throwing out of an error path.
+    /// The API error fields. The decoder reads the optional diagnostics independently so an
+    /// unfamiliar extension can coexist with a usable error code and message.
     public struct ErrorDetail: Decodable, Sendable {
         public let code: String
         public let message: String
@@ -248,7 +248,7 @@ public struct CubbyAPIError: Error, LocalizedError, Sendable {
 extension Error {
     /// The one raw-diagnostic message every error surface shows (the trusted household sees
     /// server codes and bodies unsoftened). API diagnostics retain the complete raw body; other
-    /// API errors read `CODE: message`. Other errors use `LocalizedError`, then `String(describing:)`.
+    /// API errors read `CODE: message`.
     public var userMessage: String {
         if let api = self as? CubbyAPIError {
             // Keep nested server causes, SQLSTATEs and upstream bodies verbatim.

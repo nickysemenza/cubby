@@ -20,9 +20,12 @@ import {
 } from "@cubby/schemas/field-provenance";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import {
+  decodeFilterLiteral,
+  encodeFilterLiteral,
   excludedFilterValue,
   FILTER_ALL,
   FILTER_ANY,
+  FILTER_LITERAL_PREFIX,
   FILTER_NONE,
 } from "@cubby/schemas/filter-sentinel-fields";
 import {
@@ -738,15 +741,26 @@ const savedViewFilters = (
     const all = values.includes(FILTER_ALL);
     const excluded = values.flatMap((value) => {
       const item = excludedFilterValue(value);
-      return item === undefined ? [] : [item];
+      if (item === undefined) return [];
+      if (descriptor.nullable && item === FILTER_NONE) return [FILTER_NONE];
+      const raw = decodeFilterLiteral(item);
+      if (
+        descriptor.nullable &&
+        (raw === FILTER_NONE || raw.startsWith(FILTER_LITERAL_PREFIX))
+      ) {
+        return [encodeFilterLiteral(raw)];
+      }
+      return [raw];
     });
-    const selected = values.filter(
-      (value) =>
-        value !== FILTER_NONE &&
-        value !== FILTER_ANY &&
-        value !== FILTER_ALL &&
-        excludedFilterValue(value) === undefined,
-    );
+    const selected = values
+      .filter(
+        (value) =>
+          value !== FILTER_NONE &&
+          value !== FILTER_ANY &&
+          value !== FILTER_ALL &&
+          excludedFilterValue(value) === undefined,
+      )
+      .map(decodeFilterLiteral);
     if (excluded.length && descriptor.exclude === null)
       throw new Error(
         `Saved view ${view.id} excludes ${filter.id}, which cannot exclude.`,

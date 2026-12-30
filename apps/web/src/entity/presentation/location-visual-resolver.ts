@@ -63,7 +63,9 @@ export function resolveLocationVisual(
   resolvedImage: ImageUrlSummary | null = null,
 ): ResolvedLocationVisual {
   const primary = resolveLocationPrimaryVisual(location, resolvedImage);
-  const allChildVisuals = (location.children ?? []).flatMap((child) => {
+  const children = location.children ?? [];
+  const childCount = children.length;
+  const allChildVisuals = children.flatMap((child) => {
     const image = firstDisplayable(
       fieldValueOf(child.fields.images) ?? undefined,
     );
@@ -75,10 +77,7 @@ export function resolveLocationVisual(
     primaryImage: primary.image,
     primarySource: primary.source,
     childVisuals,
-    childCount: location.children?.length ?? 0,
-    hiddenChildCount: Math.max(
-      0,
-      (location.children?.length ?? 0) - childVisuals.length,
-    ),
+    childCount,
+    hiddenChildCount: childCount - childVisuals.length,
   };
 }

@@ -3,7 +3,6 @@ import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
 import { tradeSchema } from "@cubby/schemas/task-fields";
 
 import type { expense } from "~/server/db/retained-tables";
-/** Reads: the replaced Expense notes/date/future/costType/trade/projectId/spendingCategoryId/bookingTransactionCode and accepted line title/seller/minor cost/role plus reviewed Product/quantity. */
 export function replacementLineFields(input: {
   aggregate: Pick<
     typeof expense.$inferSelect,

@@ -9,6 +9,8 @@ struct IntentSurfaceTests {
         let field = try #require(EntityCatalog[.product].field("primaryPlacement"))
         #expect(field.readPath == "primaryPlacement.path")
         #expect(field.showInList)
+        #expect(!field.inCreate)
+        #expect(!field.inUpdate)
     }
 
     @Test func descriptorForShortcode() {

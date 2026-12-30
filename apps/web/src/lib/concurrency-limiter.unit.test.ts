@@ -28,7 +28,6 @@ describe("page suggestion scheduler", () => {
     controllers[40]!.abort();
     releases.shift()!();
     await vi.waitFor(() => expect(started).toHaveLength(5));
-    expect(started).not.toContain(40);
     while (started.length < 64) {
       releases.splice(0).forEach((release) => release());
       await sleep(0);
@@ -42,6 +41,7 @@ describe("page suggestion scheduler", () => {
       status: "rejected",
       reason: { name: "AbortError" },
     });
+    expect(started).not.toContain(40);
   });
 
   it("a failed row releases its slot for the next request", async () => {

@@ -1,4 +1,4 @@
-import type { Amount } from "@cubby/schemas/codec";
+import { amount, type Amount } from "@cubby/schemas/codec";
 import { z } from "zod";
 
 const nullableText = z.string().nullish();
@@ -173,13 +173,13 @@ export function buildMealEmbeddingText(meal: MealSearchTextInput) {
 const inventorySearchTextInputSchema = z.object({
   productText: z.string(),
   locationPath: nullableText,
-  amount: z.custom<Amount>().nullable().optional(),
+  amount: amount.nullable().optional(),
 });
 type InventorySearchTextInput = z.infer<typeof inventorySearchTextInputSchema>;
 
 const amountToText = (amount: Amount | null | undefined): string | null => {
   if (!amount) return null;
-  return `${amount.value} ${amount.unit}`.trim();
+  return `${amount.value} ${amount.unit}`;
 };
 
 export function buildInventoryEmbeddingText(entry: InventorySearchTextInput) {

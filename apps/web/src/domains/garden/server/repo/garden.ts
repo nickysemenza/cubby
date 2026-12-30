@@ -31,6 +31,10 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
+import {
+  type EntryPlantingLink,
+  loadEntryPlantings,
+} from "~/domains/garden/server/repo/entry-plantings";
 import { gardenEntryTitleSql } from "~/domains/garden/server/repo/garden-entry-title";
 import { gardenEntrySearch } from "~/domains/garden/server/repo/search-read-garden-entry";
 import { plantingSearch } from "~/domains/garden/server/repo/search-read-planting";
@@ -60,7 +64,6 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   buildPartialUpdateValues,
   mapImages,
-  type MappableImageRecord,
 } from "~/server/db/helpers/transform";
 import { getRelationalDb } from "~/server/db/relational";
 import {
@@ -233,14 +236,7 @@ const plantingDerivedFields = (row: PlantingReadRow) => {
   const { sow, transplant } = guideWindowsFor(gardenGuideKey);
   const harvest = expectedHarvestFor({
     key: gardenGuideKey,
-    plant: row.plant
-      ? {
-          daysFromSowMin: row.plant.daysFromSowMin ?? null,
-          daysFromSowMax: row.plant.daysFromSowMax ?? null,
-          daysFromTransplantMin: row.plant.daysFromTransplantMin ?? null,
-          daysFromTransplantMax: row.plant.daysFromTransplantMax ?? null,
-        }
-      : null,
+    plant: row.plant,
     sowedOn: row.sowedOn,
     transplantedOn: row.transplantedOn,
   });
@@ -253,76 +249,17 @@ const plantingDerivedFields = (row: PlantingReadRow) => {
   };
 };
 
-type GardenEntryWithReferences = typeof gardenEntry.$inferSelect & {
-  location: { shortcode: string; name: string };
-  plantings: Array<{
-    planting: {
-      shortcode: string;
-      plant: { name: string; gardenGuideKey: string | null } | null;
-    } | null;
-  }>;
-  images: Array<{ image: MappableImageRecord; deletedAt?: Date | null }>;
-};
-
-export { plantingDisplayName } from "~/domains/plant/server/repo/windows";
-
-const entryPlantingFields = (links: GardenEntryWithReferences["plantings"]) => {
-  const plantings = links
-    .flatMap((link) => (link.planting ? [link.planting] : []))
-    .sort((left, right) => left.shortcode.localeCompare(right.shortcode));
-  return {
-    plantingIds: plantings.map((linked) =>
-      parseShortcodeFor("planting", linked.shortcode),
-    ),
-    plantings: plantings.map((linked) => ({
+const entryPlantingFields = (links: readonly EntryPlantingLink[]) => {
+  const plantings = [...links]
+    .sort((left, right) => left.shortcode.localeCompare(right.shortcode))
+    .map((linked) => ({
       id: parseShortcodeFor("planting", linked.shortcode),
       name: plantingDisplayName(linked.plant),
-    })),
+    }));
+  return {
+    plantingIds: plantings.map((linked) => linked.id),
+    plantings,
   };
-};
-
-/**
- * Each entry's live planting links, in the shape `mapEntry` reads. The
- * planting itself is not filtered by liveness: a link to a removed planting
- * still names it, as the relation read it before links moved to EntityLink.
- */
-const loadEntryPlantings = async (
-  db: GardenDb,
-  entryIds: readonly string[],
-): Promise<Map<string, GardenEntryWithReferences["plantings"]>> => {
-  const out = new Map<string, GardenEntryWithReferences["plantings"]>();
-  if (entryIds.length === 0) return out;
-  const rows = await unwrapDb(db)
-    .select({
-      entryId: entityLink.fromEntityId,
-      shortcode: planting.shortcode,
-      plantName: plant.name,
-      gardenGuideKey: plant.gardenGuideKey,
-    })
-    .from(entityLink)
-    .innerJoin(planting, eq(planting.id, entityLink.toEntityId))
-    .leftJoin(plant, eq(plant.id, planting.plantId))
-    .where(
-      and(
-        liveLinks("gardenEntryPlanting"),
-        inArray(entityLink.fromEntityId, [...entryIds]),
-      ),
-    );
-  for (const row of rows) {
-    out.set(row.entryId, [
-      ...(out.get(row.entryId) ?? []),
-      {
-        planting: {
-          shortcode: row.shortcode,
-          plant:
-            row.plantName === null
-              ? null
-              : { name: row.plantName, gardenGuideKey: row.gardenGuideKey },
-        },
-      },
-    ]);
-  }
-  return out;
 };
 
 /**
@@ -350,7 +287,6 @@ const replaceGardenEntryPlantings = async (
       id: entityLink.id,
       plantingId: entityLink.toEntityId,
       deletedAt: entityLink.deletedAt,
-      createdAt: entityLink.createdAt,
     })
     .from(entityLink)
     .where(
@@ -472,12 +408,13 @@ export const createPlanting = defineMutationWriter({
         entityId: row.id,
         action: "create",
       });
+      const entityId = parseEntityId("planting", row.id);
       return readOutput(
         {
-          entityId: parseEntityId("planting", row.id),
+          entityId,
           shortcode: row.shortcode,
         },
-        () => readPlantingById(tx, parseEntityId("planting", row.id)),
+        () => readPlantingById(tx, entityId),
       );
     }),
 });
@@ -510,13 +447,10 @@ export const createGardenEntry = defineMutationWriter({
         "create",
       );
       const row = await insertWithShortcode(tx, "gardenEntry", fields.values);
+      const entityId = parseEntityId("gardenEntry", row.id);
       await fields.settle(tx, actor, row);
       if (data.plantingIds !== undefined) {
-        await replaceGardenEntryPlantings(
-          tx,
-          parseEntityId("gardenEntry", row.id),
-          data.plantingIds,
-        );
+        await replaceGardenEntryPlantings(tx, entityId, data.plantingIds);
       }
       if (data.pendingImageIds && data.pendingImageIds.length > 0) {
         // `resolveAllOrThrow`, not `resolveAllPresent`: unlike product/location/
@@ -541,10 +475,10 @@ export const createGardenEntry = defineMutationWriter({
       });
       return readOutput(
         {
-          entityId: parseEntityId("gardenEntry", row.id),
+          entityId,
           shortcode: row.shortcode,
         },
-        () => readGardenEntryById(tx, parseEntityId("gardenEntry", row.id)),
+        () => readGardenEntryById(tx, entityId),
       );
     }),
 });
@@ -571,8 +505,8 @@ export const updatePlanting = defineMutationWriter({
     id: PlantingId,
     data: PlantingUpdateData,
     actor: ActorContext,
-  ) => {
-    const result = await withTransaction(db, async (tx) => {
+  ) =>
+    withTransaction(db, async (tx) => {
       const [before] = await tx
         .select()
         .from(planting)
@@ -585,28 +519,27 @@ export const updatePlanting = defineMutationWriter({
           "The planting no longer exists.",
         );
       }
+      const optionalResolved = async <
+        K extends "product" | "location" | "task",
+      >(
+        code: string | null | undefined,
+        entity: K,
+      ) =>
+        code === undefined
+          ? undefined
+          : code
+            ? await required(tx, code, entity)
+            : null;
       const plantId =
         data.plantId !== undefined
           ? await required(tx, data.plantId, "plant")
           : undefined;
-      const sourceProductId =
-        data.sourceProductId !== undefined
-          ? data.sourceProductId
-            ? await required(tx, data.sourceProductId, "product")
-            : null
-          : undefined;
-      const locationId =
-        data.locationId !== undefined
-          ? data.locationId
-            ? await required(tx, data.locationId, "location")
-            : null
-          : undefined;
-      const taskId =
-        data.taskId !== undefined
-          ? data.taskId
-            ? await required(tx, data.taskId, "task")
-            : null
-          : undefined;
+      const sourceProductId = await optionalResolved(
+        data.sourceProductId,
+        "product",
+      );
+      const locationId = await optionalResolved(data.locationId, "location");
+      const taskId = await optionalResolved(data.taskId, "task");
       if (plantId !== undefined || sourceProductId !== undefined) {
         await validatePlantingSource(
           tx,
@@ -667,9 +600,7 @@ export const updatePlanting = defineMutationWriter({
           detachedImageKeys: [],
         }),
       );
-    });
-    return result;
-  },
+    }),
   item: (full) => full.planting,
 });
 
@@ -926,18 +857,19 @@ export const gardenEntryScaffold = listScaffold("gardenEntry", gardenEntry, {
     tieBreaker: desc(gardenEntry.createdAt),
     media: true,
     bindings: (bind) => {
+      const byEntryIds = (ids: readonly string[]) => ({
+        RAW: (table: PgTable) =>
+          relationalSql(
+            table,
+            inArray(
+              gardenEntry.id,
+              ids.map((id) => parseEntityId("gardenEntry", id)),
+            ),
+          ),
+      });
       const locations = bind.ids(async ({ db, ids }) => {
         const rows = await getRelationalDb(db).query.gardenEntry.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                inArray(
-                  gardenEntry.id,
-                  ids.map((id) => parseEntityId("gardenEntry", id)),
-                ),
-              ),
-          },
+          where: byEntryIds(ids),
           columns: { id: true },
           with: { location: { columns: { shortcode: true, name: true } } },
         });
@@ -945,16 +877,7 @@ export const gardenEntryScaffold = listScaffold("gardenEntry", gardenEntry, {
       });
       const attachments = bind.ids(async ({ db, ids }) => {
         const rows = await getRelationalDb(db).query.gardenEntry.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                inArray(
-                  gardenEntry.id,
-                  ids.map((id) => parseEntityId("gardenEntry", id)),
-                ),
-              ),
-          },
+          where: byEntryIds(ids),
           columns: { id: true },
           with: { images: { with: { image: true } } },
         });

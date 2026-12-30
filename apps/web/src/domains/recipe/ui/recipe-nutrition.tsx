@@ -4,14 +4,12 @@ import { FoodHistory } from "~/domains/nutrition/ui/food-history";
 import { NutritionLabel } from "~/domains/nutrition/ui/nutrition-label";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { useRecipeCostingData } from "~/entity/hooks/use-recipe-costing-data";
-import {
-  getIngredientName,
-  getRecipeNutritionBasis,
-} from "~/entity/presentation/recipe-utils";
+import { getRecipeNutritionBasis } from "~/entity/presentation/recipe-utils";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { scaleNutrition } from "~/lib/nutrition-estimates";
 import { formatEstimate } from "~/lib/nutrition-format";
 import { computeRecipeCosting } from "~/lib/recipe-costing";
+import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -47,7 +45,7 @@ export const RecipeNutrition: DetailSlotComponent<"recipe"> = ({
         ? computeRecipeCosting(
             [scaleRecipe(recipe, scale)],
             ingMap,
-            getIngredientName,
+            getRecipeIngredientName,
             recipeMap,
             { decisions },
           ).get(recipe.id)?.totals

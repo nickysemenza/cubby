@@ -17,6 +17,7 @@ import { unwrapDb, getDb } from "~/server/db/helpers/core";
 import { productCategory as productCategoryTable } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -347,8 +348,8 @@ describe("reviewed spending classification", () => {
     const mappingOnly = {
       action: "productCategory" as const,
       productCategoryId: branch.output.id,
-      spendingCategoryMode: "inherit" as const,
-      spendingCategoryId: null,
+      spendingCategoryMode: "mapped" as const,
+      spendingCategoryId: oldSpend,
     };
     const mappingPreview = await previewSpendingClassificationReview(
       ctx.db,
@@ -358,7 +359,15 @@ describe("reviewed spending classification", () => {
       request: mappingOnly,
       fingerprint: mappingPreview.fingerprint,
     });
-    expect(await readBranch()).toMatchObject({ parentId: newRoot.entityId });
+    expect(await readBranch()).toMatchObject({
+      parentId: newRoot.entityId,
+      spendingCategoryMode: "mapped",
+      spendingCategoryId: await resolveOrThrow(
+        ctx.db,
+        "spendingCategory",
+        oldSpend,
+      ),
+    });
     const rootMove = {
       ...move,
       parentId: null,
@@ -376,6 +385,11 @@ describe("reviewed spending classification", () => {
     expect(await readBranch()).toMatchObject({
       parentId: null,
       spendingCategoryMode: "mapped",
+      spendingCategoryId: await resolveOrThrow(
+        ctx.db,
+        "spendingCategory",
+        newSpend,
+      ),
     });
   });
 
@@ -825,11 +839,19 @@ describe("reviewed spending classification", () => {
     });
     if (!resetApplied.undo)
       throw new Error("Expected undo for mixed principal and null tax reset");
-    await applySpendingClassificationReview(context(), resetApplied.undo);
-    const restored = await unwrapDb(ctx.db).execute(
-      sql`SELECT id, "spendingCategoryId" AS category FROM "Expense" WHERE id IN (${principal.id},${tax.id})`,
-      "objects",
+    const readCategories = () =>
+      unwrapDb(ctx.db).execute(
+        sql`SELECT id, "spendingCategoryId" AS category FROM "Expense" WHERE id IN (${principal.id},${tax.id})`,
+        "objects",
+      );
+    expect(await readCategories()).toEqual(
+      expect.arrayContaining([
+        { id: principal.id, category: null },
+        { id: tax.id, category: null },
+      ]),
     );
+    await applySpendingClassificationReview(context(), resetApplied.undo);
+    const restored = await readCategories();
     expect(restored).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: principal.id, category: category.id }),

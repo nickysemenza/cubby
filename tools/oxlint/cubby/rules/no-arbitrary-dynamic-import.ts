@@ -1,4 +1,27 @@
-import { defineRule } from "vite-plus/lint/plugins";
+import { defineRule, type ESTree } from "vite-plus/lint/plugins";
+
+function hasEagerOption(options: ESTree.Node | undefined): boolean {
+  if (options?.type !== "ObjectExpression") return false;
+  for (const property of options.properties.toReversed()) {
+    // A spread or unknown computed key can overwrite any earlier option.
+    if (property.type === "SpreadElement") return false;
+    const key =
+      property.key.type === "Literal"
+        ? property.key.value
+        : !property.computed && property.key.type === "Identifier"
+          ? property.key.name
+          : undefined;
+    if (key === undefined && property.computed) return false;
+    if (key === "eager") {
+      return (
+        property.kind === "init" &&
+        property.value.type === "Literal" &&
+        property.value.value === true
+      );
+    }
+  }
+  return false;
+}
 
 /**
  * Server code imports statically (ADR 0019). `tools/vite/lint.ts` exempts Worker
@@ -33,17 +56,7 @@ export const noArbitraryDynamicImportRule = defineRule({
           callee.object.meta.name === "import" &&
           callee.property.type === "Identifier" &&
           callee.property.name === "glob" &&
-          !(
-            options?.type === "ObjectExpression" &&
-            options.properties.some(
-              (property) =>
-                property.type === "Property" &&
-                property.key.type === "Identifier" &&
-                property.key.name === "eager" &&
-                property.value.type === "Literal" &&
-                property.value.value === true,
-            )
-          )
+          !hasEagerOption(options)
         )
           context.report({ node, messageId: "disallowedGlob" });
       },

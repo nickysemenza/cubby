@@ -1,10 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import {
-  productCategoryShortcode,
-  spendingCategoryShortcode,
-} from "@cubby/schemas/identifiers";
 import type { ReactNode } from "react";
-import { useCallback, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { RecordEmoji } from "~/entity/components/record-emoji";
 import { EntityIcon } from "~/entity/entities";
@@ -80,6 +76,26 @@ function spendingCategoryAncestors(
   return parts;
 }
 
+function categoryTreeItems<
+  TCategory extends {
+    id: string;
+    parentId: string | null;
+    name: string;
+    groupOnly: boolean | null;
+  },
+>(
+  categories: readonly TCategory[],
+  options?: ReferenceEntitySearchOptions,
+): ComboboxItem[] {
+  return treePickerItems(categories, {
+    idOf: (category) => category.id,
+    parentIdOf: (category) => category.parentId,
+    labelOf: (category) => category.name,
+    disabledReasonOf: (category) =>
+      categoryDisabledReason(category.groupOnly, options),
+  });
+}
+
 /**
  * The pure "categories + query -> picker items" projection, split out from
  * `WithProductCategorySearch` so it is directly unit-testable — no query
@@ -94,51 +110,36 @@ export function productCategorySearchItems(
   options?: ReferenceEntitySearchOptions,
 ): ComboboxItem[] {
   if (query.trim() === "") {
-    return treePickerItems(categories, {
-      idOf: (category) => category.id,
-      parentIdOf: (category) => category.parentId,
-      labelOf: (category) => category.name,
-      disabledReasonOf: (category) =>
-        categoryDisabledReason(category.groupOnly, options),
-    });
+    return categoryTreeItems(categories, options);
   }
   const needle = query.toLowerCase();
-  return categories
-    .filter((category) => {
-      const effectiveCategoryPath = fieldValueOf(category.fields.path);
-      return [
-        category.name,
-        ...category.aliases,
-        category.description,
-        (effectiveCategoryPath ?? []).map((node) => node.name).join(" / "),
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase()
-        .includes(needle);
-    })
-    .flatMap((category) => {
-      const effectiveCategoryPath = fieldValueOf(category.fields.path);
-
-      const parsedId = productCategoryShortcode.safeParse(category.id);
-      if (!parsedId.success) return [];
-      const disabledReason = categoryDisabledReason(
-        category.groupOnly,
-        options,
-      );
-      return [
-        {
-          id: parsedId.data,
-          name: (effectiveCategoryPath ?? [])
-            .map((node) => node.name)
-            .join(" / "),
-          detail: category.description ?? undefined,
-          ...(disabledReason !== undefined
-            ? { presentation: { disabledReason } }
-            : {}),
-        },
-      ];
-    });
+  return categories.flatMap((category) => {
+    const fullPath = (fieldValueOf(category.fields.path) ?? [])
+      .map((node) => node.name)
+      .join(" / ");
+    const matches = [
+      category.name,
+      ...category.aliases,
+      category.description,
+      fullPath,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase()
+      .includes(needle);
+    if (!matches) return [];
+    const disabledReason = categoryDisabledReason(category.groupOnly, options);
+    return [
+      {
+        id: category.id,
+        name: fullPath,
+        detail: category.description ?? undefined,
+        ...(disabledReason !== undefined
+          ? { presentation: { disabledReason } }
+          : {}),
+      },
+    ];
+  });
 }
 
 /**
@@ -152,13 +153,7 @@ export function spendingCategorySearchItems(
   options?: ReferenceEntitySearchOptions,
 ): ComboboxItem[] {
   if (query.trim() === "") {
-    return treePickerItems(categories, {
-      idOf: (category) => category.id,
-      parentIdOf: (category) => category.parentId,
-      labelOf: (category) => category.name,
-      disabledReasonOf: (category) =>
-        categoryDisabledReason(category.groupOnly, options),
-    });
+    return categoryTreeItems(categories, options);
   }
   const byId = new Map(categories.map((category) => [category.id, category]));
   const needle = query.toLowerCase();
@@ -172,12 +167,10 @@ export function spendingCategorySearchItems(
       .toLowerCase()
       .includes(needle);
     if (!matches) return [];
-    const parsedId = spendingCategoryShortcode.safeParse(category.id);
-    if (!parsedId.success) return [];
     const disabledReason = categoryDisabledReason(category.groupOnly, options);
     return [
       {
-        id: parsedId.data,
+        id: category.id,
         name: category.name,
         ...(ancestorPath ? { detail: ancestorPath } : {}),
         ...(disabledReason !== undefined
@@ -194,7 +187,6 @@ function ProductCategorySearchProvider({
 }: SearchProviderProps<string> & { allowGroupOnly?: boolean }) {
   const [query, setQuery] = useState("");
   const { categories, isLoading, error, onRetry } = useProductCategories();
-  const onSearchChange = useCallback((next: string) => setQuery(next), []);
 
   const items = useMemo<ComboboxItem[]>(
     () => productCategorySearchItems(categories, query, { allowGroupOnly }),
@@ -225,16 +217,12 @@ function ProductCategorySearchProvider({
     items: illustratedItems,
     error: error?.message ?? null,
     onRetry,
-    onSearchChange,
+    onSearchChange: setQuery,
     isLoading,
     onOpenChange: (open) => {
       if (!open) setQuery("");
     },
   });
-}
-
-function WithProductCategorySearch(props: SearchProviderProps<string>) {
-  return <ProductCategorySearchProvider {...props} />;
 }
 
 function WithProductCategoryParentSearch(props: SearchProviderProps<string>) {
@@ -247,7 +235,6 @@ function SpendingCategorySearchProvider({
 }: SearchProviderProps<string> & { allowGroupOnly?: boolean }) {
   const [query, setQuery] = useState("");
   const { categories, isLoading, error, onRetry } = useSpendingCategories();
-  const onSearchChange = useCallback((next: string) => setQuery(next), []);
 
   const items = useMemo<ComboboxItem[]>(() => {
     const emojiById = new Map<string, string | null>(
@@ -278,16 +265,12 @@ function SpendingCategorySearchProvider({
     items,
     error: error?.message ?? null,
     onRetry,
-    onSearchChange,
+    onSearchChange: setQuery,
     isLoading,
     onOpenChange: (open) => {
       if (!open) setQuery("");
     },
   });
-}
-
-function WithSpendingCategorySearch(props: SearchProviderProps<string>) {
-  return <SpendingCategorySearchProvider {...props} />;
 }
 
 function WithSpendingCategoryParentSearch(props: SearchProviderProps<string>) {
@@ -330,11 +313,11 @@ export function referenceEntitySearch(
     case "productCategory":
       return allowGroupOnly
         ? WithProductCategoryParentSearch
-        : WithProductCategorySearch;
+        : ProductCategorySearchProvider;
     case "spendingCategory":
       return allowGroupOnly
         ? WithSpendingCategoryParentSearch
-        : WithSpendingCategorySearch;
+        : SpendingCategorySearchProvider;
     case "vendor":
       // SAFETY: this is the persisted-shortcode vendor provider, not the
       // name-minting picker used by the specialized expense editor.

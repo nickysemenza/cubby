@@ -430,7 +430,8 @@ describe("itemizing a saved order page that names no purchase", () => {
 
       const { itemize, finish } = await saved(home);
       const { row, receiptRef } = await appliedTo(await itemize());
-      expect(known?.id ?? null).toBe(isKnown ? row.id : null);
+      expect(await livePurchases()).toBe(1);
+      expect(known ? row.id : Boolean(row.id)).toBe(known ? known.id : true);
       expect(row).toMatchObject({ orderId: ORDER, statedTotal: 2000n });
       expect(await itemNames(row.id)).toEqual(ITEMS);
       const joined = [

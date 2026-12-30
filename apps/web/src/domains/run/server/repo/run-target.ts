@@ -37,26 +37,7 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
-import {
-  resolveLiveShortcode,
-  resolveOrThrow,
-} from "~/server/generic/shortcode/repo/shortcode-resolver";
-
-/** Resolve the public Purchase id a Run's AuditLog rows name. */
-export async function resolvePurchaseImportTarget(
-  db: Database | DrizzleTransaction,
-  purchaseShortcode: string,
-) {
-  return resolveLiveShortcode(db, purchaseShortcode, "purchase");
-}
-
-/** Resolve the public Product id used by a targeted enrichment run. */
-export async function resolveProductImportTarget(
-  db: Database | DrizzleTransaction,
-  productShortcode: string,
-) {
-  return resolveLiveShortcode(db, productShortcode, "product");
-}
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /**
  * Run summaries for one household party, newest first, with their AI spend.
@@ -125,7 +106,7 @@ function runSummaryQuery(
       vendor,
       and(eq(vendor.id, vendorAccount.vendorId), notDeleted(vendor)),
     )
-    .leftJoin(aiUsage, and(eq(aiUsage.runId, targetRuns.id)))
+    .leftJoin(aiUsage, eq(aiUsage.runId, targetRuns.id))
     .groupBy(
       targetRuns.id,
       targetRuns.shortcode,
@@ -217,28 +198,12 @@ const runSubjectHistory = (subject: EntityRef<"purchase" | "product">) =>
 export function listRuns(
   db: Database,
   ledgerPartyId: EntityId<"ledgerParty">,
-  purchaseId?: EntityId<"purchase">,
+  subject?: EntityRef<"purchase" | "product">,
 ) {
   return runSummaryQuery(
     db,
     ledgerPartyId,
-    purchaseId
-      ? runSubjectHistory({ entity: "purchase", id: purchaseId })
-      : undefined,
-  );
-}
-
-export function listProductRuns(
-  db: Database,
-  ledgerPartyId: EntityId<"ledgerParty">,
-  productId?: EntityId<"product">,
-) {
-  return runSummaryQuery(
-    db,
-    ledgerPartyId,
-    productId
-      ? runSubjectHistory({ entity: "product", id: productId })
-      : undefined,
+    subject ? runSubjectHistory(subject) : undefined,
   );
 }
 

@@ -1,14 +1,47 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import type { JSONType } from "zod";
 
 import {
   MCP_TOOL_BINDINGS,
   MCP_TOOL_DECLARATIONS,
 } from "~/server/mcp/tool-bindings";
 
-import { requiredFields } from "./action-schema";
 import { inputRequiredFields } from "./input-required-fields";
 import { safeToJsonSchema } from "./tool-json-schema";
 import { compiledMcpTools } from "./tool-registration";
+
+type JsonObject = Extract<JSONType, { [key: string]: JSONType }>;
+
+const isObject = (value: JSONType | undefined): value is JsonObject =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+const objects = (value: JSONType | undefined): JsonObject[] =>
+  Array.isArray(value) ? value.filter(isObject) : [];
+
+function requiredAlternatives(schema: JsonObject): string[][] {
+  const alternatives = [...objects(schema.anyOf), ...objects(schema.oneOf)];
+  if (alternatives.length && !isObject(schema.properties))
+    return alternatives.flatMap(requiredAlternatives);
+  const own = Array.isArray(schema.required)
+    ? schema.required.filter(
+        (key): key is string => typeof key === "string" && key !== "action",
+      )
+    : [];
+  return objects(schema.allOf).reduce<string[][]>(
+    (combined, part) =>
+      combined.flatMap((left) =>
+        requiredAlternatives(part).map((right) => [
+          ...new Set([...left, ...right]),
+        ]),
+      ),
+    [own],
+  );
+}
+
+const requiredFields = (schema: JsonObject): string[] =>
+  requiredAlternatives(schema).reduce((common, keys) =>
+    common.filter((key) => keys.includes(key)),
+  );
 
 // `safeToJsonSchema` checks every node of a converted document with
 // `Object.getPrototypeOf`; a publication that converts nothing never calls it.
@@ -25,7 +58,6 @@ describe("compact MCP tool publication", () => {
     for (const tool of tools) expect(tool.actions.size).toBeGreaterThan(0);
     const probe = conversions();
     for (const tool of tools) {
-      expect(tool.compact).toBe(true);
       expect(tool.description.length).toBeGreaterThan(0);
       expect(tool.inputJsonSchema).toMatchObject({
         required: ["action", "input"],

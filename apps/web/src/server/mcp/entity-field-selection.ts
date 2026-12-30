@@ -9,7 +9,7 @@ import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 import { entitySummaryFields } from "~/contracts/mcp-projections";
-import { listEntities, type ListEntity } from "~/entity/model/list-contracts";
+import { listEntities } from "~/entity/model/list-contracts";
 import {
   listReadRowSchema,
   type ListReadRow,
@@ -53,8 +53,10 @@ function closestKeys(key: string, keys: readonly string[]): string[] {
     return row[candidate.length]!;
   };
   return [...new Set(keys)]
-    .sort((a, b) => distance(a) - distance(b) || a.localeCompare(b))
-    .slice(0, 5);
+    .map((name) => ({ name, distance: distance(name) }))
+    .sort((a, b) => a.distance - b.distance || a.name.localeCompare(b.name))
+    .slice(0, 5)
+    .map(({ name }) => name);
 }
 
 const selectedItem = z.object({ id: z.string() }).passthrough();
@@ -340,19 +342,22 @@ export function readSelection(command: {
   return { kind: "compact", keys: compactKeys(command.entity) };
 }
 
+function repositoryReadShape(entity: string): Record<string, unknown> | null {
+  if (!Object.hasOwn(ENTITY_REPOSITORY_READ_SCHEMAS, entity)) return null;
+  // SAFETY: Object.hasOwn proves entity is a declared key of ENTITY_REPOSITORY_READ_SCHEMAS.
+  return ENTITY_REPOSITORY_READ_SCHEMAS[
+    entity as keyof typeof ENTITY_REPOSITORY_READ_SCHEMAS
+  ].schema.shape;
+}
+
 /** Repository read keys needed for a selection, when the entity's read schema covers all of them. */
 export function selectionReadFields(
   entity: string,
   action: "get" | "list",
   selection: ReadSelection,
 ): string[] | null {
-  if (!Object.hasOwn(ENTITY_REPOSITORY_READ_SCHEMAS, entity)) return null;
-  // SAFETY: Object.hasOwn proves entity is a declared key of ENTITY_REPOSITORY_READ_SCHEMAS.
-  const readSchema =
-    ENTITY_REPOSITORY_READ_SCHEMAS[
-      entity as keyof typeof ENTITY_REPOSITORY_READ_SCHEMAS
-    ].schema;
-  const declared = new Set(Object.keys(readSchema.shape));
+  const shape = repositoryReadShape(entity);
+  if (!shape) return null;
   const paths =
     selection.kind === "compact"
       ? selection.keys.map((key) => key.split("."))
@@ -370,30 +375,17 @@ export function selectionReadFields(
       }),
     ),
   ];
-  return keys.every((key) => declared.has(key)) ? keys : null;
-}
-
-/** List fields to read for a selection, when the progressive list reader can serve it. */
-export function selectionListFields(
-  entity: ListEntity,
-  selection: ReadSelection,
-): string[] | null {
-  return selectionReadFields(entity, "list", selection);
+  return keys.every((key) => Object.hasOwn(shape, key)) ? keys : null;
 }
 
 /** Repository read keys needed for a summary get/list, when the entity's read schema covers them. */
 export function summaryReadFields(
   entity: Parameters<typeof entitySummaryFields>[0],
 ): string[] | null {
-  if (!Object.hasOwn(ENTITY_REPOSITORY_READ_SCHEMAS, entity)) return null;
-  // SAFETY: Object.hasOwn proves entity is a declared key of ENTITY_REPOSITORY_READ_SCHEMAS.
-  const readSchema =
-    ENTITY_REPOSITORY_READ_SCHEMAS[
-      entity as keyof typeof ENTITY_REPOSITORY_READ_SCHEMAS
-    ].schema;
-  const declared = new Set(Object.keys(readSchema.shape));
+  const shape = repositoryReadShape(entity);
+  if (!shape) return null;
   const fields = entitySummaryFields(entity).filter((field) => field !== "id");
-  return fields.every((field) => declared.has(field)) ? fields : null;
+  return fields.every((field) => Object.hasOwn(shape, field)) ? fields : null;
 }
 
 /** A value in a projected read row: JSON plus the dates read schemas emit. */
@@ -413,12 +405,7 @@ type SelectedObject = { [key: string]: SelectedValue };
  * Avoids recursive `z.lazy` re-parsing and deep-cloning on every selected path.
  */
 export function isSelectableRow(value: unknown): value is SelectedObject {
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    value instanceof Date
-  )
+  if (value === null || typeof value !== "object" || Array.isArray(value))
     return false;
   const proto: unknown = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
@@ -433,7 +420,10 @@ function pick(value: SelectedValue, path: readonly string[]): SelectedValue {
   const [key, ...rest] = path;
   if (key === undefined) return value;
   if (Array.isArray(value))
-    return value.map((element) => pick(element, path) ?? {});
+    return value.map((element) => {
+      const selected = pick(element, path);
+      return selected === undefined ? {} : selected;
+    });
   if (value === null) return null;
   if (!isSelectableRow(value) || !Object.hasOwn(value, key)) return undefined;
   const selected = pick(value[key], rest);
@@ -446,18 +436,7 @@ function mergeSelection(
   right: SelectedValue,
 ): SelectedValue {
   if (Array.isArray(target) && Array.isArray(right)) {
-    const length = Math.max(target.length, right.length);
-    const merged: SelectedValue[] = [];
-    for (let i = 0; i < length; i++) {
-      merged.push(
-        i < target.length && i < right.length
-          ? mergeSelection(target[i], right[i])
-          : i < right.length
-            ? right[i]
-            : target[i],
-      );
-    }
-    return merged;
+    return target.map((entry, index) => mergeSelection(entry, right[index]));
   }
   if (!isSelectableRow(target) || !isSelectableRow(right)) return right;
   const merged: SelectedObject = { ...target };
@@ -531,6 +510,20 @@ function applyCompactNode(
   return output;
 }
 
+function selectExplicitPaths(
+  source: SelectedObject,
+  paths: readonly string[][],
+): SelectedObject {
+  const output: SelectedObject = Object.hasOwn(source, "id")
+    ? { id: source.id }
+    : {};
+  for (const path of paths) {
+    const selected = pick(source, path);
+    if (selected !== undefined) mergeIntoRoot(output, selected);
+  }
+  return output;
+}
+
 function selectItem(
   row: ListReadRow,
   selection: ReadSelection,
@@ -538,8 +531,8 @@ function selectItem(
 ): ListReadRow {
   // SAFETY: `row` was just validated by the published row schema + `listReadRowSchema`.
   const source = row as SelectedObject;
-  const output: SelectedObject = { id: row.id };
   if (selection.kind === "compact") {
+    const output: SelectedObject = { id: row.id };
     const root = rootCompactNode(published);
     for (const key of selection.keys) {
       const selected = pick(source, key.split("."));
@@ -550,12 +543,8 @@ function selectItem(
     // SAFETY: `output` starts with validated `id: string` and copies validated fields from `source`.
     return output as ListReadRow;
   }
-  for (const path of selection.paths) {
-    const selected = pick(source, path);
-    if (selected !== undefined) mergeIntoRoot(output, selected);
-  }
-  // SAFETY: `output` starts with validated `id: string` and copies validated fields from `source`.
-  return output as ListReadRow;
+  // SAFETY: `source` has validated own `id: string` and `selectExplicitPaths` copies validated fields.
+  return selectExplicitPaths(source, selection.paths) as ListReadRow;
 }
 
 const projectable = z
@@ -652,7 +641,7 @@ export function rowSelection(
 
 /**
  * One paged row narrowed to its selection: selected paths keep the row's
- * `id`; compact keeps what `compactValue` keeps, minus image payloads.
+ * `id`; compact applies the row schema’s compact selection without image payloads.
  */
 export function selectRow(
   source: SelectedObject,
@@ -666,12 +655,5 @@ export function selectRow(
       Object.entries(compact).filter(([key]) => !imagePayloadFields.has(key)),
     );
   }
-  const output: SelectedObject = Object.hasOwn(source, "id")
-    ? { id: source.id }
-    : {};
-  for (const path of selection.paths) {
-    const selected = pick(source, path);
-    if (selected !== undefined) mergeIntoRoot(output, selected);
-  }
-  return output;
+  return selectExplicitPaths(source, selection.paths);
 }

@@ -62,9 +62,7 @@ interface ComputedMcpCatalogs extends McpCatalogData {
 interface ResolveMcpCatalogsOptions {
   readonly cachePath?: string;
   readonly repoRoot?: string;
-  readonly webRoot?: string;
   readonly fresh?: boolean;
-  readonly metaFiles?: readonly string[];
   readonly compute?: () => Promise<ComputedMcpCatalogs>;
 }
 
@@ -108,15 +106,8 @@ export function collectTrackedCatalogFiles(
 ): string[] {
   const realRoot = existsSync(root) ? realpathSync(root) : path.resolve(root);
   const tracked = new Set<string>();
-  for (const id of loadedIds) {
+  for (const id of [...loadedIds, ...metaFiles]) {
     const normalized = normalizeRepoFile(realRoot, id);
-    if (normalized) tracked.add(normalized);
-  }
-  for (const meta of metaFiles) {
-    const normalized = normalizeRepoFile(
-      realRoot,
-      path.resolve(realRoot, meta),
-    );
     if (normalized) tracked.add(normalized);
   }
   return [...tracked].sort();
@@ -153,7 +144,6 @@ function readCachedCatalogs(
   root: string,
   metaFiles: readonly string[],
 ): (McpCatalogData & { fileCount: number }) | null {
-  if (!existsSync(cachePath)) return null;
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(readFileSync(cachePath, "utf8"));
@@ -212,16 +202,12 @@ function writeCachedCatalogs(
  * tracking every module in the graph. No HTTP listener, credentials, or
  * database are needed.
  */
-async function computeCatalogs(
-  root: string,
-  appRoot: string,
-  metaFiles: readonly string[],
-): Promise<ComputedMcpCatalogs> {
+async function computeCatalogs(): Promise<ComputedMcpCatalogs> {
   const loadedIds = new Set<string>();
   const outDir = mkdtempSync(path.join(tmpdir(), "cubby-mcp-catalogs-"));
   try {
     await build({
-      root: appRoot,
+      root: webRoot,
       configFile: false,
       envDir: false,
       logLevel: "silent",
@@ -271,7 +257,7 @@ async function computeCatalogs(
     return {
       listing: gzipSync(listing).toString("base64"),
       agent,
-      files: collectTrackedCatalogFiles(root, loadedIds, metaFiles),
+      files: [...loadedIds],
     };
   } finally {
     rmSync(outDir, { recursive: true, force: true, maxRetries: 5 });
@@ -286,13 +272,11 @@ export async function resolveMcpCatalogs(
   options: ResolveMcpCatalogsOptions = {},
 ): Promise<McpCatalogData & { cached: boolean; fileCount: number }> {
   const root = options.repoRoot ?? repoRoot;
-  const appRoot = options.webRoot ?? webRoot;
   const cachePath = options.cachePath ?? defaultCachePath;
   const fresh = options.fresh ?? Boolean(process.env.CUBBY_FRESH);
-  const metaFiles = options.metaFiles ?? META_INPUT_FILES;
 
   if (!fresh) {
-    const cached = readCachedCatalogs(cachePath, root, metaFiles);
+    const cached = readCachedCatalogs(cachePath, root, META_INPUT_FILES);
     if (cached) {
       return { ...cached, cached: true };
     }
@@ -300,16 +284,9 @@ export async function resolveMcpCatalogs(
 
   const computed = options.compute
     ? await options.compute()
-    : await computeCatalogs(root, appRoot, metaFiles);
-  const trackedFiles = collectTrackedCatalogFiles(
-    root,
-    computed.files,
-    metaFiles,
-  );
-  writeCachedCatalogs(cachePath, root, trackedFiles, {
-    listing: computed.listing,
-    agent: computed.agent,
-  });
+    : await computeCatalogs();
+  const trackedFiles = collectTrackedCatalogFiles(root, computed.files);
+  writeCachedCatalogs(cachePath, root, trackedFiles, computed);
   return {
     listing: computed.listing,
     agent: computed.agent,
@@ -339,10 +316,7 @@ function resolveMcpCatalogsInWorker(
     const worker = new Worker(workerScript, {
       workerData: { cubbyMcpCatalogsWorker: true, fresh },
     });
-    let settled = false;
     worker.on("message", (msg: WorkerResultMessage) => {
-      if (settled) return;
-      settled = true;
       if (msg.ok) {
         resolve(msg.result);
       } else {
@@ -352,13 +326,9 @@ function resolveMcpCatalogsInWorker(
       }
     });
     worker.on("error", (err: unknown) => {
-      if (settled) return;
-      settled = true;
       reject(err instanceof Error ? err : new Error(String(err)));
     });
     worker.on("exit", (code) => {
-      if (settled) return;
-      settled = true;
       reject(
         new Error(
           `[mcp-catalogs] worker exited unexpectedly with code ${code}`,
@@ -422,7 +392,7 @@ export function precomputeMcpCatalogs(): Plugin {
         }
       }
       // Run cache-miss / CUBBY_FRESH recomputation on a dedicated worker thread
-      // so createServer + ssrLoadModule overlaps with the client build and SSR
+      // so the catalog build overlaps with the client build and SSR
       // transform without contending for Vite's main-thread event loop.
       const resolved = await resolveMcpCatalogsInWorker(fresh);
       const elapsedMs = Math.round(performance.now() - started);
@@ -450,7 +420,6 @@ export function precomputeMcpCatalogs(): Plugin {
         id: /\/src\/server\/mcp\/(?:agent-tool-catalog\.compile|tools\/tool-list-data)\.ts$/,
       },
       async handler(id) {
-        if (this.environment.name !== "ssr") return;
         if (id.endsWith("/src/server/mcp/agent-tool-catalog.compile.ts")) {
           const { agent } = await loadCatalogs();
           return `export function compileAgentToolCatalog(){return JSON.parse(${JSON.stringify(agent)})}`;

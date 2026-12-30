@@ -107,8 +107,11 @@ export function QualityResult({
         ) : (
           <>
             {check.label}
-            {!aside && !mark && state ? ` · ${state}` : null}
-            <span className="sr-only"> · {check.stateLabel}</span>
+            {!aside && !mark && state ? (
+              ` · ${state}`
+            ) : (
+              <span className="sr-only"> · {check.stateLabel}</span>
+            )}
           </>
         )}
       </span>
@@ -145,25 +148,23 @@ function QualityCheckRows({
   if (!context || checks.length === 0) return null;
   return (
     <div className="min-w-0">
-      {checks.length > 0 ? (
-        <Ledger>
-          {checks.map((check) => (
-            <LedgerRow
-              key={check.check}
-              id={`${context.prefix}-${check.check}`}
-              tabIndex={-1}
-              className="outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <LedgerCell slot="group">
-                <div className="flex items-center justify-between gap-2">
-                  <QualityResult check={check} />
-                  <QualityWhy check={check} />
-                </div>
-              </LedgerCell>
-            </LedgerRow>
-          ))}
-        </Ledger>
-      ) : null}
+      <Ledger>
+        {checks.map((check) => (
+          <LedgerRow
+            key={check.check}
+            id={`${context.prefix}-${check.check}`}
+            tabIndex={-1}
+            className="outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <LedgerCell slot="group">
+              <div className="flex items-center justify-between gap-2">
+                <QualityResult check={check} />
+                <QualityWhy check={check} />
+              </div>
+            </LedgerCell>
+          </LedgerRow>
+        ))}
+      </Ledger>
     </div>
   );
 }
@@ -235,12 +236,9 @@ type RecordQualityProps = {
   quality?: DataQuality | null;
   resolution?: ReadableFieldEnvelope;
   /** Resolved check -> owning section id for this surface (from `ResolvedRecordPage.quality`). */
-  resolvedOwners?: Readonly<Record<string, string | null>>;
+  resolvedOwners: Readonly<Record<string, string | null>>;
   /** Sections on this surface that draw individual fact rows (`#prefix-field-<key>`). */
   fieldRowSections?: ReadonlySet<string>;
-  visibleFields?: readonly string[];
-  visibleSections?: readonly string[];
-  renderedSections?: readonly string[];
 };
 
 /** The record's quality read, for Needs you and the machinery column. */
@@ -307,9 +305,6 @@ function AssessedRecordQuality({
   resolution,
   resolvedOwners,
   fieldRowSections,
-  visibleFields,
-  visibleSections,
-  renderedSections,
 }: RecordQualityProps) {
   const prefix = useId();
   const { qualityValue, assessment } = useMemo(() => {
@@ -342,18 +337,8 @@ function AssessedRecordQuality({
       });
     }
     const placed = (check: RecordQualityCheck) => {
-      if (resolvedOwners !== undefined) {
-        const owner = resolvedOwners[check.check];
-        return owner !== undefined && owner !== null && owner !== PAGE_HEADER;
-      }
-      const placement = placementOf(check);
-      if (!placement) return false;
-      if ("field" in placement)
-        return !visibleFields || visibleFields.includes(placement.field);
-      return (
-        (!visibleSections || visibleSections.includes(placement.section)) &&
-        (!renderedSections || renderedSections.includes(placement.section))
-      );
+      const owner = resolvedOwners[check.check];
+      return owner !== undefined && owner !== null && owner !== PAGE_HEADER;
     };
     const checks = allChecks.filter(placed);
     // Diagnostics stay beside their evidence. Defects always require attention.
@@ -363,21 +348,16 @@ function AssessedRecordQuality({
     );
     const anchor = (check: RecordQualityCheck) => {
       const placement = placementOf(check);
-      if (resolvedOwners !== undefined) {
-        const owner = resolvedOwners[check.check];
-        if (
-          owner &&
-          placement &&
-          "field" in placement &&
-          fieldRowSections?.has(owner)
-        ) {
-          return `${prefix}-field-${placement.field}`;
-        }
-        return `${prefix}-${check.check}`;
+      const owner = resolvedOwners[check.check];
+      if (
+        owner &&
+        placement &&
+        "field" in placement &&
+        fieldRowSections?.has(owner)
+      ) {
+        return `${prefix}-field-${placement.field}`;
       }
-      return placement && "field" in placement && placed(check)
-        ? `${prefix}-field-${placement.field}`
-        : `${prefix}-${check.check}`;
+      return `${prefix}-${check.check}`;
     };
     return {
       qualityValue: {
@@ -409,9 +389,6 @@ function AssessedRecordQuality({
     resolution,
     resolvedOwners,
     fieldRowSections,
-    visibleFields,
-    visibleSections,
-    renderedSections,
   ]);
   return (
     <QualityContext value={qualityValue}>
@@ -420,10 +397,10 @@ function AssessedRecordQuality({
   );
 }
 
-function useQualityTally() {
+export function QualityTally() {
   const assessment = useContext(AssessmentContext);
   if (!assessment) return null;
-  return {
+  const tally = {
     label: assessment.status
       ? dataQualityStatusLabel(assessment.status)
       : "Waiting",
@@ -431,35 +408,27 @@ function useQualityTally() {
     gaps: assessment.unresolved.length,
     asking: assessment.attention.length > 0,
   };
-}
-
-export function QualityTally() {
-  const tally = useQualityTally();
-  const assessment = useContext(AssessmentContext);
-  if (!assessment || !tally) return null;
   const label = (
     <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5">
       {assessment.entity === "purchase" ? "Purchase quality" : "Quality"}
-      {tally && (
-        <span
-          className={cn(
-            "font-normal",
-            tally.asking ? "text-warning-ink" : "text-muted-foreground",
-          )}
-        >
-          {tally.quality && tally.quality.score !== null
-            ? `${tally.quality.score}/100 · ${tally.quality.passed} of ${tally.quality.passed + tally.quality.missing} · `
-            : tally.quality?.exempt
-              ? "All exempt · "
-              : null}
-          {tally.quality?.exempt ? `${tally.quality.exempt} exempt · ` : null}
-          {tally.quality?.status === "defect"
-            ? "Problem"
-            : tally.gaps
-              ? countLabel(tally.gaps, "gap")
-              : tally.label}
-        </span>
-      )}
+      <span
+        className={cn(
+          "font-normal",
+          tally.asking ? "text-warning-ink" : "text-muted-foreground",
+        )}
+      >
+        {tally.quality && tally.quality.score !== null
+          ? `${tally.quality.score}/100 · ${tally.quality.passed} of ${tally.quality.passed + tally.quality.missing} · `
+          : tally.quality?.exempt
+            ? "All exempt · "
+            : null}
+        {tally.quality?.exempt ? `${tally.quality.exempt} exempt · ` : null}
+        {tally.quality?.status === "defect"
+          ? "Problem"
+          : tally.gaps
+            ? countLabel(tally.gaps, "gap")
+            : tally.label}
+      </span>
       {tally.quality && tally.quality.score !== null ? (
         // The trigger already reads the score; the bar is a glance.
         <span aria-hidden className="inline-flex w-16 self-center">

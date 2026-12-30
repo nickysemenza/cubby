@@ -28,27 +28,7 @@ import {
   recordMailAttempt,
   releaseNonPendingMailAttempts,
 } from "./mail-attempts";
-
-const planNodeSchema = z.object({
-  "Node Type": z.string(),
-  "Relation Name": z.string().optional(),
-  "Index Name": z.string().optional(),
-  Plans: z.array(z.unknown()).optional(),
-});
-
-function collectPlanNodes(raw: unknown) {
-  const nodes: Array<z.infer<typeof planNodeSchema>> = [];
-  const visit = (value: unknown) => {
-    const node = planNodeSchema.parse(value);
-    nodes.push(node);
-    node.Plans?.forEach(visit);
-  };
-  const top = z
-    .array(z.object({ "QUERY PLAN": z.array(z.object({ Plan: z.unknown() })) }))
-    .parse(raw);
-  visit(top[0]!["QUERY PLAN"][0]!.Plan);
-  return nodes;
-}
+import { collectPlanNodes } from "./mail-plan.fixtures";
 
 describe("recordMailAttempt indexed RunOperation lookup", () => {
   const ctx = withTestDb();
@@ -138,88 +118,83 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
       .values({ ledgerPartyId: party.id, rawChecksum: checksum })
       .returning({ id: orderMail.id });
 
-    const [
-      deletedPriorRun,
-      activePriorRun,
-      sourceOnlyRun,
-      otherPartyRun,
-      currentRun,
-    ] = await insertEntityFixtures(ctx.db, run, "run", [
-      {
-        shortcode: generateShortcode("run"),
-        ledgerPartyId: party.id,
-        actorLedgerPartyShortcode: party.shortcode,
-        actorName: "Synthetic",
-        actorUserId: ctx.actor.userId,
-        actorEmail: "synthetic@example.test",
-        purpose: "mail_import",
-        coordinatorModel: coordinatorModelFor("mail_import"),
-        status: "failed",
-        trigger: "scheduled",
-        deletedAt: new Date("2026-11-01T00:00:00.000Z"),
-        // Intentionally omit `sources` to prove history lookup without input->'sources' still counts.
-        input: null,
-      },
-      {
-        shortcode: generateShortcode("run"),
-        ledgerPartyId: party.id,
-        actorLedgerPartyShortcode: party.shortcode,
-        actorName: "Synthetic",
-        actorUserId: ctx.actor.userId,
-        actorEmail: "synthetic@example.test",
-        purpose: "mail_import",
-        coordinatorModel: coordinatorModelFor("mail_import"),
-        status: "running",
-        trigger: "scheduled",
-        input: null,
-      },
-      {
-        shortcode: generateShortcode("run"),
-        ledgerPartyId: party.id,
-        actorLedgerPartyShortcode: party.shortcode,
-        actorName: "Synthetic",
-        actorUserId: ctx.actor.userId,
-        actorEmail: "synthetic@example.test",
-        purpose: "mail_import",
-        coordinatorModel: coordinatorModelFor("mail_import"),
-        status: "completed",
-        trigger: "scheduled",
-        input: {
-          kind: "mail_research",
-          sources: [{ orderMailId: om!.id, checksum }],
+    const [deletedPriorRun, activePriorRun, , otherPartyRun, currentRun] =
+      await insertEntityFixtures(ctx.db, run, "run", [
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
+          status: "failed",
+          trigger: "scheduled",
+          deletedAt: new Date("2026-11-01T00:00:00.000Z"),
+          // Intentionally omit `sources` to prove history lookup without input->'sources' still counts.
+          input: null,
         },
-      },
-      {
-        shortcode: generateShortcode("run"),
-        ledgerPartyId: otherParty.id,
-        actorLedgerPartyShortcode: otherParty.shortcode,
-        actorName: "Synthetic",
-        actorUserId: ctx.actor.userId,
-        actorEmail: "synthetic@example.test",
-        purpose: "mail_import",
-        coordinatorModel: coordinatorModelFor("mail_import"),
-        status: "running",
-        trigger: "scheduled",
-        input: null,
-      },
-      {
-        shortcode: generateShortcode("run"),
-        ledgerPartyId: party.id,
-        actorLedgerPartyShortcode: party.shortcode,
-        actorName: "Synthetic",
-        actorUserId: ctx.actor.userId,
-        actorEmail: "synthetic@example.test",
-        purpose: "mail_import",
-        coordinatorModel: coordinatorModelFor("mail_import"),
-        status: "running",
-        trigger: "scheduled",
-        dispatchEventId: "gen-current",
-        input: {
-          kind: "mail_research",
-          sources: [{ orderMailId: om!.id, checksum }],
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
+          status: "running",
+          trigger: "scheduled",
+          input: null,
         },
-      },
-    ]);
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
+          status: "completed",
+          trigger: "scheduled",
+          input: {
+            kind: "mail_research",
+            sources: [{ orderMailId: om!.id, checksum }],
+          },
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: otherParty.id,
+          actorLedgerPartyShortcode: otherParty.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
+          status: "running",
+          trigger: "scheduled",
+          input: null,
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
+          status: "running",
+          trigger: "scheduled",
+          dispatchEventId: "gen-current",
+          input: {
+            kind: "mail_research",
+            sources: [{ orderMailId: om!.id, checksum }],
+          },
+        },
+      ]);
 
     const source = {
       mailboxId: "syn-mailbox",
@@ -315,8 +290,6 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
         rejected: false,
       },
     });
-
-    expect(sourceOnlyRun).toBeDefined();
 
     await db.execute(sql`VACUUM ANALYZE "Run"`);
     await db.execute(sql`VACUUM ANALYZE "RunOperation"`);
@@ -606,6 +579,7 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
       arguments: { action: "prepare", input: { orders: [order] } },
       decisions,
     });
+    expect(await budget()).toMatchObject({ hasPendingCommit: false });
 
     const changed = await attempt(
       proposal({ products: [null] }, "SYN-201"),

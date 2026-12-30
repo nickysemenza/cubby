@@ -1,9 +1,6 @@
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { mealFoodEntryId, mealRecipeId } from "@cubby/schemas/identifiers";
-import type {
-  MealNutritionFood,
-  MealNutritionPerson,
-} from "@cubby/schemas/meal";
+import type { MealNutritionFood } from "@cubby/schemas/meal";
 import { buildNutrition, withMacros } from "@cubby/schemas/nutrition";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
@@ -36,45 +33,19 @@ function completeTotals(macros: {
   fat: number;
   fiber?: number;
 }) {
+  const byKey: Partial<Record<string, number>> = macros;
   return withMacros({
     cost: { status: "unavailable", reason: "empty" },
     nutrition: buildNutrition((key) => {
-      if (key === "kcal")
-        return {
-          status: "complete",
-          lower: macros.kcal,
-          upper: null,
-          coverage: { covered: 1, total: 1 },
-        };
-      if (key === "protein")
-        return {
-          status: "complete",
-          lower: macros.protein,
-          upper: null,
-          coverage: { covered: 1, total: 1 },
-        };
-      if (key === "carbs")
-        return {
-          status: "complete",
-          lower: macros.carbs,
-          upper: null,
-          coverage: { covered: 1, total: 1 },
-        };
-      if (key === "fat")
-        return {
-          status: "complete",
-          lower: macros.fat,
-          upper: null,
-          coverage: { covered: 1, total: 1 },
-        };
-      if (key === "fiber" && macros.fiber != null)
-        return {
-          status: "complete",
-          lower: macros.fiber,
-          upper: null,
-          coverage: { covered: 1, total: 1 },
-        };
-      return { status: "unavailable", reason: "no_data" };
+      const lower = byKey[key];
+      return lower != null
+        ? {
+            status: "complete",
+            lower,
+            upper: null,
+            coverage: { covered: 1, total: 1 },
+          }
+        : { status: "unavailable", reason: "no_data" };
     }),
   });
 }
@@ -163,18 +134,11 @@ describe("diary-model", () => {
       isEstimate: false,
     };
 
-    const person: MealNutritionPerson = {
-      eater: ALEX,
-      totals: loggedLunch.totals,
-      projectedTotals: loggedLunch.totals,
-      projectedHasEstimates: true,
-      nextTransitionAt: null,
-      hasEstimates: true,
-      meals: [],
-      foods: [loggedLunch, plannedDinner],
-    };
-
-    const budget = computeDiaryPersonBudget(person, ALEX, targets);
+    const budget = computeDiaryPersonBudget(
+      { foods: [loggedLunch, plannedDinner] },
+      ALEX,
+      targets,
+    );
 
     expect(budget.macros.kcal.actual).toMatchObject({
       status: "complete",

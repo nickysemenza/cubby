@@ -56,24 +56,40 @@ function makeSyntheticRow(
   };
 }
 
-it("keeps named evidence and choice icons visible in the decision inspector", async () => {
+async function setupCatalog(
+  rows: DecisionCatalogRow[],
+  coverage: DecisionCoverage[],
+  selected: string,
+) {
   await page.viewport(1366, 850);
   const harness = createBrowserTestHarness();
+  harness.queryClient.setDefaultOptions({
+    queries: { staleTime: Infinity, retry: false },
+  });
+  harness.queryClient.setQueryData(
+    ai.decisionCatalog.queryKey(undefined),
+    rows,
+  );
+  harness.queryClient.setQueryData(
+    ai.decisionCoverage.queryKey(undefined),
+    coverage,
+  );
   try {
-    const row = makeSyntheticRow();
-    harness.queryClient.setDefaultOptions({
-      queries: { staleTime: Infinity, retry: false },
-    });
-    harness.queryClient.setQueryData(ai.decisionCatalog.queryKey(undefined), [
-      row,
-    ]);
-    harness.queryClient.setQueryData(
-      ai.decisionCoverage.queryKey(undefined),
-      [],
+    const view = render(
+      <DecisionsCatalog selected={selected} onSelect={() => {}} />,
+      { wrapper: harness.wrapper },
     );
-    render(<DecisionsCatalog selected={row.key} onSelect={() => {}} />, {
-      wrapper: harness.wrapper,
-    });
+    return { ...view, dispose: harness.dispose };
+  } catch (error) {
+    harness.dispose();
+    throw error;
+  }
+}
+
+it("keeps named evidence and choice icons visible in the decision inspector", async () => {
+  const row = makeSyntheticRow();
+  const { dispose } = await setupCatalog([row], [], row.key);
+  try {
     await screen.findByText("Sales tax or other tax charges");
     const costIcon = '[data-basis-field="cost"] [data-attribute-icon="money"]';
     await waitFor(() => {
@@ -99,62 +115,42 @@ it("keeps named evidence and choice icons visible in the decision inspector", as
       }
     });
   } finally {
-    harness.dispose();
+    dispose();
   }
 });
 
 it("renders coverage percents with accessible counts, distinguishes null from 0, and explains stale prompt in the inspector", async () => {
-  await page.viewport(1366, 850);
-  const harness = createBrowserTestHarness();
+  const fieldRow = makeSyntheticRow();
+  const coverage: DecisionCoverage[] = [
+    {
+      key: fieldRow.key,
+      total: 100,
+      suggested: 80,
+      accepted: 0,
+      redundant: null,
+      stale: 12,
+      tbd: 15,
+      abstained: 5,
+      accuracy: null,
+    },
+  ];
+  const { dispose } = await setupCatalog([fieldRow], coverage, fieldRow.key);
   try {
-    const fieldRow = makeSyntheticRow();
-    const coverage: DecisionCoverage[] = [
-      {
-        key: fieldRow.key,
-        total: 100,
-        suggested: 80,
-        accepted: 0,
-        redundant: null,
-        stale: 12,
-        tbd: 15,
-        abstained: 5,
-        accuracy: null,
-      },
-    ];
-    harness.queryClient.setDefaultOptions({
-      queries: { staleTime: Infinity, retry: false },
-    });
-    harness.queryClient.setQueryData(ai.decisionCatalog.queryKey(undefined), [
-      fieldRow,
-    ]);
-    harness.queryClient.setQueryData(
-      ai.decisionCoverage.queryKey(undefined),
-      coverage,
-    );
-    render(<DecisionsCatalog selected={fieldRow.key} onSelect={() => {}} />, {
-      wrapper: harness.wrapper,
-    });
-
     const rowEl = (
       await screen.findByText("Line kind", { selector: "tr span" })
     ).closest("tr");
     expect(rowEl).not.toBeNull();
-    // Suggested 80% with accessible count/denominator.
     expect(within(rowEl!).getByText("80%")).toBeVisible();
     expect(within(rowEl!).getByText("(80 of 100)")).toBeInTheDocument();
-    // Accepted 0 is rendered as 0%, distinct from null (—).
     expect(within(rowEl!).getByText("0%")).toBeVisible();
     expect(within(rowEl!).getByText("(0 of 100)")).toBeInTheDocument();
-    // Redundant null is rendered as unavailable dash, not 0%.
     expect(
       within(rowEl!).getByText("Redundant unavailable"),
     ).toBeInTheDocument();
-    // Stale prompt column uses the renamed label and shows 12%.
     expect(
       screen.getByRole("columnheader", { name: /Stale prompt/i }),
     ).toBeInTheDocument();
     expect(within(rowEl!).getByText("12%")).toBeVisible();
-    // Unanswered column uses "No answer" instead of "TBD" and stays distinct from abstained.
     expect(
       screen.getByRole("columnheader", { name: /No answer/i }),
     ).toBeInTheDocument();
@@ -176,7 +172,6 @@ it("renders coverage percents with accessible counts, distinguishes null from 0,
       ),
     ).toBeInTheDocument();
 
-    // Inspector shows compact Coverage section with denominator and stale prompt caveat.
     const inspector = screen.getByRole("complementary", {
       name: "Decision detail",
     });
@@ -209,100 +204,86 @@ it("renders coverage percents with accessible counts, distinguishes null from 0,
       within(inspector).getByText(/does not detect evidence changes/i),
     ).toBeVisible();
   } finally {
-    harness.dispose();
+    dispose();
   }
 });
 
 it("omits coverage for nonfield decisions and sorts coverage columns numerically with unavailable last", async () => {
-  await page.viewport(1366, 850);
-  const harness = createBrowserTestHarness();
+  const low = makeSyntheticRow({
+    key: "expense.lowField",
+    field: "lowField",
+    label: "Alpha low",
+  });
+  const high = makeSyntheticRow({
+    key: "expense.highField",
+    field: "highField",
+    label: "Beta high",
+  });
+  const emptyPop = makeSyntheticRow({
+    key: "expense.emptyField",
+    field: "emptyField",
+    label: "Gamma empty",
+  });
+  const nonfield = makeSyntheticRow({
+    key: "feature.routing",
+    entity: null,
+    field: null,
+    label: "Delta routing",
+    feature: "feature.routing",
+  });
+  const coverage: DecisionCoverage[] = [
+    {
+      key: low.key,
+      total: 100,
+      suggested: 9,
+      accepted: 8,
+      redundant: 0,
+      stale: 5,
+      tbd: 91,
+      abstained: 0,
+      accuracy: null,
+    },
+    {
+      key: high.key,
+      total: 10,
+      suggested: 8,
+      accepted: 6,
+      redundant: 2,
+      stale: 0,
+      tbd: 2,
+      abstained: 0,
+      accuracy: null,
+    },
+    {
+      key: emptyPop.key,
+      total: 0,
+      suggested: 0,
+      accepted: 0,
+      redundant: 0,
+      stale: 0,
+      tbd: 0,
+      abstained: 0,
+      accuracy: null,
+    },
+    // Intentionally supplied for nonfield; UI must still ignore it.
+    {
+      key: nonfield.key,
+      total: 10,
+      suggested: 10,
+      accepted: 10,
+      redundant: 0,
+      stale: 0,
+      tbd: 0,
+      abstained: 0,
+      accuracy: null,
+    },
+  ];
+  const { dispose } = await setupCatalog(
+    [low, high, emptyPop, nonfield],
+    coverage,
+    nonfield.key,
+  );
   try {
-    const low = makeSyntheticRow({
-      key: "expense.lowField",
-      field: "lowField",
-      label: "Alpha low",
-    });
-    const high = makeSyntheticRow({
-      key: "expense.highField",
-      field: "highField",
-      label: "Beta high",
-    });
-    const emptyPop = makeSyntheticRow({
-      key: "expense.emptyField",
-      field: "emptyField",
-      label: "Gamma empty",
-    });
-    const nonfield = makeSyntheticRow({
-      key: "feature.routing",
-      entity: null,
-      field: null,
-      label: "Delta routing",
-      feature: "feature.routing",
-    });
-    const coverage: DecisionCoverage[] = [
-      {
-        key: low.key,
-        total: 100,
-        suggested: 25,
-        accepted: 10,
-        redundant: 0,
-        stale: 5,
-        tbd: 75,
-        abstained: 0,
-        accuracy: null,
-      },
-      {
-        key: high.key,
-        total: 50,
-        suggested: 45,
-        accepted: 40,
-        redundant: 2,
-        stale: 0,
-        tbd: 5,
-        abstained: 0,
-        accuracy: null,
-      },
-      {
-        key: emptyPop.key,
-        total: 0,
-        suggested: 0,
-        accepted: 0,
-        redundant: 0,
-        stale: 0,
-        tbd: 0,
-        abstained: 0,
-        accuracy: null,
-      },
-      // Intentionally supplied for nonfield; UI must still ignore it.
-      {
-        key: nonfield.key,
-        total: 10,
-        suggested: 10,
-        accepted: 10,
-        redundant: 0,
-        stale: 0,
-        tbd: 0,
-        abstained: 0,
-        accuracy: null,
-      },
-    ];
-    harness.queryClient.setDefaultOptions({
-      queries: { staleTime: Infinity, retry: false },
-    });
-    harness.queryClient.setQueryData(ai.decisionCatalog.queryKey(undefined), [
-      low,
-      high,
-      emptyPop,
-      nonfield,
-    ]);
-    harness.queryClient.setQueryData(
-      ai.decisionCoverage.queryKey(undefined),
-      coverage,
-    );
-    render(<DecisionsCatalog selected={nonfield.key} onSelect={() => {}} />, {
-      wrapper: harness.wrapper,
-    });
-
     const inspector = await screen.findByRole("complementary", {
       name: "Decision detail",
     });
@@ -333,74 +314,61 @@ it("omits coverage for nonfield decisions and sorts coverage columns numerically
       expect(order()).toEqual([low.label, high.label, emptyPop.label]),
     );
   } finally {
-    harness.dispose();
+    dispose();
   }
 });
 
 it("renders per-source suggestion accuracy and says none reviewed yet at zero", async () => {
-  await page.viewport(1366, 850);
-  const harness = createBrowserTestHarness();
+  const spendingRow = makeSyntheticRow({
+    key: "expense.spendingCategoryId",
+    entity: "expense",
+    field: "spendingCategoryId",
+    label: "Spending category",
+    feature: "expense.spendingCategoryId",
+  });
+  const zeroRow = makeSyntheticRow({
+    key: "expense.zeroAccuracy",
+    entity: "expense",
+    field: "zeroAccuracy",
+    label: "Zero accuracy",
+    feature: "expense.zeroAccuracy",
+  });
+  const coverage: DecisionCoverage[] = [
+    {
+      key: spendingRow.key,
+      total: 200,
+      suggested: 90,
+      accepted: null,
+      redundant: 0,
+      stale: 0,
+      tbd: 110,
+      abstained: 0,
+      accuracy: {
+        ai: { reviewed: 52, kept: 41 },
+        history: { reviewed: 20, kept: 18 },
+      },
+    },
+    {
+      key: zeroRow.key,
+      total: 50,
+      suggested: 10,
+      accepted: null,
+      redundant: null,
+      stale: 0,
+      tbd: 40,
+      abstained: 0,
+      accuracy: {
+        ai: { reviewed: 0, kept: 0 },
+        history: { reviewed: 0, kept: 0 },
+      },
+    },
+  ];
+  const { dispose, rerender } = await setupCatalog(
+    [spendingRow, zeroRow],
+    coverage,
+    spendingRow.key,
+  );
   try {
-    const spendingRow = makeSyntheticRow({
-      key: "expense.spendingCategoryId",
-      entity: "expense",
-      field: "spendingCategoryId",
-      label: "Spending category",
-      feature: "expense.spendingCategoryId",
-    });
-    const zeroRow = makeSyntheticRow({
-      key: "expense.zeroAccuracy",
-      entity: "expense",
-      field: "zeroAccuracy",
-      label: "Zero accuracy",
-      feature: "expense.zeroAccuracy",
-    });
-    const coverage: DecisionCoverage[] = [
-      {
-        key: spendingRow.key,
-        total: 200,
-        suggested: 90,
-        accepted: null,
-        redundant: 0,
-        stale: 0,
-        tbd: 110,
-        abstained: 0,
-        accuracy: {
-          ai: { reviewed: 52, kept: 41 },
-          history: { reviewed: 20, kept: 18 },
-        },
-      },
-      {
-        key: zeroRow.key,
-        total: 50,
-        suggested: 10,
-        accepted: null,
-        redundant: null,
-        stale: 0,
-        tbd: 40,
-        abstained: 0,
-        accuracy: {
-          ai: { reviewed: 0, kept: 0 },
-          history: { reviewed: 0, kept: 0 },
-        },
-      },
-    ];
-    harness.queryClient.setDefaultOptions({
-      queries: { staleTime: Infinity, retry: false },
-    });
-    harness.queryClient.setQueryData(ai.decisionCatalog.queryKey(undefined), [
-      spendingRow,
-      zeroRow,
-    ]);
-    harness.queryClient.setQueryData(
-      ai.decisionCoverage.queryKey(undefined),
-      coverage,
-    );
-    const { rerender } = render(
-      <DecisionsCatalog selected={spendingRow.key} onSelect={() => {}} />,
-      { wrapper: harness.wrapper },
-    );
-
     const spendingTr = (
       await screen.findByText("Spending category", { selector: "tr span" })
     ).closest("tr");
@@ -460,6 +428,6 @@ it("renders per-source suggestion accuracy and says none reviewed yet at zero", 
         .closest("section"),
     ).not.toHaveTextContent("0%");
   } finally {
-    harness.dispose();
+    dispose();
   }
 });

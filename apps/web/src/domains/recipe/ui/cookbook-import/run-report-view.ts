@@ -21,8 +21,6 @@ const chunkRow = z.object({
   status: z.string().optional(),
   final_model: z.string().nullish(),
   attempts: z.number().optional(),
-  recipes: z.number().optional(),
-  cached: z.boolean().optional(),
   // A flag is a tagged union in Rust; the tag is the part worth showing, and
   // the rest is carried along verbatim for the tooltip.
   flags: z.array(z.looseObject({ flag: z.string() })).default([]),
@@ -65,10 +63,7 @@ export type UnresolvedRefRow = z.output<typeof unresolvedRef>;
  * than sinking the panel: a stored report is whatever the crate wrote on the
  * day of the run, and one unreadable entry is no reason to show nothing.
  */
-const rows = <T>(
-  raw: CookbookRunReport["chunks"],
-  schema: ParseableSchema<T>,
-): T[] =>
+const rows = <T>(raw: readonly unknown[], schema: ParseableSchema<T>): T[] =>
   raw.flatMap((row) => {
     const parsed = schema.safeParse(row);
     return parsed.success ? [parsed.data] : [];
@@ -88,8 +83,9 @@ export const reportEscalation = (report: CookbookRunReport) => {
 export const reportUnresolvedRefs = (
   report: CookbookRunReport,
 ): UnresolvedRefRow[] => {
-  const parsed = z.array(unresolvedRef).safeParse(report.unresolved_refs);
-  return parsed.success ? parsed.data : [];
+  return Array.isArray(report.unresolved_refs)
+    ? rows(report.unresolved_refs, unresolvedRef)
+    : [];
 };
 
 /**

@@ -81,26 +81,24 @@ export async function verifyCubbyRequestState(
   return parsed.data;
 }
 
-const envelopeCapabilitiesSchema = z.looseObject({
-  [CLIENT_CAPABILITIES_META_KEY]: z
-    .looseObject({
-      elicitation: z.unknown().optional(),
-    })
-    .optional(),
-});
-
 const elicitationCapabilitySchema = z.looseObject({
   form: z.unknown().optional(),
   url: z.unknown().optional(),
 });
 
+const envelopeCapabilitiesSchema = z.looseObject({
+  [CLIENT_CAPABILITIES_META_KEY]: z
+    .looseObject({
+      elicitation: elicitationCapabilitySchema.optional(),
+    })
+    .optional(),
+});
+
 function readElicitationCapability(ctx: ServerContext) {
   const envelope = envelopeCapabilitiesSchema.safeParse(ctx.mcpReq.envelope);
-  if (!envelope.success) return undefined;
-  const rawElicitation =
-    envelope.data[CLIENT_CAPABILITIES_META_KEY]?.elicitation;
-  const parsed = elicitationCapabilitySchema.safeParse(rawElicitation);
-  return parsed.success ? parsed.data : undefined;
+  return envelope.success
+    ? envelope.data[CLIENT_CAPABILITIES_META_KEY]?.elicitation
+    : undefined;
 }
 
 /** True when the client declared form-mode elicitation in its 2026-07-28 request envelope. */
@@ -108,16 +106,7 @@ export function clientSupportsFormElicitation(ctx: ServerContext): boolean {
   const elicitation = readElicitationCapability(ctx);
   if (!elicitation) return false;
   // Per MCP spec, `elicitation: {}` (neither mode specified) defaults to form mode.
-  return (
-    elicitation.form !== undefined ||
-    (elicitation.form === undefined && elicitation.url === undefined)
-  );
-}
-
-/** True when the client declared URL-mode elicitation in its 2026-07-28 request envelope. */
-export function clientSupportsUrlElicitation(ctx: ServerContext): boolean {
-  const elicitation = readElicitationCapability(ctx);
-  return elicitation?.url !== undefined;
+  return elicitation.form !== undefined || elicitation.url === undefined;
 }
 
 const destructiveConfirmationSchema = z.object({
@@ -199,41 +188,4 @@ export async function checkDestructiveConfirmation(
       },
     }),
   };
-}
-
-/**
- * Capability-gated SEP-2322 MRTR URL Elicitation for out-of-band browser flows
- * (e.g. connecting a mailbox or completing vendor login in Cubby web).
- * Returns `undefined` when the client does not declare `elicitation.url`.
- */
-export async function buildUrlElicitation(
-  ctx: ServerContext,
-  options: {
-    operation: string;
-    target: string;
-    message: string;
-    url: string;
-  },
-): Promise<InputRequiredResult | undefined> {
-  if (!readDirectMemberPrincipal(ctx) || !clientSupportsUrlElicitation(ctx)) {
-    return undefined;
-  }
-  const minted = await getCubbyRequestStateCodec().mint(
-    {
-      v: 1,
-      kind: "url_action",
-      operation: options.operation,
-      target: options.target,
-    },
-    ctx,
-  );
-  return inputRequired({
-    requestState: minted,
-    inputRequests: {
-      action: inputRequired.elicitUrl({
-        message: options.message,
-        url: options.url,
-      }),
-    },
-  });
 }

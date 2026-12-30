@@ -12,8 +12,8 @@ const isQueryError = (value: unknown): value is DrizzleQueryError =>
  * A failed group is returned, not thrown, so it is reported here. A database
  * failure's message holds its SQL and parameters, which stay in the report.
  */
-export function photoReviewFailure<TError>(
-  error: TError,
+export function photoReviewFailure(
+  error: unknown,
   operation: "photoImport.candidates" | "photoImport.approveGroups",
 ): string {
   reportServerError(error, { operation });

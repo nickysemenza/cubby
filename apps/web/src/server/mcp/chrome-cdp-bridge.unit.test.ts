@@ -77,12 +77,6 @@ type FakeCdpHandler = (msg: {
 class FakeCdpWebSocket {
   readyState = 0;
   readonly listeners = new Map<string, Set<(event: unknown) => void>>();
-  readonly sent: Array<{
-    id: number;
-    method: string;
-    params?: Record<string, unknown>;
-    sessionId?: string;
-  }> = [];
 
   constructor(private readonly handler: FakeCdpHandler) {
     queueMicrotask(() => {
@@ -110,7 +104,6 @@ class FakeCdpWebSocket {
       params?: Record<string, unknown>;
       sessionId?: string;
     };
-    this.sent.push(msg);
     void Promise.resolve(this.handler(msg)).then((result) => {
       if (result === "__HANG__") return;
       if (result && typeof result === "object" && "__cdpError" in result) {
@@ -201,7 +194,7 @@ describe("chrome-cdp-bridge hardening", () => {
     ).toThrow(/symlink/u);
   });
 
-  it("enforces bounded CDP command timeouts without leaking pending requests", async () => {
+  it("enforces bounded CDP command timeouts", async () => {
     const socketPath = makeTempSocketPath("timeout.sock");
     const bridge = await createBridgeServer({
       socketPath,

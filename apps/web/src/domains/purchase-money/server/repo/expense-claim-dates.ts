@@ -34,7 +34,7 @@ export async function loadCreditClaimDates(
   if (creditIds.length === 0) return dates;
   const claims = await repositoryQueries(db)
     .select({
-      expenseId: ledgerSourceClaim.expenseId,
+      expenseId: sql<ExpenseId>`${ledgerSourceClaim.expenseId}`,
       occurredOn: claimOccurredOn,
     })
     .from(ledgerSourceClaim)
@@ -46,7 +46,7 @@ export async function loadCreditClaimDates(
       ),
     );
   for (const { expenseId, occurredOn } of claims) {
-    if (!expenseId || !occurredOn) continue;
+    if (!occurredOn) continue;
     const existing = dates.get(expenseId);
     if (existing) existing.push(occurredOn);
     else dates.set(expenseId, [occurredOn]);

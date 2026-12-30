@@ -202,6 +202,29 @@ describe("executeOperation", () => {
     expect(recordDatabaseWrite).toHaveBeenCalledOnce();
   });
 
+  it("refuses an invalid receipt key before starting a mutation", async () => {
+    const attempt = request();
+    attempt.headers.set("idempotency-key", "x".repeat(201));
+    const run = vi.fn(async () => ({ ok: true }));
+
+    await expect(
+      executeOperation({
+        operation: "entity.mutate",
+        type: "mutation",
+        input: {},
+        inputSchema: z.object({}),
+        outputSchema: z.object({ ok: z.boolean() }),
+        request: attempt,
+        run,
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { reason: "INVALID_INPUT" } });
+    expect(run).not.toHaveBeenCalled();
+    expect(recordDatabaseWrite).not.toHaveBeenCalled();
+    expect(attempt.principal.responseHeaders.has("cubby-operation-id")).toBe(
+      false,
+    );
+  });
+
   it("records a member session receipt only for a keyed write", async () => {
     const session = () =>
       browserPrincipal({
@@ -610,6 +633,7 @@ describe("executeOperation", () => {
 
   it("throws cancellation before and after execution", async () => {
     const before = new AbortController();
+    const run = vi.fn(async () => ({ ok: true }));
     before.abort(new DOMException("cancelled", "AbortError"));
     await expect(
       executeOperation({
@@ -619,9 +643,10 @@ describe("executeOperation", () => {
         inputSchema: z.object({}),
         outputSchema: z.object({ ok: z.boolean() }),
         request: request(before.signal),
-        run: async () => ({ ok: true }),
+        run,
       }),
     ).rejects.toMatchObject({ name: "AbortError" });
+    expect(run).not.toHaveBeenCalled();
 
     const after = new AbortController();
     await expect(
@@ -721,22 +746,26 @@ describe("executeOperation", () => {
     ).resolves.toMatchObject({ ok: false });
     expect(mutationRun).toHaveBeenCalledOnce();
 
-    const externalQueryRun = vi.fn(async () => {
-      throw poolSlotTimeout();
-    });
-    await expect(
-      executeOperation({
-        operation: "entity.list",
-        type: "query",
-        input: {},
-        inputSchema: z.object({}),
-        outputSchema: z.object({ ok: z.boolean() }),
-        external: true,
-        request: request(),
-        run: externalQueryRun,
-      }),
-    ).resolves.toMatchObject({ ok: false });
-    expect(externalQueryRun).toHaveBeenCalledOnce();
+    for (const workload of [
+      { external: true, request: request() },
+      { request: { ...request(), modelBacked: true } },
+    ]) {
+      const queryRun = vi.fn(async () => {
+        throw poolSlotTimeout();
+      });
+      await expect(
+        executeOperation({
+          operation: "entity.list",
+          type: "query",
+          input: {},
+          inputSchema: z.object({}),
+          outputSchema: z.object({ ok: z.boolean() }),
+          ...workload,
+          run: queryRun,
+        }),
+      ).resolves.toMatchObject({ ok: false });
+      expect(queryRun).toHaveBeenCalledOnce();
+    }
 
     const writeObservingQueryRun = vi.fn(async () => {
       observeDatabaseWriteStatement('INSERT INTO "Email" (id) VALUES ($1)');

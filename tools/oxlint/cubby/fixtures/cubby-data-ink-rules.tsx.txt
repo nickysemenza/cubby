@@ -45,7 +45,10 @@ export function BadCharts() {
 export const matrixBad = {
   getCell: (v: number) => formatCurrency(v),
 };
-export const matrixGood = {
+export const matrixUnsupportedOption = {
   getCell: (v: number) =>
     formatCurrency(v, 2, { showSymbol: false } as Record<string, unknown>),
+};
+export const matrixGood = {
+  getCell: (v: number) => formatCompactMatrixCurrency(v),
 };

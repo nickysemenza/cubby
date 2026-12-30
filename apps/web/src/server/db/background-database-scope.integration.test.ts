@@ -26,6 +26,25 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 const ctx = withTestDb();
 const backendRow = z.object({ pid: z.number().int() });
 
+const expectBackendsClosed = async (pids: readonly number[]) => {
+  // Client shutdown precedes PostgreSQL removing its backend from the activity view.
+  // One second is below the pool's ten-second idle timeout, so a missing close still fails.
+  await expect
+    .poll(
+      async () => {
+        const remaining = await getDb(ctx.db).execute<{ pid: number }>(
+          sql`SELECT pid FROM pg_stat_activity WHERE pid IN (${sql.join(
+            pids.map((pid) => sql`${pid}`),
+            sql`, `,
+          )})`,
+        );
+        return remaining.rows;
+      },
+      { timeout: 1000 },
+    )
+    .toEqual([]);
+};
+
 // Independent maintenance transactions share an invocation, never a commit.
 // One committing while another awaits work must not commit the latter's rows.
 it("isolates concurrent background transactions and their after-commit effects", async () => {
@@ -54,7 +73,10 @@ it("isolates concurrent background transactions and their after-commit effects",
       throw new Error("Synthetic transaction rollback");
     });
     // Attach rejection handling before releasing either transaction barrier.
-    const firstOutcome = first.catch((error: unknown) => error);
+    const firstOutcome = first.catch((error: unknown) => {
+      firstWritten.reject(error);
+      return error;
+    });
     await firstWritten.promise;
     try {
       await withTransactionDatabase(db, async (transactionDb) => {
@@ -82,22 +104,7 @@ it("isolates concurrent background transactions and their after-commit effects",
   );
   expect(rows.rows.map((row) => row.name)).toEqual(["kept-row"]);
   expect(published).toEqual(["committed"]);
-  // Client shutdown precedes PostgreSQL removing its backend from the activity view.
-  // One second is below the pool's ten-second idle timeout, so a missing close still fails.
-  await expect
-    .poll(
-      async () => {
-        const remaining = await getDb(ctx.db).execute<{ pid: number }>(
-          sql`SELECT pid FROM pg_stat_activity WHERE pid IN (${sql.join(
-            backendIds.map((pid) => sql`${pid}`),
-            sql`, `,
-          )})`,
-        );
-        return remaining.rows;
-      },
-      { timeout: 1000 },
-    )
-    .toEqual([]);
+  await expectBackendsClosed(backendIds);
 });
 
 // A rejected task must release its database resources before its caller retries.
@@ -112,17 +119,8 @@ it("closes background database connections when the invocation throws", async ()
       throw new Error("Synthetic invocation failure");
     }),
   ).rejects.toThrow("Synthetic invocation failure");
-  await expect
-    .poll(
-      async () => {
-        const remaining = await getDb(ctx.db).execute<{ pid: number }>(
-          sql`SELECT pid FROM pg_stat_activity WHERE pid = ${backendId}`,
-        );
-        return remaining.rows;
-      },
-      { timeout: 1000 },
-    )
-    .toEqual([]);
+  expect(backendId).toBeDefined();
+  await expectBackendsClosed([backendId!]);
 });
 
 // A continuation inherits its AsyncLocalStorage scope, but not a new lifetime.

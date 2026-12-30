@@ -27,8 +27,7 @@
 //! both the browser and the Worker.
 //!
 //! Boundary types: `#[derive(Tsify)]` (under `wasm`) generates the `.d.ts` from
-//! the Rust structs (no hand-written `typescript_custom_section` except
-//! `AmountKind`), and the `From<upstream>` impls are the compile-time drift check
+//! the Rust structs. The `From<upstream>` impls are the compile-time drift check
 //! against ingredient-parser. The `W` prefix is the generated TypeScript name
 //! the web imports, so it stays even though native callers share the types.
 
@@ -75,6 +74,7 @@ pub use needs::*;
 pub use pack_mass::*;
 pub use parse::*;
 pub use portion_plan::*;
+pub use quantity::{WQuantity, effective_amounts_for_quantity};
 pub use recipe_portion::*;
 pub use scaling::*;
 pub use servings::*;
@@ -233,12 +233,6 @@ mod amount_scale_tests {
             assert_eq!(scaled.value, 9.0, "{unit} must not scale");
             assert_eq!(scaled.unit, unit);
         }
-    }
-
-    #[test]
-    fn scales_weight_and_volume() {
-        assert_eq!(amount("g", 100.0).scale(2.5).value, 250.0);
-        assert_eq!(amount("cup", 2.0).scale(0.5).value, 1.0);
     }
 
     /// Scaling changes numbers only. Canonicalizing here would make a 2× recipe

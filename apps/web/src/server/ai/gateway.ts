@@ -129,10 +129,10 @@ const callMetadataSchema = aiGatewayMetadataSchema.omit({ environment: true });
  * than having it truncated or forwarded.
  */
 function outboundMetadata(metadata: GatewayMetadata): AiGatewayMetadata {
-  return aiGatewayMetadataSchema.parse({
+  return {
     ...callMetadataSchema.parse(metadata),
     environment: gatewayEnvironment(),
-  });
+  };
 }
 
 /** A pre-request admission refusal sent nothing; the Ask that waits on it re-queues. */

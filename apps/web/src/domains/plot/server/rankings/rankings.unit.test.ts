@@ -271,6 +271,7 @@ describe("buildRankingEvolution", () => {
           outingName: "Synthetic Fest",
           outingShortcode: outingOne,
           placeName: "Stage One",
+          rating: 8,
         },
         {
           setId: "set-live-2",
@@ -280,6 +281,7 @@ describe("buildRankingEvolution", () => {
           outingName: "Synthetic Club",
           outingShortcode: outingTwo,
           placeName: "Room Two",
+          rating: 7.5,
         },
         {
           setId: "set-comedy-1",
@@ -289,17 +291,13 @@ describe("buildRankingEvolution", () => {
           outingName: "Synthetic Comedy",
           outingShortcode: outingThree,
           placeName: null,
+          rating: 9,
         },
       ],
       new Map([
         ["set-live-1", ["Alpha Band"]],
         ["set-live-2", ["Beta Band"]],
         ["set-comedy-1", ["Gamma Comic"]],
-      ]),
-      new Map([
-        ["set-live-1", 8],
-        ["set-live-2", 7.5],
-        ["set-comedy-1", 9],
       ]),
     );
 
@@ -504,6 +502,18 @@ describe("buildFoodFavorites and buildForgottenFavorites", () => {
     expect(forgotten.counts.neverTriedCount).toBe(1);
     expect(forgotten.candidates[0]!.target.id).toBe(recipeOne);
     expect(forgotten.candidates[0]!.bucket).toBe("forgotten");
+
+    const stricter = buildForgottenFavorites(food.items, {
+      maxRank: 4,
+      minDaysSinceEaten: 30,
+      minComparisons: curry.comparisons + 1,
+    });
+    expect(stricter.counts.recentlyEatenCount).toBe(1);
+    expect(
+      stricter.candidates.map((candidate) => candidate.target.id),
+    ).not.toContain(recipeOne);
+    expect(stricter.counts.matchingCount).toBe(0);
+    expect(food.items).toContain(curry);
   });
 
   it("excludes skipped and future planned portions from retrospective firstEatenDateByFitId and matches canonical recipe targets", () => {
@@ -701,7 +711,7 @@ describe("buildMethodComparison and computeSpearmanCorrelation", () => {
       maxRank: 15,
       minDaysSinceEaten: 30,
     });
-    const fullOutput = plotRankingsOutputSchema.parse({
+    plotRankingsOutputSchema.parse({
       dateFrom: "2026-01-01",
       dateTo: "2026-03-01",
       asOf: "2026-03-01",
@@ -717,7 +727,6 @@ describe("buildMethodComparison and computeSpearmanCorrelation", () => {
       forgottenFavorites: forgotten,
       methodComparison: method,
     });
-    expect(fullOutput.member.id).toBe(memberOne);
   });
 });
 

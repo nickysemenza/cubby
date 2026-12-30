@@ -2,6 +2,7 @@ import {
   SHIPPED_PLOT_STARTERS,
   evaluatePlotFormula,
   validateFormulaRequest,
+  type PlotFormulaExpression,
   type PlotFormulaSeriesDescriptor,
   type PlotFormulaSourceSeries,
 } from "@cubby/schemas/plot";
@@ -106,6 +107,45 @@ describe("formula token compiler & catalog", () => {
   });
 
   it("round-trips every shipped formula starter through expressionToTokens -> compileTokensToExpression", () => {
+    const normalizeAst = (
+      expr: PlotFormulaExpression,
+      index = expr.nodes.length - 1,
+    ): unknown => {
+      const node = expr.nodes[index]!;
+      switch (node.op) {
+        case "ref":
+          return {
+            op: "ref",
+            requestId: node.requestId,
+            breakdownKey: node.breakdownKey ?? null,
+            groupPath: node.groupPath ?? null,
+          };
+        case "const":
+          return { op: "const", value: node.value };
+        case "add":
+        case "sub":
+        case "mul":
+        case "div":
+          return {
+            op: node.op,
+            left: normalizeAst(expr, node.left),
+            right: normalizeAst(expr, node.right),
+          };
+        case "ratio":
+          return {
+            op: "ratio",
+            mode: node.mode,
+            scale: node.scale,
+            numerator: normalizeAst(expr, node.numerator),
+            denominator: normalizeAst(expr, node.denominator),
+          };
+        default: {
+          const { input, ...rest } = node;
+          return { ...rest, input: normalizeAst(expr, input) };
+        }
+      }
+    };
+
     const formulaStarters = SHIPPED_PLOT_STARTERS.filter(
       (s) => s.formulas.length > 0,
     );
@@ -115,12 +155,57 @@ describe("formula token compiler & catalog", () => {
       for (const formula of starter.formulas) {
         const tokens = expressionToTokens(formula.expression);
         const recompiled = compileTokensToExpression(tokens);
-        expect(
-          recompiled.ok,
-          `starter ${starter.id} failed round-trip: ${!recompiled.ok ? recompiled.error : ""}`,
-        ).toBe(true);
+        if (!recompiled.ok) {
+          throw new Error(
+            `starter ${starter.id} failed round-trip: ${recompiled.error}`,
+          );
+        }
+        expect({
+          starter: starter.id,
+          formula: formula.id,
+          ast: normalizeAst(recompiled.expression),
+        }).toEqual({
+          starter: starter.id,
+          formula: formula.id,
+          ast: normalizeAst(formula.expression),
+        });
       }
     }
+
+    const nestedRatio: PlotFormulaExpression = {
+      nodes: [
+        { op: "ref", requestId: "credits" },
+        { op: "abs", input: 0 },
+        { op: "ref", requestId: "gross" },
+        { op: "const", value: 100 },
+        { op: "add", left: 2, right: 3 },
+        {
+          op: "ratio",
+          mode: "ratio_of_sums",
+          scale: "percent",
+          numerator: 1,
+          denominator: 4,
+        },
+        {
+          op: "rolling_mean",
+          input: 5,
+          window: 7,
+          requireCurrent: true,
+          minCoverage: 0.5,
+        },
+      ],
+    };
+    const recompiledNested = compileTokensToExpression(
+      expressionToTokens(nestedRatio),
+    );
+    if (!recompiledNested.ok) {
+      throw new Error(
+        `nested ratio failed round-trip: ${recompiledNested.error}`,
+      );
+    }
+    expect(normalizeAst(recompiledNested.expression)).toEqual(
+      normalizeAst(nestedRatio),
+    );
   });
 
   it("rejects incomplete or malformed token sequences with clear errors", () => {

@@ -1,5 +1,9 @@
 import type { PurchaseAgentConnectionStatus } from "@cubby/schemas/purchase-import-debug";
-import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueryClient,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
@@ -62,10 +66,15 @@ export function PurchaseImportAgentConnection({
 }
 
 function AgentAccess() {
-  const { data: access } = useSuspenseQuery(run.agentConnection.queryOptions());
+  const queryClient = useQueryClient();
+  const accessQuery = run.agentConnection.queryOptions();
+  const { data: access } = useSuspenseQuery(accessQuery);
   const disconnect = useMutation(
     run.disconnectAgent.mutationOptions({
-      onSuccess: () => toast.success("Import agent disconnected"),
+      onSuccess: (access) => {
+        queryClient.setQueryData(accessQuery.queryKey, access);
+        toast.success("Import agent disconnected");
+      },
     }),
   );
   return (

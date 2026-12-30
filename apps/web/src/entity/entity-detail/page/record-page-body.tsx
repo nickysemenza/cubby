@@ -788,8 +788,8 @@ function PageSheet<E extends GenericDetailEntity>({
 
   const tabs = buildRecordTabs(plan, fullViews, view);
 
-  const fine = useFineDesktop();
   const [hosted] = useState(isHosted);
+  const fine = useFineDesktop(hosted);
   const cursor = useRecordKeys(workspaceRef, owner && fine);
   const targets = useKeyTargets(workspaceRef);
   const titleGone = useTitleGone(titleRef, owner && !hosted);

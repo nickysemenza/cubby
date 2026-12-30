@@ -93,13 +93,13 @@ public enum SubjectLift {
         else {
             return LiftedImage(image: image, foundSubject: false, maskMetrics: nil)
         }
-        let metrics = computeMaskMetrics(observation: observation, handler: handler)
+        let combined = try observation.generateScaledMaskForImage(
+            forInstances: observation.allInstances, from: handler)
+        let metrics = computeMaskMetrics(combined: combined, observation: observation, handler: handler)
         if metrics?.rejectionReason != nil {
             return LiftedImage(image: image, foundSubject: true, maskMetrics: metrics)
         }
-        let mask = MattePlane(
-            try observation.generateScaledMaskForImage(
-                forInstances: observation.allInstances, from: handler))
+        let mask = MattePlane(combined)
         guard let subject = mask.bounds(above: 0.5) else {
             return LiftedImage(image: image, foundSubject: false, maskMetrics: metrics)
         }
@@ -131,12 +131,14 @@ public enum SubjectLift {
             * Double(width) / area.width
 
         try await SubjectSegmentation.prepare()
-        let masks = try await SubjectSegmentation.segment(source, vision: vision, maskCell: maskCell)
-        try Task.checkCancellation()
         let opaque = try context(width: width, height: height, alpha: .noneSkipLast)
         opaque.setFillColor(gray: 1, alpha: 1)
         opaque.fill(CGRect(x: 0, y: 0, width: width, height: height))
         opaque.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let frame = opaque.makeImage() else { throw ImageEncoding.Failure.cannotDraw }
+        let masks = try await SubjectSegmentation.segment(
+            source, frame: frame, vision: vision, maskCell: maskCell)
+        try Task.checkCancellation()
         let matte = SubjectMatte.refine(
             pixels: pixels(of: opaque), vision: vision, item: masks.item,
             surroundings: masks.surroundings, maskCell: maskCell)
@@ -200,34 +202,29 @@ public enum SubjectLift {
     }
 
     private static func computeMaskMetrics(
+        combined: CVPixelBuffer,
         observation: VNInstanceMaskObservation,
         handler: VNImageRequestHandler
     ) -> SubjectLiftMaskQuality? {
-        guard
-            let combined = try? observation.generateScaledMaskForImage(
-                forInstances: observation.allInstances, from: handler)
-        else { return nil }
         let combinedStats = sampleMaskBuffer(combined)
         guard combinedStats.totalSamples > 0 else { return nil }
         let foregroundShare = Double(combinedStats.foregroundSamples) / Double(combinedStats.totalSamples)
         let edgeContactShare =
-            combinedStats.edgeSamples > 0
-            ? Double(combinedStats.edgeForegroundSamples) / Double(combinedStats.edgeSamples)
-            : 0
+            Double(combinedStats.edgeForegroundSamples) / Double(combinedStats.edgeSamples)
         let instanceCount = observation.allInstances.count
         let dominantInstanceShare: Double
         if instanceCount <= 1 {
             dominantInstanceShare = 1.0
         } else {
             var maxInstanceForeground = 0
-            for index in observation.allInstances.prefix(16) {
-                if let single = try? observation.generateScaledMaskForImage(
-                    forInstances: IndexSet(integer: index), from: handler)
-                {
-                    let stats = sampleMaskBuffer(single)
-                    if stats.foregroundSamples > maxInstanceForeground {
-                        maxInstanceForeground = stats.foregroundSamples
-                    }
+            for index in observation.allInstances {
+                guard
+                    let single = try? observation.generateScaledMaskForImage(
+                        forInstances: IndexSet(integer: index), from: handler)
+                else { return nil }
+                let stats = sampleMaskBuffer(single)
+                if stats.foregroundSamples > maxInstanceForeground {
+                    maxInstanceForeground = stats.foregroundSamples
                 }
             }
             dominantInstanceShare =

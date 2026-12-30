@@ -39,6 +39,10 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
   );
   const [selected, setSelected] = useState<ExpenseId[]>([]);
   const data = details.data;
+  const recordedExpenses = data?.expenses.map((row, index) => ({
+    ...row,
+    label: `${index + 1}. ${row.title} · ${money(row.amount)}`,
+  }));
   const pending = preview.isPending || resolve.isPending;
   const review = preview.data;
   const error = details.error ?? preview.error ?? resolve.error;
@@ -51,11 +55,11 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
       cancelLabel="Close"
     >
       {error && <ErrorDisplay error={error} />}
-      {data && (
+      {data && recordedExpenses && (
         <>
           <fieldset disabled={pending}>
             <legend>Recorded Expenses to replace</legend>
-            {data.expenses.map((row) => (
+            {recordedExpenses.map((row) => (
               <Row key={row.id} align="center" gap="sm" wrap>
                 <label className="inline-flex items-center gap-1.5">
                   <input
@@ -78,15 +82,14 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
                         );
                     }}
                   />
-                  <span>
-                    {row.title} · {money(row.amount)}
-                  </span>
+                  <span>{row.label}</span>
                 </label>
-                {row.productId ? (
-                  <RecordPillHost host="prose">
+                <RecordPillHost host="prose">
+                  <EntityRefLink entity="expense" id={row.id} />
+                  {row.productId ? (
                     <EntityRefLink entity="product" id={row.productId} />
-                  </RecordPillHost>
-                ) : null}
+                  ) : null}
+                </RecordPillHost>
               </Row>
             ))}
           </fieldset>
@@ -112,11 +115,11 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
                         ?.id,
                     });
                   }}
-                  options={data.expenses
+                  options={recordedExpenses
                     .filter((row) => selected.includes(row.id))
                     .map((row) => ({
                       value: row.id,
-                      label: `${row.title} · ${money(row.amount)} · ${row.id}`,
+                      label: row.label,
                     }))}
                 />
               </label>

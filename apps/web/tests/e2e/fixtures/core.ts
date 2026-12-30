@@ -21,17 +21,12 @@ export const fixtureUserId: typeof Runtime.fixtureUserId = async (...args) =>
 export const createEvidenceHarnessContext: typeof Runtime.createEvidenceHarnessContext =
   async (...args) =>
     (await loadRuntime()).createEvidenceHarnessContext(...args);
-export const createFixture: typeof Runtime.createFixture = async (...args) =>
-  (await loadRuntime()).createFixture(...args);
 export const fixtureKernelContext: typeof Runtime.fixtureKernelContext = async (
   ...args
 ) => (await loadRuntime()).fixtureKernelContext(...args);
 export const createEntityFixture: typeof Runtime.createEntityFixture = async (
   ...args
 ) => (await loadRuntime()).createEntityFixture(...args);
-export const createEntityFixtures: typeof Runtime.createEntityFixtures = async (
-  ...args
-) => (await loadRuntime()).createEntityFixtures(...args);
 export const createFixtureGraph: typeof Runtime.createFixtureGraph = async (
   ...args
 ) => (await loadRuntime()).createFixtureGraph(...args);

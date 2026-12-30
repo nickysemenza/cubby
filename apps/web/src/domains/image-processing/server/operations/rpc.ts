@@ -25,7 +25,7 @@ export interface ImageProcessingCompanionRpc {
    * subscriber. Returns how many companion subscribers were reached.
    */
   ring(kind?: CompanionWorkKind): Promise<number>;
-  /** `ring` without ringing: the next pull for `kind` reads PostgreSQL. */
+  /** Read the device and drain caches to decide if this pull needs PostgreSQL. */
   checkIdlePull(input: {
     installationId: string;
     fingerprint: string;
@@ -40,7 +40,6 @@ export interface ImageProcessingCompanionRpc {
     deviceInstallId: string;
     fingerprint: string;
     remotePaused: boolean;
-    automaticWork: boolean;
     deviceGeneration: number;
     nowMs?: number;
   }): Promise<void>;

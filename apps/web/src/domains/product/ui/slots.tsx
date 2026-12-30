@@ -21,6 +21,18 @@ import { Stack } from "~/ui/surfaces/stack";
 import { LabelNutritionReview } from "./label-nutrition-review";
 import { productConversionDifferences } from "./product-conversion-differences";
 
+function productUnitMappings(
+  product: Parameters<DetailSlotComponent<"product">>[0]["record"],
+  food: ReturnType<typeof fieldValueOf<typeof product.fields.food>>,
+  price: ReturnType<typeof fieldValueOf<typeof product.fields.price>>,
+) {
+  return getAllUnitMappingsFromProduct({
+    ...product,
+    food,
+    price,
+  });
+}
+
 /**
  * Nutrition: a package-label override (`labelNutrition`) leads and takes
  * precedence over a linked USDA food's nutrients (matching costing precedence
@@ -37,11 +49,7 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
 
   const mappings = useMemo(
     () =>
-      getAllUnitMappingsFromProduct({
-        ...product,
-        food: effectiveProductFood,
-        price: effectiveProductPrice,
-      }),
+      productUnitMappings(product, effectiveProductFood, effectiveProductPrice),
     [product, effectiveProductFood, effectiveProductPrice],
   );
   const labelNutrition: ProductLabelNutrition | null = product.labelNutrition;
@@ -117,12 +125,9 @@ export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
   record: product,
 }) => {
   const food = fieldValueOf(product.fields.food);
+  const price = fieldValueOf(product.fields.price);
   const { mappings, differences } = useMemo(() => {
-    const mappings = getAllUnitMappingsFromProduct({
-      ...product,
-      food,
-      price: fieldValueOf(product.fields.price),
-    });
+    const mappings = productUnitMappings(product, food, price);
     return {
       mappings,
       differences: productConversionDifferences(
@@ -131,7 +136,7 @@ export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
         food,
       ),
     };
-  }, [product, food]);
+  }, [product, food, price]);
   const feature = fieldValueOf(product.fields.categoryFeature);
   const isNonFood = feature !== null && feature !== "food";
   if (isNonFood && mappings.length === 0)

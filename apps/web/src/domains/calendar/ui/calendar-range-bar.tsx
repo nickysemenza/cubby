@@ -16,12 +16,20 @@ import { Button } from "~/ui/primitives/button";
 import type { CalendarDayRange } from "./calendar-day-interaction";
 import { householdCalendarDate } from "./calendar-period";
 
-/** Every plain date from `start` to `end`, inclusive. */
-export function calendarRangeDays({ start, end }: CalendarDayRange): string[] {
+/** Every plain date from `start`, up to the exclusive end. */
+export function calendarDaysBetween(
+  start: string,
+  endExclusive: string,
+): string[] {
   const days: string[] = [];
-  for (let day = start; day <= end; day = shiftPlainDate(day, 1))
+  for (let day = start; day < endExclusive; day = shiftPlainDate(day, 1))
     days.push(day);
   return days;
+}
+
+/** Every plain date from `start` to `end`, inclusive. */
+export function calendarRangeDays({ start, end }: CalendarDayRange): string[] {
+  return calendarDaysBetween(start, shiftPlainDate(end, 1));
 }
 
 /**
@@ -39,7 +47,7 @@ export function calendarRangeLabel({ start, end }: CalendarDayRange): string {
 /**
  * The selected days' totals from the server's day figures (a rich summary or
  * a compact overview day): how many days, what was spent and planned, the
- * meals logged on days up to today, and how many tasks are done.
+ * meals logged on days up to today, and days that show completed tasks.
  */
 export function calendarRangeSummary(
   range: CalendarDayRange,
@@ -59,10 +67,15 @@ export function calendarRangeSummary(
     parts.push(`${formatCurrency(total.actualSpend)} spent`);
   if (total.plannedSpend)
     parts.push(`${formatCurrency(total.plannedSpend)} planned`);
-  // Meals are logged, not known to be cooked: say what the record holds.
+  // A spanning task contributes to each day it covers.
+  const daysWithCompletedTasks = held(days).filter(
+    ({ taskCount, openTaskCount }) => taskCount > openTaskCount,
+  ).length;
   parts.push(
     `${countLabel(logged.mealCount, "meal")} logged`,
-    `${countLabel(total.taskCount - total.openTaskCount, "task")} done`,
+    daysWithCompletedTasks > 0
+      ? `Completed tasks shown on ${countLabel(daysWithCompletedTasks, "day")}`
+      : "No completed tasks shown",
   );
   return parts.join(" · ");
 }

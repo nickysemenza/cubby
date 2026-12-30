@@ -213,13 +213,13 @@ public final class GenericEntityEditModel {
         guard let field = descriptor.field(key),
             let action = resolutionForEditor(field)?.actions(field: field).first(where: { $0.kind == kind })
         else { return false }
-        return stageResolutionPayload(action.payload)
+        return stage(action.payload)
     }
 
     @discardableResult
     public func stageResolutionNone(_ key: String) -> Bool {
         guard let payload = descriptor.field(key)?.resolution?.none else { return false }
-        return stageResolutionPayload(payload)
+        return stage(payload)
     }
 
     /// A manual reference choice replaces any staged reset with the declaration's explicit intent.
@@ -229,10 +229,6 @@ public final class GenericEntityEditModel {
         var payload = field.resolution?.none ?? [:]
         payload[key] = value
         return stage(payload)
-    }
-
-    private func stageResolutionPayload(_ payload: [String: JSONValue]) -> Bool {
-        stage(payload)
     }
 
     /// Stages values a detail action derived (a detected nutrition panel, a resolution reset) as
@@ -305,8 +301,9 @@ public final class GenericEntityEditModel {
     /// The draft as sent: a structured field's value is shaped by its `ValueSchema` (unfilled
     /// optional text left out), every other field as drafted.
     private func wireDraft() -> [String: JSONValue] {
-        draft.reduce(into: [:]) { wire, entry in
-            if descriptor.field(entry.key)?.applicabilityRefusal(in: applicabilityRecord) != nil { return }
+        let record = applicabilityRecord
+        return draft.reduce(into: [:]) { wire, entry in
+            if descriptor.field(entry.key)?.applicabilityRefusal(in: record) != nil { return }
             if let state = CollectionEdit.decode(entry.value), let field = descriptor.field(entry.key),
                 let collection = field.collection
             {
@@ -361,10 +358,14 @@ public final class GenericEntityEditModel {
     }
 
     public var dateRangeErrors: [String: String] {
-        var errors: [String: String] = [:]
         // Retained stored bounds may need correction, but an unrelated patch
         // must not be blocked by a value it does not write.
         let supplied = isCreate ? draft : ((try? patch().values) ?? [:])
+        return dateRangeErrors(for: supplied)
+    }
+
+    private func dateRangeErrors(for supplied: [String: JSONValue]) -> [String: String] {
+        var errors: [String: String] = [:]
         for field in visibleFields where field.kind == .dateRange {
             guard let value = supplied[field.key], value != .null else { continue }
             let start = value["start"]?.stringValue
@@ -383,15 +384,16 @@ public final class GenericEntityEditModel {
     }
 
     public var canSave: Bool {
-        guard !isSaving, !isLoading, dateRangeErrors.isEmpty else { return false }
+        guard !isSaving, !isLoading else { return false }
         switch mode {
         case .create:
-            return missingRequiredKeys.isEmpty
+            return dateRangeErrors(for: draft).isEmpty && missingRequiredKeys.isEmpty
         case .update:
             guard original != nil, loadError == nil else { return false }
-            if hasImageChanges { return true }
             do {
-                return try !patch().isEmpty
+                let currentPatch = try patch()
+                guard dateRangeErrors(for: currentPatch.values).isEmpty else { return false }
+                return hasImageChanges || !currentPatch.isEmpty
             } catch {
                 return true
             }
@@ -406,17 +408,18 @@ public final class GenericEntityEditModel {
     public func save() async -> Bool {
         guard !isSaving else { return false }
         isSaving = true
-        fieldErrors = dateRangeErrors
-        guard fieldErrors.isEmpty else {
-            isSaving = false
-            return false
-        }
+        fieldErrors = [:]
         nestedErrors = [:]
         bannerError = nil
         defer { isSaving = false }
         do {
             switch mode {
             case .create:
+                let rangeErrors = dateRangeErrors(for: draft)
+                guard rangeErrors.isEmpty else {
+                    fieldErrors = rangeErrors
+                    return false
+                }
                 for field in visibleFields {
                     if let collection = field.collection, let state = CollectionEdit.decode(draft[field.key])
                     {
@@ -425,7 +428,13 @@ public final class GenericEntityEditModel {
                 }
                 savedID = try await client.create(descriptor, body: createBody())
             case .update(let id):
-                try await client.update(descriptor, id: id, patch: try patch())
+                let currentPatch = try patch()
+                let rangeErrors = dateRangeErrors(for: currentPatch.values)
+                guard rangeErrors.isEmpty else {
+                    fieldErrors = rangeErrors
+                    return false
+                }
+                try await client.update(descriptor, id: id, patch: currentPatch)
                 savedID = id
             }
             return true

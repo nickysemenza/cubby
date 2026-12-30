@@ -7,6 +7,7 @@ import type { EditInventoryShelfInput } from "@cubby/schemas/inventory-shelf";
 import type { InventoryTagGroup } from "@cubby/schemas/inventory-tags";
 import { testUserId } from "@cubby/schemas/testing";
 import { and, eq } from "drizzle-orm";
+import { taxonomyId } from "tooling/test/product-category-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -21,7 +22,6 @@ import {
   expense,
   inventoryEntry,
   product,
-  productCategory,
   task,
   user,
 } from "~/server/db/schema";
@@ -60,20 +60,9 @@ describe("Inventory shelf writes", () => {
       kind: "member",
       userId: ctx.actor.userId,
     });
-    const [apparel] = await getDb(ctx.db)
-      .select({ id: productCategory.id })
-      .from(productCategory)
-      .where(
-        and(
-          eq(productCategory.feature, "apparel"),
-          notDeleted(productCategory),
-        ),
-      );
-    if (!apparel)
-      throw new Error("No Apparel category in the fixture database.");
     const category = await insertFieldsFixture(ctx.db, "productCategory", {
       name: isApparel ? "Synthetic Apparel" : "Synthetic Collection",
-      parentId: isApparel ? apparel.id : null,
+      parentId: isApparel ? taxonomyId("apparel") : null,
     });
     const variant = await insertFieldsFixture(ctx.db, "product", {
       name: isApparel ? "Synthetic Pullover" : "Synthetic Supply",

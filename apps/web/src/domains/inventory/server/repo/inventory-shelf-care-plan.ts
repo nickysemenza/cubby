@@ -39,8 +39,6 @@ function assertStockQuantity(quantity: number) {
 export const isPieceStock = (quantity: number, unit: string) =>
   unit === "each" && Number.isSafeInteger(quantity);
 
-const groupKey = (tags: string[]) => JSON.stringify(tags);
-
 export const compareInventoryTags = (left: string, right: string) =>
   left < right ? -1 : Number(left > right);
 
@@ -58,7 +56,7 @@ function canonicalInventoryTagGroups(
         "Each stock tag group needs tags and a positive quantity.",
       );
     }
-    const key = groupKey(normalized);
+    const key = JSON.stringify(normalized);
     const existing = grouped.get(key);
     if (existing)
       existing.quantity = sumStockQuantities(existing.quantity, quantity);

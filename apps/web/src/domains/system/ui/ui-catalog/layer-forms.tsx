@@ -125,6 +125,7 @@ function PickerVisualSpecimen() {
 
 function NumberInputSpecimen() {
   const [value, setValue] = useState<number | null>(3);
+  const [price, setPrice] = useState<number | null>(18.49);
   return (
     <Demo label="Default, stepper and small">
       <NumberInput
@@ -144,8 +145,8 @@ function NumberInputSpecimen() {
       <NumberInput
         aria-label="Price"
         size="sm"
-        value={18.49}
-        onValueChange={() => {}}
+        value={price}
+        onValueChange={setPrice}
         format={{ style: "currency", currency: "USD" }}
         className="w-28"
       />

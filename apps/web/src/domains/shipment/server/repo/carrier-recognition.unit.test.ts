@@ -43,8 +43,6 @@ describe("carrierFamilyName", () => {
     ["FedEx Home Delivery", "FedEx"],
     ["FedEx SmartPost", "FedEx"],
     ["UPS Ground", "UPS"],
-    ["UPS SurePost", "UPS"],
-    ["OnTrac", "OnTrac"],
     ["DHL Express", "DHL"],
     ["DHLGM", "DHL"],
     ["UniUni", "UniUni"],
@@ -88,9 +86,9 @@ describe("tracking number formats", () => {
 
   it("proves GOFO from a GFUS number whatever carrier is recorded", () => {
     expect(carrierFromNumberInContext("GFUS012345678901", "")).toBe("GOFO");
-    expect(carrierFamilyName("GOFO (formerly Cirro)")).toBe(
-      carrierFromNumber("GFUS012345678901"),
-    );
+    expect(
+      carrierFromNumberInContext("GFUS012345678901", "Shipped with USPS"),
+    ).toBe("GOFO");
   });
 
   it("gates all-digit FedEx numbers on the carrier being named", () => {

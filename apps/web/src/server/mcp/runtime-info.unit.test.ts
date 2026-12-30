@@ -1,9 +1,9 @@
 import { runtimeInfoSchema } from "@cubby/schemas/maintenance";
-import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterEach, expect, it } from "vite-plus/test";
 
 import { getRuntimeInfo, setCfEnv } from "~/server/cf-env";
+import { withTestClient } from "~/server/testing/mcp-test-utils";
 
 import { createMcpServer } from "./server";
 
@@ -91,19 +91,12 @@ it("falls back to the Node runtime outside a Worker", () => {
 });
 
 async function serverVersion() {
-  const [clientTransport, serverTransport] =
-    InMemoryTransport.createLinkedPair();
-  const server = createMcpServer();
-  const client = new Client({ name: "runtime-info-test", version: "1.0.0" });
-  await Promise.all([
-    server.connect(serverTransport),
-    client.connect(clientTransport),
-  ]);
-  try {
-    return client.getServerVersion()?.version;
-  } finally {
-    await Promise.allSettled([client.close(), server.close()]);
-  }
+  return withTestClient(
+    createMcpServer(),
+    {},
+    {},
+    async (client) => client.getServerVersion()?.version,
+  );
 }
 
 it("reports the deployed commit in production and marks other environments dev", async () => {

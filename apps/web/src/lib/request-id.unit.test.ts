@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   fetchWithRequestDiagnostics,
   getBrowserRequestDiagnostics,
-  REQUEST_ID_HEADER,
 } from "./request-id";
 
 describe("request correlation header", () => {
@@ -38,9 +37,6 @@ describe("request correlation header", () => {
   });
 
   afterEach(() => vi.unstubAllGlobals());
-  it("uses a neutral request-id header", () => {
-    expect(REQUEST_ID_HEADER).toBe("x-request-id");
-  });
 
   // Edge failures can bypass the application entirely; preserve the evidence
   // rather than inventing an application error or dropping the response body.

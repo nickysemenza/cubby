@@ -80,8 +80,7 @@ describe("inventory ownership through product and ledger-party merges", () => {
           eq(inventoryEntry.productId, productId),
           notDeleted(inventoryEntry),
         ),
-      )
-      .orderBy(inventoryEntry.id);
+      );
 
   it("folds product inventory only when location, placement, and raw owner are compatible", async () => {
     const [owner, { keeper, loser, location }] = await Promise.all([

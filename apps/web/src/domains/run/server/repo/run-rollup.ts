@@ -16,7 +16,7 @@ import {
   PREPARED_IMPORT_WAIT,
   fundingWaitUntilSql,
 } from "~/domains/run/server/repo/run-execution";
-import { shopRateLimitWaitSql } from "~/domains/run/server/repo/run-health";
+import { shopRateLimitWaitSql } from "~/domains/run/server/repo/run-timing";
 import {
   memberStoppedRunPredicate,
   retiredRunPredicate,
@@ -90,20 +90,11 @@ const recentDescriptionWork = (cutoff: Date) => {
     .exists();
 };
 
-/**
- * A Run whose heartbeat went quiet while running. Ask-era predicates are gone
- * (ADR 0036); callers may still pass extra stuck/active facts.
- */
+/** A Run whose heartbeat went quiet while running. */
 export function runStalledSql({
   now = new Date(Math.floor(Date.now() / 60_000) * 60_000),
-  hasStuckAsk = sql<boolean>`false`,
-  hasActiveNonStuckAsk = sql<boolean>`false`,
 }: {
   now?: Date;
-  /** Kept for population reads; Run rows alone decide staleness now. */
-  population?: boolean;
-  hasStuckAsk?: SQL<boolean>;
-  hasActiveNonStuckAsk?: SQL<boolean>;
 } = {}): SQL<boolean> {
   const cutoff = new Date(now.getTime() - STALE_RUN_GRACE_MS);
   const morning = householdDateTime(
@@ -119,11 +110,10 @@ export function runStalledSql({
   const staleRunning = sql`(${outer(run.status)} = ${runStatus.enum.running}
     AND (${automaticHadTime} OR NOT ${outer(run.routine)})
     AND coalesce(${outer(run.heartbeatAt)}, ${outer(run.updatedAt)}) <= ${cutoff.toISOString()}::timestamp
-    AND NOT ${hasActiveNonStuckAsk}
     AND NOT (${shopRetryPending})
     AND NOT (${outer(run.purpose)} = ${runPurpose.enum.photo_inventory} AND ${recentDescriptionWork(cutoff)}))`;
 
-  return sql<boolean>`(${run.purpose} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND (${hasStuckAsk} OR ${staleRunning}))`;
+  return sql<boolean>`(${run.purpose} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND ${staleRunning})`;
 }
 
 export type RunRollup = {
@@ -167,6 +157,16 @@ export async function readRunRollups(
       WHERE s."runId" = ANY(${textArrayParam(ids)}::uuid[])
         AND s.state IN (${runStepState.enum.running}, ${runStepState.enum.waiting})`),
   ]);
+  const stepCountsByRun = new Map<
+    string,
+    Partial<Record<WorkWaitingOnReason, number>>
+  >();
+  for (const step of steps.rows) {
+    const counts = stepCountsByRun.get(step.runId) ?? {};
+    const reason = step.state === runStepState.enum.running ? "leased" : "due";
+    counts[reason] = (counts[reason] ?? 0) + 1;
+    stepCountsByRun.set(step.runId, counts);
+  }
   return owners.map((owner) => {
     if (owner.shopRetryAt) {
       return {
@@ -186,15 +186,9 @@ export async function readRunRollups(
         },
       };
     }
-    const counts: Partial<Record<WorkWaitingOnReason, number>> = {};
+    const counts = stepCountsByRun.get(owner.id) ?? {};
     if (owner.status === "running" && !owner.stalled) {
-      counts.leased = 1;
-    }
-    for (const step of steps.rows) {
-      if (step.runId !== owner.id) continue;
-      const reason =
-        step.state === runStepState.enum.running ? "leased" : "due";
-      counts[reason] = (counts[reason] ?? 0) + 1;
+      counts.leased = (counts.leased ?? 0) + 1;
     }
     if (owner.status === "paused") counts.paused = 1;
 

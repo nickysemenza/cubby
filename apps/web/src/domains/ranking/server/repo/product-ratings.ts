@@ -38,7 +38,14 @@ type Db = Database | DrizzleTransaction;
 const PRODUCT_PRIOR_ALPHA = 2;
 
 /** When an experience happened, or was logged if nobody said. */
-export const experienceDay = sql<string>`coalesce(${productExperience.date}, to_char(${productExperience.createdAt}, 'YYYY-MM-DD'))`;
+const experienceDay = sql<string>`coalesce(${productExperience.date}, to_char(${productExperience.createdAt}, 'YYYY-MM-DD'))`;
+
+/** Newest experience first, breaking same-day ties by creation time and id. */
+export const newestExperienceOrder = [
+  desc(experienceDay),
+  desc(productExperience.createdAt),
+  asc(productExperience.id),
+];
 
 /** Every category with the scope its Products rank in and the profile that applies. */
 export async function loadRatingCategories(db: Db) {
@@ -86,7 +93,7 @@ export async function ratingCategory(
 
 /**
  * Every Product with an experience, plus those `also` selects, and the rank
- * each shares. A rank is known by its earliest tried Product.
+ * each shares. Tried Products take precedence, then Product creation order.
  */
 export async function loadProductRanks(db: Db, also?: SQL) {
   const categories = await loadRatingCategories(db);
@@ -169,11 +176,7 @@ const memberExperiences = (db: Db, memberIds: readonly LedgerPartyId[]) =>
     )
     .leftJoin(image, eq(image.id, productExperience.imageId))
     .where(inArray(productExperienceParticipant.ledgerPartyId, [...memberIds]))
-    .orderBy(
-      desc(experienceDay),
-      desc(productExperience.createdAt),
-      asc(productExperience.id),
-    );
+    .orderBy(...newestExperienceOrder);
 
 const targetText = (
   { name, brand, size, attributes }: RatedProductRow,
@@ -227,14 +230,16 @@ export async function loadProductRatings(
     return target?.category?.scopeId === scopeId ? target : undefined;
   };
 
-  const tried = new Map<string, typeof experiences>();
+  const tried = new Map<string, Array<(typeof experiences)[number]>>();
   const byVoterExperience = new Map<string, (typeof experiences)[number]>();
   for (const row of experiences) {
     byVoterExperience.set(`${row.memberId}:${row.experienceId}`, row);
     const target = row.live ? targetInScope(row.productId) : undefined;
     if (!target) continue;
     const key = `${row.memberId}:${target.id}`;
-    tried.set(key, [...(tried.get(key) ?? []), row]);
+    const bucket = tried.get(key);
+    if (bucket) bucket.push(row);
+    else tried.set(key, [row]);
   }
   const inScope = ranks.products.flatMap(({ id }) => {
     const target = targetInScope(id);

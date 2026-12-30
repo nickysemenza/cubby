@@ -74,6 +74,39 @@ export const withSubtree = (
  * move it to the filter's generated Exclude key.
  */
 export const FILTER_NOT_PREFIX = "__not__:";
+/**
+ * Escapes a literal option value (such as an arbitrary Product or Recipe tag)
+ * whose raw string collides with a filter control token (`__any__`, `__none__`,
+ * `__all__`, `__exact__`, `__subtree__`, `__not__:*`) or this prefix itself.
+ * Ordinary values pass through unchanged so existing URLs and saved views stay
+ * readable and backward-compatible.
+ */
+export const FILTER_LITERAL_PREFIX = "__val__:";
+
+const FILTER_CONTROL_TOKENS: ReadonlySet<string> = new Set([
+  FILTER_ANY,
+  FILTER_NONE,
+  FILTER_ALL,
+  FILTER_EXACT,
+  FILTER_SUBTREE,
+]);
+
+/** Whether a token in a value-filter list is a control sentinel or exclusion. */
+const isFilterControlToken = (value: string): boolean =>
+  FILTER_CONTROL_TOKENS.has(value) || value.startsWith(FILTER_NOT_PREFIX);
+
+/** Encode an arbitrary literal value so it cannot collide with filter control tokens. */
+export const encodeFilterLiteral = (value: string): string =>
+  isFilterControlToken(value) || value.startsWith(FILTER_LITERAL_PREFIX)
+    ? `${FILTER_LITERAL_PREFIX}${value}`
+    : value;
+
+/** Decode a literal option value previously encoded with {@link encodeFilterLiteral}. */
+export const decodeFilterLiteral = (value: string): string =>
+  value.startsWith(FILTER_LITERAL_PREFIX)
+    ? value.slice(FILTER_LITERAL_PREFIX.length)
+    : value;
+
 /** The excluded value a list item names, or undefined for an included one. */
 export const excludedFilterValue = (value: string): string | undefined =>
   value.startsWith(FILTER_NOT_PREFIX)

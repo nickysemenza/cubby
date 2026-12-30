@@ -34,27 +34,11 @@ async function transformBytes(
   stream: CompressionStream | DecompressionStream,
 ): Promise<Uint8Array> {
   const writer = stream.writable.getWriter();
-  const writePromise = writer
-    .write(new Uint8Array(bytes))
-    .then(() => writer.close());
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  const reader = stream.readable.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!value) continue;
-    chunks.push(value);
-    total += value.byteLength;
-  }
-  await writePromise;
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
+  const [body] = await Promise.all([
+    new Response(stream.readable).arrayBuffer(),
+    writer.write(new Uint8Array(bytes)).then(() => writer.close()),
+  ]);
+  return new Uint8Array(body);
 }
 
 export async function encodeGzipJson<T>(

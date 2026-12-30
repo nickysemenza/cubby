@@ -56,7 +56,6 @@ interface ImpactLedgerItem {
   category: "provider" | "run" | "integrity" | "recompute";
   severity: ImpactSeverity;
   stage: RecordStage;
-  phase: "active" | "finished";
   statusLabel: string;
   workState: string;
   healthLabel: string;
@@ -66,7 +65,6 @@ interface ImpactLedgerItem {
   sourceId: SourceId | null;
   count: number;
   countAtLeast: boolean;
-  countUnit: string;
   oldestAt: string | null;
   oldestAgeMs: number | null;
   nextRetryAt: string | null;
@@ -112,11 +110,8 @@ function buildImpactLedgerItems(
 
     const severity: ImpactSeverity = isProvider ? 4 : isIntegrity ? 2 : 3;
 
-    const stage: RecordStage = isProvider
-      ? "stuck"
-      : isIntegrity || isAuthRequired
-        ? "needs_you"
-        : "stuck";
+    const stage: RecordStage =
+      !isProvider && (isIntegrity || isAuthRequired) ? "needs_you" : "stuck";
 
     const statusLabel = isProvider
       ? "Blocked"
@@ -148,7 +143,6 @@ function buildImpactLedgerItems(
       category: isProvider ? "provider" : isIntegrity ? "integrity" : "run",
       severity,
       stage,
-      phase: "active",
       statusLabel,
       workState,
       healthLabel:
@@ -172,7 +166,6 @@ function buildImpactLedgerItems(
       sourceId: isIntegrity ? null : sourceIdForDiagnosticKind(group.kind),
       count: group.count,
       countAtLeast: Boolean(group.countAtLeast),
-      countUnit: isProvider ? "gate" : isIntegrity ? "finding" : "item",
       oldestAt,
       oldestAgeMs,
       nextRetryAt,
@@ -213,7 +206,6 @@ function buildImpactLedgerItems(
       category: "recompute",
       severity,
       stage,
-      phase: "active",
       statusLabel:
         recompute.health === "error"
           ? "Lagging"
@@ -245,7 +237,6 @@ function buildImpactLedgerItems(
       sourceId: null,
       count: affectedCount,
       countAtLeast: false,
-      countUnit: recompute.pendingWrites > 0 ? "dirty write" : "sweep",
       oldestAt:
         oldestAgeMs > 0
           ? new Date(Math.max(0, now - oldestAgeMs)).toISOString()
@@ -302,7 +293,7 @@ function ImpactDetailPanel({
               value: (
                 <StateBadge
                   option={{ label: item.statusLabel, stage: item.stage }}
-                  phase={item.phase}
+                  phase="active"
                   reason={item.workState}
                 />
               ),
@@ -313,7 +304,7 @@ function ImpactDetailPanel({
               value: `${item.countAtLeast ? "At least " : ""}${formatCount(item.count)}`,
               className: "font-mono tabular-nums",
             },
-            ...(item.nextRetryAt && isRetryWindowActive(item.nextRetryAt, now)
+            ...(item.nextRetryAt
               ? [
                   {
                     label: "Next eligible retry",
@@ -490,12 +481,8 @@ export function ImpactLedger({
     const prevKey = prevSelectedKeyRef.current;
     const nextKey = selectedItem?.key ?? null;
     prevSelectedKeyRef.current = nextKey;
-    if (!prevKey && nextKey) {
-      openedFromKeyRef.current = nextKey;
-      queueMicrotask(() =>
-        panelFocusRef.current?.focus({ preventScroll: true }),
-      );
-    } else if (nextKey && prevKey !== nextKey) {
+    if (nextKey && prevKey !== nextKey) {
+      if (!prevKey) openedFromKeyRef.current = nextKey;
       queueMicrotask(() =>
         panelFocusRef.current?.focus({ preventScroll: true }),
       );
@@ -539,7 +526,7 @@ export function ImpactLedger({
             : undefined
         }
         onNext={
-          selectedIndex >= 0 && selectedIndex < items.length - 1
+          selectedIndex < items.length - 1
             ? () => setSelectedKey(items[selectedIndex + 1]!.key)
             : undefined
         }
@@ -587,7 +574,7 @@ export function ImpactLedger({
                 disabled={isFetching}
                 onClick={onRefetch}
               >
-                Retry stuck work
+                Refresh health checks
               </Button>
             ) : null}
           </div>
@@ -631,7 +618,7 @@ export function ImpactLedger({
                           label: item.statusLabel,
                           stage: item.stage,
                         }}
-                        phase={item.phase}
+                        phase="active"
                       />
                       <span className="font-medium text-foreground">
                         {item.title}

@@ -40,14 +40,9 @@ import {
  */
 const NO_ENTITY_ACTION_DEFINITIONS: readonly EntityActionDefinition[] = [];
 
-function emptyBulkActions<TData extends { id: string }>(): BulkAction<TData>[] {
-  return [];
-}
-
 export function useListBulkActions<TData extends { id: string }>({
   entity,
   bulkActions,
-  deleteBulkAction,
   additionalActions,
   onInspectRow,
   includeCatalogActions = true,
@@ -55,7 +50,6 @@ export function useListBulkActions<TData extends { id: string }>({
 }: {
   entity: Entity;
   bulkActions?: BulkActionsConfig<TData>;
-  deleteBulkAction?: BulkAction<TData> | null;
   /** Surface-owned lifecycle definitions resolved by the same catalog. */
   additionalActions?: readonly EntityActionDefinition[];
   /** Presentation-only action for the one checked canonical record. */
@@ -91,9 +85,7 @@ export function useListBulkActions<TData extends { id: string }>({
     includeCatalogActions ? undefined : NO_ENTITY_ACTION_DEFINITIONS,
     additionalActions,
   );
-  const registeredActions = registered.selectionActions.length
-    ? registered.selectionActions
-    : emptyBulkActions<TData>();
+  const registeredActions = registered.selectionActions;
   const editableEntity = generatedBrowserCrudEntities.find(
     (candidate) => candidate === entity,
   );
@@ -114,7 +106,6 @@ export function useListBulkActions<TData extends { id: string }>({
   const config = useMemo((): BulkActionsConfig<TData> | undefined => {
     if (!selectable) return undefined;
     if (
-      !deleteBulkAction &&
       !bulkActions &&
       !inspectAction &&
       !redundantOverrideActions.length &&
@@ -133,12 +124,10 @@ export function useListBulkActions<TData extends { id: string }>({
         ...registeredActions,
         ...redundantOverrideActions,
         ...(bulkActions?.actions ?? []),
-        ...(deleteBulkAction ? [deleteBulkAction] : []),
       ],
     };
   }, [
     bulkActions,
-    deleteBulkAction,
     inspectAction,
     registeredActions,
     redundantOverrideActions,

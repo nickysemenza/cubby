@@ -5,7 +5,6 @@ import {
 } from "@cubby/schemas/nutrition";
 import type { RecipeTimes } from "@cubby/schemas/recipe";
 import {
-  recipeServingsForRead,
   type RecipeServingBasis,
   type RecipeServingBounds,
 } from "@cubby/schemas/recipe-shared";
@@ -19,7 +18,6 @@ import {
 } from "~/lib/nutrition-format";
 import { formatDisplayQuantity } from "~/lib/quantity-presentation";
 import type { CalculateTotalsResult } from "~/lib/recipe-costing";
-import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { recipeServingBoundsForRead } from "~/lib/recipe-servings";
 import { formatRecipeTime } from "~/lib/recipe-time";
 import { wasm } from "~/lib/wasm";
@@ -44,8 +42,6 @@ export const formatMakes = (
   if (recipeYield?.value) return formatYield(recipeYield);
   return batchWeightGrams != null ? gramText(batchWeightGrams) : null;
 };
-
-export const getEffectiveServings = recipeServingsForRead;
 
 /** How to express a per-portion figure: the count to divide totals by and the
  * noun to label it. Prefers the resolved servings count ("serving"); otherwise
@@ -266,8 +262,6 @@ interface RecipeMacroSegmentList {
   basisLabel: string;
   parts: string[];
 }
-
-export const getIngredientName = getRecipeIngredientName;
 
 /** The recipe's times as ordered display rows, skipping the ones the source
  * never printed. Total leads: it is the axis the list sorts on. */

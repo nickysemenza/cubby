@@ -14,10 +14,6 @@ function Sheet({ ...props }: SheetPrimitive.Root.Props) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />;
 }
 
-function SheetPortal({ ...props }: SheetPrimitive.Portal.Props) {
-  return <SheetPrimitive.Portal data-slot="sheet-portal" {...props} />;
-}
-
 function SheetOverlay({ className, ...props }: SheetPrimitive.Backdrop.Props) {
   return (
     <SheetPrimitive.Backdrop
@@ -48,7 +44,7 @@ function SheetContent({
   return (
     <CellSurfaceProvider value="inline">
     <Unfolded value={false}>
-    <SheetPortal>
+    <SheetPrimitive.Portal data-slot="sheet-portal">
       <SheetOverlay />
       <SheetPrimitive.Popup
         data-slot="sheet-content"
@@ -95,7 +91,7 @@ function SheetContent({
           </SheetPrimitive.Close>
         )}
       </SheetPrimitive.Popup>
-    </SheetPortal>
+    </SheetPrimitive.Portal>
     </Unfolded>
     </CellSurfaceProvider>
   );
@@ -250,7 +246,7 @@ function SheetDetentContent({
   return (
     <CellSurfaceProvider value="inline">
       <Unfolded value={false}>
-        <SheetPortal>
+        <SheetPrimitive.Portal data-slot="sheet-portal">
           {detent === "full" ? (
             // A pointer-only scrim: the grabber and the sheet's own controls
             // are the keyboard path back to medium.
@@ -310,7 +306,7 @@ function SheetDetentContent({
               <div className="flex min-h-0 flex-1 flex-col">{children}</div>
             </div>
           </SheetPrimitive.Popup>
-        </SheetPortal>
+        </SheetPrimitive.Portal>
       </Unfolded>
     </CellSurfaceProvider>
   );

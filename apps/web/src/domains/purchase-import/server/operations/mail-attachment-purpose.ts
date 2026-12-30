@@ -26,12 +26,18 @@ type AttachmentEvidence = Pick<
   "filename" | "mimeType" | "checksum"
 >;
 
+const attachmentEvidence = ({
+  filename,
+  mimeType,
+  checksum,
+}: AttachmentEvidence) => ({
+  filename,
+  mimeType,
+  checksum,
+});
+
 export const attachmentEvidenceFingerprint = (attachment: AttachmentEvidence) =>
-  JSON.stringify({
-    filename: attachment.filename,
-    mimeType: attachment.mimeType,
-    checksum: attachment.checksum,
-  });
+  JSON.stringify(attachmentEvidence(attachment));
 
 function attachmentPrompts(
   mail: Pick<RetainedMail, "sender" | "subject" | "content" | "rawChecksum">,
@@ -69,7 +75,6 @@ async function shouldPromoteMailAttachments(
   usage: AiRunContext,
   port?: DecisionPort,
 ) {
-  if (!attachments.length) return [];
   const prompts = attachmentPrompts(mail, attachments);
   const eligible = prompts.flatMap((prompt, index) =>
     decisionChoiceFitsContext(prompt) ? [{ prompt, index }] : [],
@@ -127,11 +132,7 @@ export async function prepareMailAttachmentDecisions(
     };
     const results = await shouldPromoteMailAttachments(
       mail,
-      eligible.map((attachment) => ({
-        filename: attachment.filename,
-        mimeType: attachment.mimeType,
-        checksum: attachment.checksum,
-      })),
+      eligible.map(attachmentEvidence),
       usage,
       port,
     );

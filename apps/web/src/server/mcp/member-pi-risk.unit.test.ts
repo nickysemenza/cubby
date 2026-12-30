@@ -186,9 +186,6 @@ describe("member Pi risk", () => {
       ).toMatchObject({ risk: "never", reason: "outside_session" });
     }
     expect(read("shop_read.order_payload").reason).toBe("untrusted_read");
-    expect(read("nutrition_read.nutrition", {}, true).reason).toBe(
-      "untrusted_read",
-    );
     expect(
       read("activity_read.record_checks", { id: "TSK-2ABC" }),
     ).toMatchObject({

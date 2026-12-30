@@ -28,8 +28,7 @@ public final class EntityListSearchModel {
             if query.isEmpty, !oldValue.isEmpty { onSearchCleared?() }
         }
     }
-    private var coreRows: [EntityRow] = []
-    public var rows: [EntityRow] { coreRows }
+    public private(set) var rows: [EntityRow] = []
     public private(set) var meta: ListPageMeta?
     public private(set) var page = 1
     public private(set) var phase: Phase = .idle {
@@ -75,7 +74,7 @@ public final class EntityListSearchModel {
                 guard let self else { return false }
                 return !self.query.isEmpty && self.phase == .loaded
             },
-            rows: { [weak self] in self?.coreRows ?? [] },
+            rows: { [weak self] in self?.rows ?? [] },
             reload: { [weak self] in await self?.refresh() }
         )
     }
@@ -96,13 +95,12 @@ public final class EntityListSearchModel {
         requestTask = nil
         requestGeneration += 1
         changes.reset()
-        coreRows = rows
         query = normalized
         refreshError = nil
         nextPageError = nil
 
         guard !normalized.isEmpty else {
-            coreRows = []
+            rows = []
             meta = nil
             page = 1
             phase = .idle
@@ -112,7 +110,7 @@ public final class EntityListSearchModel {
         // The screen identifies the visible list as this query's result. Do not leave an older
         // query's rows visible during debounce/loading, especially for chooser flows where a tap
         // has a side effect.
-        coreRows = []
+        rows = []
         meta = nil
         page = 1
         startSearch(query: normalized)
@@ -125,7 +123,6 @@ public final class EntityListSearchModel {
         requestTask?.cancel()
         requestGeneration += 1
         changes.reset()
-        coreRows = rows
         refreshError = nil
         nextPageError = nil
         startSearch(query: query)
@@ -142,7 +139,7 @@ public final class EntityListSearchModel {
         requestTask?.cancel()
         requestGeneration += 1
         changes.reset()
-        coreRows = discardingRows ? [] : rows
+        if discardingRows { rows = [] }
         refreshError = nil
         nextPageError = nil
         startSearch(query: query)
@@ -192,7 +189,6 @@ public final class EntityListSearchModel {
         requestTask?.cancel()
         requestTask = nil
         requestGeneration += 1
-        coreRows = rows
         let generation = requestGeneration
         refreshError = nil
         nextPageError = nil
@@ -204,7 +200,7 @@ public final class EntityListSearchModel {
             }
             try Task.checkCancellation()
             guard generation == requestGeneration else { return }
-            coreRows = pages.uniqueRows
+            rows = pages.uniqueRows
             meta = pages.last?.meta.preservingTotals(from: pages.first?.meta)
             page = pages.count
             phase = .loaded
@@ -212,13 +208,7 @@ public final class EntityListSearchModel {
             guard generation == requestGeneration else { return }
             phase = rows.isEmpty ? .idle : .loaded
         } catch {
-            guard generation == requestGeneration else { return }
-            if rows.isEmpty {
-                failInitial(error, generation: generation)
-            } else {
-                refreshError = error.userMessage
-                phase = .loaded
-            }
+            failInitial(error, generation: generation)
         }
     }
 
@@ -238,7 +228,7 @@ public final class EntityListSearchModel {
                 return
             }
             var ids = Set(rows.map(\.id))
-            coreRows.append(contentsOf: result.items.filter { ids.insert($0.id).inserted })
+            rows.append(contentsOf: result.items.filter { ids.insert($0.id).inserted })
             page = nextPage
             meta = result.meta.preservingTotals(from: meta)
             phase = .loaded
@@ -253,13 +243,13 @@ public final class EntityListSearchModel {
     }
 
     private func loadFirstPage(query: String, generation: Int) async {
-        guard generation == requestGeneration, self.query == query else { return }
+        guard generation == requestGeneration else { return }
         phase = .loading
         do {
             let result = try await loader(query, 1)
             try Task.checkCancellation()
-            guard generation == requestGeneration, self.query == query else { return }
-            coreRows = result.items
+            guard generation == requestGeneration else { return }
+            rows = result.items
             meta = result.meta
             page = 1
             phase = .loaded

@@ -41,7 +41,7 @@ const MAX_LOCAL_ENTRIES = 512;
 // Holds one answer at MAX_VALUE_BYTES: UTF-8 never has fewer bytes than UTF-16 units.
 const MAX_UNWRITTEN_CHARS = 16_000_000;
 /**
- * Payloads above 32 KiB offload to immutable versioned R2 blobs under
+ * With an available R2 binding, payloads above 32 KiB offload to immutable versioned R2 blobs under
  * `ai-response-cache/` (outside `cubby/` so they never trigger media R2 events
  * or AI Search; listed in `docs/runbooks/recover-r2-orphans.md`), leaving only
  * a compact `r2:<key>:<sha256>` pointer in DO SQLite.
@@ -66,21 +66,16 @@ export function parseR2CachePointer(
   return { key, sha256: match[2]! };
 }
 
-class R2CacheRetrievalError extends Error {
-  override name = "R2CacheRetrievalError";
-}
-
 function r2ReadBucket(): R2Bucket | undefined {
-  const bucket = getMediaBucket() as R2Bucket | undefined;
+  const bucket = getMediaBucket();
   return bucket && typeof bucket.get === "function" ? bucket : undefined;
 }
 
 function r2OffloadBucket(): R2Bucket | undefined {
   if (!getAiResponseCacheNamespace()) return undefined;
-  const bucket = getMediaBucket() as R2Bucket | undefined;
+  const bucket = r2ReadBucket();
   return bucket &&
     typeof bucket.put === "function" &&
-    typeof bucket.get === "function" &&
     typeof bucket.head === "function"
     ? bucket
     : undefined;
@@ -119,13 +114,11 @@ async function resolveStoredValue(stored: string): Promise<string> {
   if (!stored.startsWith(R2_POINTER_PREFIX)) return stored;
   const pointer = parseR2CachePointer(stored);
   if (!pointer) {
-    throw new R2CacheRetrievalError(
-      "Malformed R2 pointer stored in AI response cache.",
-    );
+    throw new Error("Malformed R2 pointer stored in AI response cache.");
   }
   const bucket = r2ReadBucket();
   if (!bucket) {
-    throw new R2CacheRetrievalError(
+    throw new Error(
       `MEDIA_BUCKET is unavailable to read offloaded AI response cache blob ${pointer.key}.`,
     );
   }
@@ -133,13 +126,13 @@ async function resolveStoredValue(stored: string): Promise<string> {
   try {
     object = await bucket.get(pointer.key);
   } catch (error) {
-    throw new R2CacheRetrievalError(
+    throw new Error(
       `Failed to read offloaded AI response cache blob ${pointer.key}.`,
       { cause: error },
     );
   }
   if (!object) {
-    throw new R2CacheRetrievalError(
+    throw new Error(
       `Offloaded AI response cache blob is unavailable: ${pointer.key}.`,
     );
   }
@@ -147,14 +140,14 @@ async function resolveStoredValue(stored: string): Promise<string> {
   try {
     bytes = new Uint8Array(await object.arrayBuffer());
   } catch (error) {
-    throw new R2CacheRetrievalError(
+    throw new Error(
       `Failed to read body of offloaded AI response cache blob ${pointer.key}.`,
       { cause: error },
     );
   }
   const actualSha256 = await sha256Hex(bytes);
   if (actualSha256 !== pointer.sha256) {
-    throw new R2CacheRetrievalError(
+    throw new Error(
       `Checksum mismatch for offloaded AI response cache blob ${pointer.key}.`,
     );
   }
@@ -189,17 +182,18 @@ async function deleteUncommittedBlob(
   uploaded: { bucket: R2Bucket; objectKey: string } | undefined,
 ): Promise<void> {
   if (!uploaded || typeof uploaded.bucket.delete !== "function") return;
-  await uploaded.bucket.delete(uploaded.objectKey).catch(() => undefined);
+  try {
+    await uploaded.bucket.delete(uploaded.objectKey);
+  } catch (error) {
+    log.warn("Failed to delete an uncommitted cache object", {
+      key: uploaded.objectKey,
+      error,
+    });
+  }
 }
 
 export type ApplicationCacheStatus = "hit" | "miss" | "none";
 const jsonSchema = z.json();
-const jsonScalarSchema = z.union([
-  z.string(),
-  z.number(),
-  z.boolean(),
-  z.null(),
-]);
 type JsonValue = z.infer<typeof jsonSchema>;
 export interface AiResponseCacheKeyInput {
   feature: string;
@@ -339,11 +333,10 @@ function sumUsage(usage: readonly AiAvoidedUsage[]): AiAvoidedUsage {
 }
 
 function canonical(value: JsonValue): JsonValue {
-  if (jsonScalarSchema.safeParse(value).success) return value;
+  if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map(canonical);
-  const record = z.record(z.string(), jsonSchema).parse(value);
   return Object.fromEntries(
-    Object.entries(record)
+    Object.entries(value)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([key, entry]) => [key, canonical(entry)]),
   );
@@ -392,7 +385,7 @@ export class AiResponseCacheBatch {
       (lookups) =>
         call(async () => {
           const claims = await cacheStore(lookups[0]!.key).readOrClaimMany(
-            lookups.map(({ key, force }) => ({ key, force })),
+            lookups,
           );
           if (claims.length !== lookups.length)
             throw new Error(

@@ -8,6 +8,7 @@ import type {
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
 import { worseOperatorHealth } from "@cubby/schemas/entity-report";
+import { IMAGE_METADATA_REVISION } from "@cubby/schemas/image";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -36,6 +37,7 @@ const imageRow = z.object({
   verifiedAt: z.string().nullable(),
   hasHash: z.boolean(),
   hasMetadata: z.boolean(),
+  metadataRevision: z.number().nullable(),
   metadataOutcome: z.string().nullable(),
   metadataError: z.string().nullable(),
   capturedAt: z.string().nullable(),
@@ -44,7 +46,6 @@ const imageRow = z.object({
   photoEmbeddedAt: z.string().nullable(),
   photoEmbedFailedAt: z.string().nullable(),
   photoEmbedAttempts: z.number(),
-  createdAt: z.string(),
 });
 
 const jobRow = z.object({
@@ -52,14 +53,11 @@ const jobRow = z.object({
   kind: z.string(),
   state: z.string(),
   attempts: z.number(),
-  failures: z.number().nullable(),
   lastError: z.string().nullable(),
   waitReason: z.string().nullable(),
   lane: z.string(),
   run: z.string().nullable(),
   createdAt: z.string(),
-  dispatchedAt: z.string().nullable(),
-  completedAt: z.string().nullable(),
   durationMs: z.number().nullable(),
   superseded: z.boolean(),
 });
@@ -120,9 +118,10 @@ export async function imageOperatorReport(
     sql`SELECT i.id::text AS id, i.status, i."contentType", i."detectedContentType", i.size::float8 AS size, i.width, i.height,
       i."storageStatus", i."renderStatus", ${isoText(sql`i."verifiedAt"`)} AS "verifiedAt",
       i."perceptualHash" IS NOT NULL AS "hasHash", i."embeddedMetadata" IS NOT NULL AS "hasMetadata",
-      i."metadataOutcome", i."metadataError", ${isoText(sql`i."capturedAt"`)} AS "capturedAt", i.source, i."sourcePageUrl",
+      i."metadataRevision", i."metadataOutcome", i."metadataError",
+      ${isoText(sql`i."capturedAt"`)} AS "capturedAt", i.source, i."sourcePageUrl",
       ${isoText(sql`i."photoEmbeddedAt"`)} AS "photoEmbeddedAt", ${isoText(sql`i."photoEmbedFailedAt"`)} AS "photoEmbedFailedAt",
-      i."photoEmbedAttempts", ${isoText(sql`i."createdAt"`)} AS "createdAt"
+      i."photoEmbedAttempts"
     FROM "Image" i WHERE i.shortcode = ${code} AND ${notDeleted("i")} LIMIT 1`,
   );
   if (!file)
@@ -133,9 +132,8 @@ export async function imageOperatorReport(
     operatorRows(
       db,
       jobRow,
-      sql`SELECT j.shortcode, j.kind, j.state, j.attempts, j.failures, j."lastError", j."waitReason", j.lane, r.shortcode AS run,
-        ${isoText(sql`j."createdAt"`)} AS "createdAt", ${isoText(sql`j."dispatchedAt"`)} AS "dispatchedAt",
-        ${isoText(sql`j."completedAt"`)} AS "completedAt",
+      sql`SELECT j.shortcode, j.kind, j.state, j.attempts, j."lastError", j."waitReason", j.lane, r.shortcode AS run,
+        ${isoText(sql`j."createdAt"`)} AS "createdAt",
         (extract(epoch from (j."completedAt" - coalesce(j."dispatchedAt", j."createdAt"))) * 1000)::float8 AS "durationMs",
         j."supersededAt" IS NOT NULL AS superseded
       FROM "ImageProcessingJob" j LEFT JOIN "Run" r ON r.id = j."runId"
@@ -154,7 +152,8 @@ export async function imageOperatorReport(
       attachmentRow,
       sql`SELECT e.kind, e.shortcode, a.role, a.purpose
       FROM ${sql.identifier(entityAttachmentStorage.table)} a JOIN "Entity" e ON e.id = a."entityId"
-      WHERE a."imageId" = ${file.id}::uuid AND ${notDeleted("a")} AND e.shortcode IS NOT NULL
+      WHERE a."imageId" = ${file.id}::uuid AND ${notDeleted("a")} AND ${notDeleted("e")}
+        AND e.shortcode IS NOT NULL
       ORDER BY a."createdAt" LIMIT 20`,
     ),
   ]);
@@ -171,7 +170,18 @@ export async function imageOperatorReport(
   if (file.renderStatus === "failed") raise("error", "Failed to render");
   if (file.metadataOutcome)
     raise("warning", `Metadata ${file.metadataOutcome.replaceAll("_", " ")}`);
+  if (file.photoEmbedFailedAt && !file.photoEmbeddedAt)
+    raise("warning", "Photo search embedding failed");
+  const metadataCurrent = file.metadataRevision === IMAGE_METADATA_REVISION;
+  const metadataPending =
+    !file.metadataOutcome &&
+    !metadataCurrent &&
+    file.status === "UPLOADED" &&
+    file.contentType?.startsWith("image/") === true;
   const current = jobs.filter((job) => !job.superseded);
+  const processingPending = current.some(
+    (job) => !["ready", "failed", "skipped"].includes(job.state),
+  );
   const failedJobs = current.filter((job) => job.state === "failed");
   if (failedJobs.length)
     raise(
@@ -247,9 +257,11 @@ export async function imageOperatorReport(
       trailing: file.capturedAt,
       state: file.metadataOutcome
         ? { kind: "warning", label: file.metadataOutcome.replaceAll("_", " ") }
-        : file.hasMetadata
-          ? { kind: "done", label: "Read" }
-          : { kind: "skipped", label: "None" },
+        : metadataPending
+          ? { kind: "not_reached", label: "Pending" }
+          : metadataCurrent
+            ? { kind: "done", label: file.hasMetadata ? "Read" : "None found" }
+            : { kind: "skipped", label: "Not applicable" },
       lines: file.metadataError
         ? [{ text: file.metadataError, tone: "warning" }]
         : undefined,
@@ -404,7 +416,12 @@ export async function imageOperatorReport(
       health,
       summary: notes.length
         ? notes.join(" · ")
-        : "Stored, decoded and processed",
+        : file.storageStatus === "available" &&
+            file.renderStatus === "verified" &&
+            !metadataPending &&
+            !processingPending
+          ? "Stored, decoded and processed"
+          : "Image checks or processing pending",
       sentryUrl: null,
       cloudflareUrl: null,
       durationMs: null,

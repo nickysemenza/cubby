@@ -189,11 +189,12 @@ export function getContext(
             "Cannot save while offline. Reconnect and submit again.",
           );
         if (current.options.meta?.operation !== "entity.mutate") return;
-        const targets = writeTargets.safeParse(variables);
-        if (!targets.success) return;
-        const ids = new Set(
-          targets.data.ids ?? (targets.data.id ? [targets.data.id] : []),
-        );
+        const targetIds = (input: unknown): string[] => {
+          const parsed = writeTargets.safeParse(input);
+          if (!parsed.success) return [];
+          return parsed.data.ids ?? (parsed.data.id ? [parsed.data.id] : []);
+        };
+        const ids = new Set(targetIds(variables));
         if (!ids.size) return;
         const conflict = queryClient
           .getMutationCache()
@@ -206,13 +207,7 @@ export function getContext(
               other.options.meta.entity !== current.options.meta?.entity
             )
               return false;
-            const parsed = writeTargets.safeParse(other.state.variables);
-            return (
-              parsed.success &&
-              (
-                parsed.data.ids ?? (parsed.data.id ? [parsed.data.id] : [])
-              ).some((id) => ids.has(id))
-            );
+            return targetIds(other.state.variables).some((id) => ids.has(id));
           });
         if (conflict)
           throw new Error(

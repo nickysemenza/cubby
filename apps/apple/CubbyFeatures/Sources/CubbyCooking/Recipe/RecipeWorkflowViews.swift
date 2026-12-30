@@ -261,7 +261,7 @@ struct RecipeWorkflowCookView: View {
                     WorkflowMiseRow(
                         text: lines[line.id] ?? line.name,
                         staged: staged.contains(line.id)
-                    ) { toggle(&staged, line.id) }
+                    ) { staged.formSymmetricDifference([line.id]) }
                     if line.subRecipeID != nil {
                         RecipeSubRecipeDecisionStrip(line: line, alreadyMade: $alreadyMade)
                     }
@@ -284,15 +284,12 @@ struct RecipeWorkflowCookView: View {
                 WorkflowMethodStepRow(
                     number: index + 1, text: step.text, done: completed.contains(step.id)
                 ) {
-                    toggle(&completed, step.id)
+                    completed.formSymmetricDifference([step.id])
                 }
             }
         }
     }
 
-    private func toggle(_ set: inout Set<Int>, _ id: Int) {
-        if set.contains(id) { set.remove(id) } else { set.insert(id) }
-    }
 }
 
 private struct WorkflowMiseRow: View {
@@ -347,7 +344,7 @@ private struct WorkflowMethodStepRow: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Step \(number). \(text)")
                 .accessibilityValue(done ? "Done" : "")
-                .accessibilityHint("Tap to mark done")
+                .accessibilityHint(done ? "Marks the step as not done" : "Marks the step as done")
                 let timers = RecipeStepTimers.timers(in: text)
                 if !timers.isEmpty {
                     WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
@@ -507,7 +504,7 @@ struct RecipeWorkflowMatrixView: View {
     let factor: Double
 
     private struct MatrixRow: Identifiable {
-        let id: String
+        let id: RecipeSummaryModel.Line.TargetKey
         let name: String
         var cells: [Int: [RecipeSummaryModel.Line]]
         var uses: Int { cells.count }
@@ -519,17 +516,17 @@ struct RecipeWorkflowMatrixView: View {
     }
 
     private var rows: [MatrixRow] {
-        var order: [String] = []
-        var byName: [String: MatrixRow] = [:]
+        var order: [RecipeSummaryModel.Line.TargetKey] = []
+        var byTarget: [RecipeSummaryModel.Line.TargetKey: MatrixRow] = [:]
         for line in model.lines {
-            let key = line.name.lowercased()
-            if byName[key] == nil {
+            let key = line.targetKey
+            if byTarget[key] == nil {
                 order.append(key)
-                byName[key] = MatrixRow(id: key, name: line.name, cells: [:])
+                byTarget[key] = MatrixRow(id: key, name: line.name, cells: [:])
             }
-            byName[key]?.cells[line.sectionID, default: []].append(line)
+            byTarget[key]?.cells[line.sectionID, default: []].append(line)
         }
-        return order.compactMap { byName[$0] }
+        return order.compactMap { byTarget[$0] }
     }
 
     var body: some View {

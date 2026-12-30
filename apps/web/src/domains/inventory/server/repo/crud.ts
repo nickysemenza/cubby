@@ -103,7 +103,6 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 import { assertLiveTargets, inventoryAuditRow } from "./helpers";
 import {
   assertNoInventoryShelfRemindersForDeletion,
-  emptyInventoryShelfCare,
   loadInventoryShelfCare,
   saveInventoryShelfCare,
   inventoryShelfCareAfterRecount,
@@ -182,8 +181,6 @@ const storedValuation = storedDerivedSql(
   "valuation",
   inventoryEntry.id,
 );
-
-// The ownership resolver runs once per request, only when it filters by owner.
 
 /** The declared read's row: stored columns plus the helper shortcodes bindings read. */
 type InventoryReadRow = typeof inventoryEntry.$inferSelect & {
@@ -659,12 +656,10 @@ export const updateInventoryEntry = defineMutationWriter({
       // Name the occupant when the conflict is already present. The write
       // also translates races that the preflight cannot observe.
       //
-      // The slot is `(productId, locationId, placement)`, so ANY of the three can
-      // collide: re-pointing an entry at a product/location that already has one,
-      // or — newly reachable since placement joined the key — marking a stock row
-      // installed when an installed row of that product already sits in that room.
-      // That pair is legitimate, which is exactly why the key allows it, so this is
-      // reachable by design rather than a corrupt state.
+      // The slot key is `(productId, locationId, placement, ownershipMode,
+      // ownerLedgerPartyId)`: marking a stock row installed when an installed
+      // row of that product already sits in that room (under the same raw
+      // ownership) is reachable by design rather than a corrupt state.
       if (changesInventorySlot(data)) {
         await assertInventorySlotAvailable(
           txDb,
@@ -744,12 +739,8 @@ export const updateInventoryEntry = defineMutationWriter({
         );
       });
 
-      if (nextCare !== care) {
-        await saveInventoryShelfCare(
-          tx,
-          id,
-          nextCare ?? emptyInventoryShelfCare,
-        );
+      if (nextCare !== care && nextCare !== undefined) {
+        await saveInventoryShelfCare(tx, id, nextCare);
       }
       const changes = computeChanges(
         inventoryAuditRow(before),
@@ -810,10 +801,10 @@ export const insertInventoryEntry = async (
     const values: Omit<typeof inventoryEntry.$inferInsert, "shortcode"> = {
       productId: data.productId,
       locationId: data.locationId,
+      placement,
       ...amountToColumns(data.amount),
       ...rawOwnership,
     };
-    if (data.placement) values.placement = data.placement;
     if (data.verifiedAt) values.verifiedAt = data.verifiedAt;
     if (data.sourceExpenseId !== undefined)
       values.sourceExpenseId = data.sourceExpenseId;
@@ -892,11 +883,6 @@ export const getInventoryByLocationIds = async (
   );
 };
 
-/**
- * Get all non-deleted inventory amounts for a set of products (batch query to
- * avoid N+1). Returns flat {productId, amount} pairs; the caller groups and
- * converts them, since each entry's unit can differ and naive summing is wrong.
- */
 /**
  * Live inventory amounts of every live product linked to these ingredients,
  * keyed by product shortcode — one join, so availability reads stock beside

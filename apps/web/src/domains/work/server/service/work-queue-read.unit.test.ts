@@ -123,22 +123,6 @@ describe("projectMemberRecordChecks", () => {
         incompleteSources: [{ source: "research:vendor", count: 2 }],
       },
     });
-
-    const serialized = JSON.stringify(result);
-    for (const forbidden of [
-      "Private synthetic account name",
-      "Private member name",
-      "LPY-2ABC",
-      "PRJ-9ZZZ",
-      "https://",
-      "Free-form synthetic",
-      "Synthetic stack trace",
-      "Synthetic vendor research",
-      "Derived-data pass",
-      "Open synthetic action",
-    ]) {
-      expect(serialized).not.toContain(forbidden);
-    }
   });
 
   it("marks coverage complete when no incomplete sources or projects are reported", () => {

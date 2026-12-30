@@ -1376,7 +1376,10 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
 
         await t1.query("BEGIN");
         await t2.query("BEGIN");
-        // T2 locks runner-up B first via DELETE? Hold T1's slot lock first while T2 locks B and then blocks on slot lock!
+        const {
+          rows: [t2Backend],
+        } = await t2.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+        // Hold T1's slot lock first while T2 locks runner-up B and then blocks on slot lock.
         await t1.query(`DELETE FROM "Decision" WHERE id = $1::uuid`, [
           winnerId,
         ]);
@@ -1385,7 +1388,20 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
           `DELETE FROM "Decision" WHERE id = $1::uuid`,
           [runnerUpId],
         );
-        await new Promise((resolve) => setTimeout(resolve, 80));
+        await expect
+          .poll(
+            async () => {
+              const {
+                rows: [lock],
+              } = await t1.query<{ blocked: boolean }>(
+                "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS blocked",
+                [t2Backend!.pid],
+              );
+              return lock?.blocked;
+            },
+            { timeout: 5000 },
+          )
+          .toBe(true);
         await t1.query("COMMIT");
         await t2Delete;
         await t2.query("COMMIT");

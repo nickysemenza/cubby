@@ -1,6 +1,8 @@
 import {
   LIST_BATCH_COMMAND_LIMIT,
   type ListBatch,
+  listGroupDiffSchema,
+  listGroupFoldSchema,
   type ListGroupFold,
   type ListNesting,
 } from "@cubby/schemas/pagination";
@@ -27,7 +29,7 @@ export const serverTreeChildCount = (row: unknown): number =>
 
 /** A row the server says has children that match the list's filters. */
 export const serverTreeRowCanExpand = (row: unknown): boolean =>
-  (childCountSchema.safeParse(row).data?.childCount ?? 0) > 0;
+  serverTreeChildCount(row) > 0;
 
 /** An expanded parent's children read, shown as one row after its children. */
 export type ServerTreeChildStatus =
@@ -133,12 +135,7 @@ const foldedLeaderIdFromRowKey = (rowKey: string): string | null =>
     : null;
 
 const groupFoldFieldSchema = z.object({
-  groupFold: z
-    .object({
-      count: z.number().int().min(2),
-      kind: z.enum(["sizes", "versions"]),
-    })
-    .optional(),
+  groupFold: listGroupFoldSchema,
 });
 
 export const rowGroupFoldOf = (
@@ -147,7 +144,7 @@ export const rowGroupFoldOf = (
   groupFoldFieldSchema.safeParse(row).data?.groupFold;
 
 const groupDiffFieldSchema = z.object({
-  groupDiff: z.string().min(1).optional(),
+  groupDiff: listGroupDiffSchema,
 });
 
 export const rowGroupDiffOf = (row: unknown): string | undefined =>
@@ -239,7 +236,6 @@ export function useServerTreeChildren<TData extends { id: string }>({
           (_, pageIndex) => ({
             parentId,
             leaderId,
-            pageIndex,
             plan:
               leaderId !== null && memberPlanFor
                 ? memberPlanFor(leaderId, pageIndex)
@@ -298,11 +294,10 @@ export function useServerTreeChildren<TData extends { id: string }>({
     const pagesByParent = new Map<string, ChildResult<TData>[]>();
     requests.forEach(({ parentId }, index) => {
       const result = results[index];
-      if (result)
-        pagesByParent.set(parentId, [
-          ...(pagesByParent.get(parentId) ?? []),
-          result,
-        ]);
+      if (!result) return;
+      const pages = pagesByParent.get(parentId);
+      if (pages) pages.push(result);
+      else pagesByParent.set(parentId, [result]);
     });
     for (const [parentId, pages] of pagesByParent) {
       const items = pages.flatMap((page) => page.data?.items ?? []);
@@ -314,7 +309,8 @@ export function useServerTreeChildren<TData extends { id: string }>({
         meta?.totalCount === undefined
           ? undefined
           : meta.totalCount - items.length;
-      const hasMore = last?.data?.meta.hasNextPage ?? false;
+      const hasMore =
+        pages.findLast((page) => page.data)?.data?.meta.hasNextPage ?? false;
       const status: ServerTreeChildStatus | undefined =
         failed.length > 0
           ? {
@@ -367,8 +363,6 @@ export function useServerTreeChildren<TData extends { id: string }>({
       return next ? { scope: current.scope, byLeader: next } : current;
     });
   }, [childrenByParent, memberPlanFor]);
-
-  const loadedIdsByLeader = loadedIdsState.byLeader;
 
   const onExpandedChange = useCallback<OnChangeFn<ExpandedState>>(
     (updater) =>
@@ -465,7 +459,7 @@ export function useServerTreeChildren<TData extends { id: string }>({
     expanded: state.expanded,
     onExpandedChange,
     childrenByParent,
-    loadedIdsByLeader,
+    loadedIdsByLeader: loadedIdsState.byLeader,
     attach,
     readBatchMembers,
   };

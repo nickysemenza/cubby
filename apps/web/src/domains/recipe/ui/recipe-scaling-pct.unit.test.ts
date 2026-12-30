@@ -45,8 +45,16 @@ describe("pickDefaultBaseRowId", () => {
     expect(pickDefaultBaseRowId(costing)).toBe("b");
   });
 
-  it("returns null when no row has resolvable grams", () => {
-    const costing = mkCosting([mkRow("a", null), mkRow("b", null)]);
+  it("ignores zero-gram flour when another row can be the base", () => {
+    const costing = mkCosting(
+      [mkRow("flour", 0), mkRow("sugar", 100)],
+      ["flour"],
+    );
+    expect(pickDefaultBaseRowId(costing)).toBe("sugar");
+  });
+
+  it("returns null when no row has positive grams", () => {
+    const costing = mkCosting([mkRow("a", null), mkRow("b", 0)]);
     expect(pickDefaultBaseRowId(costing)).toBeNull();
   });
 });
@@ -75,16 +83,20 @@ describe("computeScalingPercentages", () => {
 
   it("yields all-null when the base has no grams or is missing", () => {
     const costing = mkCosting([mkRow("a", null), mkRow("b", 100)]);
-    expect(computeScalingPercentages(costing, "a").get("b")).toBeNull();
-    expect(computeScalingPercentages(costing, null).get("b")).toBeNull();
+    const empty = new Map([
+      ["a", null],
+      ["b", null],
+    ]);
+    for (const base of ["a", "missing", null]) {
+      expect(computeScalingPercentages(costing, base)).toEqual(empty);
+    }
   });
 });
 
 describe("formatScalingPct", () => {
   it("uses one decimal below 10% and whole percent at/above", () => {
-    expect(formatScalingPct(100)).toBe("100%");
-    expect(formatScalingPct(25)).toBe("25%");
-    expect(formatScalingPct(15)).toBe("15%");
+    expect(formatScalingPct(10)).toBe("10%");
+    expect(formatScalingPct(24.6)).toBe("25%");
     expect(formatScalingPct(7.5)).toBe("7.5%");
     expect(formatScalingPct(0.56)).toBe("0.6%");
     expect(formatScalingPct(1.25)).toBe("1.3%");

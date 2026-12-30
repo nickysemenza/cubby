@@ -18,6 +18,7 @@ const IDLE_QUERY_KEY = ["row-enum-suggestion", "idle"] as const;
 export interface UseRowEnumSuggestionResult {
   suggestion: FieldSuggestion | null;
   isPending: boolean;
+  questionKey: string;
   /** The row's current value already equals the suggestion. */
   applied: boolean;
   /** Applies only on an explicit choice. */
@@ -66,7 +67,8 @@ export function useRowEnumSuggestion<
   const [debouncedBasis] = useDebouncedValue(basis, {
     wait: FIELD_SUGGEST_DEBOUNCE_MS,
   });
-  const settled = JSON.stringify(basis) === JSON.stringify(debouncedBasis);
+  const questionKey = JSON.stringify(basis);
+  const settled = questionKey === JSON.stringify(debouncedBasis);
   // Build the real options only once the row is askable: the operation's
   // `queryOptions` validates its input eagerly, so a not-yet-fillable row
   // (blank source, one-character identifier) would throw out of render
@@ -117,6 +119,7 @@ export function useRowEnumSuggestion<
   return {
     suggestion,
     isPending: query.isFetching,
+    questionKey,
     applied,
     apply,
   };

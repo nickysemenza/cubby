@@ -75,7 +75,6 @@ describe("handleR2EventNotifications", () => {
       expect.anything(),
       row.id,
       "image/jpeg",
-      "r2.objectCreate",
     );
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();

@@ -148,7 +148,7 @@ describe("declared option glyphs", () => {
     );
   });
 
-  it("draws every option glyph and entity icon on both platforms", () => {
+  it("declares web and native icon metadata for every option and entity", () => {
     const names = [
       ...OPTION_GLYPH_NAMES,
       ...Object.values(entityRoster).map((roster) => roster.icon),

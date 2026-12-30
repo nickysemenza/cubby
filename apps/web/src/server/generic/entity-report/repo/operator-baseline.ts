@@ -103,7 +103,6 @@ export const formatDuration = (
 
 const identityRow = z.object({
   id: z.uuid(),
-  kind: z.string(),
   deletedAt: z.string().nullable(),
   survivor: z.string().nullable(),
 });
@@ -115,7 +114,6 @@ const runRow = z.object({
   failureCode: z.string().nullable(),
   diagnostic: z.string().nullable(),
   startedAt: z.string(),
-  endedAt: z.string().nullable(),
   touchedAt: z.string().nullable(),
   durationMs: z.number().nullable(),
   writes: z.number(),
@@ -250,7 +248,7 @@ const runColumns = (
   writes: SQL,
 ) => sql`r.shortcode, r.purpose, r.status, r."failureCode",
   nullif(concat_ws(E'\\n', r."dispatchError", CASE WHEN r.status IN (${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed}) THEN r.notes END), '') AS diagnostic,
-  ${isoText(sql`r."startedAt"`)} AS "startedAt", ${isoText(sql`r."endedAt"`)} AS "endedAt",
+  ${isoText(sql`r."startedAt"`)} AS "startedAt",
   ${isoText(sql`coalesce(r."heartbeatAt", r."updatedAt")`)} AS "touchedAt",
   CASE WHEN r."endedAt" IS NOT NULL THEN (1000 * extract(epoch FROM r."endedAt" - r."startedAt"))::float8 END AS "durationMs",
   ${writes}::int AS writes`;
@@ -259,7 +257,6 @@ const runColumns = (
 function readRecordRuns(
   db: Database,
   entityId: string,
-  limit = RUN_LIMIT,
 ): Promise<OperatorRun[]> {
   return operatorRows(
     db,
@@ -267,7 +264,7 @@ function readRecordRuns(
     sql`SELECT ${runColumns(sql`w.writes`)}
     FROM (SELECT "runId", count(*) AS writes FROM "AuditLog" WHERE "entityId" = ${entityId}::uuid AND "runId" IS NOT NULL GROUP BY "runId") w
     JOIN "Run" r ON r.id = w."runId" AND ${notDeleted("r")}
-    ORDER BY r."startedAt" DESC, r.shortcode LIMIT ${limit}`,
+    ORDER BY r."startedAt" DESC, r.shortcode LIMIT ${RUN_LIMIT}`,
   );
 }
 
@@ -295,26 +292,39 @@ export function runsHealth(
 > | null {
   const latest = runs[0];
   if (!latest) return null;
-  const { health } = runState(latest, now);
+  let failure: OperatorRun | undefined;
+  for (const run of runs) {
+    if (
+      run.status === runStatus.enum.completed ||
+      now - Date.parse(run.startedAt) >= RECENT_FAILURE_MS
+    )
+      break;
+    if (runState(run, now).health === "error") {
+      failure = run;
+      break;
+    }
+  }
+  const { health, state } = runState(latest, now);
   const duration = formatDuration(latest.durationMs);
-  const recent = now - Date.parse(latest.startedAt) < RECENT_FAILURE_MS;
-  const failing = health === "error" && recent;
   const word =
     health === "error"
       ? `failed${latest.failureCode ? ` (${latest.failureCode})` : ""}`
       : health === "stalled"
         ? "stalled"
-        : runState(latest, now).state.label.toLowerCase();
+        : state.label.toLowerCase();
   return {
-    health: failing ? "error" : health === "error" ? "ok" : health,
+    health: failure ? "error" : health === "error" ? "ok" : health,
     summary: [
       `${purposeLabel(latest.purpose)} ${latest.shortcode} ${word}`,
       duration,
+      failure && failure !== latest
+        ? `Previous Run ${failure.shortcode} failed${failure.failureCode ? ` (${failure.failureCode})` : ""}`
+        : null,
     ]
       .filter(Boolean)
       .join(" · "),
-    sentryUrl: failing ? runSentryUrl(latest) : null,
-    cloudflareUrl: failing ? CLOUDFLARE_OBSERVABILITY_URL : null,
+    sentryUrl: failure ? runSentryUrl(failure) : null,
+    cloudflareUrl: failure ? CLOUDFLARE_OBSERVABILITY_URL : null,
     durationMs:
       latest.durationMs === null ? null : Math.round(latest.durationMs),
     runId: latest.shortcode,
@@ -509,7 +519,7 @@ export async function buildOperatorBaseline(
   const [identity] = await operatorRows(
     db,
     identityRow,
-    sql`SELECT e.id::text AS id, e.kind, ${isoText(sql`e."deletedAt"`)} AS "deletedAt", s.shortcode AS survivor
+    sql`SELECT e.id::text AS id, ${isoText(sql`e."deletedAt"`)} AS "deletedAt", s.shortcode AS survivor
     FROM "Entity" e LEFT JOIN "Entity" s ON s.id = e."mergedIntoId" WHERE e.shortcode = ${code} LIMIT 1`,
   );
   if (!identity)
@@ -546,7 +556,7 @@ export async function buildOperatorBaseline(
       db,
       auditRow,
       sql`SELECT a.id::text AS id, a.action, (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(coalesce(a.changes, '{}'::jsonb)) k) AS fields,
-        a.channel, a.provenance IS NOT NULL AS automatic, r.shortcode AS run, ${isoText(sql`a."createdAt"`)} AS at
+        a.channel, ${automaticAuditRowSql("a")} AS automatic, r.shortcode AS run, ${isoText(sql`a."createdAt"`)} AS at
         FROM "AuditLog" a LEFT JOIN "Run" r ON r.id = a."runId"
         WHERE a."entityId" = ${id}::uuid ORDER BY a."createdAt" DESC, a.id DESC LIMIT ${AUDIT_LIMIT}`,
     ),
@@ -631,22 +641,19 @@ export async function buildOperatorBaseline(
       key: "operator:needs",
       title: "Waiting on you",
       empty: "Nothing is held for a member.",
-      rows: needs.map((need): ReportRecordRow => ({
-        entity:
-          need.otherEntity && entitySchema.safeParse(need.otherEntity).success
-            ? need.otherEntity
-            : null,
-        id:
-          need.otherEntity && entitySchema.safeParse(need.otherEntity).success
-            ? need.otherCode
-            : null,
-        key: `need:${need.id}`,
-        title: need.prompt,
-        trailing: null,
-        at: need.at,
-        state: { kind: "warning", label: "Open" },
-        badges: [{ label: need.kind.replaceAll("_", " "), tone: "warning" }],
-      })),
+      rows: needs.map((need): ReportRecordRow => {
+        const other = entitySchema.safeParse(need.otherEntity);
+        return {
+          entity: other.success ? other.data : null,
+          id: other.success ? need.otherCode : null,
+          key: `need:${need.id}`,
+          title: need.prompt,
+          trailing: null,
+          at: need.at,
+          state: { kind: "warning", label: "Open" },
+          badges: [{ label: need.kind.replaceAll("_", " "), tone: "warning" }],
+        };
+      }),
     });
   if (quality.block) blocks.push(quality.block);
   if (pendingDerived.length)
@@ -746,14 +753,17 @@ export async function buildOperatorBaseline(
               } satisfies ReportRecordRow,
             ]
           : []),
-        ...absorbed.map((row): ReportRecordRow => ({
-          entity: entitySchema.safeParse(row.kind).success ? row.kind : null,
-          id: entitySchema.safeParse(row.kind).success ? row.shortcode : null,
-          key: `absorbed:${row.shortcode}`,
-          title: `Absorbed ${row.shortcode}`,
-          trailing: null,
-          badges: [{ label: "Merged in", tone: "muted" }],
-        })),
+        ...absorbed.map((row): ReportRecordRow => {
+          const kind = entitySchema.safeParse(row.kind);
+          return {
+            entity: kind.success ? kind.data : null,
+            id: kind.success ? row.shortcode : null,
+            key: `absorbed:${row.shortcode}`,
+            title: `Absorbed ${row.shortcode}`,
+            trailing: null,
+            badges: [{ label: "Merged in", tone: "muted" }],
+          };
+        }),
         ...externals.map((row): ReportRecordRow => ({
           entity: null,
           id: null,
@@ -767,10 +777,7 @@ export async function buildOperatorBaseline(
             ? [{ label: "Primary", tone: "positive" }]
             : undefined,
           lines: [{ text: row.externalId, tone: "muted" }],
-          externalLink:
-            row.url && /^https?:\/\//u.test(row.url)
-              ? { label: "Open source", url: row.url }
-              : undefined,
+          externalLink: httpLink("Open source", row.url),
         })),
       ],
     });
@@ -809,9 +816,6 @@ const RUN_BEARING_BLOCKS = new Set([
   "operator:pipeline",
 ]);
 
-const hasRows = (block: ReportBlock): boolean =>
-  block.kind === "records" && block.rows.length > 0;
-
 /**
  * The baseline's blocks beside a deep inspector's: an empty baseline Runs
  * block is dropped when the deep inspector already lists the Runs behind
@@ -825,7 +829,7 @@ function baselineBlocksBeside(
     (block) =>
       block.kind === "records" &&
       RUN_BEARING_BLOCKS.has(block.key ?? "") &&
-      hasRows(block),
+      block.rows.length > 0,
   );
   if (!deepRuns) return baseline.blocks;
   return baseline.blocks.filter(
@@ -833,7 +837,7 @@ function baselineBlocksBeside(
       !(
         block.kind === "records" &&
         block.key === "operator:runs" &&
-        !hasRows(block)
+        block.rows.length === 0
       ),
   );
 }

@@ -1,20 +1,15 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { LocationTreeNode, LocationType } from "@cubby/schemas/location";
-import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import * as React from "react";
 
-import { getDefaultLocationType } from "~/entity/presentation/location-path";
-import { AreaIcon } from "~/ui/icons/area.gen";
 import {
   Breadcrumb,
   BreadcrumbItem,
-  BreadcrumbLink,
   BreadcrumbList,
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "~/ui/primitives/breadcrumb";
-import { Description } from "~/ui/primitives/description";
 
 import { LocationIcon } from "./location-icons";
 
@@ -55,16 +50,8 @@ interface LocationBreadcrumbProps {
   segments?: LocationSegment[];
   /** Location object to derive segments from (alternative to segments prop) */
   location?: LocationTreeNode;
-  /** Show [type] annotation for non-default types */
-  showTypeAnnotations?: boolean;
-  /** Highlight segments with non-default types */
-  highlightNonDefault?: boolean;
-  /** Make segments clickable links to /locations/{id} */
-  linkable?: boolean;
-  /** Callback when segment is clicked (alternative to linkable) */
+  /** Callback when segment is clicked */
   onSegmentClick?: (locationId: string) => void;
-  /** Show the application dashboard link before the location segments */
-  showHome?: boolean;
   /** Truncate long segment names */
   compact?: boolean;
   /** Add bg-primary/10 tint to active (last) segment */
@@ -74,17 +61,12 @@ interface LocationBreadcrumbProps {
 
 /**
  * Unified location breadcrumb component.
- * Can be used for navigation (with links) or display (showing type annotations).
  * Accepts either segments array or a location object.
  */
 export function LocationBreadcrumb({
   segments: segmentsProp,
   location,
-  showTypeAnnotations = false,
-  highlightNonDefault = false,
-  linkable = false,
   onSegmentClick,
-  showHome = false,
   compact = false,
   activeHighlight = false,
   className,
@@ -92,31 +74,12 @@ export function LocationBreadcrumb({
   // Derive segments from location if not provided directly
   const segments =
     segmentsProp ?? (location ? locationToSegments(location) : []);
-  if (segments.length === 0 && !showHome) return null;
+  if (segments.length === 0) return null;
 
   return (
     <Breadcrumb className={cn("overflow-x-auto", className)}>
       <BreadcrumbList className="flex-nowrap">
-        {showHome && (
-          <>
-            <BreadcrumbItem>
-              <BreadcrumbLink
-                render={
-                  <Link
-                    to="/"
-                    className="flex items-center gap-1.5 rounded-md px-2 py-1 hover:bg-muted" /* tight: breadcrumb icon+label */
-                  />
-                }
-              >
-                <AreaIcon size={14} />
-                <span>Dashboard</span>
-              </BreadcrumbLink>
-            </BreadcrumbItem>
-            {segments.length > 0 && <BreadcrumbSeparator />}
-          </>
-        )}
         {segments.map((segment, index) => {
-          const isDefault = segment.type === getDefaultLocationType(index);
           const isLast = index === segments.length - 1;
 
           const content = (
@@ -124,9 +87,6 @@ export function LocationBreadcrumb({
               className={cn(
                 "inline-flex items-center gap-1",
                 isLast && "font-medium",
-                highlightNonDefault &&
-                  !isDefault &&
-                  "rounded border border-warning/50 bg-warning/10 px-1 py-px",
                 isLast && activeHighlight && "rounded bg-primary/10 px-1 py-px",
               )}
             >
@@ -139,11 +99,6 @@ export function LocationBreadcrumb({
               <span className={cn("min-w-0", compact && "max-w-32 truncate")}>
                 {segment.name}
               </span>
-              {showTypeAnnotations && !isDefault && segment.type && (
-                <Description as="span" size="2xs">
-                  · {segment.type}
-                </Description>
-              )}
             </span>
           );
 
@@ -159,18 +114,6 @@ export function LocationBreadcrumb({
                   >
                     {content}
                   </button>
-                ) : linkable && segment.id && !isLast ? (
-                  <BreadcrumbLink
-                    render={
-                      <Link
-                        to="/locations/$shortcode"
-                        params={{ shortcode: segment.id }}
-                        className="inline-flex min-h-11 items-center"
-                      />
-                    }
-                  >
-                    {content}
-                  </BreadcrumbLink>
                 ) : isLast ? (
                   <BreadcrumbPage>{content}</BreadcrumbPage>
                 ) : (

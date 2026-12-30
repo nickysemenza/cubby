@@ -43,7 +43,7 @@ export async function withWasmMetrics<T>(
     try {
       return await run();
     } catch (error) {
-      holder.finish();
+      if (holder.deferred) holder.finish();
       throw error;
     } finally {
       if (!holder.deferred) holder.finish();

@@ -1,10 +1,6 @@
 import { type EntityId, parseEntityId } from "@cubby/schemas/identifiers";
 import { sourceOccurrenceIdentityKind } from "@cubby/schemas/source-occurrence-fields";
-import {
-  recordSourceTransactionRecordsInput,
-  type SourceTransactionRecordInput,
-  type TransactionImportInput,
-} from "@cubby/schemas/source-transaction-record";
+import type { SourceTransactionRecordInput } from "@cubby/schemas/source-transaction-record";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { eq, sql } from "drizzle-orm";
 import { createPostgresPool } from "tooling/db/postgres-pool";
@@ -34,6 +30,7 @@ import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
 import { recordSourceTransactionRecords } from "./source-transaction-record";
+import { transactionImportBatch as importBatch } from "./transaction-import-batch.fixtures";
 import {
   deleteTransactionImportRecords,
   type TransactionImportRecordUpsertRow,
@@ -66,27 +63,6 @@ const coverage = (from: string, to: string) => ({
   to,
   visibility: "all" as const,
 });
-
-const importBatch = (
-  fingerprint: string,
-  rows: SourceTransactionRecordInput[],
-  overrides: Partial<TransactionImportInput> & { complete?: boolean } = {},
-) => {
-  const { complete, ...importOverrides } = overrides;
-  return recordSourceTransactionRecordsInput.parse({
-    import: {
-      source: "monarch",
-      label: `Synthetic ${fingerprint}`,
-      fingerprint,
-      dateKind: "transaction",
-      rowCountDeclared: rows.length,
-      notes: null,
-      ...importOverrides,
-    },
-    rows: rows.map((entry, index) => ({ rowPosition: index + 1, ...entry })),
-    ...(complete ? { complete } : {}),
-  });
-};
 
 type DirtyTargetRow = {
   entityId: string;

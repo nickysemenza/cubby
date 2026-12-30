@@ -22,12 +22,7 @@ export function fieldSetNoneLabel(policy: NonNullable<Policy>): string {
   return `Set to ${policy.labels?.none ?? "none"}`;
 }
 
-/** Twin of Swift `FieldEnvelope.missingLabel`: a value Cubby has not worked out yet. */
-export function fieldMissingLabel(): string {
-  return FIELD_WAITING_LABEL;
-}
-
-/** The one missing-value phrase: a computed value Cubby has not published yet. */
+/** Matches Swift's `FieldEnvelope.missingLabel` for values awaiting publication. */
 export const FIELD_WAITING_LABEL = "Waiting for Cubby";
 /** Appended to a published value whose inputs changed since it was worked out. */
 export const FIELD_STALE_LABEL = "out of date";
@@ -91,7 +86,7 @@ export function fieldEmptyLabel(
   labels?: Labels | null,
 ): string | null {
   const decision = fieldDecisionOf(envelope);
-  if (!decision) return fieldMissingLabel();
+  if (!decision) return FIELD_WAITING_LABEL;
   if (decision.outcome.kind === "value") return null;
   switch (decision.outcome.reason) {
     case "explicit_none":
@@ -132,27 +127,6 @@ export function fieldAssignmentActions(
 ) {
   const { assignment, controls } = envelope.current;
   if (!policy || controls.kind !== "editable") return [];
-  if (assignment !== null) {
-    switch (assignment.kind) {
-      case "inherit":
-      case "none":
-        break;
-      case "value":
-        if (
-          assignment.ownership.kind !== "record" &&
-          assignment.ownership.kind !== "automatic"
-        )
-          return [];
-        break;
-      default:
-        return [];
-    }
-  }
-  if (
-    controls.reset.kind !== "available" &&
-    controls.reset.kind !== "unavailable"
-  )
-    return [];
   const actions: Array<{
     kind: "use-inherited" | "keep-value" | "set-none";
     label: string;
@@ -236,8 +210,7 @@ export function machineryRowStatusLabel(status: MachineryRowStatus): string {
 
 /** Micro-dollars as the panel's cost: "$0.004", "$1.20", "$0". */
 export function machineryCostLabel(micros: number): string {
-  if (micros === 0) return "$0";
-  const sign = micros < 0 ? "-" : "";
+  const sign = micros < 0 ? "−" : "";
   const abs = Math.abs(Math.trunc(micros));
   if (abs === 0) return "$0";
   if (abs >= 1_000_000) {

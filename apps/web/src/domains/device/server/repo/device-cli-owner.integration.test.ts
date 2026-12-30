@@ -60,28 +60,22 @@ describe("CLI hello first, then app register", () => {
         expiresAt: new Date(Date.now() + 86400_000),
         updatedAt: new Date(),
       });
-    let outcome: string;
-    try {
-      await registerDevicePush(
-        ctx.db,
-        {
-          ...ctx.actor,
-          deviceId: app.deviceId,
-          deviceInstallId: app.deviceInstallId,
-        },
-        sessionId,
-        {
-          token: "b".repeat(64),
-          environment: "development",
-          appIdentity: "production",
-          enabled: true,
-        },
-      );
-      outcome = "registered";
-    } catch (error) {
-      outcome = `ERROR: ${(error as Error).message}`;
-    }
+    const receipt = await registerDevicePush(
+      ctx.db,
+      {
+        ...ctx.actor,
+        deviceId: app.deviceId,
+        deviceInstallId: app.deviceInstallId,
+      },
+      sessionId,
+      {
+        token: "b".repeat(64),
+        environment: "development",
+        appIdentity: "production",
+        enabled: true,
+      },
+    );
     expect(row?.ledgerPartyId).toBe(member.id);
-    expect(outcome).toBe("registered");
+    expect(receipt).toEqual({ registered: true });
   });
 });

@@ -215,16 +215,9 @@ function CatalogTableBlock({
 
   const cellPadding = photoSize === "large" ? "py-1.5" : "py-1";
   const interactive = onOpen != null;
-  const totalColumnCount =
-    6 +
-    Number(showSizeColumn) +
-    Number(showColorColumn) +
-    Number(showFinishColumn) +
-    Number(hasUnitPrice) +
-    specColumns.length;
 
   const rowCellClick = (row: CatalogRowOut) =>
-    interactive
+    onOpen
       ? (event: MouseEvent<HTMLTableCellElement>) => {
           if (
             event.target instanceof Element &&
@@ -236,17 +229,27 @@ function CatalogTableBlock({
         }
       : undefined;
 
-  const rowNameKeyDown =
-    (row: CatalogRowOut) => (event: KeyboardEvent<HTMLTableCellElement>) => {
-      if (!interactive || event.target !== event.currentTarget) return;
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        onOpen(row);
+  const rowNameKeyDown = onOpen
+    ? (row: CatalogRowOut) => (event: KeyboardEvent<HTMLTableCellElement>) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onOpen(row);
+        }
       }
-    };
+    : undefined;
+
+  const plainRowCellProps =
+    (className?: string) => (entry: CatalogDisplayEntry) =>
+      entry.kind === "group"
+        ? null
+        : {
+            className: className ? cn(className, cellPadding) : cellPadding,
+            onClick: rowCellClick(entry.row),
+          };
 
   const groupSpanProps = (): ComponentProps<"td"> => ({
-    colSpan: totalColumnCount,
+    colSpan: columns.length,
     className: cn(
       "h-auto bg-well px-2 py-1.5 whitespace-normal",
       GROUP_RAIL_CELL_CLASS,
@@ -341,7 +344,7 @@ function CatalogTableBlock({
           "data-catalog-group-end": entry.isLastInGroup ? "true" : undefined,
           tabIndex: interactive ? 0 : undefined,
           onClick: rowCellClick(entry.row),
-          onKeyDown: interactive ? rowNameKeyDown(entry.row) : undefined,
+          onKeyDown: rowNameKeyDown?.(entry.row),
           className: cn(
             PINNED_NAME_CELL_BASE_CLASS,
             entry.inGroup ? GROUP_MEMBER_SURFACE_CLASS : "bg-card",
@@ -372,13 +375,7 @@ function CatalogTableBlock({
       id: "brand",
       header: brandSort.header,
       headProps: brandSort.headProps,
-      cellProps: (entry) =>
-        entry.kind === "group"
-          ? null
-          : {
-              className: cn("text-foreground-secondary", cellPadding),
-              onClick: rowCellClick(entry.row),
-            },
+      cellProps: plainRowCellProps("text-foreground-secondary"),
       cell: (entry) =>
         entry.kind === "row" && entry.row.brand?.trim() ? (
           entry.row.brand
@@ -433,13 +430,7 @@ function CatalogTableBlock({
             id: "size",
             header: sizeSort.header,
             headProps: sizeSort.headProps,
-            cellProps: (entry: CatalogDisplayEntry) =>
-              entry.kind === "group"
-                ? null
-                : {
-                    className: cn("text-foreground-secondary", cellPadding),
-                    onClick: rowCellClick(entry.row),
-                  },
+            cellProps: plainRowCellProps("text-foreground-secondary"),
             cell: (entry: CatalogDisplayEntry) =>
               entry.kind === "row" && entry.row.size?.trim() ? (
                 entry.row.size
@@ -462,13 +453,7 @@ function CatalogTableBlock({
         header: colSort.header,
         headProps: colSort.headProps,
         align: column.align === "end" ? "right" : "left",
-        cellProps: (entry) =>
-          entry.kind === "group"
-            ? null
-            : {
-                className: cellPadding,
-                onClick: rowCellClick(entry.row),
-              },
+        cellProps: plainRowCellProps(),
         cell: (entry) => {
           if (entry.kind === "group") return null;
           const text = entry.row.specs[column.key]?.text?.trim() || null;
@@ -488,13 +473,7 @@ function CatalogTableBlock({
       id: "onHand",
       header: "On hand",
       numeric: true,
-      cellProps: (entry) =>
-        entry.kind === "group"
-          ? null
-          : {
-              className: cellPadding,
-              onClick: rowCellClick(entry.row),
-            },
+      cellProps: plainRowCellProps(),
       cell: (entry) =>
         entry.kind === "row" ? (
           <ComparisonStock units={entry.row.onHandUnits} />
@@ -504,13 +483,7 @@ function CatalogTableBlock({
       id: "purchased",
       header: "Purchased",
       align: "right",
-      cellProps: (entry) =>
-        entry.kind === "group"
-          ? null
-          : {
-              className: cellPadding,
-              onClick: rowCellClick(entry.row),
-            },
+      cellProps: plainRowCellProps(),
       cell: (entry) =>
         entry.kind === "row" ? (
           <ProductPurchasedCell purchased={entry.row.purchased} />
@@ -521,13 +494,7 @@ function CatalogTableBlock({
       header: priceSort.header,
       headProps: priceSort.headProps,
       align: "right",
-      cellProps: (entry) =>
-        entry.kind === "group"
-          ? null
-          : {
-              className: cellPadding,
-              onClick: rowCellClick(entry.row),
-            },
+      cellProps: plainRowCellProps(),
       cell: (entry) => {
         if (entry.kind === "group") return null;
         const { lastPrice, lastPriceDate, lastPricePosition } = entry.row;
@@ -546,13 +513,7 @@ function CatalogTableBlock({
       id: "unitPrice",
       header: "Unit price",
       align: "right",
-      cellProps: (entry) =>
-        entry.kind === "group"
-          ? null
-          : {
-              className: cellPadding,
-              onClick: rowCellClick(entry.row),
-            },
+      cellProps: plainRowCellProps(),
       cell: (entry) => {
         if (entry.kind === "group") return null;
         const { unitPrice, unitPricePosition } = entry.row;
@@ -642,13 +603,15 @@ function CatalogTableBlock({
           </Row>
           {activeFilterCount > 0 ? (
             <Row align="center" wrap gap="sm" className="min-w-0">
-              <span
-                data-slot="catalog-match-count"
-                className="font-mono text-xs text-muted-foreground tabular-nums"
-              >
-                {formatCount(processed.matchingRowCount)} of{" "}
-                {formatCount(processed.totalRowCount)} matching
-              </span>
+              {hideHeading ? (
+                <span
+                  data-slot="catalog-match-count"
+                  className="font-mono text-xs text-muted-foreground tabular-nums"
+                >
+                  {formatCount(processed.matchingRowCount)} of{" "}
+                  {formatCount(processed.totalRowCount)} matching
+                </span>
+              ) : null}
               <Button
                 type="button"
                 variant="ghost"
@@ -790,13 +753,12 @@ export function CatalogTables({
   onOpen,
   selectedRowId,
   headingAs = "h2",
-  photoSizeStorageKey = DEFAULT_PHOTO_SIZE_STORAGE_KEY,
   className,
   flat = false,
   preview,
 }: CatalogTablesProps) {
   const [photoSize, setPhotoSize] = useLocalStorage(
-    photoSizeStorageKey,
+    DEFAULT_PHOTO_SIZE_STORAGE_KEY,
     photoSizeSchema,
     "small",
   );

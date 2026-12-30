@@ -69,14 +69,10 @@ export function useEntityListPresentationState<TData extends BaseListRow>({
 }) {
   const queryClient = useQueryClient();
   const metadata = useEntityMetadata(entity);
-  const {
-    combinedExtraActions,
-    deleteActionDefinition,
-    deleteDialog,
-    requestDelete,
-  } = useOptimisticDelete<TData>({
-    deletable,
-  });
+  const { combinedExtraActions, deleteActionDefinition, deleteDialog } =
+    useOptimisticDelete<TData>({
+      deletable,
+    });
   const additionalActions = useMemo(
     () => (deleteActionDefinition ? [deleteActionDefinition] : []),
     [deleteActionDefinition],
@@ -140,7 +136,6 @@ export function useEntityListPresentationState<TData extends BaseListRow>({
     listBulkActions,
     combinedExtraActions,
     deleteDialog,
-    requestDelete,
     urlSync: mergedTableStateOptions.urlSync,
   };
 }

@@ -89,6 +89,37 @@ function jsonAt(node: JSONType, ...path: string[]): JSONType {
 }
 
 describe("MCP tool JSON Schema — toWire parity", () => {
+  it("compiles distinct description registries against the same bindings", () => {
+    for (const description of [
+      "First synthetic description",
+      "Second synthetic description",
+    ]) {
+      const compiled = compiledMcpTools(MCP_TOOL_BINDINGS, {
+        nutrition: { description },
+      });
+      expect(
+        compiled.find((tool) => tool.name === "nutrition")?.declaration,
+      ).toBe(description);
+    }
+  });
+
+  it("preserves fields named like mock metadata", () => {
+    const schema = z.object({
+      mock: z.string().meta({ mockValue: "synthetic" }),
+      mockValue: z.number(),
+    });
+    expect(advertisedJsonSchema("test", schema, "input")).toMatchObject({
+      required: ["mock", "mockValue"],
+      properties: {
+        mock: { type: "string" },
+        mockValue: { type: "number" },
+      },
+    });
+    expect(
+      JSON.stringify(advertisedJsonSchema("test", schema, "input")),
+    ).not.toContain("synthetic");
+  });
+
   it("describe returns input schemas by default and outputSchema when includeOutputSchema is true", async () => {
     const nutrition = tools.find((tool) => tool.name === "nutrition");
     if (!nutrition) throw new Error("Missing nutrition tool");
@@ -151,6 +182,16 @@ describe("MCP tool JSON Schema — toWire parity", () => {
           outputSchema: { type: "object" },
         },
       ],
+    });
+    const unknownKey = await callMcpTool(server, "nutrition", {
+      action: "describe",
+      input: { actions: ["plan_recipe"] },
+      extra: true,
+    });
+    expect(unknownKey.isError).toBe(true);
+    expect(unknownKey._meta?.["cubby/error"]).toMatchObject({
+      reason: "INVALID_INPUT",
+      next: expect.stringContaining("input.actions"),
     });
     const unknownResult = await callMcpTool(server, "nutrition", {
       action: "describe",
@@ -410,7 +451,6 @@ describe("MCP tool JSON Schema — toWire parity", () => {
       entityGraphRead,
       fieldExplanation,
     ]) {
-      expect(tool.compact).toBe(true);
       expect(tool.inputJsonSchema).toMatchObject({
         properties: {
           action: { enum: expect.arrayContaining(["describe"]) },
@@ -620,5 +660,53 @@ describe("MCP tool JSON Schema — toWire parity", () => {
         ],
       }).success,
     ).toBe(false);
+  });
+
+  it("bounds narrowNode recursion on self-referencing items schemas", () => {
+    type RecursiveNode = {
+      entity: "product" | "location";
+      items?: RecursiveNode[];
+    };
+    const recursiveSchema: z.ZodType<RecursiveNode> = z.lazy(() =>
+      z.object({
+        entity: z.enum(["product", "location"]),
+        items: z.array(recursiveSchema).optional(),
+      }),
+    );
+    const compiled = compiledMcpTools(
+      {
+        synthetic: {
+          readOnly: true,
+          destructive: false,
+          openWorld: false,
+          actions: {
+            recurse: {
+              operation: "synthetic.recurse",
+              spec: {
+                description: "Synthetic recursive entity schema",
+                op: {
+                  kind: "query",
+                  input: z.object({
+                    entity: z.enum(["product", "location"]),
+                    items: z.array(recursiveSchema).optional(),
+                  }),
+                  output: z.object({ ok: z.boolean() }),
+                },
+              },
+            },
+          },
+        } as never,
+      },
+      { synthetic: { description: "Synthetic" } },
+    );
+    const synthetic = compiled.find((tool) => tool.name === "synthetic");
+    if (!synthetic) throw new Error("Missing synthetic tool");
+    const described = describeMcpActions(synthetic, ["recurse"], undefined, {
+      entity: "product",
+    });
+    expect(described.actions).toHaveLength(1);
+    expect(JSON.stringify(described.actions[0]?.inputSchema)).toContain(
+      '"product"',
+    );
   });
 });

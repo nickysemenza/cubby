@@ -33,30 +33,28 @@ package struct InspectorFact: Identifiable, Hashable {
 /// other way round. It is presentation only: the caller loads the record and supplies every value, so the
 /// same rail fills the Mac `.inspector` and a record column.
 package struct DataQualityInspectorRail<Header: View>: View {
-    package typealias Gap = InspectorGap
-    package typealias Fact = InspectorFact
-
     /// 0...100, nil while the record has no score.
     package let score: Double?
     /// The status word ("Needs data", "Complete").
     package let statusLabel: String?
-    package let gaps: [Gap]
+    package let gaps: [InspectorGap]
     /// The counted checks behind the score; empty while nothing is counted.
     package var segments: [ScoreSegment] = []
     /// `5 of 6 · 1 exempt`.
     package var tally: String? = nil
-    package var provenance: [Fact] = []
+    package var provenance: [InspectorFact] = []
     package var isLoading = false
     package var error: String? = nil
+    package var isComplete = false
     package var onExplain: (() -> Void)? = nil
     package var onOpenDossier: (() -> Void)? = nil
     private let header: Header
     @State private var selection = MarkSelection()
 
     package init(
-        score: Double?, statusLabel: String?, gaps: [Gap], segments: [ScoreSegment] = [],
-        tally: String? = nil, provenance: [Fact] = [], isLoading: Bool = false, error: String? = nil,
-        onExplain: (() -> Void)? = nil, onOpenDossier: (() -> Void)? = nil,
+        score: Double?, statusLabel: String?, gaps: [InspectorGap], segments: [ScoreSegment] = [],
+        tally: String? = nil, provenance: [InspectorFact] = [], isLoading: Bool = false, error: String? = nil,
+        isComplete: Bool = false, onExplain: (() -> Void)? = nil, onOpenDossier: (() -> Void)? = nil,
         @ViewBuilder header: () -> Header
     ) {
         self.score = score
@@ -67,6 +65,7 @@ package struct DataQualityInspectorRail<Header: View>: View {
         self.provenance = provenance
         self.isLoading = isLoading
         self.error = error
+        self.isComplete = isComplete
         self.onExplain = onExplain
         self.onOpenDossier = onOpenDossier
         self.header = header()
@@ -139,10 +138,16 @@ package struct DataQualityInspectorRail<Header: View>: View {
         }
     }
 
+    private var emptyGapsMessage: String {
+        if isLoading { return "Checking…" }
+        if error != nil { return "Couldn’t check for gaps." }
+        return isComplete ? "No gaps reported." : "No gap assessment available."
+    }
+
     private var gapsTray: some View {
         TrayContainer("Gaps", symbol: .task) {
             if gaps.isEmpty {
-                Text(isLoading ? "Checking…" : "Nothing. This record is complete.")
+                Text(emptyGapsMessage)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, CubbyTokens.Space.xs)
@@ -192,19 +197,5 @@ package struct DataQualityInspectorRail<Header: View>: View {
                 }
             }
         }
-    }
-}
-
-package extension DataQualityInspectorRail where Header == EmptyView {
-    init(
-        score: Double?, statusLabel: String?, gaps: [Gap], segments: [ScoreSegment] = [],
-        tally: String? = nil, provenance: [Fact] = [], isLoading: Bool = false, error: String? = nil,
-        onExplain: (() -> Void)? = nil, onOpenDossier: (() -> Void)? = nil
-    ) {
-        self.init(
-            score: score, statusLabel: statusLabel, gaps: gaps, segments: segments, tally: tally,
-            provenance: provenance, isLoading: isLoading, error: error, onExplain: onExplain,
-            onOpenDossier: onOpenDossier,
-            header: { EmptyView() })
     }
 }

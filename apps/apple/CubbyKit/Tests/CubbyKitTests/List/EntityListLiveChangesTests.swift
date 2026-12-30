@@ -33,10 +33,10 @@ struct EntityListLiveChangesTests {
     }
 
     private nonisolated static func encodePage(
-        items: [JSONValue], page: Int, pageSize: Int = 1, total: Int? = nil, more: Bool? = nil
+        items: [JSONValue], page: Int, pageSize: Int = 1, total: Int? = nil
     ) -> Data {
         let totalCount = total ?? items.count
-        let hasMore = more ?? (page * pageSize < totalCount)
+        let hasMore = page * pageSize < totalCount
         let meta: JSONValue = [
             "pageIndex": .number(Double(page - 1)),
             "pageSize": .number(Double(pageSize)),
@@ -625,13 +625,14 @@ struct EntityListLiveChangesTests {
                     return value
                 }
                 if call == 2 { firstRereadGate.holdBlocking() }
-                let status = call < 3 ? "pending" : "ready"
+                let firstStatus = call >= 2 ? "ready" : "pending"
+                let secondStatus = call >= 3 ? "ready" : "pending"
                 return (
                     200,
                     Self.encodePage(
                         items: [
-                            Self.imageItem("IMG-2H01", status: status),
-                            Self.imageItem("IMG-2H02", status: status),
+                            Self.imageItem("IMG-2H01", status: firstStatus),
+                            Self.imageItem("IMG-2H02", status: secondStatus),
                         ], page: 1, pageSize: 50, total: 2)
                 )
             }
@@ -645,8 +646,7 @@ struct EntityListLiveChangesTests {
         model.receiveChange(Self.idChange(["IMG-2H01"]))
         try #require(model.hasActiveRereads)
         await firstRereadGate.arrivals(1)
-        // Three more changes arrive while reread #1 is in flight.
-        model.receiveChange(Self.idChange(["IMG-2H01"]))
+        // Changes for a distinct visible row and an unrelated row arrive while reread #1 is in flight.
         model.receiveChange(Self.idChange(["IMG-2H02"]))
         model.receiveChange(Self.idChange(["IMG-9Z99"]))
         firstRereadGate.open()
@@ -654,7 +654,7 @@ struct EntityListLiveChangesTests {
 
         // Initial (1) + first reread (2) + one merged follow-up reread (3).
         #expect(calls.withLock { $0 } == 3)
-        #expect(model.rows.first?.raw["status"] == .string("ready"))
+        #expect(model.rows.map { $0.raw["status"] } == [.string("ready"), .string("ready")])
     }
 
     @Test("RowChange.all rereads an empty loaded list in place without blanking")
@@ -747,7 +747,6 @@ struct EntityListLiveChangesTests {
             basePageTwoGate.open()
             foldGate.open()
         }
-        let failBasePageTwo = Mutex(true)
         let basePageOneCalls = Mutex(0)
         let foldCalls = Mutex(0)
 
@@ -782,15 +781,7 @@ struct EntityListLiveChangesTests {
                 let page = Self.pageNumber(of: input)
                 if page == 2 {
                     basePageTwoGate.holdBlocking()
-                    if failBasePageTwo.withLock({ $0 }) {
-                        return (500, Data(#"{"message":"offline"}"#.utf8))
-                    }
-                    return (
-                        200,
-                        Self.encodePage(
-                            items: [Self.productItem("PRD-2K02", name: "Valve")],
-                            page: 2, pageSize: 1, total: 2)
-                    )
+                    return (500, Data(#"{"message":"offline"}"#.utf8))
                 }
                 let call = basePageOneCalls.withLock { value -> Int in
                     value += 1

@@ -1,4 +1,3 @@
-import type { ProductShortcode } from "@cubby/schemas/identifiers";
 import type {
   ProductExperienceOut,
   RankingExperienceChangeOut,
@@ -259,8 +258,8 @@ export function ExperienceCorrectDialog({
   experience: ProductExperienceOut;
   scope: ProductScope;
   onClose: () => void;
-  /** Saved, and which Product the experience is on now. */
-  onCorrected?: (productId: ProductShortcode) => void;
+  /** Called once the fix or move succeeds. */
+  onCorrected?: () => void;
 }) {
   const formId = useId();
   // The Product as it was when this opened, so a move names where the member
@@ -282,8 +281,8 @@ export function ExperienceCorrectDialog({
     ? target.chosenId === opened.product.id
     : sameFacts(target.draft, factsDraft(opened.product));
 
-  const done = (productId: ProductShortcode = opened.product.id) => {
-    onCorrected?.(productId);
+  const done = () => {
+    onCorrected?.();
     onClose();
   };
   const submitMove = (to: ProductTarget) =>
@@ -299,8 +298,7 @@ export function ExperienceCorrectDialog({
             setCandidates(result.candidates);
             return;
           }
-          const moved = result.experiences[0]?.product.id;
-          done(moved);
+          done();
         },
       },
     );

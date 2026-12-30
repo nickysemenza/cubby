@@ -1,63 +1,11 @@
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { z } from "zod";
 
 import { seedEditorTestMetadata } from "#web/tests/editor-metadata.fixtures.ts";
 import * as errorToast from "~/ui/primitives/error-toast";
 
-import { entityRipple, ripple } from "./cache-tags";
-import { matchesTags } from "./operation-cache";
-import type { CubbyOperationMeta, OperationCacheTag } from "./operation-meta";
-import { getContext, type RootMutationSuccessRuntime } from "./root-provider";
-
-const entityMutationVariablesSchema = z.object({ entity: z.string() });
-
-const registeredInvalidations = <Variables>(
-  operation: string | undefined,
-  variables: Variables,
-): ReturnType<typeof entityRipple> => {
-  if (operation !== "entity.mutate") return ripple.none;
-  const parsed = entityMutationVariablesSchema.safeParse(variables);
-  return parsed.success ? entityRipple(parsed.data.entity) : ripple.none;
-};
-
-/**
- * Runs one mutation through the real root `MutationCache` and reports which
- * queries its invalidation predicate matches. The injected success port records
- * the resolved tags without replacing any TanStack module or client method.
- */
-async function invalidatedTagsFor<Variables>(
-  meta: CubbyOperationMeta,
-  variables: Variables,
-  probes: readonly OperationCacheTag[],
-): Promise<OperationCacheTag[]> {
-  const matched: OperationCacheTag[] = [];
-  const probeByHash = new Map<string, OperationCacheTag>();
-  const runtime: RootMutationSuccessRuntime = {
-    registeredInvalidations,
-    afterSuccess: ({ queryClient, invalidations }) => {
-      const matches = matchesTags(invalidations);
-      for (const query of queryClient.getQueryCache().getAll()) {
-        const probe = probeByHash.get(query.queryHash);
-        if (probe && matches(query)) matched.push(probe);
-      }
-    },
-  };
-  const { queryClient } = getContext(runtime);
-  probes.forEach((probe, index) => {
-    const query = queryClient.getQueryCache().build(queryClient, {
-      queryKey: ["invalidation-probe", index],
-      queryFn: async () => null,
-      meta: { cacheTags: [probe] },
-    });
-    probeByHash.set(query.queryHash, probe);
-  });
-  await queryClient
-    .getMutationCache()
-    .build(queryClient, { mutationFn: async () => ({ ok: true }), meta })
-    .execute(variables);
-  return matched;
-}
+import { entityRipple } from "./cache-tags";
+import { getContext } from "./root-provider";
 
 describe("root MutationCache invalidation", () => {
   it("publishes a canonical receipt across views without awaiting refresh and evicts inactive baselines", async () => {
@@ -140,21 +88,6 @@ describe("root MutationCache invalidation", () => {
       unsubscribe();
       client.clear();
     }
-  });
-
-  it("refreshes Shipment reads when their declared seller label changes", async () => {
-    expect(
-      await invalidatedTagsFor(
-        { operation: "entity.mutate", invalidates: ripple.none },
-        {
-          entity: "vendor",
-          action: "update",
-          id: "VEN-1",
-          data: { name: "Synthetic seller" },
-        },
-        [["shipment"], ["entity", "filterOptions"]],
-      ),
-    ).toEqual([["shipment"], ["entity", "filterOptions"]]);
   });
 });
 

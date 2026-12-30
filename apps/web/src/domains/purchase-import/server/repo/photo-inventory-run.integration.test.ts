@@ -74,14 +74,50 @@ describe("photo import finalize", () => {
     return { ...run, publicId: runShortcode.parse(run.publicId) };
   };
 
-  it("gives the agent a bounded run and owner read through MCP", async () => {
-    const run = await startRun();
-    const server = createMcpServer();
-    const entityKernel = entityKernelContextSchema.parse(
+  const mcpContext = () => ({
+    server: createMcpServer(),
+    entityKernel: entityKernelContextSchema.parse(
       createTestRequestContext(ctx.db, {
         auth: { userId: ctx.actor.userId },
       }),
-    );
+    ),
+  });
+
+  const stageSinglePhoto = async (
+    run: Awaited<ReturnType<typeof startRun>>,
+    name: string,
+    sha256: string,
+  ) => {
+    const staged = await createImageFixture(ctx.db, name, {
+      status: "PENDING",
+      size: 16,
+      sha256,
+      width: 16,
+      height: 16,
+      renderStatus: null,
+      storageStatus: "unverified",
+      verifiedAt: new Date(),
+    });
+    return {
+      staged,
+      input: {
+        runId: run.publicId,
+        images: [
+          {
+            imageId: staged.shortcode,
+            position: 0,
+            sha256,
+            width: 16,
+            height: 16,
+          },
+        ],
+      },
+    };
+  };
+
+  it("gives the agent a bounded run and owner read through MCP", async () => {
+    const run = await startRun();
+    const { server, entityKernel } = mcpContext();
     const response = await callMcpTool(
       server,
       "run_read",
@@ -99,8 +135,8 @@ describe("photo import finalize", () => {
   });
 
   // An MCP client follows a run by its targets' outcomes: two photos that
-  // share a filename must stay distinguishable, and no storage uuid (a
-  // finding's row id) may cross the MCP boundary.
+  // share a filename must stay distinguishable, and beyond reportedWork finding
+  // handles no storage uuid may cross the MCP boundary.
   it("reports each target's outcome by its public code over MCP", async () => {
     const run = await startRun();
     const photos = [];
@@ -134,12 +170,7 @@ describe("photo import finalize", () => {
       summary: "Synthetic status finding",
       evidenceFingerprint: "f".repeat(64),
     });
-    const server = createMcpServer();
-    const entityKernel = entityKernelContextSchema.parse(
-      createTestRequestContext(ctx.db, {
-        auth: { userId: ctx.actor.userId },
-      }),
-    );
+    const { server, entityKernel } = mcpContext();
     const response = await callMcpTool(
       server,
       "run_read",
@@ -191,12 +222,7 @@ describe("photo import finalize", () => {
           targetFingerprint: String(position).repeat(64),
         });
     }
-    const server = createMcpServer();
-    const entityKernel = entityKernelContextSchema.parse(
-      createTestRequestContext(ctx.db, {
-        auth: { userId: ctx.actor.userId },
-      }),
-    );
+    const { server, entityKernel } = mcpContext();
     const page = async (cursor?: string) => {
       const response = await callMcpTool(
         server,
@@ -347,31 +373,15 @@ describe("photo import finalize", () => {
   it("finalizes a staged image: creates a target, activates it, and schedules processing", async () => {
     const run = await startRun();
     const sha256 = "a".repeat(64);
-    const staged = await createImageFixture(ctx.db, "wardrobe-photo-1", {
-      status: "PENDING",
-      size: 16,
+    const { staged, input } = await stageSinglePhoto(
+      run,
+      "wardrobe-photo-1",
       sha256,
-      width: 16,
-      height: 16,
-      renderStatus: null,
-      storageStatus: "unverified",
-      verifiedAt: new Date(),
-    });
+    );
 
     const result = await finalizePhotoRun(
       ctx.db,
-      {
-        runId: run.publicId,
-        images: [
-          {
-            imageId: staged.shortcode,
-            position: 0,
-            sha256,
-            width: 16,
-            height: 16,
-          },
-        ],
-      },
+      input,
       ctx.actor,
       pendingImagePorts(sha256, 16),
     );
@@ -380,7 +390,7 @@ describe("photo import finalize", () => {
     expect(result.alreadyFinalized).toEqual([]);
     // A real submission id, not merely "some string" — production values
     // are minted as `'IPS-' || <hex uuid>`.
-    expect(result.submissionId).toMatch(/^IPS-/);
+    expect(result.submissionId).toMatch(/^IPS-[0-9A-F]{32}$/u);
 
     const [imageRow] = await getDb(ctx.db)
       .select({ status: image.status, source: image.source })
@@ -416,28 +426,11 @@ describe("photo import finalize", () => {
   it("replays the same chunk as a no-op: alreadyFinalized, no duplicate target", async () => {
     const run = await startRun();
     const sha256 = "b".repeat(64);
-    const staged = await createImageFixture(ctx.db, "wardrobe-photo-2", {
-      status: "PENDING",
-      size: 16,
+    const { staged, input } = await stageSinglePhoto(
+      run,
+      "wardrobe-photo-2",
       sha256,
-      width: 16,
-      height: 16,
-      renderStatus: null,
-      storageStatus: "unverified",
-      verifiedAt: new Date(),
-    });
-    const input = {
-      runId: run.publicId,
-      images: [
-        {
-          imageId: staged.shortcode,
-          position: 0,
-          sha256,
-          width: 16,
-          height: 16,
-        },
-      ],
-    };
+    );
 
     const first = await finalizePhotoRun(
       ctx.db,
@@ -484,35 +477,10 @@ describe("photo import finalize", () => {
         })),
       );
     const sha256 = "d".repeat(64);
-    const extra = await createImageFixture(ctx.db, "limit-extra", {
-      status: "PENDING",
-      size: 16,
-      sha256,
-      width: 16,
-      height: 16,
-      renderStatus: null,
-      storageStatus: "unverified",
-      verifiedAt: new Date(),
-    });
+    const { input } = await stageSinglePhoto(run, "limit-extra", sha256);
 
     await expect(
-      finalizePhotoRun(
-        ctx.db,
-        {
-          runId: run.publicId,
-          images: [
-            {
-              imageId: extra.shortcode,
-              position: 0,
-              sha256,
-              width: 16,
-              height: 16,
-            },
-          ],
-        },
-        ctx.actor,
-        pendingImagePorts(sha256, 16),
-      ),
+      finalizePhotoRun(ctx.db, input, ctx.actor, pendingImagePorts(sha256, 16)),
     ).rejects.toThrow(`holds at most ${PHOTO_RUN_IMAGE_LIMIT} photos`);
   });
 
@@ -618,12 +586,7 @@ describe("photo import finalize", () => {
       agentSessionId: "photo-read-test-purchase-repair-run",
     });
     const repairCode = runShortcode.parse(repairRun.shortcode);
-    const server = createMcpServer();
-    const entityKernel = entityKernelContextSchema.parse(
-      createTestRequestContext(ctx.db, {
-        auth: { userId: ctx.actor.userId },
-      }),
-    );
+    const { server, entityKernel } = mcpContext();
 
     for (const args of [
       { action: "run_context", input: { runId: repairCode } },

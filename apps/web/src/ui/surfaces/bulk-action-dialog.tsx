@@ -97,6 +97,7 @@ export function BulkActionDialog<T extends { id: string }>({
     effect: effect?.(item),
   }));
   const [showUnchanged, setShowUnchanged] = useState(false);
+  const blocked = rows.filter((row) => row.effect?.blocked);
   const unchanged = rows.filter(
     (row) => row.effect?.unchanged && !row.effect.blocked,
   );
@@ -104,7 +105,7 @@ export function BulkActionDialog<T extends { id: string }>({
   const visibleRows =
     unchangedCount > 0
       ? [
-          ...rows.filter((row) => row.effect?.blocked),
+          ...blocked,
           ...rows.filter(
             (row) => !row.effect?.blocked && !row.effect?.unchanged,
           ),
@@ -112,9 +113,9 @@ export function BulkActionDialog<T extends { id: string }>({
         ]
       : rows;
   const blockedReasons = uniq(
-    rows.flatMap((row) => (row.effect?.blocked ? [row.effect.blocked] : [])),
+    blocked.flatMap((row) => (row.effect?.blocked ? [row.effect.blocked] : [])),
   );
-  const blockedCount = rows.filter((row) => row.effect?.blocked).length;
+  const blockedCount = blocked.length;
   const footerNote =
     unchangedCount > 0
       ? `${unchangedCount} of ${count} ${unchangedLabel}`

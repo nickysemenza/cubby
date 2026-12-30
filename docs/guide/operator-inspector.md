@@ -1,12 +1,12 @@
 # Operator Inspector
 
-Every record has an **Operator** section under **How Cubby knows this** on web
-and Apple. It shows how automation produced the record, whether that
-automation is still healthy, and what to do when it is not.
+Open a record's **Operator** section under **How Cubby knows this**.
+On Apple, enable **Developer overlays** to see it. The section shows how
+automation produced the record, its current health, and diagnostic links.
 
 On web the section starts folded and loads when you open it. Its heading then
 shows a health pill, a one-line summary, the real duration of the latest Run,
-and links to that Run, its Sentry event and the Worker logs. **Copy
+and links to that Run and to Sentry and Worker diagnostics when available. **Copy
 diagnostics** puts the summary and every block on the clipboard as text, ready
 for an issue or an agent prompt.
 
@@ -17,14 +17,14 @@ generated from `ENTITY_KEYS` in `packages/schemas/src/entity-report-slots.ts`,
 so every entity has one and a new entity gets one automatically. The report
 carries the usual blocks plus an `operator` summary:
 
-| Field           | Meaning                                                   |
-| --------------- | --------------------------------------------------------- |
-| `health`        | `ok`, `warning`, `error` or `stalled`; the worst one wins |
-| `summary`       | One sentence the heading shows                            |
-| `runId`         | The Run behind the latest write, when there is one        |
-| `durationMs`    | That Run's real wall time                                 |
-| `sentryUrl`     | The saved Sentry event of a failed Run                    |
-| `cloudflareUrl` | Worker observability for a failed Run                     |
+| Field           | Meaning                                                          |
+| --------------- | ---------------------------------------------------------------- |
+| `health`        | `ok`, `warning`, `error` or `stalled`; the worst one wins        |
+| `summary`       | One sentence the heading shows                                   |
+| `runId`         | The latest associated Run shortcode, when available              |
+| `durationMs`    | That Run's real wall time                                        |
+| `sentryUrl`     | A failure’s saved Sentry event or a search for its Run shortcode |
+| `cloudflareUrl` | Worker observability for a failed Run                            |
 
 ## Baseline
 
@@ -50,9 +50,12 @@ these blocks for every record:
 See [Evidence routes and sources](import-journey.md#evidence-routes-and-sources)
 for what each route value means and how to add a new source or route.
 
-Health comes from the Runs. A failure in the last 14 days is `error`. A
-running Run whose heartbeat has been quiet for 30 minutes is `stalled`. A
-paused Run, or one that needs review, is `warning`.
+The latest associated Run provides its state and timing. A failure within
+14 days can keep health at `error` until a later Run completes. A running
+Run stalls after 30 minutes without a heartbeat. Rate-limited Runs show a
+warning until 26 hours without a heartbeat. Paused Runs and Runs needing
+review also warn. Open questions, data quality and stale derived values
+can raise the overall severity.
 
 ## Deep inspectors
 

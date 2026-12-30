@@ -23,6 +23,25 @@ const RETIRED_FORMAT_NOTE: ReportBlock = {
 // Rows from before the book-tree format hold a flat array and no readable source or report.
 const retiredFormat = sql<boolean>`jsonb_typeof(${cookbook.rawJson}) = 'array'`;
 
+function formatReportCost({
+  cost,
+  count,
+  complete,
+  unpricedCount,
+}: {
+  cost: number;
+  count: number;
+  complete: boolean | undefined;
+  unpricedCount: number;
+}): string {
+  if (cost === 0 && count > 0 && unpricedCount === count) {
+    return `Unpriced (${countLabel(count, "call")})`;
+  }
+  const formatted = formatAiCost(cost);
+  if (complete === false) return `${formatted} · coverage unknown`;
+  return unpricedCount > 0 ? `${formatted}+` : formatted;
+}
+
 /**
  * What one extraction of a book cost and how complete it was: the handful of facts worth reading
  * months later. A book can look finished in the recipes list while the run that produced it dropped
@@ -61,26 +80,24 @@ export async function cookbookExtractionReport(
           icon: "money",
           value: report.chargedCost,
           format: "text",
-          text:
-            report.chargedCost === 0 &&
-            (report.chargedComplete === false ||
-              (report.count > 0 &&
-                report.chargedUnpricedCount === report.count))
-              ? `Unpriced${report.count > 0 ? ` (${report.count} calls)` : ""}`
-              : `${formatAiCost(report.chargedCost)}${report.chargedComplete === false ? " · coverage unknown" : report.chargedUnpricedCount === 0 ? "" : "+"}`,
+          text: formatReportCost({
+            cost: report.chargedCost,
+            count: report.count,
+            complete: report.chargedComplete,
+            unpricedCount: report.chargedUnpricedCount,
+          }),
         },
         {
           label: "Standard cost",
           icon: "money",
           value: report.standardCost,
           format: "text",
-          text:
-            report.standardCost === 0 &&
-            (report.standardComplete === false ||
-              (report.count > 0 &&
-                report.standardUnpricedCount === report.count))
-              ? `Unpriced${report.count > 0 ? ` (${report.count} calls)` : ""}`
-              : `${formatAiCost(report.standardCost)}${report.standardUnpricedCount ? "+" : ""}`,
+          text: formatReportCost({
+            cost: report.standardCost,
+            count: report.count,
+            complete: report.standardComplete,
+            unpricedCount: report.standardUnpricedCount,
+          }),
         },
         {
           label: "Wall time",
@@ -124,7 +141,10 @@ export async function cookbookExtractionReport(
       : [
           {
             kind: "note" as const,
-            text: "An unpriced model was used, so the real cost is higher than shown.",
+            text:
+              report.chargedUnpricedCount > 0
+                ? `Charged pricing is missing for ${countLabel(report.chargedUnpricedCount, "call")}.`
+                : "The stored report does not establish complete charged pricing coverage.",
           },
         ]),
     ...(report.incomplete || report.cancelled
@@ -163,8 +183,7 @@ export async function cookbookImportProgressReport(
     .where(and(eq(cookbook.id, id), notDeleted(cookbook)));
   if (row?.retired) return [RETIRED_FORMAT_NOTE];
   const { total, missing } = await getCookbookSourceCoverage(db, id);
-  const all = { length: total };
-  const importedCount = all.length - missing.length;
+  const importedCount = total - missing.length;
   const importCommand = (
     recipeIds: string[],
     label: string,
@@ -226,7 +245,7 @@ export async function cookbookImportProgressReport(
           icon: "recipe",
           value: importedCount,
           format: "text",
-          text: `${importedCount} of ${all.length} source recipes imported`,
+          text: `${importedCount} of ${total} source recipes imported`,
         },
       ],
     },

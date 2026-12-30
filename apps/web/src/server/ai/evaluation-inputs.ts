@@ -19,8 +19,7 @@ export const preparedQuestion = z.object({
   policy: z.record(z.string(), z.json()).optional(),
   input: z.json(),
 });
-const capturedInput = capturedFieldInput;
-export type CapturedInput = z.infer<typeof capturedInput>;
+export type CapturedInput = z.infer<typeof capturedFieldInput>;
 const scope = new AsyncLocalStorage<{
   prepareOnly: boolean;
   providerFree: boolean;
@@ -76,7 +75,7 @@ export async function captureAiInput(
         ? z.record(z.string(), z.json()).parse(z.toJSONSchema(feature.schema))
         : "decision-choice.v1",
     },
-    input: z.json().parse(input),
+    input,
   });
   if (
     current.expected &&
@@ -95,7 +94,7 @@ export async function captureAiInput(
     promptVersion: feature.promptVersion,
     model: feature.model,
     operation,
-    fingerprint: await sha256Hex(JSON.stringify(z.json().parse(input))),
+    fingerprint: await sha256Hex(JSON.stringify(question.input)),
   });
 }
 export async function withAiInputs<T>(

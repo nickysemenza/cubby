@@ -54,11 +54,12 @@ export function useRowContextMenu<TItem extends RowData>(
     [target],
   );
   const onContextMenu = (event: MouseEvent<HTMLElement>) => {
-    if (!items || coarse || keepsNativeMenu(event)) return;
-    const element =
-      event.target instanceof Element
-        ? event.target.closest<HTMLElement>("tr[data-cell-row]")
-        : null;
+    if (event.defaultPrevented || !items || coarse || keepsNativeMenu(event))
+      return;
+    if (!(event.target instanceof Element)) return;
+    const owner = event.currentTarget.querySelector("table");
+    if (!owner || event.target.closest("table") !== owner) return;
+    const element = event.target.closest<HTMLElement>("tr[data-cell-row]");
     const row = rows[Number(element?.dataset.cellRow)];
     if (!row) return;
     event.preventDefault();

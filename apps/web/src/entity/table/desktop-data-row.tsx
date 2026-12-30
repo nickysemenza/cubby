@@ -82,11 +82,11 @@ import { RelationFieldWorkbench } from "./relation-field-workbench";
 function DebugDialog({
   data,
   trigger,
-  title = "Debug Data",
+  title,
 }: {
   data: unknown;
   trigger: ReactElement;
-  title?: string;
+  title: string;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -297,7 +297,7 @@ function renderDesktopCell<TItem extends RowData>(
           resolution={resolution}
         />
       ) : null;
-    const framed = (
+    body = (
       <span
         className={
           coarsePointer && why
@@ -325,7 +325,6 @@ function renderDesktopCell<TItem extends RowData>(
             )}
       </span>
     );
-    body = framed;
   }
   return (
     <td
@@ -637,7 +636,7 @@ function DesktopDataRowInner<TItem extends RowData>({
       ? allCenterCells
       : allCenterCells.slice(centerStart, centerEnd + 1);
   const hiddenCenterAfter = Math.max(0, allCenterCells.length - 1 - centerEnd);
-  const endCells = row.getEndVisibleCells();
+  const endCells = row.getEndVisibleCells().filter(painted);
   const leadingCells = [...startCells, ...visibleCenterCells];
 
   // Change feedback: mounting records a baseline and nothing else; a later
@@ -651,7 +650,7 @@ function DesktopDataRowInner<TItem extends RowData>({
       valueBaseline.current = { scope, record };
       return;
     }
-    const parsed = rowIdentity(record)?.parsed;
+    const parsed = identity?.parsed;
     const previousParsed = rowIdentity(previous.record)?.parsed;
     if (
       !scope ||
@@ -851,10 +850,6 @@ function rowPropsAreEqual<TItem extends RowData>(
   return (
     previous.row.original === next.row.original &&
     previous.virtualKey === next.virtualKey &&
-    // Always-equal (false===false) for non-tree tables, so this is inert there;
-    // required so a toggled parent's chevron re-renders when its expanded state
-    // flips (row.original is unchanged by an expand/collapse). Compares the
-    // render-time snapshot prop — see the isExpanded doc comment.
     previous.isExpanded === next.isExpanded &&
     previous.isSelected === next.isSelected &&
     previous.isCurrent === next.isCurrent &&

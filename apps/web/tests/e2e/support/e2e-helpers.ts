@@ -21,7 +21,11 @@ import {
   NAVIGATION_ANNOTATION,
   NAVIGATION_PHASES_ANNOTATION,
 } from "./navigation-timing";
-import { dispatchesOperation, operationResult } from "./dispatch-wire";
+import {
+  dispatchesOperation,
+  operationResult,
+  type DispatchedOperation,
+} from "./dispatch-wire";
 import { deferredImport } from "./deferred-import";
 
 /** A bulk verb: on the selection bar, or under its More menu past the first three. */
@@ -432,13 +436,14 @@ export async function selectComboboxItem(
     await expect(combobox).toHaveAttribute("aria-expanded", "true");
   }).toPass({ timeout: 5000 });
 
+  const matchesTypedQuery = (item: DispatchedOperation) =>
+    searchInput.safeParse(item.input).data?.query === typedSearch?.query;
   const typedResult = typedSearch
     ? page.waitForResponse((response) =>
         dispatchesOperation(
           response.request(),
           "search.find",
-          (item) =>
-            searchInput.safeParse(item.input).data?.query === typedSearch.query,
+          matchesTypedQuery,
         ),
       )
     : null;
@@ -451,6 +456,7 @@ export async function selectComboboxItem(
       response,
       "search.find",
       z.array(z.object({ id: z.string(), title: z.string() })),
+      matchesTypedQuery,
     );
     const matched = hits.find((hit) => hit.id === typedSearch?.code);
     if (!matched)

@@ -183,24 +183,29 @@ describe("EChartClient real ECharts browser lifecycle", () => {
         ],
       };
 
-      const view = render(
+      const renderPair = (
+        primaryOption: EChartsCoreOption,
+        secondaryOption: EChartsCoreOption,
+      ) => (
         <div>
           <div style={{ width: 360, height: 200 }}>
             <EChartClient
-              option={lineOption}
+              option={primaryOption}
               ariaLabel="Primary switchable"
               deferOffscreen={false}
             />
           </div>
           <div style={{ width: 360, height: 200 }}>
             <EChartClient
-              option={lineOption}
+              option={secondaryOption}
               ariaLabel="Secondary switchable"
               deferOffscreen={false}
             />
           </div>
-        </div>,
+        </div>
       );
+
+      const view = render(renderPair(lineOption, lineOption));
 
       const primary = await screen.findByRole("img", {
         name: "Primary switchable",
@@ -216,24 +221,7 @@ describe("EChartClient real ECharts browser lifecycle", () => {
 
       // Primary loads treemap (registering treemap after Secondary was already initialized).
       // Secondary switches directly to an unloaded sunburst specialist.
-      view.rerender(
-        <div>
-          <div style={{ width: 360, height: 200 }}>
-            <EChartClient
-              option={treemapOption}
-              ariaLabel="Primary switchable"
-              deferOffscreen={false}
-            />
-          </div>
-          <div style={{ width: 360, height: 200 }}>
-            <EChartClient
-              option={sunburstOption}
-              ariaLabel="Secondary switchable"
-              deferOffscreen={false}
-            />
-          </div>
-        </div>,
-      );
+      view.rerender(renderPair(treemapOption, sunburstOption));
 
       await waitFor(() => {
         const primaryChart = getInstanceByDom(primary);
@@ -248,24 +236,7 @@ describe("EChartClient real ECharts browser lifecycle", () => {
 
       // Now Secondary switches to treemap — already globally loaded by Primary,
       // but AFTER Secondary's original line instance had been initialized.
-      view.rerender(
-        <div>
-          <div style={{ width: 360, height: 200 }}>
-            <EChartClient
-              option={treemapOption}
-              ariaLabel="Primary switchable"
-              deferOffscreen={false}
-            />
-          </div>
-          <div style={{ width: 360, height: 200 }}>
-            <EChartClient
-              option={treemapOption}
-              ariaLabel="Secondary switchable"
-              deferOffscreen={false}
-            />
-          </div>
-        </div>,
-      );
+      view.rerender(renderPair(treemapOption, treemapOption));
 
       await waitFor(() => {
         const secondaryChart = getInstanceByDom(secondary);
@@ -301,25 +272,53 @@ describe("EChartClient real ECharts browser lifecycle", () => {
       };
 
       const zoomEvents: Array<{ start?: number; end?: number }> = [];
-
-      const view = render(
-        <div style={{ width: 420, height: 220 }}>
+      const renderZoomView = ({
+        width = 420,
+        display,
+        ariaLabel = "Zoomable trend",
+        activeBucketIndex,
+        cursorLocked,
+        highlightTargets,
+        withDataZoomHandler = false,
+      }: {
+        width?: number;
+        display?: "none";
+        ariaLabel?: string;
+        activeBucketIndex: number | null;
+        cursorLocked?: boolean;
+        highlightTargets?: Array<{
+          seriesIndex: number;
+          dataIndex: number;
+        }> | null;
+        withDataZoomHandler?: boolean;
+      }) => (
+        <div style={{ ...(display ? { display } : {}), width, height: 220 }}>
           <EChartClient
             option={option}
-            ariaLabel="Zoomable trend"
+            ariaLabel={ariaLabel}
             deferOffscreen={false}
-            activeBucketIndex={null}
-            cursorLocked={false}
-            onDataZoom={(e) => zoomEvents.push(e)}
+            activeBucketIndex={activeBucketIndex}
+            cursorLocked={cursorLocked}
+            highlightTargets={highlightTargets}
+            onDataZoom={
+              withDataZoomHandler ? (e) => zoomEvents.push(e) : undefined
+            }
           />
-        </div>,
+        </div>
+      );
+
+      const view = render(
+        renderZoomView({
+          activeBucketIndex: null,
+          cursorLocked: false,
+          withDataZoomHandler: true,
+        }),
       );
 
       const plot = await screen.findByRole("img", { name: "Zoomable trend" });
       await waitFor(() => expect(getInstanceByDom(plot)).toBeTruthy());
       const initialChart = getInstanceByDom(plot)!;
 
-      // Apply a zoom window.
       initialChart.dispatchAction({ type: "dataZoom", start: 25, end: 75 });
       await waitFor(() => expect(zoomEvents.length).toBeGreaterThan(0));
 
@@ -335,17 +334,12 @@ describe("EChartClient real ECharts browser lifecycle", () => {
 
       // Cursor move, pin/unpin, highlight targets, and repeated renders keep the same instance and zoom window.
       view.rerender(
-        <div style={{ width: 420, height: 220 }}>
-          <EChartClient
-            option={option}
-            ariaLabel="Zoomable trend"
-            deferOffscreen={false}
-            activeBucketIndex={3}
-            cursorLocked={true}
-            highlightTargets={[{ seriesIndex: 0, dataIndex: 3 }]}
-            onDataZoom={(e) => zoomEvents.push(e)}
-          />
-        </div>,
+        renderZoomView({
+          activeBucketIndex: 3,
+          cursorLocked: true,
+          highlightTargets: [{ seriesIndex: 0, dataIndex: 3 }],
+          withDataZoomHandler: true,
+        }),
       );
       await waitFor(() =>
         expect(initialChart.getOption().axisPointer).toMatchObject([
@@ -364,17 +358,12 @@ describe("EChartClient real ECharts browser lifecycle", () => {
         document.dispatchEvent(new Event("visibilitychange"));
       });
       view.rerender(
-        <div style={{ width: 420, height: 220 }}>
-          <EChartClient
-            option={option}
-            ariaLabel="Zoomable trend"
-            deferOffscreen={false}
-            activeBucketIndex={4}
-            cursorLocked={false}
-            highlightTargets={null}
-            onDataZoom={(e) => zoomEvents.push(e)}
-          />
-        </div>,
+        renderZoomView({
+          activeBucketIndex: 4,
+          cursorLocked: false,
+          highlightTargets: null,
+          withDataZoomHandler: true,
+        }),
       );
       Object.defineProperty(document, "visibilityState", {
         configurable: true,
@@ -394,27 +383,19 @@ describe("EChartClient real ECharts browser lifecycle", () => {
 
       // Hide container via display:none, then show again and remount cleanly.
       view.rerender(
-        <div style={{ display: "none", width: 420, height: 220 }}>
-          <EChartClient
-            option={option}
-            ariaLabel="Zoomable trend"
-            deferOffscreen={false}
-            activeBucketIndex={4}
-            cursorLocked={false}
-          />
-        </div>,
+        renderZoomView({
+          display: "none",
+          activeBucketIndex: 4,
+          cursorLocked: false,
+        }),
       );
       await nextFrames(2);
       view.rerender(
-        <div style={{ width: 460, height: 220 }}>
-          <EChartClient
-            option={option}
-            ariaLabel="Zoomable trend"
-            deferOffscreen={false}
-            activeBucketIndex={4}
-            cursorLocked={false}
-          />
-        </div>,
+        renderZoomView({
+          width: 460,
+          activeBucketIndex: 4,
+          cursorLocked: false,
+        }),
       );
       await waitFor(() => expect(initialChart.getWidth()).toBe(460));
       expect(getInstanceByDom(plot)).toBe(initialChart);
@@ -425,14 +406,10 @@ describe("EChartClient real ECharts browser lifecycle", () => {
       expect(initialChart.isDisposed()).toBe(true);
 
       render(
-        <div style={{ width: 420, height: 220 }}>
-          <EChartClient
-            option={option}
-            ariaLabel="Zoomable trend remounted"
-            deferOffscreen={false}
-            activeBucketIndex={2}
-          />
-        </div>,
+        renderZoomView({
+          ariaLabel: "Zoomable trend remounted",
+          activeBucketIndex: 2,
+        }),
       );
       const remounted = await screen.findByRole("img", {
         name: "Zoomable trend remounted",
@@ -780,7 +757,13 @@ describe("EChartClient real ECharts browser lifecycle", () => {
               Math.max(1, Math.abs(yBot - yTop)),
             );
             for (let p = 0; p < data.length; p += 4) {
-              if (data[p + 3]! > 20 && data[p + 2]! > 100) {
+              const [red, green, blue, alpha] = data.subarray(p, p + 4);
+              if (
+                alpha! > 20 &&
+                blue! > 100 &&
+                blue! > red! + 20 &&
+                blue! > green! + 20
+              ) {
                 hasBlue = true;
                 break;
               }

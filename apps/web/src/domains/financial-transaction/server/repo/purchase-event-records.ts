@@ -97,12 +97,9 @@ const attributionRecords = {
 };
 
 export const purchaseEventTables = {
-  purchase: { table: purchase, target: purchaseRecords },
-  expense: { table: expense, target: expenseRecords },
-  FinancialTransactionAllocation: {
-    table: financialTransactionAllocation,
-    target: allocationRecords,
-  },
-  ExpenseAttribution: { table: expenseAttribution, target: attributionRecords },
+  purchase: purchaseRecords,
+  expense: expenseRecords,
+  FinancialTransactionAllocation: allocationRecords,
+  ExpenseAttribution: attributionRecords,
 } as const;
 export type PurchaseEventTable = keyof typeof purchaseEventTables;

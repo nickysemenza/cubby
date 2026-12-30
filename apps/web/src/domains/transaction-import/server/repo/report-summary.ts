@@ -1,24 +1,17 @@
 import type { ReportBlock } from "@cubby/schemas/entity-report";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { financialTransactionCoverage } from "@cubby/schemas/purchase-evidence-policy";
 import { sourceTransactionRecordMatchState } from "@cubby/schemas/source-transaction-record";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { financialTransactionBookingSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
-import { sourceTransactionRecordScaffold } from "~/domains/transaction-import/server/repo/entity-repositories";
 import { sourceObservations } from "~/domains/transaction-import/server/repo/source-observation-state";
-import {
-  CHARGE_STATE,
-  chargeKeyOf,
-} from "~/domains/transaction-import/server/repo/statement-charge";
-import { sourceTransactionRecordRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.sourceTransactionRecord.gen";
+import { CHARGE_STATE } from "~/domains/transaction-import/server/repo/statement-charge";
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { transactionImportRecord } from "~/server/db/retained-tables";
 import { controlOptionLabel } from "~/server/generic/entity-report/repo/finance-section";
-import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const BOOKING_LABELS = {
@@ -54,21 +47,34 @@ export async function importReconciliationSummary(
   code: string,
 ): Promise<ReportBlock[]> {
   const storedImportId = await resolveOrThrow(db, "transactionImport", code);
-  const importId = parseShortcodeFor("transactionImport", code);
-  const counts = await Promise.all(
-    sourceTransactionRecordMatchState.options.map(async (state) => {
-      const result = await sourceTransactionRecordScaffold.read(db, {
-        filters: { importId: [importId], matchState: [state] },
-        sorts: [],
-        pagination: { pageIndex: 0, pageSize: 1 },
-        projection: selectedListProjection(
-          sourceTransactionRecordRepositoryReadSchema,
-          ["id"],
-        ),
-        readIntent: "count",
-      });
-      return { state, count: z.number().parse(result.count) };
-    }),
+  const stateResult = await unwrapDb(db).execute(
+    sql`
+    WITH match_states AS MATERIALIZED (
+      SELECT r.id, r."matchState", cardinality(r."historicalTransactionIds") AS history
+      FROM ${sourceObservations} r WHERE ${notDeleted("r")}
+    )
+    SELECT r."matchState" AS state, count(*)::int AS count,
+      count(*) FILTER (WHERE r.history > 0)::int AS historical,
+      count(*) FILTER (WHERE r.history = 0)::int AS "neverMatched"
+    FROM ${transactionImportRecord} member
+    JOIN match_states r ON r.id = member."statementRowId"
+    WHERE member."importId" = ${storedImportId}::uuid
+    GROUP BY r."matchState"
+  `,
+    "objects",
+  );
+  const stateCounts = z
+    .array(
+      z.object({
+        state: sourceTransactionRecordMatchState,
+        count: z.number().int().nonnegative(),
+        historical: z.number().int().nonnegative(),
+        neverMatched: z.number().int().nonnegative(),
+      }),
+    )
+    .parse(stateResult);
+  const heldHistory = stateCounts.find(
+    ({ state }) => state === sourceTransactionRecordMatchState.enum.held,
   );
   // Charge state includes observations outside this collection; IN counts each
   // accepted transaction once even when several retained observations support it.
@@ -82,7 +88,7 @@ export async function importReconciliationSummary(
         SELECT cs.shortcode
         FROM ${transactionImportRecord} member
         JOIN ${sourceObservations} r ON r.id = member."statementRowId" AND ${notDeleted("r")}
-        JOIN ${CHARGE_STATE} cs ON cs.source = r.source AND cs."chargeKey" = ${chargeKeyOf("r")}
+        JOIN ${CHARGE_STATE} cs ON cs.source = r.source AND cs."chargeKey" = r."chargeKey"
         WHERE member."importId" = ${storedImportId}::uuid
           AND NOT cs.ignored AND NOT cs.superseded AND cs.shortcode IS NOT NULL
       )
@@ -99,32 +105,21 @@ export async function importReconciliationSummary(
       }),
     )
     .parse(bookingResult);
-  const heldHistory = await unwrapDb(db).execute<{
-    historical: number;
-    neverMatched: number;
-  }>(
-    sql`
-    SELECT count(*) FILTER (WHERE cardinality(r."historicalTransactionIds") > 0)::int AS historical,
-      count(*) FILTER (WHERE cardinality(r."historicalTransactionIds") = 0)::int AS "neverMatched"
-    FROM ${transactionImportRecord} member JOIN ${sourceObservations} r ON r.id=member."statementRowId"
-    WHERE member."importId"=${storedImportId}::uuid AND ${notDeleted("r")} AND r."matchState"=${sourceTransactionRecordMatchState.enum.held}`,
-    "objects",
-  );
   const figures = [
-    ...counts.map(({ state, count }) => ({
+    ...sourceTransactionRecordMatchState.options.map((state) => ({
       label: controlOptionLabel("sourceTransactionRecord", "matchState", state),
       icon: "financialTransaction",
-      value: count,
+      value: stateCounts.find((row) => row.state === state)?.count ?? 0,
     })),
     {
       label: "Held, matched before",
       icon: "history",
-      value: heldHistory[0]?.historical ?? 0,
+      value: heldHistory?.historical ?? 0,
     },
     {
       label: "Held, never matched",
       icon: "waiting",
-      value: heldHistory[0]?.neverMatched ?? 0,
+      value: heldHistory?.neverMatched ?? 0,
     },
   ];
   const booking = financialTransactionCoverage.shape.booking.options.map(
@@ -134,10 +129,8 @@ export async function importReconciliationSummary(
       value: bookingCounts.find((row) => row.booking === state)?.count ?? 0,
     }),
   );
-  const [rows, booked] = [
-    counted("Rows", figures),
-    counted("Matched transactions", booking),
-  ];
+  const rows = counted("Rows", figures);
+  const booked = counted("Matched transactions", booking);
   if (rows.length === 0 && booked.length === 0)
     return [{ kind: "note", text: "No rows to reconcile." }];
   return [

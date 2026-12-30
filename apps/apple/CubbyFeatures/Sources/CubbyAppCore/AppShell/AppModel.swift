@@ -40,13 +40,8 @@ package final class AppModel {
     }
 
     private static let baseURLKey = "cubby.baseURL"
-    /// Only a first-registration suggestion; Cubby's edited Device name is authoritative.
-    package static var suggestedDeviceName: String {
-        AppMachineIdentity.suggestedDeviceName
-    }
     package static let productionBaseURL = URL(string: SharedConstants.appOrigin)!
     package static let localBaseURL = URL(string: "http://localhost:3000")!
-    package static let defaultBaseURL = productionBaseURL
 
     package private(set) var phase: Phase = .restoring {
         didSet { updateImageFeed() }
@@ -137,14 +132,14 @@ package final class AppModel {
     @ObservationIgnored private var companionSystemAsleep = false
     /// The SQLite cache opens away from the UI actor and attaches matching/classification once
     /// available. Local photo browsing never waits for it.
-    @ObservationIgnored private var storedPhotoAnalysisStore: PhotoAnalysisStore?
-    @ObservationIgnored private var storedPhotoClassificationSweep: PhotoClassificationSweep?
+    package private(set) var photoAnalysisStore: PhotoAnalysisStore?
+    package private(set) var photoClassificationSweep: PhotoClassificationSweep?
     // Not `@ObservationIgnored`: `LibraryMetadataSyncActivitySource`'s adapter closure below reads
     // this property fresh on every access, so its assignment in `preparePhotoSubsystem()` (the
     // first instance ever existing) and in `rebindClients()` (a host change) must invalidate any
     // reader that observed this property while it was still `nil` — otherwise the sync's
     // activities never appear until something unrelated re-triggers that reader.
-    private var storedLibraryMetadataSync: LibraryMetadataSync?
+    package private(set) var libraryMetadataSync: LibraryMetadataSync?
     @ObservationIgnored private var photoSubsystemTask: Task<Void, Never>?
     @ObservationIgnored private let automaticPhotoSession = UUID()
     @ObservationIgnored private var automaticPhotoSessionActive = false
@@ -152,10 +147,6 @@ package final class AppModel {
     @ObservationIgnored private var automaticPhotoStartTask: Task<Void, Never>?
     @ObservationIgnored private var automaticPhotoGeneration = 0
     private static let photoMatchingPendingKey = "cubby.photoMatchingPending"
-
-    package var photoAnalysisStore: PhotoAnalysisStore? { storedPhotoAnalysisStore }
-    package var photoClassificationSweep: PhotoClassificationSweep? { storedPhotoClassificationSweep }
-    package var libraryMetadataSync: LibraryMetadataSync? { storedLibraryMetadataSync }
 
     package func requestAutomaticPhotoMatching() {
         guard phase == .signedIn, participation.automaticWork, automaticPhotoStartTask == nil else {
@@ -214,7 +205,7 @@ package final class AppModel {
 
     /// Opens the persisted SQLite index in the background after local browsing has started.
     package func preparePhotoSubsystem() async {
-        if storedPhotoAnalysisStore != nil { return }
+        if photoAnalysisStore != nil { return }
         if let photoSubsystemTask {
             await photoSubsystemTask.value
             return
@@ -224,11 +215,11 @@ package final class AppModel {
                 Self.makeAnalysisStore()
             }.value
             guard let self else { return }
-            storedPhotoAnalysisStore = analysisStore
+            photoAnalysisStore = analysisStore
             let sweep = makePhotoClassificationSweep()
-            storedPhotoClassificationSweep = sweep
+            photoClassificationSweep = sweep
             backgroundActivity.register(sweep)
-            storedLibraryMetadataSync = makeLibraryMetadataSync(analysisStore: analysisStore)
+            libraryMetadataSync = makeLibraryMetadataSync(analysisStore: analysisStore)
             photoLibrary.matchHost = host
             photoLibrary.install(analysisStore: analysisStore)
             photoSubsystemTask = nil
@@ -239,7 +230,7 @@ package final class AppModel {
 
     private func makePhotoClassificationSweep() -> PhotoClassificationSweep {
         let sweep = PhotoClassificationSweep(
-            analysisStore: storedPhotoAnalysisStore!, library: photoLibrary,
+            analysisStore: photoAnalysisStore!, library: photoLibrary,
             window: Self.persistedAnalysisWindow, paused: Self.persistedAnalysisPaused,
             isParticipating: participation.automaticWork)
         let matches = photoMatches
@@ -247,12 +238,6 @@ package final class AppModel {
         return sweep
     }
 
-    /// Registered once here (not rebuilt in `rebindClients()`) — `LibraryMetadataSyncActivitySource`
-    /// below reads `storedLibraryMetadataSync` fresh on every access, so replacing the instance on
-    /// a host change (`rebindClients()`) never leaves a stale registration behind. And because
-    /// `storedLibraryMetadataSync` itself is not `@ObservationIgnored`, this assignment (and the
-    /// first one, in `preparePhotoSubsystem()`) also invalidates any reader of the adapter's
-    /// `currentActivities` that observed the property while it was still `nil`.
     private func makeLibraryMetadataSync(analysisStore: PhotoAnalysisStore) -> LibraryMetadataSync {
         let sync = LibraryMetadataSync(
             analysisStore: analysisStore, library: photoLibrary, matches: photoMatches, client: client,
@@ -274,7 +259,6 @@ package final class AppModel {
     package let requestTrace = RequestTrace()
     package let nativeWorkspaces = NativeWorkspaceContext()
     package var activeError: PresentedError?
-    package var canRetryLastError: Bool { activeError?.retry != nil }
 
     package func dismissLastError() { activeError = nil }
 
@@ -284,12 +268,6 @@ package final class AppModel {
     }
 
     /// Consume before scheduling so alert dismissal cannot discard the requested retry.
-    @discardableResult
-    package func retryLastError() -> Task<Void, Never>? {
-        guard let id = activeError?.id else { return nil }
-        return retryError(id: id)
-    }
-
     @discardableResult
     package func retryError(id: UUID) -> Task<Void, Never>? {
         guard let active = activeError, active.id == id, let retry = active.retry else { return nil }
@@ -376,7 +354,7 @@ package final class AppModel {
     }
 
     private static func persistedBaseURL(in defaults: UserDefaults) -> URL {
-        defaults.string(forKey: baseURLKey).flatMap(URL.init(string:)) ?? defaultBaseURL
+        defaults.string(forKey: baseURLKey).flatMap(URL.init(string:)) ?? productionBaseURL
     }
 
     package static func persistBaseURL(_ url: URL, in defaults: UserDefaults = .standard) {
@@ -425,12 +403,12 @@ package final class AppModel {
         companionActivitySource = companionSource
         backgroundActivity.register(companionSource)
         let metadataSource = LibraryMetadataSyncActivitySource { [weak self] in
-            self?.storedLibraryMetadataSync?.currentActivities ?? []
+            self?.libraryMetadataSync?.currentActivities ?? []
         }
         metadataActivitySource = metadataSource
         backgroundActivity.register(metadataSource)
         backgroundActivity.register(
-            cancel: { [weak self] in self?.storedLibraryMetadataSync?.cancel() },
+            cancel: { [weak self] in self?.libraryMetadataSync?.cancel() },
             for: "library-metadata-sync")
     }
 
@@ -535,7 +513,7 @@ package final class AppModel {
         guard session == sessionGeneration else { return }
         await PhotoImportNotificationCoordinator.shared.resumeRegistration()
         guard session == sessionGeneration else { return }
-        storedLibraryMetadataSync?.setSignedIn(true)
+        libraryMetadataSync?.setSignedIn(true)
         Task { await syncMessageIntake() }
         if participation.automaticWork && defaults.bool(forKey: Self.photoMatchingPendingKey) {
             requestAutomaticPhotoMatching()
@@ -752,10 +730,11 @@ package final class AppModel {
         let photoImports = detachPhotoImports()
         stopAutomaticPhotoMatching()
         defaults.set(false, forKey: Self.photoMatchingPendingKey)
-        storedLibraryMetadataSync?.setSignedIn(false)
+        libraryMetadataSync?.setSignedIn(false)
         photoMatches.reset()
         photoLibrary.reset()
         browseCounts.reset()
+        needsYouCount = 0
         Task { await client.invalidatePlotCatalogCache() }
         PhotoImportNotificationCoordinator.shared.endSession()
         // Named by the server but not yet applied: finish the hand-over once nothing can write.
@@ -912,8 +891,8 @@ package final class AppModel {
         backgroundActivity.participationEnabled = automaticWork
         photoLibrary.setParticipating(automaticWork)
         photoMatches.allowsRepair = automaticWork
-        storedPhotoClassificationSweep?.setParticipating(automaticWork)
-        storedLibraryMetadataSync?.setParticipating(automaticWork)
+        photoClassificationSweep?.setParticipating(automaticWork)
+        libraryMetadataSync?.setParticipating(automaticWork)
         let worker = companionImageWorker
         Task { await worker?.setParticipating(automaticWork) }
     }
@@ -929,7 +908,7 @@ package final class AppModel {
             let registered = try await DeviceRegistration.sync(
                 .init(
                     installationID: AppInstallationID.current,
-                    name: Self.suggestedDeviceName,
+                    name: AppMachineIdentity.suggestedDeviceName,
                     platform: DevicePlatform.current,
                     machineKey: AppMachineIdentity.machineKey,
                     bundle: AppMachineIdentity.bundle,
@@ -951,10 +930,12 @@ package final class AppModel {
     }
 
     private func rebindClients() {
+        browseCounts.reset()
+        needsYouCount = 0
         dismissLastError()
         registeredDevice = nil
         stopAutomaticPhotoMatching()
-        storedLibraryMetadataSync?.cancel()
+        libraryMetadataSync?.cancel()
         photoMatches.reset()
         photoLibrary.reset()
         photoLibrary.matchHost = host
@@ -966,10 +947,10 @@ package final class AppModel {
         configureCompanionImageWorker()
         // A new host means a new `CubbyClient`/`host` pair — rebuild rather than reuse, same as
         // `configureCompanionImageWorker()` above. Only when the photo subsystem has already
-        // opened (`storedPhotoAnalysisStore != nil`): before that, `preparePhotoSubsystem()` will
+        // opened (`photoAnalysisStore != nil`): before that, `preparePhotoSubsystem()` will
         // build the first instance against whatever host is current by then.
-        if let analysisStore = storedPhotoAnalysisStore {
-            storedLibraryMetadataSync = makeLibraryMetadataSync(analysisStore: analysisStore)
+        if let analysisStore = photoAnalysisStore {
+            libraryMetadataSync = makeLibraryMetadataSync(analysisStore: analysisStore)
         }
         applyParticipationToGates()
         updateImageFeed()
@@ -1017,8 +998,8 @@ package final class AppModel {
     /// Keeps library sync and photo sorting running while Cubby is off screen. An iOS background
     /// task must own the process for as long as this is on.
     package func setBackgroundExecution(_ running: Bool) {
-        storedLibraryMetadataSync?.setBackgroundExecution(running)
-        storedPhotoClassificationSweep?.setBackgroundExecution(running)
+        libraryMetadataSync?.setBackgroundExecution(running)
+        photoClassificationSweep?.setBackgroundExecution(running)
     }
 
     package func runCompanionJobsInBackground() async -> Bool {
@@ -1038,7 +1019,7 @@ package final class AppModel {
                 baseURL: baseURL,
                 credentials: credentials,
                 deviceID: AppInstallationID.current,
-                deviceName: Self.suggestedDeviceName,
+                deviceName: AppMachineIdentity.suggestedDeviceName,
                 machineKey: AppMachineIdentity.machineKey,
                 bundle: AppMachineIdentity.bundle,
                 foreground: companionSceneActive,

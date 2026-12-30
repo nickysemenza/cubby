@@ -13,7 +13,7 @@ import {
   vi,
 } from "vite-plus/test";
 
-import { householdLocalDate } from "~/lib/household-date";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
@@ -362,7 +362,7 @@ describe("a repair Run that Cubby starts for a receipt", () => {
     await q()
       .update(observabilitySnapshot)
       .set({
-        payload: sql`${observabilitySnapshot.payload} || '{"day":"2026-05-05"}'`,
+        payload: sql`${observabilitySnapshot.payload} || jsonb_build_object('day', ${shiftPlainDate(householdLocalDate(), -1)}::text)`,
       });
     expect((await admitted()).input.purchaseId).toBe(newer.id);
   });
@@ -558,11 +558,8 @@ describe("a repair Run that Cubby starts for a receipt", () => {
     expect(await admit()).toBeNull();
   });
 
-  it("leaves a purchase alone once a member undid its fill from a billing page", async () => {
-    const home = await household();
-    const { target } = await charged(home);
-    const active = await admitted();
-    await q()
+  const recordBillingUndo = (purchaseId: PurchaseId) =>
+    q()
       .insert(decision)
       .values({
         channel: "assignment",
@@ -570,9 +567,15 @@ describe("a repair Run that Cubby starts for a receipt", () => {
         subject: `repairWrite:${crypto.randomUUID()}`,
         slot: "synthetic",
         field: "repairWrite",
-        value: { kind: "fill_from_billing", purchaseId: target.id },
+        value: { kind: "fill_from_billing", purchaseId },
         actorKind: "member",
       });
+
+  it("leaves a purchase alone once a member undid its fill from a billing page", async () => {
+    const home = await household();
+    const { target } = await charged(home);
+    const active = await admitted();
+    await recordBillingUndo(target.id);
     expect(await loadActivePurchaseRepairRun(ctx.db, active.id)).toBeNull();
     await q().delete(run).where(eq(run.id, active.id));
     expect(await admit()).toBeNull();
@@ -738,29 +741,25 @@ describe("a repair Run that Cubby starts for a receipt", () => {
   });
 
   it.each<
-    [string, (home: Household, target: { id: PurchaseId }) => Promise<unknown>]
+    [
+      string,
+      boolean,
+      (home: Household, target: { id: PurchaseId }) => Promise<unknown>,
+    ]
   >([
     [
       "a new receipt arrives (changes clientKey)",
+      true,
       (home, target) => receive(home, target, { mark: "b" }),
     ],
     [
       "an undo of a billing fill is recorded",
-      (_, target) =>
-        q()
-          .insert(decision)
-          .values({
-            channel: "assignment",
-            kind: "none",
-            subject: `repairWrite:${crypto.randomUUID()}`,
-            slot: "synthetic",
-            field: "repairWrite",
-            value: { kind: "fill_from_billing", purchaseId: target.id },
-            actorKind: "member",
-          }),
+      true,
+      (_, target) => recordBillingUndo(target.id),
     ],
     [
       "ownership moves to another member",
+      false,
       async (home, target) => {
         const { party } = await partner(home);
         await change(target, { purchaserOverrideId: party.id });
@@ -768,6 +767,7 @@ describe("a repair Run that Cubby starts for a receipt", () => {
     ],
     [
       "a second allocation splits the payment into parts",
+      false,
       async (home, target) => {
         const extra = await insert(ctx.db, "financialTransaction", {
           accountId: home.card.id,
@@ -785,22 +785,39 @@ describe("a repair Run that Cubby starts for a receipt", () => {
     ],
   ])(
     "does not admit when %s between choice and locked recheck",
-    async (_, mutate) => {
+    async (_, expectScopedRecheck, mutate) => {
       const home = await household();
       const { target } = await charged(home);
       const original = admission.receiptsToRead;
-      let mutated = false;
-      vi.spyOn(admission, "receiptsToRead").mockImplementation(
-        async (db, member, scope) => {
+      const outcome = {
+        completed: false,
+        failed: false,
+        error: undefined as unknown,
+      };
+      const readSpy = vi
+        .spyOn(admission, "receiptsToRead")
+        .mockImplementation(async (db, member, scope) => {
           const rows = await original(db, member, scope);
-          if (!scope && !mutated) {
-            mutated = true;
-            await mutate(home, target);
+          if (!scope && !outcome.completed && !outcome.failed) {
+            try {
+              await mutate(home, target);
+              outcome.completed = true;
+            } catch (error) {
+              outcome.failed = true;
+              outcome.error = error;
+              throw error;
+            }
           }
           return rows;
-        },
-      );
+        });
       expect(await admit()).toBeNull();
+      if (outcome.failed) throw outcome.error;
+      expect(outcome.completed).toBe(true);
+      expect(readSpy.mock.calls.map(([, , scope]) => scope)).toEqual(
+        expectScopedRecheck
+          ? [undefined, { purchaseId: target.id }]
+          : [undefined],
+      );
     },
   );
 });

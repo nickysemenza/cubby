@@ -500,7 +500,6 @@ async function insertRepairRun(
   await scheduleCoordinatorExecution(databaseForTransaction(tx), {
     runId: run.id,
     purpose: runPurpose.enum.purchase_repair,
-    eventId,
     trigger: row.trigger,
     memberRequested: row.cause === "member_request",
     isNewRun: true,

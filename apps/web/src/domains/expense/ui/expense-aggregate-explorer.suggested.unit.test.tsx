@@ -120,7 +120,7 @@ function notes(
       />
     </Wrapper>,
   );
-  expect(within(container).getAllByText("Supplies").length).toBeGreaterThan(0);
+  within(container).getAllByText("Supplies");
   const found = screen
     .queryAllByText(/suggest/i, { selector: "span" })
     .map((element) => element.textContent);

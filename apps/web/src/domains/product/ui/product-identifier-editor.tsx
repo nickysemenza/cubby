@@ -1,4 +1,5 @@
 import {
+  canonicalExternalIdUrl,
   displayGtin,
   externalIdKind,
   GTIN_KIND,
@@ -95,7 +96,11 @@ const savedLink = (value: CollectionRow): string | null => {
   const url = textOf.parse(value.url);
   if (!kind.success) return null;
   if (value.source === "amazon" && kind.data === "asin")
-    return `https://www.amazon.com/dp/${encodeURIComponent(textOf.parse(value.externalId))}`;
+    return canonicalExternalIdUrl({
+      source: value.source,
+      kind: kind.data,
+      externalId: textOf.parse(value.externalId),
+    });
   return URL.canParse(url) && /^https?:/u.test(url)
     ? storedExternalIdUrl({
         source: textOf.parse(value.source),
@@ -391,6 +396,7 @@ export function ProductIdentifierEditor({
   });
 
   const commit = (next: IdentifierRow[], shouldDirty = true) => {
+    setEntryRefusal(null);
     form.setValue(rowsPath, next, { shouldDirty });
     // The create input takes the primary GTIN as `barcode` (that is what asks
     // for the catalog cover), so the scalar mirrors this draft and is never
@@ -401,9 +407,11 @@ export function ProductIdentifierEditor({
 
   // A caller may seed a new Product with a scalar barcode: adopt it as a row.
   const adoptSeed = useEffectEvent(() => {
+    if (!creating) return;
     const seeded = basisValueOf(form.getValues("barcode"));
+    if (!seeded) return;
     const current = collectionEditSchema.safeParse(form.getValues(name));
-    if (!creating || !seeded || !current.success) return;
+    if (!current.success) return;
     const existing = current.data.collectionEdit.rows;
     if (existing.some((row) => row.value?.kind === GTIN_KIND)) return;
     // The person has edited nothing yet, so the form stays clean.
@@ -786,11 +794,12 @@ export function ProductIdentifierEditor({
               aria-describedby={
                 entryError ? idOf("barcode", "error") : undefined
               }
-              onChange={(event) =>
+              onChange={(event) => {
+                setEntryRefusal(null);
                 form.setValue(barcodePath, event.target.value || undefined, {
                   shouldDirty: true,
-                })
-              }
+                });
+              }}
               onKeyDown={onEnter(addBarcode)}
             />
             {lookupButton("entry", barcodeEntry)}

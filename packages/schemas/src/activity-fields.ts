@@ -705,7 +705,7 @@ const purposesWhere = <P extends RunPurpose>(
   // SAFETY: each caller's `P` names exactly the kinds its `test` admits.
   purposes.filter((purpose) => test(RUN_KINDS[purpose])) as P[];
 
-/** Kinds whose `run.execute` Pass pages an ordered RunStep ledger. */
+/** Kinds with a declared ordered RunStep ledger, including historical kinds. */
 export type StepRunPurpose = {
   [P in RunPurpose]: RunKinds[P] extends { steps: readonly unknown[] }
     ? P
@@ -780,17 +780,6 @@ export const imageProcessingJobKind = z.enum([
 ]);
 export type ImageProcessingJobKind = z.infer<typeof imageProcessingJobKind>;
 
-export const imageProcessingJobState = z.enum([
-  "pending",
-  "waiting_for_device",
-  "leased",
-  "ready",
-  "skipped",
-  "failed",
-]);
-export type ImageProcessingJobState = z.infer<typeof imageProcessingJobState>;
-
-/** Read-only job actionability; cloud satisfaction never becomes a stored outcome. */
 export const activityKind = z.enum([
   ...runPurpose.options,
   ...imageProcessingJobKind.options,
@@ -811,17 +800,6 @@ export const ACTIVITY_KIND_LABEL = {
   identify_image: "Image identification",
 } as const satisfies Record<ActivityKind, string>;
 
-export const runTargetState = z.enum([
-  "pending",
-  "prepared",
-  "completed",
-  "skipped",
-  "unresolved",
-  "needs_evidence",
-  "unavailable",
-]);
-export type RunTargetState = z.infer<typeof runTargetState>;
-
 /** Declared target presentation for every client. */
 export const runTargetStateOptions = [
   { value: "pending", label: "Pending", stage: "waiting" },
@@ -832,6 +810,10 @@ export const runTargetStateOptions = [
   { value: "needs_evidence", label: "Needs evidence", stage: "waiting" },
   { value: "unavailable", label: "Unavailable", stage: "stuck" },
 ] as const;
+export const runTargetState = z.enum(
+  runTargetStateOptions.map((option) => option.value),
+);
+export type RunTargetState = z.infer<typeof runTargetState>;
 export const imageProcessingJobStateOptions = [
   { value: "pending", label: "Queued", stage: "waiting" },
   {
@@ -844,3 +826,7 @@ export const imageProcessingJobStateOptions = [
   { value: "skipped", label: "Skipped", stage: "ended" },
   { value: "failed", label: "Needs attention", stage: "stuck" },
 ] as const;
+export const imageProcessingJobState = z.enum(
+  imageProcessingJobStateOptions.map((option) => option.value),
+);
+export type ImageProcessingJobState = z.infer<typeof imageProcessingJobState>;

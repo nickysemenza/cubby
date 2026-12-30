@@ -18,7 +18,7 @@ import {
   type RawUpcomingMealSummary,
 } from "@cubby/schemas/meal-raw-read";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { and, asc, eq, gte, inArray, lte, type SQL, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
@@ -35,6 +35,7 @@ import {
   newRecipeProductChoices,
   recipeProductChoiceFits,
   resolveRecipeDecisions,
+  hasNutritionAffectingDecisions,
 } from "~/lib/recipe-decisions";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -81,10 +82,7 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
-import {
-  decisionTotalsColumnsFor,
-  decisionTotalsNeedDrain,
-} from "./decision-totals";
+import { decisionTotalsColumnsFor } from "./decision-totals";
 import { loadMealFoodEntriesByMealIds, mapMealFoodEntryRow } from "./food";
 import {
   rollupMealTotals,
@@ -92,8 +90,6 @@ import {
   mealTotalsFields,
 } from "./helpers";
 import { mealTitleSql } from "./meal-title";
-
-type MealMutationResult = { output: RawMealOutput; entityId: MealId };
 
 async function validateRecipeProductChoices(
   tx: DrizzleTransaction,
@@ -171,13 +167,10 @@ export type MealMutationHooks = {
 
 /** The scalar-column subset of `MealUpdateInput["data"]` — everything except
  * the image write fields, which `syncEntityImages` handles separately. */
-type MealColumnPatch = {
-  date?: string;
-  name?: string | null;
-  sortOrder?: number | null;
-  mealType?: MealCreateInput["mealType"];
-  mealKind?: MealCreateInput["mealKind"];
-};
+type MealColumnPatch = Pick<
+  MealUpdateInput["data"],
+  "date" | "name" | "sortOrder" | "mealType" | "mealKind"
+>;
 
 const mealRecipeCostStatus = z.enum(["partial", "unavailable"]);
 const partialMealRecipeCost = sqlEnumConstant(
@@ -324,8 +317,7 @@ const mealReader = createEntityReader({
 export const readMealById = mealReader.getByIDOrNull;
 
 /** Throws MEAL_NOT_FOUND if the meal is missing — for callers that need a value. */
-const requireMeal = (db: Database, id: MealId): Promise<RawMealOutput> =>
-  mealReader.getByID(db, id);
+const requireMeal = mealReader.getByID;
 
 /** Meals whose date falls within [from, to] (inclusive) — the calendar query. */
 // Bounds are "YYYY-MM-DD" strings compared against the date column (ISO date
@@ -334,19 +326,11 @@ export const getMealsByDateRange = async (
   db: Database,
   from: string,
   to: string,
-  condition?: SQL,
 ): Promise<RawMealOutput[]> => {
   const rows = await getDb(db)
     .select({ id: meal.id })
     .from(meal)
-    .where(
-      and(
-        gte(meal.date, from),
-        lte(meal.date, to),
-        notDeleted(meal),
-        condition,
-      ),
-    )
+    .where(and(gte(meal.date, from), lte(meal.date, to), notDeleted(meal)))
     // Copied meals share one transaction timestamp, so the id settles ties.
     .orderBy(
       asc(meal.date),
@@ -444,12 +428,9 @@ export const createMealWithEntityId = defineMutationWriter({
         name: data.name ?? null,
         sortOrder: data.sortOrder ?? null,
         mealType: data.mealType ?? null,
+        // The column default supplies "cooked" when the value is omitted.
+        ...(data.mealKind === undefined ? {} : { mealKind: data.mealKind }),
       };
-      // Omitted rather than coalesced — let the column default supply "cooked"
-      // in one place instead of restating it here.
-      if (data.mealKind !== undefined) {
-        Object.assign(mealValues, { mealKind: data.mealKind });
-      }
       const fields = holdFieldsValues("meal", mealValues, "create");
       const created = await insertWithShortcode(tx, "meal", fields.values);
       await fields.settle(tx, actor, created);
@@ -468,18 +449,16 @@ export const createMealWithEntityId = defineMutationWriter({
             decisions: entry.decisions,
           })),
         );
-        await tx.insert(mealRecipe).values(
-          data.recipes.map((r, i) => ({
-            mealId: created.id,
-            recipeId: recipeIds[i]!,
-            scale: r.scale,
-            sortOrder: r.sortOrder ?? null,
-            estimatedYieldGrams: r.estimatedYieldGrams ?? null,
-            decisions: r.decisions ?? null,
-            ...decisionTotalsColumnsFor(r.decisions),
-          })),
-        );
-        if (data.recipes.some((r) => decisionTotalsNeedDrain(r.decisions)))
+        await tx
+          .insert(mealRecipe)
+          .values(
+            data.recipes.map((entry, i) =>
+              mealRecipeValues(created.id, recipeIds[i]!, entry),
+            ),
+          );
+        if (
+          data.recipes.some((r) => hasNutritionAffectingDecisions(r.decisions))
+        )
           await requestDerivedCatchUp(tx);
       }
       if (data.pendingImageIds && data.pendingImageIds.length > 0) {
@@ -601,6 +580,20 @@ export const deleteMeals = (db: Database, ids: MealId[], actor: ActorContext) =>
     actor,
   });
 
+const mealRecipeValues = (
+  mealId: MealId,
+  recipeId: RecipeId,
+  input: MealRecipeInput,
+) => ({
+  mealId,
+  recipeId,
+  scale: input.scale,
+  sortOrder: input.sortOrder ?? null,
+  estimatedYieldGrams: input.estimatedYieldGrams ?? null,
+  decisions: input.decisions ?? null,
+  ...decisionTotalsColumnsFor(input.decisions),
+});
+
 export const addRecipeToMeal = async (
   db: Database,
   mealId: MealId,
@@ -619,16 +612,12 @@ export const addRecipeToMeal = async (
     // (repo/meal.integration.test.ts). So no unique index on
     // (mealId, recipeId) and no upsert — retry-safety for a re-sent MCP call
     // would need an explicit idempotency key, which this deliberately is not.
-    const occurrence = await insertAndReturn(tx, mealRecipe, {
-      mealId,
-      recipeId,
-      scale: input.scale,
-      sortOrder: input.sortOrder ?? null,
-      estimatedYieldGrams: input.estimatedYieldGrams ?? null,
-      decisions: input.decisions ?? null,
-      ...decisionTotalsColumnsFor(input.decisions),
-    });
-    if (decisionTotalsNeedDrain(input.decisions))
+    const occurrence = await insertAndReturn(
+      tx,
+      mealRecipe,
+      mealRecipeValues(mealId, recipeId, input),
+    );
+    if (hasNutritionAffectingDecisions(input.decisions))
       await requestDerivedCatchUp(tx);
     await logAuditEntry(tx, actor, {
       entityKind: "meal",
@@ -659,7 +648,7 @@ const getMealIdForRecipe = async (
   return row.mealId;
 };
 
-const updateMealRecipe = async (
+export const updateMealRecipe = async (
   db: Database,
   id: MealRecipeId,
   data: {
@@ -733,7 +722,7 @@ const updateMealRecipe = async (
           .for("update");
     if (!updated)
       throw createAppError("MEAL_RECIPE_NOT_FOUND", "Meal recipe not found");
-    if (decisionTotalsNeedDrain(data.decisions))
+    if (hasNutritionAffectingDecisions(data.decisions))
       await requestDerivedCatchUp(tx);
     await logAuditEntry(tx, actor, {
       entityKind: "meal",
@@ -744,24 +733,7 @@ const updateMealRecipe = async (
   return requireMeal(db, mealId);
 };
 
-export const updateMealRecipeWithEntityId = async (
-  db: Database,
-  id: MealRecipeId,
-  data: {
-    scale?: number;
-    sortOrder?: number | null;
-    decisions?: RecipeDecisions;
-    expectedBatch?: { scale: number; decisions: RecipeDecisions };
-    cookNote?: string | null;
-  },
-  actor: ActorContext,
-): Promise<MealMutationResult> => {
-  const output = await updateMealRecipe(db, id, data, actor);
-  const mealId = await getMealIdForRecipe(db, id);
-  return { output, entityId: mealId };
-};
-
-const removeMealRecipe = async (
+export const removeMealRecipe = async (
   db: Database,
   id: MealRecipeId,
   actor: ActorContext,
@@ -808,14 +780,4 @@ const removeMealRecipe = async (
     });
   });
   return requireMeal(db, mealId);
-};
-
-export const removeMealRecipeWithEntityId = async (
-  db: Database,
-  id: MealRecipeId,
-  actor: ActorContext,
-): Promise<MealMutationResult> => {
-  const mealId = await getMealIdForRecipe(db, id);
-  const output = await removeMealRecipe(db, id, actor);
-  return { output, entityId: mealId };
 };

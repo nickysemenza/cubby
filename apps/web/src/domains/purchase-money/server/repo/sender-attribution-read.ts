@@ -139,14 +139,7 @@ export function buildSenderAttributions(
     }
   }
   const senders = requested ?? [
-    ...new Set([
-      ...vendors.flatMap((row) =>
-        row.senders
-          .map(validSenderAddress)
-          .filter((value): value is string => value !== null),
-      ),
-      ...evidenceBySender.keys(),
-    ]),
+    ...new Set([...ownersBySender.keys(), ...evidenceBySender.keys()]),
   ];
   return senders.map((sender) => {
     const owners = ownersBySender.get(sender) ?? [];
@@ -401,7 +394,6 @@ export async function readSenderAttributionContext(
   const client = unwrapDb(db);
   const vendors = await client
     .select({
-      id: vendor.id,
       code: vendor.shortcode,
       name: vendor.name,
       senders: vendor.orderEmailSenders,
@@ -414,16 +406,14 @@ export async function readSenderAttributionContext(
         // Historical policy keys can have uppercase letters. Include those
         // rules even when neither the exact policy key nor sender list matches.
         requested
-          ? requested.length === 0
-            ? sql`false`
-            : or(
-                arrayOverlaps(vendor.orderEmailSenders, [...requested]),
-                sql`${vendor.orderEmailSenderPolicies} ?| ${textArrayParam(requested)}`,
-                sql`EXISTS (
+          ? or(
+              arrayOverlaps(vendor.orderEmailSenders, [...requested]),
+              sql`${vendor.orderEmailSenderPolicies} ?| ${textArrayParam(requested)}`,
+              sql`EXISTS (
                   SELECT 1 FROM jsonb_object_keys(${vendor.orderEmailSenderPolicies}) AS policy(address)
                   WHERE lower(policy.address) = ANY(${textArrayParam(requested)})
                 )`,
-              )
+            )
           : undefined,
       ),
     );

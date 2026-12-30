@@ -24,6 +24,11 @@ import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
+const calendarScheduleEnvelopeOut = calendarScheduleOut.extend({
+  tasks: z.array(taskFieldEnvelopeSchemas.detail),
+  plantings: z.array(plantingFieldEnvelopeSchemas.detail),
+});
+
 export const calendarContract = defineContract(
   "calendar",
   {
@@ -50,16 +55,10 @@ export const calendarContract = defineContract(
         "Read dated and undated tasks and garden plantings for the schedule timeline over a calendar window.",
       operationWire: {
         input: calendarWindowInput,
-        output: calendarScheduleOut.extend({
-          tasks: z.array(taskFieldEnvelopeSchemas.detail),
-          plantings: z.array(plantingFieldEnvelopeSchemas.detail),
-        }),
+        output: calendarScheduleEnvelopeOut,
       },
       input: calendarRangeInput,
-      output: calendarScheduleOut.extend({
-        tasks: z.array(taskFieldEnvelopeSchemas.detail),
-        plantings: z.array(plantingFieldEnvelopeSchemas.detail),
-      }),
+      output: calendarScheduleEnvelopeOut,
       cache: { tags: [["calendar", "range"]] },
     }),
     // Web-only views of the same records. Native and MCP keep `range` and

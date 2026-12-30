@@ -28,8 +28,6 @@ function fakeAccount(reservation?: ExternalAccountReservation) {
   };
   const outcomes: ExternalAccountGateOutcome[] = [];
   const reserved: string[] = [];
-  /** What the account object would store as `rate_gate.lastErrorDetail`. */
-  let lastErrorDetail: string | null = null;
   const account: ParcelAccountPort = {
     getAccountState: async () => state,
     patchAccountMeta: async ({ patch }) => {
@@ -52,8 +50,6 @@ function fakeAccount(reservation?: ExternalAccountReservation) {
     },
     reportGateOutcome: async (outcome) => {
       outcomes.push(outcome);
-      if (outcome.kind !== "ok" && outcome.detail)
-        lastErrorDetail = outcome.detail;
       return {
         provider: "parcel",
         connected: true,
@@ -73,7 +69,6 @@ function fakeAccount(reservation?: ExternalAccountReservation) {
     outcomes,
     reserved,
     state: () => state,
-    lastErrorDetail: () => lastErrorDetail,
   };
 }
 
@@ -138,24 +133,6 @@ describe("ParcelClient", () => {
     });
     expect(JSON.stringify(h.attempts)).not.toContain(API_KEY);
     expect(h.outcomes).toEqual([{ kind: "ok" }]);
-  });
-
-  it("redacts the key even when Parcel echoes it back in an error", async () => {
-    const h = harness(() =>
-      Response.json(
-        { success: false, error_message: `Invalid api-key ${API_KEY}` },
-        { status: 401 },
-      ),
-    );
-    const result = await h.client.pullRecentDeliveries();
-    expect(result).toMatchObject({ kind: "failed", httpStatus: 401 });
-    expect(JSON.stringify(result)).not.toContain(API_KEY);
-    expect(JSON.stringify(h.attempts)).not.toContain(API_KEY);
-    expect(h.attempts[0]?.outcome).toBe("auth_wall");
-    expect(h.outcomes[0]).toMatchObject({
-      kind: "rate_limited",
-      upstream: false,
-    });
   });
 
   it("reports an upstream 429 to the provider gate", async () => {
@@ -281,10 +258,9 @@ describe("ParcelClient credential and envelope hygiene", () => {
       JSON.stringify(result),
       JSON.stringify(h.attempts),
       JSON.stringify(h.outcomes),
-      String(h.lastErrorDetail()),
     ].filter((text) => text.includes(API_KEY));
 
-  it("keeps the key out of lastErrorDetail, every trace field and the result on an echoed 401", async () => {
+  it("keeps the key out of gate outcomes, every trace field and the result on an echoed 401", async () => {
     const h = harness(() =>
       Response.json(
         {
@@ -299,9 +275,16 @@ describe("ParcelClient credential and envelope hygiene", () => {
     );
     const result = await h.client.pullRecentDeliveries();
     expect(result).toMatchObject({ kind: "failed", httpStatus: 401 });
-    expect(h.lastErrorDetail()).toContain("[redacted]");
+    expect(h.attempts[0]).toMatchObject({
+      outcome: "auth_wall",
+      contentType: "text/html",
+    });
+    expect(h.outcomes[0]).toMatchObject({
+      kind: "rate_limited",
+      upstream: false,
+      detail: expect.stringContaining("[redacted]"),
+    });
     expect(leaks(h, result)).toEqual([]);
-    expect(h.attempts[0]?.contentType).toBe("text/html");
   });
 
   it("checks a pasted key without spending stored quota, touching the gate or echoing it", async () => {

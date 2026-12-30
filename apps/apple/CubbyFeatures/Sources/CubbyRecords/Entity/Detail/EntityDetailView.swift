@@ -37,8 +37,7 @@ package struct EntityDetailView: View {
     /// When `detailRefreshToken` was bumped by an entity mutation, carries its revision so the
     /// shared report batch refreshes at most once across the page and all mounted report slots.
     @State private var detailRefreshMutationRevision: Int?
-    /// The last mutation revision this screen has seen. A pop back to this screen re-runs every
-    /// `.task(id:)`; only a revision newer than this one, naming this entity, refetches.
+    /// The record identity bound to this detail task.
     /// The record `setup` finished for; a re-appearance skips the side loads.
     @State private var setUpID: String?
     @State private var sidecarLoadState = FullRecordSidecarState()
@@ -53,15 +52,6 @@ package struct EntityDetailView: View {
     package init(key: EntityKey, id: String) {
         self.key = key
         self.id = id
-    }
-
-    /// The real screen over an already loaded model and relation sections (the preview catalog),
-    /// so its toolbar, action bar and More render without a detail read.
-    package init(loaded model: GenericEntityDetailModel, relationSections: [RelationSectionModel]) {
-        key = model.descriptor.key
-        id = model.row?.id ?? ""
-        _model = State(initialValue: model)  // state-init-ok: injected preview model
-        _relationSections = State(initialValue: relationSections)  // state-init-ok: injected preview model
     }
 
     package var body: some View {
@@ -321,7 +311,6 @@ package struct EntityDetailView: View {
                 RecordPageContent(
                     descriptor: descriptor,
                     row: row,
-                    requestedID: id,
                     relationSections: relationSections,
                     connectedRecords: connectedRecords,
                     quality: quality,
@@ -410,12 +399,12 @@ package struct EntityDetailView: View {
     private func loadFullRecordSidecarsIfNeeded() async {
         guard let row = model?.row else { return }
         ensureFullRecordSidecars(for: row.id)
-        guard let action = sidecarLoadState.action(for: row.id, showsFullRecord: true) else { return }
+        guard sidecarLoadState.needsInitialLoad(for: row.id) else { return }
         await EntityDetailConcurrency.loadFullRecordSidecars(
             connectedRecords: connectedRecords,
             quality: quality,
             row: row,
-            refreshing: action == .refresh
+            refreshing: false
         )
         if !Task.isCancelled, connectedRecords?.error == nil, quality?.error == nil {
             sidecarLoadState.markLoaded(rowID: row.id)
@@ -522,28 +511,16 @@ package struct EntityDetailView: View {
     }
 }
 
-/// Tracks whether the Full Record sidecars (`connectedRecords` and `quality`) match the latest
-/// loaded row. Summary lens skips fetching them; switching into Full Record loads them on demand
-/// (or refreshes them if a refresh ran while Summary was active).
+/// Tracks which row's Full Record sidecars (`connectedRecords` and `quality`) have been loaded.
 struct FullRecordSidecarState: Equatable {
-    enum Action: Equatable {
-        case loadInitial
-        case refresh
-    }
-
     private(set) var loadedRowID: String?
-    private(set) var needsRefresh = false
 
-    func action(for rowID: String, showsFullRecord: Bool) -> Action? {
-        guard showsFullRecord else { return nil }
-        if loadedRowID != rowID { return .loadInitial }
-        if needsRefresh { return .refresh }
-        return nil
+    func needsInitialLoad(for rowID: String) -> Bool {
+        loadedRowID != rowID
     }
 
     mutating func markLoaded(rowID: String) {
         loadedRowID = rowID
-        needsRefresh = false
     }
 }
 

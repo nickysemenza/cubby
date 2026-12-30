@@ -39,7 +39,7 @@ export function formatCompactMatrixCurrency(
   const abs = Math.abs(amount);
   if (abs === 0) return `${prefix}0`;
   const sign = amount < 0 ? "−" : "";
-  if (abs < 0.5) return `${sign}${prefix === "$" ? "<$" : "<"}1`;
+  if (abs < 0.5) return `${sign}<${prefix}1`;
   if (abs >= 999_500) {
     const tenthsM = Math.round(abs / 100_000);
     const label =
@@ -126,14 +126,13 @@ export function sortFlattenedMatrixRows<T>(
   interface SubtreeBlock {
     row: FlattenedMatrixRow<T>;
     children: SubtreeBlock[];
-    index: number;
   }
 
   const roots: SubtreeBlock[] = [];
   const stack: SubtreeBlock[] = [];
 
-  rows.forEach((row, index) => {
-    const block: SubtreeBlock = { row, children: [], index };
+  rows.forEach((row) => {
+    const block: SubtreeBlock = { row, children: [] };
     while (
       stack.length > 0 &&
       stack[stack.length - 1]!.row.depth >= row.depth
@@ -155,7 +154,7 @@ export function sortFlattenedMatrixRows<T>(
     if (aHas && bHas && aVal !== bVal) {
       return direction === "desc" ? bVal - aVal : aVal - bVal;
     }
-    return a.index - b.index;
+    return 0;
   };
 
   const out: FlattenedMatrixRow<T>[] = [];

@@ -152,12 +152,12 @@ export function modelCosts(
   usage: AiUsageSummaryRow[],
   operation?: string,
   runBenchmarks: readonly AiRunUsageBenchmarkRow[] = [],
+  decisions = decisionBaseline(rates, usage, operation),
 ) {
   const groups = groupBy(
     usage.filter((row) => !operation || row.operation === operation),
     modelKey,
   );
-  const decisions = decisionBaseline(rates, usage, operation);
   return rates.map((rate) => {
     const rows = groups[modelKey(rate)] ?? [];
     const totals = usageTotals(rows);
@@ -608,8 +608,15 @@ function ModelComparison({ days }: { days: number }) {
         summary.data.items,
         operation,
         benchmarks.data.items,
+        decisions,
       ),
-    [catalog.data.items, summary.data.items, operation, benchmarks.data.items],
+    [
+      catalog.data.items,
+      summary.data.items,
+      operation,
+      benchmarks.data.items,
+      decisions,
+    ],
   );
   return (
     <Stack gap="sm">

@@ -1,7 +1,5 @@
 import type { SearchableEntity } from "@cubby/schemas/entity-manifest";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type { BackgroundTaskMessage } from "@cubby/schemas/queue-messages";
-import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { createEntity } from "tooling/factories/create";
 import { fakerFromSeed, hashSeed } from "tooling/factories/faker";
@@ -20,8 +18,8 @@ beforeEach(() => {
 afterEach(() => backgroundQueue.restore());
 
 import { createLocation } from "~/domains/location/server/repo/crud";
-import { setCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
+import { clearDerivedDrainWake } from "~/server/db/db-pg-tracing";
 import { getDb } from "~/server/db/helpers/core";
 import { searchDocument } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
@@ -64,26 +62,10 @@ describe("entity kernel search projections", () => {
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
     );
 
-  afterEach(() => setCfEnv(undefined));
-
-  const recordingQueue = () => {
-    const published: BackgroundTaskMessage[] = [];
-    setCfEnv(
-      fromPartial<Env>({
-        BACKGROUND_QUEUE: {
-          sendBatch: async (
-            messages: Iterable<{ body: BackgroundTaskMessage }>,
-          ) => {
-            published.push(...[...messages].map((m) => m.body));
-          },
-        },
-      }),
-    );
-    return published;
-  };
-
   it("projects created and updated records through durable background work", async () => {
-    const published = recordingQueue();
+    backgroundQueue.messages.length = 0;
+    clearDerivedDrainWake();
+    const published = backgroundQueue.messages;
     const created = await executeEntity(context(), {
       action: "create",
       entity: "ingredient",
@@ -117,6 +99,7 @@ describe("entity kernel search projections", () => {
     expect(first?.embeddingText).toContain("Projected saffron");
 
     published.length = 0;
+    clearDerivedDrainWake();
     await executeEntity(context(), {
       action: "update",
       entity: "ingredient",
@@ -295,7 +278,6 @@ describe("entity kernel search projections", () => {
 
     it("defers dependent projections until the background frontier runs", async () => {
       const { category, ids } = await seedCategoryFamily();
-      recordingQueue();
 
       await rename(category.id, "Projected awnings");
 
@@ -313,7 +295,6 @@ describe("entity kernel search projections", () => {
 
     it("keeps the saved edit when a background descendant projection fails", async () => {
       const { category, productId } = await seedCategoryFamily();
-      recordingQueue();
       const db = getDb(ctx.db);
       await db.execute(sql`
         CREATE FUNCTION reject_projection() RETURNS trigger
@@ -326,13 +307,15 @@ describe("entity kernel search projections", () => {
           EXECUTE FUNCTION reject_projection()`),
       );
       try {
-        // A failed page retains its old document and records the pass failure.
+        // A failed page retains its old document and surfaces the pass failure.
         await expect(
           rename(category.id, "Projected awnings"),
         ).resolves.toMatchObject({ action: "update" });
-        await expect(
-          drainDerivedRefreshFrontier(ctx.db),
-        ).resolves.toBeUndefined();
+        await expect(drainDerivedRefreshFrontier(ctx.db)).rejects.toMatchObject(
+          {
+            cause: { message: "synthetic projection failure" },
+          },
+        );
         expect(await typeHints([productId])).toEqual(["Projected covers"]);
       } finally {
         await db.execute(

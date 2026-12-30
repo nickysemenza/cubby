@@ -97,19 +97,12 @@ export const ingredientResolveOrCreateOut = z.array(
  */
 export { type IngredientNutritionProductOut } from "./ingredient-read-fields";
 
-/** Generic MCP entity detail with storage-only child identifiers removed. */
-
 export const ingredientWithFoodLeanOut = ingredientOut.extend({
   product: ingredientWithFoodOut.shape.product,
 });
 export type IngredientWithFoodLeanOut = z.output<
   typeof ingredientWithFoodLeanOut
 >;
-
-// The ingredient list row: lean ingredient + DB-only products, plus {id,name}
-// refs of recipes it appears in. USDA summaries hydrate separately.
-
-/** Generic MCP entity list row with storage-only product child ids removed. */
 
 export const ingredientMergeInput = z.object({
   keepId: ingredientShortcode,

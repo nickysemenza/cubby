@@ -12,6 +12,7 @@ import {
   isStepRunPurpose,
   type RunControlAction,
 } from "@cubby/schemas/run-fields";
+import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 
 type RunControlRow = {
@@ -53,20 +54,11 @@ const isFundingStoppedForReview = (row: RunControlRow) =>
   row.failureCode === "execution_limit" &&
   !row.hasSuccessor;
 
-const AGENT_FINISHED = new Set([
-  "completed",
-  "cancelled",
-  "failed",
-  "needs_review",
-  "dispatch_failed",
-]);
+const AGENT_FINISHED: ReadonlySet<string> = new Set(ENDED_RUN_STATUSES);
 /** Statuses an agent import retries from. */
-const AGENT_RETRYABLE: ReadonlySet<string> = new Set([
-  "needs_review",
-  "completed",
-  "cancelled",
-  "failed",
-]);
+const AGENT_RETRYABLE: ReadonlySet<string> = new Set(
+  ENDED_RUN_STATUSES.filter((status) => status !== "dispatch_failed"),
+);
 const AGENT_RESUMABLE = new Set(["paused", "paused_auth", "paused_offline"]);
 const DISPATCHABLE = new Set(["running", "dispatch_failed"]);
 const ACTIVE = new Set<string>(ACTIVE_RUN_STATUSES);
@@ -113,7 +105,7 @@ function workflowControlRefusal(
         ? null
         : `Only active work can be cancelled (${row.status})`;
     default:
-      return `A ${row.purpose} Run supports cancel and retry only`;
+      return `A ${row.purpose} Run does not support ${verb.replaceAll("_", " ")}`;
   }
 }
 

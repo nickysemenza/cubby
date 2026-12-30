@@ -1,6 +1,6 @@
-import { evictDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { doorbellFrame } from "~/lib/doorbell";
 import {
@@ -345,24 +345,63 @@ describe("database notification Durable Object", () => {
     expect(dirty).toEqual([1, 1, 1, 1]);
   });
 
+  it("immediately marks source and pulse snapshots dirty on foreground changes", async () => {
+    const port = env.DB_FRESHNESS.getByName(crypto.randomUUID());
+    const computedAt = new Date().toISOString();
+    for (const key of ["sources", "pulse:day"])
+      await port.writeObservabilitySnapshot(key, 1, "{}", computedAt);
+
+    await port.publishChanges({ run: ["RUN-A3F2"] });
+    expect(await port.readObservabilitySnapshot("sources")).toHaveProperty(
+      "dirty",
+      0,
+    );
+    expect(await port.readObservabilitySnapshot("pulse:day")).toHaveProperty(
+      "dirty",
+      0,
+    );
+
+    await port.publishChanges({ email: ["EML-A3F2"] });
+    expect(await port.readObservabilitySnapshot("sources")).toHaveProperty(
+      "dirty",
+      1,
+    );
+    expect(await port.readObservabilitySnapshot("pulse:day")).toHaveProperty(
+      "dirty",
+      1,
+    );
+  });
+
   it("defers, never drops, quality and count marks written inside the cooldown", async () => {
     const port = env.DB_FRESHNESS.getByName(crypto.randomUUID());
-    const dirtyOf = async (key: string) =>
-      (await port.readObservabilitySnapshot(key))?.dirty;
-    // Computed just under a minute ago: the cooldown ends in about 300ms.
-    const nearlyCool = new Date(Date.now() - 59_700).toISOString();
-    await port.writeObservabilitySnapshot("quality", 1, "{}", nearlyCool);
-    await port.writeObservabilitySnapshot(
-      "dashboard-counts",
-      1,
-      "{}",
-      nearlyCool,
-    );
-    await port.publishChanges({ product: ["PRD-A3F2"] });
-    expect(await dirtyOf("quality")).toBe(0);
-    expect(await dirtyOf("dashboard-counts")).toBe(0);
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(await dirtyOf("quality")).toBe(1);
-    expect(await dirtyOf("dashboard-counts")).toBe(1);
+    await runInDurableObject(port, async (instance) => {
+      let now = 1_800_000_000_000;
+      const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+      try {
+        const dirtyOf = async (key: string) =>
+          (await instance.readObservabilitySnapshot(key))?.dirty;
+        const nearlyCool = new Date(now - 59_700).toISOString();
+        await instance.writeObservabilitySnapshot(
+          "quality",
+          1,
+          "{}",
+          nearlyCool,
+        );
+        await instance.writeObservabilitySnapshot(
+          "dashboard-counts",
+          1,
+          "{}",
+          nearlyCool,
+        );
+        await instance.publishChanges({ product: ["PRD-A3F2"] });
+        expect(await dirtyOf("quality")).toBe(0);
+        expect(await dirtyOf("dashboard-counts")).toBe(0);
+        now += 600;
+        expect(await dirtyOf("quality")).toBe(1);
+        expect(await dirtyOf("dashboard-counts")).toBe(1);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
   });
 });

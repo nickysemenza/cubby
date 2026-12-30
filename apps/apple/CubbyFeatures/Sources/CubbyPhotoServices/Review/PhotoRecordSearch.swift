@@ -14,20 +14,17 @@ package enum PhotoRecordSearch {
         /// The strongest hit for this row across every query that found it. Only for a single
         /// query's own result list; per-photo evidence must use `serverText(forQuery:)`.
         package let hit: SearchHit
-        /// Every query that found this row, in query order.
-        package let queries: [String]
         /// Each query's own hit for this row, keyed by `normalizedQuery`. A strong hit from one
         /// query never stands in for a weaker hit from another.
         package let hitsByQuery: [String: SearchHit]
 
         package init(
-            key: EntityKey, row: EntityRow, hit: SearchHit, queries: [String],
+            key: EntityKey, row: EntityRow, hit: SearchHit,
             hitsByQuery: [String: SearchHit]
         ) {
             self.key = key
             self.row = row
             self.hit = hit
-            self.queries = queries
             self.hitsByQuery = hitsByQuery
         }
 
@@ -55,7 +52,7 @@ package enum PhotoRecordSearch {
     ) async throws -> ListPage<EntityRow> {
         let matches = try await matches(query: query, allowedSources: [descriptor.key], client: client)
         let start = max(0, (page - 1) * pageSize)
-        let rows = start < matches.count ? Array(matches.dropFirst(start).prefix(pageSize)).map(\.row) : []
+        let rows = matches.dropFirst(start).prefix(pageSize).map(\.row)
         return ListPage(
             items: rows,
             meta: ListPageMeta(
@@ -88,16 +85,13 @@ package enum PhotoRecordSearch {
         try Task.checkCancellation()
 
         var order: [String] = []
-        var best:
-            [String: (key: EntityKey, hit: SearchHit, queries: [String], perQuery: [String: SearchHit])] =
-                [:]
+        var best: [String: (key: EntityKey, hit: SearchHit, perQuery: [String: SearchHit])] = [:]
         for (query, hits) in zip(distinct, hitsByQuery) {
             let normalized = normalizedQuery(query)
             for hit in hits {
                 guard let key = hit.key, allowedSources.contains(key) else { continue }
                 let id = "\(key.rawValue):\(hit.id)"
                 if var existing = best[id] {
-                    if existing.perQuery[normalized] == nil { existing.queries.append(query) }
                     if existing.perQuery[normalized].map({ Self.strength(hit) > Self.strength($0) }) ?? true {
                         existing.perQuery[normalized] = hit
                     }
@@ -105,7 +99,7 @@ package enum PhotoRecordSearch {
                     best[id] = existing
                 } else {
                     order.append(id)
-                    best[id] = (key, hit, [query], [normalized: hit])
+                    best[id] = (key, hit, [normalized: hit])
                 }
             }
         }
@@ -122,8 +116,7 @@ package enum PhotoRecordSearch {
         for (id, row) in fetched { if let row { rows[id] = row } }
         return order.compactMap { id in
             guard let entry = best[id], let row = rows[id] else { return nil }
-            return Match(
-                key: entry.key, row: row, hit: entry.hit, queries: entry.queries, hitsByQuery: entry.perQuery)
+            return Match(key: entry.key, row: row, hit: entry.hit, hitsByQuery: entry.perQuery)
         }
     }
 
@@ -144,9 +137,6 @@ package enum PhotoRecordSearch {
             .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { $0.count >= 3 }
         let barcodes = analysis.barcodes.filter { $0.count >= 6 }
-        // With nothing left after trimming, the joined query would be "" and
-        // still be returned (Cubby-iOS-Tests caught this once CI ran it).
-        guard !text.isEmpty || !barcodes.isEmpty else { return [] }
         let combined = text.isEmpty ? [] : [text.prefix(4).joined(separator: " ")]
         var seen = Set<String>()
         return (barcodes + combined + text).filter { seen.insert($0.lowercased()).inserted }

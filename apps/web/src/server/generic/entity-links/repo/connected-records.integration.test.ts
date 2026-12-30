@@ -363,6 +363,17 @@ describe("complete connected record tables", () => {
     });
     expect(vendorProducts.totalCount).toBe(1);
     expect(vendorProducts.items.map((item) => item.id)).toEqual([seed.id]);
+    const exhaustedBranch = await loadRelatedBranch(ctx.db, {
+      relationKey: "vendor.products",
+      sourceId: vendor.output.id,
+      offset: 1,
+      limit: 25,
+    });
+    expect(exhaustedBranch).toMatchObject({
+      totalCount: 1,
+      items: [],
+      nextOffset: null,
+    });
 
     // The detail page reads every view at once: totals stay complete while
     // rows stop at the preview limit, in manifest order.

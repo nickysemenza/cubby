@@ -124,11 +124,11 @@ async function linkedAccountIds(
   return new Set(rows.map((row) => row.id));
 }
 
-/** Sequential queries: shared by the mutation (`tx`) and preview (pool). */
-async function preflightAttach(
+async function paymentAccountPreflight(
   dbc: DrizzleClient | DrizzleTransaction,
   purchaseId: PurchaseId,
   accountIds: readonly FinancialAccountId[],
+  action: "attach" | "detach",
 ): Promise<RelationPreflight<FinancialAccountId>> {
   const requested = uniq([...accountIds]);
   const accounts = requested.length
@@ -141,48 +141,47 @@ async function preflightAttach(
         .from(financialAccount)
         .where(inArray(financialAccount.id, requested))
     : [];
+  const base = {
+    ...emptyPreflight<FinancialAccountId>(),
+    requested,
+    codeById: new Map(accounts.map((row) => [row.id, row.shortcode])),
+  };
+  if (action === "detach") {
+    const existing = await linkedAccountIds(dbc, purchaseId, requested);
+    return {
+      ...base,
+      alreadySatisfied: requested.filter((id) => !existing.has(id)),
+    };
+  }
+
   const live = new Set(
-    accounts.filter((row) => row.deletedAt === null).map((row) => row.id),
+    accounts.filter(({ deletedAt }) => deletedAt === null).map(({ id }) => id),
   );
   const [livePurchase] = await dbc
     .select({ id: purchase.id })
     .from(purchase)
     .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
     .limit(1);
-  const already = await linkedAccountIds(dbc, purchaseId, requested);
+  const existing = await linkedAccountIds(dbc, purchaseId, requested);
   return {
-    ...emptyPreflight<FinancialAccountId>(),
-    requested,
+    ...base,
     parentMissing: !livePurchase,
     missing: requested.filter((id) => !live.has(id)),
-    alreadySatisfied: requested.filter((id) => already.has(id)),
-    codeById: new Map(accounts.map((row) => [row.id, row.shortcode])),
+    alreadySatisfied: requested.filter((id) => existing.has(id)),
   };
 }
 
-async function preflightDetach(
+const preflightAttach = (
   dbc: DrizzleClient | DrizzleTransaction,
   purchaseId: PurchaseId,
   accountIds: readonly FinancialAccountId[],
-): Promise<RelationPreflight<FinancialAccountId>> {
-  const requested = uniq([...accountIds]);
-  const accounts = requested.length
-    ? await dbc
-        .select({
-          id: financialAccount.id,
-          shortcode: financialAccount.shortcode,
-        })
-        .from(financialAccount)
-        .where(inArray(financialAccount.id, requested))
-    : [];
-  const already = await linkedAccountIds(dbc, purchaseId, requested);
-  return {
-    ...emptyPreflight<FinancialAccountId>(),
-    requested,
-    alreadySatisfied: requested.filter((id) => !already.has(id)),
-    codeById: new Map(accounts.map((row) => [row.id, row.shortcode])),
-  };
-}
+) => paymentAccountPreflight(dbc, purchaseId, accountIds, "attach");
+
+const preflightDetach = (
+  dbc: DrizzleClient | DrizzleTransaction,
+  purchaseId: PurchaseId,
+  accountIds: readonly FinancialAccountId[],
+) => paymentAccountPreflight(dbc, purchaseId, accountIds, "detach");
 
 async function attachPaymentAccounts(
   db: Database,
@@ -190,10 +189,9 @@ async function attachPaymentAccounts(
   accountIds: FinancialAccountId[],
   actor: ActorContext,
 ): Promise<RelationMutationOut> {
-  const unique = uniq(accountIds);
   return withTransaction(db, async (tx) => {
     await acquireMoneyLock(tx);
-    const pre = await preflightAttach(tx, purchaseId, unique);
+    const pre = await preflightAttach(tx, purchaseId, accountIds);
     if (pre.parentMissing)
       throw createAppError(
         "PURCHASE_NOT_FOUND",
@@ -219,12 +217,12 @@ async function attachPaymentAccounts(
     const before = await linkedAccountShortcodes(tx, purchaseId);
     await assertLiveLinkEndpoints(tx, "purchasePaymentAccount", [
       purchaseId,
-      ...unique,
+      ...pre.requested,
     ]);
     const inserted = await tx
       .insert(entityLink)
       .values(
-        unique.map((accountId) =>
+        pre.requested.map((accountId) =>
           linkValues("purchasePaymentAccount", purchaseId, accountId),
         ),
       )
@@ -241,7 +239,7 @@ async function attachPaymentAccounts(
     return {
       changed: inserted.length,
       attached: after.length,
-      alreadySatisfied: unique.length - inserted.length,
+      alreadySatisfied: pre.requested.length - inserted.length,
     };
   });
 }

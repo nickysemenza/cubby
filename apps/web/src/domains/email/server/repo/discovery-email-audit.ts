@@ -15,6 +15,54 @@ import {
   run,
 } from "~/server/db/retained-tables";
 
+type DiscoveryOwner = Pick<
+  typeof run.$inferSelect,
+  "id" | "purpose" | "ledgerPartyId" | "actorLedgerPartyShortcode"
+>;
+type ReceiptEmail = Pick<
+  typeof email.$inferSelect,
+  "id" | "shortcode" | "checksum" | "ledgerPartyId" | "mailboxId"
+>;
+
+function assertReceiptScope(
+  owner: DiscoveryOwner,
+  handled: ReceiptEmail,
+  mailboxId: string,
+) {
+  if (
+    handled.ledgerPartyId !== owner.ledgerPartyId ||
+    handled.mailboxId !== mailboxId
+  )
+    throw new Error("Discovery receipt is outside its member/mailbox scope");
+}
+
+function discoveryReceiptRow(
+  owner: DiscoveryOwner,
+  handled: ReceiptEmail,
+  mailboxId: string,
+  details: Pick<
+    z.input<typeof discoveryEmailReceipt>,
+    "handledAt" | "observationId" | "outcome" | "classification" | "stage"
+  >,
+) {
+  const receipt = discoveryEmailReceipt.parse({
+    ...details,
+    id: handled.shortcode,
+    emailId: handled.id,
+    sourceChecksum: handled.checksum,
+    ownershipAtExecution: {
+      memberId: owner.actorLedgerPartyShortcode,
+      mailboxId,
+    },
+  });
+  return {
+    runId: owner.id,
+    emailId: handled.id,
+    key: `${owner.id}:${handled.id}:${handled.checksum ?? "missing"}:${receipt.outcome}`,
+    receipt,
+  };
+}
+
 /** A handling receipt shares the durable ledger; a reused verdict does not create a prediction. */
 export async function recordDiscoveryEmailReceipt(
   db: Database,
@@ -27,10 +75,7 @@ export async function recordDiscoveryEmailReceipt(
     observationId?: string | null;
     outcome?: z.infer<typeof discoveryEmailReceipt>["outcome"];
     /** The `runId` row, when the caller holds it locked in this transaction. */
-    run?: Pick<
-      typeof run.$inferSelect,
-      "id" | "purpose" | "ledgerPartyId" | "actorLedgerPartyShortcode"
-    >;
+    run?: DiscoveryOwner;
     /** The `observationId` row, when the caller wrote it in this transaction. */
     observation?: Pick<
       typeof emailClassificationObservation.$inferSelect,
@@ -79,11 +124,7 @@ export async function recordDiscoveryEmailReceipt(
         )[0];
   const handled = current ?? input.expected;
   if (!handled) return;
-  if (
-    handled.ledgerPartyId !== owner.ledgerPartyId ||
-    handled.mailboxId !== input.mailboxId
-  )
-    throw new Error("Discovery receipt is outside its member/mailbox scope");
+  assertReceiptScope(owner, handled, input.mailboxId);
   const [observation] = !input.observationId
     ? []
     : input.observation?.id === input.observationId
@@ -92,10 +133,7 @@ export async function recordDiscoveryEmailReceipt(
           .select()
           .from(emailClassificationObservation)
           .where(eq(emailClassificationObservation.id, input.observationId));
-  const receipt = discoveryEmailReceipt.parse({
-    id: handled.shortcode,
-    emailId: handled.id,
-    sourceChecksum: handled.checksum,
+  const row = discoveryReceiptRow(owner, handled, input.mailboxId, {
     handledAt: new Date().toISOString(),
     observationId: observation?.id ?? null,
     outcome:
@@ -115,35 +153,17 @@ export async function recordDiscoveryEmailReceipt(
       input.outcome === "changed"
         ? null
         : (observation?.stage ?? handled.classificationStage),
-    ownershipAtExecution: {
-      memberId: owner.actorLedgerPartyShortcode,
-      mailboxId: input.mailboxId,
-    },
   });
-  await getDb(db)
-    .insert(mailHandlingReceipt)
-    .values({
-      runId: owner.id,
-      emailId: handled.id,
-      key: `${owner.id}:${handled.id}:${handled.checksum ?? "missing"}:${receipt.outcome}`,
-      receipt,
-    })
-    .onConflictDoNothing();
+  await getDb(db).insert(mailHandlingReceipt).values(row).onConflictDoNothing();
 }
 
 /** Set-based discovery receipt insert for batched history-acquisition writes. */
 export async function recordDiscoveryEmailReceiptsBatch(
   db: Database,
-  owner: Pick<
-    typeof run.$inferSelect,
-    "id" | "purpose" | "ledgerPartyId" | "actorLedgerPartyShortcode"
-  >,
+  owner: DiscoveryOwner,
   mailboxId: string,
   entries: readonly {
-    email: Pick<
-      typeof email.$inferSelect,
-      "id" | "shortcode" | "checksum" | "status" | "ledgerPartyId" | "mailboxId"
-    >;
+    email: ReceiptEmail;
     observation: Pick<
       typeof emailClassificationObservation.$inferSelect,
       "id" | "classification" | "stage"
@@ -153,31 +173,14 @@ export async function recordDiscoveryEmailReceiptsBatch(
   if (owner.purpose !== "mail_discovery" || !entries.length) return;
   const handledAt = new Date().toISOString();
   const rows = entries.map(({ email: handled, observation }) => {
-    if (
-      handled.ledgerPartyId !== owner.ledgerPartyId ||
-      handled.mailboxId !== mailboxId
-    )
-      throw new Error("Discovery receipt is outside its member/mailbox scope");
-    const receipt = discoveryEmailReceipt.parse({
-      id: handled.shortcode,
-      emailId: handled.id,
-      sourceChecksum: handled.checksum,
+    assertReceiptScope(owner, handled, mailboxId);
+    return discoveryReceiptRow(owner, handled, mailboxId, {
       handledAt,
       observationId: observation.id,
       outcome: "classified",
       classification: observation.classification,
       stage: observation.stage,
-      ownershipAtExecution: {
-        memberId: owner.actorLedgerPartyShortcode,
-        mailboxId,
-      },
     });
-    return {
-      runId: owner.id,
-      emailId: handled.id,
-      key: `${owner.id}:${handled.id}:${handled.checksum ?? "missing"}:${receipt.outcome}`,
-      receipt,
-    };
   });
   await getDb(db)
     .insert(mailHandlingReceipt)
@@ -197,16 +200,14 @@ export async function readDiscoveryEmailAudit(
     SELECT id AS key, receipt AS evidence FROM "MailHandlingReceipt" WHERE "runId" = ${owner.id}::uuid
   ) AS audit`;
   const [counted, selected] = await Promise.all([
-    getDb(db).execute(
-      sql`SELECT count(*)::int AS count, true AS intact FROM ${evidence}`,
-    ),
+    getDb(db).execute(sql`SELECT count(*)::int AS count FROM ${evidence}`),
     getDb(db).execute(
       sql`SELECT evidence FROM ${evidence} ORDER BY evidence->>'handledAt', key LIMIT ${page.limit} OFFSET ${page.cursor}`,
     ),
   ]);
   const summary = z
     .object({
-      rows: z.array(z.object({ count: z.number(), intact: z.boolean() })),
+      rows: z.array(z.object({ count: z.number() })),
     })
     .parse(counted).rows[0];
   const count = summary?.count ?? 0;
@@ -225,16 +226,17 @@ export async function readDiscoveryEmailAudit(
           ),
         )
     : [];
+  const currentById = new Map(current.map((row) => [row.id, row]));
   return discoveryEmailAuditPage.parse({
     // Only the completed owning Run establishes full roster coverage.
-    coverage: complete && summary?.intact ? "complete" : "incomplete",
+    coverage: complete ? "complete" : "incomplete",
     total: count,
     nextCursor:
       page.cursor + receipts.length < count
         ? page.cursor + receipts.length
         : null,
     items: receipts.map(({ emailId, observationId, ...receipt }) => {
-      const row = current.find((item) => item.id === emailId);
+      const row = currentById.get(emailId);
       const owned =
         row?.ledgerPartyId === owner.ledgerPartyId &&
         row.mailboxId === mailboxId;

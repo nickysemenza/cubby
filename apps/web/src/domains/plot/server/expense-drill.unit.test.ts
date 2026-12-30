@@ -35,12 +35,11 @@ describe("expense drill target & filter intersection", () => {
         },
       ],
     });
-    expect(uncat).not.toBeNull();
-    expect(uncat!.filters).toContainEqual({
+    expect(uncat?.filters).toContainEqual({
       id: "lineKind",
       value: ["principal", "tax"],
     });
-    expect(uncat!.filters).toContainEqual({
+    expect(uncat?.filters).toContainEqual({
       id: "spendingCategoryId",
       value: [FILTER_NONE],
     });

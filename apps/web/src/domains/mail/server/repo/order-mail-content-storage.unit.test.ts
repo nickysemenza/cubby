@@ -1,9 +1,13 @@
+import { retainedMailContent } from "@cubby/schemas/mailbox-research";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  createMemoryBlobStorage,
+  decodeGzipJson,
+} from "~/server/generic/blob-storage/repo/blob-storage";
+
+import {
   compactOrderMailHeaders,
-  createMemoryOrderMailContentStorage,
-  decodeOrderMailContent,
   encodeOrderMailContent,
   getOrderMailContent,
   hasRetainedMailBody,
@@ -14,8 +18,8 @@ import {
 import { resolveOrderMailContent } from "./retained-mail";
 
 describe("order-mail-content-storage", () => {
-  it("round-trips gzipped RetainedMailContent through R2 storage and supports uncompressed JSON", async () => {
-    const storage = createMemoryOrderMailContentStorage();
+  it("round-trips gzipped RetainedMailContent through in-memory blob storage and supports uncompressed JSON", async () => {
+    const storage = createMemoryBlobStorage();
     const key = orderMailContentKey(
       "00000000-0000-4000-8000-000000000001",
       "attempt-1",
@@ -34,13 +38,15 @@ describe("order-mail-content-storage", () => {
     const encoded = await encodeOrderMailContent(sample);
     expect(encoded[0]).toBe(0x1f);
     expect(encoded[1]).toBe(0x8b);
-    expect(await decodeOrderMailContent(encoded)).toEqual(sample);
+    expect(await decodeGzipJson(retainedMailContent, encoded)).toEqual(sample);
 
     await putOrderMailContent(storage, key, sample);
     expect(await getOrderMailContent(storage, key)).toEqual(sample);
 
     const plainBytes = new TextEncoder().encode(JSON.stringify(sample));
-    expect(await decodeOrderMailContent(plainBytes)).toEqual(sample);
+    expect(await decodeGzipJson(retainedMailContent, plainBytes)).toEqual(
+      sample,
+    );
   });
 
   it("compacts headers to addressing, forwarding, and identity keys", () => {
@@ -66,7 +72,7 @@ describe("order-mail-content-storage", () => {
     ).toBeNull();
   });
 
-  it("computes text/body retention flags and resolves R2 > PG fallback > disposed shell", async () => {
+  it("computes text/body retention flags and resolves stored blob or disposed shell", async () => {
     expect(
       hasRetainedMailText({ snippet: "hi", bodyText: null, bodyHtml: null }),
     ).toBe(true);
@@ -77,7 +83,7 @@ describe("order-mail-content-storage", () => {
       hasRetainedMailBody({ snippet: null, bodyText: "body", bodyHtml: null }),
     ).toBe(true);
 
-    const storage = createMemoryOrderMailContentStorage();
+    const storage = createMemoryBlobStorage();
     const key = orderMailContentKey(
       "00000000-0000-4000-8000-000000000002",
       "attempt-1",

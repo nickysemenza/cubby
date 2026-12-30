@@ -124,12 +124,22 @@ struct NativeWorkspaceSessionTests {
         await credentials.invalidate()
         harness.gate?.resume()
         await #expect(throws: CancellationError.self) { try await opening.value }
-        await #expect(throws: (any Error).self) {
-            // Waits for the clearing to finish, then finds no account to open.
-            harness.holds = false
-            harness.context.bootstrap = { _, _, _, _ in throw URLError(.userAuthenticationRequired) }
-            return try await harness.open(credentials)
+        harness.holds = false
+        let callsBefore = harness.bootstraps
+        harness.context.bootstrap = { _, credentials, _, _ in
+            harness.bootstraps += 1
+            guard case .bearer = await credentials.requestState().credential else {
+                throw URLError(.userAuthenticationRequired)
+            }
+            Issue.record("Expected invalidated credentials after sign-out")
+            return []
         }
+        let error = await #expect(throws: URLError.self) {
+            // Waits for the clearing to finish, then finds no account to open.
+            _ = try await harness.open(credentials)
+        }
+        #expect(error?.code == .userAuthenticationRequired)
+        #expect(harness.bootstraps == callsBefore + 1)
         #expect(harness.log == ["clear", "forget", "clear"])
     }
 

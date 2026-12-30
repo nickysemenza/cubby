@@ -58,10 +58,8 @@ import {
   loadRunControlScopeByShortcode,
 } from "~/domains/run/server/repo/control-scope";
 import { UNRESOLVED_TARGET_STATES } from "~/domains/run/server/repo/purpose-lifecycle";
-import {
-  readRunPurpose,
-  runPurposePolicy,
-} from "~/domains/run/server/repo/purpose-policy";
+import { readRunPurpose } from "~/domains/run/server/repo/purpose-policy";
+import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy-rules";
 import { failOperationsForRun } from "~/domains/run/server/repo/run-operation";
 import { recordRunProgress } from "~/domains/run/server/repo/run-progress";
 import {
@@ -69,10 +67,6 @@ import {
   reopenFailedRunSteps,
 } from "~/domains/run/server/repo/run-step";
 import { queueRunSummary } from "~/domains/run/server/repo/run-summary-job";
-import {
-  requestHostedTurnRetirement,
-  stopRunExecution,
-} from "~/domains/run/server/repo/run-work-retirement";
 import { runControlRefusal } from "~/domains/run/server/run-control-rules";
 import {
   getExecutionCtx,
@@ -120,10 +114,8 @@ export async function scheduleCoordinatorExecution(
   input: {
     runId: RunId;
     purpose: string;
-    eventId: string;
     trigger?: string;
     memberRequested?: boolean;
-    commitSeqBase?: number | null;
     isNewRun?: boolean;
     /** Backoff before the coordinator starts, e.g. after a transient end. */
     delaySeconds?: number;
@@ -176,6 +168,15 @@ const runsOwnCoordinator = sql`NOT (
   AND coalesce(${runTable.input} ? 'receiptRepair', false)
 )`;
 
+const activeCoordinatorGenerationWhere = (runId: RunId, eventId: string) =>
+  and(
+    eq(runTable.id, runId),
+    eq(runTable.dispatchEventId, eventId),
+    eq(runTable.status, "running"),
+    isNull(runTable.coordinatorStartedAt),
+    runsOwnCoordinator,
+  );
+
 /**
  * Consumer-side fence: only the active event generation may admit the agent.
  */
@@ -191,12 +192,9 @@ export async function acknowledgeRunCoordinator(
       updatedAt: new Date(),
     })
     .where(
-      and(
-        eq(runTable.id, runEntityId.parse(input.runId)),
-        eq(runTable.dispatchEventId, input.eventId),
-        eq(runTable.status, "running"),
-        isNull(runTable.coordinatorStartedAt),
-        runsOwnCoordinator,
+      activeCoordinatorGenerationWhere(
+        runEntityId.parse(input.runId),
+        input.eventId,
       ),
     )
     .returning({ id: runTable.id });
@@ -217,15 +215,7 @@ export async function canDispatchRunCoordinator(
   const [run] = await getDb(db)
     .select({ id: runTable.id })
     .from(runTable)
-    .where(
-      and(
-        eq(runTable.id, runEntityId.parse(input.runId)),
-        eq(runTable.dispatchEventId, input.eventId),
-        eq(runTable.status, "running"),
-        isNull(runTable.coordinatorStartedAt),
-        runsOwnCoordinator,
-      ),
-    )
+    .where(activeCoordinatorGenerationWhere(runId, input.eventId))
     .limit(1);
   return Boolean(run);
 }
@@ -462,7 +452,25 @@ export async function pauseRunForAuthorization(db: Database, runId: RunId) {
       ),
     )
     .returning({ publicId: runTable.shortcode });
-  return run ? { publicId: run.publicId } : null;
+  return run ?? null;
+}
+
+async function scheduleResumedCoordinators(
+  txDb: Database,
+  items: readonly {
+    id: RunId;
+    purpose: string;
+    trigger: string;
+    eventId: string | null;
+  }[],
+) {
+  for (const item of items)
+    if (item.eventId)
+      await scheduleCoordinatorExecution(txDb, {
+        runId: item.id,
+        purpose: item.purpose,
+        trigger: item.trigger,
+      });
 }
 
 export async function resumeAuthorizedRuns(
@@ -524,16 +532,9 @@ export async function resumeAuthorizedRuns(
         ),
       );
     const txDb = databaseForTransaction(tx);
-    for (const item of [...resumed, ...interrupted])
-      if (item.eventId)
-        await scheduleCoordinatorExecution(txDb, {
-          runId: item.id,
-          purpose: item.purpose,
-          eventId: item.eventId,
-          trigger: item.trigger,
-        });
-    if (resumed.length) await requestHostedTurnRetirement(txDb);
-    return [...resumed, ...interrupted];
+    const items = [...resumed, ...interrupted];
+    await scheduleResumedCoordinators(txDb, items);
+    return items;
   });
 }
 
@@ -605,15 +606,7 @@ export async function redispatchFundingPausedImports(
         eventId: runTable.dispatchEventId,
       });
     const txDb = databaseForTransaction(tx);
-    for (const item of resumed)
-      if (item.eventId)
-        await scheduleCoordinatorExecution(txDb, {
-          runId: item.id,
-          purpose: item.purpose,
-          eventId: item.eventId,
-          trigger: item.trigger,
-        });
-    if (resumed.length) await requestHostedTurnRetirement(txDb);
+    await scheduleResumedCoordinators(txDb, resumed);
     return resumed.length;
   });
 }
@@ -639,7 +632,7 @@ export async function pauseAuthorizedRuns(db: Database, actorUserId: string) {
       ),
     )
     .returning({ id: runTable.id });
-  return paused.map(({ id }) => ({ id }));
+  return paused;
 }
 
 export const STALE_RUN_MS = 2 * 60 * 60_000;
@@ -694,7 +687,6 @@ export async function markRunFailed(
         ledgerPartyId: runTable.ledgerPartyId,
       });
     if (!failed) return failed;
-    await requestHostedTurnRetirement(databaseForTransaction(tx));
     await queueRunSummary(databaseForTransaction(tx), runId);
     await recordChange(tx, {
       kind: "source",
@@ -721,6 +713,22 @@ const runControlInput = z.object({
 
 const runControlAction = z.enum(["prompt", ...memberAction.options]);
 
+const controlEventValues = (
+  runId: RunId,
+  action: z.output<typeof runControlAction>,
+  controller: NonNullable<Awaited<ReturnType<typeof loadRunController>>>,
+) => ({
+  runId,
+  action,
+  controllerUserId: userId.parse(controller.userId),
+  controllerName: controller.name,
+  controllerEmail: controller.email,
+  controllerLedgerPartyId: controller.ledgerPartyId,
+  controllerLedgerPartyShortcode: controller.ledgerPartyShortcode,
+  controllerLedgerPartyName: controller.ledgerPartyName,
+  controllerLedgerPartyKind: controller.ledgerPartyKind,
+});
+
 export async function recordRunControlEvent(
   db: Database,
   actor: ActorContext,
@@ -738,17 +746,7 @@ export async function recordRunControlEvent(
     throw new Error("Purchase import run is not owned by this member");
   const [event] = await getDb(db)
     .insert(runControlEvent)
-    .values({
-      runId: scope.runId,
-      action: input.action,
-      controllerUserId: userId.parse(controller.userId),
-      controllerName: controller.name,
-      controllerEmail: controller.email,
-      controllerLedgerPartyId: controller.ledgerPartyId,
-      controllerLedgerPartyShortcode: controller.ledgerPartyShortcode,
-      controllerLedgerPartyName: controller.ledgerPartyName,
-      controllerLedgerPartyKind: controller.ledgerPartyKind,
-    })
+    .values(controlEventValues(scope.runId, input.action, controller))
     .returning({
       id: runControlEvent.id,
       createdAt: runControlEvent.createdAt,
@@ -796,7 +794,6 @@ export async function controlRun(
         trigger: runTable.trigger,
         parentRunId: runTable.parentRunId,
         notes: runTable.notes,
-        clientKey: runTable.clientKey,
         input: runTable.input,
         skillRevision: runTable.skillRevision,
         runtimeRevision: runTable.runtimeRevision,
@@ -859,31 +856,43 @@ export async function controlRun(
     };
     const refusal = runControlRefusal(input.action, row);
     if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
-    if (input.action === "restart") {
-      const lifecycle = await runPurposeLifecycle(locked.purpose);
-      if (!lifecycle)
-        throw new Error("Only agent import runs can be started again");
-      const sourceTargets = (await lifecycle.targets(tx, scope.runId)).filter(
-        (target) => target.transferable !== false,
-      );
-      const ownershipRefusal = runControlRefusal("restart", {
-        ...row,
-        hasOwnedInputs: sourceTargets.length > 0,
-      });
-      if (ownershipRefusal)
-        throw createAppError("RUN_CONTROL_REFUSED", ownershipRefusal);
+    const createSuccessorRun = async (options: {
+      lifecycle: NonNullable<Awaited<ReturnType<typeof runPurposeLifecycle>>>;
+      carried: Awaited<
+        ReturnType<
+          NonNullable<
+            Awaited<ReturnType<typeof runPurposeLifecycle>>
+          >["targets"]
+        >
+      >;
+      restart: boolean;
+      actor: {
+        userId: typeof locked.actorUserId;
+        name: typeof locked.actorName;
+        email: typeof locked.actorEmail;
+        ledgerPartyShortcode: typeof locked.actorLedgerPartyShortcode;
+        ledgerPartyName: typeof locked.actorLedgerPartyName;
+        ledgerPartyKind: typeof locked.actorLedgerPartyKind;
+      };
+      vendorAccountId: typeof locked.vendorAccountId;
+      trigger: typeof locked.trigger;
+      notes?: typeof locked.notes;
+      input: typeof locked.input;
+      decisionRevision?: number;
+    }) => {
+      const parsedPurpose = agentImportRunPurpose.parse(locked.purpose);
       const successorId = runEntityId.parse(crypto.randomUUID());
       const dispatchEventId = crypto.randomUUID();
       const successor = await insertWithShortcode(tx, "run", {
         id: successorId,
         ledgerPartyId: locked.ledgerPartyId,
-        actorUserId: userId.parse(controller.userId),
-        actorName: controller.name,
-        actorEmail: controller.email,
-        actorLedgerPartyShortcode: controller.ledgerPartyShortcode,
-        actorLedgerPartyName: controller.ledgerPartyName,
-        actorLedgerPartyKind: controller.ledgerPartyKind,
-        vendorAccountId: locked.vendorAccountId,
+        actorUserId: options.actor.userId,
+        actorName: options.actor.name,
+        actorEmail: options.actor.email,
+        actorLedgerPartyShortcode: options.actor.ledgerPartyShortcode,
+        actorLedgerPartyName: options.actor.ledgerPartyName,
+        actorLedgerPartyKind: options.actor.ledgerPartyKind,
+        vendorAccountId: options.vendorAccountId,
         vendorId: locked.vendorId,
         predecessorRunId: scope.runId,
         // Earlier-attempt detection orders Runs by startedAt; admission stamps
@@ -891,31 +900,28 @@ export async function controlRun(
         startedAt: new Date(),
         parentRunId: policy.successorKeepsParent ? locked.parentRunId : null,
         purpose: locked.purpose,
-        trigger: "manual",
-        notes: locked.notes,
-        input: locked.input,
-        coordinatorModel: coordinatorModelFor(
-          agentImportRunPurpose.parse(locked.purpose),
-        ),
+        trigger: options.trigger,
+        ...(options.notes !== undefined ? { notes: options.notes } : {}),
+        input: options.input,
+        coordinatorModel: coordinatorModelFor(parsedPurpose),
         skillRevision: locked.skillRevision,
         runtimeRevision: locked.runtimeRevision,
+        ...(options.decisionRevision !== undefined
+          ? { decisionRevision: options.decisionRevision }
+          : {}),
         dispatchEventId,
-        agentSessionId: importRunAgentIdentity(
-          successorId,
-          agentImportRunPurpose.parse(locked.purpose),
-        ),
+        agentSessionId: importRunAgentIdentity(successorId, parsedPurpose),
       });
-      await lifecycle.handOff(tx, {
+      await options.lifecycle.handOff(tx, {
         from: scope.runId,
         to: successorId,
-        carried: sourceTargets,
-        restart: true,
+        carried: options.carried,
+        restart: options.restart,
       });
       await scheduleCoordinatorExecution(databaseForTransaction(tx), {
         runId: successorId,
         purpose: locked.purpose,
-        eventId: dispatchEventId,
-        trigger: "manual",
+        trigger: options.trigger,
         memberRequested: true,
         isNewRun: true,
       });
@@ -931,18 +937,72 @@ export async function controlRun(
         dispatchPurpose: locked.purpose,
         dispatchEventId,
       };
+    };
+    const rotateAndDispatch = async (
+      fields: Partial<typeof runTable.$inferInsert>,
+    ) => {
+      const dispatchEventId = crypto.randomUUID();
+      await tx
+        .update(runTable)
+        .set({
+          status: "running",
+          failureCode: null,
+          endedAt: null,
+          dispatchEventId,
+          dispatchError: null,
+          updatedAt: new Date(),
+          ...fields,
+        })
+        .where(eq(runTable.id, scope.runId));
+      await scheduleCoordinatorExecution(databaseForTransaction(tx), {
+        runId: scope.runId,
+        purpose: locked.purpose,
+        trigger: locked.trigger,
+        memberRequested: true,
+      });
+      return {
+        publicId: input.runPublicId,
+        status: "running" as const,
+        dispatchRunId: scope.runId,
+        dispatchPublicId: input.runPublicId,
+        dispatchPurpose: locked.purpose,
+        dispatchEventId,
+      };
+    };
+    if (input.action === "restart") {
+      const lifecycle = await runPurposeLifecycle(locked.purpose);
+      if (!lifecycle)
+        throw new Error("Only agent import runs can be started again");
+      const sourceTargets = (await lifecycle.targets(tx, scope.runId)).filter(
+        (target) => target.transferable !== false,
+      );
+      const ownershipRefusal = runControlRefusal("restart", {
+        ...row,
+        hasOwnedInputs: sourceTargets.length > 0,
+      });
+      if (ownershipRefusal)
+        throw createAppError("RUN_CONTROL_REFUSED", ownershipRefusal);
+      return createSuccessorRun({
+        lifecycle,
+        carried: sourceTargets,
+        restart: true,
+        actor: {
+          userId: userId.parse(controller.userId),
+          name: controller.name,
+          email: controller.email,
+          ledgerPartyShortcode: controller.ledgerPartyShortcode,
+          ledgerPartyName: controller.ledgerPartyName,
+          ledgerPartyKind: controller.ledgerPartyKind,
+        },
+        vendorAccountId: locked.vendorAccountId,
+        trigger: "manual",
+        notes: locked.notes,
+        input: locked.input,
+      });
     }
-    await tx.insert(runControlEvent).values({
-      runId: scope.runId,
-      action: input.action,
-      controllerUserId: userId.parse(controller.userId),
-      controllerName: controller.name,
-      controllerEmail: controller.email,
-      controllerLedgerPartyId: controller.ledgerPartyId,
-      controllerLedgerPartyShortcode: controller.ledgerPartyShortcode,
-      controllerLedgerPartyName: controller.ledgerPartyName,
-      controllerLedgerPartyKind: controller.ledgerPartyKind,
-    });
+    await tx
+      .insert(runControlEvent)
+      .values(controlEventValues(scope.runId, input.action, controller));
     await recordChange(tx, { kind: "source", categories: ["run"] });
     if (input.action === "wake_now" || input.action === "retry_failed_slice") {
       if (
@@ -988,37 +1048,11 @@ export async function controlRun(
       return { publicId: input.runPublicId, status: locked.status };
     }
     if (input.action === "retry_dispatch") {
-      const dispatchEventId = crypto.randomUUID();
-      await tx
-        .update(runTable)
-        .set({
-          status: "running",
-          failureCode: null,
-          endedAt: null,
-          dispatchEventId,
-          dispatchError: null,
-          coordinatorModel: coordinatorModelFor(
-            agentImportRunPurpose.parse(locked.purpose),
-          ),
-          updatedAt: new Date(),
-        })
-        .where(eq(runTable.id, scope.runId));
-      await scheduleCoordinatorExecution(databaseForTransaction(tx), {
-        runId: scope.runId,
-        purpose: locked.purpose,
-        eventId: dispatchEventId,
-        trigger: locked.trigger,
-        memberRequested: true,
+      return rotateAndDispatch({
+        coordinatorModel: coordinatorModelFor(
+          agentImportRunPurpose.parse(locked.purpose),
+        ),
       });
-      await requestHostedTurnRetirement(databaseForTransaction(tx), true);
-      return {
-        publicId: input.runPublicId,
-        status: "running" as const,
-        dispatchRunId: scope.runId,
-        dispatchPublicId: input.runPublicId,
-        dispatchPurpose: locked.purpose,
-        dispatchEventId,
-      };
     }
     if (input.action === "retry") {
       if (liveSuccessor) {
@@ -1034,8 +1068,6 @@ export async function controlRun(
       const successorVendorAccountId = locked.vendorAccountId
         ? vendorAccountId.parse(locked.vendorAccountId)
         : null;
-      const successorId = runEntityId.parse(crypto.randomUUID());
-      const dispatchEventId = crypto.randomUUID();
       const lifecycle = await runPurposeLifecycle(locked.purpose);
       if (!lifecycle) throw new Error("Only agent import runs can be retried");
       const unresolvedTargets = (
@@ -1053,61 +1085,23 @@ export async function controlRun(
         throw createAppError("RUN_CONTROL_REFUSED", targetRefusal);
       const successorInput =
         lifecycle.retryInput?.(locked.input, unresolvedTargets) ?? locked.input;
-      const successor = await insertWithShortcode(tx, "run", {
-        id: successorId,
-        ledgerPartyId: locked.ledgerPartyId,
-        actorUserId: locked.actorUserId,
-        actorName: locked.actorName,
-        actorEmail: locked.actorEmail,
-        actorLedgerPartyShortcode: locked.actorLedgerPartyShortcode,
-        actorLedgerPartyName: locked.actorLedgerPartyName,
-        actorLedgerPartyKind: locked.actorLedgerPartyKind,
-        vendorAccountId: successorVendorAccountId,
-        vendorId: locked.vendorId,
-        predecessorRunId: scope.runId,
-        startedAt: new Date(),
-        parentRunId: policy.successorKeepsParent ? locked.parentRunId : null,
-        purpose: locked.purpose,
-        trigger: locked.trigger,
-        input: successorInput,
-        dispatchEventId,
-        coordinatorModel: coordinatorModelFor(
-          agentImportRunPurpose.parse(locked.purpose),
-        ),
-        skillRevision: locked.skillRevision,
-        runtimeRevision: locked.runtimeRevision,
-        decisionRevision: locked.decisionRevision + 1,
-        agentSessionId: importRunAgentIdentity(
-          successorId,
-          agentImportRunPurpose.parse(locked.purpose),
-        ),
-      });
-      await lifecycle.handOff(tx, {
-        from: scope.runId,
-        to: successorId,
+      return createSuccessorRun({
+        lifecycle,
         carried: unresolvedTargets,
         restart: false,
-      });
-      await scheduleCoordinatorExecution(databaseForTransaction(tx), {
-        runId: successorId,
-        purpose: locked.purpose,
-        eventId: dispatchEventId,
+        actor: {
+          userId: locked.actorUserId,
+          name: locked.actorName,
+          email: locked.actorEmail,
+          ledgerPartyShortcode: locked.actorLedgerPartyShortcode,
+          ledgerPartyName: locked.actorLedgerPartyName,
+          ledgerPartyKind: locked.actorLedgerPartyKind,
+        },
+        vendorAccountId: successorVendorAccountId,
         trigger: locked.trigger,
-        memberRequested: true,
-        isNewRun: true,
+        input: successorInput,
+        decisionRevision: locked.decisionRevision + 1,
       });
-      return {
-        publicId: input.runPublicId,
-        status: locked.status,
-        successorRunId: successorId,
-        successorRunPublicId: successor.shortcode,
-        successorStatus: successor.status,
-        created: true,
-        dispatchRunId: successorId,
-        dispatchPublicId: successor.shortcode,
-        dispatchPurpose: locked.purpose,
-        dispatchEventId,
-      };
     }
     if (input.action === "cancel") {
       const dispatchAbort =
@@ -1122,7 +1116,6 @@ export async function controlRun(
           updatedAt: new Date(),
         })
         .where(eq(runTable.id, scope.runId));
-      await stopRunExecution(databaseForTransaction(tx), scope.runId, "ended");
       await queueRunSummary(databaseForTransaction(tx), scope.runId);
       await failOperationsForRun(
         tx,
@@ -1141,42 +1134,13 @@ export async function controlRun(
         .update(runTable)
         .set({ status: "paused", updatedAt: new Date() })
         .where(eq(runTable.id, scope.runId));
-      await stopRunExecution(databaseForTransaction(tx), scope.runId, "pause");
       return {
         publicId: input.runPublicId,
         status: "paused" as const,
       };
     }
     if (input.action === "resume") {
-      const dispatchEventId = crypto.randomUUID();
-      await tx
-        .update(runTable)
-        .set({
-          status: "running",
-          failureCode: null,
-          dispatchEventId,
-          dispatchError: null,
-          coordinatorStartedAt: null,
-          endedAt: null,
-          updatedAt: new Date(),
-        })
-        .where(eq(runTable.id, scope.runId));
-      await scheduleCoordinatorExecution(databaseForTransaction(tx), {
-        runId: scope.runId,
-        purpose: locked.purpose,
-        eventId: dispatchEventId,
-        trigger: locked.trigger,
-        memberRequested: true,
-      });
-      await requestHostedTurnRetirement(databaseForTransaction(tx), true);
-      return {
-        publicId: input.runPublicId,
-        status: "running" as const,
-        dispatchRunId: scope.runId,
-        dispatchPublicId: input.runPublicId,
-        dispatchPurpose: locked.purpose,
-        dispatchEventId,
-      };
+      return rotateAndDispatch({ coordinatorStartedAt: null });
     }
 
     const exhaustive: never = input.action;

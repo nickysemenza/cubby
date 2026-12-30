@@ -18,7 +18,6 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { productLinkHeld } from "~/domains/expense/server/repo/product-link-hold";
-import { convergePhysicalCopyAcquisitionLinks } from "~/domains/inventory/server/repo/acquisition-convergence";
 import {
   externalIdKey,
   findProductsByExternalIds,
@@ -113,6 +112,37 @@ const MAX_BATCH_SIZE = 500;
 const MAX_SWEEP_LINES = 5_000;
 
 const lineExpr = sql`line.extraction->'candidate'->'lines'->line."lineIndex"`;
+
+const unboundLineChoice = sql`
+      JOIN LATERAL (
+        SELECT d."actorKind", d.kind, d.value FROM "DecisionCurrentState" d
+        WHERE d.channel=${"assignment"}
+          AND d.subject = ANY(
+            ARRAY['purchase:'||line."purchaseId"::text]
+            || ARRAY(${orderScopeSubjectsOfObservationSql(sql`observation.id`)})
+          )
+          AND d.slot='line:'||line."lineKey"
+          AND d.field='line:'||line."lineKey"
+        ORDER BY d.at DESC, d."decisionId" DESC LIMIT 1
+      ) choice ON choice."actorKind" IN (
+          ${"system"},
+          ${"agent"}
+        )
+        AND choice.kind=${"set"}
+        AND choice.value->>'kind'=${"unresolved" satisfies z.infer<typeof preparedProductResolution>["kind"]}
+`;
+
+const unboundLineConditions = sql`
+      line."productId" IS NULL
+        AND ${lineExpr}->>'lineKind'=${expenseLineKindSchema.enum.principal}
+        AND ${lineExpr}->>'costType' IN (${costTypeSchema.enum.tools},${costTypeSchema.enum.materials})
+        AND coalesce((${lineExpr}->>'amount')::numeric,0) >= 0
+        AND NOT EXISTS (
+          SELECT 1 FROM "DataException" waiver WHERE waiver."entityId"=expense.id
+            AND waiver."check"=${dataCheck.enum.expense_product_resolution}
+        )
+        AND NOT ${productLinkHeld(sql`expense.id`)}
+`;
 
 /**
  * Eligible unbound accepted order lines across every live household member
@@ -215,31 +245,8 @@ function eligibleUnboundLinesQuery(
         WHERE s."vendorId"=observation."vendorId" AND s.issuer = true
         ORDER BY s.slug LIMIT 1
       ) issuer ON true
-      JOIN LATERAL (
-        SELECT d."actorKind", d.kind, d.value FROM "DecisionCurrentState" d
-        WHERE d.channel=${"assignment"}
-          AND d.subject = ANY(
-            ARRAY['purchase:'||line."purchaseId"::text]
-            || ARRAY(${orderScopeSubjectsOfObservationSql(sql`observation.id`)})
-          )
-          AND d.slot='line:'||line."lineKey"
-          AND d.field='line:'||line."lineKey"
-        ORDER BY d.at DESC, d."decisionId" DESC LIMIT 1
-      ) choice ON choice."actorKind" IN (
-          ${"system"},
-          ${"agent"}
-        )
-        AND choice.kind=${"set"}
-        AND choice.value->>'kind'=${"unresolved" satisfies z.infer<typeof preparedProductResolution>["kind"]}
-      WHERE line."productId" IS NULL
-        AND ${lineExpr}->>'lineKind'=${expenseLineKindSchema.enum.principal}
-        AND ${lineExpr}->>'costType' IN (${costTypeSchema.enum.tools},${costTypeSchema.enum.materials})
-        AND coalesce((${lineExpr}->>'amount')::numeric,0) >= 0
-        AND NOT EXISTS (
-          SELECT 1 FROM "DataException" waiver WHERE waiver."entityId"=expense.id
-            AND waiver."check"=${dataCheck.enum.expense_product_resolution}
-        )
-        AND NOT ${productLinkHeld(sql`expense.id`)}
+      ${unboundLineChoice}
+      WHERE ${unboundLineConditions}
         AND ${extra}`,
   };
 }
@@ -473,8 +480,8 @@ async function sweepUnboundLines(
     const shortPage = page.length < pageLimit;
     const staged = await provenBindings(db, page, targets);
     if (options.dryRun || !staged.length) {
-      result.bound += options.dryRun ? staged.length : 0;
-      result.skipped += page.length - (options.dryRun ? staged.length : 0);
+      result.bound += staged.length;
+      result.skipped += page.length - staged.length;
       if (shortPage) {
         reachedEnd = true;
         break;
@@ -498,7 +505,6 @@ async function sweepUnboundLines(
         database,
         confirmedProductIds,
       );
-      const newlyBound: ProductId[] = [];
       for (const { line, winner } of confirmed) {
         try {
           await withTransactionDatabase(database, (candidateDb) =>
@@ -521,7 +527,6 @@ async function sweepUnboundLines(
             ),
           );
           boundInPage += 1;
-          newlyBound.push(winner.productId);
         } catch (error) {
           log.warn("Accepted source refused automatic Product binding", {
             sourceOrderId: line.sourceOrderId,
@@ -530,23 +535,12 @@ async function sweepUnboundLines(
           });
         }
       }
-      if (newlyBound.length) {
-        // `commit` (`attach_only`) already invokes `convergePhysicalCopyLinksForPurchases`;
-        // measure newly linked copies directly and run `convergePhysicalCopyAcquisitionLinks`
-        // only as a fallback for any non-standard registered commit handler.
-        const converged = await convergePhysicalCopyAcquisitionLinks(
-          database,
-          [...new Set(newlyBound)],
-          commitActor,
-        );
+      if (boundInPage) {
         const linkedAfter = await countLinkedPhysicalCopies(
           database,
           confirmedProductIds,
         );
-        result.linkedCopies += Math.max(
-          converged.linkedCount,
-          linkedAfter - linkedBefore,
-        );
+        result.linkedCopies += linkedAfter - linkedBefore;
       }
     });
     result.bound += boundInPage;
@@ -577,7 +571,6 @@ export async function reconsiderRetainedImportProductsForProducts(
   actor: ActorContext,
   productIds: readonly ProductId[],
 ): Promise<{ boundCount: number; linkedCopyCount: number }> {
-  if (productIds.length === 0) return { boundCount: 0, linkedCopyCount: 0 };
   const swept = await sweepUnboundLines(db, {
     actor,
     targets: productIds,
@@ -655,28 +648,9 @@ async function affectedLinesForLearnedSkus(
       AND ${expenseProductExpectedSql("expense")}
     JOIN identifiers item ON item."vendorId"=observation."vendorId"
       AND item."externalId"=line.extraction->'candidate'->'lines'->line."lineIndex"->>'sku'
-    JOIN LATERAL (
-      SELECT d."actorKind",d.kind,d.value FROM "Decision" d
-      WHERE d.channel=${"assignment"}
-        AND (d.subject='purchase:'||line."purchaseId"::text OR d.subject IN ${orderScopeSubjectsOfObservationSql(sql`observation.id`)})
-        AND d.field='line:'||line."lineKey"
-      ORDER BY d.at DESC,d.id DESC LIMIT 1
-    ) choice ON choice."actorKind" IN (
-        ${"system"},
-        ${"agent"}
-      )
-      AND choice.kind=${"set"}
-      AND choice.value->>'kind'=${"unresolved" satisfies z.infer<typeof preparedProductResolution>["kind"]}
-    WHERE line."productId" IS NULL
-      AND line.extraction->'candidate'->'lines'->line."lineIndex"->>'lineKind'=${expenseLineKindSchema.enum.principal}
-      AND line.extraction->'candidate'->'lines'->line."lineIndex"->>'costType' IN (${costTypeSchema.enum.tools},${costTypeSchema.enum.materials})
-      AND coalesce((line.extraction->'candidate'->'lines'->line."lineIndex"->>'amount')::numeric,0) >= 0
-      AND lower(trim(item.name))=lower(trim(line.extraction->'candidate'->'lines'->line."lineIndex"->>'title'))
-      AND NOT EXISTS (
-        SELECT 1 FROM "DataException" waiver WHERE waiver."entityId"=expense.id
-          AND waiver."check"=${dataCheck.enum.expense_product_resolution}
-      )
-      AND NOT ${productLinkHeld(sql`expense.id`)}
+    ${unboundLineChoice}
+    WHERE ${unboundLineConditions}
+      AND lower(trim(item.name))=lower(trim(${lineExpr}->>'title'))
   `);
   return z.array(affectedSkuLine).parse(rows);
 }
@@ -717,7 +691,6 @@ async function reconsiderRetainedImportProducts(
       database,
       candidates.map(({ line }) => line.vendorId),
     );
-    const newlyBoundProducts: ProductId[] = [];
     for (const { line, requests } of candidates) {
       if (
         requests.some((request) =>
@@ -757,7 +730,6 @@ async function reconsiderRetainedImportProducts(
             { ...actor, channel: "system" },
           ),
         );
-        newlyBoundProducts.push(line.productId);
       } catch (error) {
         log.warn("Accepted source refused automatic Product binding", {
           sourceOrderId: line.sourceOrderId,
@@ -765,12 +737,6 @@ async function reconsiderRetainedImportProducts(
           error: String(error),
         });
       }
-    }
-    if (newlyBoundProducts.length > 0) {
-      await convergePhysicalCopyAcquisitionLinks(database, newlyBoundProducts, {
-        ...actor,
-        channel: "system",
-      });
     }
   });
 }

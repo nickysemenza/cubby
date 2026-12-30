@@ -98,7 +98,7 @@ import {
   previewFinancialBookingBatch,
 } from "./financial-booking-batch";
 import { applyFinancialSettlementAllocation } from "./financial-settlement-allocation";
-import { refusedPurchases } from "./open-order-charge";
+import { refusedPurchases, refusedPurchasesSql } from "./open-order-charge";
 import { mailFitsVendorSql, normalizedOrderIdSql } from "./order-identity-sql";
 import { bookUnconfirmedOrder } from "./order-purchase-review";
 import {
@@ -840,7 +840,7 @@ describe("a charge beside an order without a total", () => {
     const books = async () => {
       const db = getDb(ctx.db);
       const all = await Promise.all([
-        db.select().from(purchase).orderBy(purchase.id),
+        db.select().from(purchase),
         db.select().from(expense),
         db.select().from(expenseAttribution),
         db.select().from(financialTransactionAllocation),
@@ -998,6 +998,35 @@ describe("a charge beside an order without a total", () => {
       },
     );
 
+    const replayDonorShipment = async (
+      scopeKey: string,
+      shipmentId: typeof shipment.$inferSelect.id,
+      donorId: PurchaseId,
+      name: string,
+    ) => {
+      await getDb(ctx.db)
+        .insert(shipmentPackageObservation)
+        .values({
+          scopeKey: scopeKey,
+          sourceKey: `${scopeKey}:1`,
+          packageKey: "pkg-1",
+          values: {
+            name: name,
+            purchaseId: donorId,
+            purpose: "incoming",
+          },
+        });
+      await reconcileShipment(ctx.db, scopeKey, {
+        existingShipmentId: shipmentId,
+        actor: ctx.actor,
+      });
+      const [result] = await getDb(ctx.db)
+        .select({ purchaseId: shipment.purchaseId })
+        .from(shipment)
+        .where(eq(shipment.id, shipmentId));
+      return result;
+    };
+
     it("folds a corroborated donor carrying a shipment, ignores unrelated charges, undoes cleanly, and resolves re-observed shipments to the order", async () => {
       const w = await world();
       const corroborated = await booked(w, "2026-10-03", {}, 31.4);
@@ -1035,26 +1064,12 @@ describe("a charge beside an order without a total", () => {
 
       // Re-observing the parcel with an observation naming the retired donor UUID
       // must resolve through mergedIntoId to the surviving order, never resurrecting the donor.
-      await getDb(ctx.db)
-        .insert(shipmentPackageObservation)
-        .values({
-          scopeKey: "synthetic:split-reobserve",
-          sourceKey: "synthetic:split-reobserve:1",
-          packageKey: "pkg-1",
-          values: {
-            name: "Synthetic parcel",
-            purchaseId: corroborated.id,
-            purpose: "incoming",
-          },
-        });
-      await reconcileShipment(ctx.db, "synthetic:split-reobserve", {
-        existingShipmentId: parcel.id,
-        actor: ctx.actor,
-      });
-      const [afterReobserve] = await getDb(ctx.db)
-        .select({ purchaseId: shipment.purchaseId })
-        .from(shipment)
-        .where(eq(shipment.id, parcel.id));
+      const afterReobserve = await replayDonorShipment(
+        "synthetic:split-reobserve",
+        parcel.id,
+        corroborated.id,
+        "Synthetic parcel",
+      );
       expect(afterReobserve?.purchaseId).toBe(order.id);
 
       // Undo restores both the donor purchase and its moved shipment cleanly.
@@ -1092,26 +1107,12 @@ describe("a charge beside an order without a total", () => {
         .set({ deletedAt })
         .where(eq(entityIdentity.id, order.id));
 
-      await getDb(ctx.db)
-        .insert(shipmentPackageObservation)
-        .values({
-          scopeKey: "synthetic:deleted-survivor-replay",
-          sourceKey: "synthetic:deleted-survivor-replay:1",
-          packageKey: "pkg-1",
-          values: {
-            name: "Synthetic folded parcel",
-            purchaseId: corroborated.id,
-            purpose: "incoming",
-          },
-        });
-      await reconcileShipment(ctx.db, "synthetic:deleted-survivor-replay", {
-        existingShipmentId: parcel.id,
-        actor: ctx.actor,
-      });
-      const [afterReplay] = await getDb(ctx.db)
-        .select({ purchaseId: shipment.purchaseId })
-        .from(shipment)
-        .where(eq(shipment.id, parcel.id));
+      const afterReplay = await replayDonorShipment(
+        "synthetic:deleted-survivor-replay",
+        parcel.id,
+        corroborated.id,
+        "Synthetic folded parcel",
+      );
       expect(afterReplay?.purchaseId).toBeNull();
     });
 
@@ -1150,6 +1151,26 @@ describe("a charge beside an order without a total", () => {
       expect(await liveExpenseCents(ctx.db, order.id)).toEqual([3140]);
     });
 
+    const pinShipment = async (
+      shipmentId: typeof shipment.$inferSelect.id,
+      purchaseId: PurchaseId,
+    ) => {
+      const [pin] = await getDb(ctx.db)
+        .insert(decision)
+        .values({
+          channel: "assignment",
+          subject: `shipment:${shipmentId}`,
+          slot: "purchaseId",
+          field: "purchaseId",
+          kind: "set",
+          value: purchaseId,
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+        })
+        .returning({ id: decision.id });
+      return pin!;
+    };
+
     it("suppresses weaker uncorroborated charges when a corroborated candidate is blocked from folding, even on an already-open card", async () => {
       const w = await world();
       const corroborated = await booked(w, "2026-10-03", {}, 31.75);
@@ -1174,19 +1195,7 @@ describe("a charge beside an order without a total", () => {
       // Pinning the corroborated donor's shipment blocks folding it. Answering
       // the already-open card with the weaker amount-only candidate must fail
       // and clear the open card instead of folding the weaker charge.
-      const [pin] = await getDb(ctx.db)
-        .insert(decision)
-        .values({
-          channel: "assignment",
-          subject: `shipment:${parcel.id}`,
-          slot: "purchaseId",
-          field: "purchaseId",
-          kind: "set",
-          value: corroborated.id,
-          actorKind: "member",
-          actorId: ctx.actor.userId,
-        })
-        .returning({ id: decision.id });
+      const pin = await pinShipment(parcel.id, corroborated.id);
 
       await expect(
         answerNeedsYouQuestion(
@@ -1205,7 +1214,7 @@ describe("a charge beside an order without a total", () => {
 
       // Removing the temporary pin lets a later sweep reopen the card even
       // though the underlying reviewDigest is unchanged.
-      await getDb(ctx.db).delete(decision).where(eq(decision.id, pin!.id));
+      await getDb(ctx.db).delete(decision).where(eq(decision.id, pin.id));
       expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
       const [reopened] = await openQuestions();
       expect(reopened!.actions).toHaveLength(3);
@@ -1224,19 +1233,7 @@ describe("a charge beside an order without a total", () => {
         orderId: null,
       });
       // Pin the second candidate's shipment so rehearsal blocks it without changing reviewDigest.
-      const [pin] = await getDb(ctx.db)
-        .insert(decision)
-        .values({
-          channel: "assignment",
-          subject: `shipment:${parcel.id}`,
-          slot: "purchaseId",
-          field: "purchaseId",
-          kind: "set",
-          value: blocked.id,
-          actorKind: "member",
-          actorId: ctx.actor.userId,
-        })
-        .returning({ id: decision.id });
+      const pin = await pinShipment(parcel.id, blocked.id);
 
       await sweep();
       const [initialCard] = await openQuestions();
@@ -1247,7 +1244,7 @@ describe("a charge beside an order without a total", () => {
 
       // Unpin the parcel and refresh the card in place (identical reviewDigest,
       // expanded offered candidate set).
-      await getDb(ctx.db).delete(decision).where(eq(decision.id, pin!.id));
+      await getDb(ctx.db).delete(decision).where(eq(decision.id, pin.id));
       await openGroupedDuplicateSettlementReview(ctx.db, order.id);
       const [refreshedCard] = await openQuestions();
       expect(refreshedCard!.id).toBe(initialCard!.id);
@@ -1273,6 +1270,35 @@ describe("a charge beside an order without a total", () => {
       expect(await live()).toEqual([shown.id, blocked.id, order.id].toSorted());
     });
 
+    const addAuditedBeneficiary = async (
+      purchaseId: PurchaseId,
+      party: World["party"],
+    ) => {
+      const [line] = await getDb(ctx.db)
+        .select()
+        .from(expense)
+        .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense)));
+      expect(line).toBeDefined();
+      await getDb(ctx.db).insert(expenseAttribution).values({
+        expenseId: line!.id,
+        role: "beneficiary",
+        ledgerPartyId: party.id,
+        weight: 1,
+      });
+      await logAuditEntry(ctx.db, ctx.actor, {
+        entityKind: "expense",
+        entityId: line!.id,
+        action: "update",
+        changes: {
+          beneficiaries: {
+            from: [],
+            to: [{ partyId: party.shortcode, weight: 1 }],
+          },
+        },
+      });
+      return line!;
+    };
+
     it("itemizes a folded empty-order bank lump whose only edit is beneficiaries, copies attribution, suppresses stale fold undo, and records reversible itemization undo", async () => {
       const w = await world();
       const donor = await booked(w, "2026-10-03", {}, 42.5);
@@ -1280,28 +1306,7 @@ describe("a charge beside an order without a total", () => {
       await linkOrderKeyMail(w, donor, "SYNTH-FOLD-ATTR-1", "attr-fold");
 
       // Member set household attribution (`beneficiaries`) on the bank lump.
-      const [donorExpense] = await getDb(ctx.db)
-        .select()
-        .from(expense)
-        .where(and(eq(expense.purchaseId, donor.id), notDeleted(expense)));
-      expect(donorExpense).toBeDefined();
-      await getDb(ctx.db).insert(expenseAttribution).values({
-        expenseId: donorExpense!.id,
-        role: "beneficiary",
-        ledgerPartyId: w.party.id,
-        weight: 1,
-      });
-      await logAuditEntry(ctx.db, ctx.actor, {
-        entityKind: "expense",
-        entityId: donorExpense!.id,
-        action: "update",
-        changes: {
-          beneficiaries: {
-            from: [],
-            to: [{ partyId: w.party.shortcode, weight: 1 }],
-          },
-        },
-      });
+      await addAuditedBeneficiary(donor.id, w.party);
 
       // Fold the attributed bank lump into the empty order via grouped settlement.
       expect(await sweep()).toMatchObject({ merged: 0, questionsOpened: 1 });
@@ -1540,27 +1545,7 @@ describe("a charge beside an order without a total", () => {
       // fail closed, while settleOrderEvidence replaces it with a recorded
       // itemization undo receipt.
       const bankFirst = await booked(w, "2026-10-07", {}, 24.0);
-      const [bankFirstExpense] = await getDb(ctx.db)
-        .select()
-        .from(expense)
-        .where(and(eq(expense.purchaseId, bankFirst.id), notDeleted(expense)));
-      await getDb(ctx.db).insert(expenseAttribution).values({
-        expenseId: bankFirstExpense!.id,
-        role: "beneficiary",
-        ledgerPartyId: w.party.id,
-        weight: 1,
-      });
-      await logAuditEntry(ctx.db, ctx.actor, {
-        entityKind: "expense",
-        entityId: bankFirstExpense!.id,
-        action: "update",
-        changes: {
-          beneficiaries: {
-            from: [],
-            to: [{ partyId: w.party.shortcode, weight: 1 }],
-          },
-        },
-      });
+      await addAuditedBeneficiary(bankFirst.id, w.party);
       const bankFirstIngested = await ingestRetailerCapture(
         ctx.db,
         ctx.actor,
@@ -1637,27 +1622,7 @@ describe("a charge beside an order without a total", () => {
       expect(await readItemizations(ctx.db, bankFirst.id)).toHaveLength(1);
 
       const bankFirst2 = await booked(w, "2026-10-12", {}, 26.0);
-      const [bankFirst2Expense] = await getDb(ctx.db)
-        .select()
-        .from(expense)
-        .where(and(eq(expense.purchaseId, bankFirst2.id), notDeleted(expense)));
-      await getDb(ctx.db).insert(expenseAttribution).values({
-        expenseId: bankFirst2Expense!.id,
-        role: "beneficiary",
-        ledgerPartyId: w.party.id,
-        weight: 1,
-      });
-      await logAuditEntry(ctx.db, ctx.actor, {
-        entityKind: "expense",
-        entityId: bankFirst2Expense!.id,
-        action: "update",
-        changes: {
-          beneficiaries: {
-            from: [],
-            to: [{ partyId: w.party.shortcode, weight: 1 }],
-          },
-        },
-      });
+      await addAuditedBeneficiary(bankFirst2.id, w.party);
       const bankFirst2Ingested = await ingestRetailerCapture(
         ctx.db,
         ctx.actor,
@@ -1710,47 +1675,48 @@ describe("a charge beside an order without a total", () => {
       // A bank duplicate with creation-time beneficiaries (no update audit) must
       // NOT be retired onto an already-itemized order, because merge_bank_into_itemized
       // would drop its attribution.
-      const dupInitialIngested = await ingestRetailerCapture(
-        ctx.db,
-        ctx.actor,
-        w.party.id,
-        ingestRetailerCaptureInput.parse({
-          orders: [
-            {
-              vendorId: w.vendor.shortcode,
-              source: { externalKey: "synthetic:retire-attr:1" },
-              orderId: "SYNTH-RETIRE-ATTR-1",
-              orderedAt: "2026-10-16",
-              merchant: w.vendor.name,
-              currency: "USD",
-              printedGrandTotal: 33,
-              lines: [
-                {
-                  title: "Synthetic Mallet",
-                  quantity: 1,
-                  costType: "tools",
-                  lineKind: "principal",
-                  amount: 33,
-                },
-              ],
-              payments: [],
-            },
-          ],
-        }),
-      );
-      const [dupInitialObs] = await getDb(ctx.db)
-        .select()
-        .from(sourceOrderObservation)
-        .where(
-          eq(
-            sourceOrderObservation.id,
-            dupInitialIngested.items[0]!.observationId,
-          ),
+      const settleMalletCapture = async (externalKey: string) => {
+        const ingested = await ingestRetailerCapture(
+          ctx.db,
+          ctx.actor,
+          w.party.id,
+          ingestRetailerCaptureInput.parse({
+            orders: [
+              {
+                vendorId: w.vendor.shortcode,
+                source: { externalKey: externalKey },
+                orderId: "SYNTH-RETIRE-ATTR-1",
+                orderedAt: "2026-10-16",
+                merchant: w.vendor.name,
+                currency: "USD",
+                printedGrandTotal: 33,
+                lines: [
+                  {
+                    title: "Synthetic Mallet",
+                    quantity: 1,
+                    costType: "tools",
+                    lineKind: "principal",
+                    amount: 33,
+                  },
+                ],
+                payments: [],
+              },
+            ],
+          }),
         );
-      const [dupInitialSettled] = await settleOrderEvidence(
-        ctx.db,
-        [dupInitialObs!],
-        { actor: ctx.actor },
+        const [obs] = await getDb(ctx.db)
+          .select()
+          .from(sourceOrderObservation)
+          .where(
+            eq(sourceOrderObservation.id, ingested.items[0]!.observationId),
+          );
+        const [settled] = await settleOrderEvidence(ctx.db, [obs!], {
+          actor: ctx.actor,
+        });
+        return settled;
+      };
+      const dupInitialSettled = await settleMalletCapture(
+        "synthetic:retire-attr:1",
       );
       expect(dupInitialSettled?.status).toBe("settled");
 
@@ -1765,43 +1731,7 @@ describe("a charge beside an order without a total", () => {
         ledgerPartyId: w.party.id,
         weight: 1,
       });
-      const dupReIngested = await ingestRetailerCapture(
-        ctx.db,
-        ctx.actor,
-        w.party.id,
-        ingestRetailerCaptureInput.parse({
-          orders: [
-            {
-              vendorId: w.vendor.shortcode,
-              source: { externalKey: "synthetic:retire-attr:2" },
-              orderId: "SYNTH-RETIRE-ATTR-1",
-              orderedAt: "2026-10-16",
-              merchant: w.vendor.name,
-              currency: "USD",
-              printedGrandTotal: 33,
-              lines: [
-                {
-                  title: "Synthetic Mallet",
-                  quantity: 1,
-                  costType: "tools",
-                  lineKind: "principal",
-                  amount: 33,
-                },
-              ],
-              payments: [],
-            },
-          ],
-        }),
-      );
-      const [dupReObs] = await getDb(ctx.db)
-        .select()
-        .from(sourceOrderObservation)
-        .where(
-          eq(sourceOrderObservation.id, dupReIngested.items[0]!.observationId),
-        );
-      const [dupReSettled] = await settleOrderEvidence(ctx.db, [dupReObs!], {
-        actor: ctx.actor,
-      });
+      const dupReSettled = await settleMalletCapture("synthetic:retire-attr:2");
       // Because the bank duplicate has live attribution, it must not be retired
       // into the itemized order; the bank purchase stays live with its expense.
       expect(dupReSettled?.purchaseId).toBe(dupInitialSettled?.purchaseId);
@@ -2954,7 +2884,6 @@ describe("a charge beside an order without a total", () => {
         purchaseId: PurchaseId,
         choice: EmailPurchaseDecisionValue,
         authority: "automatic" | "member",
-        evidenceChecksum = mail.rawChecksum,
       ) =>
         publishEmailLinkDecision(
           ctx.db,
@@ -2962,7 +2891,7 @@ describe("a charge beside an order without a total", () => {
             eventId: event!.id,
             purchaseId,
             decision: choice,
-            evidenceChecksum,
+            evidenceChecksum: mail.rawChecksum,
             decidedByUserId: ctx.actor.userId,
             proposedBy: authority === "member" ? "member" : "agent",
           },
@@ -2980,7 +2909,6 @@ describe("a charge beside an order without a total", () => {
           .set({ deletedAt: new Date("2026-10-05T00:00:00Z") })
           .where(eq(email.id, owner!.id));
       }
-      return { mail, owner: owner!, event: event! };
     };
 
     it("returns refused purchases across mail-numbered, event-numbered, deleted, null/non-array orderKeys, vendor scoping, and multiple purchases", async () => {
@@ -3165,33 +3093,7 @@ describe("a charge beside an order without a total", () => {
       );
 
       const orderIds = [targetOrder.id];
-      const newQuery = sql`
-        WITH wanted AS MATERIALIZED (
-          SELECT id, "vendorId", ${normalizedOrderIdSql(sql`"orderId"`)} AS key
-          FROM "Purchase" WHERE id = ANY(${uuidArrayParam(orderIds)}) AND "orderId" IS NOT NULL
-        ), matched AS (
-          SELECT wanted.id AS "order", wanted."vendorId", mail.id, mail.checksum, mail."orderMailId"
-          FROM wanted
-          JOIN "Email" mail ON ${notDeleted("mail")}
-            AND jsonb_typeof(mail."orderKeys") = 'array'
-            AND mail."orderKeys" ? wanted.key
-          UNION
-          SELECT wanted.id AS "order", wanted."vendorId", mail.id, mail.checksum, mail."orderMailId"
-          FROM wanted
-          JOIN "OrderMailEvent" event ON ${normalizedOrderIdSql(sql`event."orderId"`)} = wanted.key
-          JOIN "Email" mail ON mail."orderMailId" = event."orderMailId"
-            AND ${notDeleted("mail")}
-        ), mails AS MATERIALIZED (
-          SELECT matched."order", matched.id, matched.checksum
-          FROM matched
-          LEFT JOIN "OrderMail" original ON original.id = matched."orderMailId"
-          WHERE ${mailFitsVendorSql(sql`original."vendorId"`, sql`matched."vendorId"`)}
-        )
-        SELECT DISTINCT mails."order", refused."purchaseId" AS id
-        FROM ${emailLinkDecisionsForEmailsSql(sql`ARRAY(SELECT id FROM mails)`)} refused
-        JOIN mails ON mails.id = refused."emailId" AND mails.checksum = refused."evidenceChecksum"
-        WHERE refused.active AND refused.authority = ${feedbackAuthority.enum.member}
-          AND refused.decision <> ${"linked" satisfies EmailPurchaseDecisionValue}`;
+      const newQuery = refusedPurchasesSql(orderIds);
 
       const legacyQuery = sql`
         WITH wanted AS MATERIALIZED (

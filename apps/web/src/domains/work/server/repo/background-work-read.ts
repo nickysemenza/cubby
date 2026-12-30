@@ -132,7 +132,6 @@ function runItem(
       row.controlledByViewer &&
       running &&
       quietHold &&
-      !rateLimited &&
       eligibleAt === null &&
       row.failureCode === null,
     eligibleAt: eligibleAt ?? (quietHold ? quietHoursUntil : null),
@@ -185,16 +184,17 @@ function buildGroups(items: readonly Item[]): Group[] {
   const byGroup = new Map<string, Item[]>();
   for (const item of items) {
     const id = groupIdOf(item);
-    byGroup.set(id, [...(byGroup.get(id) ?? []), item]);
+    const bucket = byGroup.get(id);
+    if (bucket) bucket.push(item);
+    else byGroup.set(id, [item]);
   }
-  return [...byGroup.entries()].flatMap(([id, members]) => {
-    const [first] = members;
-    if (!first) return [];
+  return [...byGroup.entries()].map(([id, members]) => {
+    const first = members[0]!;
     const next = members
       .map((item) => item.eligibleAt)
       .filter((at): at is string => at !== null)
       .sort()[0];
-    const group: Group = {
+    return {
       id,
       kind: first.kind,
       label: first.label,
@@ -218,7 +218,6 @@ function buildGroups(items: readonly Item[]): Group[] {
           canRunNow: item.canRunNow,
         })),
     };
-    return [group];
   });
 }
 
@@ -344,7 +343,7 @@ export async function readBackgroundWork(
             a.reason.localeCompare(b.reason) ||
             a.id.localeCompare(b.id),
         ),
-    count: selected.length,
+    ...(gate && !runsTruncated ? { count: selected.length } : {}),
     imagesWaitingForDevice: images?.rows[0]?.count,
     ...(!gate
       ? { partialReason: "machinery_partial" as const }

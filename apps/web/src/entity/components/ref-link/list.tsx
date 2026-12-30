@@ -45,12 +45,11 @@ export function ListRefLink(props: ListRefLinkProps) {
     () =>
       props.entity === "usda-food"
         ? []
-        : (items ?? []).flatMap((item) =>
-            "id" in item
-              ? [{ entityKind: props.entity, entityId: item.id }]
-              : [],
-          ),
-    [items, props.entity],
+        : (props.items ?? []).map((item) => ({
+            entityKind: props.entity,
+            entityId: item.id,
+          })),
+    [props.entity, props.items],
   );
   const inheritedImages = useEntityDisplayImageMap(refs);
   const images = useEntityDisplayImages(
@@ -65,23 +64,16 @@ export function ListRefLink(props: ListRefLinkProps) {
     return <EmptyState size="inline">No items linked yet.</EmptyState>;
   }
 
-  const getKey = (item: (typeof items)[number], index: number) => {
-    if ("id" in item) return item.id;
-    if ("fdc_id" in item) return item.fdc_id;
-    return index;
-  };
+  const getKey = (item: (typeof items)[number]) =>
+    "id" in item ? item.id : item.fdc_id;
 
   // Dispatch on the DECLARED entity, with the shape check only as a guard.
   // Inferring the entity from shape is wrong here: a product row carries an
   // `fdc_id` key whenever it is USDA-linked, so shape-first dispatch rendered
   // every linked product on a USDA food page through the usda-food branch
   // (which reads `foodInfo`) and crashed the page.
-  const renderItem = (item: (typeof items)[number], index: number) => {
-    const key = getKey(item, index);
-    const imageOf = (
-      entityKind: "location" | "product" | "ingredient" | "recipe",
-      id: string,
-    ) => images[entityDisplayImageKey({ entityKind, entityId: id })] ?? null;
+  const renderItem = (item: (typeof items)[number]) => {
+    const key = getKey(item);
     if (props.entity === "usda-food" && "fdc_id" in item)
       return (
         <InlineRefLink
@@ -91,36 +83,21 @@ export function ListRefLink(props: ListRefLinkProps) {
           displayImage={null}
         />
       );
-    if (props.entity === "location" && "name" in item)
+    if (props.entity !== "usda-food" && "name" in item) {
+      const entity = props.entity;
       return (
         <InlineRefLink
           key={key}
-          entity="location"
+          entity={entity}
           data={item}
-          displayImage={imageOf("location", item.id)}
+          displayImage={
+            images[
+              entityDisplayImageKey({ entityKind: entity, entityId: item.id })
+            ] ?? null
+          }
         />
       );
-    if (props.entity === "product" && "name" in item)
-      return (
-        <InlineRefLink
-          key={key}
-          entity="product"
-          data={item}
-          displayImage={imageOf("product", item.id)}
-        />
-      );
-    if (
-      (props.entity === "ingredient" || props.entity === "recipe") &&
-      "name" in item
-    )
-      return (
-        <InlineRefLink
-          key={key}
-          entity={props.entity}
-          data={item}
-          displayImage={imageOf(props.entity, item.id)}
-        />
-      );
+    }
     throw new Error(`Unexpected ${props.entity} inline-link item shape`);
   };
 
@@ -131,9 +108,9 @@ export function ListRefLink(props: ListRefLinkProps) {
         lines={1}
         limit={maxItems}
         className="gap-1"
-        items={items.map((item, index) => ({
-          key: String(getKey(item, index)),
-          node: renderItem(item, index),
+        items={items.map((item) => ({
+          key: String(getKey(item)),
+          node: renderItem(item),
         }))}
       />
     );
@@ -142,8 +119,8 @@ export function ListRefLink(props: ListRefLinkProps) {
   // Default: show all items vertically (for detail pages)
   return (
     <Stack gap="xs">
-      {items.map((item, index) => (
-        <div key={getKey(item, index)}>{renderItem(item, index)}</div>
+      {items.map((item) => (
+        <div key={getKey(item)}>{renderItem(item)}</div>
       ))}
     </Stack>
   );

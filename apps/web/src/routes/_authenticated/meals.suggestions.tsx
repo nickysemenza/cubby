@@ -16,12 +16,10 @@ export const Route = createFileRoute("/_authenticated/meals/suggestions")({
   // loader dependency. Each card's Add to meal reads the meal metadata, so it
   // starts beside the recipes instead of after them.
   loader: ({ context }) => {
-    void Promise.allSettled([
-      context.queryClient.prefetchQuery(
-        recipeAvailability.getMakeable.queryOptions({}),
-      ),
-      context.queryClient.prefetchQuery(entityMetadataQueryOptions("meal")),
-    ]);
+    void context.queryClient.prefetchQuery(
+      recipeAvailability.getMakeable.queryOptions({}),
+    );
+    void context.queryClient.prefetchQuery(entityMetadataQueryOptions("meal"));
   },
   component: MealsSuggestionsRoutePage,
   head: () => ({ meta: [{ title: pageTitle("What can I make?") }] }),

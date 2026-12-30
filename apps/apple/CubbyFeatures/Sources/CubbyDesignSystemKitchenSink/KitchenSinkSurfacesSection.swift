@@ -212,7 +212,9 @@ private struct ScreenStyleSpecimen: View {
                     diagnostic: KitchenSinkFixtures.sampleDiagnostic(worstCase: config.worstCase),
                     isRetrying: isRetrying
                 ) {
-                    isRetrying.toggle()
+                    isRetrying = true
+                    defer { isRetrying = false }
+                    try? await Task.sleep(for: .milliseconds(350))
                     retryCount += 1
                 }
             }

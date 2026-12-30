@@ -134,12 +134,18 @@ describe("bulk exception reason edits", () => {
   };
   const setReason = (reason: string) =>
     run(sql`UPDATE "DataException" SET reason = ${reason}`);
-  const settle = async (computes: DerivedComputes = fixtureComputes) => {
+  const drainAllCaptures = async (
+    computes: DerivedComputes = fixtureComputes,
+  ) => {
     for (let page = 0; page < 10; page++) {
       const outcome = await drainDerivedWrites(ctx.db, computes);
       expect(outcome.failure).toBeUndefined();
-      if (!outcome.more) break;
+      if (!outcome.more) return;
     }
+    throw new Error("Derived write drain did not finish within 10 pages");
+  };
+  const settle = async (computes: DerivedComputes = fixtureComputes) => {
+    await drainAllCaptures(computes);
     await queue.drain(ctx.db, { maxTasks: 200 });
   };
   /** The stored checks equal a fresh evaluation of every owner of the kind. */
@@ -411,6 +417,12 @@ describe("bulk exception reason edits", () => {
     expect(rows.get(created)).toMatchObject({ op: "insert", columns: null });
     await settle();
     await expectRebuilt("vendor");
+    const [refreshedOld] = await prepareQualityPublications(ctx.db, "vendor", [
+      old.id,
+    ]);
+    expect((await snapshots("vendor")).get(old.id)).toEqual(
+      refreshedOld?.checks,
+    );
     expect((await receipts())[0]).toMatchObject({
       affected: EXCEPTIONS,
       pending: 0,
@@ -695,8 +707,7 @@ describe("bulk exception reason edits", () => {
     // Restored in time, an owner is refreshed like any other. The drain asks
     // no sweep for the two still gone, so nothing owes them once it is done.
     await setDeleted([restored], false);
-    for (;;)
-      if (!(await drainDerivedWrites(ctx.db, fixtureComputes)).more) break;
+    await drainAllCaptures();
     expect((await receipts())[0]).toMatchObject({ removed: 2 });
 
     // Deleted after that, one waits for the sweep that still lists it.
@@ -851,8 +862,7 @@ describe("bulk exception reason edits", () => {
   it("leaves an edit that lands during a sweep to the next one", async () => {
     await seed();
     await setReason("not_applicable");
-    for (;;)
-      if (!(await drainDerivedWrites(ctx.db, fixtureComputes)).more) break;
+    await drainAllCaptures();
     const vendor = fixtureComputes["quality.vendor"];
     if (!vendor || !isDerivedSink(vendor)) throw new Error("Expected a sink");
     let edits = 0;

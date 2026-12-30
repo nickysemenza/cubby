@@ -28,6 +28,7 @@ import {
   shipmentObservation,
 } from "~/server/db/schema";
 
+import * as deliveredMailModule from "./delivered-mail";
 import {
   convergeDeliveredOrderMail,
   convergeShipmentDeliveriesPage,
@@ -38,46 +39,47 @@ import {
 describe("shipment convergence lock contention & revalidation", () => {
   const ctx = withTestDb();
 
-  it("acquires zero withMoneyLock calls on no-op convergeShipmentsPage and convergeDeliveredOrderMail", async ({
-    onTestFinished,
-  }) => {
-    const { party, vendor: seller } = await memberImportWorld(
-      ctx.db,
-      ctx.actor,
-    );
-    // 1. Unlinked unreviewed Shipment with no matching Purchase.
-    await recordShipmentEvidence(
+  const seedTransitShipment = (input: {
+    trackingNumber: string;
+    externalKey: string;
+    eventKey?: string;
+    capturedAt: string;
+    eventDate: string;
+    purchaseId: Parameters<typeof recordShipmentEvidence>[1]["purchaseId"];
+  }) =>
+    recordShipmentEvidence(
       ctx.db,
       {
         source: {
           kind: "tracking_page",
-          url: "https://carrier.example/track/NOOP-1",
-          externalKey: "noop-1",
-          capturedAt: "2026-07-01T12:00:00Z",
-          content: "Tracking NOOP-1 in transit",
+          url: `https://carrier.example/track/${input.trackingNumber}`,
+          externalKey: input.externalKey,
+          capturedAt: input.capturedAt,
+          content: `Tracking ${input.trackingNumber} in transit`,
         },
-        purchaseId: null,
+        purchaseId: input.purchaseId,
         shipments: [
           {
             shipmentId: null,
-            sourceShipmentKey: "NOOP-1",
+            sourceShipmentKey: input.trackingNumber,
             distinctPackageEvidence: null,
             carrierId: null,
             carrierName: "Synthetic Parcel Carrier",
-            trackingNumber: "NOOP-1",
+            trackingNumber: input.trackingNumber,
             extraTrackingNumbers: [],
             purpose: "incoming",
             observations: [
               {
-                sourceEventKey: "noop-1:transit",
+                sourceEventKey:
+                  input.eventKey ?? `${input.externalKey}:transit`,
                 kind: "in_transit",
-                time: { kind: "date", value: "2026-07-01" },
+                time: { kind: "date", value: input.eventDate },
                 timeBasis: "stated_event",
                 rawStatus: "In transit",
                 location: null,
                 carrierId: null,
                 carrierName: "Synthetic Parcel Carrier",
-                trackingNumber: "NOOP-1",
+                trackingNumber: input.trackingNumber,
               },
             ],
           },
@@ -86,8 +88,64 @@ describe("shipment convergence lock contention & revalidation", () => {
       ctx.actor,
     );
 
+  const seedPendingDeliveredMail = async (input: {
+    ledgerPartyId: Parameters<typeof retainedMailFixture>[1]["ledgerPartyId"];
+    vendorId: Parameters<typeof retainedMailFixture>[1]["vendorId"];
+    purchaseId: Parameters<typeof publishEmailLinkDecision>[1]["purchaseId"];
+    orderId: string;
+    messageId: string;
+    checksum: string;
+    subject: string;
+    bodyText: string;
+    sourceKey: string;
+  }) => {
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: input.ledgerPartyId,
+      vendorId: input.vendorId,
+      messageId: input.messageId,
+      checksum: input.checksum,
+      subject: input.subject,
+      bodyText: input.bodyText,
+    });
+    const [event] = await getDb(ctx.db)
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: mail.id,
+        event: "delivered",
+        orderId: input.orderId,
+        sourceKey: input.sourceKey,
+      })
+      .returning();
+    await publishEmailLinkDecision(ctx.db, {
+      emailId: mail.emailId,
+      eventId: event!.id,
+      purchaseId: input.purchaseId,
+      decision: "linked",
+      evidenceChecksum: mail.rawChecksum,
+      proposedBy: "agent",
+      decidedByUserId: ctx.actor.userId,
+    });
+    return mail;
+  };
+
+  it("acquires zero withMoneyLock calls on no-op convergeShipmentsPage and convergeDeliveredOrderMail", async ({
+    onTestFinished,
+  }) => {
+    const { party, vendor: seller } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+    );
+    // 1. Unlinked unreviewed Shipment with no matching Purchase.
+    await seedTransitShipment({
+      trackingNumber: "NOOP-1",
+      externalKey: "noop-1",
+      capturedAt: "2026-07-01T12:00:00Z",
+      eventDate: "2026-07-01",
+      purchaseId: null,
+    });
+
     // 2. Purchase with TWO open shipments and a pending delivered Email ->
-    //    deliveredOrderMailEvidence returns null (ambiguous sole_open).
+    //    resolveDeliveredOrderMailEvidence returns null (ambiguous sole_open).
     const order = await createPurchaseEventRecord(
       ctx.db,
       "purchase",
@@ -95,72 +153,26 @@ describe("shipment convergence lock contention & revalidation", () => {
       ctx.actor,
     );
     for (const track of ["AMBIG-BOX-1", "AMBIG-BOX-2"]) {
-      await recordShipmentEvidence(
-        ctx.db,
-        {
-          source: {
-            kind: "tracking_page",
-            url: `https://carrier.example/track/${track}`,
-            externalKey: `ambig-${track}`,
-            capturedAt: "2026-07-01T12:00:00Z",
-            content: `Tracking ${track} in transit`,
-          },
-          purchaseId: order.shortcode,
-          shipments: [
-            {
-              shipmentId: null,
-              sourceShipmentKey: track,
-              distinctPackageEvidence: null,
-              carrierId: null,
-              carrierName: "Synthetic Parcel Carrier",
-              trackingNumber: track,
-              extraTrackingNumbers: [],
-              purpose: "incoming",
-              observations: [
-                {
-                  sourceEventKey: `${track}:transit`,
-                  kind: "in_transit",
-                  time: { kind: "date", value: "2026-07-01" },
-                  timeBasis: "stated_event",
-                  rawStatus: "In transit",
-                  location: null,
-                  carrierId: null,
-                  carrierName: "Synthetic Parcel Carrier",
-                  trackingNumber: track,
-                },
-              ],
-            },
-          ],
-        },
-        ctx.actor,
-      );
+      await seedTransitShipment({
+        trackingNumber: track,
+        externalKey: `ambig-${track}`,
+        eventKey: `${track}:transit`,
+        capturedAt: "2026-07-01T12:00:00Z",
+        eventDate: "2026-07-01",
+        purchaseId: order.shortcode,
+      });
     }
 
-    const deliveredMail = await retainedMailFixture(ctx.db, {
+    await seedPendingDeliveredMail({
       ledgerPartyId: party.id,
       vendorId: seller.id,
+      purchaseId: order.id,
+      orderId: "SYN-AMBIG-1",
       messageId: "msg-ambig-delivered",
       checksum: "2".repeat(64),
       subject: "Your order SYN-AMBIG-1 was delivered",
       bodyText: "Order SYN-AMBIG-1 has been delivered.",
-    });
-    const [event] = await getDb(ctx.db)
-      .insert(orderMailEvent)
-      .values({
-        orderMailId: deliveredMail.id,
-        event: "delivered",
-        orderId: "SYN-AMBIG-1",
-        sourceKey: "syn-ambig-1:delivered",
-      })
-      .returning();
-    await publishEmailLinkDecision(ctx.db, {
-      emailId: deliveredMail.emailId,
-      eventId: event!.id,
-      purchaseId: order.id,
-      decision: "linked",
-      evidenceChecksum: deliveredMail.rawChecksum,
-      proposedBy: "agent",
-      decidedByUserId: ctx.actor.userId,
+      sourceKey: "syn-ambig-1:delivered",
     });
 
     const lockSpy = vi.spyOn(moneyLock, "withMoneyLock");
@@ -181,51 +193,19 @@ describe("shipment convergence lock contention & revalidation", () => {
     onTestFinished,
   }) => {
     const { vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
-    const order = await createPurchaseEventRecord(
+    await createPurchaseEventRecord(
       ctx.db,
       "purchase",
       { vendorId: seller.id, orderId: "SYN-RACE-UNLINKED", date: "2026-07-02" },
       ctx.actor,
     );
-    const created = await recordShipmentEvidence(
-      ctx.db,
-      {
-        source: {
-          kind: "tracking_page",
-          url: "https://carrier.example/track/RACE-LINK-1",
-          externalKey: "race-link-1",
-          capturedAt: "2026-07-02T12:00:00Z",
-          content: "Tracking RACE-LINK-1 in transit",
-        },
-        purchaseId: null,
-        shipments: [
-          {
-            shipmentId: null,
-            sourceShipmentKey: "RACE-LINK-1",
-            distinctPackageEvidence: null,
-            carrierId: null,
-            carrierName: "Synthetic Parcel Carrier",
-            trackingNumber: "RACE-LINK-1",
-            extraTrackingNumbers: [],
-            purpose: "incoming",
-            observations: [
-              {
-                sourceEventKey: "race-link-1:transit",
-                kind: "in_transit",
-                time: { kind: "date", value: "2026-07-02" },
-                timeBasis: "stated_event",
-                rawStatus: "In transit",
-                location: null,
-                carrierId: null,
-                carrierName: "Synthetic Parcel Carrier",
-                trackingNumber: "RACE-LINK-1",
-              },
-            ],
-          },
-        ],
-      },
-      ctx.actor,
-    );
+    const created = await seedTransitShipment({
+      trackingNumber: "RACE-LINK-1",
+      externalKey: "race-link-1",
+      capturedAt: "2026-07-02T12:00:00Z",
+      eventDate: "2026-07-02",
+      purchaseId: null,
+    });
     const [row] = await getDb(ctx.db)
       .select()
       .from(shipment)
@@ -262,10 +242,9 @@ describe("shipment convergence lock contention & revalidation", () => {
       .where(eq(shipment.id, row!.id));
     expect(after?.purchaseAssociationReviewed).toBe(true);
     expect(after?.purchaseId).toBeNull();
-    expect(order.id).toBeTruthy();
   });
 
-  it("revalidates Email.rawChecksum and shipment ambiguity under lock during convergeDeliveredOrderMail", async ({
+  it("revalidates OrderMail.contentObjectKey and shipment ambiguity under lock during convergeDeliveredOrderMail", async ({
     onTestFinished,
   }) => {
     const { party, vendor: seller } = await memberImportWorld(
@@ -282,70 +261,23 @@ describe("shipment convergence lock contention & revalidation", () => {
       },
       ctx.actor,
     );
-    await recordShipmentEvidence(
-      ctx.db,
-      {
-        source: {
-          kind: "tracking_page",
-          url: "https://carrier.example/track/DELIV-BOX-1",
-          externalKey: "deliv-box-1",
-          capturedAt: "2026-07-03T12:00:00Z",
-          content: "Tracking DELIV-BOX-1 in transit",
-        },
-        purchaseId: order.shortcode,
-        shipments: [
-          {
-            shipmentId: null,
-            sourceShipmentKey: "DELIV-BOX-1",
-            distinctPackageEvidence: null,
-            carrierId: null,
-            carrierName: "Synthetic Parcel Carrier",
-            trackingNumber: "DELIV-BOX-1",
-            extraTrackingNumbers: [],
-            purpose: "incoming",
-            observations: [
-              {
-                sourceEventKey: "deliv-box-1:transit",
-                kind: "in_transit",
-                time: { kind: "date", value: "2026-07-03" },
-                timeBasis: "stated_event",
-                rawStatus: "In transit",
-                location: null,
-                carrierId: null,
-                carrierName: "Synthetic Parcel Carrier",
-                trackingNumber: "DELIV-BOX-1",
-              },
-            ],
-          },
-        ],
-      },
-      ctx.actor,
-    );
-    const deliveredMail = await retainedMailFixture(ctx.db, {
+    await seedTransitShipment({
+      trackingNumber: "DELIV-BOX-1",
+      externalKey: "deliv-box-1",
+      capturedAt: "2026-07-03T12:00:00Z",
+      eventDate: "2026-07-03",
+      purchaseId: order.shortcode,
+    });
+    const deliveredMail = await seedPendingDeliveredMail({
       ledgerPartyId: party.id,
       vendorId: seller.id,
+      purchaseId: order.id,
+      orderId: "SYN-RACE-DELIVERED",
       messageId: "msg-race-delivered",
       checksum: "5".repeat(64),
       subject: "Delivered order SYN-RACE-DELIVERED",
       bodyText: "Your package for order SYN-RACE-DELIVERED was delivered.",
-    });
-    const [event] = await getDb(ctx.db)
-      .insert(orderMailEvent)
-      .values({
-        orderMailId: deliveredMail.id,
-        event: "delivered",
-        orderId: "SYN-RACE-DELIVERED",
-        sourceKey: "syn-race-delivered:delivered",
-      })
-      .returning();
-    await publishEmailLinkDecision(ctx.db, {
-      emailId: deliveredMail.emailId,
-      eventId: event!.id,
-      purchaseId: order.id,
-      decision: "linked",
-      evidenceChecksum: deliveredMail.rawChecksum,
-      proposedBy: "agent",
-      decidedByUserId: ctx.actor.userId,
+      sourceKey: "syn-race-delivered:delivered",
     });
 
     // Case A: Concurrently replace OrderMail contentObjectKey between preflight
@@ -428,70 +360,23 @@ describe("shipment convergence lock contention & revalidation", () => {
       },
       ctx.actor,
     );
-    await recordShipmentEvidence(
-      ctx.db,
-      {
-        source: {
-          kind: "tracking_page",
-          url: "https://carrier.example/track/RACE-OPEN-1",
-          externalKey: "race-open-1",
-          capturedAt: "2026-07-04T12:00:00Z",
-          content: "Tracking RACE-OPEN-1 in transit",
-        },
-        purchaseId: order2.shortcode,
-        shipments: [
-          {
-            shipmentId: null,
-            sourceShipmentKey: "RACE-OPEN-1",
-            distinctPackageEvidence: null,
-            carrierId: null,
-            carrierName: "Synthetic Parcel Carrier",
-            trackingNumber: "RACE-OPEN-1",
-            extraTrackingNumbers: [],
-            purpose: "incoming",
-            observations: [
-              {
-                sourceEventKey: "race-open-1:transit",
-                kind: "in_transit",
-                time: { kind: "date", value: "2026-07-04" },
-                timeBasis: "stated_event",
-                rawStatus: "In transit",
-                location: null,
-                carrierId: null,
-                carrierName: "Synthetic Parcel Carrier",
-                trackingNumber: "RACE-OPEN-1",
-              },
-            ],
-          },
-        ],
-      },
-      ctx.actor,
-    );
-    const mail2 = await retainedMailFixture(ctx.db, {
+    await seedTransitShipment({
+      trackingNumber: "RACE-OPEN-1",
+      externalKey: "race-open-1",
+      capturedAt: "2026-07-04T12:00:00Z",
+      eventDate: "2026-07-04",
+      purchaseId: order2.shortcode,
+    });
+    await seedPendingDeliveredMail({
       ledgerPartyId: party.id,
       vendorId: seller.id,
+      purchaseId: order2.id,
+      orderId: "SYN-RACE-AMBIGUOUS",
       messageId: "msg-race-ambiguous",
       checksum: "8".repeat(64),
       subject: "Delivered order SYN-RACE-AMBIGUOUS",
       bodyText: "Your package for order SYN-RACE-AMBIGUOUS was delivered.",
-    });
-    const [event2] = await getDb(ctx.db)
-      .insert(orderMailEvent)
-      .values({
-        orderMailId: mail2.id,
-        event: "delivered",
-        orderId: "SYN-RACE-AMBIGUOUS",
-        sourceKey: "syn-race-ambiguous:delivered",
-      })
-      .returning();
-    await publishEmailLinkDecision(ctx.db, {
-      emailId: mail2.emailId,
-      eventId: event2!.id,
-      purchaseId: order2.id,
-      decision: "linked",
-      evidenceChecksum: mail2.rawChecksum,
-      proposedBy: "agent",
-      decidedByUserId: ctx.actor.userId,
+      sourceKey: "syn-race-ambiguous:delivered",
     });
 
     let addedSecondOpen = false;
@@ -502,45 +387,13 @@ describe("shipment convergence lock contention & revalidation", () => {
       ) {
         addedSecondOpen = true;
         // Record a second open shipment on order2 concurrently before lock!
-        await recordShipmentEvidence(
-          ctx.db,
-          {
-            source: {
-              kind: "tracking_page",
-              url: "https://carrier.example/track/RACE-OPEN-2",
-              externalKey: "race-open-2",
-              capturedAt: "2026-07-04T13:00:00Z",
-              content: "Tracking RACE-OPEN-2 in transit",
-            },
-            purchaseId: order2.shortcode,
-            shipments: [
-              {
-                shipmentId: null,
-                sourceShipmentKey: "RACE-OPEN-2",
-                distinctPackageEvidence: null,
-                carrierId: null,
-                carrierName: "Synthetic Parcel Carrier",
-                trackingNumber: "RACE-OPEN-2",
-                extraTrackingNumbers: [],
-                purpose: "incoming",
-                observations: [
-                  {
-                    sourceEventKey: "race-open-2:transit",
-                    kind: "in_transit",
-                    time: { kind: "date", value: "2026-07-04" },
-                    timeBasis: "stated_event",
-                    rawStatus: "In transit",
-                    location: null,
-                    carrierId: null,
-                    carrierName: "Synthetic Parcel Carrier",
-                    trackingNumber: "RACE-OPEN-2",
-                  },
-                ],
-              },
-            ],
-          },
-          ctx.actor,
-        );
+        await seedTransitShipment({
+          trackingNumber: "RACE-OPEN-2",
+          externalKey: "race-open-2",
+          capturedAt: "2026-07-04T13:00:00Z",
+          eventDate: "2026-07-04",
+          purchaseId: order2.shortcode,
+        });
       }
       return originalWithMoneyLock(db, fn, options);
     });
@@ -577,70 +430,23 @@ describe("shipment convergence lock contention & revalidation", () => {
       { vendorId: seller.id, orderId: "SYN-RAW-TX-DELIV", date: "2026-07-05" },
       ctx.actor,
     );
-    await recordShipmentEvidence(
-      ctx.db,
-      {
-        source: {
-          kind: "tracking_page",
-          url: "https://carrier.example/track/RAW-TX-BOX-1",
-          externalKey: "raw-tx-box-1",
-          capturedAt: "2026-07-05T12:00:00Z",
-          content: "Tracking RAW-TX-BOX-1 in transit",
-        },
-        purchaseId: order.shortcode,
-        shipments: [
-          {
-            shipmentId: null,
-            sourceShipmentKey: "RAW-TX-BOX-1",
-            distinctPackageEvidence: null,
-            carrierId: null,
-            carrierName: "Synthetic Parcel Carrier",
-            trackingNumber: "RAW-TX-BOX-1",
-            extraTrackingNumbers: [],
-            purpose: "incoming",
-            observations: [
-              {
-                sourceEventKey: "raw-tx-box-1:transit",
-                kind: "in_transit",
-                time: { kind: "date", value: "2026-07-05" },
-                timeBasis: "stated_event",
-                rawStatus: "In transit",
-                location: null,
-                carrierId: null,
-                carrierName: "Synthetic Parcel Carrier",
-                trackingNumber: "RAW-TX-BOX-1",
-              },
-            ],
-          },
-        ],
-      },
-      ctx.actor,
-    );
-    const mail = await retainedMailFixture(ctx.db, {
+    await seedTransitShipment({
+      trackingNumber: "RAW-TX-BOX-1",
+      externalKey: "raw-tx-box-1",
+      capturedAt: "2026-07-05T12:00:00Z",
+      eventDate: "2026-07-05",
+      purchaseId: order.shortcode,
+    });
+    await seedPendingDeliveredMail({
       ledgerPartyId: party.id,
       vendorId: seller.id,
+      purchaseId: order.id,
+      orderId: "SYN-RAW-TX-DELIV",
       messageId: "msg-raw-tx-delivered",
       checksum: "9".repeat(64),
       subject: "Delivered order SYN-RAW-TX-DELIV",
       bodyText: "Order SYN-RAW-TX-DELIV was delivered.",
-    });
-    const [event] = await getDb(ctx.db)
-      .insert(orderMailEvent)
-      .values({
-        orderMailId: mail.id,
-        event: "delivered",
-        orderId: "SYN-RAW-TX-DELIV",
-        sourceKey: "syn-raw-tx-deliv:delivered",
-      })
-      .returning();
-    await publishEmailLinkDecision(ctx.db, {
-      emailId: mail.emailId,
-      eventId: event!.id,
-      purchaseId: order.id,
-      decision: "linked",
-      evidenceChecksum: mail.rawChecksum,
-      proposedBy: "agent",
-      decidedByUserId: ctx.actor.userId,
+      sourceKey: "syn-raw-tx-deliv:delivered",
     });
 
     // Under a shared money scope, convergeDeliveredOrderMail must refuse cleanly
@@ -654,7 +460,18 @@ describe("shipment convergence lock contention & revalidation", () => {
     // Inside a raw non-locked transaction, convergeDeliveredOrderMail must
     // acquire exclusive cubby:money before discovery and promote it onto the tx.
     const lockSpy = vi.spyOn(moneyLock, "withMoneyLock");
-    onTestFinished(() => lockSpy.mockRestore());
+    const discoveryLocks: boolean[] = [];
+    const originalPending = deliveredMailModule.pendingDeliveredOrderMail;
+    const discoverySpy = vi
+      .spyOn(deliveredMailModule, "pendingDeliveredOrderMail")
+      .mockImplementation((db, input) => {
+        discoveryLocks.push(hasExclusiveMoneyLock(db));
+        return originalPending(db, input);
+      });
+    onTestFinished(() => {
+      lockSpy.mockRestore();
+      discoverySpy.mockRestore();
+    });
 
     const recorded = await withTransactionDatabase(ctx.db, async (rawTx) => {
       expect(hasExclusiveMoneyLock(rawTx)).toBe(false);
@@ -666,5 +483,6 @@ describe("shipment convergence lock contention & revalidation", () => {
     });
     expect(recorded).toBe(1);
     expect(lockSpy).toHaveBeenCalled();
+    expect(discoveryLocks).toEqual([true]);
   });
 });

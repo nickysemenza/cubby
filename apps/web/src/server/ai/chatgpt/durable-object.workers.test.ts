@@ -6,19 +6,22 @@ import { describe, expect, it } from "vite-plus/test";
 // Also exercise native fetch through the session: Node mocks do not enforce
 // Workers' receiver binding. Only the external OpenAI response is synthetic.
 describe("ChatGPT authorization RPC", () => {
-  it("reaches session validation through the real Durable Object stub", async () => {
-    const name = crypto.randomUUID();
-    const response = await SELF.fetch(`http://${name}/chatgpt/authorize`, {
+  const authorizeRequest = (name: string, verifier: string) =>
+    SELF.fetch(`http://${name}/chatgpt/authorize`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         code: "synthetic-code",
         clientId: "oaiapp_example",
-        verifier: "too-short",
+        verifier,
         nonce: "synthetic-nonce-value",
         redirectUri: "http://127.0.0.1:12345/auth/callback",
       }),
     });
+
+  it("reaches session validation through the real Durable Object stub", async () => {
+    const name = crypto.randomUUID();
+    const response = await authorizeRequest(name, "too-short");
     expect(response.status).toBe(400);
     expect(await response.text()).toContain("ZodError");
     const plan = env.CHATGPT_PLAN.getByName(name);
@@ -27,17 +30,7 @@ describe("ChatGPT authorization RPC", () => {
 
   it("reaches token exchange using native Workers fetch", async () => {
     const name = crypto.randomUUID();
-    const response = await SELF.fetch(`http://${name}/chatgpt/authorize`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        code: "synthetic-code",
-        clientId: "oaiapp_example",
-        verifier: "v".repeat(43),
-        nonce: "synthetic-nonce-value",
-        redirectUri: "http://127.0.0.1:12345/auth/callback",
-      }),
-    });
+    const response = await authorizeRequest(name, "v".repeat(43));
     expect(response.status).toBe(400);
     expect(await response.text()).toContain(
       "OpenAI HTTP 400: synthetic token rejection",

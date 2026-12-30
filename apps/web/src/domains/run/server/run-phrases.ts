@@ -23,7 +23,10 @@ import {
   reconciliationSelection,
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
-import type { RunWorkProgress } from "@cubby/schemas/run-work-progress";
+import {
+  runStatusEnded,
+  type RunWorkProgress,
+} from "@cubby/schemas/run-work-progress";
 import { z } from "zod";
 
 import { formatCount } from "~/lib/number-format";
@@ -87,17 +90,24 @@ export type RunPhraseContext = {
   wallTime: string;
 };
 
-const ENDED = new Set([
-  "completed",
-  "cancelled",
-  "failed",
-  "dispatch_failed",
-  "needs_review",
-]);
 const FAILED = new Set(["failed", "dispatch_failed"]);
 
 const plural = (count: number, one: string, many = `${one}s`) =>
   `${formatCount(count)} ${count === 1 ? one : many}`;
+
+const needsYouPhrase = (count: number, noun?: string) =>
+  `${noun ? plural(count, noun) : formatCount(count)} ${count === 1 ? "needs" : "need"} you`;
+
+const compatibleWorkPhases = (work: RunWorkProgress, requireTotals = false) => {
+  const phases = [...work.completed, work.current];
+  return phases.every(
+    (phase) =>
+      phase.unit === work.current.unit &&
+      (!requireTotals || phase.total !== null),
+  )
+    ? phases
+    : [work.current];
+};
 
 const purposeOf = (row: RunPhraseRow): RunPurpose | null =>
   runPurpose.safeParse(row.purpose).data ?? null;
@@ -140,11 +150,16 @@ const sweepTargets = (input: unknown) => {
   };
 };
 
-const photoCount = (input: unknown) => {
-  const batches = photoPhraseInput.safeParse(input);
-  return batches.success
-    ? batches.data.batches.reduce((sum, batch) => sum + batch.imageCount, 0)
-    : null;
+const photoBatches = (input: unknown) => {
+  const parsed = photoPhraseInput.safeParse(input);
+  if (!parsed.success) return null;
+  return {
+    photos: parsed.data.batches.reduce(
+      (sum, batch) => sum + batch.imageCount,
+      0,
+    ),
+    batches: parsed.data.batches.length,
+  };
 };
 
 const mailSourceCount = (input: unknown) => {
@@ -159,16 +174,17 @@ export function runTitle(row: RunPhraseRow, context: RunPhraseContext): string {
   const purpose = purposeOf(row);
   const total = context.workProgress?.current.total ?? null;
   const unit = context.workProgress?.current.unit ?? null;
-  if (purpose === "mail_import" || mailSourceCount(row.input) !== null) {
-    const count = mailSourceCount(row.input);
+  const mailCount = mailSourceCount(row.input);
+  if (purpose === "mail_import" || mailCount !== null) {
     const subjects = context.emailSubjects;
     if (subjects.length > 0) {
       const shown = subjects.slice(0, 2).join(", ");
-      const more = (count ?? subjects.length) - Math.min(subjects.length, 2);
-      return `${plural(count ?? subjects.length, "email")}: ${shown}${more > 0 ? `, +${more}` : ""}`;
+      const more =
+        (mailCount ?? subjects.length) - Math.min(subjects.length, 2);
+      return `${plural(mailCount ?? subjects.length, "email")}: ${shown}${more > 0 ? `, +${more}` : ""}`;
     }
     const emails =
-      count === null ? "order email" : plural(count, "order email");
+      mailCount === null ? "order email" : plural(mailCount, "order email");
     return `Import ${emails}${context.vendorName ? ` from ${context.vendorName}` : ""}`;
   }
   if (purpose === "mail_discovery") {
@@ -201,7 +217,7 @@ export function runTitle(row: RunPhraseRow, context: RunPhraseContext): string {
       : "Sweep suggestions";
   }
   if (purpose === "photo_inventory") {
-    const photos = photoCount(row.input);
+    const photos = photoBatches(row.input)?.photos ?? null;
     return photos ? `Review ${plural(photos, "photo")}` : "Review photos";
   }
   return `${runWorkLabel(row)} · ${context.vendorName ?? context.partyName ?? row.actorName}`;
@@ -309,8 +325,10 @@ export function runWhatLine(
       : "Every declared decision field";
   }
   if (purpose === "photo_inventory") {
-    const photos = photoCount(row.input);
-    return photos ? `${plural(photos, "photo")} in one batch` : null;
+    const info = photoBatches(row.input);
+    return info && info.photos > 0
+      ? `${plural(info.photos, "photo")} in ${plural(info.batches, "batch", "batches")}`
+      : null;
   }
   if (
     purpose === "purchase_repair" &&
@@ -332,7 +350,7 @@ export function runOutcomeLine(
   context: RunPhraseContext,
 ): string | null {
   const purpose = purposeOf(row);
-  const ended = ENDED.has(row.status);
+  const ended = runStatusEnded(row.status);
   const outcomes = context.outcomeCounts;
   const work = context.workProgress;
   let counts = "";
@@ -341,8 +359,7 @@ export function runOutcomeLine(
       outcomes.imported > 0 && `${plural(outcomes.imported, "email")} imported`,
       outcomes.linked > 0 && `${formatCount(outcomes.linked)} linked`,
       outcomes.unrelated > 0 && `${formatCount(outcomes.unrelated)} unrelated`,
-      outcomes.needsMember > 0 &&
-        `${formatCount(outcomes.needsMember)} need you`,
+      outcomes.needsMember > 0 && needsYouPhrase(outcomes.needsMember),
       outcomes.waiting + outcomes.needsResearch > 0 &&
         `${formatCount(outcomes.waiting + outcomes.needsResearch)} waiting`,
     ]);
@@ -371,7 +388,7 @@ export function runOutcomeLine(
       row.skipped > 0 && `${formatCount(row.skipped)} skipped`,
     ]);
   } else if (work) {
-    const phases = [...work.completed, work.current];
+    const phases = compatibleWorkPhases(work);
     const processed = phases.reduce((sum, phase) => sum + phase.processed, 0);
     const failures = phases.reduce((sum, phase) => sum + phase.failures, 0);
     counts = joined([
@@ -405,8 +422,8 @@ const DRIZZLE_SQLSTATE = /\bSQLSTATE\s+([0-9A-Z]{5})(?::\s*([^\n]+))?/iu;
  */
 export function sanitizeRunErrorText(raw: string): string {
   const trimmed = raw.trim();
-  if (!DRIZZLE_FAILED_QUERY.test(trimmed)) return trimmed;
   const queryIndex = trimmed.search(DRIZZLE_FAILED_QUERY);
+  if (queryIndex < 0) return trimmed;
   const prefix = trimmed
     .slice(0, queryIndex)
     .replace(/[:\s(\-[{]+$/u, "")
@@ -461,7 +478,7 @@ export function runStateReason(
       : (row.failureCode?.replaceAll("_", " ") ?? null);
   if (status === "needs_review") {
     const members = context.outcomeCounts?.needsMember ?? 0;
-    return members > 0 ? `${plural(members, "email")} need you` : null;
+    return members > 0 ? needsYouPhrase(members, "email") : null;
   }
   if (status === "completed") return `in ${context.wallTime}`;
   if (status === "running" && !context.stalled)
@@ -480,7 +497,7 @@ export function runOpenItems(
     items.push({
       entity: null,
       id: null,
-      title: `${plural(members, "Email")} need you`,
+      title: needsYouPhrase(members, "Email"),
       subtitle: "Settle them in Results",
       trailing: null,
     });
@@ -539,11 +556,7 @@ export function runProgressMeter(
     });
   const work = context.workProgress;
   if (work) {
-    const phases = [...work.completed, work.current];
-    const shared = phases.every(
-      (phase) => phase.unit === work.current.unit && phase.total !== null,
-    );
-    const counted = shared ? phases : [work.current];
+    const counted = compatibleWorkPhases(work, true);
     const failed = counted.reduce((sum, phase) => sum + phase.failures, 0);
     const processed = counted.reduce((sum, phase) => sum + phase.processed, 0);
     const total = counted.every((phase) => phase.total !== null)

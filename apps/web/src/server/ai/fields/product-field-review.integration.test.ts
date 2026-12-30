@@ -1273,7 +1273,6 @@ describe("Product field review and correction", () => {
         },
       },
     );
-    expect(savedChoiceInput).toBeDefined();
     expect(JSON.stringify(savedChoiceInput)).toContain("Seam-sealed hood");
     expect(JSON.stringify(savedChoiceInput)).not.toContain("Taxonomy basis:");
     expect(JSON.stringify(savedChoiceInput)).not.toContain(current.shortcode);
@@ -1290,14 +1289,14 @@ describe("Product field review and correction", () => {
       entityId: string | undefined = subject.shortcode,
     ) => {
       const captured: unknown[] = [];
-      const decisionPort: DecisionPort = vi.fn(async (input) => {
+      const decisionPort: DecisionPort = async (input) => {
         captured.push(input);
         const entries = Object.entries(input.questions.selection.criteria);
         const [choice] = entries[0]!;
         return {
           answers: {
             selection: {
-              type: "choice" as const,
+              type: "choice",
               choice,
               confidence: 0.9,
               probabilities: Object.fromEntries(
@@ -1309,7 +1308,7 @@ describe("Product field review and correction", () => {
             },
           },
         };
-      });
+      };
       await withAiInputs(false, () =>
         suggestFields(
           ctx.db,

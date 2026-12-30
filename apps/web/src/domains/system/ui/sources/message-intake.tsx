@@ -5,11 +5,13 @@ import type {
   MessageIntakeStatus,
 } from "@cubby/schemas/message-intake";
 import type { SourcesOverview } from "@cubby/schemas/observability";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { imports } from "~/integrations/tanstack-query/generated/domains/imports.gen";
+import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatInstant } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
@@ -28,25 +30,16 @@ type Timeline = NonNullable<SourcesOverview["data"]>["messageIntakeTimeline"];
 
 const MONO = "font-mono tabular-nums whitespace-nowrap";
 
-const STATUS_LABEL = {
-  queued: "Queued",
-  recorded: "Recorded",
-  duplicate: "Duplicate",
-  unmatched: "Unmatched",
-  ignored: "Ignored",
-  failed: "Failed",
-} as const satisfies Record<MessageIntakeStatus, string>;
-
-const STATUS_TONE = {
-  queued: "muted",
-  recorded: "positive",
-  duplicate: "muted",
-  unmatched: "warning",
-  ignored: "muted",
-  failed: "destructive",
+const STATUS = {
+  queued: { label: "Queued", tone: "muted" },
+  recorded: { label: "Recorded", tone: "positive" },
+  duplicate: { label: "Duplicate", tone: "muted" },
+  unmatched: { label: "Unmatched", tone: "warning" },
+  ignored: { label: "Ignored", tone: "muted" },
+  failed: { label: "Failed", tone: "destructive" },
 } as const satisfies Record<
   MessageIntakeStatus,
-  "muted" | "positive" | "warning" | "destructive"
+  { label: string; tone: "muted" | "positive" | "warning" | "destructive" }
 >;
 
 function Status({
@@ -56,9 +49,10 @@ function Status({
   status: MessageIntakeStatus;
   title?: string;
 }) {
+  const { label, tone } = STATUS[status];
   return (
-    <StatusText tone={STATUS_TONE[status]} title={title}>
-      {STATUS_LABEL[status]}
+    <StatusText tone={tone} title={title}>
+      {label}
     </StatusText>
   );
 }
@@ -83,23 +77,31 @@ function countsLine(counts: MessageIntakeCounts) {
 }
 
 function RetryButton({ receipt }: { receipt: MessageIntakeReceiptView }) {
-  const [settled, setSettled] = useState<MessageIntakeStatus | null>(null);
+  const queryClient = useQueryClient();
   const retry = useMutation({
     mutationFn: () =>
       imports.retryMessageIntake.call({ receiptId: receipt.receiptId }),
-    onSuccess: (result) => setSettled(result.status),
+    onSuccess: () => {
+      void invalidateOperationTags(queryClient, ripple.machinery);
+    },
     onError: (error: Error) => showErrorToast(error, "Retry didn't start"),
   });
-  if (settled) return <Status status={settled} />;
+  const outcome = retry.data?.status;
+  const stillRetryable =
+    outcome === undefined || outcome === "failed" || outcome === "unmatched";
+  if (!stillRetryable) return <Status status={outcome} />;
   return (
-    <Button
-      size="xs"
-      variant="outline"
-      disabled={retry.isPending}
-      onClick={() => retry.mutate()}
-    >
-      Retry
-    </Button>
+    <span className="inline-flex items-center gap-2">
+      {outcome ? <Status status={outcome} /> : null}
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={retry.isPending}
+        onClick={() => retry.mutate()}
+      >
+        Retry
+      </Button>
+    </span>
   );
 }
 
@@ -129,21 +131,31 @@ function Result({ result }: { result: IngestMessageOut }) {
 function TestMessage() {
   const [sender, setSender] = useState("");
   const [content, setContent] = useState("");
-  const [result, setResult] = useState<IngestMessageOut | null>(null);
   const send = useMutation({
-    mutationFn: (dryRun: boolean) =>
+    mutationFn: (payload: {
+      sender: string;
+      content: string;
+      dryRun: boolean;
+    }) =>
       imports.ingestMessage.call({
         channel: "sms",
-        sender: sender.trim(),
-        content,
+        sender: payload.sender,
+        content: payload.content,
         receivedAt: new Date().toISOString(),
         hint: "auto",
-        dryRun,
+        dryRun: payload.dryRun,
       }),
-    onSuccess: setResult,
     onError: (error: Error) => showErrorToast(error, "Message didn't send"),
   });
-  const ready = sender.trim().length > 0 && content.trim().length > 0;
+  const trimmedSender = sender.trim();
+  const ready = trimmedSender.length > 0 && content.trim().length > 0;
+  const currentResult =
+    !send.isError &&
+    send.data &&
+    send.variables?.sender === trimmedSender &&
+    send.variables.content === content
+      ? send.data
+      : null;
   return (
     <Disclosure summary="Test a message">
       <Stack gap="sm" className="max-w-2xl">
@@ -153,7 +165,10 @@ function TestMessage() {
             id="message-intake-sender"
             value={sender}
             placeholder="A shortcode such as 12345"
-            onChange={(event) => setSender(event.target.value)}
+            onChange={(event) => {
+              setSender(event.target.value);
+              if (send.data || send.isError) send.reset();
+            }}
           />
         </div>
         <div className="grid gap-1">
@@ -163,7 +178,10 @@ function TestMessage() {
             value={content}
             rows={4}
             placeholder="Paste a synthetic carrier text or Toast receipt link"
-            onChange={(event) => setContent(event.target.value)}
+            onChange={(event) => {
+              setContent(event.target.value);
+              if (send.data || send.isError) send.reset();
+            }}
           />
         </div>
         <div className="flex flex-wrap gap-2">
@@ -171,19 +189,23 @@ function TestMessage() {
             size="sm"
             variant="outline"
             disabled={!ready || send.isPending}
-            onClick={() => send.mutate(true)}
+            onClick={() =>
+              send.mutate({ sender: trimmedSender, content, dryRun: true })
+            }
           >
             Dry run
           </Button>
           <Button
             size="sm"
             disabled={!ready || send.isPending}
-            onClick={() => send.mutate(false)}
+            onClick={() =>
+              send.mutate({ sender: trimmedSender, content, dryRun: false })
+            }
           >
             Send for real
           </Button>
         </div>
-        {result ? <Result result={result} /> : null}
+        {currentResult ? <Result result={currentResult} /> : null}
       </Stack>
     </Disclosure>
   );

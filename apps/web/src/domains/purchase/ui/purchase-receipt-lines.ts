@@ -3,7 +3,7 @@ import {
   type ExpenseLineKind,
 } from "@cubby/schemas/expense-line-kind";
 
-export interface ReceiptLinePartition<T> {
+interface ReceiptLinePartition<T> {
   principal: T[];
   adjustments: T[];
 }

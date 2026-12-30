@@ -18,7 +18,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { vendorAccount } from "~/server/db/schema";
 
-import { endsWith, hasRowOf, isChargeList } from "../policy/billing-row";
+import { chargeMatcher, isChargeList } from "../policy/billing-row";
 import { ClipRefusal } from "../policy/clip-refusal";
 import { chargeLabel, memberCharges } from "../repo/open-charges";
 import { resolveStoreVendor } from "../repo/store-resolver";
@@ -88,10 +88,11 @@ export async function fillCharges(
     store.kind === "resolved"
       ? await memberCharges(db, member, store.vendor.vendorIds)
       : [];
+  const matcher = chargeMatcher(page);
   // A member's undo sticks. One they have named since needs no word about it.
   const open = charges.filter(({ undoneName }) => undoneName === null);
   const undone = charges.filter(
-    (charge) => charge.undoneName === charge.name && hasRowOf(page, charge),
+    (charge) => charge.undoneName === charge.name && matcher.hasRowOf(charge),
   );
   if (store.kind !== "resolved" || (!open.length && !undone.length))
     throw refuse(
@@ -111,9 +112,15 @@ export async function fillCharges(
     throw refuse("These purchases are not on your one account at this store.");
   timing.mark("chargesMs");
 
-  const listed = open.filter((charge) => hasRowOf(page, charge));
-  const absent = open.filter((charge) => !listed.includes(charge));
-  const held = hasNext ? listed.filter((charge) => endsWith(page, charge)) : [];
+  const listed: typeof open = [];
+  const absent: typeof open = [];
+  for (const charge of open) {
+    if (matcher.hasRowOf(charge)) listed.push(charge);
+    else absent.push(charge);
+  }
+  const held = hasNext
+    ? listed.filter((charge) => matcher.endsWith(charge))
+    : [];
   const isMissing = absent.length + held.length > 0;
   // A Run keeps no more tables than this.
   const hasRoom = lists.length + lists.length / pages <= MAX_BILLING_TABLES;

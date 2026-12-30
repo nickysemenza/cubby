@@ -10,7 +10,9 @@ import { ProductCategoryIcon } from "~/ui/icons/product-category.gen";
  * - Prefixed: "cuisine:thai", "author:kenji", "cookbook:ottolenghi"
  * - Plain: "quick", "kid-approved", "make-ahead"
  */
-type TagPrefix = "cuisine" | "author" | "cookbook" | "none";
+export const TAG_PREFIXES = ["cuisine", "author", "cookbook"] as const;
+type KnownTagPrefix = (typeof TAG_PREFIXES)[number];
+type TagPrefix = KnownTagPrefix | "none";
 interface ParsedTag {
   prefix: TagPrefix;
   value: string;
@@ -37,8 +39,8 @@ export function parseTag(tag: string): ParsedTag {
   return { prefix: "none", value: tag };
 }
 
-function isKnownPrefix(prefix: string): prefix is TagPrefix {
-  return ["cuisine", "author", "cookbook"].includes(prefix);
+function isKnownPrefix(prefix: string): prefix is KnownTagPrefix {
+  return TAG_PREFIXES.some((known) => known === prefix);
 }
 
 /**
@@ -84,16 +86,3 @@ export const getTagIcon = (prefix: TagPrefix): Icon => {
       return ProductCategoryIcon;
   }
 };
-
-/**
- * Get display label for a tag (removes prefix if present)
- */
-export const getTagDisplayLabel = (tag: string): string => {
-  const { value } = parseTag(tag);
-  return value;
-};
-
-/**
- * Known prefixes for autocomplete suggestions
- */
-export const TAG_PREFIXES: TagPrefix[] = ["cuisine", "author", "cookbook"];

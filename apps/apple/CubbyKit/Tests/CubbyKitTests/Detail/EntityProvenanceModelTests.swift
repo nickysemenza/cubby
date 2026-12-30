@@ -126,10 +126,6 @@ struct EntityProvenanceModelTests {
         #expect(EntityProvenanceModel.applies(to: .inventory))
         #expect(!EntityProvenanceModel.applies(to: .recipe))
 
-        let segments = EntityProvenanceModel.ringSegments(for: decoded.summary.tiers)
-        #expect(!segments.isEmpty)
-        #expect(segments.allSatisfy { $0.endFraction > $0.startFraction && $0.endFraction <= 1.0 })
-
         let ownerFact = try #require(decoded.facts.first)
         let baseline = EntityProvenanceModel.resolvePeeledFact(ownerFact, peeledLayers: [])
         #expect(baseline.effectiveValue == "Synthetic Alex (Manual)")

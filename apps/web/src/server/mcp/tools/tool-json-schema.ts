@@ -14,29 +14,23 @@ function isJsonObject(value: JSONType): value is JsonObject {
 }
 
 /**
- * One copy of a converted schema as JSON, without `mock`/`mockValue` keys.
- * Refuses what `z.json()` refuses (undefined, non-finite numbers, non-plain
- * objects); output schemas are megabytes, so validation and stripping share
- * this one walk instead of copying the tree once each.
+ * Copy the converted schema, rejecting non-JSON values and non-plain objects.
  */
-function jsonWithoutMock(value: unknown): JSONType {
+function copyJson(value: unknown): JSONType {
   if (value === null || typeof value === "string" || typeof value === "boolean")
     return value;
   if (typeof value === "number") {
     if (Number.isFinite(value)) return value;
     throw new Error("A JSON Schema number must be finite");
   }
-  if (Array.isArray(value)) return value.map(jsonWithoutMock);
+  if (Array.isArray(value)) return value.map(copyJson);
   if (typeof value === "object") {
     const prototype: unknown = Object.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null)
       throw new Error("A JSON Schema object must be a plain object");
-    const result: JsonObject = {};
-    for (const [key, entry] of Object.entries(value)) {
-      if (key !== "mock" && key !== "mockValue")
-        result[key] = jsonWithoutMock(entry);
-    }
-    return result;
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, copyJson(entry)]),
+    );
   }
   throw new Error(`A JSON Schema cannot hold a ${typeof value}`);
 }
@@ -98,6 +92,8 @@ export function safeToJsonSchema(
       io,
       unrepresentable: "any",
       override: ({ jsonSchema }) => {
+        delete jsonSchema.mock;
+        delete jsonSchema.mockValue;
         // `format: date` is not consistently accepted by MCP client validators;
         // retain the date-only string shape without advertising the format.
         if (jsonSchema.format === "date") delete jsonSchema.format;
@@ -144,7 +140,7 @@ export function safeToJsonSchema(
         }
       },
     });
-    const parsed = jsonWithoutMock(converted);
+    const parsed = copyJson(converted);
     if (!isJsonObject(parsed)) {
       throw new Error("A generated JSON Schema root must be an object");
     }

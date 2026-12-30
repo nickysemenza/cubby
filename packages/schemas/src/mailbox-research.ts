@@ -1192,6 +1192,26 @@ export const indexScopedPositions = (
   return { byKeyQuery, completedByKeyQuery };
 };
 
+const scopedPositionWithReceipt = (
+  position: MailboxScopedPosition | undefined,
+  receipt: MailboxScopedPosition | undefined,
+  completedPosition: (key: string) => MailboxScopedPosition | undefined,
+): MailboxScopedPosition | undefined => {
+  if (
+    receipt &&
+    !(
+      position?.completedAt &&
+      position.completedAt > (receipt.completedAt ?? "")
+    )
+  ) {
+    const saved = completedPosition(receipt.key);
+    return saved && !saved.runId && receipt.runId
+      ? { ...saved, runId: receipt.runId }
+      : (saved ?? receipt);
+  }
+  return position;
+};
+
 /** Same semantics as `currentScopedPosition`, using a pre-built `ScopedPositionIndex`. */
 export const currentScopedPositionFromIndex = (
   index: ScopedPositionIndex,
@@ -1201,22 +1221,11 @@ export const currentScopedPositionFromIndex = (
   const position = index.byKeyQuery.get(
     scopedPositionKey(query.key, query.query),
   );
-  const receipt = completedSearches?.get(query.query);
-  if (
-    receipt &&
-    !(
-      position?.completedAt &&
-      position.completedAt > (receipt.completedAt ?? "")
-    )
-  ) {
-    const saved = index.completedByKeyQuery.get(
-      scopedPositionKey(receipt.key, query.query),
-    );
-    return saved && !saved.runId && receipt.runId
-      ? { ...saved, runId: receipt.runId }
-      : (saved ?? receipt);
-  }
-  return position;
+  return scopedPositionWithReceipt(
+    position,
+    completedSearches?.get(query.query),
+    (key) => index.completedByKeyQuery.get(scopedPositionKey(key, query.query)),
+  );
 };
 
 /**
@@ -1231,25 +1240,15 @@ export const currentScopedPosition = (
   const position = coverage?.scoped.find(
     (entry) => entry.key === query.key && entry.query === query.query,
   );
-  const receipt = completedSearches?.get(query.query);
-  if (
-    receipt &&
-    !(
-      position?.completedAt &&
-      position.completedAt > (receipt.completedAt ?? "")
-    )
-  ) {
-    const saved = coverage?.scoped.find(
-      (entry) =>
-        entry.key === receipt.key &&
-        entry.query === query.query &&
-        entry.completed,
-    );
-    return saved && !saved.runId && receipt.runId
-      ? { ...saved, runId: receipt.runId }
-      : (saved ?? receipt);
-  }
-  return position;
+  return scopedPositionWithReceipt(
+    position,
+    completedSearches?.get(query.query),
+    (key) =>
+      coverage?.scoped.find(
+        (entry) =>
+          entry.key === key && entry.query === query.query && entry.completed,
+      ),
+  );
 };
 
 export const scopedPositionState = (

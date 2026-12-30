@@ -137,7 +137,7 @@ export function SparkRange({
       value={entry.latest}
       width={96}
       height={18}
-      label={`${label}: latest ${format(entry.latest ?? 0)}, range ${format(entry.min)}–${format(entry.max)}${entry.p50 != null ? `, median ${format(entry.p50)}` : ""}`}
+      label={`${label}: latest ${entry.latest == null ? "unavailable" : format(entry.latest)}, range ${format(entry.min)}–${format(entry.max)}${entry.p50 != null ? `, median ${format(entry.p50)}` : ""}`}
     />
   );
 }

@@ -140,21 +140,6 @@ enum RecordPageNotice {
         }
     }
 
-    /// Merges page-level notices with any section-published notices, keeping page-level items first
-    /// and deduplicating by notice `id`.
-    static func merged(
-        pageLevel: [RecordPageNoticeItem],
-        sectionPublished: [RecordPageNoticeItem]
-    ) -> [RecordPageNoticeItem] {
-        guard !sectionPublished.isEmpty else { return pageLevel }
-        var seen = Set(pageLevel.map(\.id))
-        var result = pageLevel
-        for item in sectionPublished where seen.insert(item.id).inserted {
-            result.append(item)
-        }
-        return result
-    }
-
     /// True when any published notice already gives the header's state reason in full, so the
     /// header status pill drops its duplicate trailing copy.
     static func suppressesHeaderReason(
@@ -166,11 +151,7 @@ enum RecordPageNotice {
             !reason.isEmpty
         else { return false }
         return notices.contains { notice in
-            guard
-                let text = notice.stateReasonText?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !text.isEmpty
-            else { return false }
-            return text == reason
+            notice.stateReasonText?.trimmingCharacters(in: .whitespacesAndNewlines) == reason
         }
     }
 
@@ -335,47 +316,7 @@ enum RecordPageGaps {
     }
 }
 
-// MARK: - SwiftUI Transport & Rendering
-
-struct RecordPageNoticePreferenceKey: PreferenceKey {
-    static let defaultValue: [RecordPageNoticeItem] = []
-
-    static func reduce(value: inout [RecordPageNoticeItem], nextValue: () -> [RecordPageNoticeItem]) {
-        value.append(contentsOf: nextValue())
-    }
-}
-
-extension EnvironmentValues {
-    /// True inside `RecordPageContent`, where section notices publish to the page's notice host
-    /// rather than drawing inline inside the section.
-    @Entry var hasRecordPageNoticeHost = false
-}
-
-extension View {
-    /// Publishes notices to the record page's top notice slot (directly under the title on iPhone,
-    /// above the main column on wide iPad and Mac). Outside a record page, draws them in place.
-    func recordPageNotices(_ items: [RecordPageNoticeItem]) -> some View {
-        modifier(RecordPageNoticesModifier(items: items))
-    }
-}
-
-private struct RecordPageNoticesModifier: ViewModifier {
-    let items: [RecordPageNoticeItem]
-    @Environment(\.hasRecordPageNoticeHost) private var hasHost
-
-    func body(content: Content) -> some View {
-        if hasHost {
-            content.preference(key: RecordPageNoticePreferenceKey.self, value: items)
-        } else {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                if !items.isEmpty {
-                    RecordPageNoticeStack(notices: items)
-                }
-                content
-            }
-        }
-    }
-}
+// MARK: - SwiftUI Rendering
 
 /// Renders one or more published record-page notices with their inline actions.
 struct RecordPageNoticeStack: View {

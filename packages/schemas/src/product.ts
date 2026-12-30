@@ -165,7 +165,7 @@ const productResolveLineInput = z.object({
 });
 export type ProductResolveLineInput = z.infer<typeof productResolveLineInput>;
 
-/** `names` and `lines` together carry at least 1 and at most 200 entries. */
+/** Up to 200 effective lines after trimming and deduplicating bare names. */
 export const productResolveNamesInput = z.object({
   names: z.array(z.string().min(1)).max(200).optional(),
   lines: z.array(productResolveLineInput).max(200).optional(),
@@ -337,12 +337,6 @@ export {
 } from "./product-movement-kind";
 
 /**
- * Units bought minus units gone, derived from the Expense ledger. See
- * repo/product/quantity-ledger.ts for the rule and why every negative line
- * counts as an exit here (unlike `findSoldButStillStocked`'s stricter
- * disposal-Purchase predicate).
- */
-/**
  * Record that units of a Product were thrown away, given away, or written off.
  *
  * Mints a trade-free $0 Expense carrying a NEGATIVE `productQuantity` — the signal that
@@ -419,26 +413,20 @@ export type ProductDiscardPreviewInput = z.infer<
   typeof productDiscardPreviewInput
 >;
 
+const discardShelf = z.object({
+  id: inventoryShortcode,
+  amount,
+  location: locationRefOut,
+});
+
 export const productDiscardPreviewOut = z.object({
   productName: z.string(),
   /** Live shelves the discard could draw from, oldest first. */
-  shelves: z.array(
-    z.object({
-      id: inventoryShortcode,
-      amount,
-      location: locationRefOut,
-    }),
-  ),
+  shelves: z.array(discardShelf),
   /** Not stocked anywhere: the discard only records the ledger exit. */
   ledgerOnly: z.boolean(),
   /** The shelf the discard will touch; null when none, or when a choice is owed. */
-  selectedShelf: z
-    .object({
-      id: inventoryShortcode,
-      amount,
-      location: locationRefOut,
-    })
-    .nullable(),
+  selectedShelf: discardShelf.nullable(),
   /**
    * Units to prefill: one, capped by the selected shelf so a part-used shelf
    * never proposes binning more than it holds.
@@ -564,12 +552,6 @@ export const productInventoryEntriesByIdOut = z.record(
   z.array(productListInventoryEntryOut),
 );
 
-/** Generic MCP entity list row with storage-only child identifiers removed. */
-
-/** Generic MCP entity detail with storage-only child identifiers removed. */
-
-/** Generic MCP create/update result with storage-only child identifiers removed. */
-
 export const productWithFoodAndSideEffectsOut = productWithFoodOut.extend({
   sideEffects: mutationSideEffectsSchema,
 });
@@ -629,8 +611,6 @@ export const productQuickCreatePayload = z.object({
   // `expectedQuantity` deliberately tightens the generated create field (also
   // registered) to a positive integer.
   expectedQuantity: z.number().int().positive().nullable().optional(),
-  // These are unchanged copies of the generated create field — reference it
-  // directly rather than re-declaring the same schema.
   brandId: generatedProductFieldSchemas.create.brandId,
   barcode: generatedProductFieldSchemas.create.barcode,
   model: generatedProductFieldSchemas.create.model,

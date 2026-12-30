@@ -384,8 +384,7 @@ function mulberry32(seed) {
 function createDeterministicDate(HostDate, clock) {
   function DeterministicDate(...args) {
     if (!new.target) return new HostDate(clock.now).toString();
-    if (args.length === 0) return new HostDate(clock.now);
-    return new HostDate(...args);
+    return Reflect.construct(HostDate, args.length ? args : [clock.now], new.target);
   }
   DeterministicDate.prototype = HostDate.prototype;
   Object.setPrototypeOf(DeterministicDate, HostDate);
@@ -1238,7 +1237,7 @@ function classifyIsolateFailure(error: unknown): CodemodeError {
 function isSyntaxCompileFailure(error: unknown): boolean {
   if (error instanceof SyntaxError) return true;
   const message = errorMessage(error);
-  return /SyntaxError|Unexpected token|Unexpected end of input|script\.js/u.test(
+  return /\bSyntaxError\b|Unexpected token|Unexpected end of input/u.test(
     message,
   );
 }
@@ -1343,15 +1342,9 @@ export class DynamicWorkerCodemodeSandbox extends CodemodeSandboxBase {
   }
 }
 
-export function createDynamicWorkerCodemodeSandbox(
-  options: DynamicWorkerCodemodeSandboxOptions,
-): DynamicWorkerCodemodeSandbox {
-  return new DynamicWorkerCodemodeSandbox(options);
-}
-
 export function createMemberReadSandbox(
   options: Omit<DynamicWorkerCodemodeSandboxOptions, "loader">,
 ) {
   if (!env.LOADER) throw new Error("Code Mode requires the Worker Loader.");
-  return createDynamicWorkerCodemodeSandbox({ ...options, loader: env.LOADER });
+  return new DynamicWorkerCodemodeSandbox({ ...options, loader: env.LOADER });
 }

@@ -156,7 +156,7 @@ describe("machinery retention", () => {
 
     const oldDate = new Date(Date.now() - 45 * DAY_MS);
     const freshDate = new Date(Date.now() - 2 * DAY_MS);
-    const [oldOne, oldTwo] = await db
+    const [oldOne] = await db
       .insert(aiUsage)
       .values([
         {
@@ -263,7 +263,6 @@ describe("machinery retention", () => {
     });
     expect(third).toEqual({ affected: 0, more: false });
 
-    expect(oldTwo).toBeDefined();
     const afterSummary = await summarizeAiUsage(ctx.db, 90);
     expect(afterSummary).toEqual(beforeSummary);
 

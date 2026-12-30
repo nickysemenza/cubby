@@ -151,7 +151,9 @@ export const aiDescriptionItems = (
 
 /** A purchase's import runs in the order given, each opening the run. */
 export const runHistoryItems = (
-  runs: readonly (Omit<RunSummary, "publicId"> & { publicId: string })[],
+  runs: readonly (Omit<RunSummary, "publicId" | "endedAt"> & {
+    publicId: string;
+  })[],
 ): ReportRecordRow[] =>
   runs.map((run) => ({
     entity: "run",

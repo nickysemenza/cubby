@@ -13,6 +13,7 @@ import { createAppError } from "~/server/errors/app-error";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import { executePlotQuery, trimLeadingEmptyBuckets } from "./engine";
+import { OTHER_BUCKET, selectFoldedGroups } from "./fold";
 import { executePlotSparklines, summarizeSparkline } from "./sparklines";
 
 function makeBucket(month: string): PlotQueryOutput["buckets"][number] {
@@ -106,7 +107,6 @@ describe("trimLeadingEmptyBuckets", () => {
       dateFrom: "2020-01-01",
     });
 
-    expect(res.trimmedCount).toBe(2);
     expect(res.dateFrom).toBe("2020-03-01");
     expect(res.buckets.map((b) => b.key)).toEqual(["2020-03", "2020-04"]);
     expect(res.series[0]?.values).toEqual([5000, 0]);
@@ -131,7 +131,6 @@ describe("trimLeadingEmptyBuckets", () => {
       dateFrom: "2020-01-01",
     });
 
-    expect(res.trimmedCount).toBe(1);
     expect(res.dateFrom).toBe("2020-02-01");
     expect(res.series[0]?.values).toEqual([0]);
   });
@@ -146,7 +145,6 @@ describe("trimLeadingEmptyBuckets", () => {
       dateFrom: "2020-01-01",
     });
 
-    expect(res.trimmedCount).toBe(0);
     expect(res.dateFrom).toBe("2020-01-01");
     expect(res.buckets.length).toBe(2);
   });
@@ -661,4 +659,50 @@ it("keeps a clamped monthly formula partial without source metadata", async () =
     },
   );
   expect(output.formulas?.[0]?.meta?.quality).toEqual(["partial"]);
+});
+
+describe("selectFoldedGroups", () => {
+  it("orders equal counts by key, preserves prior-only unresolved groups, and labels prior-only Other", () => {
+    const folded = selectFoldedGroups(
+      [
+        { key: "b", label: "Beta", count: 3 },
+        { key: "a", label: "Alpha", count: 3 },
+        { key: "c", label: "Gamma", count: 1 },
+      ],
+      [
+        { key: "a", label: "Alpha", count: 2 },
+        { key: "d", label: "Delta", count: 4 },
+        {
+          key: "__missing__",
+          label: "Unattributed",
+          count: 1,
+          resolution: "unresolved",
+        },
+      ],
+      2,
+    );
+    expect(folded).toEqual([
+      { key: "a", label: "Alpha" },
+      { key: "b", label: "Beta" },
+      { key: OTHER_BUCKET, label: "Other (1)" },
+      {
+        key: "__missing__",
+        label: "Unattributed",
+        resolution: "unresolved",
+      },
+    ]);
+
+    const priorOnly = selectFoldedGroups(
+      [{ key: "a", label: "Alpha", count: 2 }],
+      [
+        { key: "a", label: "Alpha", count: 1 },
+        { key: "legacy", label: "Legacy", count: 5 },
+      ],
+      2,
+    );
+    expect(priorOnly).toEqual([
+      { key: "a", label: "Alpha" },
+      { key: OTHER_BUCKET, label: "Other (prior only)" },
+    ]);
+  });
 });

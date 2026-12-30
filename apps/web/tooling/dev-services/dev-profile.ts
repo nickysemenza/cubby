@@ -32,8 +32,10 @@ const DEV_DATABASE_ENV_KEYS = [
   "E2E_DATABASE_URL",
   "WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE",
   "WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_CACHED",
+  "WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_BACKGROUND",
   "CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE",
   "CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_CACHED",
+  "CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_BACKGROUND",
 ] as const;
 
 function assertDatabaseOverrides(
@@ -114,12 +116,11 @@ function localVars({
   migrationHash,
 }: LocalSettings) {
   const previewOrigin = inherited.CUBBY_DEV_PREVIEW_ORIGIN ?? "";
-  if (
-    previewOrigin &&
-    (new URL(previewOrigin).protocol !== "https:" ||
-      new URL(previewOrigin).origin !== previewOrigin)
-  )
-    throw new Error("CUBBY_DEV_PREVIEW_ORIGIN must be an exact HTTPS origin");
+  if (previewOrigin) {
+    const preview = new URL(previewOrigin);
+    if (preview.protocol !== "https:" || preview.origin !== previewOrigin)
+      throw new Error("CUBBY_DEV_PREVIEW_ORIGIN must be an exact HTTPS origin");
+  }
   const vars = {
     NODE_ENV: "development",
 
@@ -179,9 +180,9 @@ export function resolveDevProfile(
     .digest("hex")
     .slice(0, 10);
   const name = inherited.CUBBY_DEV_DB_NAME ?? `cubby_dev_${id}`;
-  if (!/^cubby_dev(?:_[a-z0-9_]+)?$/u.test(name))
+  if (name.length > 63 || !/^cubby_dev(?:_[a-z0-9_]+)?$/u.test(name))
     throw new Error(
-      "CUBBY_DEV_DB_NAME must be cubby_dev or cubby_dev_<a-z0-9_>",
+      "CUBBY_DEV_DB_NAME must be cubby_dev or cubby_dev_<a-z0-9_> (at most 63 characters)",
     );
   // Derive the same endpoint for the supervisor, Worker and local clients.
   // The server must bind it successfully before migrations can run.

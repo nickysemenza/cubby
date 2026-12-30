@@ -12,11 +12,18 @@ import {
 import type { InferenceFunding } from "@cubby/schemas/values/ai/funding";
 import { providerFor } from "@cubby/schemas/values/ai/models";
 import { piTokenUsage } from "../../src/server/ai/pi-providers";
-import { z } from "zod";
 import type { StructuredRunPorts } from "~/server/ai/run-feature";
 
 import { localSecret } from "../local-providers/local-secret";
-import { type ModelSwap, modelSwapSchema } from "./responses-model-swap";
+import {
+  emptyEvalUsage,
+  type EvalUsage,
+  evalUsageReport,
+  type ModelSwap,
+  modelSwapSchema,
+} from "./responses-model-swap";
+
+export { emptyEvalUsage, evalUsageReport, type EvalUsage };
 
 /**
  * Shared plumbing for opt-in model evals: the candidate list, the
@@ -40,47 +47,6 @@ export function evalCandidates(fallback: string): EvalCandidate[] {
       return modelSwapSchema.parse({ model, effort });
     });
 }
-
-export const evalUsageReport = z.object({
-  requests: z.number(),
-  failedRequests: z.number(),
-  /** Responses-style: includes `cachedInputTokens`. */
-  inputTokens: z.number(),
-  cachedInputTokens: z.number(),
-  outputTokens: z.number(),
-  reasoningTokens: z.number(),
-  modelMs: z.number(),
-  transport: z.enum(["chatgpt", "gateway"]).optional(),
-  failures: z
-    .array(
-      z.object({
-        stage: z.enum(["http", "transport", "stream"]),
-        status: z.number().int().optional(),
-        message: z.string().max(2000),
-      }),
-    )
-    .max(8)
-    .optional(),
-  calls: z.array(
-    z.object({
-      inputTokens: z.number(),
-      cachedInputTokens: z.number(),
-      outputTokens: z.number(),
-    }),
-  ),
-});
-export type EvalUsage = z.infer<typeof evalUsageReport>;
-
-export const emptyEvalUsage = (): EvalUsage => ({
-  requests: 0,
-  failedRequests: 0,
-  inputTokens: 0,
-  cachedInputTokens: 0,
-  outputTokens: 0,
-  reasoningTokens: 0,
-  modelMs: 0,
-  calls: [],
-});
 
 /** Inject the target after local secrets load; imports must not snapshot env early. */
 export function meteredStructuredPorts(
@@ -109,19 +75,17 @@ export function meteredStructuredPorts(
             message.stopReason === "aborted"
           )
             usage.failedRequests++;
-          usage.inputTokens +=
+          const inputTokens =
             message.usage.input +
             message.usage.cacheRead +
             message.usage.cacheWrite;
+          usage.inputTokens += inputTokens;
           usage.cachedInputTokens += message.usage.cacheRead;
           usage.outputTokens += message.usage.output;
           usage.reasoningTokens += message.usage.reasoning ?? 0;
           if (piTokenUsage(message).inputTokens !== null)
             usage.calls.push({
-              inputTokens:
-                message.usage.input +
-                message.usage.cacheRead +
-                message.usage.cacheWrite,
+              inputTokens,
               cachedInputTokens: message.usage.cacheRead,
               outputTokens: message.usage.output,
             });

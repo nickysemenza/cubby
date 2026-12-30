@@ -7,7 +7,9 @@ type TransportQueries = DehydratedState["queries"];
 class InternPool {
   private readonly bySignature = new Map<string, object>();
   private readonly objectIds = new WeakMap<object, number>();
+  private readonly copies = new WeakMap<object, object>();
   private readonly visiting = new WeakSet<object>();
+  private readonly backReferences = new WeakSet<object>();
   private nextId = 0;
 
   private idOf(value: object): number {
@@ -25,7 +27,6 @@ class InternPool {
         return `s:${JSON.stringify(value)}`;
       case "number":
         if (Object.is(value, -0)) return "n:-0";
-        if (Number.isNaN(value)) return "n:NaN";
         return `n:${value}`;
       case "boolean":
         return value ? "b:1" : "b:0";
@@ -38,6 +39,12 @@ class InternPool {
     }
   }
 
+  private valueSignature(value: unknown): string | null {
+    return value !== null && typeof value === "object"
+      ? `#${this.idOf(value)}`
+      : this.scalarSignature(value);
+  }
+
   /**
    * Deduplicate structurally identical plain objects and arrays so seroval emits
    * `$R[n]` back-references instead of repeating identical field envelopes,
@@ -45,7 +52,11 @@ class InternPool {
    */
   intern(value: unknown): unknown {
     if (value === null || typeof value !== "object") return value;
-    if (this.visiting.has(value)) return value;
+    const previous = this.copies.get(value);
+    if (previous !== undefined) {
+      if (this.visiting.has(value)) this.backReferences.add(previous);
+      return previous;
+    }
     const proto = Object.getPrototypeOf(value);
     const isArray = Array.isArray(value);
     if (!isArray && proto !== Object.prototype && proto !== null) {
@@ -56,6 +67,7 @@ class InternPool {
     try {
       if (isArray) {
         const items: unknown[] = [];
+        this.copies.set(value, items);
         let sig = "[";
         let internable = true;
         for (let index = 0; index < value.length; index++) {
@@ -63,18 +75,17 @@ class InternPool {
           items.push(item);
           if (!internable) continue;
           if (index > 0) sig += ",";
-          if (item !== null && typeof item === "object") {
-            sig += `#${this.idOf(item)}`;
-          } else {
-            const scalar = this.scalarSignature(item);
-            if (scalar === null) internable = false;
-            else sig += scalar;
-          }
+          const signature = this.valueSignature(item);
+          if (signature === null) internable = false;
+          else sig += signature;
         }
-        if (!internable) return items;
+        if (!internable || this.backReferences.has(items)) return items;
         sig += "]";
         const existing = this.bySignature.get(sig);
-        if (existing !== undefined) return existing;
+        if (existing !== undefined) {
+          this.copies.set(value, existing);
+          return existing;
+        }
         this.bySignature.set(sig, items);
         this.idOf(items);
         return items;
@@ -83,6 +94,7 @@ class InternPool {
       const entries = Object.entries(value);
       const copy: Record<string, unknown> =
         proto === null ? Object.create(null) : {};
+      this.copies.set(value, copy);
       let sig = proto === null ? "0{" : "{";
       let internable = true;
       for (let index = 0; index < entries.length; index++) {
@@ -92,18 +104,17 @@ class InternPool {
         if (!internable) continue;
         if (index > 0) sig += ",";
         sig += `${JSON.stringify(key)}:`;
-        if (entry !== null && typeof entry === "object") {
-          sig += `#${this.idOf(entry)}`;
-        } else {
-          const scalar = this.scalarSignature(entry);
-          if (scalar === null) internable = false;
-          else sig += scalar;
-        }
+        const signature = this.valueSignature(entry);
+        if (signature === null) internable = false;
+        else sig += signature;
       }
-      if (!internable) return copy;
+      if (!internable || this.backReferences.has(copy)) return copy;
       sig += "}";
       const existing = this.bySignature.get(sig);
-      if (existing !== undefined) return existing;
+      if (existing !== undefined) {
+        this.copies.set(value, existing);
+        return existing;
+      }
       this.bySignature.set(sig, copy);
       this.idOf(copy);
       return copy;

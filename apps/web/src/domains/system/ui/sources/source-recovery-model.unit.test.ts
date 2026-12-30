@@ -27,17 +27,19 @@ describe("source-recovery-model", () => {
     expect(sourceIdForDiagnosticKind("provider:openai")).toBe("ai");
     expect(sourceIdForDiagnosticKind("duplicateSettledMoney")).toBeNull();
     expect(sourceIdForDiagnosticKind("maintenance")).toBeNull();
+    expect(sourceIdForDiagnosticKind("file_import")).toBeNull();
+    expect(sourceIdForDiagnosticKind("order_export_import")).toBe(
+      "order_export",
+    );
 
     expect(sourceIdForFocusKey("pass:provider:openai:provider_blocked")).toBe(
       "ai",
     );
     expect(sourceIdForFocusKey("pass:mail_import:run_failed")).toBe("gmail");
     expect(
-      sourceIdForFocusKey(
-        "integrity:duplicateSettledMoney:integrity_violation",
-      ),
+      sourceIdForFocusKey("integrity:mail_import:integrity_violation"),
     ).toBeNull();
-    expect(sourceIdForFocusKey("recompute:derived:backlog")).toBeNull();
+    expect(sourceIdForFocusKey("recompute:mail_import:backlog")).toBeNull();
   });
 
   it("normalizes source IDs and friendly aliases", () => {
@@ -46,6 +48,8 @@ describe("source-recovery-model", () => {
     expect(normalizeSourceId("calendar")).toBe("calendar_feed");
     expect(normalizeSourceId("shop")).toBe("shop");
     expect(normalizeSourceId("unknown_source")).toBeNull();
+    expect(normalizeSourceId("constructor")).toBeNull();
+    expect(normalizeSourceId("toString")).toBeNull();
   });
 
   it("routes source stuck groups to Sources and system/integrity groups to Pipelines", () => {

@@ -52,20 +52,20 @@ export async function learnPurchaseProductExternalId(
     { entityId: input.productId, entityKind: "product" },
   ]);
   const source = input.source.trim().toLowerCase();
-  const [existing] = await tx
-    .select()
-    .from(entityExternalId)
-    .where(
-      and(
-        eq(entityExternalId.source, source),
-        eq(entityExternalId.kind, input.kind),
-        eq(entityExternalId.externalId, input.externalId),
-        notDeleted(entityExternalId),
-      ),
-    )
-    .limit(1);
-
-  if (existing) {
+  const resolveExistingOwner = async (): Promise<"already_present" | null> => {
+    const [existing] = await tx
+      .select()
+      .from(entityExternalId)
+      .where(
+        and(
+          eq(entityExternalId.source, source),
+          eq(entityExternalId.kind, input.kind),
+          eq(entityExternalId.externalId, input.externalId),
+          notDeleted(entityExternalId),
+        ),
+      )
+      .limit(1);
+    if (!existing) return null;
     if (existing.entityId !== input.productId) {
       throw new PurchaseProductExternalIdCollisionError({
         source,
@@ -75,7 +75,10 @@ export async function learnPurchaseProductExternalId(
       });
     }
     return "already_present";
-  }
+  };
+
+  const initialOwner = await resolveExistingOwner();
+  if (initialOwner) return initialOwner;
 
   const [primary] = await tx
     .select({ id: entityExternalId.id })
@@ -111,27 +114,8 @@ export async function learnPurchaseProductExternalId(
   // Another transaction may have won either unique-index race. Re-read the
   // global identifier first so an identifier claimed by another Product is
   // never reinterpreted as a harmless primary-slot race.
-  const [winner] = await tx
-    .select()
-    .from(entityExternalId)
-    .where(
-      and(
-        eq(entityExternalId.source, source),
-        eq(entityExternalId.kind, input.kind),
-        eq(entityExternalId.externalId, input.externalId),
-        notDeleted(entityExternalId),
-      ),
-    )
-    .limit(1);
-  if (winner?.entityId === input.productId) return "already_present";
-  if (winner) {
-    throw new PurchaseProductExternalIdCollisionError({
-      source,
-      kind: input.kind,
-      externalId: input.externalId,
-      ownerProductId: parseEntityId("product", winner.entityId),
-    });
-  }
+  const winner = await resolveExistingOwner();
+  if (winner) return winner;
 
   // A different identifier may have become this slot's primary after our
   // read. Preserve this identifier as a secondary instead of asking the whole
@@ -151,26 +135,7 @@ export async function learnPurchaseProductExternalId(
     .returning({ id: entityExternalId.id });
   if (secondary) return "learned";
 
-  const [secondaryWinner] = await tx
-    .select()
-    .from(entityExternalId)
-    .where(
-      and(
-        eq(entityExternalId.source, source),
-        eq(entityExternalId.kind, input.kind),
-        eq(entityExternalId.externalId, input.externalId),
-        notDeleted(entityExternalId),
-      ),
-    )
-    .limit(1);
-  if (secondaryWinner?.entityId === input.productId) return "already_present";
-  if (secondaryWinner) {
-    throw new PurchaseProductExternalIdCollisionError({
-      source,
-      kind: input.kind,
-      externalId: input.externalId,
-      ownerProductId: parseEntityId("product", secondaryWinner.entityId),
-    });
-  }
+  const secondaryWinner = await resolveExistingOwner();
+  if (secondaryWinner) return secondaryWinner;
   throw new Error("Product external ID write could not be recorded");
 }

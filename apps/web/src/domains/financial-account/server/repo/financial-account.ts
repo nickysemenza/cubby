@@ -249,8 +249,6 @@ const financialAccountCrud = createEntityCrud({
     buildPartialUpdateValues(data),
 });
 
-const getFinancialAccountByID = financialAccountCrud.getByID;
-
 async function assertAliasesAvailable(
   db: Database | DrizzleTransaction,
   aliases: FinancialAccountCreateInput["sourceAliases"],
@@ -314,10 +312,7 @@ async function validateAccountHistory(
     "identity" | "primaryCardholderId" | "authorizedUsers" | "fundingPeriods"
   >,
 ) {
-  if (
-    (data.primaryCardholderId !== null || data.authorizedUsers.length > 0) &&
-    data.identity.kind !== "credit_card"
-  )
+  if (data.authorizedUsers.length > 0 && data.identity.kind !== "credit_card")
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "Card users require a credit-card account.",
@@ -361,8 +356,8 @@ async function resolveLedgerPartyForAccount(
   shortcode: FinancialAccountCreateInput["ledgerPartyId"],
 ) {
   if (shortcode === null) return null;
-  const [party] = await lockLedgerPartiesForReference(tx, [shortcode]);
-  if (!party || party.kind === "guest")
+  const party = (await lockLedgerPartiesForReference(tx, [shortcode]))[0]!;
+  if (party.kind === "guest")
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "A financial account may map only to a member or the household ledger party.",
@@ -512,7 +507,7 @@ export const createFinancialAccount = defineMutationWriter({
     db: Database,
     _data: FinancialAccountCreateInput,
     _actor: ActorContext,
-  ) => readMutationById(getFinancialAccountByID, db, receipt.entityId),
+  ) => readMutationById(financialAccountCrud.getByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,
@@ -569,7 +564,7 @@ export const createFinancialAccount = defineMutationWriter({
         entityId: created.id,
         action: "create",
       });
-      if (data.sourceAliases?.length)
+      if (data.sourceAliases.length)
         await backfillOpenSourceRecordAccountIds(
           databaseForTransaction(tx),
           created.id,
@@ -588,7 +583,7 @@ export const updateFinancialAccount = defineMutationWriter({
     _id: FinancialAccountShortcode,
     _data: FinancialAccountUpdateData,
     _actor: ActorContext,
-  ) => readMutationById(getFinancialAccountByID, db, receipt.entityId),
+  ) => readMutationById(financialAccountCrud.getByID, db, receipt.entityId),
   write: async (
     readOutput,
     db: Database,

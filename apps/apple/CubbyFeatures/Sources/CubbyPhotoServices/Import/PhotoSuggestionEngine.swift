@@ -6,8 +6,6 @@ package struct RankedPhotoSuggestion: Sendable, Identifiable {
     package let candidate: PhotoImportManifest.Candidate
     /// The batch score: the strongest photo's own score plus how many photos support it.
     package let score: PhotoEvidenceScorer.Score
-    /// Each analyzed photo's own score for this destination.
-    package let photoScores: [String: PhotoEvidenceScorer.Score]
 
     package var id: String { candidate.routing.id }
     package var source: EntityKey { candidate.option.route.source }
@@ -93,7 +91,7 @@ package enum PhotoSuggestionEngine {
             let photoScores = scores.compactMapValues { $0[id] }
             let aggregate = PhotoEvidenceScorer.aggregate(Array(photoScores.values))
             guard isSuggestion(aggregate) else { return nil }
-            return RankedPhotoSuggestion(candidate: candidate, score: aggregate, photoScores: photoScores)
+            return RankedPhotoSuggestion(candidate: candidate, score: aggregate)
         }
         .sorted { precedes($0.score, $0.candidate, $1.score, $1.candidate) }
     }
@@ -117,8 +115,7 @@ package enum PhotoSuggestionEngine {
             photoID: photoID, summary: summary,
             deterministicCandidateID: winner(ranked)?.routing.id,
             allowedCandidateIDs: allowed.prefix(PhotoRoutingEvidence.maximumAllowedCandidates).map(
-                \.candidate.routing.id),
-            recordConfidence: ranked.first?.score.combined)
+                \.candidate.routing.id))
     }
 
     /// The top candidate when it wins outright: the only identity-tier candidate, or above its

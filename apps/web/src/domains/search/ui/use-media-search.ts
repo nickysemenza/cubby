@@ -43,8 +43,6 @@ export function useMediaSearch(
     pending: enabled && (photos.isFetching || documents.isFetching),
     photosPending,
     photosMetrics,
-    photosDiagnostics: enabled ? (photos.data?.diagnostics ?? null) : null,
-    photosDataUpdatedAt: photos.dataUpdatedAt,
     photosStatus: enabled ? photos.data?.status : undefined,
     photosReason: enabled ? photos.data?.reason : undefined,
     photosDetail: enabled ? photos.data?.detail : undefined,
@@ -52,10 +50,6 @@ export function useMediaSearch(
     refetchPhotos: () => void photos.refetch(),
     documentsPending,
     documentsMetrics,
-    documentsDiagnostics: enabled
-      ? (documents.data?.diagnostics ?? null)
-      : null,
-    documentsDataUpdatedAt: documents.dataUpdatedAt,
     documentsStatus: enabled ? documents.data?.status : undefined,
     documentsDetail: enabled ? documents.data?.detail : undefined,
     documentsError: enabled ? documents.error : null,

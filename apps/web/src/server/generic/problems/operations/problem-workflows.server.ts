@@ -21,12 +21,6 @@ import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-res
 import { streamCoordinator } from "~/server/lib/bulk-stream";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
-/**
- * The problem operations with real logic. Plain detector reads live in
- * `problems.server.ts`, which loads the detector graph lazily so the
- * homepage counts read never pays for it; this module is loaded only for the
- * operations below.
- */
 export type ProblemsWorkflowContext = Pick<
   AuthenticatedOperationContext,
   "db" | "upcLookupClient" | "usdaClient" | "actorContext" | "services"
@@ -78,7 +72,6 @@ export async function deleteUnusedIngredientsWorkflow(
 
 export function reparseStaleWorkflow(
   context: ProblemsWorkflowContext,
-  _input?: undefined,
   signal: AbortSignal = new AbortController().signal,
 ) {
   const parseLines = (rawLines: readonly string[]) =>
@@ -98,7 +91,6 @@ export function reparseStaleWorkflow(
       const updated = await reparseStaleIngredientParsesBatch(
         context.db,
         selection,
-        { parseLines },
       );
       await context.services.recipeCosting.dispatchRecompute(
         updated.recipesAffected,
@@ -114,7 +106,6 @@ export function reparseStaleWorkflow(
 
 export function pruneAllUnusedAliasesWorkflow(
   context: ProblemsWorkflowContext,
-  _input?: undefined,
   signal: AbortSignal = new AbortController().signal,
 ) {
   return streamCoordinator({

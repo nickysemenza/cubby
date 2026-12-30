@@ -190,7 +190,6 @@ export function fitConsensus(input: ConsensusInput): ConsensusResult {
         id,
         theta: itemFit.theta,
         se: itemFit.se,
-        rank: 0,
         sufficient: participantIds.every(
           (memberId) => (memberComparisons[memberId] ?? 0) >= minComparisons,
         ),

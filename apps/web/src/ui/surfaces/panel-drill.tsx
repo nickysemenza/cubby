@@ -36,7 +36,9 @@ export interface PanelDrillController {
   clear: () => void;
 }
 
-const PanelDrillContext = createContext<PanelDrillController | null>(null);
+export const PanelDrillContext = createContext<PanelDrillController | null>(
+  null,
+);
 
 /** The drill stack of the surface around this one, if any. */
 export function usePanelDrill(): PanelDrillController | null {
@@ -81,18 +83,20 @@ export function usePanelDrillState(): PanelDrillController {
   );
 }
 
-export function PanelDrillProvider({
-  controller,
-  children,
-}: {
-  controller: PanelDrillController;
-  children: ReactNode;
-}) {
-  return (
-    <PanelDrillContext.Provider value={controller}>
-      {children}
-    </PanelDrillContext.Provider>
-  );
+export function buildPanelDrillCrumbs(
+  rootLabel: ReactNode,
+  drill: Pick<PanelDrillController, "stack" | "clear" | "popTo">,
+): PanelCrumb[] {
+  return [
+    { key: "\u0000root", label: rootLabel, onSelect: drill.clear },
+    ...drill.stack.map((entry, index) => ({
+      key: entry.levelKey,
+      label: entry.title,
+      ...(index < drill.stack.length - 1
+        ? { onSelect: () => drill.popTo(index + 1) }
+        : {}),
+    })),
+  ];
 }
 
 export interface PanelCrumb {

@@ -55,42 +55,31 @@ export async function upsertNeedsYouQuestion(
   input: UpsertNeedsYouQuestionInput,
 ): Promise<NeedsYouQuestionRow | null> {
   const urgency = input.urgency ?? needsYouQuestionUrgency.enum.missing_fact;
+  const question = {
+    urgency,
+    clusterKey: input.clusterKey,
+    prompt: input.prompt,
+    primaryEntity: input.primaryEntity,
+    primaryEntityId: input.primaryEntityId,
+    primaryShortcode: input.primaryShortcode,
+    secondaryEntity: input.secondaryEntity ?? null,
+    secondaryEntityId: input.secondaryEntityId ?? null,
+    secondaryShortcode: input.secondaryShortcode ?? null,
+    memberPartyId: input.memberPartyId ?? null,
+    actions: [...input.actions],
+    metadata: input.metadata ?? null,
+  };
   const rows = await repositoryQueries(db)
     .insert(needsYouQuestion)
     .values({
+      ...question,
       dedupeKey: input.dedupeKey,
       kind: input.kind,
       status: needsYouQuestionStatus.enum.open,
-      urgency,
-      clusterKey: input.clusterKey,
-      prompt: input.prompt,
-      primaryEntity: input.primaryEntity,
-      primaryEntityId: input.primaryEntityId,
-      primaryShortcode: input.primaryShortcode,
-      secondaryEntity: input.secondaryEntity ?? null,
-      secondaryEntityId: input.secondaryEntityId ?? null,
-      secondaryShortcode: input.secondaryShortcode ?? null,
-      memberPartyId: input.memberPartyId ?? null,
-      actions: [...input.actions],
-      metadata: input.metadata ?? null,
     })
     .onConflictDoUpdate({
       target: needsYouQuestion.dedupeKey,
-      set: {
-        urgency,
-        clusterKey: input.clusterKey,
-        prompt: input.prompt,
-        primaryEntity: input.primaryEntity,
-        primaryEntityId: input.primaryEntityId,
-        primaryShortcode: input.primaryShortcode,
-        secondaryEntity: input.secondaryEntity ?? null,
-        secondaryEntityId: input.secondaryEntityId ?? null,
-        secondaryShortcode: input.secondaryShortcode ?? null,
-        memberPartyId: input.memberPartyId ?? null,
-        actions: [...input.actions],
-        metadata: input.metadata ?? null,
-        updatedAt: new Date(),
-      },
+      set: { ...question, updatedAt: new Date() },
       setWhere: eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
     })
     .returning();

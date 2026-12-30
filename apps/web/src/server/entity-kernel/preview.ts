@@ -119,18 +119,16 @@ async function applyPreviewSuggestions(args: {
   if (args.targets.length === 0) return { suggestions, warnings };
 
   const dependencyKeys = new Set<string>(
-    args.model.fields
-      .filter((field) => field.control?.suggest)
-      .flatMap((field) => {
-        const suggest = field.control?.suggest;
-        if (!suggest) return [];
-        // A prune target judges its own current entries, so it is an
-        // implicit self-basis (Amendment 1) — the manifest compiler rejects
-        // naming it explicitly, so it's added back here.
-        return suggest.mode === "prune"
-          ? [...suggest.basis, field.key]
-          : suggest.basis;
-      }),
+    args.model.fields.flatMap((field) => {
+      const suggest = field.control?.suggest;
+      if (!suggest) return [];
+      // A prune target judges its own current entries, so it is an
+      // implicit self-basis (Amendment 1) — the manifest compiler rejects
+      // naming it explicitly, so it's added back here.
+      return suggest.mode === "prune"
+        ? [...suggest.basis, field.key]
+        : suggest.basis;
+    }),
   );
   // Draft-policy entities also carry their saved inheritance context; others
   // retain their existing dependency set rather than adding finance context here.
@@ -198,15 +196,17 @@ async function applyPreviewSuggestions(args: {
       suggestions[field] = { ...suggestion, applied };
     }
   };
-  try {
-    await Promise.all([
-      runBatch("suggested", suggestedTargets),
-      runBatch("provided", providedTargets),
-    ]);
-  } catch (error) {
-    warnings.push(
-      `Suggestions were unavailable: ${error instanceof Error ? error.message : "unknown error"}`,
-    );
+  const outcomes = await Promise.allSettled([
+    runBatch("suggested", suggestedTargets),
+    runBatch("provided", providedTargets),
+  ]);
+  for (const outcome of outcomes) {
+    if (outcome.status === "rejected") {
+      const error: unknown = outcome.reason;
+      warnings.push(
+        `Suggestions were unavailable: ${error instanceof Error ? error.message : "unknown error"}`,
+      );
+    }
   }
   return { suggestions, warnings };
 }

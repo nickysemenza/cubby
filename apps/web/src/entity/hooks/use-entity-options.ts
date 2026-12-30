@@ -8,6 +8,7 @@ import type { ExpenseShortcode } from "@cubby/schemas/identifiers";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import { tagFilterOption } from "~/entity/filter-option-presentation";
 import { useLoadAllPages } from "~/entity/hooks/use-all-entity-records";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { entityFilterOptions } from "~/integrations/tanstack-query/generated/domains/entityFilterOptions.gen";
@@ -88,13 +89,8 @@ export function useTagOptions(
   useLoadAllPages(query, enabled);
   const options = useMemo(
     () =>
-      query.data?.pages
-        .flatMap((page) => page.items)
-        .map((item) => ({
-          value: item.id,
-          label: item.label,
-          hint: item.count === undefined ? undefined : String(item.count),
-        })) ?? NO_TAG_OPTIONS,
+      query.data?.pages.flatMap((page) => page.items).map(tagFilterOption) ??
+      NO_TAG_OPTIONS,
     [query.data],
   );
   return {

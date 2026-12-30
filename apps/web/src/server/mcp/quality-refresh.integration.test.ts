@@ -113,10 +113,11 @@ describe("Quality refresh", () => {
     // Multi-page sweep loops both publication pages and the remaining current
     // kinds inside a single queue delivery.
     expect(await drain()).toBe(1);
-    jobs.push({ kind: "derived_quality", version: 4 });
-    expect(await drain()).toBe(1);
     const first = await snapshots();
     expect(first).toHaveLength(ids.length);
+    jobs.push({ kind: "derived_quality", version: 4 });
+    expect(await drain()).toBe(1);
+    expect(await snapshots()).toEqual(first);
     const obsolete = first[0]!;
     await db
       .update(qualitySnapshot)

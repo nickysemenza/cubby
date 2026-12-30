@@ -1,5 +1,6 @@
 import { entityRefKey } from "@cubby/schemas/entity";
 import { rawSearchInventoryPlacement } from "@cubby/schemas/inventory-raw-read";
+import type { SearchableEntity } from "@cubby/schemas/search";
 import {
   groupedSearchOutSchema,
   type SearchComponentPlacement,
@@ -29,6 +30,7 @@ import {
   loadProductGroupMembershipsByShortcode,
   resolveSearchCoverUrl,
   searchEntitySql,
+  searchGroupingProductIdSql,
   searchRequestedRows,
   unindexedSearchDocumentsSql,
 } from "~/server/generic/search/repo/search-document";
@@ -42,12 +44,14 @@ import {
   searchTerms,
   searchTermsSql,
 } from "~/server/generic/search/repo/search-lexical";
+import { searchLocationPathCtes } from "~/server/generic/search/repo/search-location-path";
 import {
   findRelatedSearchCandidates,
   raceWithSignal,
+  hydrateHits,
   hydrateSearchHitRefs,
+  readSearchHitRefs,
   type InternalSearchCandidate,
-  type InternalSearchHit,
 } from "~/server/generic/search/service/search.service";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { liveAliasSql } from "~/server/lib/live-row";
@@ -69,7 +73,6 @@ const isPlace = (candidate: InternalSearchCandidate) =>
 const candidateRelationSchema = z.object({
   entityKind: searchableEntitySchema,
   entityId: z.uuid(),
-  ordinal: z.number().int(),
   productId: z.uuid().nullable(),
 });
 
@@ -83,8 +86,10 @@ const componentEdgeSchema = z.object({
   componentQuantity: z.number().int().positive(),
 });
 
-const candidateKey = (candidate: { entityKind: string; entityId: string }) =>
-  `${candidate.entityKind}:${candidate.entityId}`;
+const candidateKey = (candidate: {
+  entityKind: SearchableEntity;
+  entityId: string;
+}) => entityRefKey(candidate.entityKind, candidate.entityId);
 
 const destinationFromHit = (hit: SearchHit): SearchDestination => ({
   id: hit.id,
@@ -97,10 +102,6 @@ const destinationFromHit = (hit: SearchHit): SearchDestination => ({
   facts: hit.facts,
   ...(hit.fieldFacts !== undefined ? { fieldFacts: hit.fieldFacts } : {}),
 });
-
-const destinationFromInternalHit = (
-  hit: InternalSearchHit,
-): SearchDestination => destinationFromHit(hit);
 
 const publicHitFromCandidate = (
   candidate: InternalSearchCandidate,
@@ -348,7 +349,8 @@ async function findGroupedLexicalCandidates(
   const candidates: InternalSearchCandidate[] = [];
   const { hits, ...counts } = batch;
   for (const row of hits) {
-    const projected = row.fieldFacts !== null;
+    const { fieldFacts } = row;
+    const projected = fieldFacts !== null;
     candidates.push({
       entityId: row.entityId,
       id: row.id,
@@ -359,7 +361,7 @@ async function findGroupedLexicalCandidates(
       typeHint: row.typeHint,
       imageUrl: resolveSearchCoverUrl(row.coverImageKey),
       facts: row.facts,
-      ...(projected ? { fieldFacts: row.fieldFacts ?? undefined } : {}),
+      ...(projected ? { fieldFacts } : {}),
       groupProductId: row.groupProductId,
       groupRole: row.groupRole,
       placementSummary: row.placementSummary,
@@ -380,7 +382,7 @@ async function findGroupedLexicalCandidates(
       row.prodTitle &&
       !preloadedProducts.has(row.groupProductId)
     ) {
-      const prodProjected = row.prodFieldFacts !== null;
+      const { prodFieldFacts } = row;
       preloadedProducts.set(row.groupProductId, {
         destination: {
           id: row.prodShortcode,
@@ -391,9 +393,7 @@ async function findGroupedLexicalCandidates(
           typeHint: row.prodTypeHint,
           imageUrl: resolveSearchCoverUrl(row.prodCoverImageKey),
           facts: row.prodFacts ?? [],
-          ...(prodProjected
-            ? { fieldFacts: row.prodFieldFacts ?? undefined }
-            : {}),
+          ...(prodFieldFacts !== null ? { fieldFacts: prodFieldFacts } : {}),
         },
         placementSummary: row.prodPlacementSummary,
       });
@@ -408,32 +408,22 @@ async function loadCandidateRelations(
 ) {
   if (candidates.length === 0) return [];
   const refs = searchRequestedRows(
-    candidates.map((candidate, ordinal) => ({ ...candidate, ordinal })),
-    { entityKind: "text", entityId: "uuid", ordinal: "int" },
+    candidates,
+    { entityKind: "text", entityId: "uuid" },
     "refs",
   );
-  const arms = [
-    ...new Set(candidates.map((candidate) => candidate.entityKind)),
-  ].flatMap((entity) => {
-    const rule = grouping(entity);
-    return rule
-      ? [
-          sql`WHEN ${searchEntitySql(entity)} THEN ${rule.productId(sql`refs."entityId"`)}`,
-        ]
-      : [];
-  });
-  const productId = arms.length
-    ? sql`CASE refs."entityKind" ${sql.join(arms, sql` `)} ELSE NULL END`
-    : sql`NULL`;
+  const productId = searchGroupingProductIdSql(
+    candidates.map((candidate) => candidate.entityKind),
+    grouping,
+  );
   return executeSearchDocumentSql(
     db,
     candidateRelationSchema,
     sql`
       WITH refs AS (SELECT * FROM ${refs.from})
-      SELECT refs."entityKind", refs."entityId"::text AS "entityId", refs.ordinal,
+      SELECT refs."entityKind", refs."entityId"::text AS "entityId",
         (${productId})::text AS "productId"
       FROM refs
-      ORDER BY refs.ordinal
     `,
   );
 }
@@ -460,26 +450,14 @@ async function loadProductPlacements(db: Database, productIds: string[]) {
         JOIN "Product" p ON p.id = ie."productId" AND ${liveAliasSql("p")}
         WHERE ${liveAliasSql("ie")}
       ),
-      location_path AS (
-        SELECT lp.id AS "inventoryId", l.id, l."parentId", l.name, 0 AS depth
-        FROM live_placements lp
-        JOIN "Location" l ON l.id = lp."locationId" AND ${liveAliasSql("l")}
-        UNION ALL
-        SELECT child."inventoryId", parent.id, parent."parentId", parent.name, child.depth + 1
-        FROM "Location" parent
-        JOIN location_path child ON child."parentId" = parent.id
-        WHERE ${liveAliasSql("parent")}
-      )
+      ${searchLocationPathCtes(sql`SELECT DISTINCT "locationId" FROM live_placements`)}
       SELECT lp."productId"::text AS "productId", lp.shortcode AS id,
         l.shortcode AS "locationId",
-        COALESCE((
-          SELECT string_agg(path.name, ' › ' ORDER BY path.depth DESC)
-          FROM location_path path
-          WHERE path."inventoryId" = lp.id
-        ), l.name) AS "locationPath",
+        COALESCE(path.path, l.name) AS "locationPath",
         lp.amount, lp.placement
       FROM live_placements lp
       JOIN "Location" l ON l.id = lp."locationId" AND ${liveAliasSql("l")}
+      LEFT JOIN location_paths path ON path."locationId" = lp."locationId"
       ORDER BY "locationPath", lp.placement, lp.shortcode
     `,
   );
@@ -556,7 +534,7 @@ async function loadComponentPlacements(
     loadProductPlacements(db, componentProductIds),
   ]);
   const componentById = new Map(
-    componentHits.map((hit) => [hit.entityId, destinationFromInternalHit(hit)]),
+    componentHits.map((hit) => [hit.entityId, destinationFromHit(hit)]),
   );
   const byParent = new Map<string, SearchComponentPlacement[]>();
   for (const edge of edges) {
@@ -629,11 +607,9 @@ const isProductCandidate = (candidate: InternalSearchCandidate) =>
 function mergeProductCandidate(
   group: MutableProductGroup,
   candidate: InternalSearchCandidate,
-  ordinal: number,
 ) {
   if (matchRank(candidate) < matchRank(group.bestCandidate))
     group.bestCandidate = candidate;
-  group.ordinal = Math.min(group.ordinal, ordinal);
 }
 
 function mergeActivityCandidate(
@@ -665,7 +641,7 @@ function collectMutableGroups(
       if (!productId) continue;
       const existing = productGroups.get(productId);
       if (existing) {
-        mergeProductCandidate(existing, candidate, ordinal);
+        mergeProductCandidate(existing, candidate);
         continue;
       }
       const group: MutableProductGroup = {
@@ -684,13 +660,8 @@ function collectMutableGroups(
   for (const [ordinal, candidate] of candidates.entries()) {
     const productId = relationByCandidate.get(candidateKey(candidate)) ?? null;
     const productGroup = productId ? productGroups.get(productId) : undefined;
-    if (groupingEnabled && productGroup && isProductCandidate(candidate))
-      continue;
-    if (
-      groupingEnabled &&
-      productGroup &&
-      grouping(candidate.entityKind)?.role === "activity"
-    ) {
+    if (productGroup && isProductCandidate(candidate)) continue;
+    if (productGroup && grouping(candidate.entityKind)?.role === "activity") {
       mergeActivityCandidate(productGroup, candidate, ordinal);
       continue;
     }
@@ -825,9 +796,9 @@ async function hydrateSearchGroups(
   const unprojectedCandidates = allCandidates.filter(
     (candidate) => !candidate.projected,
   );
-  const [missingProductHits, fallbackHitByCandidate] = await Promise.all([
+  const [missingProductCandidates, fallbackHitByCandidate] = await Promise.all([
     missingProductRefs.length > 0
-      ? hydrateSearchHitRefs(
+      ? readSearchHitRefs(
           db,
           missingProductRefs.map((entityId) => ({
             entityKind: "product" as const,
@@ -846,8 +817,14 @@ async function hydrateSearchGroups(
     productById.set(productId, preloaded.destination);
     summaryByProduct.set(productId, preloaded.placementSummary);
   }
-  for (const hit of missingProductHits) {
-    productById.set(hit.entityId, destinationFromInternalHit(hit));
+  for (const candidate of missingProductCandidates) {
+    summaryByProduct.set(
+      candidate.entityId,
+      candidate.placementSummary ?? null,
+    );
+  }
+  for (const hit of await hydrateHits(db, missingProductCandidates)) {
+    productById.set(hit.entityId, destinationFromHit(hit));
   }
   const hitByCandidate = new Map<string, SearchHit>(fallbackHitByCandidate);
   for (const candidate of allCandidates) {
@@ -859,11 +836,15 @@ async function hydrateSearchGroups(
     }
   }
 
+  const hitFor = (candidate: InternalSearchCandidate) => {
+    const hit = hitByCandidate.get(candidateKey(candidate));
+    if (!hit) throw new Error("Selected search candidate has no hydrated hit");
+    return hit;
+  };
   const result: SearchResultGroup[] = [];
   for (const group of selectedGroups) {
     if (group.kind === "entity") {
-      const primary = hitByCandidate.get(candidateKey(group.candidate));
-      if (!primary) continue;
+      const primary = hitFor(group.candidate);
       result.push({
         kind: "entity",
         key: group.key,
@@ -875,15 +856,14 @@ async function hydrateSearchGroups(
       continue;
     }
     const primary = productById.get(group.productId);
-    const bestMatch = hitByCandidate.get(candidateKey(group.bestCandidate));
-    if (!primary || !bestMatch) {
-      if (bestMatch)
-        result.push({
-          kind: "entity",
-          key: candidateKey(group.bestCandidate),
-          primary: bestMatch,
-          linkedProduct: null,
-        });
+    const bestMatch = hitFor(group.bestCandidate);
+    if (!primary) {
+      result.push({
+        kind: "entity",
+        key: candidateKey(group.bestCandidate),
+        primary: bestMatch,
+        linkedProduct: null,
+      });
       continue;
     }
     const summary = summaryByProduct.get(group.productId);
@@ -897,10 +877,7 @@ async function hydrateSearchGroups(
       locationPaths: summary?.locationPaths ?? [],
       placements: [],
       componentPlacements: [],
-      matchedActivity: group.activityCandidates.flatMap((candidate) => {
-        const hit = hitByCandidate.get(candidateKey(candidate));
-        return hit ? [hit] : [];
-      }),
+      matchedActivity: group.activityCandidates.map(hitFor),
     });
   }
   return result;

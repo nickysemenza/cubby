@@ -152,58 +152,24 @@ export function PhotoGalleryPreview({
   );
 }
 
-/** Quiet always-visible 2-line metadata footer below every photo tile. */
+/** Quiet metadata below a direct photo tile. */
 export function PhotoMetadataFooter({
-  ownerRef,
-  ownerLabel,
   kindLabel,
-  observedAt,
   hasCutout,
   showsVersions,
-  captureDeviceLabel,
-  caption,
 }: {
-  ownerRef?: EntityRef | null;
-  ownerLabel?: string | null;
   kindLabel?: string | null;
-  observedAt?: string | null;
   hasCutout?: boolean;
   showsVersions?: boolean;
-  captureDeviceLabel?: string | null;
-  caption?: string | null;
 }) {
-  const line1Label = ownerLabel || kindLabel || "Direct photo";
-  const line2Parts = showsVersions
-    ? []
-    : [hasCutout ? "Original · Cutout available" : "Original"];
-  if (captureDeviceLabel) line2Parts.push(captureDeviceLabel);
-  else if (caption && caption !== line1Label) line2Parts.push(caption);
-
   return (
     <div className="mt-1.5 space-y-0.5 px-0.5 text-2xs leading-snug">
-      <div className="flex items-center justify-between gap-1.5 truncate text-foreground/90">
-        <span className="min-w-0 truncate font-medium">
-          {ownerRef ? (
-            <RecordPillHost host="strip">
-              <EntityRefLink
-                entity={ownerRef.entityKind}
-                id={ownerRef.entityId}
-                name={line1Label}
-              />
-            </RecordPillHost>
-          ) : (
-            line1Label
-          )}
-        </span>
-        {observedAt ? (
-          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-            {observedAt}
-          </span>
-        ) : null}
+      <div className="truncate font-medium text-foreground/90">
+        {kindLabel || "Direct photo"}
       </div>
-      {line2Parts.length > 0 && (
+      {!showsVersions && (
         <div className="truncate text-2xs text-muted-foreground">
-          {line2Parts.join(" · ")}
+          {hasCutout ? "Original · Cutout available" : "Original"}
         </div>
       )}
     </div>
@@ -316,7 +282,6 @@ function displaySummaryToViewerMetadata(
     ownerRef: image.ownerRef,
     ownerLabel: image.ownerLabel,
     viaRef: image.viaRef,
-    ruleId: image.ruleId ?? undefined,
     observedAt: image.observedAt,
     caption: image.caption,
     captureDeviceLabel: image.captureDeviceLabel,
@@ -541,6 +506,7 @@ export function BorrowedMediaGallery({
         <div className="rounded-md border border-dashed bg-muted/20 px-3 py-2">
           <button
             type="button"
+            aria-expanded={showFallbacks}
             onClick={() => setShowFallbacks((prev) => !prev)}
             className="flex w-full items-center justify-between gap-2 text-xs text-muted-foreground hover:text-foreground"
           >

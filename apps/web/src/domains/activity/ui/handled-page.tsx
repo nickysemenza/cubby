@@ -68,13 +68,13 @@ export function HandledPage({
   const [finding, setFinding] = useState(false);
   const runningSweep = useRunningSweep(!search.sweep);
   const sweep = search.sweep ?? runningSweep;
-  const cubbyOnly =
-    search.status === "automatic" || search.status === "applied_automatically";
+  const cubbyOnly = search.status === "automatic";
   const record = parseRecordParam(search.record);
   const recordCode = record?.code;
   const orders: OrderScope = search.orders ?? "mine";
   const scopedOrders = recordCode ? undefined : orders;
-  const domainKinds = search.domain ? kindsOn(search.domain) : undefined;
+  const kinds = kindsOn(search.domain);
+  const domainKinds = search.domain ? kinds : undefined;
   const pulse = useHouseholdPulse();
   const fresh =
     pulse.data?.data?.handledDigest.items.reduce(
@@ -180,7 +180,7 @@ export function HandledPage({
                 label="Record kind"
                 placeholder="All records"
                 clearable
-                options={kindsOn(search.domain).map((kind) => ({
+                options={kinds.map((kind) => ({
                   value: kind,
                   label: entityRoster[kind].plural,
                 }))}

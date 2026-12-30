@@ -51,11 +51,11 @@ Later evidence firms bookings up where it already lands, with no extra query on 
 
 An `assumed` booking reads its signal from the row alone, with no extra query, and raises at most one card:
 
-| Amount           | Card                                                                                                                                                     |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `$500` and up    | One `world_anomaly` alert (`large_assumed_charge`) with Acknowledge and Dismiss.                                                                         |
-| `$250` to `$500` | One quiet `missing_fact` card naming the fact, the searches tried, `supplier: "member"`, and a payment-app export hint when the row is on a payment app. |
-| Under `$250`     | None; the row books silently.                                                                                                                            |
+| Amount                 | Card                                                                                                                                                     |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$500` and up          | One `world_anomaly` alert (`large_assumed_charge`) with Acknowledge and Dismiss.                                                                         |
+| `$250` to under `$500` | One quiet `missing_fact` card naming the fact, the searches tried, `supplier: "member"`, and a payment-app export hint when the row is on a payment app. |
+| Under `$250`           | None; the row books silently.                                                                                                                            |
 
 The email reconciler uses the same `$250` missing-fact threshold.
 

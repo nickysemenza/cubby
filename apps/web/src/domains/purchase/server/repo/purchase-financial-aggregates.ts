@@ -51,32 +51,53 @@ export const emptyPurchaseFinancialAggregate =
     postedRefundTotal: 0,
   });
 
-/** One grouped scan for every requested purchase's non-void settlement rows. */
-export async function loadPurchaseFinancialAggregates(
+/** Shared grouped selection for direct and hydrated Purchase reads. */
+export function purchaseFinancialAggregateQuery(
   db: Database | DrizzleTransaction,
   purchaseIds: readonly PurchaseId[],
-  scope?: { tenderOwner: LedgerPartyId },
-): Promise<Map<PurchaseId, PurchaseFinancialAggregate>> {
-  if (purchaseIds.length === 0) return new Map();
-
-  const rows = await unwrapDb(db)
+) {
+  // Sum the attributed allocations so a split charge is never counted in full.
+  const client = unwrapDb(db);
+  return client
     .select({
       purchaseId: financialTransactionAllocation.purchaseId,
-      transactionCount: sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId})::int`,
-      postedTransactionCount: sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${financialTransaction.status} = ${postedTransaction})::int`,
-      outstandingTransactionCount: sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${outstandingSettlementSql(financialTransaction.status)})::int`,
-      // Totals sum the ALLOCATION, i.e. this purchase's share. Summing the whole
-      // transaction amount would credit a split charge in full to every purchase
-      // it touched and report a mismatch on all of them.
-      postedTotal: sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}) FILTER (WHERE ${financialTransaction.status} = ${postedTransaction}), 0)::double precision`,
-      brokenAllocation: sql<boolean>`bool_or(${allocationIntegrityDefectSql('"FinancialTransaction"')})`,
-      verifiedPostedTotal: sql<number>`coalesce(sum(${financialTransactionAllocation.amountMinor}) FILTER (WHERE ${verifiedPosting}), 0)::double precision / 100`,
+      transactionCount:
+        sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId})::int`.as(
+          "fin_tx_count",
+        ),
+      postedTransactionCount:
+        sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${financialTransaction.status} = ${postedTransaction})::int`.as(
+          "fin_posted_tx_count",
+        ),
+      outstandingTransactionCount:
+        sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${outstandingSettlementSql(financialTransaction.status)})::int`.as(
+          "fin_outstanding_tx_count",
+        ),
+      postedTotal:
+        sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}) FILTER (WHERE ${financialTransaction.status} = ${postedTransaction}), 0)::double precision`.as(
+          "fin_posted_total",
+        ),
+      brokenAllocation:
+        sql<boolean>`bool_or(${allocationIntegrityDefectSql('"FinancialTransaction"')})`.as(
+          "fin_broken",
+        ),
+      verifiedPostedTotal:
+        sql<number>`coalesce(sum(${financialTransactionAllocation.amountMinor}) FILTER (WHERE ${verifiedPosting}), 0)::double precision / 100`.as(
+          "fin_verified_posted_total",
+        ),
       partialProofTotal: sql<
         number | null
-      >`max(${partialSettlementProofTotalSql(financialTransactionAllocation.id, financialTransactionAllocation.purchaseId, financialTransactionAllocation.amountMinor, financialTransactionAllocation.updatedAt)})
-        FILTER (WHERE ${verifiedPosting})::double precision`,
-      projectedTotal: sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}), 0)::double precision`,
-      postedRefundTotal: sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}) FILTER (WHERE ${sql.raw(postedRefundPredicate('"FinancialTransaction"'))}), 0)::double precision`,
+      >`max(${partialSettlementProofTotalSql(financialTransactionAllocation.id, financialTransactionAllocation.purchaseId, financialTransactionAllocation.amountMinor, financialTransactionAllocation.updatedAt)}) FILTER (WHERE ${verifiedPosting})::double precision`.as(
+        "fin_partial_proof_total",
+      ),
+      projectedTotal:
+        sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}), 0)::double precision`.as(
+          "fin_projected_total",
+        ),
+      postedRefundTotal:
+        sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}) FILTER (WHERE ${sql.raw(postedRefundPredicate('"FinancialTransaction"'))}), 0)::double precision`.as(
+          "fin_posted_refund_total",
+        ),
     })
     .from(financialTransactionAllocation)
     .innerJoin(
@@ -89,7 +110,18 @@ export async function loadPurchaseFinancialAggregates(
         liveSettlementAllocationWhere,
       ),
     )
-    .groupBy(financialTransactionAllocation.purchaseId)
+    .groupBy(financialTransactionAllocation.purchaseId);
+}
+
+/** One grouped scan for every requested purchase's non-void settlement rows. */
+export async function loadPurchaseFinancialAggregates(
+  db: Database | DrizzleTransaction,
+  purchaseIds: readonly PurchaseId[],
+  scope?: { tenderOwner: LedgerPartyId },
+): Promise<Map<PurchaseId, PurchaseFinancialAggregate>> {
+  if (purchaseIds.length === 0) return new Map();
+
+  const rows = await purchaseFinancialAggregateQuery(db, purchaseIds)
     // Removing only the hidden rows would invent mismatches for split
     // payments. Suppress the entire verdict unless every tender is visible.
     .having(
@@ -104,27 +136,8 @@ export async function loadPurchaseFinancialAggregates(
     );
 
   return new Map(
-    rows.flatMap((row) =>
-      row.purchaseId
-        ? [
-            [
-              row.purchaseId,
-              {
-                transactionCount: Number(row.transactionCount),
-                postedTransactionCount: Number(row.postedTransactionCount),
-                outstandingTransactionCount: Number(
-                  row.outstandingTransactionCount,
-                ),
-                postedTotal: Number(row.postedTotal),
-                brokenAllocation: row.brokenAllocation,
-                verifiedPostedTotal: Number(row.verifiedPostedTotal),
-                partialProofTotal: row.partialProofTotal,
-                projectedTotal: Number(row.projectedTotal),
-                postedRefundTotal: Number(row.postedRefundTotal),
-              },
-            ] as const,
-          ]
-        : [],
+    rows.flatMap(({ purchaseId, ...aggregate }) =>
+      purchaseId ? [[purchaseId, aggregate] as const] : [],
     ),
   );
 }

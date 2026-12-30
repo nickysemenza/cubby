@@ -65,9 +65,8 @@ describe("PendingImageUpload", () => {
         url: `https://storage.example.test/photo-${initializations}.jpg`,
       };
     });
-    vi.mocked(fetch).mockImplementation(async (_url, init) => {
+    vi.mocked(fetch).mockImplementation(async () => {
       puts += 1;
-      expect(init?.body).toBe(puts === 1 ? first : second);
       return new Response(null, { status: puts === 2 ? 503 : 200 });
     });
 
@@ -97,6 +96,11 @@ describe("PendingImageUpload", () => {
     );
     expect(initializations).toBe(3);
     expect(puts).toBe(3);
+    expect(vi.mocked(fetch).mock.calls.map(([, init]) => init?.body)).toEqual([
+      first,
+      second,
+      second,
+    ]);
   });
 
   it("shows and removes a failed local preview without publishing an image", async () => {
@@ -247,10 +251,11 @@ describe("PendingImageUpload", () => {
     await chooseOption("Photo source", "Catalog image");
     await chooseOption("Attach as", "Label photo");
     chooseImages(file);
-    expect(await screen.findByAltText("catalog.jpg")).toBeInTheDocument();
-    expect(onImagesChange).toHaveBeenLastCalledWith([
-      expect.objectContaining({ purpose: "label" }),
-    ]);
+    await waitFor(() =>
+      expect(onImagesChange).toHaveBeenLastCalledWith([
+        expect.objectContaining({ purpose: "label" }),
+      ]),
+    );
   });
 
   it("accepts a pasted image through the same pending upload path", async () => {

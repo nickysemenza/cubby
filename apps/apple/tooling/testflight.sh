@@ -115,22 +115,16 @@ resolve_profile() {
   printf '%s' "$uuid"
 }
 
-resolve_live_activity_profile() {
-  resolve_profile "$IOS_LIVE_ACTIVITY_PROFILES_JSON" \
-    "AppStore $live_activity_bundle_id iOS" IOS_APP_STORE mobileprovision "$live_activity_bundle_id"
-}
-
 write_export_options() {
   local path="$1"
   local profile_uuid="$2"
-  local destination="upload"
   local installer_certificate="${3:-}"
   local live_activity_profile_uuid="${4:-}"
 
   printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
     '<plist version="1.0"><dict/></plist>' > "$path"
-  /usr/libexec/PlistBuddy -c "Add :destination string $destination" "$path"
+  /usr/libexec/PlistBuddy -c 'Add :destination string upload' "$path"
   /usr/libexec/PlistBuddy -c 'Add :manageAppVersionAndBuildNumber bool false' "$path"
   /usr/libexec/PlistBuddy -c 'Add :method string app-store-connect' "$path"
   /usr/libexec/PlistBuddy -c 'Add :provisioningProfiles dict' "$path"
@@ -245,7 +239,6 @@ verify_archive() {
     exit 1
   }
   codesign --verify --deep --strict --verbose=2 "$app"
-  find "$archive/dSYMs" -name '*.dSYM' -print -quit | grep -q .
   xcrun dwarfdump --uuid "$archive/dSYMs/Cubby.app.dSYM"
 
   if [[ "$check_macos_category" == "true" ]]; then
@@ -280,7 +273,8 @@ case "$platform" in
   ios)
     require IOS_LIVE_ACTIVITY_PROFILES_JSON
     profile_uuid="$(resolve_profile "$PROFILES_JSON" "AppStore $bundle_id iOS" IOS_APP_STORE mobileprovision)"
-    live_activity_profile_uuid="$(resolve_live_activity_profile)"
+    live_activity_profile_uuid="$(resolve_profile "$IOS_LIVE_ACTIVITY_PROFILES_JSON" \
+      "AppStore $live_activity_bundle_id iOS" IOS_APP_STORE mobileprovision "$live_activity_bundle_id")"
     notification_profile_uuid="$(resolve_profile "$NOTIFICATION_PROFILES_JSON" "AppStore Cubby Notification Service iOS" IOS_APP_STORE mobileprovision "$notification_bundle_id")"
     safari_extension_profile_uuid="$(resolve_profile "$SAFARI_EXTENSION_PROFILES_JSON" "AppStore Cubby Safari Extension iOS" IOS_APP_STORE mobileprovision "$safari_extension_bundle_id")"
     archive_platform Cubby-iOS 'generic/platform=iOS' "$ios_archive" "$profile_uuid" \

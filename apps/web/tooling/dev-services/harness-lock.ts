@@ -9,7 +9,6 @@ interface HarnessLock {
    * waiting on their own parent. Omitted: a lock children never take.
    */
   ownerVariable?: string;
-  /** How long an unrefreshed lock survives its holder; default 10 minutes. */
   staleMs?: number;
 }
 
@@ -31,10 +30,11 @@ export async function holdLock(
   const ownerVariable = lock.ownerVariable;
   const priorOwner = ownerVariable ? process.env[ownerVariable] : undefined;
   if (ownerIsAlive(Number(priorOwner))) return async () => {};
+  const stale = lock.staleMs ?? 10 * 60_000;
   const options = {
     realpath: false,
-    stale: lock.staleMs ?? 10 * 60_000,
-    update: Math.min(10_000, (lock.staleMs ?? 10 * 60_000) / 2),
+    stale,
+    update: Math.min(10_000, stale / 2),
   };
   let releaseLock: () => Promise<void>;
   try {

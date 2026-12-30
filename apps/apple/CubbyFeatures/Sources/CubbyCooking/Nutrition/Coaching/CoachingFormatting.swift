@@ -23,10 +23,6 @@ package enum CoachingRange: Int, CaseIterable, Hashable, Sendable {
     package var label: String {
         "\(rawValue)d"
     }
-
-    package var accessibilityLabel: String {
-        "\(rawValue) days"
-    }
 }
 
 /// Pure formatting and label helpers for adaptive coaching surfaces.
@@ -52,11 +48,7 @@ enum CoachingFormat {
     }
 
     static func velocity(_ kgPerWeek: Double?) -> String {
-        guard let kgPerWeek else { return "—" }
-        let value = BodyWeight.pounds(fromKg: kgPerWeek)
-        let rounded = (value * 100).rounded() / 100
-        let sign = rounded > 0 ? "+" : ""
-        return "\(sign)\(decimal(rounded, fractionDigits: 2)) \(BodyWeight.label)/wk"
+        signedWeightDelta(kgPerWeek, suffix: "/wk")
     }
 
     static func kcal(_ value: Double?) -> String {

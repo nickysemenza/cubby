@@ -161,7 +161,7 @@ function planReconciledExpense(
     economicRole: "vendor" as const,
   };
   assertClassificationPolicies("expense", fields);
-  return { fields, principal };
+  return fields;
 }
 
 export function planReconciliationOutputFingerprint(
@@ -244,8 +244,8 @@ export async function planReconciliationBindings(
     candidate.lines.map(reconciliationFingerprint),
   );
   const sameRoster =
-    (await reconciliationFingerprint(originalKeys)) ===
-    (await reconciliationFingerprint(proposedKeys));
+    originalKeys.length === proposedKeys.length &&
+    originalKeys.every((key, index) => key === proposedKeys[index]);
   // Only line contents establish correspondence. Header/payment edits cannot
   // discard unchanged receipt identifiers; ambiguous reordered lines stay unknown.
   for (const [lineIndex, originalKey] of originalKeys.entries()) {
@@ -320,7 +320,7 @@ export function planReconciliationLine(
           : null,
     };
   }
-  const { fields } = planReconciledExpense(
+  const fields = planReconciledExpense(
     state,
     line,
     existing,
@@ -360,7 +360,6 @@ export function planReconciliationFinal(
   plan: ReconciliationPlan,
   acceptedObservation: typeof sourceOrderObservation.$inferSelect,
   fix: ReconciliationFix,
-  ownerId: ReconciliationState["family"]["root"]["ledgerPartyId"],
 ) {
   return {
     shipment: {
@@ -368,7 +367,7 @@ export function planReconciliationFinal(
       runId: state.observation.runId
         ? runEntityId.parse(state.observation.runId)
         : null,
-      ledgerPartyId: ownerId,
+      ledgerPartyId: state.family.root.ledgerPartyId,
       purchaseId: state.target.id,
       shipments: plan.candidate.shipments ?? [],
     },

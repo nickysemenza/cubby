@@ -89,7 +89,7 @@ extension JSONValue {
     .grouping(.never)
     .precision(.fractionLength(0...6))
 
-    private enum PathStep: Equatable {
+    private enum PathStep {
         case key(String)
         case index(Int)
         case each

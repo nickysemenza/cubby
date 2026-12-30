@@ -44,7 +44,7 @@ struct CubbyApp: App {
         #else
             let serverURL: URL? = nil
         #endif
-        // Before anything else so a crash during model setup is still reported.
+        // Start diagnostics before constructing the app model.
         Diagnostics.start(baseURL: serverURL ?? AppModel.persistedBaseURL)
         #if DEBUG
             let model =

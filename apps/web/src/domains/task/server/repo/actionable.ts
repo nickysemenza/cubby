@@ -1,51 +1,19 @@
 /**
  * `entity_read.list_actionable` — the computed "what can I actually do" read.
  *
- * A live (non-deleted), non-`done` task is blocked when ANY of:
- *   (a) its own status is `blocked` (manual flag)                — kind "manual"
- *   (b) it has an open `taskDependency` edge to a live, non-done
- *       blocker task                                             — kind "task"
- *   (c) its `projectId`, or ANY live ancestor of that project
- *       (walking `parentProjectId` up, arbitrary depth), has an
- *       open `projectDependency` edge to a live, non-done blocker
- *       project                                                  — kind "project"
- *
- * (c) only considers an ancestor's OWN blocked-by edges while that ancestor
- * is itself live and non-done — a `done` intermediate ancestor doesn't
- * propagate its edges (a finished phase can't still be "blocking" its own
- * sub-projects), but the walk continues past it to check further-up
- * ancestors. Reuses `projectsById` (live, non-done) as the membership test
- * for "does this candidate project's own edges count", and the parent map
- * for walking the hierarchy.
- *
- * Actionable = live, status in {not_started, in_progress, later}, zero
- * blocked reasons — partitioned into `next` (not_started/in_progress) and
- * `later` (later) rather than one array with an `isLater` flag, since
- * Next/Later render as distinct UI sections. Every blocked reason
- * (task/project kind) carries a transitive "why" chain: starting at the
- * nearest blocker, follow the FIRST open edge at each hop (one
- * representative path, not all paths), switching from task nodes to project
- * nodes when a task's own blockage comes from its project's (or an ancestor
- * project's) edge — the chain itself never includes the ancestor hops, only
- * the blocker side. Depth-capped and cycle-guarded (cross-pair cycles are
- * possible even though a single entity can't be blocked by itself — see
- * `replaceDependencyEdges`'s SELF_DEPENDENCY guard).
- *
- * Ordering: `next` sorts overdue-first (effective due date `dueEndDate ??
- * dueDate` before today), then effective due date ascending (nulls last),
- * then `in_progress` before `not_started`, then name ascending. `later`
- * sorts by due date ascending (nulls last, using the plain `dueDate` — a
- * someday item's range is less meaningful than a committed task's), then
- * `updatedAt` descending. `blocked` sorts by effective due date ascending
- * (nulls last), then name ascending.
- *
- * The graph reads follow outgoing live blocker edges from the matching
- * tasks and their effective projects. The full Task read hydrates only
- * matches for presentation.
+ * Partitions open, top-level tasks into:
+ *   - `next`: unblocked `not_started` / `in_progress` tasks
+ *   - `later`: unblocked `later` tasks
+ *   - `blocked`: tasks with one or more blocked reasons (manual status, open
+ *     task dependencies, or open dependencies on the task's effective project
+ *     or its non-done live ancestors — see `actionability.ts` for bounded graph
+ *     traversal and why-chain construction)
  *
  * Subtask rows (`parentTaskId` set) are excluded from both `actionable` and
  * `blocked` — a checklist item is represented via its parent, not
- * independently. A why-chain can walk through one if an edge points at it.
+ * independently, though a why-chain can walk through one if an edge targets it.
+ * The graph read follows outgoing live blocker edges from matching tasks and
+ * their effective projects, and the full Task read hydrates only matches.
  */
 import type { TaskFilters } from "@cubby/schemas/project";
 import {
@@ -55,7 +23,6 @@ import {
   rawTaskOut,
 } from "@cubby/schemas/work-raw-read";
 
-import { householdLocalDate } from "~/lib/household-date";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
 import type { Database } from "~/server/db";
 import { listAll } from "~/server/generic/list/repo/list-all";
@@ -64,20 +31,12 @@ import { loadTaskDependencyGraph } from "./actionability";
 import { taskScaffold } from "./lookup";
 
 /**
- * `next` order: overdue (effective due date before `today`) first, then
- * effective due date ascending (nulls last), then `in_progress` before
- * `not_started`, then name ascending.
+ * `next` order: effective due date ascending (nulls last, which places overdue
+ * dates first), then `in_progress` before `not_started`, then name ascending.
  */
-function compareNext(
-  a: RawActionableTaskOut,
-  b: RawActionableTaskOut,
-  today: string,
-): number {
+function compareNext(a: RawActionableTaskOut, b: RawActionableTaskOut): number {
   const aDue = effectiveTaskDueDate(a);
   const bDue = effectiveTaskDueDate(b);
-  const aOverdue = aDue != null && aDue < today;
-  const bOverdue = bDue != null && bDue < today;
-  if (aOverdue !== bOverdue) return aOverdue ? -1 : 1;
   if (aDue !== bDue) {
     if (aDue == null) return 1;
     if (bDue == null) return -1;
@@ -157,7 +116,6 @@ export async function listActionableTasks(
   const next: RawActionableTaskOut[] = [];
   const later: RawActionableTaskOut[] = [];
   const blocked: RawBlockedTaskOut[] = [];
-  const today = householdLocalDate();
 
   for (const row of tasks) {
     // Checklist items are represented via their parent, not surfaced as
@@ -180,7 +138,7 @@ export async function listActionableTasks(
     }
   }
 
-  next.sort((a, b) => compareNext(a, b, today));
+  next.sort(compareNext);
   later.sort(compareLater);
   blocked.sort(compareBlocked);
 

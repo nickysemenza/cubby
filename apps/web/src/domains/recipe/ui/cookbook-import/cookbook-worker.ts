@@ -57,10 +57,6 @@ type CommandPayloadMap = {
 };
 
 /**
- * Main-thread client for `cookbook.worker.ts`. Owns one Dedicated Web Worker
- * holding one opened EPUB or text-layer PDF cookbook handle off the UI thread.
- */
-/**
  * Strip explicit `undefined` own-properties before posting an RPC reply to the
  * cookbook worker so `serde_wasm_bindgen` sees omitted fields rather than
  * `key: undefined` entries (without a `JSON.stringify`/`JSON.parse` round-trip).
@@ -85,6 +81,7 @@ const stripUndefined = <T>(value: T): T => {
   return value;
 };
 
+/** Owns the dedicated worker holding one opened EPUB or text-layer PDF cookbook. */
 export class CookbookExtractionWorker {
   private readonly worker: CookbookWorkerPort;
   private sequence = 0;
@@ -200,7 +197,16 @@ export class CookbookExtractionWorker {
         },
         reject,
       });
-      this.worker.postMessage({ id, op, ...payload });
+      try {
+        this.worker.postMessage({ id, op, ...payload });
+      } catch (error) {
+        this.pending.delete(id);
+        reject(
+          error instanceof Error
+            ? error
+            : new Error(String(error), { cause: error }),
+        );
+      }
     });
   }
 

@@ -103,7 +103,7 @@ const entries: EntryRecord[] = [
 
 describe("projectConversation", () => {
   it.each([false, true])(
-    "shows failed model diagnostics without credentials (live=%s)",
+    "projects raw failed model diagnostics (live=%s)",
     (live) => {
       const failure: AssistantMessage = {
         role: "assistant",
@@ -177,7 +177,7 @@ describe("projectConversation", () => {
   });
 
   it("shows queue events as signal rows and member text as user rows", () => {
-    const [signal, , member] = projected.messages.map((message) => message);
+    const [signal, , member] = projected.messages;
     if (!signal || !member) throw new Error("expected three rows");
     expect(signal.role).toBe("signal");
     expect(signal.signal).toEqual({
@@ -215,6 +215,7 @@ describe("projectConversation", () => {
       state: "output-error",
       errorText: "Order link expired.",
     });
+    expect(view.messages[1]?.parts[1]).not.toHaveProperty("output");
   });
 
   it.each([
@@ -270,8 +271,7 @@ describe("projectConversation", () => {
     expect(assistant.parts[0]).toEqual({
       type: "reasoning",
       text: "Claim work first.",
-      startedAt: "2026-10-04T10:00:00.000Z",
-      durationMs: 1_000,
+      startedAt: "2026-10-04T10:00:01.000Z",
     });
     expect(assistant.parts[1]).toMatchObject({
       type: "tool",
@@ -321,6 +321,22 @@ describe("projectConversation", () => {
                     operationId: "op-ref",
                   },
                 },
+                {
+                  type: "toolCall",
+                  id: "call-other",
+                  name: "mcp__cubby__entity_read",
+                  arguments: {
+                    operationId: "op-ref-10",
+                    note: "op-text",
+                    order: { operationId: "op-shared" },
+                  },
+                },
+                {
+                  type: "toolCall",
+                  id: "call-third",
+                  name: "mcp__cubby__entity_read",
+                  arguments: { operationId: "op-shared" },
+                },
               ],
             },
           ],
@@ -350,7 +366,9 @@ describe("projectConversation", () => {
         },
       ],
       running: true,
-      settlements: [{ operationId: "op-ref", outcome: "done" }],
+      settlements: ["op-ref", "op-ref-1", "op-text", "op-shared"].map(
+        (operationId) => ({ operationId, outcome: "done" }),
+      ),
       contextCalls: new Map(),
     });
     expect(agentConversationSchema.parse(withRefs)).toEqual(withRefs);
@@ -359,7 +377,12 @@ describe("projectConversation", () => {
       { entity: "product", id: "PRD-3M8Q", label: "Synthetic Filter" },
       { entity: "purchase", id: "PUR-4K7M" },
     ]);
-    expect(withRefs.settlements[0]?.toolCallId).toBe("call-ref");
+    expect(withRefs.settlements.map(({ toolCallId }) => toolCallId)).toEqual([
+      "call-ref",
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 });
 

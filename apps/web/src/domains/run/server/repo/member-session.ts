@@ -2,7 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { workQueueGapViews } from "@cubby/schemas/work-queue";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
@@ -27,6 +27,22 @@ import { queueRunSummary } from "./run-summary-job";
 const KIND = "member_session_assignment";
 const operationId = (id: string) => `member-session:${id}`;
 
+const memberSessionWhere = (actor: ActorContext, key: SQL) =>
+  and(
+    key,
+    actor.runId ? eq(run.id, actor.runId) : undefined,
+    eq(run.purpose, "member_session"),
+    eq(run.actorUserId, actor.userId),
+    isNull(run.retiredAt),
+    notDeleted(run),
+  );
+
+const unavailableMemberSessionError = () =>
+  createAppError(
+    "MACHINERY_DECISION_NOT_OFFERED",
+    "This Member session is not available to this member.",
+  );
+
 /** Verify an optional batch-provenance Member session Run belongs to this member. */
 export async function verifyMemberSessionRun(
   db: Database,
@@ -36,22 +52,9 @@ export async function verifyMemberSessionRun(
   const [session] = await getDb(db)
     .select({ startedAt: run.startedAt, createdAt: run.createdAt })
     .from(run)
-    .where(
-      and(
-        eq(run.id, runId),
-        actor.runId ? eq(run.id, actor.runId) : undefined,
-        eq(run.purpose, "member_session"),
-        eq(run.actorUserId, actor.userId),
-        isNull(run.retiredAt),
-        notDeleted(run),
-      ),
-    )
+    .where(memberSessionWhere(actor, eq(run.id, runId)))
     .limit(1);
-  if (!session)
-    throw createAppError(
-      "MACHINERY_DECISION_NOT_OFFERED",
-      "This Member session is not available to this member.",
-    );
+  if (!session) throw unavailableMemberSessionError();
   return session.startedAt ?? session.createdAt;
 }
 
@@ -262,28 +265,14 @@ export async function readMemberSession(
   const [session] = await q
     .select({ id: run.id, shortcode: run.shortcode, status: run.status })
     .from(run)
-    .where(
-      and(
-        eq(run.shortcode, code),
-        actor.runId ? eq(run.id, actor.runId) : undefined,
-        eq(run.purpose, "member_session"),
-        eq(run.actorUserId, actor.userId),
-        isNull(run.retiredAt),
-        notDeleted(run),
-      ),
-    );
-  if (!session)
-    throw createAppError(
-      "MACHINERY_DECISION_NOT_OFFERED",
-      "This Member session is not available to this member.",
-    );
+    .where(memberSessionWhere(actor, eq(run.shortcode, code)));
+  if (!session) throw unavailableMemberSessionError();
   const rows = await q
     .select({
       result: runOperation.result,
       state: runOperation.state,
     })
     .from(runOperation)
-    .innerJoin(run, eq(run.id, runOperation.runId))
     .where(
       and(eq(runOperation.runId, session.id), eq(runOperation.kind, KIND)),
     );

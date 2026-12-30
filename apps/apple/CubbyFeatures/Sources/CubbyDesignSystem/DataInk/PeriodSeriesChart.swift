@@ -26,12 +26,10 @@ nonisolated package struct PeriodPoint: Identifiable, Hashable, Sendable {
 nonisolated package struct PeriodReference: Hashable, Sendable {
     package let label: String
     package let value: Double
-    package let valueText: String
 
-    package nonisolated init(label: String, value: Double, valueText: String) {
+    package nonisolated init(label: String, value: Double) {
         self.label = label
         self.value = value
-        self.valueText = valueText
     }
 }
 

@@ -7,32 +7,17 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { AuditProvenance as KernelAuditProvenance } from "@cubby/schemas/field-provenance";
 
-type ApplyScope = { kind: string; key: string };
-
 const kernelApply = new AsyncLocalStorage<{
   provenance: KernelAuditProvenance | null;
   records?: ReadonlyMap<string, KernelAuditProvenance>;
-  scopes: readonly ApplyScope[];
 }>();
 
-/**
- * `scopes` are the scopes being applied; a nested apply keeps the outer ones,
- * so a delete policy or repoint inside an apply never dirties them.
- */
+/** Runs `work` with active kernel-apply audit provenance. */
 export const withKernelApply = <T>(
   provenance: KernelAuditProvenance | null,
   work: () => Promise<T>,
   records?: ReadonlyMap<string, KernelAuditProvenance>,
-  scopes?: readonly ApplyScope[],
-): Promise<T> =>
-  kernelApply.run(
-    {
-      provenance,
-      records,
-      scopes: scopes ?? kernelApply.getStore()?.scopes ?? [],
-    },
-    work,
-  );
+): Promise<T> => kernelApply.run({ provenance, records }, work);
 
 /** The running apply's provenance, for the audit rows it writes. */
 export const kernelApplyProvenance = (entity?: string, id?: string) => {

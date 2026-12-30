@@ -28,14 +28,12 @@ export async function withSearchDeadline<T>(
   try {
     const aborted = new Promise<never>((_resolve, reject) => {
       onAbort = () => reject(abortReason(combined));
-      if (combined.aborted) onAbort();
-      else combined.addEventListener("abort", onAbort, { once: true });
+      combined.addEventListener("abort", onAbort, { once: true });
       timer = setTimeout(
         () => controller.abort(new SearchDeadlineError()),
         SEARCH_LANE_DEADLINE_MS,
       );
     });
-    combined.throwIfAborted();
     return await Promise.race([run(combined), aborted]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);

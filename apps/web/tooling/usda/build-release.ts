@@ -14,7 +14,7 @@ import {
   type ReleaseManifest,
 } from "../../src/domains/usda-release/release";
 import { holdLock } from "../dev-services/harness-lock";
-import { assembleFood } from "./assemble";
+import { assembleFood, stagedFood, stagedNutrient } from "./assemble";
 import { stageRelease } from "./staging";
 
 const FOODS_PER_SHARD = 2000;
@@ -38,28 +38,6 @@ export interface BuildReleaseResult {
   /** UTF-8 byte length of every line, newline included, in emit order. */
   lineBytes: Uint32Array;
 }
-
-const stagedFood = z.object({
-  fdc_id: z.number().int(),
-  data_type: z.string(),
-  description: z.string(),
-  gtin_upc: z.string().nullable(),
-  brand_owner: z.string().nullable(),
-  brand_name: z.string().nullable(),
-  branded_food_category: z.string().nullable(),
-  ingredients: z.string().nullable(),
-  serving_size: z.number().nullable(),
-  serving_size_unit: z.string().nullable(),
-  household_serving_fulltext: z.string().nullable(),
-  ndb_number: z.number().int().nullable(),
-});
-
-const stagedNutrient = z.object({
-  amount: z.number(),
-  name: z.string(),
-  unit: z.string(),
-  nutrient_nbr: z.string().nullable(),
-});
 
 async function withReleaseLock(target: string, action: () => void) {
   const release = await holdLock({

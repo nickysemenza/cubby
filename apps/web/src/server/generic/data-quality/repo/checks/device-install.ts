@@ -12,7 +12,6 @@ const host = related(
 );
 const load = qualityRecords("deviceInstall", deviceInstall, {
   active: host.exists(),
-  hardware: host.where((d) => sql`${d.productId} IS NOT NULL`).exists(),
   appVersion: deviceInstall.appVersion,
 });
 const DEVICE_INSTALL_QUALITY_RULES_VERSION = 1;

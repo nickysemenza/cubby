@@ -227,110 +227,73 @@ struct EntityRowTests {
     /// provenance. This must remain one flattened wire object: a closed `allOf` image schema
     /// rejects the otherwise valid `purpose` key in generated Swift decoding.
     @Test func productImageAttachmentDecodesSourceAndPurposeTogether() throws {
+        func imageAttachment(
+            id: String, key: String, filename: String, size: Double, url: String,
+            source: String, sourcePageUrl: JSONValue = .null, sourceAssetUrl: JSONValue = .null,
+            sourceName: JSONValue = .null, purpose: String
+        ) -> JSONValue {
+            [
+                "id": .string(id),
+                "fields": [
+                    "url": FieldEnvelopeFixture.envelope(
+                        result: FieldEnvelopeFixture.live(
+                            FieldEnvelopeFixture.decision(.string(url), provenance: ["kind": "computed"]))),
+                    "representations": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
+                    "capturedByName": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
+                    "sightings": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
+                    "provenanceEvidenceLabel": FieldEnvelopeFixture.envelope(
+                        result: FieldEnvelopeFixture.missing),
+                ],
+                "key": .string(key),
+                "filename": .string(filename),
+                "size": .number(size),
+                "contentType": "image/jpeg",
+                "status": "UPLOADED",
+                "source": .string(source),
+                "sourcePageUrl": sourcePageUrl,
+                "sourceAssetUrl": sourceAssetUrl,
+                "sourceName": sourceName,
+                "useOriginal": true,
+                "captureAttribution": "none",
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z",
+                "width": .null,
+                "height": .null,
+                "detectedContentType": .null,
+                "sha256": .null,
+                "renderStatus": .null,
+                "storageStatus": .null,
+                "verifiedAt": .null,
+                "capturedAt": .null,
+                "capturedAtOffsetMinutes": .null,
+                "captureLocation": .null,
+                "capturePlaceName": .null,
+                "captureDeviceLabel": .null,
+                "capturedByPartyId": .null,
+                "provenanceEvidence": .null,
+                "sourceEvidence": .null,
+                "purpose": .string(purpose),
+            ]
+        }
+
         var payload = try #require(
             Fixtures.decode(JSONValue.self, from: "product-get.json").objectValue)
-        payload["images"] = [
-            [
-                "id": "IMG-2345",
-                "fields": [
-                    "url": FieldEnvelopeFixture.envelope(
-                        result: FieldEnvelopeFixture.live(
-                            FieldEnvelopeFixture.decision(
-                                "https://images.example/catalog.jpg", provenance: ["kind": "computed"]))),
-                    "representations": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
-                    "capturedByName": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
-                    "sightings": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
-                    "provenanceEvidenceLabel": FieldEnvelopeFixture.envelope(
-                        result: FieldEnvelopeFixture.missing),
-                ],
-                "key": "products/catalog.jpg",
-                "filename": "catalog.jpg",
-                "size": 123,
-                "contentType": "image/jpeg",
-                "status": "UPLOADED",
-                "source": "catalog",
-                "sourcePageUrl": "https://catalog.example/products/sample",
-                "sourceAssetUrl": "https://catalog.example/images/sample.jpg",
-                "sourceName": "Example Catalog",
-                "useOriginal": true,
-                "captureAttribution": "none",
-                "createdAt": "2026-01-01T00:00:00.000Z",
-                "updatedAt": "2026-01-01T00:00:00.000Z",
-                "width": .null,
-                "height": .null,
-                "detectedContentType": .null,
-                "sha256": .null,
-                "renderStatus": .null,
-                "storageStatus": .null,
-                "verifiedAt": .null,
-                "capturedAt": .null,
-                "capturedAtOffsetMinutes": .null,
-                "captureLocation": .null,
-                "capturePlaceName": .null,
-                "captureDeviceLabel": .null,
-                "capturedByPartyId": .null,
-                "provenanceEvidence": .null,
-                "sourceEvidence": .null,
-                "purpose": "item",
-            ],
-            [
-                "id": "IMG-2346",
-                "fields": [
-                    "url": FieldEnvelopeFixture.envelope(
-                        result: FieldEnvelopeFixture.live(
-                            FieldEnvelopeFixture.decision(
-                                "https://images.example/dustbag.jpg", provenance: ["kind": "computed"]))),
-                    "representations": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
-                    "capturedByName": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
-                    "sightings": FieldEnvelopeFixture.envelope(result: FieldEnvelopeFixture.missing),
-                    "provenanceEvidenceLabel": FieldEnvelopeFixture.envelope(
-                        result: FieldEnvelopeFixture.missing),
-                ],
-                "key": "products/dustbag.jpg",
-                "filename": "dustbag.jpg",
-                "size": 124,
-                "contentType": "image/jpeg",
-                "status": "UPLOADED",
-                "source": "own",
-                "sourcePageUrl": .null,
-                "sourceAssetUrl": .null,
-                "sourceName": .null,
-                "useOriginal": true,
-                "captureAttribution": "none",
-                "createdAt": "2026-01-01T00:00:00.000Z",
-                "updatedAt": "2026-01-01T00:00:00.000Z",
-                "width": .null,
-                "height": .null,
-                "detectedContentType": .null,
-                "sha256": .null,
-                "renderStatus": .null,
-                "storageStatus": .null,
-                "verifiedAt": .null,
-                "capturedAt": .null,
-                "capturedAtOffsetMinutes": .null,
-                "captureLocation": .null,
-                "capturePlaceName": .null,
-                "captureDeviceLabel": .null,
-                "capturedByPartyId": .null,
-                "provenanceEvidence": .null,
-                "sourceEvidence": .null,
-                "purpose": "packaging",
-            ],
+        let imageItems: [JSONValue] = [
+            imageAttachment(
+                id: "IMG-2345", key: "products/catalog.jpg", filename: "catalog.jpg", size: 123,
+                url: "https://images.example/catalog.jpg", source: "catalog",
+                sourcePageUrl: "https://catalog.example/products/sample",
+                sourceAssetUrl: "https://catalog.example/images/sample.jpg",
+                sourceName: "Example Catalog", purpose: "item"),
+            imageAttachment(
+                id: "IMG-2346", key: "products/dustbag.jpg", filename: "dustbag.jpg", size: 124,
+                url: "https://images.example/dustbag.jpg", source: "own", purpose: "packaging"),
         ]
 
         var fields = try #require(payload["fields"]?.objectValue)
-        fields["images"] = [
-            "current": ["assignment": .null, "controls": ["kind": "readonly", "reason": "computed"]],
-            "result": [
-                "kind": "live",
-                "decision": [
-                    "outcome": [
-                        "kind": "value", "value": payload.removeValue(forKey: "images") ?? .array([]),
-                    ],
-                    "provenance": ["kind": "computed"],
-                ],
-            ],
-        ]
+        fields["images"] = FieldEnvelopeFixture.envelope(
+            result: FieldEnvelopeFixture.live(
+                FieldEnvelopeFixture.decision(.array(imageItems), provenance: ["kind": "computed"])))
         payload["fields"] = .object(fields)
         let row = try #require(product.row(from: .object(payload)))
         let detail = try row.decode(ProductDetail.self)

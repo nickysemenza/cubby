@@ -44,9 +44,9 @@ async function buildEntityRecordsQuery(
   input: EntityRecordsInput,
 ): Promise<SQL> {
   // Named records visit only the payload tables their prefixes name.
-  const idKinds = input.ids
-    ? new Set(input.ids.map((id) => parseShortcode(id)?.type))
-    : undefined;
+  const parsedIds = input.ids?.map(parseShortcode).filter((id) => id !== null);
+  const idKinds = parsedIds && new Set(parsedIds.map((id) => id.type));
+  const shortcodes = parsedIds?.map((id) => id.shortcode);
   const kinds = includeExcludeValues(
     shortcodeEntities,
     input.kinds,
@@ -91,8 +91,7 @@ async function buildEntityRecordsQuery(
       ] as const) {
         (needed ? early : late).push(sql`, ${field}`);
       }
-      if (late.length)
-        pageBranches.push(sql`
+      pageBranches.push(sql`
         SELECT page.* ${sql.join(late, sql``)}
         FROM page JOIN ${payload} ON ${id} = page."dbId"::uuid
         WHERE page.kind = ${kind}
@@ -104,7 +103,7 @@ async function buildEntityRecordsQuery(
       FROM "Entity" identity JOIN ${payload} ON ${id} = identity.id
       WHERE identity.kind = ${kind} AND ${notDeleted("identity")}
         AND identity."mergedIntoId" IS NULL AND ${notDeleted(SHORTCODE_TABLE[kind])}
-        ${input.ids ? sql`AND identity.shortcode = ANY(${textArrayParam(input.ids)})` : sql``}
+        ${shortcodes ? sql`AND identity.shortcode = ANY(${textArrayParam(shortcodes)})` : sql``}
     `;
     }),
   );
@@ -142,7 +141,7 @@ async function buildEntityRecordsQuery(
       SELECT * FROM filtered ORDER BY ${order} ${direction} NULLS LAST, id ASC
       LIMIT ${input.pageSize} OFFSET ${(input.page - 1) * input.pageSize}
     ),
-    enriched AS (${pageBranches.length ? sql.join(pageBranches, sql` UNION ALL `) : sql`SELECT * FROM page`})
+    enriched AS (${sql.join(pageBranches, sql` UNION ALL `)})
     SELECT (SELECT count(*)::int FROM filtered) AS "totalCount",
       COALESCE((SELECT json_agg(enriched ORDER BY ${order} ${direction} NULLS LAST, id ASC) FROM enriched), '[]'::json) AS items
   `;

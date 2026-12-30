@@ -12,6 +12,7 @@ import {
   vi,
 } from "vite-plus/test";
 
+import { updateProject } from "~/domains/project/server/repo/crud";
 import { reorderTasks, updateTask } from "~/domains/task/server/repo/crud";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -20,6 +21,8 @@ import { task } from "~/server/db/schema";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 
+import { loadTaskDependencyGraph } from "./actionability";
+import { openTaskBlockingCtes } from "./blocking-sql";
 import { taskSearch } from "./search-read-task";
 
 let backgroundQueue: ReturnType<typeof captureBackgroundQueue>;
@@ -104,6 +107,78 @@ describe("task repository — concurrent writes", () => {
 
 describe("task repository — subtasks (parentTaskId)", () => {
   const ctx = withTestDb();
+
+  it("uses inherited projects for SQL blocking and continues a task why-chain through project ancestors", async () => {
+    const { output: ancestor } = await createRepoEntity(ctx, "project", {
+      name: "Synthetic ancestor",
+      defaultTrade: "other",
+    });
+    const { output: project } = await createRepoEntity(ctx, "project", {
+      name: "Synthetic project",
+      parentProjectId: ancestor.id,
+      defaultTrade: "other",
+    });
+    const { output: blocker } = await createRepoEntity(ctx, "project", {
+      name: "Synthetic blocking project",
+      defaultTrade: "other",
+    });
+    await updateProject(
+      ctx.db,
+      ancestor.id,
+      { blockedByIds: [blocker.id] },
+      ctx.actor,
+    );
+    const { output: parent } = await createRepoEntity(ctx, "task", {
+      name: "Synthetic parent",
+      projectId: project.id,
+    });
+    const { output: child } = await createRepoEntity(ctx, "task", {
+      name: "Synthetic child",
+      parentTaskId: parent.id,
+    });
+    const { output: dependent } = await createRepoEntity(ctx, "task", {
+      name: "Synthetic dependent",
+      trade: "other",
+    });
+    await updateTask(
+      ctx.db,
+      dependent.id,
+      { blockedByIds: [child.id] },
+      ctx.actor,
+    );
+
+    const { rows } = await repositoryQueries(ctx.db).execute<{
+      shortcode: string;
+    }>(sql`
+      ${openTaskBlockingCtes}
+      SELECT t."shortcode" FROM blocked_tasks bt
+      JOIN "Task" t ON t."id" = bt."id"
+      WHERE t."shortcode" = ${child.id}
+    `);
+    expect(rows).toEqual([{ shortcode: child.id }]);
+
+    const graph = await loadTaskDependencyGraph(ctx.db, [dependent.id]);
+    const target = graph.tasks.find((row) => row.shortcode === dependent.id);
+    expect(target).toBeDefined();
+    expect(
+      graph.blockedReasonsFor(target!)[0]?.chain.map((node) => node.id),
+    ).toEqual([child.id, blocker.id]);
+
+    await updateProject(
+      ctx.db,
+      project.id,
+      { blockedByIds: [blocker.id] },
+      ctx.actor,
+    );
+    const updatedGraph = await loadTaskDependencyGraph(ctx.db, [child.id]);
+    const updatedChild = updatedGraph.tasks.find(
+      (row) => row.shortcode === child.id,
+    );
+    expect(updatedChild).toBeDefined();
+    expect(updatedGraph.blockedReasonsFor(updatedChild!)).toMatchObject([
+      { kind: "project", chain: [{ id: blocker.id }] },
+    ]);
+  });
 
   it("rejects a parent that is itself a subtask — only one level of nesting", async () => {
     const { output: grandparent } = await createRepoEntity(ctx, "task", {

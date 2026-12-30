@@ -1,4 +1,5 @@
 import {
+  imageId,
   parseEntityId,
   type ImageId,
   type ImageShortcode,
@@ -43,13 +44,16 @@ export async function loadImagesForVisualLookup(
   const unique = [...new Set(shortcodes)];
   if (!unique.length) return [];
   const rows = await unwrapDb(db)
-    .select({ id: image.id, sha256: image.sha256 })
+    .select({ id: image.id, shortcode: image.shortcode, sha256: image.sha256 })
     .from(image)
     .where(and(inArray(image.shortcode, unique), notDeleted(image)));
-  return rows.map((row) => ({
-    id: parseEntityId("image", row.id),
-    sha256: row.sha256,
-  }));
+  const byShortcode = new Map(rows.map((row) => [row.shortcode, row]));
+  return unique.flatMap((shortcode) => {
+    const row = byShortcode.get(shortcode);
+    return row
+      ? [{ id: parseEntityId("image", row.id), sha256: row.sha256 }]
+      : [];
+  });
 }
 
 const MAX_PHOTO_EMBED_ATTEMPTS = 3;
@@ -106,16 +110,18 @@ export async function selectPendingPhotoEmbeddingBatch(
  */
 export async function recordPhotoEmbeddingFailures(
   db: Database | DrizzleTransaction,
-  ids: readonly ImageId[],
-): Promise<void> {
-  if (!ids.length) return;
-  await unwrapDb(db).execute(sql`
-    UPDATE "Image"
-    SET "photoEmbedAttempts" = "photoEmbedAttempts" + 1,
+  entries: readonly { id: ImageId; sha256: string }[],
+): Promise<number> {
+  if (!entries.length) return 0;
+  const updated = await unwrapDb(db).execute<{ id: string }>(sql`
+    UPDATE "Image" i
+    SET "photoEmbedAttempts" = i."photoEmbedAttempts" + 1,
         "photoEmbedFailedAt" = now()
-    WHERE id = ANY(${uuidArrayParam(ids)})
-      AND ${notDeleted("Image")}
+    FROM jsonb_to_recordset(${JSON.stringify(entries)}::jsonb) AS input(id uuid, sha256 text)
+    WHERE i.id = input.id AND i.sha256 = input.sha256 AND ${notDeleted("i")}
+    RETURNING i.id::text AS id
   `);
+  return updated.rows.length;
 }
 
 /**
@@ -179,6 +185,15 @@ export interface VisualProductMatch {
   similarity: number;
 }
 
+const liveIndexedPhoto = () =>
+  and(
+    notDeleted(image),
+    eq(image.status, "UPLOADED"),
+    isNotNull(image.photoVectorHash),
+    ne(image.contentType, "application/pdf"),
+    or(isNull(image.storageStatus), ne(image.storageStatus, "missing")),
+  );
+
 /**
  * Resolve `photo:<imageId>` Vectorize matches to live owning Products in Postgres.
  * Excludes self-matches by image ID and content `sha256`, ignores soft-deleted
@@ -195,7 +210,7 @@ export async function resolveVisualProductMatches(
   },
 ): Promise<VisualProductMatch[]> {
   const minSimilarity = options?.minSimilarity ?? 0.55;
-  const scoreByImageId = new Map<string, number>();
+  const scoreByImageId = new Map<ImageId, number>();
   for (const match of matches) {
     if (match.similarity < minSimilarity) continue;
     const imageId = parsePhotoVectorId(match.id);
@@ -205,9 +220,7 @@ export async function resolveVisualProductMatches(
       scoreByImageId.set(imageId, match.similarity);
     }
   }
-  const imageIds = [...scoreByImageId.keys()].map((id) =>
-    parseEntityId("image", id),
-  );
+  const imageIds = [...scoreByImageId.keys()];
   if (!imageIds.length) return [];
 
   const excludeImageIds = new Set<string>(options?.excludeImageIds ?? []);
@@ -235,26 +248,23 @@ export async function resolveVisualProductMatches(
       product,
       and(eq(product.id, entityAttachment.entityId), notDeleted(product)),
     )
-    .where(
-      and(
-        inArray(image.id, imageIds),
-        notDeleted(image),
-        eq(image.status, "UPLOADED"),
-        ne(image.contentType, "application/pdf"),
-      ),
-    );
+    .where(and(inArray(image.id, imageIds), liveIndexedPhoto()));
 
   const bestByProduct = new Map<ProductId, VisualProductMatch>();
   for (const row of rows) {
     if (excludeImageIds.has(row.imageId)) continue;
     if (row.sha256 && excludeHashes.has(row.sha256)) continue;
-    const similarity = scoreByImageId.get(row.imageId);
+    const matchedImageId = imageId.parse(row.imageId);
+    const similarity = scoreByImageId.get(matchedImageId);
     if (similarity === undefined) continue;
     const productId = parseEntityId("product", row.productId);
-    const imageId = parseEntityId("image", row.imageId);
     const existing = bestByProduct.get(productId);
     if (!existing || similarity > existing.similarity) {
-      bestByProduct.set(productId, { productId, imageId, similarity });
+      bestByProduct.set(productId, {
+        productId,
+        imageId: matchedImageId,
+        similarity,
+      });
     }
   }
 
@@ -270,9 +280,7 @@ export async function readMatchedPhotos(
 ) {
   const ranked = matches.flatMap((match) => {
     const id = parsePhotoVectorId(match.id);
-    return id
-      ? [{ id: parseEntityId("image", id), similarity: match.similarity }]
-      : [];
+    return id ? [{ id, similarity: match.similarity }] : [];
   });
   if (!ranked.length) return [];
   const rows = await unwrapDb(db)
@@ -289,11 +297,7 @@ export async function readMatchedPhotos(
           image.id,
           ranked.map((match) => match.id),
         ),
-        notDeleted(image),
-        eq(image.status, "UPLOADED"),
-        isNotNull(image.photoVectorHash),
-        ne(image.contentType, "application/pdf"),
-        or(isNull(image.storageStatus), ne(image.storageStatus, "missing")),
+        liveIndexedPhoto(),
       ),
     );
   const byId = new Map(rows.map((row) => [row.id, row]));

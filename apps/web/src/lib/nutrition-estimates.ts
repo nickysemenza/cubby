@@ -53,12 +53,12 @@ export const fromNamedEstimates = (
   );
 };
 
-const toWTotals = (totals: StoredNutritionTotals): WNutritionTotals => ({
+export const toWTotals = (totals: StoredNutritionTotals): WNutritionTotals => ({
   cost: totals.cost,
   nutrition: toNamedEstimates(totals.nutrition),
 });
 
-const fromWTotals = (
+export const fromWTotals = (
   totals: WNutritionTotals,
   missingReason: "no_data" | "empty" = "no_data",
 ): NutritionTotals =>
@@ -110,10 +110,11 @@ export const aggregateTotals = (
   ...(entries.some((entry) => entry.stale) ? { stale: true } : {}),
 });
 
-type PendingTotalsReason = "totals_missing" | "totals_stale";
-
-const pendingTotals = (reason: PendingTotalsReason): NutritionTotals => {
-  const estimate = { status: "pending" as const, reason };
+const pendingMissingTotals = (): NutritionTotals => {
+  const estimate = {
+    status: "pending" as const,
+    reason: "totals_missing" as const,
+  };
   return withMacros({
     cost: estimate,
     nutrition: buildNutrition(() => estimate),
@@ -134,7 +135,7 @@ export const totalsForRead = (
   totalsComputedAt: Date | null,
 ): NutritionTotals =>
   totals == null
-    ? pendingTotals("totals_missing")
+    ? pendingMissingTotals()
     : {
         ...withMacros(totals),
         ...(!totalsComputedAt ? { stale: true } : {}),

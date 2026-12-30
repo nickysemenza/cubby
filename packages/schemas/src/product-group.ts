@@ -7,6 +7,7 @@ import {
   runShortcode,
   vendorShortcode,
 } from "./identifier-fields";
+import { productRefOut } from "./product-fields";
 import { productPurchased } from "./product-purchased";
 
 /**
@@ -50,14 +51,12 @@ export function differingGroupFactKeys(
   if (membersFacts.length < 2) return [];
   const differing: ProductGroupFactKey[] = [];
   for (const key of productGroupFactKey.options) {
-    let anyPresent = false;
     const distinct = new Set<string>();
     for (const facts of membersFacts) {
       const normalized = normalizeGroupFactValue(facts[key]?.value);
-      if (normalized) anyPresent = true;
       distinct.add(normalized);
     }
-    if (anyPresent && distinct.size > 1) differing.push(key);
+    if (distinct.size > 1) differing.push(key);
   }
   return differing;
 }
@@ -151,8 +150,11 @@ export type ProductGroupOut = z.infer<typeof productGroupOut>;
 
 /** One Product (`{ id }`) or a set of Products (`{ ids }`, up to 200). */
 export const productGroupInput = z.union([
-  z.object({ id: productShortcode }),
-  z.object({ ids: z.array(productShortcode).min(1).max(200) }),
+  z.object({ id: productShortcode, ids: z.never().optional() }),
+  z.object({
+    ids: z.array(productShortcode).min(1).max(200),
+    id: z.never().optional(),
+  }),
 ]);
 
 /** One group result per requested Product id in request order, including ungrouped Products (`members: []`). */
@@ -214,7 +216,6 @@ export const productGroupCorrectionInput = z.object({
 });
 
 const count = z.number().int().nonnegative();
-const namedProduct = z.object({ id: productShortcode, name: z.string() });
 
 export const groupProductsInputSchema = z.object({
   dryRun: z.boolean().default(true),
@@ -237,7 +238,7 @@ export const groupProductsOutSchema = z.object({
     z.object({
       brand: z.string().nullable(),
       members: z.array(
-        namedProduct.extend({
+        productRefOut.extend({
           facts: productGroupFacts,
           /** Whether this Product was already in this group. */
           already: z.boolean(),
@@ -246,7 +247,7 @@ export const groupProductsOutSchema = z.object({
     }),
   ),
   /** Products that lose the group they are in now. */
-  ungrouped: z.array(namedProduct),
+  ungrouped: z.array(productRefOut),
   /** Candidate sets left as they were: not answered, or changed meanwhile. */
   failures: z.array(
     z.object({ productIds: z.array(productShortcode), message: z.string() }),
@@ -275,7 +276,7 @@ export type ProductGroupUndoSkip = z.infer<typeof productGroupUndoSkip>;
 
 export const undoProductGroupsOutSchema = z.object({
   dryRun: z.boolean(),
-  restored: z.array(namedProduct),
-  skipped: z.array(namedProduct.extend({ reason: productGroupUndoSkip })),
+  restored: z.array(productRefOut),
+  skipped: z.array(productRefOut.extend({ reason: productGroupUndoSkip })),
 });
 export type UndoProductGroupsOut = z.infer<typeof undoProductGroupsOutSchema>;

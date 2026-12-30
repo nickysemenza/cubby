@@ -369,107 +369,58 @@ describe("buildPurchaseSpendingEvents refunds", () => {
     expect(events[2]?.ambiguities).toEqual([]);
   });
 
-  it("reserves explicit bookingTransactionCode settlements before amount/date fallback for earlier-sorted unlinked credits", () => {
-    const events = buildPurchaseSpendingEvents(
-      purchase({ date: "2026-01-15", statedTotal: 100 }),
-      [
-        line("item", 100, { date: "2026-01-15" }),
-        line("a-unlinked", -20, { date: "2026-01-15" }),
-        line("z-booked", -20, {
+  it.each(["refund", "adjustment"] as const)(
+    "reserves the explicitly booked %s before fallback for an earlier unlinked refund",
+    (kind) => {
+      const events = buildPurchaseSpendingEvents(
+        purchase({ date: "2026-01-15", statedTotal: 100 }),
+        [
+          line("item", 100, { date: "2026-01-15" }),
+          line("a-unlinked", -20, { date: "2026-01-15" }),
+          line("z-booked", -20, {
+            date: "2026-01-15",
+            lineKind: "other_adjustment",
+            bookingTransactionCode: "FTX-FEB",
+            bookingTransactionKind: kind,
+          }),
+        ],
+        [
+          allocation("FTX-FEB", kind, -20, "2026-02-15"),
+          allocation("FTX-MAR", "refund", -20, "2026-03-15"),
+        ],
+      );
+
+      expect(summary(events)).toEqual([
+        {
+          occurrence: "original",
           date: "2026-01-15",
-          lineKind: "other_adjustment",
-          bookingTransactionCode: "FTX-FEB",
-          bookingTransactionKind: "refund",
-        }),
-      ],
-      [
-        allocation("FTX-FEB", "refund", -20, "2026-02-15"),
-        allocation("FTX-MAR", "refund", -20, "2026-03-15"),
-      ],
-    );
-
-    expect(summary(events)).toEqual([
-      {
-        occurrence: "original",
-        date: "2026-01-15",
-        amount: 100,
-        basis: "stated_total",
-        ledgerAmount: 100,
-        lines: ["item"],
-        settlements: [],
-      },
-      {
-        occurrence: "refund",
-        date: "2026-02-15",
-        amount: -20,
-        basis: "expense_lines",
-        ledgerAmount: -20,
-        lines: ["z-booked"],
-        settlements: [],
-      },
-      {
-        occurrence: "refund",
-        date: "2026-03-15",
-        amount: -20,
-        basis: "expense_lines",
-        ledgerAmount: -20,
-        lines: ["a-unlinked"],
-        settlements: [],
-      },
-    ]);
-    expect(events[1]?.ambiguities).toEqual([]);
-    expect(events[2]?.ambiguities).toEqual([]);
-  });
-
-  it("reserves a February negative adjustment booked to a line so it never steals an equal-value March refund", () => {
-    const events = buildPurchaseSpendingEvents(
-      purchase({ date: "2026-01-15", statedTotal: 100 }),
-      [
-        line("item", 100, { date: "2026-01-15" }),
-        line("a-unlinked", -20, { date: "2026-01-15" }),
-        line("z-adj", -20, {
-          date: "2026-01-15",
-          lineKind: "other_adjustment",
-          bookingTransactionCode: "FTX-FEB-ADJ",
-          bookingTransactionKind: "adjustment",
-        }),
-      ],
-      [
-        allocation("FTX-FEB-ADJ", "adjustment", -20, "2026-02-15"),
-        allocation("FTX-MAR-REF", "refund", -20, "2026-03-15"),
-      ],
-    );
-
-    expect(summary(events)).toEqual([
-      {
-        occurrence: "original",
-        date: "2026-01-15",
-        amount: 100,
-        basis: "stated_total",
-        ledgerAmount: 100,
-        lines: ["item"],
-        settlements: [],
-      },
-      {
-        occurrence: "refund",
-        date: "2026-02-15",
-        amount: -20,
-        basis: "expense_lines",
-        ledgerAmount: -20,
-        lines: ["z-adj"],
-        settlements: [],
-      },
-      {
-        occurrence: "refund",
-        date: "2026-03-15",
-        amount: -20,
-        basis: "expense_lines",
-        ledgerAmount: -20,
-        lines: ["a-unlinked"],
-        settlements: [],
-      },
-    ]);
-    expect(events[1]?.ambiguities).toEqual([]);
-    expect(events[2]?.ambiguities).toEqual([]);
-  });
+          amount: 100,
+          basis: "stated_total",
+          ledgerAmount: 100,
+          lines: ["item"],
+          settlements: [],
+        },
+        {
+          occurrence: "refund",
+          date: "2026-02-15",
+          amount: -20,
+          basis: "expense_lines",
+          ledgerAmount: -20,
+          lines: ["z-booked"],
+          settlements: [],
+        },
+        {
+          occurrence: "refund",
+          date: "2026-03-15",
+          amount: -20,
+          basis: "expense_lines",
+          ledgerAmount: -20,
+          lines: ["a-unlinked"],
+          settlements: [],
+        },
+      ]);
+      expect(events[1]?.ambiguities).toEqual([]);
+      expect(events[2]?.ambiguities).toEqual([]);
+    },
+  );
 });

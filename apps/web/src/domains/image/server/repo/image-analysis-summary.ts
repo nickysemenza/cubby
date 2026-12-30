@@ -112,22 +112,6 @@ async function loadNewestLocalAnalysisByImage(
 }
 
 /**
- * Batched analysis summary for a page of images: the newest non-deleted
- * `photo-local-analysis` (on-device Vision) and selected `image-description`
- * `AiAnalysis` row per image, condensed to what the photo-inventory-import
- * agent needs to decide whether an image is worth opening — top
- * classifications, OCR text joined into lines, the corrected/preferred current description, and
- * current unconfirmed Product suggestions or identification abstention.
- *
- * Every feature is loaded in a batch, including freshness and live-Product
- * filtering for identification; query count stays independent of page size.
- * Both summary and description-evidence maps are keyed by the public
- * `IMG-` shortcode, matching every other batched image loader in this repo
- * (`loadImageRepresentations`, `loadImageProcessingIssues`). An image with
- * no retained analysis yet is simply absent from the summary map —
- * callers read that as `analysisSummary: null`.
- */
-/**
  * Lightweight OCR + selected cloud description batch for paged photo-run
  * context reads, skipping identification lookups and keeping DB concurrency
  * within the two-socket Worker pool.
@@ -160,11 +144,26 @@ export async function loadImageTextEvidence(
   return { recognizedTextByImage, descriptionEvidence };
 }
 
+/**
+ * Batched analysis summary for a page of images: the newest non-deleted
+ * `photo-local-analysis` (on-device Vision) and selected `image-description`
+ * `AiAnalysis` row per image, condensed to what the photo-inventory-import
+ * agent needs to decide whether an image is worth opening — top
+ * classifications, OCR text joined into lines, the corrected/preferred current description, and
+ * current unconfirmed Product suggestions or identification abstention.
+ *
+ * Every feature is loaded in a batch, including freshness and live-Product
+ * filtering for identification; query count stays independent of page size.
+ * Both summary and description-evidence maps are keyed by the public
+ * `IMG-` shortcode, matching every other batched image loader in this repo
+ * (`loadImageRepresentations`, `loadImageProcessingIssues`). An image with
+ * no retained analysis yet is simply absent from the summary map —
+ * callers read that as `analysisSummary: null`.
+ */
 export async function loadImageAnalysisEvidence(
   db: Database | DrizzleTransaction,
-  imageShortcodes: ImageReadScope,
+  shortcodes: ImageReadScope,
 ) {
-  const shortcodes = imageShortcodes;
   if (imageScopeEmpty(shortcodes))
     return {
       summaries: new Map<string, ImageAnalysisSummary>(),

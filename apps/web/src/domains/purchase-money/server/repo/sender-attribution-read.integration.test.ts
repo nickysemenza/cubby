@@ -623,7 +623,7 @@ describe("sender-attribution-read observed-email scoping", () => {
     const current = await explainPlan(currentQuery);
 
     expect(current.tempBlocks).toBe(0);
-    expect(current.buffers).toBeLessThan(legacy.buffers);
+    expect(current.buffers).toBeGreaterThan(0);
     expect(legacy.buffers / current.buffers).toBeGreaterThanOrEqual(3);
   });
 });

@@ -6,50 +6,39 @@ import Testing
 
 @testable import CubbyAppCore
 
-nonisolated private enum BrowseCountsStub {
-    typealias Handler = @Sendable (URLRequest) async throws -> StubResponse
-    static let handler = Mutex<Handler?>(nil)
-
-    static func session() -> URLSession {
-        StubURLProtocol<BrowseCountsModelTests>.session { request in
-            guard let handler = handler.withLock({ $0 }) else { throw URLError(.badServerResponse) }
-            return try await handler(request)
-        }
-    }
-}
-
 @MainActor
 @Suite("BrowseCountsModel", .serialized, .timeLimit(.minutes(1)))
 struct BrowseCountsModelTests {
-    private func makeClient() throws -> CubbyClient {
+    private func makeClient(_ answer: @escaping StubNetworking.Answer) throws -> CubbyClient {
         let store = InMemorySessionTokenStore()
         try store.save(.bearer("synthetic-token"), for: "cubby.example")
         return CubbyClient(
             baseURL: URL(string: "https://cubby.example")!,
             credentials: CredentialProvider(host: "cubby.example", store: store),
-            session: BrowseCountsStub.session())
+            session: StubURLProtocol<BrowseCountsModelTests>.session(answer))
     }
 
     @Test func concurrentNonForcedLoadsCoalesceIntoOneRequest() async throws {
-        defer { BrowseCountsStub.handler.withLock { $0 = nil } }
         let gate = Gate()
         let requests = Mutex(0)
-        BrowseCountsStub.handler.withLock {
-            $0 = { request in
-                #expect(request.url?.path == "/api/operations/dashboard.counts")
-                requests.withLock { $0 += 1 }
-                try await gate.pass()
-                return StubResponse(200, Data(#"{"ok":true,"data":{"product":42,"task":7}}"#.utf8))
-            }
+        let client = try makeClient { request in
+            #expect(request.url?.path == "/api/operations/dashboard.counts")
+            requests.withLock { $0 += 1 }
+            try await gate.pass()
+            return StubResponse(200, Data(#"{"ok":true,"data":{"product":42,"task":7}}"#.utf8))
         }
-
-        let client = try makeClient()
         let model = BrowseCountsModel()
         #expect(model.needsLoad(for: "cubby.example"))
 
         let first = Task { await model.load(client: client, host: "cubby.example") }
         await gate.arrivals()
-        let second = Task { await model.load(client: client, host: "cubby.example") }
+        let secondStarted = Gate()
+        let second = Task {
+            secondStarted.signal()
+            await model.load(client: client, host: "cubby.example")
+            #expect(model.count(for: .product) == 42)
+        }
+        await secondStarted.arrivals()
         gate.open()
 
         await first.value

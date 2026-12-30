@@ -74,12 +74,12 @@ import {
 } from "@cubby/schemas/repair-writes";
 import { runHistoryOut } from "@cubby/schemas/run";
 import { runCommand, runCommandId } from "@cubby/schemas/run-commands";
-import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
-import { runRestartInput } from "@cubby/schemas/run-fields";
 import {
   runPurpose,
+  runRestartInput,
   runRetirementReason,
   runStatus,
+  runTargetOutcomeReceipt,
 } from "@cubby/schemas/run-fields";
 import { runHealth } from "@cubby/schemas/run-health";
 import { runStepErrors } from "@cubby/schemas/run-step";
@@ -97,6 +97,8 @@ const runProgress = z.object({
   detail: z.string().nullable(),
   createdAt: z.iso.datetime(),
 });
+
+const startedRunOut = z.object({ runId: runShortcode, created: z.boolean() });
 
 const runController = z.object({
   name: z.string().nullable(),
@@ -355,7 +357,7 @@ export const runContract = defineContract(
       openWorld: true,
       nativeModels: { input: "json" },
       input: startPurchaseRepairInput,
-      output: z.object({ runId: runShortcode, created: z.boolean() }),
+      output: startedRunOut,
       invalidates: ["runOnly"],
     }),
     startInvestigation: mutation({
@@ -364,7 +366,7 @@ export const runContract = defineContract(
       openWorld: true,
       nativeModels: { input: "json" },
       input: startPurchaseInvestigationInput,
-      output: z.object({ runId: runShortcode, created: z.boolean() }),
+      output: startedRunOut,
       invalidates: ["runOnly"],
     }),
     browser: mutation({
@@ -622,7 +624,7 @@ export const runContract = defineContract(
     history: query({
       exposure: "capability",
       description:
-        "Read the Run history linked to one Purchase (purchaseId) or one Product (productId); pass exactly one.",
+        "Read recent Run history for the member, or scoped to one Purchase (purchaseId) or one Product (productId); pass at most one.",
       input: z
         .object({
           purchaseId: purchaseShortcode.optional(),

@@ -47,12 +47,7 @@ const STATE = {
   },
 } as const satisfies Record<CoverageState, { label: string; mark: string }>;
 
-const LEGEND = [
-  "searched_with_hits",
-  "completed_empty",
-  "observed_only",
-  "unknown",
-] as const satisfies readonly CoverageState[];
+const COVERAGE_STATES = Object.keys(STATE) as CoverageState[];
 
 const SOURCE = { mail: "Mail", shop: "Shop" } as const;
 
@@ -65,14 +60,21 @@ function Mark({ state }: { state: CoverageState }) {
   );
 }
 
-function cellText(month: Month | undefined, source: Source, name: string) {
-  if (!month) return `${name}: not tracked`;
+function cellInfo(
+  month: Month | undefined,
+  source: Source,
+  name: string,
+): { state: CoverageState | null; label: string } {
+  if (!month) return { state: null, label: `${name}: not tracked` };
   const state = source === "mail" ? month.mailState : month.shopState;
   const count =
     source === "mail"
       ? `${formatCount(month.emailCount)} emails`
       : `${formatCount(month.shopOrderCount)} Shop orders`;
-  return `${name} ${SOURCE[source]}: ${STATE[state].label}, ${count}`;
+  return {
+    state,
+    label: `${name} ${SOURCE[source]}: ${STATE[state].label}, ${count}`,
+  };
 }
 
 function yearHasActivity(entry: Map<number, Month>): boolean {
@@ -147,7 +149,7 @@ export function CoverageCalendar({ months }: { months: readonly Month[] }) {
         aria-label="Coverage legend"
         className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"
       >
-        {LEGEND.map((state) => (
+        {COVERAGE_STATES.map((state) => (
           <li key={state} className="inline-flex items-center gap-1.5">
             <Mark state={state} />
             {STATE[state].label}
@@ -182,12 +184,11 @@ export function CoverageCalendar({ months }: { months: readonly Month[] }) {
             cellClassName: "text-center",
             cell: (row: CalendarRow) => {
               const month = row.months.get(index);
-              const label = cellText(month, row.source, `${name} ${row.year}`);
-              const state = month
-                ? row.source === "mail"
-                  ? month.mailState
-                  : month.shopState
-                : null;
+              const { state, label } = cellInfo(
+                month,
+                row.source,
+                `${name} ${row.year}`,
+              );
               return (
                 <span title={label} className="inline-flex">
                   {state ? (

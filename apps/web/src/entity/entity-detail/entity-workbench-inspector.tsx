@@ -109,16 +109,6 @@ function EntityWorkbenchInspectorContent({
   const sheet = isDetailEntity(entity);
   const hasRelations = !sheet && supportsEntityGraph(entity);
   const hasActivity = !sheet && isAuditableEntity(entity);
-  const handleNameResolved = useCallback((name: string) => {
-    setResolvedName((current) => (current === name ? current : name));
-  }, []);
-  const handleRecordResolved = useCallback(
-    (record: EntityActionRow | undefined) => {
-      setResolvedRecord((current) => (current === record ? current : record));
-    },
-    [],
-  );
-
   const recordImage = recordImages(resolvedRecord)[0] ?? undefined;
   const displayImage = useEntityDisplayImage(
     { entityKind: entity, entityId: id },
@@ -148,6 +138,7 @@ function EntityWorkbenchInspectorContent({
           entity={entity}
           id={id}
           name={resolvedName ?? seedName}
+          record={resolvedRecord}
           displayImage={displayImage}
           pixels={28}
           preview
@@ -160,14 +151,14 @@ function EntityWorkbenchInspectorContent({
         <div>
           {overviewSupplement}
           <div className="px-4 py-2">
-            {isDetailEntity(entity) ? (
+            {sheet ? (
               <InspectorRecord
                 entity={entity}
                 id={id}
                 editSlot={editSlot}
                 onSettled={() => setSettled(true)}
-                onNameResolved={handleNameResolved}
-                onRecordResolved={handleRecordResolved}
+                onNameResolved={setResolvedName}
+                onRecordResolved={setResolvedRecord}
               />
             ) : entity === "usda-food" ? (
               <EntityPreviewContent
@@ -176,8 +167,8 @@ function EntityWorkbenchInspectorContent({
                 density="rich"
                 showOpenAction={false}
                 showIdentityHeader={false}
-                onNameResolved={handleNameResolved}
-                onRecordResolved={handleRecordResolved}
+                onNameResolved={setResolvedName}
+                onRecordResolved={setResolvedRecord}
               />
             ) : null}
           </div>
@@ -196,7 +187,7 @@ function EntityWorkbenchInspectorContent({
       relations={
         hasRelations ? (
           <div className="px-4 py-3">
-            <EntityRelations entity={entity} sourceId={id} placement="detail" />
+            <EntityRelations entity={entity} sourceId={id} />
           </div>
         ) : undefined
       }

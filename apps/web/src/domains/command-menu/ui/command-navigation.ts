@@ -1,6 +1,6 @@
 type CommandPage = {
   to: string;
-  search?: Readonly<Record<string, string>>;
+  search?: Readonly<Record<string, string | boolean | undefined>>;
 };
 
 /** The native Runs list and the web System list name the same destination. */
@@ -8,8 +8,28 @@ export const canonicalCommandPage = (path: string) =>
   path === "/runs" ? "/system/runs" : path;
 
 /** A page's identity: its path, and its search when it opens with one. */
-export const commandPagePath = ({ to, search }: CommandPage) =>
-  search ? `${to}?${new URLSearchParams({ ...search }).toString()}` : to;
+export function commandPagePath({ to, search }: CommandPage): string {
+  const path = canonicalCommandPage(to);
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(search ?? {})) {
+    if (value !== undefined) params.set(key, String(value));
+  }
+  params.sort();
+  const query = params.toString();
+  return query ? `${path}?${query}` : path;
+}
+
+export function rememberCommandPage(
+  recent: readonly string[],
+  page: CommandPage,
+  limit: number,
+): string[] {
+  const key = commandPagePath(page);
+  return [
+    key,
+    ...recent.filter((entry) => canonicalCommandPage(entry) !== key),
+  ].slice(0, limit);
+}
 
 export function uniqueCommandPages<T extends CommandPage>(
   leaves: readonly T[],
@@ -17,9 +37,9 @@ export function uniqueCommandPages<T extends CommandPage>(
   const seen = new Set<string>();
   return leaves.filter((leaf) => {
     const path = commandPagePath(leaf);
-    const canonical = canonicalCommandPage(path);
-    if (canonical !== path || seen.has(canonical)) return false;
-    seen.add(canonical);
+    if (canonicalCommandPage(leaf.to) !== leaf.to || seen.has(path))
+      return false;
+    seen.add(path);
     return true;
   });
 }

@@ -13,10 +13,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { readRun } from "~/domains/run/server/repo/run";
 import { loadRunDetail } from "~/domains/run/server/repo/run-detail";
-import {
-  listTrackingSiteConfig,
-  listTrackingSites,
-} from "~/domains/shipment/server/repo/browser-carrier-target";
+import { listTrackingSiteConfig } from "~/domains/shipment/server/repo/browser-carrier-target";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import {
   admissionClockOffset,
@@ -163,9 +160,9 @@ describe("browser evidence acquisition", () => {
       );
   }
 
-  const carrierWith = (trackingUrlTemplate: string) =>
+  const carrierWith = (trackingUrlTemplate: string, name = "Fixture carrier") =>
     insert(ctx.db, "vendor", {
-      name: "Fixture carrier",
+      name,
       agentHints: {
         ordersListUrl: null,
         pagination: null,
@@ -425,18 +422,9 @@ describe("browser evidence acquisition", () => {
       vendorId: vendor.id,
       vendorAccountId: account.id,
     });
-    const carrier = await insert(db, "vendor", {
-      name: "UPS",
-      agentHints: {
-        ordersListUrl: null,
-        pagination: null,
-        orderLinkPattern: null,
-        trackingUrlTemplate: UPS_TEMPLATE,
-        notes: [],
-      },
-    });
+    const carrier = await carrierWith(UPS_TEMPLATE, "UPS");
     const unconfigured = await insert(db, "vendor", { name: "USPS" });
-    expect(await listTrackingSites(db)).toEqual([
+    expect((await listTrackingSiteConfig(db)).trackingSites).toEqual([
       { origin: UPS_ORIGIN, label: "UPS" },
     ]);
 
@@ -534,27 +522,9 @@ describe("browser evidence acquisition", () => {
       vendorId: vendor.id,
       vendorAccountId: account.id,
     });
-    const carrier = await insert(db, "vendor", {
-      name: "UPS",
-      agentHints: {
-        ordersListUrl: null,
-        pagination: null,
-        orderLinkPattern: null,
-        trackingUrlTemplate: UPS_TEMPLATE,
-        notes: [],
-      },
-    });
-    const usps = await insert(db, "vendor", {
-      name: "USPS",
-      agentHints: {
-        ordersListUrl: null,
-        pagination: null,
-        orderLinkPattern: null,
-        trackingUrlTemplate: USPS_TEMPLATE,
-        notes: [],
-      },
-    });
-    expect(await listTrackingSites(db)).toEqual([
+    const carrier = await carrierWith(UPS_TEMPLATE, "UPS");
+    await carrierWith(USPS_TEMPLATE, "USPS");
+    expect((await listTrackingSiteConfig(db)).trackingSites).toEqual([
       { origin: UPS_ORIGIN, label: "UPS" },
       { origin: USPS_ORIGIN, label: "USPS" },
     ]);
@@ -696,12 +666,10 @@ describe("browser evidence acquisition", () => {
       claim: { target: { trackingNumber: number } },
     });
     expect(await repositoryQueries(db).select().from(shipment)).toHaveLength(1);
-    expect(usps.id).toBeTruthy();
   });
 
   it("supports multiword carriers, caps long Vendor labels, validates FedEx 20-digit 92-prefix numbers, and supersedes origin-mismatched pending Runs", async () => {
-    const { db, actor, party, vendor, account, primary, send, now } =
-      await setup();
+    const { db, vendor, account, primary, send, now } = await setup();
     const buy = await insert(db, "purchase", {
       displayLabel: "Carrier edge cases",
       date: householdLocalDate(),
@@ -709,40 +677,19 @@ describe("browser evidence acquisition", () => {
       vendorAccountId: account.id,
     });
     const longName = "X".repeat(150);
-    const betterTrucks = await insert(db, "vendor", {
-      name: "Better Trucks",
-      agentHints: {
-        ordersListUrl: null,
-        pagination: null,
-        orderLinkPattern: null,
-        trackingUrlTemplate:
-          "https://track.bettertrucks.example/track?id={trackingNumber}",
-        notes: [],
-      },
-    });
-    await insert(db, "vendor", {
-      name: longName,
-      agentHints: {
-        ordersListUrl: null,
-        pagination: null,
-        orderLinkPattern: null,
-        trackingUrlTemplate:
-          "https://long.carrier.example/track?id={trackingNumber}",
-        notes: [],
-      },
-    });
-    const fedex = await insert(db, "vendor", {
-      name: "FedEx",
-      agentHints: {
-        ordersListUrl: null,
-        pagination: null,
-        orderLinkPattern: null,
-        trackingUrlTemplate:
-          "https://www.fedex.com/fedextrack/?trknbr={trackingNumber}",
-        notes: [],
-      },
-    });
-    const sites = await listTrackingSites(db);
+    const betterTrucks = await carrierWith(
+      "https://track.bettertrucks.example/track?id={trackingNumber}",
+      "Better Trucks",
+    );
+    await carrierWith(
+      "https://long.carrier.example/track?id={trackingNumber}",
+      longName,
+    );
+    const fedex = await carrierWith(
+      "https://www.fedex.com/fedextrack/?trknbr={trackingNumber}",
+      "FedEx",
+    );
+    const sites = (await listTrackingSiteConfig(db)).trackingSites;
     expect(
       sites.find((s) => s.origin === "https://long.carrier.example")?.label
         .length,
@@ -844,7 +791,6 @@ describe("browser evidence acquisition", () => {
     if (superseded.action !== "claim" || !superseded.claim)
       throw new Error("Expected superseded Run");
     expect(superseded.claim.run).not.toBe(pendingClaim.claim.run);
-    expect(actor.userId && party.id).toBeTruthy();
   });
 
   it("includes only verified non-platform Vendor domains in automaticTrackingOrigins", async () => {

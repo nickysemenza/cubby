@@ -137,12 +137,14 @@ export async function judgeSameMailPurchase(
   usage: AiRunContext,
   port?: DecisionPort,
 ): Promise<boolean> {
+  if (!admitted.length) return false;
+  const candidateEvidence = mailJudgmentEvidence(candidate);
   const prompts = admitted
     .map((anchor) =>
       MAIL_SOURCE_RELATION_FEATURE.prompt(
         JSON.stringify({
           admitted: mailJudgmentEvidence(anchor),
-          candidate: mailJudgmentEvidence(candidate),
+          candidate: candidateEvidence,
         }),
       ),
     )

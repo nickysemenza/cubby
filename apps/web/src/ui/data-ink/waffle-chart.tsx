@@ -37,16 +37,19 @@ const CELL_COUNT = 100;
  * every positive segment with share >= 0.5% earns a clean integer cell count
  * and occupied cells never exceed 100.
  */
+const positiveFinite = (value: number) =>
+  Number.isFinite(value) && value > 0 ? value : 0;
+
 export function allocateWaffleCells(
   segments: readonly Pick<WaffleSegment, "key" | "value">[],
   total?: number,
 ): { counts: Map<string, number>; filled: number; basis: number } {
   const positive = segments.map((s) => ({
     key: s.key,
-    value: Number.isFinite(s.value) && s.value > 0 ? s.value : 0,
+    value: positiveFinite(s.value),
   }));
   const sum = positive.reduce((acc, s) => acc + s.value, 0);
-  const basis = total !== undefined && total > sum ? total : sum;
+  const basis = Math.max(positiveFinite(total ?? 0), sum);
   const counts = new Map<string, number>();
   if (basis <= 0) return { counts, filled: 0, basis: 0 };
 
@@ -113,9 +116,7 @@ export function WaffleChart({
       "var(--chart-1)",
     cells: counts.get(segment.key) ?? 0,
     pct:
-      basis > 0 && segment.value > 0
-        ? Math.round((segment.value / basis) * 100)
-        : 0,
+      basis > 0 ? Math.round((positiveFinite(segment.value) / basis) * 100) : 0,
   }));
 
   const cells: { id: string; color: string | null }[] = [];

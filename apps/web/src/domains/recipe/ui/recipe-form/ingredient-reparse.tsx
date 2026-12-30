@@ -1,6 +1,5 @@
-import type { Amount } from "@cubby/schemas/codec";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { UseFormReturn } from "react-hook-form";
+import { useWatch, type UseFormReturn } from "react-hook-form";
 import { toast } from "sonner";
 
 import {
@@ -24,7 +23,9 @@ import {
   compoundSplitItems,
   parsedIngredientToFormItem,
   primaryIngredientName,
+  resolvedIngredientFormItem,
 } from "./ingredient-line-utils";
+import { normalizeAmounts } from "./recipe-form-utils";
 import type { IngItem, RecipeFormValues } from "./types";
 
 /**
@@ -46,9 +47,6 @@ export function IngredientReparse({
   form: UseFormReturn<RecipeFormValues>;
   sectionIndex: number;
   ingredientIndex: number;
-  // Replace the whole row via the parent field array's `update`, so the nested
-  // amounts field array re-mounts with the fresh values (setValue on a field-array
-  // path doesn't re-sync useFieldArray).
   onApply: (row: IngItem) => void;
   // Replace this row with the first child and insert the rest after it.
   onSplit: (rows: readonly [IngItem, ...IngItem[]]) => void;
@@ -82,27 +80,17 @@ export function IngredientReparse({
     };
   };
 
-  const rawLine = form.watch(
-    `sections.${sectionIndex}.ingredients.${ingredientIndex}.rawLine`,
-  );
-  const type = form.watch(
-    `sections.${sectionIndex}.ingredients.${ingredientIndex}.type`,
-  );
-  const currentName = form.watch(
-    `sections.${sectionIndex}.ingredients.${ingredientIndex}.ingredient.name`,
-  );
-  const aliases = form.watch(
-    `sections.${sectionIndex}.ingredients.${ingredientIndex}.aliases`,
-  );
-  const amounts = form.watch(
-    `sections.${sectionIndex}.ingredients.${ingredientIndex}.amounts`,
-  );
-  const modifier = form.watch(
-    `sections.${sectionIndex}.ingredients.${ingredientIndex}.modifier`,
-  );
-  const sectionRawLines = form
-    .watch(`sections.${sectionIndex}.ingredients`)
-    .map((row) => row.rawLine);
+  const sectionIngredients = useWatch({
+    control: form.control,
+    name: `sections.${sectionIndex}.ingredients`,
+  });
+  const row = sectionIngredients?.[ingredientIndex];
+  const rawLine = row?.rawLine;
+  const type = row?.type;
+  const currentName = row?.ingredient?.name;
+  const aliases = row?.aliases;
+  const amounts = row?.amounts;
+  const modifier = row?.modifier;
 
   const fresh = useMemo(
     () =>
@@ -117,12 +105,7 @@ export function IngredientReparse({
   // Project the draft amounts to the persisted Amount shape (drop half-typed
   // rows), matching exactly what the apply/import path stores — including the
   // range upper bound so a ranged row doesn't read as perpetual drift.
-  const persistedAmounts: Amount[] = (amounts ?? []).flatMap((a) => {
-    if (a.value == null || !a.unit?.trim()) return [];
-    const amount: Amount = { value: a.value, unit: a.unit };
-    if (a.upperValue != null) amount.upperValue = a.upperValue;
-    return [amount];
-  });
+  const persistedAmounts = normalizeAmounts(amounts ?? []);
   // Real drift only if the parse differs from what the row holds. The known-names set
   // (current name + aliases) keeps an alias hit from reading as a false positive.
   const drift = computeParseDrift(
@@ -140,9 +123,15 @@ export function IngredientReparse({
   const drifted = hasDrift(drift);
   // Split children share the line's `rawLine`, so a sibling carrying the same
   // line means this one was already split.
+  const isUniqueRawLine = () => {
+    let matches = 0;
+    for (const item of sectionIngredients ?? []) {
+      if (item.rawLine === rawLine && ++matches > 1) return false;
+    }
+    return matches === 1;
+  };
   const splitItems =
-    persistedAmounts.length === 0 &&
-    sectionRawLines.filter((line) => line === rawLine).length === 1
+    persistedAmounts.length === 0 && isUniqueRawLine()
       ? compoundSplitItems({ raw: rawLine, parsed: fresh })
       : [];
 
@@ -160,24 +149,12 @@ export function IngredientReparse({
       if (!resolved) {
         throw new Error(`Failed to resolve ingredient: ${freshName}`);
       }
-      const options = alternateNames
-        .map((altName) => matches.get(ingredientNameKey(altName)))
-        .filter((altMatch): altMatch is NonNullable<typeof altMatch> =>
-          Boolean(altMatch),
-        )
-        .map((altMatch) => ({
-          type: "ingredient" as const,
-          ingredientId: altMatch.id,
-          name: altMatch.name,
-        }));
-
       const current = currentRow();
-      const reparsed = parsedIngredientToFormItem(
+      const reparsed = resolvedIngredientFormItem(
         { raw: rawLine, parsed: fresh },
-        resolved,
-        options,
+        matches,
+        freshName,
       );
-      // Replace the whole row so the nested amounts field array re-mounts.
       onApply({
         ...reparsed,
         id: current.id,

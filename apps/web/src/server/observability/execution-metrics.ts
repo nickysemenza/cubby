@@ -10,7 +10,8 @@ import { getTelemetryDataset } from "~/server/cf-env";
 
 import {
   analyticsCountSchema as count,
-  parseAnalyticsTimestamp,
+  analyticsIsoTimestampSchema,
+  analyticsTimestampSchema,
   queryAnalyticsEngineSql,
   sqlDateTimeLiteral,
   sqlStringLiteral,
@@ -18,8 +19,6 @@ import {
   TELEMETRY_EVENT_INDEX,
 } from "./analytics-engine";
 
-const lastDay = (event: keyof typeof TELEMETRY_EVENT_INDEX) =>
-  `FROM ${TELEMETRY_DATASET} WHERE index1='${TELEMETRY_EVENT_INDEX[event]}' AND timestamp>=NOW()-INTERVAL '1' DAY`;
 // oxlint-disable-next-line cubby/no-inline-display-format -- extracts the Pacific hour for metrics
 const pacificHour = new Intl.DateTimeFormat("en-US", {
   hour: "2-digit",
@@ -28,12 +27,13 @@ const pacificHour = new Intl.DateTimeFormat("en-US", {
 });
 
 const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+const QUIET_NO_PROGRESS_CLAIMS =
+  "SUM(IF(blob4='quiet' AND (double2>0 OR blob2='waiting'),_sample_interval,0))";
 const QUEUE_WORKLOADS = ["queue", "queue.placed", "scheduled"];
 
-const isQuietPacificHour = (at: Date) => {
-  const hour = Number(pacificHour.format(at));
-  return hour >= QUIET_HOURS_START || hour < QUIET_HOURS_END;
-};
+const isQuietPacificHour = (hour: number) =>
+  hour >= QUIET_HOURS_START || hour < QUIET_HOURS_END;
 
 /**
  * The last day's Pacific quiet hours as UTC timestamp ranges, computed here so
@@ -42,13 +42,12 @@ const isQuietPacificHour = (at: Date) => {
 function quietWindowSql(now: Date): string {
   const end = Math.floor(now.getTime() / HOUR_MS) * HOUR_MS + HOUR_MS;
   const ranges: [number, number][] = [];
-  for (let at = end - 24 * HOUR_MS; at < end; at += HOUR_MS) {
-    if (!isQuietPacificHour(new Date(at))) continue;
+  for (let at = end - DAY_MS; at < end; at += HOUR_MS) {
+    if (!isQuietPacificHour(Number(pacificHour.format(at)))) continue;
     const last = ranges.at(-1);
     if (last && last[1] === at) last[1] = at + HOUR_MS;
     else ranges.push([at, at + HOUR_MS]);
   }
-  if (!ranges.length) return "0";
   return `(${ranges
     .map(
       ([from, to]) =>
@@ -71,8 +70,13 @@ export async function readExecutionMetrics(now = new Date()) {
     derivedDrains: null,
   };
   if (!getTelemetryDataset()) return empty;
-  const startMs =
-    Math.floor(now.getTime() / 3_600_000) * 3_600_000 - 23 * 3_600_000;
+  const nowMs = now.getTime();
+  const startMs = Math.floor(nowMs / HOUR_MS) * HOUR_MS - 23 * HOUR_MS;
+  const from = sqlDateTimeLiteral(new Date(nowMs - DAY_MS));
+  const until = sqlDateTimeLiteral(now);
+  const lastDay = (event: keyof typeof TELEMETRY_EVENT_INDEX) =>
+    `FROM ${TELEMETRY_DATASET} WHERE index1='${TELEMETRY_EVENT_INDEX[event]}'
+      AND timestamp>=${from} AND timestamp<${until}`;
   const [
     passes,
     wakes,
@@ -91,7 +95,7 @@ export async function readExecutionMetrics(now = new Date()) {
       quantileExactWeighted(0.5)(double1,_sample_interval) AS durationMsP50,
       quantileExactWeighted(0.95)(double1,_sample_interval) AS durationMsP95,
       SUM(IF(blob2='error',_sample_interval,0)) AS errors,
-      SUM(IF(blob4='quiet' AND (double2>0 OR blob2='waiting'),_sample_interval,0)) AS quietNoProgressClaims ${lastDay("passPage")} GROUP BY name ORDER BY pages DESC`,
+      ${QUIET_NO_PROGRESS_CLAIMS} AS quietNoProgressClaims ${lastDay("passPage")} GROUP BY name ORDER BY pages DESC`,
       executionMetrics.shape.passes.element.extend({
         pages: count,
         durationMsP50: count,
@@ -122,7 +126,7 @@ export async function readExecutionMetrics(now = new Date()) {
       `SELECT toStartOfInterval(timestamp,INTERVAL '1' HOUR) AS hour,SUM(_sample_interval) AS wakeCount,MAX(double7) AS maxAcquireMs,
       SUM(IF(blob6='routine',_sample_interval,0)) AS routine ${lastDay("dbOp")} AND double5>0 AND timestamp>=${sqlDateTimeLiteral(new Date(startMs))} GROUP BY hour ORDER BY hour`,
       z.object({
-        hour: z.string(),
+        hour: analyticsTimestampSchema,
         wakeCount: count,
         maxAcquireMs: count,
         routine: count,
@@ -130,9 +134,9 @@ export async function readExecutionMetrics(now = new Date()) {
     ),
     queryAnalyticsEngineSql(
       `SELECT toStartOfInterval(timestamp,INTERVAL '1' HOUR) AS hour,
-      SUM(IF(blob4='quiet' AND (double2>0 OR blob2='waiting'),_sample_interval,0)) AS quietNoProgressClaims ${lastDay("passPage")} AND timestamp>=${sqlDateTimeLiteral(new Date(startMs))} GROUP BY hour ORDER BY hour`,
+      ${QUIET_NO_PROGRESS_CLAIMS} AS quietNoProgressClaims ${lastDay("passPage")} AND timestamp>=${sqlDateTimeLiteral(new Date(startMs))} GROUP BY hour ORDER BY hour`,
       z.object({
-        hour: z.string(),
+        hour: analyticsTimestampSchema,
         quietNoProgressClaims: count,
       }),
     ),
@@ -183,9 +187,7 @@ export async function readExecutionMetrics(now = new Date()) {
         totalPages: count,
         share: z.coerce.number(),
         meanMs: count,
-        lastFlaggedAt: z
-          .string()
-          .transform((at) => parseAnalyticsTimestamp(at).toISOString()),
+        lastFlaggedAt: analyticsIsoTimestampSchema,
       }),
     ),
     queryAnalyticsEngineSql(
@@ -204,22 +206,20 @@ export async function readExecutionMetrics(now = new Date()) {
       }),
     ),
   ]);
-  const observed = new Map(
-    hours?.map((row) => [parseAnalyticsTimestamp(row.hour).getTime(), row]),
-  );
+  const observed = new Map(hours?.map((row) => [row.hour.getTime(), row]));
   const quietNoProgress = new Map(
     quietNoProgressHours?.map((row) => [
-      parseAnalyticsTimestamp(row.hour).getTime(),
+      row.hour.getTime(),
       row.quietNoProgressClaims,
     ]),
   );
   const hasTimeline = Boolean(hours?.length || quietNoProgressHours?.length);
   const neonTimeline = hasTimeline
     ? Array.from({ length: 24 }, (_, offset) => {
-        const at = new Date(startMs + offset * 3_600_000);
+        const at = new Date(startMs + offset * HOUR_MS);
         const row = observed.get(at.getTime());
         const hour = Number(pacificHour.format(at));
-        const isQuiet = isQuietPacificHour(at);
+        const isQuiet = isQuietPacificHour(hour);
         return {
           hour: at.toISOString(),
           pacificHour: hour,

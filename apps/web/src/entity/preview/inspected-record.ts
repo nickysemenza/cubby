@@ -2,14 +2,12 @@ import { useSyncExternalStore } from "react";
 
 /** Records the open inspectors show, newest last: a drilled level over its root. */
 let shown: string[] = [];
-let inspected: string | null = null;
 const listeners = new Set<() => void>();
 
 const keyOf = (entity: string, id: string) => `${entity}:${id}`;
 
 const publish = (next: string[]) => {
   shown = next;
-  inspected = next.at(-1) ?? null;
   for (const listener of listeners) listener();
 };
 
@@ -37,7 +35,7 @@ const subscribe = (listener: () => void) => {
 export function useIsInspected(entity: string, id: string) {
   return useSyncExternalStore(
     subscribe,
-    () => inspected === keyOf(entity, id),
+    () => shown.at(-1) === keyOf(entity, id),
     () => false,
   );
 }

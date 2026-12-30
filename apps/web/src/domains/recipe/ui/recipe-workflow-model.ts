@@ -13,16 +13,20 @@ import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { entityMutation } from "~/integrations/tanstack-query/generated/domains/entityMutation.gen";
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
-import type { IngredientDataItem, RecipeCosting } from "~/lib/recipe-costing";
+import type { RecipeCosting } from "~/lib/recipe-costing";
 import {
   collectSubRecipeLinePaths,
   pruneDefaultDecisions,
 } from "~/lib/recipe-decisions";
 import { deriveRecipeTotalsGaps } from "~/lib/recipe-totals-gaps";
 
-import type { MissingWeightLink } from "./recipe-scale-control";
+import { missingWeightLinksFor } from "./recipe-costing-coverage";
 import { scaleRecipe } from "./recipe-scaling";
-import type { RecipeTreeNode, RecipeTreeRow } from "./recipe-tree";
+import {
+  costingRowFor,
+  type RecipeTreeNode,
+  type RecipeTreeRow,
+} from "./recipe-tree";
 import { useRecipeTree } from "./use-recipe-tree";
 
 type RecipeOut = DetailRecordOf<"recipe">;
@@ -73,7 +77,6 @@ export function useRecipeWorkflowModel({
     scaledRecipe,
     ingMap,
     recipeMap,
-    true,
     decisions,
   );
   const costing: RecipeCosting | null = costingById?.get(recipe.id) ?? null;
@@ -83,19 +86,8 @@ export function useRecipeWorkflowModel({
     () => (costing && ingMap ? deriveRecipeTotalsGaps(costing, ingMap) : []),
     [costing, ingMap],
   );
-  const missingWeightLinks = useMemo<MissingWeightLink[]>(
-    () =>
-      totalsGaps.flatMap((gap) =>
-        gap.source === "ingredient" && gap.missing.weight
-          ? [
-              {
-                ingredientShortcode: gap.ingredientShortcode,
-                name: gap.name,
-                productShortcode: gap.productShortcode,
-              },
-            ]
-          : [],
-      ),
+  const missingWeightLinks = useMemo(
+    () => missingWeightLinksFor(totalsGaps),
     [totalsGaps],
   );
 
@@ -200,31 +192,12 @@ export function useRecipeWorkflowModel({
 
 export type RecipeWorkflowModel = ReturnType<typeof useRecipeWorkflowModel>;
 
-/** As-used grams for one tree row: root rows read the scaled costing directly;
- * nested rows scale the child's native batch by the node's cumulative factor. */
-const rowCostingItem = (
-  node: RecipeTreeNode,
-  row: RecipeTreeRow,
-): IngredientDataItem | undefined =>
-  node.costing?.rows.find((item) => item.id === row.id);
-
-const gramsOf = (item: IngredientDataItem | undefined): number | null => {
-  const gram = item?.priceInfo?.gram;
-  return gram?.isOk() ? gram.value.value : null;
-};
-
-const priceOf = (item: IngredientDataItem | undefined): number | null => {
-  const price = item?.priceInfo?.price;
-  return price?.isOk() ? price.value.value : null;
-};
-
 /** One leaf line in the summary views, with every figure already as-used. */
 export type SummaryLine = {
-  key: string;
   linePath: string;
   row: RecipeTreeRow;
-  node: RecipeTreeNode;
   depth: number;
+  factor: number;
   name: string;
   grams: number | null;
   gramsUpper: number | null;
@@ -244,7 +217,7 @@ export const summaryLineFor = (
   node: RecipeTreeNode,
   row: RecipeTreeRow,
 ): SummaryLine => {
-  const item = rowCostingItem(node, row);
+  const item = costingRowFor(node.costing, row.id);
   const factor = node.cumulativeFactor;
   const scale = (value: number | null) =>
     value == null ? null : value * factor;
@@ -260,23 +233,20 @@ export const summaryLineFor = (
       : null;
   const gram = item?.priceInfo?.gram;
   const price = item?.priceInfo?.price;
+  const weight = gram?.isOk() ? gram.value : null;
+  const cost = price?.isOk() ? price.value : null;
   return {
-    key: row.linePath,
     linePath: row.linePath,
     row,
-    node,
     depth: node.depth,
+    factor,
     name: row.resolved.name,
-    grams: row.resolved.excluded ? null : scale(gramsOf(item)),
-    gramsUpper:
-      !row.resolved.excluded && gram?.isOk()
-        ? scale(gram.value.upper_value ?? null)
-        : null,
-    cost: row.resolved.excluded ? null : scale(priceOf(item)),
-    costUpper:
-      !row.resolved.excluded && price?.isOk()
-        ? scale(price.value.upper_value ?? null)
-        : null,
+    grams: row.resolved.excluded ? null : scale(weight?.value ?? null),
+    gramsUpper: row.resolved.excluded
+      ? null
+      : scale(weight?.upper_value ?? null),
+    cost: row.resolved.excluded ? null : scale(cost?.value ?? null),
+    costUpper: row.resolved.excluded ? null : scale(cost?.upper_value ?? null),
     kcal: row.resolved.excluded ? null : scale(kcal),
     kcalUpper: row.resolved.excluded ? null : scale(kcalUpper),
     costPartial: item?.totalsMissing.price ?? false,

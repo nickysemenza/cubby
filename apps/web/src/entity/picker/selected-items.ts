@@ -62,8 +62,7 @@ export function useSelectedPickerItems(
     queries: entity
       ? unresolved.map((id) => entityDetailFor(entity).queryOptions(id))
       : [],
-    combine: (entries) =>
-      entries.map(({ data, isError, error }) => ({ data, isError, error })),
+    combine: (entries) => entries.map(({ data, error }) => ({ data, error })),
   });
   return ids.map((id) => {
     const held = byId.get(id);

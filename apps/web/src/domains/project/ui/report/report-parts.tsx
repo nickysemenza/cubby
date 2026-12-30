@@ -8,19 +8,35 @@ import { formatCurrency } from "~/lib/number-format";
 import { ChartSwatch, patternFill } from "~/ui/data-ink/chart-card";
 import { HEAT_CLASSES, heatBucket } from "~/ui/data-ink/heat-scale";
 
+export const REPORT_COST_COLUMNS = [
+  ["materials", "Materials"],
+  ["services", "Services"],
+  ["tools", "Tools"],
+] as const;
+
+export const REPORT_COST_LABELS = {
+  materials: "Materials",
+  services: "Services",
+  tools: "Tools",
+} as const;
+
+const formatRange = (
+  range: { low: number; high: number },
+  format: (value: number) => string,
+) =>
+  range.low === range.high
+    ? format(range.low)
+    : `${format(range.low)} to ${format(range.high)}`;
+
 export const money = (value: number) => formatCurrency(value, 0);
 export const moneyRange = (range: { low: number; high: number }) =>
-  range.low === range.high
-    ? money(range.low)
-    : `${money(range.low)} to ${money(range.high)}`;
+  formatRange(range, money);
 
 /** An estimated total, to two figures. It is not known any closer than that. */
 export const roundedMoney = (value: number) =>
   money(Number(value.toPrecision(2)));
 export const roundedRange = (range: { low: number; high: number }) =>
-  range.low === range.high
-    ? roundedMoney(range.low)
-    : `${roundedMoney(range.low)} to ${roundedMoney(range.high)}`;
+  formatRange(range, roundedMoney);
 
 /** A money cell shaded by size. A net refund is outlined, never a paler shade. */
 export const heatCellClass = (value: number, max: number) =>
@@ -68,6 +84,7 @@ export function ReportSection({
   return (
     <section
       data-report-section={id}
+      tabIndex={-1}
       aria-label={title}
       className="flex min-w-0 scroll-mt-[calc(var(--app-chrome-top)+1rem)] break-inside-avoid flex-col gap-4 print:block"
     >
@@ -89,38 +106,26 @@ export function ReportSection({
   );
 }
 
-/**
- * A horizontal bar on a shared scale; `from` floats it off the baseline and
- * `floor` moves the scale's left edge below zero.
- */
+/** A zero-based horizontal bar on a positive scale; non-positive values omit the bar. */
 export function Bar({
-  from = 0,
-  to,
+  value,
   scale,
-  floor = 0,
   color,
   pattern,
 }: {
-  from?: number;
-  to: number;
+  value: number;
   scale: number;
-  floor?: number;
   color: string;
   pattern?: SunroomPattern;
 }) {
-  const share = (value: number) =>
-    scale > floor
-      ? Math.min(100, Math.max(0, ((value - floor) / (scale - floor)) * 100))
-      : 0;
-  if (from === to) return null;
-  const left = share(Math.min(from, to));
+  if (value <= 0 || scale <= 0) return null;
+  const width = Math.min(100, (value / scale) * 100);
   return (
     <span
       aria-hidden
-      className="absolute inset-y-0 min-w-0.5 rounded-[3px] [print-color-adjust:exact]"
+      className="absolute inset-y-0 left-0 min-w-0.5 rounded-[3px] [print-color-adjust:exact]"
       style={{
-        left: `${left}%`,
-        width: `${share(Math.max(from, to)) - left}%`,
+        width: `${width}%`,
         ...patternFill(color, pattern),
       }}
     />

@@ -16,7 +16,10 @@ const hasWord = (text: string, word: string): boolean =>
   new RegExp(`\\b${word}\\b`, "iu").test(text);
 
 export function detectSaltCrystalClass(text: string): SaltCrystalClass | null {
-  const lower = text.trim().toLowerCase();
+  return classifySalt(text.trim().toLowerCase());
+}
+
+function classifySalt(lower: string): SaltCrystalClass | null {
   if (!hasWord(lower, "salt")) return null;
   if (lower.includes("diamond crystal")) return "diamond_crystal";
   if (hasWord(lower, "morton") && hasWord(lower, "kosher")) {
@@ -40,33 +43,27 @@ export function detectSaltCrystalClass(text: string): SaltCrystalClass | null {
   return null;
 }
 
-const isSolidIceName = (text: string): boolean => {
-  const lower = text.trim().toLowerCase();
-  return (
-    lower === "ice" ||
-    lower === "ice cube" ||
-    lower === "ice cubes" ||
-    lower === "crushed ice" ||
-    lower === "shaved ice" ||
-    lower === "cocktail ice" ||
-    lower === "cubed ice"
-  );
-};
+const solidIceNames = new Set([
+  "ice",
+  "ice cube",
+  "ice cubes",
+  "crushed ice",
+  "shaved ice",
+  "cocktail ice",
+  "cubed ice",
+]);
 
-const isLiquidWaterName = (text: string): boolean => {
-  const lower = text.trim().toLowerCase();
-  return (
-    lower === "water" ||
-    lower === "tap water" ||
-    lower === "cold water" ||
-    lower === "warm water" ||
-    lower === "hot water" ||
-    lower === "boiling water" ||
-    lower === "filtered water" ||
-    lower === "spring water" ||
-    lower === "distilled water"
-  );
-};
+const liquidWaterNames = new Set([
+  "water",
+  "tap water",
+  "cold water",
+  "warm water",
+  "hot water",
+  "boiling water",
+  "filtered water",
+  "spring water",
+  "distilled water",
+]);
 
 /**
  * True when two ingredient names represent incompatible physical forms or
@@ -78,14 +75,16 @@ export function areIncompatibleIngredientForms(
   queryName: string,
   candidateName: string,
 ): boolean {
-  const qSalt = detectSaltCrystalClass(queryName);
-  const cSalt = detectSaltCrystalClass(candidateName);
+  const query = queryName.trim().toLowerCase();
+  const candidate = candidateName.trim().toLowerCase();
+  const qSalt = classifySalt(query);
+  const cSalt = classifySalt(candidate);
   if (qSalt !== null && cSalt !== null && qSalt !== cSalt) {
     return true;
   }
   if (
-    (isSolidIceName(queryName) && isLiquidWaterName(candidateName)) ||
-    (isLiquidWaterName(queryName) && isSolidIceName(candidateName))
+    (solidIceNames.has(query) && liquidWaterNames.has(candidate)) ||
+    (liquidWaterNames.has(query) && solidIceNames.has(candidate))
   ) {
     return true;
   }

@@ -255,7 +255,6 @@ describe("shipment-timing-model", () => {
           sampleCount: 8,
           cohortCount: 10,
           coverageShare: 0.8,
-          exclusions: [],
         },
       ],
     ]);
@@ -268,7 +267,6 @@ describe("shipment-timing-model", () => {
     });
 
     expect(ranked.totalShipments).toBe(20);
-    // Named first, then Other, then Unassigned
     expect(ranked.rows.map((r) => r.role)).toEqual([
       "named",
       "other",
@@ -395,7 +393,6 @@ describe("shipment-timing-model", () => {
           sampleCount: 8,
           cohortCount: 10,
           coverageShare: 0.8,
-          exclusions: [],
         },
       ],
       [
@@ -409,7 +406,6 @@ describe("shipment-timing-model", () => {
           sampleCount: 3,
           cohortCount: 4,
           coverageShare: 0.75,
-          exclusions: [],
         },
       ],
       [
@@ -423,7 +419,6 @@ describe("shipment-timing-model", () => {
           sampleCount: 0,
           cohortCount: 2,
           coverageShare: 0,
-          exclusions: [],
         },
       ],
     ]);
@@ -463,6 +458,15 @@ describe("shipment-timing-model", () => {
   });
 
   it("keeps activity-date and delivery-date filters separate in report compatibility previews", () => {
+    const namedCarrier = testShortcode("vendor", "VND-AAA");
+    const allPanels = [
+      "Timing trend",
+      "Carrier breakdown",
+      "Volume by carrier",
+      "Shipments by status",
+      "Contributing shipments",
+    ];
+
     const deliveryCompat = describeReportFilterCompatibility({
       carrierKey: null,
       bucketDateBasis: "delivery",
@@ -471,10 +475,7 @@ describe("shipment-timing-model", () => {
       "Timing trend",
       "Contributing shipments",
     ]);
-    expect(deliveryCompat.incompatiblePanels).toEqual([
-      "Volume by carrier",
-      "Shipments by status",
-    ]);
+    expect(deliveryCompat.note).toMatch(/Activity-date panels stay unfiltered/);
 
     const activityCompat = describeReportFilterCompatibility({
       carrierKey: null,
@@ -484,16 +485,54 @@ describe("shipment-timing-model", () => {
       "Volume by carrier",
       "Shipments by status",
     ]);
-    expect(activityCompat.incompatiblePanels).toEqual([
+    expect(activityCompat.note).toMatch(/Delivery-date panels stay unfiltered/);
+
+    const namedCarrierCompat = describeReportFilterCompatibility({
+      carrierKey: namedCarrier,
+      bucketDateBasis: null,
+    });
+    expect(namedCarrierCompat.compatiblePanels).toEqual(allPanels);
+    expect(namedCarrierCompat.note).toBeNull();
+
+    const namedPlusDelivery = describeReportFilterCompatibility({
+      carrierKey: namedCarrier,
+      bucketDateBasis: "delivery",
+    });
+    expect(namedPlusDelivery.compatiblePanels).toEqual(allPanels);
+    expect(namedPlusDelivery.note).toMatch(
+      /Carrier filter applies to all panels/,
+    );
+    expect(namedPlusDelivery.note).toMatch(/delivery-date filter applies only/);
+
+    const namedPlusActivity = describeReportFilterCompatibility({
+      carrierKey: namedCarrier,
+      bucketDateBasis: "activity",
+    });
+    expect(namedPlusActivity.compatiblePanels).toEqual(allPanels);
+    expect(namedPlusActivity.note).toMatch(
+      /Carrier filter applies to all panels/,
+    );
+    expect(namedPlusActivity.note).toMatch(/activity-date filter applies only/);
+
+    const otherPlusActivity = describeReportFilterCompatibility({
+      carrierKey: OTHER_CARRIER_KEY,
+      bucketDateBasis: "activity",
+    });
+    expect(otherPlusActivity.compatiblePanels).toEqual([
+      "Volume by carrier",
+      "Shipments by status",
+      "Contributing shipments",
+    ]);
+    expect(otherPlusActivity.note).toMatch(/Volume & Status/);
+
+    const otherPlusDelivery = describeReportFilterCompatibility({
+      carrierKey: OTHER_CARRIER_KEY,
+      bucketDateBasis: "delivery",
+    });
+    expect(otherPlusDelivery.compatiblePanels).toEqual([
       "Timing trend",
       "Contributing shipments",
     ]);
-
-    const namedCarrierCompat = describeReportFilterCompatibility({
-      carrierKey: testShortcode("vendor", "VND-AAA"),
-      bucketDateBasis: null,
-    });
-    expect(namedCarrierCompat.incompatiblePanels).toEqual([]);
 
     const otherCarrierCompat = describeReportFilterCompatibility({
       carrierKey: OTHER_CARRIER_KEY,
@@ -502,7 +541,7 @@ describe("shipment-timing-model", () => {
     expect(otherCarrierCompat.compatiblePanels).toEqual([
       "Contributing shipments",
     ]);
-    expect(otherCarrierCompat.incompatiblePanels.length).toBeGreaterThan(0);
+    expect(otherCarrierCompat.note).toMatch(/require a named carrier/);
   });
 
   it("parses, compacts, and round-trips URL report state without leaking invalid or default values", () => {
@@ -660,7 +699,6 @@ describe("shipment-timing-model", () => {
           sampleCount: 10,
           cohortCount: 12,
           coverageShare: 10 / 12,
-          exclusions: [],
         },
       ],
       [
@@ -674,7 +712,6 @@ describe("shipment-timing-model", () => {
           sampleCount: 2,
           cohortCount: 4,
           coverageShare: 0.5,
-          exclusions: [],
         },
       ],
     ]);
@@ -759,7 +796,6 @@ describe("shipment-timing-model", () => {
               sampleCount: 15 - idx,
               cohortCount: 16 - idx,
               coverageShare: (15 - idx) / (16 - idx),
-              exclusions: [],
             },
           ] as const,
       ),
@@ -774,7 +810,6 @@ describe("shipment-timing-model", () => {
           sampleCount: 4,
           cohortCount: 5,
           coverageShare: 0.8,
-          exclusions: [],
         },
       ],
     ] as const);
@@ -809,14 +844,12 @@ describe("shipment-timing-model", () => {
     expect(otherRows[0]).toMatchObject({
       volumeCount: 5,
       timingAvailable: false,
-      cohortScope: "activity",
     });
     expect(otherRows[1]).toMatchObject({
       volumeCount: null,
       volumeShare: null,
       p50: 8,
       timingAvailable: true,
-      cohortScope: "delivery",
     });
   });
 
@@ -1013,9 +1046,6 @@ describe("shipment-timing-model", () => {
       rowsInput: otherRowsInput,
     });
 
-    expect(unknownSearch.shippingRows).toBeDefined();
-    expect(otherSearch.shippingRows).toBeDefined();
-    expect(unknownSearch.shippingRows).not.toBe(otherSearch.shippingRows);
     expect(parseShippingRowsParam(unknownSearch.shippingRows!)).toEqual(
       unknownRowsInput,
     );
@@ -1398,7 +1428,6 @@ describe("shipment-timing-model", () => {
       sampleCount: 1,
       cohortCount: 1,
       coverageShare: 1,
-      exclusions: [],
     });
     const manyTimingMap = new Map<string, CarrierTimingStats>(
       manyCarriers.map((key) => [key, makeTimingEntry(key)]),

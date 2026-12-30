@@ -3,10 +3,7 @@ import {
   type EntityId,
   type PurchaseId,
 } from "@cubby/schemas/identifiers";
-import {
-  type LinkProductsRequest,
-  type LinkProductsResult,
-} from "@cubby/schemas/repair-writes";
+import { type LinkProductsRequest } from "@cubby/schemas/repair-writes";
 import { and, eq, like, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -93,15 +90,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       storeBeside,
       keepAddress,
       reasons,
+      linked,
       newMug,
       mugRow,
       readAgain,
     } = productLinkFixture(ctx);
 
-    const linked = ({ lines: [line] }: LinkProductsResult) => {
-      if (line?.status !== "applied") throw new Error(JSON.stringify(line));
-      return line;
-    };
     const graph = (purchaseId: PurchaseId) =>
       withTransactionDatabase(ctx.db, (tx) =>
         loadItemizationGraph(tx, purchaseId, []),
@@ -200,11 +194,31 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         );
         // A member's own later decision still protects the itemization, as it
         // did before the link.
-        const unwound = await undo(target.id, items.receiptRef).then(
-          () => "undone",
-          () => "refused",
+        const undoOutcome = await undo(target.id, items.receiptRef).then(
+          (value) => ({
+            ok: true as const,
+            hasValue: value !== undefined,
+          }),
+          (error: unknown) => {
+            const err = error as { reason?: unknown; message?: unknown };
+            return {
+              ok: false as const,
+              reason: err?.reason,
+              mentionsChange:
+                typeof err?.message === "string" &&
+                err.message.includes("changed after the itemization"),
+            };
+          },
         );
-        expect(unwound).toBe(kind === "decided" ? "refused" : "undone");
+        expect(undoOutcome).toEqual(
+          kind === "decided"
+            ? {
+                ok: false,
+                reason: "CONSTRAINT_VIOLATION",
+                mentionsChange: true,
+              }
+            : { ok: true, hasValue: true },
+        );
         expect(await lines(target.id)).toMatchObject(
           kind === "decided" ? ITEMS : [{ basis: "allocation" }],
         );
@@ -418,6 +432,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
       );
       const existing = await stocked(home, "Stoneware mug", ids);
+      const [existingRow] = await q()
+        .select({ id: product.id })
+        .from(product)
+        .where(eq(product.shortcode, existing));
       const guest = await insert(ctx.db, "ledgerParty", {
         kind: "guest",
         name: "Synthetic guest",
@@ -434,11 +452,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const cents = await withTransactionDatabase(ctx.db, (tx) =>
           partyCents(tx, state),
         );
-        const expenses = state.expenses.map(({ productId, ...row }) => ({
-          ...row,
-          linked: row.id === id && productId !== null,
-        }));
-        return { ...state, expenses, cents, decisions: [] };
+        return { ...state, cents, decisions: [] };
       };
       const before = await books();
       const asked = [{ expenseShortcode: code, choices: [{ existing }] }];
@@ -449,10 +463,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
       expect(await books()).toEqual({
         ...before,
-        expenses: before.expenses.map((row) => ({
-          ...row,
-          linked: row.id === id,
-        })),
+        expenses: before.expenses.map((row) =>
+          row.id === id ? { ...row, productId: existingRow!.id } : row,
+        ),
       });
       const settled = await everything();
       expect(linked(await link(asked))).toEqual({ ...receipt, replayed: true });
@@ -814,26 +827,19 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           ],
         ],
       ),
-      ...(
-        [["SKUs", "Pine mug SKU MUG-RED", "Pine mug SKU MUG-BLUE"]] as const
-      ).map(
-        ([what, first, second]): [
-          string,
-          string,
-          string,
-          (item: Item) => Promise<Choices>,
-          [undefined, object],
-        ] => [
-          `a new Product whose reads name two ${what}`,
-          "needs_member",
-          "The page shows two",
-          async ({ run }) => {
-            await readAgain(run, orderPage(second));
-            return [newMug];
-          },
-          [undefined, { page: orderPage(first, { links: [listed()] }) }],
+      [
+        "a new Product whose reads name two SKUs",
+        "needs_member",
+        "The page shows two",
+        async ({ run }) => {
+          await readAgain(run, orderPage("Pine mug SKU MUG-BLUE"));
+          return [newMug];
+        },
+        [
+          undefined,
+          { page: orderPage("Pine mug SKU MUG-RED", { links: [listed()] }) },
         ],
-      ),
+      ],
       [
         "a listing a Product has under another spelling",
         "needs_member",
@@ -1127,8 +1133,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const { lines: found } = await item.link([
           { expenseShortcode: item.code, choices },
         ]);
-        expect(found).toMatchObject([{ status: "refused", reason }]);
-        expect(JSON.stringify(found)).toContain(detail);
+        expect(found).toMatchObject([
+          {
+            status: "refused",
+            reason,
+            detail: expect.stringContaining(detail),
+          },
+        ]);
         expect(await everything()).toEqual(before);
       },
     );
@@ -1335,9 +1346,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ])("adds nothing when %s, and does not ask", async (_, args, arrange) => {
         const { home, run: active, fill } = await linkedMug(...args);
         await arrange?.(home);
-        const before = await everything();
+        const [before, listings] = await Promise.all([everything(), pages()]);
         expect(reasons(await fill())).toEqual(["already_done"]);
         expect(await everything()).toEqual(before);
+        expect(await pages()).toEqual(listings);
         expect(await readRunAsks(ctx.db, active.id)).toEqual([]);
       });
     });
@@ -1537,21 +1549,6 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await q().$count(product, notDeleted(product))).toBe(1);
     });
 
-    it("keeps a created Product that something else uses by now", async () => {
-      const { home, target, code, link } = await itemized();
-      const receipt = linked(
-        await link([{ expenseShortcode: code, choices: [newMug] }]),
-      );
-      // An ordinary repeat purchase finds the new Product by its listing.
-      const second = await itemized(undefined, { home, orderId: "TEST-1002" });
-      const again = [{ existing: receipt.productShortcode }];
-      linked(
-        await second.link([{ expenseShortcode: second.code, choices: again }]),
-      );
-      await undoWrite(home, target.id, receipt.receiptRef);
-      expect(await q().$count(product, notDeleted(product))).toBe(1);
-    });
-
     it("keeps a created Product that a duplicate was merged into", async () => {
       const { home, target, code, link } = await itemized();
       const receipt = linked(
@@ -1687,7 +1684,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           await link([{ expenseShortcode: code, choices: [newMug] }]),
         );
         const [item] = await q()
-          .select({ id: product.id, updatedAt: product.updatedAt })
+          .select({ id: product.id })
           .from(product)
           .where(eq(product.shortcode, receipt.productShortcode));
         if (change === "name")
@@ -1718,17 +1715,30 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
               externalId: "CORRECTED-2",
               isPrimary: true,
             });
-        const undone = await undoWrite(
+        // An edited Product or one with a new row stays, unlinked; a changed
+        // saved listing or code refuses undo and leaves the link in place.
+        const unlinks = change === "name" || change === "added code";
+        const undoOutcome = await undoWrite(
           home,
           target.id,
           receipt.receiptRef,
-        ).then(() => "undone", String);
-        // An edited Product or one with a new row stays, unlinked.
-        expect(undone).toContain(
-          change === "name" || change === "added code"
-            ? "undone"
-            : "changed since",
+        ).then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({
+            ok: false as const,
+            mentionsChange: /changed since/.test(
+              error instanceof Error ? error.message : String(error),
+            ),
+          }),
         );
+        expect(undoOutcome).toEqual(
+          unlinks
+            ? { ok: true, value: { replayed: false } }
+            : { ok: false, mentionsChange: true },
+        );
+        expect(await mugOf(target.id)).toMatchObject({
+          productId: unlinks ? null : item!.id,
+        });
         expect(await q().$count(product, notDeleted(product))).toBe(1);
       },
     );

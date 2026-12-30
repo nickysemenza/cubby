@@ -20,7 +20,59 @@ import { QueryError } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-type CategoryRow = ListRowOf<"productCategory"> & { subRows?: CategoryRow[] };
+type CategoryRow = ListRowOf<"productCategory">;
+
+export function MappingSourceText({
+  mapping,
+  emptyLabel,
+  blockedFallback = "Blocked",
+}: {
+  mapping: CategoryRow["spendingCategoryMapping"];
+  emptyLabel: string;
+  blockedFallback?: string;
+}) {
+  if (mapping?.state === "direct") return <>Direct</>;
+  if (mapping?.source)
+    return (
+      <>
+        {mapping.state === "blocked" ? "Blocked at" : "Inherited from"}{" "}
+        <EntityRefLink
+          entity="productCategory"
+          id={mapping.source.id}
+          name={mapping.source.name}
+        />
+      </>
+    );
+  return <>{mapping?.state === "blocked" ? blockedFallback : emptyLabel}</>;
+}
+
+function netSpendingColumn(
+  cells: ExpenseAnalyzeReadyOut["cells"],
+  searchFor: (
+    row: ExpenseAnalyzeReadyOut["rows"][number],
+  ) => Record<string, string>,
+) {
+  const byRowKey = new Map(cells.map((cell) => [cell.rowKey, cell.current]));
+  return {
+    id: "net",
+    header: "Net",
+    headClassName: "text-right",
+    cellClassName: "text-right tabular-nums",
+    cell: (row: ExpenseAnalyzeReadyOut["rows"][number]) => {
+      const current = byRowKey.get(row.key);
+      return (
+        <Link
+          className="underline underline-offset-4"
+          to="/finance/expenses"
+          search={searchFor(row)}
+        >
+          {formatCurrency(current?.net ?? 0, 2, { fixedCents: true })}
+          {current?.unpricedCount ? " + unknown" : ""}
+        </Link>
+      );
+    },
+  };
+}
 
 export function ProductCategoryConnections({ id }: { id: CategoryRow["id"] }) {
   const [destination, setDestination] = useState<
@@ -63,22 +115,11 @@ export function ProductCategoryConnections({ id }: { id: CategoryRow["id"] }) {
             <div>
               <dt className="text-muted-foreground">Mapping source</dt>
               <dd>
-                {mapping?.state === "direct" ? (
-                  "Direct"
-                ) : mapping?.source ? (
-                  <>
-                    {mapping.state === "blocked"
-                      ? "Blocked at"
-                      : "Inherited from"}{" "}
-                    <EntityRefLink
-                      entity="productCategory"
-                      id={mapping.source.id}
-                      name={mapping.source.name}
-                    />
-                  </>
-                ) : (
-                  "No mapping in this branch"
-                )}
+                <MappingSourceText
+                  mapping={mapping}
+                  emptyLabel="No mapping in this branch"
+                  blockedFallback="No mapping in this branch"
+                />
               </dd>
             </div>
             <div>
@@ -120,34 +161,12 @@ export function ProductCategoryConnections({ id }: { id: CategoryRow["id"] }) {
                   {row.label}
                 </Button>
               )),
-              {
-                id: "net",
-                header: "Net",
-                headClassName: "text-right",
-                cellClassName: "text-right tabular-nums",
-                cell: (row) => {
-                  const current = data.cells.find(
-                    (cell) => cell.rowKey === row.key,
-                  )?.current;
-                  return (
-                    <Link
-                      className="underline underline-offset-4"
-                      to="/finance/expenses"
-                      search={{
-                        productCategory: id,
-                        includeSubProductCategories: "true",
-                        ...row.filter,
-                        view: "table",
-                      }}
-                    >
-                      {formatCurrency(current?.net ?? 0, 2, {
-                        fixedCents: true,
-                      })}
-                      {current?.unpricedCount ? " + unknown" : ""}
-                    </Link>
-                  );
-                },
-              },
+              netSpendingColumn(data.cells, (row) => ({
+                productCategory: id,
+                includeSubProductCategories: "true",
+                ...row.filter,
+                view: "table",
+              })),
             ]}
           />
         )}
@@ -220,27 +239,11 @@ export function ContributingCategories({
                 {row.label}
               </RecordBucketLabel>
             )),
-            {
-              id: "net",
-              header: "Net",
-              headClassName: "text-right",
-              cellClassName: "text-right tabular-nums",
-              cell: (row) => {
-                const current = data.cells.find(
-                  (cell) => cell.rowKey === row.key,
-                )?.current;
-                return (
-                  <Link
-                    className="underline underline-offset-4"
-                    to="/finance/expenses"
-                    search={{ ...bucket.filter, ...row.filter, view: "table" }}
-                  >
-                    {formatCurrency(current?.net ?? 0, 2, { fixedCents: true })}
-                    {current?.unpricedCount ? " + unknown" : ""}
-                  </Link>
-                );
-              },
-            },
+            netSpendingColumn(data.cells, (row) => ({
+              ...bucket.filter,
+              ...row.filter,
+              view: "table",
+            })),
           ]}
         />
       )}

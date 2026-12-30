@@ -71,28 +71,37 @@ describe("recipeFlowPlanSchema", () => {
     expect(result.walkthrough?.stops[0]?.operationIds).toEqual(["mix"]);
   });
 
-  it("rejects unsafe node ids and empty operation inputs", () => {
-    expect(
-      () =>
-        recipeFlowPlanSchema.parse({
-          schemaVersion: 1,
-          setup: [],
-          sources: [],
-          operations: [
-            {
-              id: "Mix Batter",
-              label: "mix",
-              outputLabel: null,
-              inputs: [],
-              instructionRefs: [{ sectionId, instructionIndex: 0 }],
-              annotations: [],
-            },
-          ],
-          outputOperationIds: ["Mix Batter"],
-        }),
-      // oxlint-disable-next-line vitest/require-to-throw-message -- The rejection itself is contractual; the exact message is intentionally not.
-    ).toThrow();
-  });
+  it.each([
+    {
+      id: "Mix Batter",
+      inputs: [{ kind: "source", id: "flour" }],
+      field: "id",
+    },
+    { id: "mix", inputs: [], field: "inputs" },
+  ])(
+    "rejects invalid operation $field independently",
+    ({ id, inputs, field }) => {
+      const result = recipeFlowPlanSchema.safeParse({
+        schemaVersion: 1,
+        setup: [],
+        sources: [{ id: "flour", kind: "usage", usageId, role: null }],
+        operations: [
+          {
+            id,
+            label: "mix",
+            outputLabel: null,
+            inputs,
+            instructionRefs: [{ sectionId, instructionIndex: 0 }],
+            annotations: [],
+          },
+        ],
+        outputOperationIds: ["mix"],
+      });
+      expect(result.error?.issues).toContainEqual(
+        expect.objectContaining({ path: ["operations", 0, field] }),
+      );
+    },
+  );
 });
 
 describe("recipeFlowAiPlanSchema", () => {

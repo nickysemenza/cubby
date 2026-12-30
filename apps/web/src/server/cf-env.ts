@@ -3,7 +3,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { RuntimeInfo } from "@cubby/schemas/maintenance";
 
 import { HOUSEHOLD_TIMEZONE, quietHoursEnd } from "~/lib/household-date";
-import { CUBBY_AI_GATEWAY_ID } from "~/server/ai/gateway-metadata";
 import { withoutInteractiveReadBudget } from "~/server/db/interactive-read-budget";
 import { withStoreSecrets } from "~/server/store-secrets";
 
@@ -220,10 +219,6 @@ export const getBrowser = () => currentEnv()?.BROWSER;
 
 /** The Cloudflare AI Search binding over R2 PDF documents (`cubby-documents`). */
 export const getDocsSearch = () => currentEnv()?.DOCS_SEARCH;
-
-/** The binding's Universal endpoint for Cubby's gateway (`env.AI.gateway("cubby")`). */
-export const getAiGateway = (gatewayId: string = CUBBY_AI_GATEWAY_ID) =>
-  currentEnv()?.AI?.gateway(gatewayId);
 
 /**
  * The deterministic gateway peer that exists only in the workerd harness's

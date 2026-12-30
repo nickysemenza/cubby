@@ -239,13 +239,12 @@ public enum PhotoEvidenceScorer {
         _ analysis: PhotoLocalAnalysis, policy: PhotoRoutingPolicy
     ) -> (identifier: String, confidence: Double)? {
         let labels = Set(policy.classifierLabels.map { $0.lowercased() })
-        return analysis.classifications
+        return analysis.classifications.lazy
             .filter { labels.contains($0.identifier.lowercased()) }
-            .sorted { lhs, rhs in
+            .min { lhs, rhs in
                 lhs.confidence == rhs.confidence
                     ? lhs.identifier < rhs.identifier : lhs.confidence > rhs.confidence
             }
-            .first
             .map { (identifier: $0.identifier, confidence: $0.confidence) }
     }
 
@@ -262,22 +261,29 @@ public enum PhotoEvidenceScorer {
         }
     }
 
+    static func rankedQualifyingMatches(
+        from matches: [EntityKey: PolicyMatch], allowed: Set<EntityKey>? = nil
+    ) -> [(entity: EntityKey, identifier: String, confidence: Double)] {
+        matches
+            .compactMap { key, match -> (entity: EntityKey, identifier: String, confidence: Double)? in
+                guard allowed?.contains(key) ?? true, match.meetsMinimumScore,
+                    let identifier = match.classifierIdentifier, let confidence = match.classifierConfidence
+                else { return nil }
+                return (entity: key, identifier: identifier, confidence: confidence)
+            }
+            .sorted { lhs, rhs in
+                lhs.confidence == rhs.confidence
+                    ? lhs.entity.rawValue < rhs.entity.rawValue : lhs.confidence > rhs.confidence
+            }
+    }
+
     /// The type suggestion for one analysis among `allowed` types: highest classifier confidence
     /// at or above `classifierMinimumConfidence`, ties broken by entity key — never by dictionary
     /// iteration order.
     public static func suggestedType(
         for analysis: PhotoLocalAnalysis, allowed: Set<EntityKey>? = nil
     ) -> (entity: EntityKey, identifier: String, confidence: Double)? {
-        policyMatches(analysis)
-            .compactMap { key, match -> (EntityKey, String, Double)? in
-                guard allowed?.contains(key) ?? true, match.meetsMinimumScore,
-                    let identifier = match.classifierIdentifier, let confidence = match.classifierConfidence
-                else { return nil }
-                return (key, identifier, confidence)
-            }
-            .sorted { lhs, rhs in lhs.2 == rhs.2 ? lhs.0.rawValue < rhs.0.rawValue : lhs.2 > rhs.2 }
-            .first
-            .map { (entity: $0.0, identifier: $0.1, confidence: $0.2) }
+        rankedQualifyingMatches(from: policyMatches(analysis), allowed: allowed).first
     }
 
     // MARK: - Fields
@@ -409,7 +415,6 @@ public enum PhotoEvidenceScorer {
     /// An exact barcode payload equal to one of the row's GTINs, compared as digits with leading
     /// zeros dropped (UPC-A, EAN-13 and GTIN-14 spell one item).
     static func barcodeMatches(_ analysis: PhotoLocalAnalysis, row: EntityRow) -> Bool {
-        guard !analysis.barcodes.isEmpty else { return false }
         let detected = Set(analysis.barcodes.compactMap(normalizedGTIN))
         guard !detected.isEmpty else { return false }
         return barcodeIdentifiers(row).compactMap(normalizedGTIN).contains { detected.contains($0) }
@@ -481,7 +486,6 @@ public enum PhotoEvidenceScorer {
         of texts: [String], ocr: [String: Double], corpus: PhotoTextCorpus?, allowSingleToken: Bool
     ) -> (coverage: Double, confidence: Double)? {
         let tokens = Set(texts.flatMap(PhotoTextTokens.tokens))
-        guard !tokens.isEmpty else { return nil }
         let matched = tokens.filter { ocr[$0] != nil }
         guard !matched.isEmpty else { return nil }
         let weight = { (token: String) in corpus?.idf(token) ?? 1 }
@@ -527,8 +531,9 @@ public enum PhotoEvidenceScorer {
 
         switch entity {
         case .meal?:
-            guard let delta = days("date"), delta == 0 else {
-                return TimeScore(score: 0, days: days("date"))
+            let delta = days("date")
+            guard delta == 0 else {
+                return TimeScore(score: 0, days: delta)
             }
             let slot = PhotoMealSlot(hour: calendar.component(.hour, from: capturedAt))
             let recorded = row.raw.recordValue("mealType")?.stringValue.flatMap(PhotoMealSlot.init(mealType:))
@@ -604,7 +609,7 @@ public enum PhotoEvidenceScorer {
         let latestEnd = dates.filter { $0.field.hasSuffix(".end") }.map(\.day).max()
         if let earliestStart, day < earliestStart { return false }
         if let latestEnd, day > latestEnd { return false }
-        return earliestStart != nil || latestEnd != nil
+        return true
     }
 }
 

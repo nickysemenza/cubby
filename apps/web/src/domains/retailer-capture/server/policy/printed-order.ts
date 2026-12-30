@@ -675,13 +675,17 @@ function partAbout(page: BrowserCommandObservation, key: string) {
       ? page
       : null;
   let own = false;
+  const visibleIds = (page.visibleOrders ?? []).map((entry) =>
+    words(entry.orderId),
+  );
   const text = page.text.split("\n").filter((line) => {
-    const others = [
-      ...printedOrderIds(words(line)),
-      ...(page.visibleOrders ?? []).map((entry) => words(entry.orderId)),
-    ];
-    if (prints(words(line), id)) own = true;
-    else if (others.some((other) => prints(words(line), other))) own = false;
+    const normalized = words(line);
+    if (prints(normalized, id)) own = true;
+    else if (
+      printedOrderIds(normalized).some((other) => prints(normalized, other)) ||
+      visibleIds.some((other) => prints(normalized, other))
+    )
+      own = false;
     return own;
   });
   const tables = page.tables.flatMap(({ rows, caption }) => {
@@ -723,9 +727,8 @@ export const pagesForReader = (
   pages: readonly BrowserCommandObservation[],
   orderId: string,
 ) => {
-  const parts = pages.flatMap(
-    (other) => partAbout(other, normalizeOrderKey(orderId)) ?? [],
-  );
+  const key = normalizeOrderKey(orderId);
+  const parts = pages.flatMap((other) => partAbout(other, key) ?? []);
   const [own, ...others] = uniqBy([page, ...parts].map(forReader), (part) =>
     JSON.stringify(part),
   );
@@ -795,15 +798,15 @@ export function withoutIncluded(
     printedAmounts(line.match(TAKEN_OFF)?.join(" ") ?? "").has(off);
   let label = "";
   const isStray = (line: string, index: number, rows: string[]) => {
-    label = says(line) || label;
+    const rowLabel = says(line);
+    label = rowLabel || label;
     // A row named by its price, "3.00 USD" and then "(-$3.00)". Under a name
     // that still waits for its amount it is a charge.
-    const [before = "", , next = ""] = rows.slice(Math.max(index - 1, 0));
+    const start = Math.max(index - 1, 0);
+    const before = rows[start] ?? "";
+    const next = rows[start + 2] ?? "";
     const isName =
-      !says(line) &&
-      printedAmounts(before).size &&
-      !says(next) &&
-      takesOff(next);
+      !rowLabel && printedAmounts(before).size && !says(next) && takesOff(next);
     return (
       printedAmounts(line).has(off) &&
       !takesOff(line) &&
@@ -985,15 +988,25 @@ export function checkPrintedOrder(
   const text = lines.join(" ");
   if (FOREIGN_CURRENCY.test(text) || !/\$|\busd\b/u.test(text))
     refuse("unclear_evidence", "The page is not in US dollars.", "currency");
-  const named = [
-    ...jsonLdOrderIds(jsonLd),
-    ...(page.visibleOrders ?? []).map((entry) => entry.orderId),
-    ...printedOrderIds(text),
-  ];
-  if (named.some((id) => normalizeOrderKey(id) !== key))
+  const named = new Set(
+    [
+      ...jsonLdOrderIds(jsonLd),
+      ...(page.visibleOrders ?? []).map((entry) => entry.orderId),
+      ...printedOrderIds(text),
+    ].map(normalizeOrderKey),
+  );
+  if (named.size > 1)
     refuse(
       "unclear_evidence",
       "The page names more than one order.",
+      "orderId",
+    );
+  if (named.size === 1 && !named.has(key))
+    refuse(
+      "unclear_evidence",
+      key
+        ? "The page names a different order than the claim."
+        : "The page names an order that the claim omits.",
       "orderId",
     );
   if (contradictsMarkup(orderFromJsonLd(jsonLd), claimAsExtraction(order)))
@@ -1294,12 +1307,11 @@ const opens = (line: string, first: string) =>
 const sameCharge = (
   left: string,
   right: string,
-  items: readonly { title: string }[],
+  itemTitles: ReadonlySet<string>,
 ) => {
   const [a, b] = [tokens(left), tokens(right)];
   if (a === b) return a !== "";
-  if (!a || !b || items.some(({ title }) => [a, b].includes(tokens(title))))
-    return false;
+  if (!a || !b || itemTitles.has(a) || itemTitles.has(b)) return false;
   const [few, many] = [a.split(" "), b.split(" ")].toSorted(
     (one, other) => one.length - other.length,
   );
@@ -1307,8 +1319,7 @@ const sameCharge = (
 };
 
 type Line = BrowserExtractedOrder["lines"][number];
-/** Whether a claim has all words of the title read in a row, or is its opening
- * words. A variant alone is neither. */
+/** Whether the reader's title appears as a whole phrase in the claim. */
 const isAlike = (claimed: Line, read: Line) => {
   const [own, other] = [tokens(claimed.title), tokens(read.title)];
   return (
@@ -1333,6 +1344,7 @@ export const readingsGiveCard = (
   card: string,
   readings: readonly Pick<BrowserExtractedOrder, "payments">[],
 ) =>
+  readings.length > 0 &&
   readings.every(
     ({ payments }) =>
       payments.length > 0 &&
@@ -1428,7 +1440,7 @@ export async function checkSameItems(
   const isSame = sameEntries(
     claimed,
     read,
-    (own, other) => isNamed(own, other) && sameLine(own, other),
+    (own, other) => own.title === other.title && sameLine(own, other),
   );
   agree(
     "lines",
@@ -1617,6 +1629,9 @@ export function checkReadingsAgree(
     parts.every(([, same]) => same(left, right));
   const paired = matchEntries(claimed.lines, read.lines, sameItem);
   agree("lines", paired !== null, lineAtOdds);
+  const itemTitles = new Set(
+    [...claimed.lines, ...read.lines].map(({ title }) => tokens(title)),
+  );
   agree(
     "charges",
     sameEntries(
@@ -1624,10 +1639,7 @@ export function checkReadingsAgree(
       charged(read),
       (left, right) =>
         left.kind === right.kind &&
-        sameCharge(left.label, right.label, [
-          ...claimed.lines,
-          ...read.lines,
-        ]) &&
+        sameCharge(left.label, right.label, itemTitles) &&
         sameCents(left.amount, right.amount),
     ),
   );

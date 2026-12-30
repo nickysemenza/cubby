@@ -83,7 +83,7 @@ test.describe("split and attach, with the server's rules", () => {
       .select({ deletedAt: expense.deletedAt })
       .from(expense)
       .where(eq(expense.id, source.id));
-    expect(original[0]?.deletedAt).not.toBeNull();
+    expect(original).toEqual([{ deletedAt: expect.any(Date) }]);
   });
 
   test("attaching expenses totals the selection and moves only what was chosen", async ({

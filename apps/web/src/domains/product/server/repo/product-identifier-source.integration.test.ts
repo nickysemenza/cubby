@@ -90,14 +90,11 @@ describe("Product identifier issuer registry", () => {
     ).toMatchObject([{ vendorId: null }]);
   });
   it("keeps URL-only identity independent of Brands sharing a website", async () => {
-    const vendors = [];
     for (const name of ["Example first retailer", "Example second retailer"])
-      vendors.push(
-        await insertWithShortcode(ctx.db, "vendor", {
-          name,
-          website: "https://example.test",
-        }),
-      );
+      await insertWithShortcode(ctx.db, "vendor", {
+        name,
+        website: "https://example.test",
+      });
     const source = await resolveProductIdentifierSource(ctx.db, {
       url: "https://example.test/p/1",
     });

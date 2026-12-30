@@ -41,9 +41,7 @@ package extension AppModel {
     /// The app-owned queue of photo commits waiting out their Undo window or still sending.
     /// It outlives any review sheet, persists under the account's own directory, and recovers on
     /// first access without resending anything whose outcome is unknown.
-    var pendingPhotoCommits: PendingPhotoCommitQueue { photoCommits.queue }
-
-    /// Hands assigned photos to `pendingPhotoCommits` from any sheet, tracks their staging and
+    /// Hands assigned photos to `photoCommits.queue` from any sheet, tracks their staging and
     /// routes Undo and confirmation back to the manifest that owned them. One per account and
     /// server; switching either retires the previous one.
     var photoCommits: PhotoCommitCoordinator {
@@ -114,10 +112,12 @@ package extension AppModel {
     }
 
     var latestPhotoImportFlows: [PhotoImportRunFlow] {
-        photoImportFlows.filter { flow in
+        var seen = Set<RunShortcode>()
+        let newest = photoImportFlows.reversed().filter { flow in
             guard let runID = flow.session.runID else { return true }
-            return photoImportFlows.last(where: { $0.session.runID == runID }) === flow
+            return seen.insert(runID).inserted
         }
+        return Array(newest.reversed())
     }
 
     var hasPendingPhotoImports: Bool {
@@ -155,8 +155,7 @@ package extension AppModel {
                 let existing = photoImportFlows.first {
                     $0.liveActivityBatchID == url.deletingPathExtension().lastPathComponent
                 }
-                let flow = PhotoImportRunFlow(
-                    client: client, activityCenter: backgroundActivity, checkpointURL: url)
+                var recovered: PhotoImportRunFlow?
                 do {
                     let state = try JSONDecoder().decode(
                         PhotoImportRunCheckpoint.self, from: Data(contentsOf: url))
@@ -173,6 +172,9 @@ package extension AppModel {
                             try await uploader.settleCancellation()
                         }
                     } else if state.shouldResume, existing == nil {
+                        let flow = PhotoImportRunFlow(
+                            client: client, activityCenter: backgroundActivity, checkpointURL: url)
+                        recovered = flow
                         try flow.recover(state, from: url)
                         photoImportFlows.append(flow)
                     } else if !state.shouldResume, !selectionURLs.contains(selectionURL),
@@ -182,6 +184,10 @@ package extension AppModel {
                     }
                 } catch {
                     if existing == nil {
+                        let flow =
+                            recovered
+                            ?? PhotoImportRunFlow(
+                                client: client, activityCenter: backgroundActivity, checkpointURL: url)
                         flow.noteRecoveryFailure(error)
                         photoImportFlows.append(flow)
                     }

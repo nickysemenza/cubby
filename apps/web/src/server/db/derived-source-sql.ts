@@ -35,9 +35,7 @@ export function storedSourceSql(
         )})`;
   const decision = source.decidedBy
     ? sql`q.${sql.identifier(source.decidedBy)}`
-    : sql`CASE WHEN ${value} IS NULL THEN
-      ${JSON.stringify(storedFieldDecision.parse({ outcome: { kind: "empty", reason: "unset" }, provenance: { kind: "computed" } }))}::jsonb
-      ELSE ${JSON.stringify(storedFieldDecision.parse({ outcome: { kind: "value" }, provenance: { kind: "computed" } }))}::jsonb END`;
+    : sql`${JSON.stringify(storedFieldDecision.parse({ outcome: { kind: "value" }, provenance: { kind: "computed" } }))}::jsonb`;
   return sql`SELECT ${value} AS value, ${decision} AS "decidedBy", q.${sql.identifier(source.computedAt)} AS "computedAt",
     ${source.sort && declaration.sort === "number" ? sql`q.${sql.identifier(source.sort)}` : sql`NULL::double precision`} AS "sortNumber",
     ${source.sort && declaration.sort === "text" ? sql`q.${sql.identifier(source.sort)}` : sql`NULL::text`} AS "sortText",

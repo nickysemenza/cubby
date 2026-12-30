@@ -132,11 +132,8 @@ test("Shipment insights answers delivery timing, filters carriers across reload,
     name: "Contributing shipment records",
   });
   await expect(contributingTable).toBeVisible();
-  const reopenHowCalculated = page.getByRole("button", {
-    name: "How calculated",
-  });
-  if ((await reopenHowCalculated.getAttribute("aria-expanded")) !== "true") {
-    await reopenHowCalculated.click();
+  if ((await howCalculated.getAttribute("aria-expanded")) !== "true") {
+    await howCalculated.click();
   }
   const missingPurchaseChip = page
     .getByRole("button", { name: /Missing purchase link/ })
@@ -163,7 +160,7 @@ test("Shipment insights answers delivery timing, filters carriers across reload,
   await expect(page).toHaveURL(new RegExp(`to=${dataset.dateTo}`));
 });
 
-test("Financial reports render cleanly in light and dark themes at 1440px without horizontal overflow", async ({
+test("Financial reports render cleanly in dark theme at 1440px without horizontal overflow", async ({
   page,
 }, testInfo) => {
   test.setTimeout(60_000);
@@ -231,12 +228,14 @@ test.describe("Touch and narrow 375px chart journeys across both themes", () => 
       });
       await expectThemeAndNoHorizontalOverflow(page, theme);
 
-      await inspector.getByRole("tab", { name: "Rows" }).tap();
+      await inspector.getByRole("button", { name: "Rows", exact: true }).tap();
       await expect(
-        inspector.getByRole("tab", { name: "Rows" }),
-      ).toHaveAttribute("aria-selected", "true");
+        inspector.getByRole("button", { name: "Rows", exact: true }),
+      ).toHaveAttribute("aria-pressed", "true");
 
-      await inspector.getByRole("tab", { name: "Summary" }).tap();
+      await inspector
+        .getByRole("button", { name: "Summary", exact: true })
+        .tap();
       await inspector
         .getByRole("button", {
           name: new RegExp(dataset.categories.groceries.name),

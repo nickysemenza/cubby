@@ -88,6 +88,7 @@ type RuntimeCheck = {
   maximum?: number;
   length?: number;
   value?: number;
+  inclusive?: boolean;
   pattern?: RegExp;
 };
 type RuntimeDefinition = {
@@ -131,13 +132,8 @@ const mockHint = (s: z.ZodType): string | undefined => {
 /**
  * Read a `{ mockValue }` literal off a schema's metadata, if present.
  *
- * The escape hatch for constraints this generator cannot synthesize a passing
- * value for — chiefly `.regex()`, where nothing type-driven can know the
- * pattern (`faker.helpers.fromRegExp` is not a substitute: it emits escape
- * sequences literally, so `\.` becomes a backslash and the result fails the
- * very pattern it was built from). A schema that pins a shape by regex declares
- * one known-good example and the round-trip test passes honestly, instead of
- * the regex being dropped just to keep the generator happy.
+ * Provide a known-good example for regex constructs beyond genFromRegex
+ * or for refinements that require relationships between generated values.
  *
  * Stays a plain literal, never a faker path, so `@cubby/schemas` remains
  * faker-free (see the header note).
@@ -183,8 +179,8 @@ const readChecks = (checks: readonly RuntimeCheck[] | undefined) => {
   let intFmt = false;
   let minLen: number | undefined;
   let maxLen: number | undefined;
-  let gt: number | undefined;
-  let lt: number | undefined;
+  let lower: { value: number; inclusive: boolean } | undefined;
+  let upper: { value: number; inclusive: boolean } | undefined;
   let regex: RegExp | undefined;
   for (const c of checks ?? []) {
     const d = c._zod?.def ?? c;
@@ -196,8 +192,23 @@ const readChecks = (checks: readonly RuntimeCheck[] | undefined) => {
       minLen = d.length;
       maxLen = d.length;
     }
-    if (d.check === "greater_than") gt = d.value;
-    if (d.check === "less_than") lt = d.value;
+    if (d.value !== undefined) {
+      const bound = { value: d.value, inclusive: d.inclusive === true };
+      if (
+        d.check === "greater_than" &&
+        (!lower ||
+          bound.value > lower.value ||
+          (bound.value === lower.value && !bound.inclusive))
+      )
+        lower = bound;
+      if (
+        d.check === "less_than" &&
+        (!upper ||
+          bound.value < upper.value ||
+          (bound.value === upper.value && !bound.inclusive))
+      )
+        upper = bound;
+    }
     // `.regex(re)` compiles to a `string_format` check with `format: "regex"`
     // and the source `RegExp` on `pattern` (verified against Zod 4.4.x
     // internals — see the module header). Shortcodes and a handful of other
@@ -208,7 +219,7 @@ const readChecks = (checks: readonly RuntimeCheck[] | undefined) => {
       regex = d.pattern;
     }
   }
-  return { intFmt, minLen, maxLen, gt, lt, regex };
+  return { intFmt, minLen, maxLen, lower, upper, regex };
 };
 
 /**
@@ -256,8 +267,7 @@ function expandCharClass(body: string): string[] {
  * `\d`, `[...]` classes (with ranges), and `{n}` / `{n,m}` / `*` / `+` / `?`
  * quantifiers on the preceding atom. Not a general regex engine — covers the
  * patterns actually used in `@cubby/schemas` (shortcodes, `plainDate`,
- * hex fingerprints); an unsupported construct just gets consumed literally,
- * which is a wrong-but-harmless value in the worst case rather than a throw.
+ * hex fingerprints). Supply `mockValue` for patterns outside this subset.
  */
 function genFromRegex(pattern: RegExp): string {
   const src = pattern.source.replace(/^\^/, "").replace(/\$$/, "");
@@ -332,14 +342,23 @@ function genFromRegex(pattern: RegExp): string {
 }
 
 function genString(def: RuntimeDefinition): string {
-  switch (def.format) {
+  const checkedFormat = def.checks
+    ?.map((check) => check._zod?.def ?? check)
+    .find(
+      (check) => check.check === "string_format" && check.format === "email",
+    )?.format;
+  switch (def.format ?? checkedFormat) {
     case "uuid":
     case "guid":
-    case "nanoid":
-    case "cuid":
-    case "cuid2":
-    case "ulid":
       return faker.string.uuid();
+    case "nanoid":
+      return faker.string.nanoid();
+    case "cuid":
+      return `c${faker.string.alphanumeric({ length: 24, casing: "lower" })}`;
+    case "cuid2":
+      return faker.string.alphanumeric({ length: 24, casing: "lower" });
+    case "ulid":
+      return faker.string.ulid();
     case "email":
       return faker.internet.email();
     case "url":
@@ -347,8 +366,9 @@ function genString(def: RuntimeDefinition): string {
     case "emoji":
       return faker.internet.emoji();
     case "datetime":
-    case "date":
       return faker.date.recent().toISOString();
+    case "date":
+      return faker.date.recent().toISOString().slice(0, 10);
     default:
       break;
   }
@@ -357,17 +377,34 @@ function genString(def: RuntimeDefinition): string {
   let s = faker.lorem.words(3);
   if (minLen != null && s.length < minLen) s = s.padEnd(minLen, "x");
   if (maxLen != null && s.length > maxLen) s = s.slice(0, maxLen);
-  if (s.length === 0) s = "x";
   return s;
 }
 
 function genNumber(def: RuntimeDefinition): number {
-  const { intFmt, gt, lt } = readChecks([def, ...(def.checks ?? [])]);
-  const min = gt != null ? gt + (intFmt ? 1 : 0.01) : 1;
-  const max = lt != null ? lt - (intFmt ? 1 : 0.01) : min + 1000;
-  return intFmt
-    ? faker.number.int({ min: Math.ceil(min), max: Math.floor(max) })
-    : faker.number.float({ min, max, fractionDigits: 2 });
+  const { intFmt, lower, upper } = readChecks([def, ...(def.checks ?? [])]);
+  const start = lower?.value ?? Math.min(1, (upper?.value ?? 1001) - 1000);
+  const end = upper?.value ?? start + 1000;
+  if (intFmt) {
+    const min =
+      lower?.inclusive === false ? Math.floor(start) + 1 : Math.ceil(start);
+    const max =
+      upper?.inclusive === false ? Math.ceil(end) - 1 : Math.floor(end);
+    return faker.number.int({ min, max });
+  }
+  if (start === end) return start;
+  const sample = faker.number.float({ min: start, max: end });
+  const decimal = Math.round(sample * 100) / 100;
+  const aboveStart =
+    decimal > start || (decimal === start && lower?.inclusive !== false);
+  const belowEnd =
+    decimal < end || (decimal === end && upper?.inclusive !== false);
+  if (aboveStart && belowEnd) return decimal;
+  if (
+    (sample === start && lower?.inclusive === false) ||
+    (sample === end && upper?.inclusive === false)
+  )
+    return start / 2 + end / 2;
+  return sample;
 }
 
 const UNHANDLED_MOCK_TYPE = Symbol("unhandled mock type");
@@ -484,7 +521,6 @@ const genSimpleWrapper = (
 };
 
 const genCompositeWrapper = (
-  schema: z.ZodType,
   def: RuntimeDefinition,
   recurse: MockRecurse,
 ): MockGeneration => {
@@ -496,15 +532,8 @@ const genCompositeWrapper = (
         ? { ...left, ...right }
         : (right ?? left);
     }
-    case "pipe": {
-      const input = def.in ? recurse(def.in) : undefined;
-      try {
-        const parsed = schema.safeParse(input);
-        return parsed.success && isMockValue(parsed.data) ? parsed.data : input;
-      } catch {
-        return input;
-      }
-    }
+    case "pipe":
+      return def.in ? recurse(def.in) : undefined;
     default:
       return UNHANDLED_MOCK_TYPE;
   }
@@ -559,7 +588,7 @@ function gen(
   if (collection !== UNHANDLED_MOCK_TYPE) return collection;
   const simpleWrapper = genSimpleWrapper(def, depth, fillOptionals, recurse);
   if (simpleWrapper !== UNHANDLED_MOCK_TYPE) return simpleWrapper;
-  const compositeWrapper = genCompositeWrapper(schema, def, recurse);
+  const compositeWrapper = genCompositeWrapper(def, recurse);
   if (compositeWrapper !== UNHANDLED_MOCK_TYPE) return compositeWrapper;
   throw new Error(
     `mock(): unhandled Zod type "${def.type}". Add a handler in mock-schema.ts or supply an override.`,
@@ -596,9 +625,9 @@ const literalValuesOf = (schema: z.ZodType | undefined) =>
 
 /** A plain object's field by key, without asserting its type. */
 const fieldOf = <TOwner>(owner: TOwner, key: string): MockValue | undefined => {
-  if (!isPlain(owner)) return undefined;
-  const entry = Object.entries(owner).find(([name]) => name === key);
-  return entry && isMockValue(entry[1]) ? entry[1] : undefined;
+  if (!isPlain(owner) || !Object.hasOwn(owner, key)) return undefined;
+  const value = owner[key];
+  return isMockValue(value) ? value : undefined;
 };
 
 /** The union option whose discriminator literal admits `value`, if any. */

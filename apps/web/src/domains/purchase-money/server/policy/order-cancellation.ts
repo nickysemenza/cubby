@@ -11,7 +11,7 @@ import { sumMinor } from "~/domains/purchase-money/server/policy/order-match";
  * Non-money fields whose member decisions do not block re-applying a
  * cancellation once the Purchase is already cancelled.
  */
-export const NON_MONEY_CANCELLATION_FIELDS: ReadonlySet<string> = new Set([
+const NON_MONEY_CANCELLATION_FIELDS: ReadonlySet<string> = new Set([
   "notes",
   "spendingCategoryId",
   "projectId",
@@ -92,18 +92,6 @@ type PlannedCancellationOffset<TExpense extends CancellationExpenseInput> = {
   productId: TExpense["productId"] | null;
   productQuantity: number | null;
 };
-
-export type OrderCancellationInput<TExpense extends CancellationExpenseInput> =
-  {
-    observation: CancellationObservationInput;
-    existingPurchase: CancellationPurchaseInput;
-    existingExpenses: readonly TExpense[];
-    hasLiveAllocations: boolean;
-    priorObservations: readonly PriorCancellationObservationInput[];
-    hasShipments: boolean;
-    memberDecisions: readonly CancellationMemberDecisionInput[];
-    bookingDate: string | null;
-  };
 
 export type OrderCancellationPlan<TExpense extends CancellationExpenseInput> =
   | {
@@ -242,10 +230,7 @@ export function planCancellationOffsets<
       row.productQuantity !== 0
         ? -row.productQuantity
         : null;
-    if (
-      (offsetCost === null || offsetCost === 0n) &&
-      (offsetQuantity === null || offsetQuantity === 0)
-    ) {
+    if ((offsetCost === null || offsetCost === 0n) && offsetQuantity === null) {
       continue;
     }
     offsets.push({
@@ -328,15 +313,9 @@ export function planOrderCancellationPostChecks<
       input.observation.printedGrandTotal !== undefined
         ? moneyToMinor(input.observation.printedGrandTotal)
         : null;
-    const origCosts = originalLines
-      .map((e) => e.cost)
-      .filter((cost): cost is bigint => cost !== null);
-    const origTotal =
-      origCosts.length === originalLines.length ? sumMinor(origCosts) : null;
     if (
       cancelTotal !== null &&
-      origTotal !== null &&
-      cancelTotal !== origTotal
+      cancelTotal !== sumMinor(originalLines.map((e) => e.cost!))
     ) {
       return {
         kind: "hold",

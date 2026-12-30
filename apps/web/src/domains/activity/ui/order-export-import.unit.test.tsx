@@ -61,14 +61,16 @@ describe("OrderExportImport", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("maximum size");
     expect(screen.queryByRole("button", { name: "Preview file" })).toBeNull();
 
-    // ZIP file with octet-stream MIME passes FileDropField extension map but is rejected by readFile.
+    // A ZIP mislabeled as text/csv passes the MIME filter but is rejected by filename.
     const zip = new File([new Uint8Array([0x50, 0x4b])], "orders.zip", {
-      type: "application/octet-stream",
+      type: "text/csv",
     });
     fireEvent.change(fileInput(), { target: { files: [zip] } });
-    expect(
-      await screen.findByText(/Extract the CSV from the retailer’s ZIP first/i),
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Extract the CSV from the retailer’s ZIP first.",
+      ),
+    );
 
     // Invalid UTF-8 bytes in a .csv file.
     const badUtf8 = new File([new Uint8Array([0xff, 0xfe])], "bad.csv", {
@@ -162,13 +164,18 @@ describe("OrderExportImport", () => {
 
     await waitFor(() =>
       expect(
-        calls
-          .map((call) => call.operation)
-          .filter((operation) => operation.startsWith("imports.")),
-      ).toEqual(["imports.previewOrderExport", "imports.commitOrderExport"]),
+        calls.some((call) => call.operation === "imports.commitOrderExport"),
+      ).toBe(true),
     );
-    expect(calls[0]?.input).toEqual({ csv: csvText, page: 0 });
-    expect(calls[1]?.input).toEqual({
+    const importsCalls = calls.filter((call) =>
+      call.operation.startsWith("imports."),
+    );
+    expect(importsCalls.map((call) => call.operation)).toEqual([
+      "imports.previewOrderExport",
+      "imports.commitOrderExport",
+    ]);
+    expect(importsCalls[0]?.input).toEqual({ csv: csvText, page: 0 });
+    expect(importsCalls[1]?.input).toEqual({
       csv: csvText,
       page: 0,
       fingerprint: FINGERPRINT,

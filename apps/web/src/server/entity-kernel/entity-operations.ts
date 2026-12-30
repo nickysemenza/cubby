@@ -11,12 +11,6 @@ import {
 import {
   buildPaginatedResponse,
   DEFAULT_PAGE_SIZE,
-  listBatchSchema,
-  listGroupSummarySchema,
-  listGroupMetricSchema,
-  listGroupMarginSchema,
-  listGroupMembershipSchema,
-  type ListGroupSummary,
   type ListGroupBy,
   type ListResultMembership,
   type PaginationParams,
@@ -62,7 +56,6 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import type { EntityTimelineImplementation } from "~/server/generic/entity-timeline/service/contracts";
 import { withListGroupBy } from "~/server/generic/list/repo/list";
-import { listTotalLabels } from "~/server/generic/list/repo/list-display-labels";
 import {
   withChildCounts,
   withDisplayImages,
@@ -74,11 +67,12 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
-import type {
-  EntityBindingSchemas,
-  EntityInternalId,
-  EntityKernelContext,
-  EntityKernelCoreBinding,
+import {
+  bindEntityKernelContext,
+  type EntityBindingSchemas,
+  type EntityInternalId,
+  type EntityKernelContext,
+  type EntityKernelCoreBinding,
 } from "./adapter";
 import { resolveCollectionPatches } from "./collection-patch";
 import {
@@ -96,6 +90,7 @@ import {
   parseSchema,
   parseSorts,
 } from "./list-input";
+import { listPageMeta } from "./list-read";
 import {
   canCarryReceiptFields,
   readMutationReceiptFields,
@@ -144,18 +139,7 @@ const presentSchema = <S extends ParseableSchema | null>(
     )
     .parse(schema);
 
-/** A list page's full-filter sums with their server-worded totals. */
-const aggregates = (
-  entity: EntityKernelEntity,
-  sums: Record<string, number> | undefined,
-  groups: ListGroupSummary[] | undefined,
-  incompleteSums?: string[],
-) => ({
-  sums,
-  totalLabels: listTotalLabels(entity, sums, incompleteSums),
-  groups,
-  incompleteSums,
-});
+class RepeatedUpdateTargetError extends Error {}
 
 /**
  * Commit authoritative writes and durable refresh capture together.
@@ -178,14 +162,7 @@ const writeWithChange = async <
   // saved in the same transaction; queue wakes wait for commit.
 
   const apply = async (transactionDb: EntityKernelContext["db"]) => {
-    const result = await write({
-      ...context,
-      db: transactionDb,
-      services: {
-        ...context.services,
-        recipeCosting: context.services.recipeCosting.bindTo(transactionDb),
-      },
-    });
+    const result = await write(bindEntityKernelContext(context, transactionDb));
     // Known source intent is unconditional; the transaction key coalesces audit writes.
     await recordChange(transactionDb, {
       kind: "source",
@@ -438,6 +415,7 @@ const buildUpdateOperation =
     const submitted = z.record(z.string(), z.unknown()).parse(input.data);
     const submittedFields = Object.keys(submitted);
     const id = parseSchema<S["id"], string>(binding.schemas.id, input.id);
+    const idString = z.string().parse(id);
     const updateSchema = presentSchema<S["updateInput"]>(schema);
     const validatedData = parseSchema(
       updateSchema,
@@ -466,7 +444,7 @@ const buildUpdateOperation =
     ) {
       preflightId = await resolveLiveShortcode(
         context.db,
-        z.string().parse(id),
+        idString,
         binding.entity,
       );
       if (preflightId) {
@@ -497,7 +475,7 @@ const buildUpdateOperation =
                   ? null
                   : await resolveLiveShortcode(
                       writeContext.db,
-                      z.string().parse(id),
+                      idString,
                       binding.entity,
                     );
                 const before = existingId
@@ -511,7 +489,7 @@ const buildUpdateOperation =
                 const previousEmoji = await recordEmojiBeforeUpdate(
                   writeContext.db,
                   binding.entity,
-                  z.string().parse(id),
+                  idString,
                   validatedData,
                 );
                 const patches = await resolveCollectionPatches(
@@ -531,7 +509,7 @@ const buildUpdateOperation =
                       })
                     : repositoryData,
                 );
-                await writeRecordEmoji(
+                const writtenEmoji = await writeRecordEmoji(
                   writeContext.db,
                   writeContext.actorContext,
                   binding.entity,
@@ -545,7 +523,7 @@ const buildUpdateOperation =
                   binding.entity,
                   result.entityId,
                   previousEmoji,
-                  validatedData,
+                  writtenEmoji,
                 );
                 const requestedFields = submittedFields.filter(
                   (key) => key !== "id",
@@ -655,19 +633,6 @@ const galleryEditKeys = [
   "removeImageIds",
   "imageOrder",
 ] as const;
-
-/** A kernel context whose database and services are bound to `db`. */
-const boundContext = (
-  context: EntityKernelContext,
-  db: EntityKernelContext["db"],
-): EntityKernelContext => ({
-  ...context,
-  db,
-  services: {
-    ...context.services,
-    recipeCosting: context.services.recipeCosting.bindTo(db),
-  },
-});
 
 /** Money writers confirmed to wrap their own update in a savepoint (`withTransaction`). */
 const OWN_ROW_SAVEPOINT_ENTITIES = new Set([
@@ -937,70 +902,7 @@ const buildEntityOperations = <
             mediaPage.data,
           ),
           mediaPage.count,
-          {
-            hasNextPage: mediaPage.hasNextPage,
-            unresolvedCount:
-              "unresolvedCount" in mediaPage
-                ? z
-                    .number()
-                    .int()
-                    .nonnegative()
-                    .optional()
-                    .parse(mediaPage.unresolvedCount)
-                : undefined,
-            ...aggregates(
-              binding.entity,
-              "sums" in mediaPage
-                ? z
-                    .record(z.string(), z.number())
-                    .optional()
-                    .parse(mediaPage.sums)
-                : undefined,
-              "groups" in mediaPage
-                ? z
-                    .array(listGroupSummarySchema)
-                    .optional()
-                    .parse(mediaPage.groups)
-                : undefined,
-              "incompleteSums" in mediaPage
-                ? z.array(z.string()).optional().parse(mediaPage.incompleteSums)
-                : undefined,
-            ),
-            margins:
-              "margins" in mediaPage
-                ? z
-                    .array(listGroupMarginSchema)
-                    .optional()
-                    .parse(mediaPage.margins)
-                : undefined,
-            metrics:
-              "metrics" in mediaPage
-                ? z
-                    .record(z.string(), listGroupMetricSchema)
-                    .optional()
-                    .parse(mediaPage.metrics)
-                : undefined,
-            memberships:
-              "memberships" in mediaPage
-                ? z
-                    .array(listGroupMembershipSchema)
-                    .optional()
-                    .parse(mediaPage.memberships)
-                : undefined,
-            membershipCount:
-              "membershipCount" in mediaPage
-                ? z
-                    .number()
-                    .int()
-                    .nonnegative()
-                    .optional()
-                    .parse(mediaPage.membershipCount)
-                : undefined,
-            batches:
-              "batches" in mediaPage
-                ? z.array(listBatchSchema).optional().parse(mediaPage.batches)
-                : undefined,
-          },
+          listPageMeta(binding.entity, mediaPage),
         ),
       });
     },
@@ -1022,12 +924,13 @@ const buildEntityOperations = <
         );
       const submitted = z.record(z.string(), z.unknown()).parse(input.data);
       const submittedFields = Object.keys(submitted);
+      const createSchema = presentSchema<S["createInput"]>(schema);
       const validatedData = parseSchema(
-        presentSchema<S["createInput"]>(schema),
+        createSchema,
         normalizeRecordEmoji(binding.entity, input.data),
       );
       const repositoryData = parseSchema(
-        presentSchema<S["createInput"]>(schema),
+        createSchema,
         repositoryRecordInput(binding.entity, validatedData),
       );
       const created = await withGalleryUploads(
@@ -1141,7 +1044,7 @@ const buildEntityOperations = <
       };
       try {
         const runBulk = async (db: EntityKernelContext["db"]) => {
-          const writeContext = boundContext(context, db);
+          const writeContext = bindEntityKernelContext(context, db);
           const updatedReferences: { entity: E; id: string }[] = [];
           const skipped: { entity: E; id: string; message: string }[] = [];
           const detachedImageKeys: string[] = [];
@@ -1167,7 +1070,7 @@ const buildEntityOperations = <
               route,
               ...updateScopes(binding.entity, db),
               writeSet: async (setDb, ids) => {
-                const setContext = boundContext(context, setDb);
+                const setContext = bindEntityKernelContext(context, setDb);
                 const updates = [];
                 for (const id of ids) {
                   offending = id;
@@ -1187,7 +1090,7 @@ const buildEntityOperations = <
               },
               writeRow: async (rowDb, id) => {
                 offending = id;
-                const rowContext = boundContext(context, rowDb);
+                const rowContext = bindEntityKernelContext(context, rowDb);
                 const prepared = await repositoryUpdateInput(
                   rowContext,
                   id,
@@ -1285,16 +1188,19 @@ const buildEntityOperations = <
         | { ok: false; error: unknown }
       )[] = [];
       for (const item of input.items) {
-        const data = record.safeParse(item.data).data;
+        const parsed = record.safeParse(item.data);
+        if (!parsed.success) {
+          prepared.push({ ok: false, error: parsed.error });
+          continue;
+        }
+        const submitted = parsed.data;
         // The kernel's own identity writes and staged uploads stay per record.
         if (
-          data &&
-          (writesRecordEmoji(binding.entity, data) ||
-            galleryEditKeys.some((key) => data[key] !== undefined))
+          writesRecordEmoji(binding.entity, submitted) ||
+          galleryEditKeys.some((key) => submitted[key] !== undefined)
         )
           return null;
         try {
-          const submitted = record.parse(item.data);
           const id = z
             .string()
             .parse(parseSchema<S["id"], string>(binding.schemas.id, item.id));
@@ -1330,6 +1236,18 @@ const buildEntityOperations = <
       // Ordinary records already update concurrently one by one.
       if (!rows.length || (route === "rows" && !money)) return null;
       const full = input.detail === "full";
+      // Direct column updates write every validated scalar column in SQL, so
+      // reference mode cannot silently leave a column unapplied. Full receipts
+      // and non-column writers read batched before/after receipts to preserve
+      // unapplied-field parity with single updateRead(["id"]).
+      const needsReceipts = full || route !== "columns";
+      // Batched before/after receipts are keyed by entityId; repeated targets
+      // fall back to sequential updates so each command owns its own snapshot.
+      if (
+        needsReceipts &&
+        new Set(rows.map((row) => canonicalCode(row.id))).size !== rows.length
+      )
+        return null;
       const fieldsOf = (row: (typeof rows)[number]) =>
         Object.keys(row.submitted).filter((key) => key !== "id");
       let written: {
@@ -1343,7 +1261,7 @@ const buildEntityOperations = <
           binding.entity,
           async (db) => {
             const live =
-              full && isShortcodeEntity(binding.entity)
+              needsReceipts && isShortcodeEntity(binding.entity)
                 ? await resolveLiveShortcodes(
                     db,
                     rows.map((row) => row.id),
@@ -1364,7 +1282,7 @@ const buildEntityOperations = <
                 ),
                 { scaffold: binding.repository.scaffold },
               );
-            const before = full
+            const before = needsReceipts
               ? await receiptsFor(
                   rows.map((row) => ({
                     entityId: live.get(row.id),
@@ -1377,7 +1295,7 @@ const buildEntityOperations = <
               route,
               ...updateScopes(binding.entity, db),
               writeSet: async (setDb, set) => {
-                const setContext = boundContext(context, setDb);
+                const setContext = bindEntityKernelContext(context, setDb);
                 if (route === "columns")
                   return writeColumnGroups(
                     setContext,
@@ -1396,7 +1314,7 @@ const buildEntityOperations = <
                 return writeMany(setContext, updates);
               },
               writeRow: async (rowDb, row) => {
-                const rowContext = boundContext(context, rowDb);
+                const rowContext = bindEntityKernelContext(context, rowDb);
                 const prepared = await repositoryUpdateInput(
                   rowContext,
                   row.id,
@@ -1425,6 +1343,14 @@ const buildEntityOperations = <
             const saved = outcomes.flatMap((outcome) =>
               outcome.ok ? [outcome.value] : [],
             );
+            // Redirected aliases can converge onto one live entityId even when
+            // input shortcodes looked distinct; roll back and replay per item.
+            if (
+              needsReceipts &&
+              new Set(saved.map((value) => value.entityId)).size !==
+                saved.length
+            )
+              throw new RepeatedUpdateTargetError();
             if (saved.length)
               await recordChange(db, {
                 kind: "source",
@@ -1436,7 +1362,7 @@ const buildEntityOperations = <
                   ),
                 },
               });
-            const after = full
+            const after = needsReceipts
               ? await receiptsFor(
                   outcomes.flatMap((outcome, index) =>
                     outcome.ok
@@ -1456,6 +1382,7 @@ const buildEntityOperations = <
       } catch (error) {
         // Nothing committed: each update replays on its own and reports its
         // own failure, unless the outcome itself is unknown.
+        if (error instanceof RepeatedUpdateTargetError) return null;
         if (isUnsettledWriteFailure(error)) throw error;
         return null;
       }
@@ -1473,6 +1400,18 @@ const buildEntityOperations = <
         const { entityId, shortcode, warnings } = outcome.value;
         const submittedFields = Object.keys(row.submitted);
         try {
+          const after = needsReceipts ? written.after.get(entityId) : undefined;
+          if (needsReceipts && !after)
+            throw new Error(
+              `Saved ${binding.entity} is no longer live: ${entityId}`,
+            );
+          const before = needsReceipts
+            ? written.before.get(entityId)
+            : undefined;
+          const unapplied =
+            before && after
+              ? unappliedFields(binding.entity, row.submitted, before, after)
+              : [];
           if (!full)
             return {
               ok: true,
@@ -1483,17 +1422,11 @@ const buildEntityOperations = <
                 ...appliedMutation(
                   binding.entity,
                   submittedFields,
-                  [],
+                  unapplied,
                   warnings,
                 ),
               }),
             };
-          const after = written.after.get(entityId);
-          if (!after)
-            throw new Error(
-              `Saved ${binding.entity} is no longer live: ${entityId}`,
-            );
-          const before = written.before.get(entityId);
           return {
             ok: true,
             result: entityBrowserMutationResultSchema.parse({
@@ -1503,14 +1436,7 @@ const buildEntityOperations = <
               ...appliedMutation(
                 binding.entity,
                 submittedFields,
-                before
-                  ? unappliedFields(
-                      binding.entity,
-                      row.submitted,
-                      before,
-                      after,
-                    )
-                  : [],
+                unapplied,
                 warnings,
               ),
             }),

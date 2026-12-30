@@ -259,13 +259,8 @@ export interface IsolatedReadingMarksOptions {
 export function isolatedReadingMarks(
   values: readonly (number | null)[],
   color: string,
-  opacityOrOpts: number | IsolatedReadingMarksOptions = 1,
-  extremesArg?: { data: readonly { coord: number[] }[] },
+  opts: IsolatedReadingMarksOptions = {},
 ) {
-  const opts: IsolatedReadingMarksOptions =
-    typeof opacityOrOpts === "number"
-      ? { opacity: opacityOrOpts, extremes: extremesArg }
-      : opacityOrOpts;
   const opacity = opts.opacity ?? 1;
   const symbolSize = opts.symbolSize ?? 7;
   const extremes = opts.extremes;

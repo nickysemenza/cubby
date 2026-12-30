@@ -346,11 +346,21 @@ describe("evaluateProvenIdentityMatch", () => {
   });
 
   it("lets a verified GTIN ignore noisy title-scraped color/size words when structured fields are empty", () => {
-    const match = evaluateProvenIdentityMatch(
+    const colorMatch = evaluateProvenIdentityMatch(
       { name: "365 Spicy Black Beans 15 oz", gtins: [GTIN] },
-      { name: "365 Organic Beans 15 oz", gtins: [GTIN] },
+      { name: "365 Organic White Beans 15 oz", gtins: [GTIN] },
     );
-    expect(match).toMatchObject({
+    expect(colorMatch).toMatchObject({
+      proven: true,
+      basis: "gtin",
+      variantConflict: false,
+    });
+
+    const sizeMatch = evaluateProvenIdentityMatch(
+      { name: "Synthetic Small Parts Organizer", gtins: [GTIN] },
+      { name: "Synthetic Large Parts Organizer", gtins: [GTIN] },
+    );
+    expect(sizeMatch).toMatchObject({
       proven: true,
       basis: "gtin",
       variantConflict: false,
@@ -508,7 +518,9 @@ describe("evaluateProvenIdentityMatch", () => {
 
 describe("provenStructuredKey", () => {
   it("keys equal structured identities alike and needs all four fields", () => {
-    expect(provenStructuredKey(jacket())).toBe(
+    const key = provenStructuredKey(jacket());
+    expect(key).not.toBeNull();
+    expect(key).toBe(
       provenStructuredKey(
         jacket({ model: "ridge ar", color: "black", size: "Medium" }),
       ),

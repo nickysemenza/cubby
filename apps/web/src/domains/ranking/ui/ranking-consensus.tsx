@@ -1,12 +1,8 @@
-import type {
-  RankingConsensusEntryOut,
-  rankingConsensusInput,
-} from "@cubby/schemas/ranking";
+import type { rankingConsensusInput } from "@cubby/schemas/ranking";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { z } from "zod";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ranking } from "~/integrations/tanstack-query/generated/domains/ranking.gen";
 import { formatCount } from "~/lib/number-format";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
@@ -35,8 +31,8 @@ import {
   nextSort,
   RANKING_ITEM_LABEL,
   sortConsensus,
-  targetImage,
 } from "./ranking-format";
+import { TargetCell } from "./ranking-table-parts";
 
 function SufficiencyBadge({ sufficient }: { sufficient: boolean }) {
   return sufficient ? (
@@ -47,31 +43,6 @@ function SufficiencyBadge({ sufficient }: { sufficient: boolean }) {
     <Badge variant="warning" size="sm">
       Needs more votes
     </Badge>
-  );
-}
-
-function ConsensusTarget({ entry }: { entry: RankingConsensusEntryOut }) {
-  const { target } = entry;
-  return (
-    <div className="flex min-w-0 flex-col gap-0.5 py-1">
-      <span className="min-w-0 truncate">
-        {target.entityRef ? (
-          <EntityRefLink
-            entity={target.entityKind}
-            id={target.entityRef}
-            name={target.label}
-            displayImage={targetImage(target)}
-          />
-        ) : (
-          <span className="font-medium text-foreground">{target.label}</span>
-        )}
-      </span>
-      {target.subtitle ? (
-        <span className="truncate text-2xs text-muted-foreground">
-          {target.subtitle}
-        </span>
-      ) : null}
-    </div>
   );
 }
 
@@ -175,7 +146,7 @@ export function RankingConsensus({
                     {formatCount(entry.rank)}
                   </TableCell>
                   <TableCell className="max-w-96 whitespace-normal">
-                    <ConsensusTarget entry={entry} />
+                    <TargetCell target={entry.target} />
                   </TableCell>
                   <TableCell className="text-right font-mono text-2xs">
                     {formatTheta(entry.theta, entry.se)}

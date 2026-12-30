@@ -135,15 +135,8 @@ export async function resolveAllocationConfirmsMerchant(
   // Require independent merchant-identity agreement with the target Vendor:
   // exact Vendor name/alias match, confirmed single-Vendor inference history,
   // or statement merchant text that explicitly names the target Vendor.
-  if (nameMatch.kind === "match" && nameMatch.row.id === targetVendor.id) {
+  if (nameMatch.kind === "match" || inferred.status === "suggested")
     return true;
-  }
-  if (
-    inferred.status === "suggested" &&
-    inferred.candidates[0]?.vendorId === targetVendor.shortcode
-  ) {
-    return true;
-  }
   return merchantTextNamesVendor(merchant, input.rawDescription, [
     targetVendor.name,
     ...targetVendor.aliases,

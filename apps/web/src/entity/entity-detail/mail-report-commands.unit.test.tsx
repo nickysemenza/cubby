@@ -33,7 +33,6 @@ function ImportEmail({ command }: { command: ReportCommand }) {
   return <CommandButton command={command} commands={useReportCommands()} />;
 }
 
-// Preserves the no-order-ID shipment interaction through the shared command renderer.
 it("imports a shipment without an order ID and links every server-created Run", async () => {
   // Load the real command module before clicking so cold dynamic imports cannot
   // outlast Testing Library's default 1s findByRole timeout under CI load.

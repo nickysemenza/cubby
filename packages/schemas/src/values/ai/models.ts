@@ -364,11 +364,13 @@ type ModelWhere<Criteria> = {
 function idsWhere<const Criteria extends Partial<AiModelDeclaration>>(
   criteria: Criteria,
 ): ModelWhere<Criteria>[] {
+  const fields = Object.entries(criteria);
   return Object.entries(AI_MODELS)
     .filter(([, row]) => {
-      const fields = new Map(Object.entries(row));
-      return Object.entries(criteria).every(
-        ([key, value]) => fields.get(key) === value,
+      const declaration = row as Readonly<Partial<AiModelDeclaration>>;
+      return fields.every(
+        ([key, value]) =>
+          declaration[key as keyof AiModelDeclaration] === value,
       );
     })
     .map(

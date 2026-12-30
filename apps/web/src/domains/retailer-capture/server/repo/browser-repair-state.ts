@@ -45,7 +45,7 @@ export async function overlayLiveBrowserRepairState(
 ): Promise<BrowserLiveState> {
   const q = repositoryQueries(db);
   const stagedKeys = Object.keys(browserState.stagedImages ?? {});
-  const [left, commands, pgProposal, liveImageRows] = await Promise.all([
+  const [left, commands, [pgProposal], liveImageRows] = await Promise.all([
     Promise.all([readRunRepairWrites(db, runId), readRunAsks(db, runId)]),
     q
       .select({
@@ -96,8 +96,7 @@ export async function overlayLiveBrowserRepairState(
         desc(browserRepairProposal.createdAt),
         desc(browserRepairProposal.id),
       )
-      .limit(1)
-      .then((rows) => rows[0] ?? null),
+      .limit(1),
     stagedKeys.length > 0
       ? q
           .select({
@@ -159,7 +158,7 @@ export async function overlayLiveBrowserRepairState(
     }
   }
 
-  let latestProposal = browserState.latestProposal;
+  let liveProposal: BrowserLiveState["latestProposal"] | undefined;
   if (pgProposal) {
     const proposal = await reviewedProposal(
       db,
@@ -167,7 +166,7 @@ export async function overlayLiveBrowserRepairState(
       pgProposal.generation,
       pgProposal.proposal,
     );
-    latestProposal = {
+    liveProposal = {
       proposalId: pgProposal.id,
       taskId: pgProposal.piTaskId,
       status: pgProposal.status,
@@ -178,6 +177,7 @@ export async function overlayLiveBrowserRepairState(
   }
 
   const { stagedImages: _staleStagedImages, ...restState } = browserState;
+  const effectiveProposal = liveProposal ?? restState.latestProposal;
   const [repairWrites, repairAsked] = left;
   const changed = repairWritesLabel(repairWrites, repairAsked.length);
   return {
@@ -187,7 +187,7 @@ export async function overlayLiveBrowserRepairState(
     // The proposal that ends the Run holds what is left, not what was done.
     ...(changed &&
       restState.stage === "completed" &&
-      latestProposal?.status === "findings_only" && {
+      effectiveProposal?.status === "findings_only" && {
         stageLabel: changed,
       }),
     browserCommands: await Promise.all(
@@ -234,7 +234,7 @@ export async function overlayLiveBrowserRepairState(
       ),
     ),
     ...(availableStagedImages ? { stagedImages: availableStagedImages } : {}),
-    ...(latestProposal !== undefined ? { latestProposal } : {}),
+    ...(liveProposal ? { latestProposal: liveProposal } : {}),
   };
 }
 
@@ -266,7 +266,6 @@ export async function reviewedProposal(
   }
   if (!proposal.findings.some((f) => f.missingOrder && f.sourceUrl))
     return proposal;
-  const observations = await completedObservations(db, runId, generation);
   const [owner] = await repositoryQueries(db)
     .select({
       input: run.input,
@@ -293,6 +292,7 @@ export async function reviewedProposal(
         missingOrder ? { ...finding, severity: "warning" as const } : finding,
       ),
     };
+  const observations = await completedObservations(db, runId, generation);
   return checkImportOffers(
     db,
     { userId: owner.userId, ledgerPartyId: owner.ledgerPartyId },

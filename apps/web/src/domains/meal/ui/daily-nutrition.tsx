@@ -683,7 +683,6 @@ function Diary({
 
       {balancerTarget ? (
         <SharedPortionBalancer
-          open
           {...balancerTarget}
           budgets={budgets}
           onClose={() => setBalancerTarget(null)}

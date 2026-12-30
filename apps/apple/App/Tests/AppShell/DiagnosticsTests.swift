@@ -35,19 +35,19 @@ struct DiagnosticsTests {
         model.handle(error) { attempts += 1 }
 
         #expect(model.phase == .signedIn)
-        let diagnostic = try #require(model.activeError?.diagnostic)
+        let presented = try #require(model.activeError)
+        let diagnostic = presented.diagnostic
         #expect(diagnostic.summary == "Query failed")
         #expect(diagnostic.causes.first?.message == "SQLSTATE 23505: synthetic duplicate")
         let retained = try #require(diagnostic.rawDetails)
         #expect(
             try JSONDecoder().decode(JSONValue.self, from: Data(retained.utf8))
                 == JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8)))
-        #expect(model.canRetryLastError)
-        await model.retryLastError()?.value
+        #expect(presented.retry != nil)
+        await model.retryError(id: presented.id)?.value
         #expect(attempts == 1)
         #expect(model.activeError == nil)
-        #expect(!model.canRetryLastError)
-        await model.retryLastError()?.value
+        await model.retryError(id: presented.id)?.value
         #expect(attempts == 1)
     }
 

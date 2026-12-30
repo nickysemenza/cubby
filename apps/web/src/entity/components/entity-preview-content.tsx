@@ -49,6 +49,7 @@ import {
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
+import { servingBasisUnit } from "~/lib/unit-mapping-utils";
 import { dataTypeColor, UsdaDataTypeDot } from "~/lib/usda-data-type";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 
@@ -206,7 +207,7 @@ function PreviewRelatedRecords({
 
   if (branches.length === 0) return null;
 
-  const maxItems = density === "rich" ? 3 : 3;
+  const maxItems = 3;
 
   return (
     <div className="flex flex-col gap-2">
@@ -476,7 +477,11 @@ function toUsdaCard(
         ]
       : undefined,
     body: [
-      { kind: "nutrients", nutrients: data.nutritionInfo.nutrientsPer100 },
+      {
+        kind: "nutrients",
+        label: `Per 100 ${servingBasisUnit(data) === "ml" ? "mL" : "g"}`,
+        nutrients: data.nutritionInfo.nutrientsPer100,
+      },
     ],
   };
 }

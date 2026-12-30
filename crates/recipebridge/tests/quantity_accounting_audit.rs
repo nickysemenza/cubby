@@ -120,6 +120,7 @@ fn plus_extra_dill_garnish_doubles_sprigs_across_needs_and_costing_without_doubl
         ]),
         &recipes,
     );
+    assert_eq!(expanded.needs.len(), 2);
     let dill_need = expanded
         .needs
         .iter()
@@ -177,6 +178,8 @@ fn plus_extra_dill_garnish_doubles_sprigs_across_needs_and_costing_without_doubl
         }]),
         &recipes,
     );
+    assert_eq!(overridden_exp.needs.len(), 1);
+    assert_eq!(overridden_exp.needs[0].ingredient_id, "ing-dill");
     assert!(
         (overridden_exp.needs[0].amount.as_ref().unwrap().value - 30.0).abs() < 1e-6,
         "amounts_override must not also re-add plus_extra"
@@ -235,6 +238,18 @@ fn cross_dimension_plus_extra_combines_through_density_in_costing_and_needs() {
         &recipes,
     );
     assert_eq!(expanded.needs.len(), 2);
+    let mut amounts: Vec<_> = expanded
+        .needs
+        .iter()
+        .map(|need| {
+            assert_eq!(need.ingredient_id, "ing-flour");
+            assert_eq!(need.line_path, "line-flour");
+            let amount = need.amount.as_ref().expect("flour amount");
+            (amount.unit.as_str(), amount.value)
+        })
+        .collect();
+    amounts.sort_by_key(|(unit, _)| *unit);
+    assert_eq!(amounts, [("g", 200.0), ("tbsp", 2.0)]);
 }
 
 #[test]

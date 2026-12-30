@@ -36,7 +36,9 @@ import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Panel } from "~/ui/surfaces/panel";
 import { Section } from "~/ui/surfaces/section";
 import { SidePanel } from "~/ui/surfaces/side-panel";
@@ -266,7 +268,8 @@ function AttemptDetail({
   onReplayed: (probe: WebFetchProbeOut) => void;
   onClose: () => void;
 }) {
-  const { data, isPending } = useQuery(webFetch.attempt.queryOptions({ id }));
+  const attemptQuery = useQuery(webFetch.attempt.queryOptions({ id }));
+  const { data, isPending } = attemptQuery;
   const replayUrl = useMutation(
     webFetch.replay.mutationOptions({
       onSuccess: onReplayed,
@@ -293,6 +296,10 @@ function AttemptDetail({
     >
       {isPending ? (
         <p className="p-4 text-sm text-muted-foreground">Loading…</p>
+      ) : attemptQuery.isError ? (
+        <div className="p-4">
+          <QueryError query={attemptQuery} title="fetch attempt" />
+        </div>
       ) : !attempt ? (
         <EmptyState size="inline" className="m-4">
           This attempt has aged out of the log.
@@ -404,8 +411,7 @@ function AttemptDetail({
             </Button>
             {!attempt.replayTarget ? (
               <p className="mt-1 text-xs text-muted-foreground">
-                Its URL carried a token and no tracking link names it, so it
-                cannot be replayed.
+                Replay is unavailable for this attempt.
               </p>
             ) : null}
           </div>
@@ -572,7 +578,6 @@ export function FetchesContent() {
   const [filter, setFilter] = useState<WebFetchAttemptFilter>({ limit: 100 });
   const [hostDraft, setHostDraft] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
-  const hostId = useId();
   const summary = useQuery(webFetch.summary.queryOptions({}));
   const attempts = useQuery(webFetch.attempts.queryOptions(filter));
   const refresh = (probe: WebFetchProbeOut) => {
@@ -625,7 +630,6 @@ export function FetchesContent() {
         }
       />
       <Input
-        id={hostId}
         aria-label="Filter host"
         value={hostDraft}
         placeholder="Filter host…"
@@ -653,6 +657,11 @@ export function FetchesContent() {
 
   return (
     <Stack gap="lg">
+      {summary.isError ? (
+        <QueryError query={summary} title="web fetch summary" />
+      ) : summary.isPending ? (
+        <LoadingLine label="Loading web fetch summary…" />
+      ) : null}
       {summary.data && !summary.data.available ? (
         <Panel tone="warning">
           The web-fetch egress object is not bound here, so nothing is recorded.
@@ -669,13 +678,25 @@ export function FetchesContent() {
         title="Attempts"
         count={attempts.data?.attempts.length}
       >
-        <AttemptLogTable
-          attempts={attempts.data?.attempts ?? []}
-          openId={openId}
-          onOpen={setOpenId}
-          onReplayed={refresh}
-          toolbar={filterBar}
-        />
+        {attempts.isError ? (
+          <Stack gap="sm">
+            {filterBar}
+            <QueryError query={attempts} title="fetch attempts" />
+          </Stack>
+        ) : attempts.isPending ? (
+          <Stack gap="sm">
+            {filterBar}
+            <LoadingLine label="Loading fetch attempts…" />
+          </Stack>
+        ) : (
+          <AttemptLogTable
+            attempts={attempts.data.attempts}
+            openId={openId}
+            onOpen={setOpenId}
+            onReplayed={refresh}
+            toolbar={filterBar}
+          />
+        )}
       </Section>
     </Stack>
   );

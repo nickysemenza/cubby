@@ -15,12 +15,12 @@ import {
 
 import * as config from "~/env";
 import { gatewayBaseURL } from "~/server/ai/gateway-request";
-import { setCfEnv, type getAiGateway } from "~/server/cf-env";
+import { setCfEnv } from "~/server/cf-env";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
 
 import { gatewayFetch } from "./gateway";
 
-type AiGatewayBinding = NonNullable<ReturnType<typeof getAiGateway>>;
+type AiGatewayBinding = ReturnType<NonNullable<Env["AI"]>["gateway"]>;
 
 // Vitest runs with NODE_ENV=test; a CI runner's own `CI` would otherwise
 // change the expected `environment` between a laptop and GitHub.
@@ -90,8 +90,6 @@ describe("gatewayFetch provider transport", () => {
   });
 
   it("rejects a cacheTtlSeconds outside the gateway's 60s..30d range", async () => {
-    physicalRequests(new Response("{}"));
-
     expect(() =>
       gatewayFetch("anthropic", { metadata, cacheTtlSeconds: 59 }),
     ).toThrow(/cacheTtlSeconds/);
@@ -107,8 +105,6 @@ describe("gatewayFetch provider transport", () => {
   });
 
   it("accepts the gateway's boundary TTLs of 60s and 30 days", async () => {
-    physicalRequests(new Response("{}"));
-
     expect(() =>
       gatewayFetch("anthropic", { metadata, cacheTtlSeconds: 60 }),
     ).not.toThrow();
@@ -358,7 +354,6 @@ describe("gatewayFetch metadata contract", () => {
   });
 
   it("rejects diagnostic metadata instead of truncating or forwarding it", () => {
-    physicalRequests(new Response("{}"));
     for (const extra of [
       { entityId: "synthetic-entity" },
       { runId: "synthetic-run" },

@@ -1180,7 +1180,6 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
         status,
         refusal: null,
       });
-      expect(chatAttemptOutcome(result)?.refusal != null).toBe(false);
     },
   );
 

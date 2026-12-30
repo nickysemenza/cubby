@@ -14,7 +14,7 @@ import {
   useState,
 } from "react";
 
-import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
+import { useChartTokens } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { ChartSwatch } from "~/ui/data-ink/chart-card";
@@ -79,10 +79,11 @@ import {
 } from "./plot-ledger-model";
 import {
   PlotSeriesRoleBadge,
-  seriesDisplayLabel,
   SeriesCompareNote,
+  seriesDisplayLabel,
   seriesSuggestedText,
 } from "./plot-legend";
+import { resolveSeriesStyles, type PlotSeriesStyle } from "./plot-options";
 
 export { type PlotLedgerSortColumn, type PlotLedgerState };
 
@@ -125,8 +126,8 @@ function mergeLedgerState(
 ): PlotLedgerState {
   if (!controlled) return internal;
   return {
-    columnPage: controlled.columnPage ?? 0,
-    periodOrder: controlled.periodOrder ?? "asc",
+    columnPage: controlled.columnPage ?? internal.columnPage,
+    periodOrder: controlled.periodOrder ?? internal.periodOrder,
     expandedKeys: controlled.expandedKeys ?? internal.expandedKeys,
     sort: controlled.sort !== undefined ? controlled.sort : internal.sort,
     search: controlled.search ?? internal.search,
@@ -141,7 +142,7 @@ function mergeLedgerState(
 }
 
 function cellTooltipText(
-  node: Pick<PlotLedgerNode, "label" | "series" | "unit" | "countNoun">,
+  node: Pick<PlotLedgerNode, "label" | "series" | "unit">,
   bucket: PlotBucket | null,
   bucketIndex: number | null,
   value: number | null,
@@ -197,7 +198,148 @@ function nodeBreadcrumb(node: PlotLedgerNode): string {
   if (node.path.length > 0) {
     return node.path.map((segment) => segment.label).join(" › ");
   }
-  return node.emoji ? `${node.emoji} ${node.label}` : node.label;
+  return seriesDisplayLabel(node);
+}
+
+interface LedgerTableInteractionProps {
+  stylesBySeriesId: ReadonlyMap<string, PlotSeriesStyle>;
+  heat: boolean;
+  heatScales: ReadonlyMap<PlotSeriesOut["unit"], LedgerHeatScale>;
+  selectedKey: string | null;
+  canInspect: boolean;
+  onInspectCell: (
+    rowKey: string,
+    series: PlotSeriesOut | null,
+    bucketIndex: number | null,
+  ) => void;
+}
+
+function LedgerPeriodCell({
+  node,
+  bucket,
+  bucketIndex,
+  labelPrefix,
+  heat,
+  heatScales,
+  selectedKey,
+  canInspect,
+  onInspectCell,
+}: {
+  node: PlotLedgerNode;
+  bucket: PlotBucket;
+  bucketIndex: number;
+  labelPrefix: string;
+  heat: boolean;
+  heatScales: ReadonlyMap<PlotSeriesOut["unit"], LedgerHeatScale>;
+  selectedKey: string | null;
+  canInspect: boolean;
+  onInspectCell: LedgerTableInteractionProps["onInspectCell"];
+}) {
+  const val = node.values[bucketIndex] ?? null;
+  const scale = heat ? heatScales.get(node.unit) : undefined;
+  const bg = heat
+    ? heatCellBackground(computeHeatIntensity(val, scale))
+    : undefined;
+  const cellStyle: CSSProperties | undefined = bg
+    ? { backgroundColor: bg }
+    : undefined;
+  const cellSelected = selectedKey === ledgerCellKey(node.key, bucket.key);
+  const isDrillable = canInspect && node.series !== null;
+  const formatted = formatPlotValue(val, node.unit);
+  const title = cellTooltipText(node, bucket, bucketIndex, val);
+
+  return (
+    <TableCell
+      style={cellStyle}
+      data-state={cellSelected ? "selected" : undefined}
+      className={cn(
+        "text-right font-mono text-xs tabular-nums",
+        val === null && "text-muted-foreground/60",
+        cellSelected && "ring-1 ring-ring ring-inset",
+      )}
+    >
+      {isDrillable ? (
+        <button
+          type="button"
+          onClick={() => onInspectCell(node.key, node.series, bucketIndex)}
+          title={title}
+          aria-label={`${labelPrefix}, ${bucket.label}: ${formatted}`}
+          className="inline-block w-full cursor-pointer text-right hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          {formatted}
+        </button>
+      ) : (
+        <span title={title}>{formatted}</span>
+      )}
+    </TableCell>
+  );
+}
+
+function LedgerChangeCell({ node }: { node: PlotLedgerNode }) {
+  const delta = formatPlotDelta(node.total, node.compareTotal, node.unit);
+  return (
+    <TableCell className="text-right font-mono text-xs tabular-nums">
+      {delta ? (
+        <span
+          title={`Prior: ${formatPlotValue(node.compareTotal, node.unit)}`}
+          className={cn(
+            delta.direction === "flat"
+              ? "text-muted-foreground"
+              : "text-foreground",
+          )}
+        >
+          {delta.pctText ?? delta.text}
+          {node.series && <SeriesCompareNote series={[node.series]} />}
+        </span>
+      ) : (
+        <span className="text-muted-foreground/60">—</span>
+      )}
+    </TableCell>
+  );
+}
+
+function LedgerGrandTotalCell({
+  totalSeries,
+  bucket,
+  bucketIndex,
+  canInspect,
+  onInspectCell,
+  className,
+}: {
+  totalSeries: PlotSeriesOut;
+  bucket?: PlotBucket;
+  bucketIndex: number | null;
+  canInspect: boolean;
+  onInspectCell: LedgerTableInteractionProps["onInspectCell"];
+  className: string;
+}) {
+  const val =
+    bucketIndex === null
+      ? totalSeries.total
+      : (totalSeries.values[bucketIndex] ?? null);
+  const formatted = formatPlotValue(val, totalSeries.unit);
+  const label = bucket
+    ? `Total, ${bucket.label}: ${formatted}`
+    : `Grand total: ${formatted}`;
+
+  return (
+    <TableCell className={className}>
+      {canInspect ? (
+        <button
+          type="button"
+          onClick={() =>
+            onInspectCell(`grand:${totalSeries.id}`, totalSeries, bucketIndex)
+          }
+          aria-label={label}
+          className="inline-block w-full cursor-pointer text-right hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          {formatted}
+        </button>
+      ) : (
+        formatted
+      )}
+    </TableCell>
+  );
 }
 
 /**
@@ -224,6 +366,7 @@ export function PlotLedger({
   }));
   const current = mergeLedgerState(internalState, controlledState);
   const { columnPage = 0, periodOrder = "asc" } = current;
+  const searching = current.search.trim().length > 0;
   const updateState = useCallback(
     (patch: Partial<PlotLedgerState>) => {
       const next = { ...current, ...patch };
@@ -267,13 +410,10 @@ export function PlotLedger({
     [current.heat, visibleRows],
   );
 
-  const stylesBySeriesId = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof resolvePlotSeriesStyle>>();
-    for (const s of data.series) {
-      map.set(s.id, resolvePlotSeriesStyle(s, tokens));
-    }
-    return map;
-  }, [data.series, tokens]);
+  const stylesBySeriesId = useMemo(
+    () => resolveSeriesStyles(data.series, tokens),
+    [data.series, tokens],
+  );
 
   const orderedBuckets = useMemo(
     () => orderLedgerBuckets(data.buckets, periodOrder),
@@ -302,11 +442,12 @@ export function PlotLedger({
 
   const toggleExpand = useCallback(
     (key: string) => {
+      if (searching) return;
       updateState({
         expandedKeys: toggleExpandedKey(current.expandedKeys, key),
       });
     },
-    [current.expandedKeys, updateState],
+    [current.expandedKeys, searching, updateState],
   );
 
   const expandAll = useCallback(() => {
@@ -370,10 +511,16 @@ export function PlotLedger({
 
   const handleRowKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTableRowElement>, row: FlatLedgerRow) => {
-      if (event.key === "ArrowRight" && row.hasChildren && !row.isExpanded) {
+      if (
+        !searching &&
+        event.key === "ArrowRight" &&
+        row.hasChildren &&
+        !row.isExpanded
+      ) {
         event.preventDefault();
         toggleExpand(row.node.key);
       } else if (
+        !searching &&
         event.key === "ArrowLeft" &&
         row.hasChildren &&
         row.isExpanded
@@ -389,7 +536,7 @@ export function PlotLedger({
         inspectSeries(row.node.key, row.node.series, null);
       }
     },
-    [inspectSeries, toggleExpand],
+    [inspectSeries, searching, toggleExpand],
   );
 
   const identifierHeader =
@@ -427,7 +574,9 @@ export function PlotLedger({
               });
             }}
             placeholder={current.flipped ? "Filter columns…" : "Filter rows…"}
-            aria-label="Search ledger rows"
+            aria-label={
+              current.flipped ? "Search ledger columns" : "Search ledger rows"
+            }
             className="h-7 pr-7 pl-8 text-xs"
           />
           {current.search ? (
@@ -452,7 +601,7 @@ export function PlotLedger({
                 variant="outline"
                 size="xs"
                 onClick={expandAll}
-                disabled={allExpanded}
+                disabled={searching || allExpanded}
               >
                 <ExpandAllIcon aria-hidden="true" className="size-3" />
                 Expand all
@@ -462,7 +611,7 @@ export function PlotLedger({
                 variant="outline"
                 size="xs"
                 onClick={collapseAll}
-                disabled={expandedSet.size === 0}
+                disabled={searching || expandedSet.size === 0}
               >
                 <CollapseAllIcon aria-hidden="true" className="size-3" />
                 Collapse all
@@ -579,6 +728,7 @@ export function PlotLedger({
           onSort={handleSort}
           onTogglePeriodOrder={handleTogglePeriodOrder}
           onToggleExpand={toggleExpand}
+          expansionDisabled={searching}
           stylesBySeriesId={stylesBySeriesId}
           heat={current.heat}
           heatScales={heatScales}
@@ -596,6 +746,7 @@ export function PlotLedger({
           sort={headSort(current.sort)}
           onSort={handleSort}
           onToggleExpand={toggleExpand}
+          expansionDisabled={searching}
           onRowKeyDown={handleRowKeyDown}
           stylesBySeriesId={stylesBySeriesId}
           heat={current.heat}
@@ -728,6 +879,7 @@ function StandardLedgerTable({
   sort,
   onSort,
   onToggleExpand,
+  expansionDisabled,
   onRowKeyDown,
   stylesBySeriesId,
   heat,
@@ -744,24 +896,12 @@ function StandardLedgerTable({
   sort: SortState<PlotLedgerSortColumn> | null;
   onSort: (column: PlotLedgerSortColumn) => void;
   onToggleExpand: (key: string) => void;
+  expansionDisabled: boolean;
   onRowKeyDown: (
     event: KeyboardEvent<HTMLTableRowElement>,
     row: FlatLedgerRow,
   ) => void;
-  stylesBySeriesId: ReadonlyMap<
-    string,
-    ReturnType<typeof resolvePlotSeriesStyle>
-  >;
-  heat: boolean;
-  heatScales: ReadonlyMap<PlotSeriesOut["unit"], LedgerHeatScale>;
-  selectedKey: string | null;
-  canInspect: boolean;
-  onInspectCell: (
-    rowKey: string,
-    series: PlotSeriesOut | null,
-    bucketIndex: number | null,
-  ) => void;
-}) {
+} & LedgerTableInteractionProps) {
   return (
     <div className="max-h-[520px] overflow-auto rounded-well border border-hairline bg-card">
       <Table>
@@ -809,10 +949,6 @@ function StandardLedgerTable({
               : undefined;
             const rowSelected = selectedKey === ledgerCellKey(node.key, null);
             const isDrillable = canInspect && node.series !== null;
-            const scale = heat ? heatScales.get(node.unit) : undefined;
-            const delta = hasCompare
-              ? formatPlotDelta(node.total, node.compareTotal, node.unit)
-              : null;
 
             return (
               <TableRow
@@ -839,6 +975,7 @@ function StandardLedgerTable({
                     {row.hasChildren ? (
                       <button
                         type="button"
+                        disabled={expansionDisabled}
                         aria-expanded={row.isExpanded}
                         aria-label={`${row.isExpanded ? "Collapse" : "Expand"} ${node.label}`}
                         onClick={() => onToggleExpand(node.key)}
@@ -879,68 +1016,34 @@ function StandardLedgerTable({
                         title={cellTooltipText(node, null, null, node.total)}
                         className="min-w-0 truncate text-left text-foreground hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                       >
-                        {node.emoji
-                          ? `${node.emoji} ${node.label}`
-                          : node.label}
+                        {seriesDisplayLabel(node)}
                       </button>
                     ) : (
                       <span className="min-w-0 truncate text-foreground">
-                        {node.emoji
-                          ? `${node.emoji} ${node.label}`
-                          : node.label}
+                        {seriesDisplayLabel(node)}
                       </span>
                     )}
 
-                    {node.role === "other" || node.role === "unresolved" ? (
-                      <PlotSeriesRoleBadge series={{ role: node.role }} />
-                    ) : null}
+                    <PlotSeriesRoleBadge series={node} />
                   </div>
                   <LedgerSuggestedNote series={node.series} />
                 </TableCell>
 
                 {/* Period cells */}
-                {data.buckets.map((bucket, bi) => {
-                  const val = node.values[bi] ?? null;
-                  const cellSelected =
-                    selectedKey === ledgerCellKey(node.key, bucket.key);
-                  const bg = heat
-                    ? heatCellBackground(computeHeatIntensity(val, scale))
-                    : undefined;
-                  const cellStyle: CSSProperties | undefined = bg
-                    ? { backgroundColor: bg }
-                    : undefined;
-                  const formatted = formatPlotValue(val, node.unit);
-                  const title = cellTooltipText(node, bucket, bi, val);
-
-                  return (
-                    <TableCell
-                      key={bucket.key}
-                      style={cellStyle}
-                      data-state={cellSelected ? "selected" : undefined}
-                      className={cn(
-                        "text-right font-mono text-xs tabular-nums",
-                        val === null && "text-muted-foreground/60",
-                        cellSelected && "ring-1 ring-ring ring-inset",
-                      )}
-                    >
-                      {isDrillable ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onInspectCell(node.key, node.series, bi)
-                          }
-                          title={title}
-                          aria-label={`${node.label}, ${bucket.label}: ${formatted}`}
-                          className="inline-block w-full cursor-pointer text-right hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        >
-                          {formatted}
-                        </button>
-                      ) : (
-                        <span title={title}>{formatted}</span>
-                      )}
-                    </TableCell>
-                  );
-                })}
+                {data.buckets.map((bucket, bi) => (
+                  <LedgerPeriodCell
+                    key={bucket.key}
+                    node={node}
+                    bucket={bucket}
+                    bucketIndex={bi}
+                    labelPrefix={node.label}
+                    heat={heat}
+                    heatScales={heatScales}
+                    selectedKey={selectedKey}
+                    canInspect={canInspect}
+                    onInspectCell={onInspectCell}
+                  />
+                ))}
 
                 {/* Total cell */}
                 <TableCell
@@ -966,31 +1069,7 @@ function StandardLedgerTable({
                   )}
                 </TableCell>
 
-                {hasCompare ? (
-                  <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {delta ? (
-                      <span
-                        title={
-                          node.compareTotal !== null
-                            ? `Prior: ${formatPlotValue(node.compareTotal, node.unit)}`
-                            : undefined
-                        }
-                        className={cn(
-                          delta.direction === "up" && "text-foreground",
-                          delta.direction === "down" && "text-foreground",
-                          delta.direction === "flat" && "text-muted-foreground",
-                        )}
-                      >
-                        {delta.pctText ?? delta.text}
-                        {node.series && (
-                          <SeriesCompareNote series={[node.series]} />
-                        )}
-                      </span>
-                    ) : (
-                      <span className="text-muted-foreground/60">—</span>
-                    )}
-                  </TableCell>
-                ) : null}
+                {hasCompare ? <LedgerChangeCell node={node} /> : null}
               </TableRow>
             );
           })}
@@ -1027,47 +1106,24 @@ function StandardLedgerTable({
                       "Total"
                     )}
                   </TableCell>
-                  {data.buckets.map((bucket, bi) => {
-                    const val = totalSeries.values[bi] ?? null;
-                    const formatted = formatPlotValue(val, totalSeries.unit);
-                    return (
-                      <TableCell
-                        key={bucket.key}
-                        className="text-right font-mono text-xs font-medium text-foreground-strong tabular-nums"
-                      >
-                        {canInspect ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onInspectCell(grandKey, totalSeries, bi)
-                            }
-                            aria-label={`Total, ${bucket.label}: ${formatted}`}
-                            className="inline-block w-full cursor-pointer text-right hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                          >
-                            {formatted}
-                          </button>
-                        ) : (
-                          formatted
-                        )}
-                      </TableCell>
-                    );
-                  })}
-                  <TableCell className="border-l border-hairline text-right font-mono text-xs font-semibold text-foreground-strong tabular-nums">
-                    {canInspect ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onInspectCell(grandKey, totalSeries, null)
-                        }
-                        aria-label={`Grand total: ${formatPlotValue(totalSeries.total, totalSeries.unit)}`}
-                        className="inline-block w-full cursor-pointer text-right hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      >
-                        {formatPlotValue(totalSeries.total, totalSeries.unit)}
-                      </button>
-                    ) : (
-                      formatPlotValue(totalSeries.total, totalSeries.unit)
-                    )}
-                  </TableCell>
+                  {data.buckets.map((bucket, bi) => (
+                    <LedgerGrandTotalCell
+                      key={bucket.key}
+                      totalSeries={totalSeries}
+                      bucket={bucket}
+                      bucketIndex={bi}
+                      canInspect={canInspect}
+                      onInspectCell={onInspectCell}
+                      className="text-right font-mono text-xs font-medium text-foreground-strong tabular-nums"
+                    />
+                  ))}
+                  <LedgerGrandTotalCell
+                    totalSeries={totalSeries}
+                    bucketIndex={null}
+                    canInspect={canInspect}
+                    onInspectCell={onInspectCell}
+                    className="border-l border-hairline text-right font-mono text-xs font-semibold text-foreground-strong tabular-nums"
+                  />
                   {hasCompare ? (
                     <TableCell className="text-right font-mono text-xs tabular-nums">
                       {delta ? (delta.pctText ?? delta.text) : "—"}
@@ -1094,6 +1150,7 @@ function FlippedLedgerTable({
   onSort,
   onTogglePeriodOrder,
   onToggleExpand,
+  expansionDisabled,
   stylesBySeriesId,
   heat,
   heatScales,
@@ -1110,23 +1167,12 @@ function FlippedLedgerTable({
   onSort: (column: PlotLedgerSortColumn) => void;
   onTogglePeriodOrder: () => void;
   onToggleExpand: (key: string) => void;
-  stylesBySeriesId: ReadonlyMap<
-    string,
-    ReturnType<typeof resolvePlotSeriesStyle>
-  >;
-  heat: boolean;
-  heatScales: ReadonlyMap<PlotSeriesOut["unit"], LedgerHeatScale>;
-  selectedKey: string | null;
-  canInspect: boolean;
-  onInspectCell: (
-    rowKey: string,
-    series: PlotSeriesOut | null,
-    bucketIndex: number | null,
-  ) => void;
-}) {
+  expansionDisabled: boolean;
+} & LedgerTableInteractionProps) {
   const handleColumnHeaderKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTableCellElement>, row: FlatLedgerRow) => {
       if (
+        !expansionDisabled &&
         (event.key === "ArrowRight" || event.key === "ArrowDown") &&
         row.hasChildren &&
         !row.isExpanded
@@ -1134,6 +1180,7 @@ function FlippedLedgerTable({
         event.preventDefault();
         onToggleExpand(row.node.key);
       } else if (
+        !expansionDisabled &&
         (event.key === "ArrowLeft" || event.key === "ArrowUp") &&
         row.hasChildren &&
         row.isExpanded
@@ -1149,7 +1196,7 @@ function FlippedLedgerTable({
         onInspectCell(row.node.key, row.node.series, null);
       }
     },
-    [onInspectCell, onToggleExpand],
+    [expansionDisabled, onInspectCell, onToggleExpand],
   );
 
   const grandDelta =
@@ -1202,6 +1249,7 @@ function FlippedLedgerTable({
                     {row.hasChildren ? (
                       <button
                         type="button"
+                        disabled={expansionDisabled}
                         aria-expanded={row.isExpanded}
                         aria-label={`${row.isExpanded ? "Collapse" : "Expand"} ${expandLabel}`}
                         onClick={() => onToggleExpand(node.key)}
@@ -1245,9 +1293,7 @@ function FlippedLedgerTable({
                       </span>
                     )}
 
-                    {node.role === "other" || node.role === "unresolved" ? (
-                      <PlotSeriesRoleBadge series={{ role: node.role }} />
-                    ) : null}
+                    <PlotSeriesRoleBadge series={node} />
                   </span>
                   <LedgerSuggestedNote series={node.series} />
                 </TableHead>
@@ -1278,73 +1324,30 @@ function FlippedLedgerTable({
                   className="sticky left-0 z-10 h-(--table-row-height) border-r border-hairline bg-card py-0.5 font-mono text-xs font-normal whitespace-nowrap text-foreground group-hover/row:bg-muted/60"
                 />
 
-                {columns.map(({ node }) => {
-                  const val = node.values[bi] ?? null;
-                  const scale = heat ? heatScales.get(node.unit) : undefined;
-                  const bg = heat
-                    ? heatCellBackground(computeHeatIntensity(val, scale))
-                    : undefined;
-                  const cellSelected =
-                    selectedKey === ledgerCellKey(node.key, bucket.key);
-                  const isDrillable = canInspect && node.series !== null;
-                  const formatted = formatPlotValue(val, node.unit);
-                  const title = cellTooltipText(node, bucket, bi, val);
-                  const breadcrumb = nodeBreadcrumb(node);
-
-                  return (
-                    <TableCell
-                      key={node.key}
-                      style={bg ? { backgroundColor: bg } : undefined}
-                      data-state={cellSelected ? "selected" : undefined}
-                      className={cn(
-                        "text-right font-mono text-xs tabular-nums",
-                        val === null && "text-muted-foreground/60",
-                        cellSelected && "ring-1 ring-ring ring-inset",
-                      )}
-                    >
-                      {isDrillable ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onInspectCell(node.key, node.series, bi)
-                          }
-                          title={title}
-                          aria-label={`${breadcrumb}, ${bucket.label}: ${formatted}`}
-                          className="inline-block w-full cursor-pointer text-right hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        >
-                          {formatted}
-                        </button>
-                      ) : (
-                        <span title={title}>{formatted}</span>
-                      )}
-                    </TableCell>
-                  );
-                })}
+                {columns.map(({ node }) => (
+                  <LedgerPeriodCell
+                    key={node.key}
+                    node={node}
+                    bucket={bucket}
+                    bucketIndex={bi}
+                    labelPrefix={nodeBreadcrumb(node)}
+                    heat={heat}
+                    heatScales={heatScales}
+                    selectedKey={selectedKey}
+                    canInspect={canInspect}
+                    onInspectCell={onInspectCell}
+                  />
+                ))}
 
                 {grandTotal ? (
-                  <TableCell className="border-l border-hairline text-right font-mono text-xs font-medium text-foreground-strong tabular-nums">
-                    {canInspect ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onInspectCell(
-                            `grand:${grandTotal.id}`,
-                            grandTotal,
-                            bi,
-                          )
-                        }
-                        aria-label={`Total, ${bucket.label}: ${formatPlotValue(grandTotal.values[bi], grandTotal.unit)}`}
-                        className="inline-block w-full cursor-pointer text-right hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      >
-                        {formatPlotValue(
-                          grandTotal.values[bi],
-                          grandTotal.unit,
-                        )}
-                      </button>
-                    ) : (
-                      formatPlotValue(grandTotal.values[bi], grandTotal.unit)
-                    )}
-                  </TableCell>
+                  <LedgerGrandTotalCell
+                    totalSeries={grandTotal}
+                    bucket={bucket}
+                    bucketIndex={bi}
+                    canInspect={canInspect}
+                    onInspectCell={onInspectCell}
+                    className="border-l border-hairline text-right font-mono text-xs font-medium text-foreground-strong tabular-nums"
+                  />
                 ) : null}
               </TableRow>
             );
@@ -1380,7 +1383,7 @@ function FlippedLedgerTable({
                     <button
                       type="button"
                       onClick={() => onInspectCell(node.key, node.series, null)}
-                      aria-label={`${seriesDisplayLabel({ emoji: node.emoji, label: nodeBreadcrumb(node) })}, Total: ${formatted}`}
+                      aria-label={`${nodeBreadcrumb(node)}, Total: ${formatted}`}
                       className="inline-block w-full cursor-pointer text-right hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                     >
                       {formatted}
@@ -1392,22 +1395,13 @@ function FlippedLedgerTable({
               );
             })}
             {grandTotal ? (
-              <TableCell className="border-l border-hairline text-right font-mono text-xs font-semibold text-foreground-strong tabular-nums">
-                {canInspect ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onInspectCell(`grand:${grandTotal.id}`, grandTotal, null)
-                    }
-                    aria-label={`Grand total: ${formatPlotValue(grandTotal.total, grandTotal.unit)}`}
-                    className="inline-block w-full cursor-pointer text-right hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                  >
-                    {formatPlotValue(grandTotal.total, grandTotal.unit)}
-                  </button>
-                ) : (
-                  formatPlotValue(grandTotal.total, grandTotal.unit)
-                )}
-              </TableCell>
+              <LedgerGrandTotalCell
+                totalSeries={grandTotal}
+                bucketIndex={null}
+                canInspect={canInspect}
+                onInspectCell={onInspectCell}
+                className="border-l border-hairline text-right font-mono text-xs font-semibold text-foreground-strong tabular-nums"
+              />
             ) : null}
           </TableRow>
 
@@ -1419,41 +1413,9 @@ function FlippedLedgerTable({
               >
                 Change
               </TableHead>
-              {columns.map(({ node }) => {
-                const delta = formatPlotDelta(
-                  node.total,
-                  node.compareTotal,
-                  node.unit,
-                );
-                return (
-                  <TableCell
-                    key={node.key}
-                    className="text-right font-mono text-xs tabular-nums"
-                  >
-                    {delta ? (
-                      <span
-                        title={
-                          node.compareTotal !== null
-                            ? `Prior: ${formatPlotValue(node.compareTotal, node.unit)}`
-                            : undefined
-                        }
-                        className={cn(
-                          delta.direction === "up" && "text-foreground",
-                          delta.direction === "down" && "text-foreground",
-                          delta.direction === "flat" && "text-muted-foreground",
-                        )}
-                      >
-                        {delta.pctText ?? delta.text}
-                        {node.series && (
-                          <SeriesCompareNote series={[node.series]} />
-                        )}
-                      </span>
-                    ) : (
-                      <span className="text-muted-foreground/60">—</span>
-                    )}
-                  </TableCell>
-                );
-              })}
+              {columns.map(({ node }) => (
+                <LedgerChangeCell key={node.key} node={node} />
+              ))}
               {grandTotal ? (
                 <TableCell className="border-l border-hairline text-right font-mono text-xs tabular-nums">
                   {grandDelta ? (grandDelta.pctText ?? grandDelta.text) : "—"}

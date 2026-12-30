@@ -1,15 +1,17 @@
-import type { PlotRankingsOutput } from "@cubby/schemas/plot";
+import type { PlotRankingsOutput, PlotSeriesOut } from "@cubby/schemas/plot";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
+import { resolveReportHighlight } from "../plot-report-linking";
 import {
   RANKING_REPORTS,
   RankingReport,
   type RankingReportProps,
 } from "./index";
+import { MethodComparisonView } from "./method-comparison-view";
 
 const memberOne = testShortcode("ledgerParty", "synthetic ui member one");
 const memberTwo = testShortcode("ledgerParty", "synthetic ui member two");
@@ -467,12 +469,22 @@ afterEach(() => {
 
 function renderWithHarness(
   report: string,
-  options?: Partial<RankingReportProps>,
+  options?: Pick<
+    Partial<RankingReportProps>,
+    | "data"
+    | "onChangeReport"
+    | "onChangeScope"
+    | "onChangeMember"
+    | "onChangeRecipePool"
+    | "criteria"
+    | "onChangeCriteria"
+    | "highlightedRowKeys"
+  >,
 ) {
   const onChangeReport = options?.onChangeReport ?? vi.fn();
   const harness = createBrowserTestHarness();
   cleanups.push(harness.dispose);
-  const result = render(
+  return render(
     <RankingReport
       data={options?.data ?? syntheticData}
       report={report}
@@ -480,10 +492,12 @@ function renderWithHarness(
       onChangeScope={options?.onChangeScope}
       onChangeMember={options?.onChangeMember}
       onChangeRecipePool={options?.onChangeRecipePool}
+      criteria={options?.criteria}
+      onChangeCriteria={options?.onChangeCriteria}
+      highlightedRowKeys={options?.highlightedRowKeys}
     />,
     { wrapper: harness.wrapper },
   );
-  return { ...result, onChangeReport };
 }
 
 describe("RankingReport", () => {
@@ -513,6 +527,24 @@ describe("RankingReport", () => {
     ).toBeTruthy();
   });
 
+  it("opens the inspection for an unrecorded head-to-head cell", () => {
+    renderWithHarness("ranking-evolution", {
+      data: {
+        ...syntheticData,
+        evolution: {
+          ...syntheticData.evolution,
+          matrix: { ...syntheticData.evolution.matrix, cells: [] },
+        },
+      },
+    });
+    const pair = screen.getByRole("button", {
+      name: /Synthetic Act A versus Synthetic Act B: Unplayed pair/i,
+    });
+    fireEvent.click(pair);
+    expect(pair).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Close" })).toBeVisible();
+  });
+
   it("renders food favorites on ordinal scale with excluded portion counts", () => {
     renderWithHarness("food-favorites");
     expect(
@@ -538,18 +570,22 @@ describe("RankingReport", () => {
     ).toBeTruthy();
   });
 
-  it("renders fitted vs direct and consensus comparison with suppressed correlation note", () => {
+  it("renders fitted vs direct and consensus comparison with suppressed correlation note and offset disclosure", () => {
     renderWithHarness("method-comparison");
     expect(
       screen.getByText("Direct, fitted, and consensus breakdown"),
     ).toBeTruthy();
     expect(screen.getByText("Synthetic Act A")).toBeTruthy();
     expect(
-      screen.getAllByText(/Requires at least 3 overlapping/i).length,
-    ).toBeGreaterThan(0);
+      screen.getByText(
+        /Points are slightly offset to separate overlaps\. Use the exact scores in the tooltip to compare ratings\./i,
+      ),
+    ).toBeTruthy();
+    const strip = screen.getByLabelText("Method overlap and correlation");
+    expect(strip.textContent).toContain("Requires at least 3 overlapping");
   });
 
-  it("supports scope, member, and recipe pool controls while preserving read-only fallback", () => {
+  it("supports scope, member, and recipe pool controls and renders read-only without callbacks", () => {
     const onChangeScope = vi.fn();
     const onChangeMember = vi.fn();
     const onChangeRecipePool = vi.fn();
@@ -564,9 +600,16 @@ describe("RankingReport", () => {
     expect(onChangeMember).toHaveBeenCalledWith(memberTwo);
     unmount();
 
-    renderWithHarness("food-favorites", { onChangeRecipePool });
+    const { unmount: unmountPool } = renderWithHarness("food-favorites", {
+      onChangeRecipePool,
+    });
     fireEvent.click(screen.getByRole("button", { name: "Tried recipes" }));
     expect(onChangeRecipePool).toHaveBeenCalledWith("tried");
+    unmountPool();
+
+    renderWithHarness("ranking-evolution");
+    expect(screen.queryByRole("button", { name: "Recipes" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Member Two" })).toBeNull();
   });
 
   it("supports accessible session, matrix, and highlight drills in ranking evolution", () => {
@@ -601,7 +644,6 @@ describe("RankingReport", () => {
     const clearBtn = screen.getByRole("button", {
       name: /Clear highlight \(Synthetic Act A\)/i,
     });
-    expect(clearBtn).toBeTruthy();
     fireEvent.click(clearBtn);
     expect(
       screen.queryByRole("button", {
@@ -631,6 +673,46 @@ describe("RankingReport", () => {
     expect(screen.getByText(/0 meals \(0 in window\)/i)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByText(/0 meals \(0 in window\)/i)).toBeNull();
+  });
+
+  it("highlights newly eligible forgotten rows after widening the rank cutoff", () => {
+    const item = { ...syntheticData.foodFavorites.items[0]!, rank: 16 };
+    const rankings = {
+      ...syntheticData,
+      foodFavorites: { ...syntheticData.foodFavorites, items: [item] },
+      forgottenFavorites: {
+        ...syntheticData.forgottenFavorites,
+        candidates: [],
+      },
+    };
+    const highlight = {
+      sourcePanelId: "p1",
+      label: "April",
+      series: { metric: "expense.spending_net" } as PlotSeriesOut,
+      dateBasis: "entity_record" as const,
+      bucket: {
+        key: "april",
+        label: "April",
+        start: "2026-04-01",
+        end: "2026-04-30",
+        isPartial: false,
+      },
+      value: 1,
+    };
+    const state = { id: "forgotten-favorites" as const, maxRank: 15 };
+    expect(
+      resolveReportHighlight(state, highlight, { rankings }).matchedRowKeys
+        .size,
+    ).toBe(0);
+    const widened = resolveReportHighlight(
+      { ...state, maxRank: 20 },
+      highlight,
+      { rankings },
+    );
+    expect([...widened.matchedRowKeys]).toEqual([item.target.id]);
+    expect(widened.evidenceItems).toMatchObject([
+      { id: item.target.id, date: item.lastEatenDate },
+    ]);
   });
 
   it("keeps overdue uncompared recipes out of Recently eaten and supports Reset in forgotten favorites", () => {
@@ -677,7 +759,12 @@ describe("RankingReport", () => {
     });
 
     // Synthetic Pasta has 106 days since eaten but 0 comparisons: NOT misclassified as Recently eaten.
-    expect(screen.getByText(/1 overdue < 1 votes/i)).toBeTruthy();
+    expect(screen.getByText(/1 overdue < 1 votes/i)).toBeVisible();
+    expect(
+      screen
+        .getByTitle("Recently eaten")
+        .nextElementSibling?.textContent?.trim(),
+    ).toBe("0");
     expect(screen.queryByText("Synthetic Pasta")).toBeNull();
 
     // Lowering Min comparisons to 0 includes Synthetic Pasta, and Reset restores defaults.
@@ -689,10 +776,48 @@ describe("RankingReport", () => {
     expect(screen.queryByText("Synthetic Pasta")).toBeNull();
   });
 
+  it("uses a visible sort when direct ratings are unavailable", () => {
+    const harness = createBrowserTestHarness();
+    cleanups.push(harness.dispose);
+    const view = render(<MethodComparisonView data={syntheticData} />, {
+      wrapper: harness.wrapper,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Direct rating" }));
+    expect(
+      screen.getByRole("columnheader", { name: "Direct rating" }),
+    ).toHaveAttribute("aria-sort", "descending");
+    view.rerender(
+      <MethodComparisonView
+        data={{
+          ...syntheticData,
+          scope: "recipes",
+          methodComparison: {
+            ...syntheticData.methodComparison,
+            scaleKind: "recipe_ordinal",
+            rows: syntheticData.methodComparison.rows.map((row) => ({
+              ...row,
+              target: syntheticData.foodFavorites.items[0]!.target,
+              directRating: null,
+              directRank: null,
+              directToFittedRankShift: null,
+            })),
+          },
+        }}
+      />,
+    );
+    expect(
+      screen.queryByRole("columnheader", { name: "Direct rating" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("columnheader", { name: "Fitted" }),
+    ).toHaveAttribute("aria-sort", "ascending");
+  });
+
   it("lets users switch scatter axes and inspect items in method comparison", () => {
     renderWithHarness("method-comparison");
 
     // Switch scatter mode to Fitted vs consensus.
+    expect(screen.getByText(/points are slightly offset/i)).toBeVisible();
     fireEvent.click(
       screen.getByRole("button", { name: "Fitted vs consensus" }),
     );

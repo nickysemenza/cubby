@@ -40,18 +40,6 @@ export function formatStars(stars: number): string {
   return formatDecimal(roundStars(stars), 1);
 }
 
-/** Recency moves a show's displayed stars only when it shifts the tenth. */
-export function recencyShifted(entry: {
-  stars: number | null;
-  displayStars: number | null;
-}): boolean {
-  return (
-    entry.stars != null &&
-    entry.displayStars != null &&
-    formatStars(entry.stars) !== formatStars(entry.displayStars)
-  );
-}
-
 type SortDirection = "asc" | "desc";
 export type LeaderboardSortKey =
   | "rank"
@@ -93,20 +81,9 @@ function leaderboardValue(
   entry: RankingLeaderboardEntryOut,
   key: LeaderboardSortKey,
 ): number | string | null {
-  switch (key) {
-    case "rank":
-      return entry.rank;
-    case "theta":
-      return entry.theta;
-    case "comparisons":
-      return entry.comparisons;
-    case "wins":
-      return entry.wins;
-    case "date":
-      return entry.target.date;
-    case "stars":
-      return entry.displayStars ?? entry.stars;
-  }
+  if (key === "date") return entry.target.date;
+  if (key === "stars") return entry.displayStars ?? entry.stars;
+  return entry[key];
 }
 
 export function sortLeaderboard(

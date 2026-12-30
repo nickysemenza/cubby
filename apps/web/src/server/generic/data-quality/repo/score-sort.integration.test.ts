@@ -3,10 +3,11 @@ import {
   type DataCheck,
   dataChecksByEntity,
   qualityScoreBand,
+  type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import type { EntityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { type EntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor, type EntityId } from "@cubby/schemas/identifiers";
 import { sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
@@ -18,14 +19,10 @@ import {
 } from "~/domains/vendor/server/repo/vendor";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
-import {
-  expense,
-  product,
-  purchase,
-  spendingCategory,
-} from "~/server/db/schema";
+import { expense, product, purchase } from "~/server/db/schema";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
@@ -43,7 +40,6 @@ import { loadDataQualities } from "./hydrate";
 import { qualitySortKeySql, scoreBandSql, scoreSql, statusSql } from "./sql";
 
 const page = { pageIndex: 0, pageSize: 50 };
-const checks = dataChecksByEntity.product.options;
 const assessed: readonly DataCheck[] = [
   "product_brand",
   "product_external_id",
@@ -58,12 +54,16 @@ const assessed: readonly DataCheck[] = [
   "product_display_image",
 ];
 
-/** Every product check not_applicable except the named states. */
+/** Every check for the entity defaults to not_applicable except the named states. */
 const snapshot = (
+  entity: ScoredEntity,
   states: Partial<Record<DataCheck, EntityQualityCheckState>>,
 ): Record<string, EntityQualityCheckState> =>
   Object.fromEntries(
-    checks.map((check) => [check, states[check] ?? "not_applicable"]),
+    dataChecksByEntity[entity].options.map((check) => [
+      check,
+      states[check] ?? "not_applicable",
+    ]),
   );
 const passing = (picked: readonly DataCheck[]) =>
   Object.fromEntries(picked.map((check) => [check, "pass" as const]));
@@ -86,17 +86,18 @@ describe("data quality: numeric score sort and score bands", () => {
     const rows = {
       // 1 pass, 1 gap: score 50, one gap.
       half: await make("DQ score half"),
-      // 9 pass, 2 gaps: score 82, two gaps. Gap count alone ranked it first.
       mostly: await make("DQ score mostly"),
-      // Every assessed check passes but a diagnostic defect is open: 100, defect.
       defect: await make("DQ score defect"),
       complete: await make("DQ score complete"),
       unassessed: await make("DQ score unassessed"),
     };
     await publishQualityFixtures(ctx.db, "product");
     const states = {
-      half: snapshot({ product_brand: "pass", product_price: "gap" }),
-      mostly: snapshot({
+      half: snapshot("product", {
+        product_brand: "pass",
+        product_price: "gap",
+      }),
+      mostly: snapshot("product", {
         ...passing(
           assessed.filter(
             (c) => c !== "product_nutrition" && c !== "product_package_size",
@@ -105,9 +106,12 @@ describe("data quality: numeric score sort and score bands", () => {
         product_nutrition: "gap",
         product_package_size: "gap",
       }),
-      defect: snapshot({ ...passing(assessed), product_orphaned: "gap" }),
-      complete: snapshot(passing(assessed)),
-      unassessed: snapshot({}),
+      defect: snapshot("product", {
+        ...passing(assessed),
+        product_orphaned: "gap",
+      }),
+      complete: snapshot("product", passing(assessed)),
+      unassessed: snapshot("product", {}),
     } satisfies Record<keyof typeof rows, unknown>;
     for (const [key, row] of Object.entries(rows)) {
       await unwrapDb(ctx.db).execute(sql`
@@ -215,16 +219,6 @@ describe("data quality: numeric score sort and score bands", () => {
       defaultTrade: "building",
     });
 
-    const purchaseChecks = dataChecksByEntity.purchase.options;
-    const purchaseSnapshot = (
-      states: Partial<Record<DataCheck, EntityQualityCheckState>>,
-    ) =>
-      Object.fromEntries(
-        purchaseChecks.map((check) => [
-          check,
-          states[check] ?? "not_applicable",
-        ]),
-      );
     const makePurchase = (orderId: string) =>
       createRepoEntity(ctx, "purchase", {
         vendorId: v.id,
@@ -235,15 +229,10 @@ describe("data quality: numeric score sort and score bands", () => {
       });
 
     const purchases = {
-      // 9 passed + purchase_itemization gap + order_id gap -> 41 (low)
       unitemizedAndOrderId: await makePurchase("SYN-ESS-1"),
-      // 10 passed + purchase_itemization gap -> 45 (low)
       unitemizedOnly: await makePurchase("SYN-ESS-2"),
-      // 9 passed + 2 non-essential gaps (purchase_itemization passed) -> 82 (partial)
       itemizedTwoGaps: await makePurchase("SYN-ESS-3"),
-      // 10 passed + purchase_itemization not_applicable + 1 non-essential gap -> 91 (partial)
       notApplicableOneGap: await makePurchase("SYN-ESS-4"),
-      // 11 passed -> 100 (complete)
       complete: await makePurchase("SYN-ESS-5"),
     };
     const basePass = passing([
@@ -259,29 +248,29 @@ describe("data quality: numeric score sort and score bands", () => {
     ]);
     await publishQualityFixtures(ctx.db, "purchase");
     const purchaseStates = {
-      unitemizedAndOrderId: purchaseSnapshot({
+      unitemizedAndOrderId: snapshot("purchase", {
         ...basePass,
         order_id: "gap",
         purchase_itemization: "gap",
       }),
-      unitemizedOnly: purchaseSnapshot({
+      unitemizedOnly: snapshot("purchase", {
         ...basePass,
         order_id: "pass",
         purchase_itemization: "gap",
       }),
-      itemizedTwoGaps: purchaseSnapshot({
+      itemizedTwoGaps: snapshot("purchase", {
         ...basePass,
         order_id: "gap",
         stated_total: "gap",
         purchase_itemization: "pass",
       }),
-      notApplicableOneGap: purchaseSnapshot({
+      notApplicableOneGap: snapshot("purchase", {
         ...basePass,
         order_id: "gap",
         purchase_spending_category_origin: "pass",
         purchase_itemization: "not_applicable",
       }),
-      complete: purchaseSnapshot({
+      complete: snapshot("purchase", {
         ...basePass,
         order_id: "pass",
         purchase_itemization: "pass",
@@ -335,16 +324,6 @@ describe("data quality: numeric score sort and score bands", () => {
     expect(tsPurchases.get(purchases.complete.entityId)?.score).toBe(100);
 
     // Same TS-vs-SQL agreement for Expense with `expense_itemization`.
-    const expenseChecksList = dataChecksByEntity.expense.options;
-    const expenseSnapshot = (
-      states: Partial<Record<DataCheck, EntityQualityCheckState>>,
-    ) =>
-      Object.fromEntries(
-        expenseChecksList.map((check) => [
-          check,
-          states[check] ?? "not_applicable",
-        ]),
-      );
     const makeExpense = (name: string) =>
       createRepoEntity(
         ctx,
@@ -365,7 +344,7 @@ describe("data quality: numeric score sort and score bands", () => {
     await publishQualityFixtures(ctx.db, "expense");
     const expenseStates = {
       // expense_cost(3) + expense_spending_category(3) passed, expense_itemization(3) gap -> round(50*6/9) = 33 (low)
-      unitemized: expenseSnapshot({
+      unitemized: snapshot("expense", {
         expense_label: "pass",
         expense_receipt_role: "pass",
         expense_cost: "pass",
@@ -373,7 +352,7 @@ describe("data quality: numeric score sort and score bands", () => {
         expense_itemization: "gap",
       }),
       // 3 essential passed (9 wt) + 1 polish gap (expense_quantity, 1 wt) -> 90 (partial)
-      nonEssentialGap: expenseSnapshot({
+      nonEssentialGap: snapshot("expense", {
         expense_label: "pass",
         expense_receipt_role: "pass",
         expense_cost: "pass",
@@ -382,7 +361,7 @@ describe("data quality: numeric score sort and score bands", () => {
         expense_quantity: "gap",
       }),
       // all assessed passed -> 100 (complete)
-      complete: expenseSnapshot({
+      complete: snapshot("expense", {
         expense_label: "pass",
         expense_receipt_role: "pass",
         expense_cost: "pass",
@@ -591,6 +570,32 @@ describe("data quality: numeric score sort and score bands", () => {
     });
 
     // 1. Purchase with a waived defect + all weighted checks passing -> score 99, complete_with_exceptions, partial.
+    const expectScoreParity = async <E extends ScoredEntity>(
+      entity: E,
+      id: EntityId<E>,
+      expected: { score: number | null; status: string; band: string | null },
+    ) => {
+      const { table } = storedEntryFor(entity);
+      const [stored] = await unwrapDb(ctx.db).execute<typeof expected>(
+        sql`SELECT ${scoreSql(entity, table)} AS score,
+          ${statusSql(entity, table)} AS status,
+          ${scoreBandSql(entity, table)} AS band
+        FROM ${table} WHERE ${table.id} = ${id}`,
+        "objects",
+      );
+      expect(stored).toEqual(expected);
+      const quality = (
+        await loadDataQualities(ctx.db, entity, [id], "stored")
+      ).get(id);
+      if (!quality)
+        throw new Error("Expected stored quality for the score fixture");
+      expect({
+        score: quality.score,
+        status: quality.status,
+        band: qualityScoreBand(quality.status, quality.score),
+      }).toEqual(expected);
+    };
+
     const waivedDefectPurchase = await createRepoEntity(ctx, "purchase", {
       vendorId: v.id,
       defaultProjectId: project.id,
@@ -615,33 +620,11 @@ describe("data quality: numeric score sort and score bands", () => {
       WHERE "entityId" = ${waivedDefectPurchase.entityId} AND kind = ${"purchase"}
         AND "rulesVersion" = ${storedEntryFor("purchase").rulesVersion}`);
 
-    const [wdSql] = await unwrapDb(ctx.db).execute<{
-      score: number | null;
-      status: string;
-      band: string | null;
-    }>(
-      sql`SELECT ${scoreSql("purchase", purchase)} AS score,
-          ${statusSql("purchase", purchase)} AS status,
-          ${scoreBandSql("purchase", purchase)} AS band
-        FROM ${purchase} WHERE ${purchase.id} = ${waivedDefectPurchase.entityId}`,
-      "objects",
-    );
-    const wdTs = (
-      await loadDataQualities(
-        ctx.db,
-        "purchase",
-        [waivedDefectPurchase.entityId],
-        "stored",
-      )
-    ).get(waivedDefectPurchase.entityId)!;
-    expect(wdSql).toEqual({
+    await expectScoreParity("purchase", waivedDefectPurchase.entityId, {
       score: 99,
       status: "complete_with_exceptions",
       band: "partial",
     });
-    expect(wdTs.score).toBe(wdSql?.score);
-    expect(wdTs.status).toBe(wdSql?.status);
-    expect(qualityScoreBand(wdTs.status, wdTs.score)).toBe(wdSql?.band);
 
     // 2. Purchase where all applicable checks are waived -> score null, complete_with_exceptions, band null.
     const allExemptPurchase = await createRepoEntity(ctx, "purchase", {
@@ -662,33 +645,11 @@ describe("data quality: numeric score sort and score bands", () => {
       UPDATE "QualitySnapshot" SET checks = ${JSON.stringify(allExemptStates)}::jsonb
       WHERE "entityId" = ${allExemptPurchase.entityId} AND kind = ${"purchase"}
         AND "rulesVersion" = ${storedEntryFor("purchase").rulesVersion}`);
-    const [aeSql] = await unwrapDb(ctx.db).execute<{
-      score: number | null;
-      status: string;
-      band: string | null;
-    }>(
-      sql`SELECT ${scoreSql("purchase", purchase)} AS score,
-          ${statusSql("purchase", purchase)} AS status,
-          ${scoreBandSql("purchase", purchase)} AS band
-        FROM ${purchase} WHERE ${purchase.id} = ${allExemptPurchase.entityId}`,
-      "objects",
-    );
-    const aeTs = (
-      await loadDataQualities(
-        ctx.db,
-        "purchase",
-        [allExemptPurchase.entityId],
-        "stored",
-      )
-    ).get(allExemptPurchase.entityId)!;
-    expect(aeSql).toEqual({
+    await expectScoreParity("purchase", allExemptPurchase.entityId, {
       score: null,
       status: "complete_with_exceptions",
       band: null,
     });
-    expect(aeTs.score).toBe(aeSql?.score);
-    expect(aeTs.status).toBe(aeSql?.status);
-    expect(qualityScoreBand(aeTs.status, aeTs.score)).toBe(aeSql?.band);
 
     // 3. Defect-only system entity (spendingCategory): clean -> not_assessed + null; open defect -> defect + null.
     const req = requireActor(
@@ -708,42 +669,17 @@ describe("data quality: numeric score sort and score bands", () => {
     );
     if (catClean.action !== "create")
       throw new Error("Expected spendingCategory create");
-    const catCleanId = (
-      await unwrapDb(ctx.db).execute<{ id: EntityId<"spendingCategory"> }>(
-        sql`SELECT id FROM "SpendingCategory" WHERE name = ${"Synthetic Parity Clean Category"}`,
-        "objects",
-      )
-    )[0]!.id;
-    await publishQualityFixtures(ctx.db, "spendingCategory");
-    const [cleanCatSql] = await unwrapDb(ctx.db).execute<{
-      score: number | null;
-      status: string;
-      band: string | null;
-    }>(
-      sql`SELECT ${scoreSql("spendingCategory", spendingCategory)} AS score,
-          ${statusSql("spendingCategory", spendingCategory)} AS status,
-          ${scoreBandSql("spendingCategory", spendingCategory)} AS band
-        FROM ${spendingCategory} WHERE ${spendingCategory.id} = ${catCleanId}`,
-      "objects",
+    const catCleanId = await resolveOrThrow(
+      ctx.db,
+      "spendingCategory",
+      catClean.item.id,
     );
-    const cleanCatTs = (
-      await loadDataQualities(
-        ctx.db,
-        "spendingCategory",
-        [catCleanId],
-        "stored",
-      )
-    ).get(catCleanId)!;
-    expect(cleanCatSql).toEqual({
+    await publishQualityFixtures(ctx.db, "spendingCategory");
+    await expectScoreParity("spendingCategory", catCleanId, {
       score: null,
       status: "not_assessed",
       band: null,
     });
-    expect(cleanCatTs.score).toBe(cleanCatSql?.score);
-    expect(cleanCatTs.status).toBe(cleanCatSql?.status);
-    expect(qualityScoreBand(cleanCatTs.status, cleanCatTs.score)).toBe(
-      cleanCatSql?.band,
-    );
 
     // Flip one defect check to gap on spendingCategory -> defect + null score + defect band.
     await unwrapDb(ctx.db).execute(sql`
@@ -754,34 +690,10 @@ describe("data quality: numeric score sort and score bands", () => {
       })}::jsonb
       WHERE "entityId" = ${catCleanId} AND kind = ${"spendingCategory"}
         AND "rulesVersion" = ${storedEntryFor("spendingCategory").rulesVersion}`);
-    const [defectCatSql] = await unwrapDb(ctx.db).execute<{
-      score: number | null;
-      status: string;
-      band: string | null;
-    }>(
-      sql`SELECT ${scoreSql("spendingCategory", spendingCategory)} AS score,
-          ${statusSql("spendingCategory", spendingCategory)} AS status,
-          ${scoreBandSql("spendingCategory", spendingCategory)} AS band
-        FROM ${spendingCategory} WHERE ${spendingCategory.id} = ${catCleanId}`,
-      "objects",
-    );
-    const defectCatTs = (
-      await loadDataQualities(
-        ctx.db,
-        "spendingCategory",
-        [catCleanId],
-        "stored",
-      )
-    ).get(catCleanId)!;
-    expect(defectCatSql).toEqual({
+    await expectScoreParity("spendingCategory", catCleanId, {
       score: null,
       status: "defect",
       band: "defect",
     });
-    expect(defectCatTs.score).toBe(defectCatSql?.score);
-    expect(defectCatTs.status).toBe(defectCatSql?.status);
-    expect(qualityScoreBand(defectCatTs.status, defectCatTs.score)).toBe(
-      defectCatSql?.band,
-    );
   });
 });

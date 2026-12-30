@@ -64,14 +64,21 @@ export async function evaluateVisualProductCandidates(input: {
       images: [input.source],
       allowNone: true,
     });
-    if (shortlist.selectedIndex === null) return rejected();
-    selected = shortlist.ranked
-      .slice(0, MAX_REFERENCE_IMAGES)
-      .flatMap(({ index }) => {
-        const candidate = candidates[index];
-        return candidate ? [candidate] : [];
-      });
-    if (!selected.length) return rejected();
+    const shortlisted =
+      shortlist.selectedIndex === null
+        ? []
+        : shortlist.ranked
+            .slice(0, MAX_REFERENCE_IMAGES)
+            .flatMap(({ index }) => {
+              const candidate = candidates[index];
+              return candidate ? [candidate] : [];
+            });
+    // Never record `compared_but_rejected` before loading independent
+    // references: if the name-only shortlist abstains, fall back to visual
+    // side-by-side comparison of the top retrieved candidates.
+    selected = shortlisted.length
+      ? shortlisted
+      : candidates.slice(0, MAX_REFERENCE_IMAGES);
   }
   // One unreadable reference drops its Product, not the whole comparison.
   const loaded = await Promise.allSettled(

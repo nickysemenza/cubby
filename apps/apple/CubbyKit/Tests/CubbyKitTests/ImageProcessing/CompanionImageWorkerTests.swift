@@ -214,8 +214,9 @@ struct CompanionImageWorkerTests {
         await warning.arrivals()
         await acknowledgedHeartbeat.value
         await pendingHeartbeat.value
-        #expect(failures.withLock { $0.count } == 1)
-        #expect(failures.withLock { $0[0] }.contains("00000000-0000-4000-8000-000000000003"))
+        let recordedFailures = failures.withLock { $0 }
+        try #require(recordedFailures.count == 1)
+        #expect(recordedFailures[0].contains("00000000-0000-4000-8000-000000000003"))
         #expect(await transport.delivered.count == 1)
         completion.open()
         await worker.commandsIdle()
@@ -403,7 +404,8 @@ struct CompanionImageWorkerTests {
 
         lift.open()
         await lift.arrivals(2)
-        #expect(await transport.requestedLifts.contains(1))
+        let liftsAfterRecovery = await transport.requestedLifts.dropFirst(2)
+        #expect(liftsAfterRecovery.contains(1))
         description.open()
         await worker.commandsIdle()
         await worker.stop()
@@ -452,7 +454,10 @@ struct CompanionImageWorkerTests {
         await worker.start()
         await worker.requestDrain()
         await pullGate.arrivals()
-        let quitting = Task { await worker.stopAndReleaseClaims() }
+        let drainSettleGate = Gate()
+        let quitting = Task {
+            await worker.stopAndReleaseClaims(drainSettle: { try? await drainSettleGate.pass() })
+        }
         await stopped.arrivals()
         pullGate.open()
         await quitting.value
@@ -593,6 +598,21 @@ struct CompanionImageWorkerTests {
     /// accepted during that await ran uncounted and shutdown cancelled it. A settled answer must
     /// also close acceptance, so nothing can start between "settled" and the caller's `stop()`.
     @Test func aSettledAnswerMeansNoCommandRunsUntilAcceptanceResumes() async throws {
+        // Deterministic settled baseline: once pauseAcceptingIfSettled succeeds, a new command
+        // must be rejected and never run.
+        let deterministicExecutions = ExecutionCounter()
+        let deterministicWorker = CompanionImageWorker(
+            baseURL: URL(string: "http://localhost:3000")!,
+            credentials: try credentials(bearer: "tok"),
+            deviceID: UUID(), deviceName: "Test phone", foreground: true, isParticipating: false,
+            outbox: try outbox(), transport: QueuedCompanionTransport(commands: [], delivers: false),
+            execute: { try await deterministicExecutions.run($0) })
+        #expect(try await deterministicWorker.pauseAcceptingIfSettled() == true)
+        #expect(await deterministicWorker.startCommand(try describeCommand()) == .notStarted)
+        await deterministicWorker.commandsIdle()
+        #expect(await deterministicExecutions.count == 0)
+        #expect(try await deterministicWorker.drainState().outstandingCommands == 0)
+
         for _ in 0..<100 {
             let executions = ExecutionCounter()
             let worker = CompanionImageWorker(

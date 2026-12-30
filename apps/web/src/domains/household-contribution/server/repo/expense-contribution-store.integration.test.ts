@@ -517,21 +517,27 @@ describe("expense-contribution-store diff-upsert and hoisted allocation-seeds pa
         "objects",
       ),
     );
+    let productCatNodes = 0;
+    let projectNodes = 0;
     let maxProductCatLoops = 0;
     let maxProjectLoops = 0;
     const visit = (node: z.infer<typeof planNodeSchema>) => {
       if (node["Relation Name"] === "ProductCategory") {
+        productCatNodes += 1;
         maxProductCatLoops = Math.max(
           maxProductCatLoops,
           node["Actual Loops"] ?? 0,
         );
       }
       if (node["Relation Name"] === "Project") {
+        projectNodes += 1;
         maxProjectLoops = Math.max(maxProjectLoops, node["Actual Loops"] ?? 0);
       }
       node.Plans?.forEach(visit);
     };
     visit(explain[0]!["QUERY PLAN"][0]!.Plan);
+    expect(productCatNodes).toBeGreaterThan(0);
+    expect(projectNodes).toBeGreaterThan(0);
     expect(maxProductCatLoops).toBeLessThanOrEqual(2);
     expect(maxProjectLoops).toBeLessThanOrEqual(1);
   });

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { parseShortcodeFor, type PurchaseId } from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -134,6 +135,11 @@ describe("shipment settlement", () => {
       amount: number,
       tracking: string,
       held = false,
+      timing?: {
+        shipDate: string;
+        chargedAt: string | null;
+        sourceKey: string;
+      },
     ) =>
       save(
         null,
@@ -146,7 +152,11 @@ describe("shipment settlement", () => {
             {
               amount,
               tender: "card",
-              chargedAt: `${date}T12:00:00Z`,
+              ...(timing
+                ? timing.chargedAt === null
+                  ? {}
+                  : { chargedAt: timing.chargedAt }
+                : { chargedAt: `${date}T12:00:00Z` }),
               cardLastFour: "1234",
             },
           ],
@@ -163,7 +173,8 @@ describe("shipment settlement", () => {
               observations: [
                 {
                   kind: "vendor_shipped",
-                  time: { kind: "date", value: date },
+                  time: { kind: "date", value: timing?.shipDate ?? date },
+                  ...(timing && { timeBasis: "stated_event" }),
                   sourceEventKey: null,
                   carrierId: null,
                   carrierName: null,
@@ -175,7 +186,7 @@ describe("shipment settlement", () => {
             },
           ],
         },
-        tracking,
+        timing?.sourceKey ?? tracking,
         held,
       );
     const statement = (
@@ -855,12 +866,21 @@ describe("shipment settlement", () => {
       expectedRemainder: 60,
       postedTotal: 0,
     });
+    expect(
+      await getDb(ctx.db)
+        .select({ prompt: needsYouQuestion.prompt })
+        .from(needsYouQuestion)
+        .where(
+          eq(needsYouQuestion.dedupeKey, `settlement:shipment:${posting.id}`),
+        ),
+    ).toEqual([
+      { prompt: "Charge left unallocated because multiple shipments match." },
+    ]);
   });
 
   it("anchors delayed ship-date charges to proved chargedAt or shipment invoice date (Days 3, 4, 13, 14, 15, 16)", async () => {
-    const { book, reconcile, intake, account, vendor } = await fixture();
+    const { book, reconcile, intake, account, invoice } = await fixture();
     const order = await book();
-    const db = getDb(ctx.db);
 
     const postOn = (isoDay: string, amount: number, withRef = true) =>
       seedBankTransaction(ctx.db, {
@@ -876,66 +896,12 @@ describe("shipment settlement", () => {
 
     // Shipment invoice shipped on Day 12 (2026-09-13), omitting payment.chargedAt:
     // narrow ±3 day window anchors to the proved shipment invoice date (Day 12).
-    const shipInvoice = {
-      orderId,
-      orderedAt: date, // Day 0 = 2026-09-01
-      merchant,
-      currency: "USD",
-      printedGrandTotal: 40,
-      sourceEvent: "shipped" as const,
-      lines: first,
-      payments: [
-        {
-          amount: 40,
-          tender: "card" as const,
-          cardLastFour: "1234",
-        },
-      ],
-      shipments: [
-        {
-          trackingNumber: "SYNTHETIC-DELAYED-1",
-          shipmentId: null,
-          sourceShipmentKey: null,
-          distinctPackageEvidence: null,
-          carrierId: null,
-          carrierName: null,
-          extraTrackingNumbers: [],
-          purpose: "incoming" as const,
-          observations: [
-            {
-              kind: "vendor_shipped" as const,
-              time: { kind: "date" as const, value: "2026-09-13" },
-              timeBasis: "stated_event" as const,
-              sourceEventKey: null,
-              carrierId: null,
-              carrierName: null,
-              trackingNumber: "SYNTHETIC-DELAYED-1",
-              rawStatus: "Shipped",
-              location: null,
-            },
-          ],
-        },
-      ],
-    };
-    const [obs] = await db
-      .insert(sourceOrderObservation)
-      .values({
-        orderKey: orderId,
-        purchaseId: null,
-        vendorId: vendor.id,
-        ledgerPartyId: order.purchaserOverrideId,
-        sourceKind: "vendor_export",
-        sourceExternalKey: "delayed-ship-1",
-        checksum: createHash("sha256").update("delayed-ship-1").digest("hex"),
-        contentFingerprint: createHash("sha256")
-          .update("delayed-ship-1")
-          .digest("hex"),
-        factKeys: [`order:vendor:${vendor.id}:${orderId}`],
-        productBindings: [],
-        extraction: { status: "ready", candidate: shipInvoice },
-      })
-      .returning();
-    await intake(obs!.id);
+    const obs = await invoice(first, 40, "SYNTHETIC-DELAYED-1", false, {
+      shipDate: "2026-09-13",
+      chargedAt: null,
+      sourceKey: "delayed-ship-1",
+    });
+    await intake(obs.id);
 
     // Day 4 (2026-09-05) and Day 16 (2026-09-17) are outside ±3d of Day 12 -> do not settle.
     const day4 = await postOn("2026-09-05", 40);
@@ -956,68 +922,13 @@ describe("shipment settlement", () => {
     });
 
     // Second shipment with explicit payment.chargedAt on Day 12 (2026-09-13),
-    // settling a charge posted on Day 14 (2026-09-15).
-    const secondShipInvoice = {
-      orderId,
-      orderedAt: date,
-      merchant,
-      currency: "USD",
-      printedGrandTotal: 20,
-      sourceEvent: "shipped" as const,
-      lines: second,
-      payments: [
-        {
-          amount: 20,
-          tender: "card" as const,
-          chargedAt: "2026-09-13T12:00:00.000Z",
-          cardLastFour: "1234",
-        },
-      ],
-      shipments: [
-        {
-          trackingNumber: "SYNTHETIC-DELAYED-2",
-          shipmentId: null,
-          sourceShipmentKey: null,
-          distinctPackageEvidence: null,
-          carrierId: null,
-          carrierName: null,
-          extraTrackingNumbers: [],
-          purpose: "incoming" as const,
-          observations: [
-            {
-              kind: "vendor_shipped" as const,
-              time: { kind: "date" as const, value: "2026-09-13" },
-              timeBasis: "stated_event" as const,
-              sourceEventKey: null,
-              carrierId: null,
-              carrierName: null,
-              trackingNumber: "SYNTHETIC-DELAYED-2",
-              rawStatus: "Shipped",
-              location: null,
-            },
-          ],
-        },
-      ],
-    };
-    const [obs2] = await db
-      .insert(sourceOrderObservation)
-      .values({
-        orderKey: orderId,
-        purchaseId: null,
-        vendorId: vendor.id,
-        ledgerPartyId: order.purchaserOverrideId,
-        sourceKind: "vendor_export",
-        sourceExternalKey: "delayed-ship-2",
-        checksum: createHash("sha256").update("delayed-ship-2").digest("hex"),
-        contentFingerprint: createHash("sha256")
-          .update("delayed-ship-2")
-          .digest("hex"),
-        factKeys: [`order:vendor:${vendor.id}:${orderId}`],
-        productBindings: [],
-        extraction: { status: "ready", candidate: secondShipInvoice },
-      })
-      .returning();
-    await intake(obs2!.id);
+    // settling a charge posted on Day 14 (2026-09-15), outside the shipment window.
+    const obs2 = await invoice(second, 20, "SYNTHETIC-DELAYED-2", false, {
+      shipDate: "2026-09-21",
+      chargedAt: "2026-09-13T12:00:00.000Z",
+      sourceKey: "delayed-ship-2",
+    });
+    await intake(obs2.id);
     const day14 = await postOn("2026-09-15", 20);
     expect(await reconcile(day14.id)).toMatchObject({
       kind: "allocated_existing",

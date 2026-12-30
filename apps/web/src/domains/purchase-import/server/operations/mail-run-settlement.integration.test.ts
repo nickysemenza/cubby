@@ -77,8 +77,6 @@ describe("Mail import settlement", () => {
       if (path === "review")
         await stopRunForReview(ctx.db, {
           runId,
-          operationId: "review:again",
-          kind: "other",
           summary: "Synthetic batch review",
         });
       else
@@ -129,8 +127,6 @@ describe("Mail import settlement", () => {
     expect(await outcome()).toBe("importing");
     await stopRunForReview(ctx.db, {
       runId,
-      operationId: "review:stop",
-      kind: "other",
       summary: "Synthetic review",
     });
     expect(await outcome()).toBe("failed");

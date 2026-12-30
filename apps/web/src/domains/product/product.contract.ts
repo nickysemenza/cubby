@@ -274,7 +274,6 @@ export const productContract = defineContract(
       cache: { tags: [["product"], ["inventory"]] },
     }),
     // Agent-facing (MCP `product_enrichment`, `product_enrichment_read`).
-    /** What a barcode names in every source at once, creating nothing. */
     lookupShopifyVariant: query({
       exposure: "capability",
       description:

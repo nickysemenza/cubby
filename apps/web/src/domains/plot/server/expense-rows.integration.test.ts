@@ -1,6 +1,8 @@
 import {
+  PLOT_METRIC_BY_ID,
   plotExpenseRowsOutputSchema,
   plotSparklinesInputSchema,
+  type PlotSeriesRequest,
 } from "@cubby/schemas/plot";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -143,7 +145,7 @@ describe("executePlotExpenseRows", () => {
     });
 
     // Bundled purchase: $60 Alpha + $40 Beta + -$20 discount split proportionally (-$12 Alpha, -$8 Beta).
-    const [alphaItem, betaItem, splitDiscount] = await Promise.all([
+    const [alphaItem, , splitDiscount] = await Promise.all([
       createRepoEntity(ctx, "expense", {
         name: "Synthetic alpha item",
         cost: 60,
@@ -378,13 +380,6 @@ describe("executePlotExpenseRows", () => {
       gammaRefund.output.id,
       deltaItem.output.id,
     ]);
-    // Must not include kept Alpha/Beta expenses.
-    expect(otherDrill.rows.map((r) => r.expenseShortcode)).not.toContain(
-      alphaItem.output.id,
-    );
-    expect(otherDrill.rows.map((r) => r.expenseShortcode)).not.toContain(
-      betaItem.output.id,
-    );
 
     // 4. Gross and credit allocation-grain reconciliation.
     const [grossDrill, creditsDrill, alphaCreditsDrill] = await Promise.all([
@@ -1013,6 +1008,27 @@ describe("executePlotExpenseRows", () => {
       spendingCategoryParent: parentCat.shortcode,
       spendingCategory: otherRootCat.shortcode,
     };
+    const makeSparklineCtx = (
+      filters: NonNullable<PlotSeriesRequest["filters"]>,
+    ) => ({
+      operationContext: context,
+      compare: "none" as const,
+      seriesIndex: 0,
+      queryCache: new Map<string, Promise<unknown>>(),
+      requestId: "s0",
+      request: {
+        metric: "expense.spending_net" as const,
+        groupBy: "spendingCategory" as const,
+        filters,
+      },
+      descriptor: PLOT_METRIC_BY_ID.get("expense.spending_net")!,
+      dateFrom,
+      dateTo,
+      granularity: "month" as const,
+      spine: buildTimeSpine(dateFrom, dateTo, "month"),
+      compareRange: null,
+      compareSpine: null,
+    });
     const [disjointChart, disjointRows, sparklineChild, sparklineDisjoint] =
       await Promise.all([
         executePlotQuery(
@@ -1044,50 +1060,14 @@ describe("executePlotExpenseRows", () => {
           sortBy: "date",
           sortDirection: "asc",
         }).then((out) => plotExpenseRowsOutputSchema.parse(out)),
-        readExpenseSparklineBuckets(
-          {
-            operationContext: context,
-            compare: "none",
-            seriesIndex: 0,
-            queryCache: new Map(),
-            requestId: "s0",
-            request: {
-              metric: "expense.spending_net",
-              groupBy: "spendingCategory",
-              filters: childFilters,
-            },
-            descriptor: {} as never,
-            dateFrom,
-            dateTo,
-            granularity: "month",
-            spine: buildTimeSpine(dateFrom, dateTo, "month"),
-            compareRange: null,
-            compareSpine: null,
-          },
-          [childA.shortcode, childB.shortcode],
-        ),
-        readExpenseSparklineBuckets(
-          {
-            operationContext: context,
-            compare: "none",
-            seriesIndex: 0,
-            queryCache: new Map(),
-            requestId: "s0",
-            request: {
-              metric: "expense.spending_net",
-              groupBy: "spendingCategory",
-              filters: disjointFilters,
-            },
-            descriptor: {} as never,
-            dateFrom,
-            dateTo,
-            granularity: "month",
-            spine: buildTimeSpine(dateFrom, dateTo, "month"),
-            compareRange: null,
-            compareSpine: null,
-          },
-          [childA.shortcode, otherRootCat.shortcode],
-        ),
+        readExpenseSparklineBuckets(makeSparklineCtx(childFilters), [
+          childA.shortcode,
+          childB.shortcode,
+        ]),
+        readExpenseSparklineBuckets(makeSparklineCtx(disjointFilters), [
+          childA.shortcode,
+          otherRootCat.shortcode,
+        ]),
       ]);
 
     expect(disjointChart.series.filter((s) => s.role === "named")).toEqual([]);
@@ -1218,6 +1198,19 @@ describe("executePlotExpenseRows", () => {
     const dateFrom = "2032-01-01";
     const dateTo = "2032-02-29";
     const plotDeps = { loadCoachingOverview: vi.fn() };
+    const runMonthlyQuery = (series: PlotSeriesRequest[], exactPivot?: true) =>
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          ...(exactPivot ? { exactPivot } : {}),
+          series,
+        },
+        plotDeps,
+      );
 
     const [
       rawParties,
@@ -1232,133 +1225,71 @@ describe("executePlotExpenseRows", () => {
       sankey,
       anomalies,
     ] = await Promise.all([
-      executePlotQuery(
-        context,
-        {
-          dateFrom,
-          dateTo,
-          granularity: "month",
-          compare: "none",
-          exactPivot: true,
-          series: [
-            {
-              seriesKey: "raw",
-              metric: "expense.spending_net",
-              groupBy: "beneficiary",
-            },
-          ],
-        },
-        plotDeps,
+      runMonthlyQuery(
+        [
+          {
+            seriesKey: "raw",
+            metric: "expense.spending_net",
+            groupBy: "beneficiary",
+          },
+        ],
+        true,
       ),
-      executePlotQuery(
-        context,
-        {
-          dateFrom,
-          dateTo,
-          granularity: "month",
-          compare: "none",
-          exactPivot: true,
-          series: [
-            {
-              seriesKey: "eff",
-              metric: "expense.spending_net",
-              groupBy: "beneficiary",
-              filters: { effectiveHouseholdSplit: true },
-            },
-          ],
-        },
-        plotDeps,
+      runMonthlyQuery(
+        [
+          {
+            seriesKey: "eff",
+            metric: "expense.spending_net",
+            groupBy: "beneficiary",
+            filters: { effectiveHouseholdSplit: true },
+          },
+        ],
+        true,
       ),
-      executePlotQuery(
-        context,
+      runMonthlyQuery([
         {
-          dateFrom,
-          dateTo,
-          granularity: "month",
-          compare: "none",
-          series: [
-            {
-              seriesKey: "mat",
-              metric: "expense.spending_net",
-              dimensions: ["spendingCategory", "beneficiary"],
-              filters: { effectiveHouseholdSplit: true },
-            },
-          ],
+          seriesKey: "mat",
+          metric: "expense.spending_net",
+          dimensions: ["spendingCategory", "beneficiary"],
+          filters: { effectiveHouseholdSplit: true },
         },
-        plotDeps,
+      ]),
+      runMonthlyQuery([
+        {
+          seriesKey: "bf",
+          metric: "expense.spending_net",
+          dimensions: ["beneficiary", "funder"],
+        },
+      ]),
+      runMonthlyQuery([
+        {
+          seriesKey: "cum",
+          metric: "expense.spending_cumulative",
+          groupBy: "beneficiary",
+          filters: { effectiveHouseholdSplit: true },
+        },
+      ]),
+      runMonthlyQuery(
+        [
+          {
+            seriesKey: "food",
+            metric: "expense.spending_net",
+            groupBy: "beneficiary",
+            filters: { spendingCategory: catFood.shortcode },
+          },
+        ],
+        true,
       ),
-      executePlotQuery(
-        context,
-        {
-          dateFrom,
-          dateTo,
-          granularity: "month",
-          compare: "none",
-          series: [
-            {
-              seriesKey: "bf",
-              metric: "expense.spending_net",
-              dimensions: ["beneficiary", "funder"],
-            },
-          ],
-        },
-        plotDeps,
-      ),
-      executePlotQuery(
-        context,
-        {
-          dateFrom,
-          dateTo,
-          granularity: "month",
-          compare: "none",
-          series: [
-            {
-              seriesKey: "cum",
-              metric: "expense.spending_cumulative",
-              groupBy: "beneficiary",
-              filters: { effectiveHouseholdSplit: true },
-            },
-          ],
-        },
-        plotDeps,
-      ),
-      executePlotQuery(
-        context,
-        {
-          dateFrom,
-          dateTo,
-          granularity: "month",
-          compare: "none",
-          exactPivot: true,
-          series: [
-            {
-              seriesKey: "food",
-              metric: "expense.spending_net",
-              groupBy: "beneficiary",
-              filters: { spendingCategory: catFood.shortcode },
-            },
-          ],
-        },
-        plotDeps,
-      ),
-      executePlotQuery(
-        context,
-        {
-          dateFrom,
-          dateTo,
-          granularity: "month",
-          compare: "none",
-          exactPivot: true,
-          series: [
-            {
-              seriesKey: "gear",
-              metric: "expense.spending_net",
-              groupBy: "beneficiary",
-              filters: { spendingCategory: catGear.shortcode },
-            },
-          ],
-        },
-        plotDeps,
+      runMonthlyQuery(
+        [
+          {
+            seriesKey: "gear",
+            metric: "expense.spending_net",
+            groupBy: "beneficiary",
+            filters: { spendingCategory: catGear.shortcode },
+          },
+        ],
+        true,
       ),
       executePlotExpenseRows(context, {
         metric: "expense.spending_net",

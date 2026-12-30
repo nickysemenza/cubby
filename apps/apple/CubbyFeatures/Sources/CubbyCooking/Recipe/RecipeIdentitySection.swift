@@ -7,7 +7,6 @@ import SwiftUI
 struct RecipeIdentitySection: View {
     let row: EntityRow
 
-    @Environment(AppModel.self) private var appModel
     @State private var showingVariant = false
     @State private var editingServings = false
     @State private var savedVariant: RecipeSummaryModel.RelatedRecipe?

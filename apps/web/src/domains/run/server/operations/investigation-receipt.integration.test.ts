@@ -1255,7 +1255,13 @@ describe("one-off investigation receipts", () => {
         return verifyShopConflict();
       const refusal = prepareRefusals.get(scenario);
       expect(prepare.isError === true).toBe(!!refusal);
-      expect(JSON.stringify(prepare.content)).toContain(refusal ?? "");
+      const matchedRefusal =
+        refusal === undefined
+          ? undefined
+          : JSON.stringify(prepare.content).includes(refusal)
+            ? refusal
+            : JSON.stringify(prepare.content);
+      expect(matchedRefusal).toBe(refusal);
       expect(await bookings()).toHaveLength(prior ? 1 : 0);
       if (refusal) return;
       if (scenario === "revoked mailbox")

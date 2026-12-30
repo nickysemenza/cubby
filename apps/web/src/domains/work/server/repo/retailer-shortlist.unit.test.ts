@@ -87,18 +87,18 @@ describe("Engineering retailer shortlist", () => {
     );
     expect(query.sql).not.toMatch(/array_agg\(o\.extraction/u);
     expect(query.sql).toMatch(
-      /"amountMinor"::text AS "amountMinor"[\s\S]*ORDER BY "purchaseDate" DESC NULLS LAST, "amountMinor" DESC/u,
+      /"amountMinor"::text AS "amountMinor"[\s\S]*ORDER BY "purchaseDate" DESC NULLS LAST, candidate_purchases\."amountMinor" DESC/u,
     );
   });
 
   it("keeps both page offsets and all eligible session totals", async () => {
     const uuid = (n: number) => `20000000-0000-4000-8000-00000000000${n}`;
-    // Model PostgreSQL's same-date ordering by the text amount alias.
+    // The numeric ordering determines which purchase appears at orderOffset 1.
     execute.mockResolvedValue({
       rows: [
-        row("nine", account("a"), "900", uuid(1)),
         row("eighty", account("b"), "8000", uuid(2)),
         row("ten", account("a"), "1000", uuid(3)),
+        row("nine", account("a"), "900", uuid(1)),
       ],
     });
     const input = retailerShortlistInput.parse({
@@ -121,11 +121,11 @@ describe("Engineering retailer shortlist", () => {
         openPurchaseCount: 2,
         openTotalAmount: 19,
         purchases: [
-          { purchaseId: purchase("ten"), blocker: "review_extraction" },
+          { purchaseId: purchase("nine"), blocker: "review_extraction" },
         ],
       },
     ]);
-    expect(loadQuality).toHaveBeenLastCalledWith(db, "purchase", [uuid(3)]);
+    expect(loadQuality).toHaveBeenLastCalledWith(db, "purchase", [uuid(1)]);
     const emptyChild = await readRetailerShortlist(db, {
       ...input,
       orderOffset: 2,

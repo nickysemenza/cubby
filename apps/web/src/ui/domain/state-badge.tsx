@@ -1,6 +1,9 @@
 import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition-constants";
-import { describeRunWait, type RunWaitingOn } from "@cubby/schemas/execution";
-import { TARGETED_MAIL_SEARCH_WAIT_KIND } from "@cubby/schemas/execution";
+import {
+  describeRunWait,
+  TARGETED_MAIL_SEARCH_WAIT_KIND,
+  type RunWaitingOn,
+} from "@cubby/schemas/execution";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
@@ -254,9 +257,8 @@ export function StateBadge({
       : `Retry in ${formatDuration(Math.ceil(retryMs / 1000) * 1000)}`
     : (reason ?? (waitText ? withoutLabel(waitText, option.label) : null));
   const header = size === "header";
-  // Pill owns the geometry; a state pill is filled, so its border is clear.
   const pill = cn(
-    "shrink-0 gap-1.25 border-transparent font-semibold whitespace-nowrap",
+    "shrink-0 gap-1.25 whitespace-nowrap",
     header && "h-6 px-2 text-sm",
   );
   const pace = header && wait ? paceText(wait) : null;
@@ -265,32 +267,39 @@ export function StateBadge({
   const stage =
     role === "paused" ? "waiting" : role === "stalled" ? "stuck" : role;
   const presentation = STAGE_PRESENTATION[stage];
+  const quietAttention = tone === "quiet" && stage === "needs_you";
+  const pillTone = quietAttention
+    ? "border-warning/30 bg-warning-surface font-medium text-warning-ink"
+    : cn(
+        "border-transparent font-semibold",
+        presentation.fill,
+        presentation.tone,
+      );
   const main =
     role === "stalled" ? (
-      <Pill className={cn(pill, "bg-stalled-surface text-stalled")}>
+      <Pill
+        className={cn(
+          pill,
+          "border-transparent bg-stalled-surface font-semibold text-stalled",
+        )}
+      >
         <WarningIcon aria-hidden weight="bold" className="size-3" />
         {label}
       </Pill>
     ) : presentation.fill ? (
-      tone === "quiet" && stage === "needs_you" ? (
-        <Pill
-          className={cn(
-            "shrink-0 gap-1.25 border-warning/30 bg-warning-surface font-medium whitespace-nowrap text-warning-ink",
-            header && "h-6 px-2 text-sm",
-          )}
-        >
-          <StageGlyph stage={stage} className="text-warning-ink" />
-          {label}
-        </Pill>
-      ) : (
-        <Pill className={cn(pill, presentation.fill, presentation.tone)}>
-          <StageGlyph
-            stage={stage}
-            className={stage === "needs_you" ? "text-signal-ink" : undefined}
-          />
-          {label}
-        </Pill>
-      )
+      <Pill className={cn(pill, pillTone)}>
+        <StageGlyph
+          stage={stage}
+          className={
+            quietAttention
+              ? "text-warning-ink"
+              : stage === "needs_you"
+                ? "text-signal-ink"
+                : undefined
+          }
+        />
+        {label}
+      </Pill>
     ) : (
       <span
         className={cn(

@@ -51,6 +51,7 @@ import {
   type ExpenseAnalyzeConfig,
   type ExpenseAnalyzeMetric,
   type ExpenseAnalyzeProjection,
+  canCompareExpenseAnalysis,
   normalizeExpenseAnalyzeConfig,
   swapExpenseAnalyzeAxes,
 } from "./expense-analyze-config";
@@ -347,24 +348,13 @@ export function formatExpenseAnalyzeValue(
   return formatPercent(value, { signDisplay: "exceptZero" });
 }
 
-export function canCompareExpenseAnalysis(
-  filters: Pick<ExpenseFilters, "dateFrom" | "dateTo">,
-  rowDimension: ExpenseAnalyzeRowDimension,
-  columnDimension: ExpenseAnalyzeColumnDimension | null,
-) {
-  return Boolean(
-    filters.dateFrom &&
-    filters.dateTo &&
-    rowDimension !== "month" &&
-    columnDimension !== "month",
-  );
-}
+export { canCompareExpenseAnalysis } from "./expense-analyze-config";
 
 export function buildExpenseAnalyzeTableRows(
   data: ExpenseAnalyzeReadyOut,
 ): ExpenseAnalyzeTableRow[] {
   const currentByRow = new Map<string, ExpenseAnalyzeAggregate>();
-  const previousByRow = new Map<string, ExpenseAnalyzeAggregate | null>();
+  const previousByRow = new Map<string, ExpenseAnalyzeAggregate>();
   for (const cell of data.cells) {
     currentByRow.set(
       cell.rowKey,
@@ -381,8 +371,6 @@ export function buildExpenseAnalyzeTableRows(
           cell.previous,
         ),
       );
-    } else if (!previousByRow.has(cell.rowKey)) {
-      previousByRow.set(cell.rowKey, null);
     }
   }
   return data.rows.map((bucket) => ({
@@ -763,27 +751,27 @@ function cellLookup(data: ExpenseAnalyzeReadyOut) {
   );
 }
 
-function aggregateCells(
-  cells: readonly {
-    current: ExpenseAnalyzeAggregate;
-    previous: ExpenseAnalyzeAggregate | null;
-  }[],
+type CellTotals = {
+  current: ExpenseAnalyzeAggregate;
+  previous: ExpenseAnalyzeAggregate | null;
+};
+const EMPTY_CELL_TOTALS: CellTotals = {
+  current: EMPTY_AGGREGATE,
+  previous: null,
+};
+
+function recordCellTotals(
+  totals: Map<string, CellTotals>,
+  key: string,
+  cell: CellTotals,
 ) {
-  return cells.reduce<{
-    current: ExpenseAnalyzeAggregate;
-    previous: ExpenseAnalyzeAggregate | null;
-  }>(
-    (result, cell) => ({
-      current: addAggregate(result.current, cell.current),
-      previous: cell.previous
-        ? addAggregate(result.previous ?? EMPTY_AGGREGATE, cell.previous)
-        : result.previous,
-    }),
-    {
-      current: EMPTY_AGGREGATE,
-      previous: null,
-    },
-  );
+  const previous = totals.get(key) ?? EMPTY_CELL_TOTALS;
+  totals.set(key, {
+    current: addAggregate(previous.current, cell.current),
+    previous: cell.previous
+      ? addAggregate(previous.previous ?? EMPTY_AGGREGATE, cell.previous)
+      : previous.previous,
+  });
 }
 
 function ExpenseAnalyzeCrossTab({
@@ -800,28 +788,16 @@ function ExpenseAnalyzeCrossTab({
   onOpenLedger: (filter: Record<string, string>) => void;
 }) {
   const cells = useMemo(() => cellLookup(data), [data]);
-  const rowTotals = useMemo(
-    () =>
-      new Map(
-        data.rows.map((row) => [
-          row.key,
-          aggregateCells(data.cells.filter((cell) => cell.rowKey === row.key)),
-        ]),
-      ),
-    [data],
-  );
-  const columnTotals = useMemo(
-    () =>
-      new Map(
-        data.columns.map((column) => [
-          column.key,
-          aggregateCells(
-            data.cells.filter((cell) => cell.columnKey === column.key),
-          ),
-        ]),
-      ),
-    [data],
-  );
+  const { rowTotals, columnTotals } = useMemo(() => {
+    const rowTotals = new Map<string, CellTotals>();
+    const columnTotals = new Map<string, CellTotals>();
+    for (const cell of data.cells) {
+      recordCellTotals(rowTotals, cell.rowKey, cell);
+      if (cell.columnKey !== null)
+        recordCellTotals(columnTotals, cell.columnKey, cell);
+    }
+    return { rowTotals, columnTotals };
+  }, [data.cells]);
   const suggestedBasis = expenseAnalyzeSuggestedBasis(metric, projection);
   const exactGridFilter = expenseAnalyzeGridTotalFilter(data, filters);
   const showRowCountTotal =
@@ -891,7 +867,7 @@ function ExpenseAnalyzeCrossTab({
           childCount: 0,
           expanded: false,
           matched: true,
-          data: row,
+          data: { ...row, total: rowTotals.get(row.key) ?? EMPTY_CELL_TOTALS },
         }))}
         rowIndent={false}
         columnHeaderLayout="horizontal"
@@ -919,8 +895,8 @@ function ExpenseAnalyzeCrossTab({
             {data.rowDimension === "spendingCategory" && (
               <SuggestedSpendNote
                 basis={suggestedBasis}
-                amount={rowTotals.get(row.id)?.current.suggestedNet}
-                previous={rowTotals.get(row.id)?.previous?.suggestedNet}
+                amount={row.data.total.current.suggestedNet}
+                previous={row.data.total.previous?.suggestedNet}
               />
             )}
           </RecordBucketLabel>
@@ -969,14 +945,14 @@ function ExpenseAnalyzeCrossTab({
             align: "right",
             stickyRight: "right-0",
             exportValue: (row) => {
-              const total = rowTotals.get(row.id);
-              return total && showRowCountTotal
+              const { total } = row.data;
+              return showRowCountTotal
                 ? display(total.current, total.previous)
                 : "";
             },
             cell: (row) => {
-              const total = rowTotals.get(row.id);
-              if (!total || !showRowCountTotal) {
+              const { total } = row.data;
+              if (!showRowCountTotal) {
                 return (
                   <span className="block w-full px-2 py-2 text-right">—</span>
                 );
@@ -1015,11 +991,11 @@ function ExpenseAnalyzeCrossTab({
             label: "Grid total",
             emphasis: "rule",
             cell: (columnKey) => {
-              const total = columnTotals.get(columnKey);
+              const total = columnTotals.get(columnKey) ?? EMPTY_CELL_TOTALS;
               const column = data.columns.find(
                 (candidate) => candidate.key === columnKey,
               );
-              if (!total || !column) return "—";
+              if (!column) return "—";
               return (
                 <>
                   {showColumnCountTotal ? (
@@ -1123,14 +1099,14 @@ export function ExpenseAggregateExplorer({
     rowDimension,
     columnDimension,
   );
-  const query = useQuery({
-    ...operations.analyze({
+  const query = useQuery(
+    operations.analyze({
       filters,
       rowDimension,
       columnDimension,
       comparison,
     }),
-  });
+  );
   const resetConfig = normalizeExpenseAnalyzeConfig(
     DEFAULT_EXPENSE_ANALYZE_CONFIG,
     filters,
@@ -1158,24 +1134,14 @@ export function ExpenseAggregateExplorer({
     const next =
       value === "none" ? null : selectedOptionValue(value, COLUMN_DIMENSIONS);
     if (next === undefined) return;
-    onConfigChange(
-      normalizeExpenseAnalyzeConfig(
-        { ...config, columnDimension: next },
-        filters,
-      ),
-    );
+    onConfigChange({ ...config, columnDimension: next });
   };
   const handleRowDimension = (value: ExpenseAnalyzeRowDimension) => {
-    onConfigChange(
-      normalizeExpenseAnalyzeConfig(
-        { ...config, rowDimension: value },
-        filters,
-      ),
-    );
+    onConfigChange({ ...config, rowDimension: value });
   };
   const downloadReady = query.data?.status === "ready";
   const handleDownload = () => {
-    if (!downloadReady || query.data?.status !== "ready") return;
+    if (query.data?.status !== "ready") return;
     operations.browser.downloadCsv({
       filename: expenseAnalyzeCsvFilename(query.data),
       content: expenseAnalyzeCsv(query.data),
@@ -1282,15 +1248,10 @@ export function ExpenseAggregateExplorer({
             checked={comparison === "previousPeriod"}
             disabled={!comparisonAllowed}
             onCheckedChange={(checked) =>
-              onConfigChange(
-                normalizeExpenseAnalyzeConfig(
-                  {
-                    ...config,
-                    comparison: checked ? "previousPeriod" : "none",
-                  },
-                  filters,
-                ),
-              )
+              onConfigChange({
+                ...config,
+                comparison: checked ? "previousPeriod" : "none",
+              })
             }
           />
         </label>
@@ -1303,9 +1264,7 @@ export function ExpenseAggregateExplorer({
               ? "Swap rows and columns"
               : "Swap needs two column-compatible dimensions"
           }
-          onClick={() =>
-            onConfigChange(swapExpenseAnalyzeAxes(config, filters))
-          }
+          onClick={() => onConfigChange(swapExpenseAnalyzeAxes(config))}
         >
           <TransferIcon />
           Swap
@@ -1314,7 +1273,7 @@ export function ExpenseAggregateExplorer({
           variant="outline"
           size="sm"
           disabled={isReset}
-          onClick={() => onConfigChange(resetConfig)}
+          onClick={() => onConfigChange(DEFAULT_EXPENSE_ANALYZE_CONFIG)}
         >
           <ResetIcon />
           Reset

@@ -19,7 +19,11 @@ export async function readLatestReclassificationObservation(
   emailId: EmailId,
 ) {
   const [observed] = await getDb(db)
-    .select()
+    .select({
+      classification: emailClassificationObservation.classification,
+      stage: emailClassificationObservation.stage,
+      conflict: emailClassificationObservation.conflict,
+    })
     .from(emailClassificationObservation)
     .where(
       and(

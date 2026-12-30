@@ -10,11 +10,10 @@ import {
   type ImageProcessingJobState,
 } from "@cubby/schemas/image-processing";
 import { storedPhotoRunInput } from "@cubby/schemas/photo-import-run";
-import { runStatus } from "@cubby/schemas/purchase-import";
+import { runPurpose, runStatus } from "@cubby/schemas/purchase-import";
 import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/schemas/values/client-constants";
 import {
   and,
-  desc,
   eq,
   isNull,
   sql,
@@ -25,6 +24,7 @@ import {
 
 import { imageJobDisplayStateSql } from "~/domains/image-processing/server/repo/image-job-state";
 import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
+import { assertRunCapability } from "~/domains/run/server/repo/purpose-policy-rules";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -92,6 +92,14 @@ export function parsePhotoRunRow(row: PhotoRunRow) {
   };
 }
 
+/** Load a photo-inventory Run for write or progress callers, checking photo_commit capability. */
+export async function loadPhotoRunForCommit(db: Database, publicId: string) {
+  const row = await loadPhotoRunRow(db, publicId);
+  if (!row) throw new PhotoRunNotFoundError(publicId);
+  assertRunCapability(runPurpose.parse(row.purpose), "photo_commit");
+  return parsePhotoRunRow(row);
+}
+
 /**
  * The one order every photo-run read uses: capture time, because grouping a
  * tag with its garment depends on the order the photos were taken. `position`
@@ -144,9 +152,7 @@ export async function loadRunImageRows(db: Database, runId: RunId) {
         isNull(imageProcessingJob.supersededAt),
         notDeleted(imageProcessingJob),
       ),
-    )
-    .orderBy(desc(imageProcessingJob.processorRevision))
-    .limit(1);
+    );
   const rows = await q
     .select({
       imageId: image.id,

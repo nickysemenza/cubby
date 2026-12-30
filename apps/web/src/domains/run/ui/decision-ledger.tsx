@@ -1,3 +1,4 @@
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   functionalUpdate,
   type ColumnFiltersState,
@@ -213,7 +214,7 @@ export function DecisionLedger({
               ]);
             }}
           >
-            Show {arrivals.length} new items
+            Show {countLabel(arrivals.length, "new item")}
           </Button>
         ) : null}
       </div>

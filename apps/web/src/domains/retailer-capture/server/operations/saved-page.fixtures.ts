@@ -2,7 +2,7 @@ import {
   browserPageReference,
   type BrowserCommandObservation,
 } from "@cubby/schemas/browser-repair";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
 import type { withTestDb } from "tooling/test/test-setup";
@@ -24,6 +24,7 @@ import {
   HOST,
   type Household,
   itemizePurchaseFixture,
+  ORDER,
   pageText,
 } from "./itemize-purchase.fixtures";
 
@@ -46,7 +47,7 @@ export function savedPageFixture(ctx: ReturnType<typeof withTestDb>) {
   const orderPage = (
     over: Partial<BrowserCommandObservation> = {},
   ): BrowserCommandObservation => {
-    const url = over.finalUrl ?? `https://${HOST}/orders/TEST-1001`;
+    const url = over.finalUrl ?? `https://${HOST}/orders/${ORDER}`;
     return {
       url,
       finalUrl: url,
@@ -132,7 +133,7 @@ export function savedPageFixture(ctx: ReturnType<typeof withTestDb>) {
   /** The Run's agent, through the same private MCP calls Pi makes. */
   async function agentOf(runId: string) {
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
-    const { dispatchEventId, shortcode } = await runRow(runId);
+    const { dispatchEventId } = await runRow(runId);
     const [seed] = await pages(runId);
     const host = runServicesFor(
       env(),
@@ -149,7 +150,6 @@ export function savedPageFixture(ctx: ReturnType<typeof withTestDb>) {
       tool: "run" | "run_read",
       action: string,
       input: Record<string, unknown>,
-      generation = dispatchEventId!,
     ) => {
       try {
         const result = await invoke(tool, {
@@ -157,7 +157,7 @@ export function savedPageFixture(ctx: ReturnType<typeof withTestDb>) {
           input: input as never,
           _runExecution: {
             runId,
-            generation,
+            generation: dispatchEventId!,
             operationId: `${action}:${++calls}`,
           },
         });
@@ -172,7 +172,6 @@ export function savedPageFixture(ctx: ReturnType<typeof withTestDb>) {
       host,
       call,
       generation: dispatchEventId!,
-      shortcode: parseShortcodeFor("run", shortcode),
       pageRef: await browserPageReference(seed!.id),
       seed: seed!,
     };

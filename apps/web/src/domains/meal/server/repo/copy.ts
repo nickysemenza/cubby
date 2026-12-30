@@ -9,6 +9,7 @@ import { and, asc, eq, gte, inArray, lte, or, type SQL } from "drizzle-orm";
 
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 import {
+  hasNutritionAffectingDecisions,
   hasRecipeProductChoices,
   withoutRecipeProductChoices,
 } from "~/lib/recipe-decisions";
@@ -29,10 +30,7 @@ import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
-import {
-  decisionTotalsColumnsFor,
-  decisionTotalsNeedDrain,
-} from "./decision-totals";
+import { decisionTotalsColumnsFor } from "./decision-totals";
 import { repeatedEvidence } from "./evidence";
 
 /** A copy that must stay a plan-sized write: a couple of months of meals. */
@@ -78,7 +76,7 @@ const copyMealsTx = async (
     return { mealIds: [], mealShortcodes: [], skippedPortions: 0 };
 
   const mealMap = new Map<MealId, MealId>();
-  const shortcodeMap = new Map<MealId, MealShortcode>();
+  const mealShortcodes: MealShortcode[] = [];
   for (const source of sources) {
     const fields = holdFieldsValues(
       "meal",
@@ -94,7 +92,7 @@ const copyMealsTx = async (
     const created = await insertWithShortcode(tx, "meal", fields.values);
     await fields.settle(tx, actor, created);
     mealMap.set(source.id, created.id);
-    shortcodeMap.set(source.id, parseShortcodeFor("meal", created.shortcode));
+    mealShortcodes.push(parseShortcodeFor("meal", created.shortcode));
     await logAuditEntry(tx, actor, {
       entityKind: "meal",
       entityId: created.id,
@@ -122,7 +120,7 @@ const copyMealsTx = async (
       hasProductChoices && occurrence.decisions
         ? withoutRecipeProductChoices(occurrence.decisions)
         : occurrence.decisions;
-    if (hasProductChoices && decisionTotalsNeedDrain(decisions))
+    if (hasProductChoices && hasNutritionAffectingDecisions(decisions))
       needsDecisionDrain = true;
     const created = await insertAndReturn(tx, mealRecipe, {
       mealId: mealMap.get(occurrence.mealId)!,
@@ -210,7 +208,7 @@ const copyMealsTx = async (
 
   return {
     mealIds: sources.map((source) => mealMap.get(source.id)!),
-    mealShortcodes: sources.map((source) => shortcodeMap.get(source.id)!),
+    mealShortcodes,
     skippedPortions: portions.length - copiable.length,
   };
 };

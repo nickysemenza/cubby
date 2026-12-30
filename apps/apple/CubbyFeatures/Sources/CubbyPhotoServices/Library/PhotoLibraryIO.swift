@@ -179,13 +179,7 @@ package actor PhotoLibraryIO {
     /// The fixed 256px `.aspectFit`, final-quality frame used only for perceptual hashing. Kept
     /// byte-for-byte compatible with every hash already stored; never shown in the grid.
     package func hashImage(for asset: PHAsset, network: Bool = false) async throws -> CGImage {
-        let options = PHImageRequestOptions()
-        options.version = .current
-        options.deliveryMode = .highQualityFormat
-        options.resizeMode = .exact
-        options.isNetworkAccessAllowed = network
-        return try await finalImage(
-            for: asset, targetSize: Self.hashTargetSize, contentMode: .aspectFit, options: options)
+        try await thumbnail(for: asset, network: network)
     }
 
     /// The 256px hash-source frame, optionally fetched from iCloud with progress. Explicit
@@ -203,19 +197,6 @@ package actor PhotoLibraryIO {
         options.isNetworkAccessAllowed = network
         options.progressHandler = { value, _, _, _ in progress?(value) }
         return try await finalImage(
-            for: asset, targetSize: Self.hashTargetSize, contentMode: .aspectFit, options: options)
-    }
-
-    /// Progressive 256px frames, kept for call sites that have not moved to `gridThumbnail`.
-    package func thumbnails(for asset: PHAsset, network: Bool = false)
-        async -> AsyncThrowingStream<CGImage, Error>
-    {
-        let options = PHImageRequestOptions()
-        options.version = .current
-        options.deliveryMode = .opportunistic
-        options.resizeMode = .exact
-        options.isNetworkAccessAllowed = network
-        return progressiveImage(
             for: asset, targetSize: Self.hashTargetSize, contentMode: .aspectFit, options: options)
     }
 

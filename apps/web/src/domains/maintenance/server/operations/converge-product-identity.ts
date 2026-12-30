@@ -56,16 +56,9 @@ import {
   planStructuredBackfill,
   resolveExplicitBrands,
   selectPageBackfills,
-  SetBackfillUnsupported,
   type AgreedStructuredIdentity,
   type BackfillProductRow,
   type PageSelection,
-} from "./structured-backfill";
-
-export {
-  agreedStructuredIdentity,
-  planStructuredBackfill,
-  type AgreedStructuredIdentity,
 } from "./structured-backfill";
 
 const linkedLine = z.object({
@@ -78,16 +71,18 @@ const sellerRow = z.object({
   id: vendorIdSchema,
   name: z.string(),
   aliases: z.array(z.string()).nullable(),
-  issuerSource: z.string().nullable(),
 });
+
+const effectiveLineProductSql = sql`coalesce(expense."productId", line."productId")`;
+const liveExpenseJoinSql = sql`LEFT JOIN "Expense" expense ON expense.id = line."expenseId" AND ${notDeleted("expense")}`;
 
 /** Live Products with an empty structured field and an accepted order line. */
 const backfillCandidatesSql = sql`
   WITH linked AS (
-    SELECT DISTINCT coalesce(expense."productId", line."productId") AS "productId"
+    SELECT DISTINCT ${effectiveLineProductSql} AS "productId"
     FROM ${acceptedOrderLinesSql} line
-    LEFT JOIN "Expense" expense ON expense.id = line."expenseId" AND ${notDeleted("expense")}
-    WHERE coalesce(expense."productId", line."productId") IS NOT NULL
+    ${liveExpenseJoinSql}
+    WHERE ${effectiveLineProductSql} IS NOT NULL
   )
   SELECT p.id, p.shortcode, p.name, p."brandId"::text AS "brandId", p.model, p.color, p.size, p."sizeSystem", p.attributes
   FROM "Product" p JOIN linked ON linked."productId" = p.id
@@ -98,13 +93,13 @@ async function loadLinkedLines(db: Database, ids: readonly string[]) {
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
-    SELECT coalesce(expense."productId", line."productId") AS "productId",
+    SELECT ${effectiveLineProductSql} AS "productId",
       observation."vendorId",
       line.extraction->'candidate'->'lines'->line."lineIndex" AS "retainedLine"
     FROM ${acceptedOrderLinesSql} line
     JOIN "SourceOrderObservation" observation ON observation.id = line."sourceOrderId"
-    LEFT JOIN "Expense" expense ON expense.id = line."expenseId" AND ${notDeleted("expense")}
-    WHERE coalesce(expense."productId", line."productId") = ANY(${uuidArrayParam(ids)})`);
+    ${liveExpenseJoinSql}
+    WHERE ${effectiveLineProductSql} = ANY(${uuidArrayParam(ids)})`);
   return z.array(linkedLine).parse(rows);
 }
 
@@ -116,24 +111,14 @@ async function loadSellers(
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
-    SELECT DISTINCT ON (v.id) v.id, v.name, v.aliases, issuer.slug AS "issuerSource"
+    SELECT v.id, v.name, v.aliases
     FROM "Vendor" v
-    LEFT JOIN "ExternalSource" issuer ON issuer."vendorId" = v.id AND issuer.issuer = true
-    WHERE v.id = ANY(${uuidArrayParam(vendorIds)}) AND ${notDeleted("v")}
-    ORDER BY v.id, issuer.slug`);
+    WHERE v.id = ANY(${uuidArrayParam(vendorIds)}) AND ${notDeleted("v")}`);
   return new Map(
     z
       .array(sellerRow)
       .parse(rows)
-      .map((row) => [
-        row.id,
-        {
-          id: row.id,
-          name: row.name,
-          aliases: row.aliases,
-          issuerSource: row.issuerSource,
-        },
-      ]),
+      .map((row) => [row.id, row]),
   );
 }
 
@@ -234,9 +219,7 @@ const isBrandNameCollision = (error: unknown) =>
 
 /** A page the set write refuses is replayed one Product at a time. */
 const needsPerProductReplay = (error: unknown) =>
-  error instanceof SetBackfillUnsupported ||
-  isBrandNameCollision(error) ||
-  isUniqueViolation(error);
+  isBrandNameCollision(error) || isUniqueViolation(error);
 
 type PageOutcome = Omit<PageSelection, "planned"> & { updated: number };
 
@@ -408,14 +391,15 @@ async function backfillStructuredIdentity(
 
   while (counts.scanned < maxScan && counts.updated < input.batchSize) {
     const pageLimit = Math.min(BACKFILL_PAGE_SIZE, maxScan - counts.scanned);
+    const cursorWhere = cursorId
+      ? sql`WHERE candidates.id > ${cursorId}::uuid`
+      : sql``;
     const rows = z
       .array(backfillProductRow)
       .parse(
         (
           await queries.execute<Record<string, unknown>>(
-            cursorId
-              ? sql`SELECT * FROM (${backfillCandidatesSql}) candidates WHERE candidates.id > ${cursorId}::uuid ORDER BY candidates.id LIMIT ${pageLimit}`
-              : sql`SELECT * FROM (${backfillCandidatesSql}) candidates ORDER BY candidates.id LIMIT ${pageLimit}`,
+            sql`SELECT * FROM (${backfillCandidatesSql}) candidates ${cursorWhere} ORDER BY candidates.id LIMIT ${pageLimit}`,
           )
         ).rows,
       );
@@ -498,6 +482,7 @@ const emptySteps = {
     skippedDistinct: 0,
     skipReasons: [],
     remaining: 0,
+    nextAfter: null,
   },
 } satisfies Omit<ConvergeProductIdentityOut, "dryRun">;
 
@@ -532,6 +517,7 @@ export async function convergeProductIdentity(
           dryRun,
           maxMerges: batchSize,
           maxQuestions: batchSize,
+          after: input.duplicateProductsAfter,
         })
       : emptySteps.duplicateProducts,
   });

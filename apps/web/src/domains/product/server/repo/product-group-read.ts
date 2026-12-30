@@ -106,7 +106,7 @@ async function loadMemberDetails(db: Database, ids: ProductId[]) {
   };
 }
 
-const ownGroupRow = factRow.extend({
+const ownGroupRow = factRow.pick({ id: true, shortcode: true }).extend({
   brandId: vendorId.nullable(),
   groupKey: z.uuid().nullable(),
 });
@@ -125,8 +125,9 @@ export async function loadProductGroupFamilies(
   const wantedBuckets = new Set<string>();
   const groupKeysSet = new Set<string>();
   for (const row of seeds) {
-    if (row.brandId && row.groupKey) {
-      wantedBuckets.add(`${row.brandId}:${row.groupKey}`);
+    const slot = productGroupSlot(row.brandId, row.groupKey);
+    if (slot && row.groupKey) {
+      wantedBuckets.add(slot);
       groupKeysSet.add(row.groupKey);
     }
   }
@@ -190,9 +191,7 @@ export async function readProductGroups(
   const { rows: rawOwnRows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
-    SELECT own.id, own.shortcode, own.name, own.size, own.color,
-      own."brandId",
-      coalesce(held.facts, '{}'::jsonb) AS facts,
+    SELECT own.id, own.shortcode, own."brandId",
       CASE WHEN brand.id IS NOT NULL THEN held."groupKey" ELSE NULL END AS "groupKey"
     FROM "Product" own
     LEFT JOIN "ProductCatalogEntry" held ON held."productId" = own.id
@@ -376,13 +375,12 @@ export async function readProductVersions(
           title: groupDisplayTitle(members),
           brand: { id: first!.brandCode, name: first!.brandName },
           category: sharedCategory(members),
-          versions: details(members).map(({ facts, ...version }) => ({
+          versions: details(members).map((version) => ({
             ...version,
-            facts,
             specs: specsByShortcode.get(version.id),
-            label: formatGroupMemberDiff(facts, keys),
+            label: formatGroupMemberDiff(version.facts, keys),
             missing: keys
-              .filter((key) => !facts[key]?.value.trim())
+              .filter((key) => !version.facts[key]?.value.trim())
               .map((key) => PRODUCT_GROUP_FACT_LABELS[key]),
           })),
         };

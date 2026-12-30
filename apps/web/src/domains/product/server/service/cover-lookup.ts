@@ -69,7 +69,7 @@ const productCoverLookupPorts = (db: Database): ProductCoverLookupPorts => {
   };
 };
 
-export type Fenced = <T>(work: (tx: Database) => Promise<T>) => Promise<T>;
+type Fenced = <T>(work: (tx: Database) => Promise<T>) => Promise<T>;
 
 export interface ProductCoverLookupPage {
   claimed: number;
@@ -157,8 +157,6 @@ export async function runProductCoverLookupPage(
   options: {
     limit: number;
     expired?: () => boolean;
-    beforeItem?: () => Promise<void>;
-    rethrowControl?: (error: unknown) => void;
   },
 ): Promise<ProductCoverLookupPage> {
   const failures: Error[] = [];
@@ -167,7 +165,6 @@ export async function runProductCoverLookupPage(
   let drained = false;
   while (claimed + retired < options.limit) {
     if (claimed + retired > 0 && options.expired?.()) break;
-    await options.beforeItem?.();
     const {
       claims: [claim],
       retired: newlyRetired,
@@ -182,7 +179,6 @@ export async function runProductCoverLookupPage(
     try {
       await lookupAndPublish(db, ports, fenced, claim);
     } catch (error) {
-      options.rethrowControl?.(error);
       const message = `Cover lookup for ${claim.lookupCode} failed: ${getErrorMessage(error)}`;
       const outcome = await fenced((tx) =>
         recordProductCoverLookupFailure(tx, claim, message),

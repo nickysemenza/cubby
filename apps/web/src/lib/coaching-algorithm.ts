@@ -168,7 +168,6 @@ export interface DiaryDayInput {
 }
 
 export interface HistoricalRecordInput {
-  recordKind: CoachingHistoryPayload["kind"];
   date: string;
   source: string;
   externalKey: string;
@@ -310,9 +309,6 @@ interface ResolvedHistoricalIntake {
   fiberG: number | null;
   completeness: DayCompletenessReview;
   hasEstimates: boolean;
-  source: string;
-  mode: "food_entries" | "daily_intake";
-  foodCount: number;
 }
 
 interface ResolvedHistoricalDay {
@@ -335,7 +331,6 @@ function compareHistoricalPriority(
 
 function summarizeHistoricalFoodEntries(
   entries: readonly HistoricalRecordInput[],
-  source: string,
 ): ResolvedHistoricalIntake {
   let kcal = 0;
   let proteinSum = 0;
@@ -378,9 +373,6 @@ function summarizeHistoricalFoodEntries(
     fiberG: hasFiber ? roundTo(fiberSum, 1) : null,
     completeness: "complete",
     hasEstimates,
-    source,
-    mode: "food_entries",
-    foodCount: entries.length,
   };
 }
 
@@ -402,44 +394,38 @@ function resolveHistoricalByDate(
 
   const resolved = new Map<string, ResolvedHistoricalDay>();
   for (const [date, dayRecords] of byDate.entries()) {
-    const foodEntries = dayRecords
-      .filter((r) => r.payload.kind === "food_entry")
-      .sort(compareHistoricalPriority);
-    const dailyIntakes = dayRecords
-      .filter((r) => r.payload.kind === "daily_intake")
-      .sort(compareHistoricalPriority);
-    const bodyMeasurements = dayRecords
-      .filter(
-        (r) =>
-          r.payload.kind === "body_measurement" && r.payload.weightKg != null,
-      )
-      .sort(compareHistoricalPriority);
-    const trendBenchmarks = dayRecords
-      .filter((r) => r.payload.kind === "trend_benchmark")
-      .sort(compareHistoricalPriority);
-    const expenditureBenchmarks = dayRecords
-      .filter((r) => r.payload.kind === "expenditure_benchmark")
-      .sort(compareHistoricalPriority);
-    const targetSnapshots = dayRecords
-      .filter((r) => r.payload.kind === "target_snapshot")
-      .sort(compareHistoricalPriority);
+    const sorted = [...dayRecords].sort(compareHistoricalPriority);
+    const pick = <K extends HistoricalRecordInput["payload"]["kind"]>(
+      kind: K,
+      predicate?: (
+        payload: Extract<HistoricalRecordInput["payload"], { kind: K }>,
+      ) => boolean,
+    ) => {
+      for (const record of sorted) {
+        if (record.payload.kind !== kind) continue;
+        // SAFETY: `record.payload.kind === kind` narrows the discriminated union.
+        const payload = record.payload as Extract<
+          HistoricalRecordInput["payload"],
+          { kind: K }
+        >;
+        if (!predicate || predicate(payload)) return { record, payload };
+      }
+      return null;
+    };
+    const foodEntries = sorted.filter((r) => r.payload.kind === "food_entry");
 
     let intake: ResolvedHistoricalIntake | null = null;
     const bestFood = foodEntries[0];
-    const bestDaily = dailyIntakes[0];
-    const chooseFoodEntries =
-      bestFood != null &&
+    const bestDaily = pick("daily_intake");
+    if (
+      bestFood &&
       (bestDaily == null ||
-        bestFood.sourcePrecedenceRank <= bestDaily.sourcePrecedenceRank);
-
-    if (chooseFoodEntries && bestFood) {
+        bestFood.sourcePrecedenceRank <= bestDaily.record.sourcePrecedenceRank)
+    ) {
       const winningEntries = foodEntries.filter(
         (r) => r.source === bestFood.source,
       );
-      const summarized = summarizeHistoricalFoodEntries(
-        winningEntries,
-        bestFood.source,
-      );
+      const summarized = summarizeHistoricalFoodEntries(winningEntries);
       // Only explicit `fasting` records 0 kcal; non-positive sums mean missing.
       intake =
         summarized.kcal != null && summarized.kcal > 0
@@ -449,7 +435,7 @@ function resolveHistoricalByDate(
               kcal: null,
               completeness: "untracked",
             };
-    } else if (bestDaily && bestDaily.payload.kind === "daily_intake") {
+    } else if (bestDaily) {
       const payload = bestDaily.payload;
       const isFasting = payload.completeness === "fasting";
       const hasPositiveKcal = payload.kcal != null && payload.kcal > 0;
@@ -466,40 +452,25 @@ function resolveHistoricalByDate(
         fiberG: payload.fiberG ?? null,
         completeness: effectiveCompleteness,
         hasEstimates: payload.isEstimate,
-        source: bestDaily.source,
-        mode: "daily_intake",
-        foodCount: payload.mealCount ?? (hasPositiveKcal ? 1 : 0),
       };
     }
 
-    const bestWeight = bodyMeasurements[0];
-    const weightKg =
-      bestWeight && bestWeight.payload.kind === "body_measurement"
-        ? (bestWeight.payload.weightKg ?? null)
-        : null;
+    const bestWeight = pick("body_measurement", (p) => p.weightKg != null);
+    const weightKg = bestWeight?.payload.weightKg ?? null;
 
-    const bestTrend = trendBenchmarks[0];
-    const bestExp = expenditureBenchmarks[0];
-    const bestTarget = targetSnapshots[0];
+    const bestTrend = pick("trend_benchmark");
+    const bestExp = pick("expenditure_benchmark");
+    const bestTarget = pick("target_snapshot");
 
     const benchmarks: CoachingDayBenchmarksOut | null =
       bestTrend || bestExp || bestTarget
         ? {
-            trendWeightKg:
-              bestTrend && bestTrend.payload.kind === "trend_benchmark"
-                ? bestTrend.payload.trendWeightKg
-                : null,
-            trendSource: bestTrend?.source ?? null,
-            expenditureKcal:
-              bestExp && bestExp.payload.kind === "expenditure_benchmark"
-                ? bestExp.payload.expenditureKcal
-                : null,
-            expenditureSource: bestExp?.source ?? null,
-            historicalTargetKcal:
-              bestTarget && bestTarget.payload.kind === "target_snapshot"
-                ? bestTarget.payload.kcal
-                : null,
-            historicalTargetSource: bestTarget?.source ?? null,
+            trendWeightKg: bestTrend?.payload.trendWeightKg ?? null,
+            trendSource: bestTrend?.record.source ?? null,
+            expenditureKcal: bestExp?.payload.expenditureKcal ?? null,
+            expenditureSource: bestExp?.record.source ?? null,
+            historicalTargetKcal: bestTarget?.payload.kcal ?? null,
+            historicalTargetSource: bestTarget?.record.source ?? null,
           }
         : null;
 
@@ -633,34 +604,32 @@ function inferDiaryCompleteness(
       reviewReason: null,
     };
   }
-  {
-    if (diary.kcal < lowThreshold) {
-      return {
-        intakeKcal: diary.kcal,
-        completeness: "uncertain",
-        needsReview: true,
-        reviewReason: "unusually_low_intake",
-      };
-    }
-    if (diary.eatenFoodCount === 1 && diary.kcal < 0.65 * referenceKcal) {
-      return {
-        intakeKcal: diary.kcal,
-        completeness: "uncertain",
-        needsReview: true,
-        reviewReason: "single_entry_low_intake",
-      };
-    }
-    if (
-      missingSlots.length > 0 &&
-      diary.kcal < MISSING_USUAL_MEAL_KCAL_SHARE * referenceKcal
-    ) {
-      return {
-        intakeKcal: diary.kcal,
-        completeness: "uncertain",
-        needsReview: true,
-        reviewReason: "missing_usual_meal",
-      };
-    }
+  if (diary.kcal < lowThreshold) {
+    return {
+      intakeKcal: diary.kcal,
+      completeness: "uncertain",
+      needsReview: true,
+      reviewReason: "unusually_low_intake",
+    };
+  }
+  if (diary.eatenFoodCount === 1 && diary.kcal < 0.65 * referenceKcal) {
+    return {
+      intakeKcal: diary.kcal,
+      completeness: "uncertain",
+      needsReview: true,
+      reviewReason: "single_entry_low_intake",
+    };
+  }
+  if (
+    missingSlots.length > 0 &&
+    diary.kcal < MISSING_USUAL_MEAL_KCAL_SHARE * referenceKcal
+  ) {
+    return {
+      intakeKcal: diary.kcal,
+      completeness: "uncertain",
+      needsReview: true,
+      reviewReason: "missing_usual_meal",
+    };
   }
 
   return {
@@ -739,7 +708,6 @@ function computeCausalVelocityKgPerWeek(
     num += dx * (pt.y - meanY);
     den += dx * dx;
   }
-  if (den <= 0) return null;
   return roundTo((num / den) * 7, 4);
 }
 
@@ -749,27 +717,10 @@ function selectDayScaleWeight(
   historicalWeight: number | null,
 ): { scaleWeightKg: number | null; weightSource: WeightEvidenceSource | null } {
   for (const candidate of precedence.weight) {
-    if (
-      candidate === "health_archive" &&
-      healthWeight != null &&
-      Number.isFinite(healthWeight) &&
-      healthWeight > 0
-    ) {
-      return {
-        scaleWeightKg: roundTo(healthWeight, 3),
-        weightSource: "health_archive",
-      };
-    }
-    if (
-      candidate === "historical_import" &&
-      historicalWeight != null &&
-      Number.isFinite(historicalWeight) &&
-      historicalWeight > 0
-    ) {
-      return {
-        scaleWeightKg: roundTo(historicalWeight, 3),
-        weightSource: "historical_import",
-      };
+    const weight =
+      candidate === "health_archive" ? healthWeight : historicalWeight;
+    if (weight != null && Number.isFinite(weight) && weight > 0) {
+      return { scaleWeightKg: roundTo(weight, 3), weightSource: candidate };
     }
   }
   return { scaleWeightKg: null, weightSource: null };
@@ -998,6 +949,42 @@ interface EvidenceIndices {
   lastValidIntake: number | null;
 }
 
+function recordEvidence(
+  evidence: EvidenceIndices,
+  index: number,
+  hasWeighIn: boolean,
+  hasIntake: boolean,
+) {
+  if (hasWeighIn || hasIntake) evidence.firstEvidence ??= index;
+  if (hasWeighIn) {
+    evidence.firstWeighIn ??= index;
+    evidence.lastWeighIn = index;
+  }
+  if (hasIntake) evidence.lastValidIntake = index;
+}
+
+function collectEvidence(
+  states: readonly ComputedDayState[],
+  through: number,
+): EvidenceIndices {
+  const evidence: EvidenceIndices = {
+    firstEvidence: null,
+    firstWeighIn: null,
+    lastWeighIn: null,
+    lastValidIntake: null,
+  };
+  for (let i = 0; i <= through; i++) {
+    const day = states[i]!;
+    recordEvidence(
+      evidence,
+      i,
+      day.scaleWeightKg != null,
+      isValidIntakeDay(day),
+    );
+  }
+  return evidence;
+}
+
 /** Coverage as of the closed day at `idx`; `-1` when no day has closed. */
 function measureCoverage(
   states: readonly ComputedDayState[],
@@ -1200,8 +1187,8 @@ function evaluateDayExpenditure(params: {
 
   const measurementSigma =
     170 +
-    Math.max(0, TREND_CHANGE_WINDOW_DAYS - spanDays) * 18 +
-    Math.max(0, COVERAGE_WINDOW_DAYS - stats.validIntakeCount) * 20 +
+    (TREND_CHANGE_WINDOW_DAYS - spanDays) * 18 +
+    (COVERAGE_WINDOW_DAYS - stats.validIntakeCount) * 20 +
     Math.max(
       0,
       COVERAGE_WINDOW_DAYS -
@@ -1360,18 +1347,12 @@ export function computeCoachingSeries(
 
     const isValidIntake = isValidIntakeDay(intake);
 
-    if (scaleWeightKg != null || isValidIntake) evidence.firstEvidence ??= idx;
-
     const trendWeightKg = updateTrendWeight(
       prevTrendKg,
       scaleWeightKg,
       evidence.lastWeighIn != null ? idx - evidence.lastWeighIn : 1,
     );
-    if (scaleWeightKg != null) {
-      evidence.firstWeighIn ??= idx;
-      evidence.lastWeighIn = idx;
-    }
-    if (isValidIntake) evidence.lastValidIntake = idx;
+    recordEvidence(evidence, idx, scaleWeightKg != null, isValidIntake);
     prevTrendKg = trendWeightKg;
 
     const priorKcal = initializeExpenditurePrior(
@@ -1659,23 +1640,7 @@ export function summarizeCoachingDiagnostics(params: {
   while (closedIdx >= 0 && states[closedIdx]!.date >= params.asOfToday) {
     closedIdx--;
   }
-  const evidence: EvidenceIndices = {
-    firstEvidence: null,
-    firstWeighIn: null,
-    lastWeighIn: null,
-    lastValidIntake: null,
-  };
-  for (let i = 0; i <= closedIdx; i++) {
-    const day = states[i]!;
-    const hasWeighIn = day.scaleWeightKg != null;
-    const hasIntake = isValidIntakeDay(day);
-    if (hasWeighIn || hasIntake) evidence.firstEvidence ??= i;
-    if (hasWeighIn) {
-      evidence.firstWeighIn ??= i;
-      evidence.lastWeighIn = i;
-    }
-    if (hasIntake) evidence.lastValidIntake = i;
-  }
+  const evidence = collectEvidence(states, closedIdx);
   const { coverage } = measureCoverage(states, closedIdx, evidence);
 
   const lastExpenditureUpdateDate = latest?.lastExpenditureUpdateDate ?? null;
@@ -1794,12 +1759,12 @@ export function buildWeeklyMacroTargets(params: {
   let clampedAnyFloor = false;
   for (const day of DAY_OF_WEEK_ORDER) {
     const rawDayKcal = (weeklyBudget * rawWeights[day]) / weightSum;
-    if (rawDayKcal < effectiveFloor) {
-      dayKcals[day] = effectiveFloor;
-      clampedAnyFloor = true;
-    } else {
-      dayKcals[day] = roundToNearest5(rawDayKcal);
-    }
+    const rounded = roundToNearest5(rawDayKcal);
+    dayKcals[day] =
+      rawDayKcal < effectiveFloor
+        ? effectiveFloor
+        : Math.max(effectiveFloor, rounded);
+    clampedAnyFloor ||= rawDayKcal < effectiveFloor || rounded < effectiveFloor;
   }
 
   if (clampedAnyFloor) {
@@ -1809,14 +1774,18 @@ export function buildWeeklyMacroTargets(params: {
     const flexibleDays = DAY_OF_WEEK_ORDER.filter(
       (d) => dayKcals[d] > effectiveFloor,
     );
-    if (excess > 0 && flexibleDays.length > 0) {
-      const perDayTrim = Math.floor(excess / flexibleDays.length);
-      for (const d of flexibleDays) {
-        const reducible = Math.max(0, dayKcals[d] - effectiveFloor);
-        const trim = Math.min(reducible, perDayTrim);
-        dayKcals[d] -= trim;
-        excess -= trim;
-      }
+    // Exhaust smaller capacities first, then share the remaining trim among
+    // days with room above the floor. Ceiling division handles the remainder.
+    flexibleDays.sort((a, b) => dayKcals[a] - dayKcals[b]);
+    for (const [index, day] of flexibleDays.entries()) {
+      if (excess <= 0) break;
+      const capacity = dayKcals[day] - effectiveFloor;
+      const trim = Math.min(
+        capacity,
+        Math.ceil(excess / (flexibleDays.length - index)),
+      );
+      dayKcals[day] -= trim;
+      excess -= trim;
     }
   }
 
@@ -1907,6 +1876,27 @@ interface ProposalBaseContext {
   explanationSteps: CoachingExplanationStep[];
 }
 
+function buildProposalBaseSnapshot(ctx: ProposalBaseContext) {
+  return {
+    algorithmVersion: COACHING_ALGORITHM_VERSION,
+    checkInDate: ctx.checkInDate,
+    windowFrom: ctx.windowFrom,
+    windowTo: ctx.windowTo,
+    previousTargetKcal: ctx.previousTargetKcal,
+    trendWeightKg: ctx.latest?.trendWeightKg ?? null,
+    trendWeightStartKg: ctx.startOfWindow7?.trendWeightKg ?? null,
+    weightVelocityKgPerWeek: ctx.latest?.weightVelocityKgPerWeek ?? null,
+    expenditureKcal: ctx.latest?.expenditureKcal ?? null,
+    expenditureUncertaintyKcal: ctx.latest?.expenditureUncertaintyKcal ?? null,
+    validIntakeDays14: ctx.validIntakeDays14,
+    fastingDays14: ctx.fastingDays14,
+    partialOrUncertainDays14: ctx.partialOrUncertainDays14,
+    weighInDays14: ctx.weighInDays14,
+    uncertainDays: ctx.uncertainDays,
+    disclaimer: COACHING_DISCLAIMER,
+  };
+}
+
 function buildStaticCheckInProposal(
   ctx: ProposalBaseContext,
   options: {
@@ -1916,7 +1906,6 @@ function buildStaticCheckInProposal(
     step: CoachingExplanationStep;
   },
 ): CheckInProposalSnapshot {
-  const safetyAdjustments: SafetyAdjustmentCode[] = [];
   const macroResult =
     options.targetKcal != null
       ? buildWeeklyMacroTargets({
@@ -1929,7 +1918,6 @@ function buildStaticCheckInProposal(
           dayDistribution: ctx.program.dayDistribution,
         })
       : null;
-  if (macroResult) safetyAdjustments.push(...macroResult.safetyAdjustments);
   const proposedTargetKcal =
     macroResult?.targets.average.kcal ?? options.targetKcal;
   const deltaKcal =
@@ -1940,31 +1928,16 @@ function buildStaticCheckInProposal(
         : null;
 
   return {
-    algorithmVersion: COACHING_ALGORITHM_VERSION,
-    checkInDate: ctx.checkInDate,
-    windowFrom: ctx.windowFrom,
-    windowTo: ctx.windowTo,
+    ...buildProposalBaseSnapshot(ctx),
     recommendation: options.recommendation,
     isHeld: true,
     holdReason: options.holdReason,
     confidence: ctx.latest?.confidence ?? "none",
-    previousTargetKcal: ctx.previousTargetKcal,
     proposedTargetKcal,
     deltaKcal,
     proposedMacroTargets: macroResult?.targets ?? null,
-    trendWeightKg: ctx.latest?.trendWeightKg ?? null,
-    trendWeightStartKg: ctx.startOfWindow7?.trendWeightKg ?? null,
-    weightVelocityKgPerWeek: ctx.latest?.weightVelocityKgPerWeek ?? null,
-    expenditureKcal: ctx.latest?.expenditureKcal ?? null,
-    expenditureUncertaintyKcal: ctx.latest?.expenditureUncertaintyKcal ?? null,
-    validIntakeDays14: ctx.validIntakeDays14,
-    fastingDays14: ctx.fastingDays14,
-    partialOrUncertainDays14: ctx.partialOrUncertainDays14,
-    weighInDays14: ctx.weighInDays14,
-    safetyAdjustments,
-    uncertainDays: ctx.uncertainDays,
+    safetyAdjustments: macroResult?.safetyAdjustments ?? [],
     explanationSteps: [...ctx.explanationSteps, options.step],
-    disclaimer: COACHING_DISCLAIMER,
   };
 }
 
@@ -1978,42 +1951,26 @@ function computeGoalOffset(params: {
   rateCapped: boolean;
 } {
   const { program, referenceWeightKg, trendWeightKg } = params;
-  if (program.goalKind === "lose") {
-    const cappedRate = Math.min(
-      program.weeklyRatePct,
-      COACHING_MAX_LOSS_RATE_PCT,
-    );
-    const weeklyKg = -(referenceWeightKg * cappedRate) / 100;
+  if (program.goalKind === "lose" || program.goalKind === "gain") {
+    const isGain = program.goalKind === "gain";
+    const maxRate = isGain
+      ? COACHING_MAX_GAIN_RATE_PCT
+      : COACHING_MAX_LOSS_RATE_PCT;
+    const cappedRate = Math.min(program.weeklyRatePct, maxRate);
+    const sign = isGain ? 1 : -1;
+    const weeklyKg = (sign * referenceWeightKg * cappedRate) / 100;
     const deltaKcal = (weeklyKg * KCAL_PER_KG_WEIGHT_CHANGE) / 7;
+    const roundedDelta = Math.round(deltaKcal);
+    const prefix = isGain ? "+" : "";
     return {
       deltaKcal,
       rateCapped: cappedRate < program.weeklyRatePct,
       step: {
         key: "goal_pace",
-        title: "Weight-loss goal offset",
+        title: isGain ? "Weight-gain goal offset" : "Weight-loss goal offset",
         // oxlint-disable-next-line cubby/no-raw-to-fixed -- algorithmic explanation text outside web UI
-        detail: `Target pace -${cappedRate.toFixed(2)}%/week (${kgToLb(weeklyKg).toFixed(2)} lb/week) implies ${Math.round(deltaKcal)} kcal/day relative to expenditure.`,
-        value: Math.round(deltaKcal),
-        unit: "kcal/day",
-      },
-    };
-  }
-  if (program.goalKind === "gain") {
-    const cappedRate = Math.min(
-      program.weeklyRatePct,
-      COACHING_MAX_GAIN_RATE_PCT,
-    );
-    const weeklyKg = (referenceWeightKg * cappedRate) / 100;
-    const deltaKcal = (weeklyKg * KCAL_PER_KG_WEIGHT_CHANGE) / 7;
-    return {
-      deltaKcal,
-      rateCapped: cappedRate < program.weeklyRatePct,
-      step: {
-        key: "goal_pace",
-        title: "Weight-gain goal offset",
-        // oxlint-disable-next-line cubby/no-raw-to-fixed -- algorithmic explanation text outside web UI
-        detail: `Target pace +${cappedRate.toFixed(2)}%/week (+${kgToLb(weeklyKg).toFixed(2)} lb/week) implies +${Math.round(deltaKcal)} kcal/day relative to expenditure.`,
-        value: Math.round(deltaKcal),
+        detail: `Target pace ${isGain ? "+" : "-"}${cappedRate.toFixed(2)}%/week (${prefix}${kgToLb(weeklyKg).toFixed(2)} lb/week) implies ${prefix}${roundedDelta} kcal/day relative to expenditure.`,
+        value: roundedDelta,
         unit: "kcal/day",
       },
     };
@@ -2118,26 +2075,16 @@ export function buildCheckInProposal(params: {
   const window14From = shiftPlainDate(checkInDate, -14);
 
   const latest = causalSeries[causalSeries.length - 1] ?? null;
-  const window7 = causalSeries.filter(
-    (d) => d.date >= windowFrom && d.date <= windowTo,
-  );
-  const window14 = causalSeries.filter(
-    (d) => d.date >= window14From && d.date <= checkInDate,
-  );
+  const window7 = causalSeries.filter((d) => d.date >= windowFrom);
+  const window14 = causalSeries.filter((d) => d.date >= window14From);
   const startOfWindow7 = window7[0] ?? null;
 
-  const validIntakeDays14 = window14.filter(
-    (d) =>
-      (d.dayCompleteness === "complete" || d.dayCompleteness === "fasting") &&
-      d.intakeKcal != null,
-  ).length;
-  const fastingDays14 = window14.filter(
-    (d) => d.dayCompleteness === "fasting",
-  ).length;
-  const partialOrUncertainDays14 = window14.filter(
-    (d) => d.dayCompleteness === "partial" || d.dayCompleteness === "uncertain",
-  ).length;
-  const weighInDays14 = window14.filter((d) => d.scaleWeightKg != null).length;
+  const {
+    validIntakeCount: validIntakeDays14,
+    fastingCount: fastingDays14,
+    partialOrUncertainCount: partialOrUncertainDays14,
+    weighInCount: weighInDays14,
+  } = summarizeCausalWindow(window14);
 
   const uncertainDays: CoachingUncertainDay[] = window7
     .filter((d) => d.needsReview)
@@ -2232,6 +2179,12 @@ export function buildCheckInProposal(params: {
             COACHING_MAX_CALORIE_CEILING_KCAL,
           )
         : null);
+    const latestIndex = causalSeries.length - 1;
+    const { coverage } = measureCoverage(
+      causalSeries,
+      latestIndex,
+      collectEvidence(causalSeries, latestIndex),
+    );
     return buildStaticCheckInProposal(ctx, {
       recommendation: "hold",
       holdReason,
@@ -2239,12 +2192,7 @@ export function buildCheckInProposal(params: {
       step: {
         key: "hold_reason",
         title: "Targets held",
-        detail: describeHoldReason(
-          holdReason,
-          validIntakeDays14,
-          weighInDays14,
-          partialOrUncertainDays14,
-        ),
+        detail: describeHoldReason(holdReason, coverage),
         value: heldKcal,
         unit: "kcal/day",
       },
@@ -2296,49 +2244,38 @@ export function buildCheckInProposal(params: {
     deltaKcal == null || Math.abs(deltaKcal) >= 20 ? "adjust" : "maintain";
 
   return {
-    algorithmVersion: COACHING_ALGORITHM_VERSION,
-    checkInDate,
-    windowFrom,
-    windowTo,
+    ...buildProposalBaseSnapshot(ctx),
     recommendation,
     isHeld: false,
     holdReason: null,
     confidence: latest.confidence,
-    previousTargetKcal,
     proposedTargetKcal: finalKcal,
     deltaKcal,
     proposedMacroTargets: macroResult.targets,
-    trendWeightKg: latest.trendWeightKg,
-    trendWeightStartKg: startOfWindow7?.trendWeightKg ?? null,
-    weightVelocityKgPerWeek: latest.weightVelocityKgPerWeek,
-    expenditureKcal: latest.expenditureKcal,
-    expenditureUncertaintyKcal: latest.expenditureUncertaintyKcal,
-    validIntakeDays14,
-    fastingDays14,
-    partialOrUncertainDays14,
-    weighInDays14,
     safetyAdjustments,
-    uncertainDays,
     explanationSteps,
-    disclaimer: COACHING_DISCLAIMER,
   };
 }
 
 function describeHoldReason(
   reason: CoachingHoldReason,
-  validIntakeDays14: number,
-  weighInDays14: number,
-  partialOrUncertainDays14: number,
+  coverage: CoachingCoverageSummary,
 ): string {
   switch (reason) {
     case "insufficient_history":
-      return "Holding targets until at least 7 days of intake and scale history are recorded.";
+      return `Holding targets until there are at least ${MIN_HISTORY_DAYS} days of history since the first intake or weight entry.`;
     case "sparse_intake":
-      return `Holding targets because only ${validIntakeDays14} of the last 14 days have complete or fasting intake (minimum ${MIN_VALID_INTAKE_DAYS_14} required).`;
+      if (coverage.validIntakeDays < coverage.minValidIntakeDays)
+        return `Holding targets because ${coverage.validIntakeDays} days in the recent window have valid intake (minimum ${coverage.minValidIntakeDays}).`;
+      return `Holding targets until a complete or fasting intake day is recorded within the last ${coverage.maxDaysSinceValidIntake + 1} days.`;
     case "sparse_weight":
-      return `Holding targets because only ${weighInDays14} scale weigh-ins were recorded across the last 14 days (minimum ${MIN_WEIGH_INS_14} across both halves required).`;
+      if (coverage.weighInDays < coverage.minWeighInDays)
+        return `Holding targets because ${coverage.weighInDays} scale weigh-ins were recorded in the recent window (minimum ${coverage.minWeighInDays}).`;
+      if (coverage.earlyHalfWeighIns === 0 || coverage.recentHalfWeighIns === 0)
+        return "Holding targets until there is a scale weigh-in in each half of the recent window.";
+      return `Holding targets until a scale weigh-in is recorded within the last ${coverage.maxDaysSinceWeighIn + 1} days.`;
     case "excessive_partial_days":
-      return `Holding targets because ${partialOrUncertainDays14} days in the last 14 days are partial or uncertain; review uncertain days to resume adaptation.`;
+      return `Holding targets because ${coverage.partialOrUncertainDays} days in the recent window are partial or uncertain. Review uncertain days to resume adaptation.`;
     case "manual_mode":
       return "Holding targets because coaching mode is set to manual.";
   }

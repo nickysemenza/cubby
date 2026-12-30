@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { plainDate } from "./base-entity";
+import { plainDate, uniqueBy } from "./base-entity";
 import {
   expenseShortcode,
   projectShortcode,
@@ -44,10 +44,10 @@ export const cashFlowCommitmentMovesSchema = z
   .array(cashFlowCommitmentMoveSchema)
   .max(CASH_FLOW_MAX_SCENARIOS)
   .refine(
-    (moves) => new Set(moves.map((move) => move.id)).size === moves.length,
-    {
-      message: "A commitment can be moved only once",
-    },
+    ...uniqueBy<z.output<typeof cashFlowCommitmentMoveSchema>>(
+      (move) => move.id,
+      "A commitment can be moved only once",
+    ),
   );
 
 export const cashFlowProjectionInput = z.object({
@@ -119,9 +119,7 @@ const cashFlowEnvelope = z.object({
 });
 export type CashFlowEnvelope = z.infer<typeof cashFlowEnvelope>;
 
-const cashFlowUnscheduled = z.object({
-  ...projectRef,
-});
+const cashFlowUnscheduled = z.object(projectRef);
 export type CashFlowUnscheduled = z.infer<typeof cashFlowUnscheduled>;
 
 const cashFlowMonth = z.object({

@@ -5,8 +5,8 @@ import CubbyRecordUI
 import SwiftUI
 
 /// Compact Trace section on record detail: the ordered steps of where the record came from.
-/// Loads lazily when Full Record mounts, hides itself when the server returns no steps, and keeps
-/// load failures inline without breaking the rest of the record.
+/// Loads lazily when Full Record mounts, renders returned evidence or steps under the Trace
+/// header, and keeps load failures inline without breaking the rest of the record.
 struct DetailTraceSection: View {
     let model: RecordTraceModel?
     let onRetry: @MainActor () async -> Void
@@ -305,8 +305,7 @@ private struct TraceStepRow: View {
                 ref: RecordReference(
                     entity: entity,
                     id: item.shortcode,
-                    title: item.rawTitle,
-                    state: item.isCurrentRecord ? .current : .live
+                    title: item.rawTitle
                 ),
                 style: .inline,
                 showsMark: true

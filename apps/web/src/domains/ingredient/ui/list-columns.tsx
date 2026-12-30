@@ -2,6 +2,7 @@ import { type IngredientListItemOut as IngredientListItem } from "@cubby/schemas
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { IngredientFilters } from "@cubby/schemas/ingredient";
 import { useQueryClient } from "@tanstack/react-query";
+import { uniq } from "es-toolkit";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
@@ -18,7 +19,6 @@ import {
   useEntityDisplayImage,
 } from "~/entity/entity-media/entity-display-images";
 import { relationshipFieldProvenance } from "~/entity/fields/field-provenance";
-import { useStableIds } from "~/entity/list-columns/stable-ids";
 import { defineListOverride } from "~/entity/list-columns/types";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import {
@@ -195,9 +195,7 @@ export const ingredientListOverride = defineListOverride<
                   ),
                   className: "w-72 overflow-hidden",
                 },
-                cell: (info) => (
-                  <ProductPillsCell products={info.getValue() ?? []} />
-                ),
+                cell: (info) => <ProductPillsCell products={info.getValue()} />,
               },
             ),
           );
@@ -235,7 +233,7 @@ function IngredientFoodHydration({
 }: {
   data: IngredientListItem[];
   summaries: ReturnType<typeof useProductFoodSummaries>;
-  onIds: (ids: readonly string[]) => void;
+  onIds: React.Dispatch<React.SetStateAction<readonly string[]>>;
   children: ReactNode;
 }) {
   const productIds = useMemo(
@@ -245,8 +243,15 @@ function IngredientFoodHydration({
       ),
     [data],
   );
-  const stableIds = useStableIds(productIds);
-  useEffect(() => onIds(stableIds), [onIds, stableIds]);
+  useEffect(() => {
+    const next = uniq(productIds).sort();
+    onIds((current) =>
+      current.length === next.length &&
+      current.every((id, index) => id === next[index])
+        ? current
+        : next,
+    );
+  }, [onIds, productIds]);
   return (
     <ProductFoodSummariesProvider productIds={productIds} summaries={summaries}>
       <EntityDisplayImagesProvider

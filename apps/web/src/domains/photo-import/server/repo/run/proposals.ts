@@ -17,7 +17,6 @@ import { inventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
 import {
   storedPhotoRunInput,
   type PhotoRunDefaults,
-  photoRunImageState,
   photoGroupReview,
   photoRunImageCommitReceipt,
   commitPhotoGroupInput,
@@ -39,6 +38,7 @@ import {
   type PhotoGroupProposalOrigin,
   type ProposePhotoGroupsOutput,
 } from "@cubby/schemas/photo-import-run";
+import { runTargetState } from "@cubby/schemas/purchase-import";
 import { runStatus } from "@cubby/schemas/purchase-import";
 /**
  * Review queue in front of the photo-inventory writer: an agent proposes item
@@ -888,7 +888,7 @@ async function loadPhotoRunContextImages(
         position: row.position,
         capturedAt: row.capturedAt?.toISOString() ?? null,
         capturedAtOffsetMinutes: row.capturedAtOffsetMinutes,
-        targetState: photoRunImageState.parse(row.state),
+        targetState: runTargetState.parse(row.state),
         describe: row.cloudDescribe,
         description: selectedDescription.description,
         descriptionEvidence: selectedDescription,
@@ -940,6 +940,41 @@ export async function listPhotoRunContextPage(
   };
 }
 
+async function loadLockedRemainingRunState(txDb: Database, run: LoadedRun) {
+  const [locked] = await getDb(txDb)
+    .select({ input: runTable.input, status: runTable.status })
+    .from(runTable)
+    .where(and(eq(runTable.id, run.id), notDeleted(runTable)))
+    .for("update");
+  if (!locked) throw new PhotoRunNotFoundError(run.shortcode);
+  run.input = storedPhotoRunInput.parse(locked.input);
+  run.status = runStatus.parse(locked.status);
+  const [roster, rows] = await Promise.all([
+    loadRunImages(txDb, run.id),
+    loadProposalRows(txDb, run.id),
+  ]);
+  const assigned = new Set(
+    rows.flatMap((row) =>
+      [...row.images, ...row.skip].map((entry) => entry.imageId),
+    ),
+  );
+  const reviewable = roster.ordered.filter(
+    (entry) =>
+      (entry.state === "pending" ||
+        (run.status === "needs_review" && entry.state === "unresolved")) &&
+      !assigned.has(entry.imageId),
+  );
+  // Member edits and settlement close the boundary. Their photos remain
+  // assigned, so a resumed coordinator cannot reconsider that decision.
+  const boundary = rows.find(
+    (row) =>
+      row.groupKey === run.input?.groupingBoundaryGroupKey &&
+      row.state === "proposed" &&
+      (row.origin === "coordinator" || row.origin === "external_agent"),
+  );
+  return { roster, reviewable, boundary };
+}
+
 /** One bounded page of uncovered photos plus the mutable boundary, hydrated after slicing. */
 export async function readRemainingPhotoRunContextPage(
   db: Database,
@@ -957,39 +992,16 @@ export async function readRemainingPhotoRunContextPage(
   return withTransactionDatabase(db, async (txDb) => {
     const run = await loadRun(txDb, publicId, "run_context");
     const owner = assertPhotoContextRun(run);
-    const [locked] = await getDb(txDb)
-      .select({ input: runTable.input, status: runTable.status })
-      .from(runTable)
-      .where(and(eq(runTable.id, run.id), notDeleted(runTable)))
-      .for("update");
-    if (!locked) throw new PhotoRunNotFoundError(run.shortcode);
-    run.input = storedPhotoRunInput.parse(locked.input);
-    run.status = runStatus.parse(locked.status);
-    const [roster, rows] = await Promise.all([
-      loadRunImages(txDb, run.id),
-      loadProposalRows(txDb, run.id),
-    ]);
-    const assigned = new Set(
-      rows.flatMap((row) =>
-        [...row.images, ...row.skip].map((entry) => entry.imageId),
-      ),
+    const { roster, reviewable, boundary } = await loadLockedRemainingRunState(
+      txDb,
+      run,
     );
-    const pendingRows = roster.ordered.filter(
-      (entry) =>
-        entry.imageDeletedAt === null &&
-        (entry.state === "pending" ||
-          (run.status === "needs_review" && entry.state === "unresolved")) &&
-        !assigned.has(entry.imageId),
+    const pendingRows = reviewable.filter(
+      (entry) => entry.imageDeletedAt === null,
     );
     const pageRows = pendingRows.slice(
       options.cursor,
       options.cursor + options.limit,
-    );
-    const boundary = rows.find(
-      (row) =>
-        row.groupKey === run.input?.groupingBoundaryGroupKey &&
-        row.state === "proposed" &&
-        (row.origin === "coordinator" || row.origin === "external_agent"),
     );
     const boundaryRowIds = boundary
       ? new Set(
@@ -1075,50 +1087,19 @@ export async function readRemainingPhotoRunContext(
 }> {
   return withTransactionDatabase(db, async (txDb) => {
     const run = await loadRun(txDb, publicId);
-    const [locked] = await getDb(txDb)
-      .select({ input: runTable.input, status: runTable.status })
-      .from(runTable)
-      .where(and(eq(runTable.id, run.id), notDeleted(runTable)))
-      .for("update");
-    if (!locked) throw new PhotoRunNotFoundError(run.shortcode);
-    run.input = storedPhotoRunInput.parse(locked.input);
-    run.status = runStatus.parse(locked.status);
-    const [images, rows] = await Promise.all([
-      loadRunImages(txDb, run.id),
-      loadProposalRows(txDb, run.id),
-    ]);
-    const processing = await loadPhotoRunImages(txDb, images.ordered);
-    const assigned = new Set(
-      rows.flatMap((row) =>
-        [...row.images, ...row.skip].map((entry) => entry.imageId),
-      ),
+    const { roster, reviewable, boundary } = await loadLockedRemainingRunState(
+      txDb,
+      run,
     );
-    const pending = new Set(
-      images.ordered
-        .filter(
-          (entry) =>
-            (entry.state === "pending" ||
-              (run.status === "needs_review" &&
-                entry.state === "unresolved")) &&
-            !assigned.has(entry.imageId),
-        )
-        .map((entry) => entry.shortcode),
-    );
-    // Member edits and settlement close the boundary. Their photos remain
-    // assigned, so a resumed coordinator cannot reconsider that decision.
-    const boundary = rows.find(
-      (row) =>
-        row.groupKey === run.input?.groupingBoundaryGroupKey &&
-        row.state === "proposed" &&
-        (row.origin === "coordinator" || row.origin === "external_agent"),
-    );
+    const processing = await loadPhotoRunImages(txDb, roster.ordered);
+    const pending = new Set(reviewable.map((entry) => entry.shortcode));
     return {
       images: processing.filter((entry) => pending.has(entry.id)),
-      totalImages: images.ordered.length,
+      totalImages: roster.ordered.length,
       defaults: run.input?.defaults ?? null,
       boundaryGroup: boundary
         ? ((
-            await toViews(txDb, [boundary], images.byId, run.status, processing)
+            await toViews(txDb, [boundary], roster.byId, run.status, processing)
           )[0] ?? null)
         : null,
     };
@@ -1298,22 +1279,12 @@ async function upsertProposal(
   txDb: Database,
   runId: RunId,
   entry: ResolvedGroup,
+  previous: ProposalRow | undefined,
   origin: PhotoGroupProposalOrigin | null,
 ) {
   const { group } = entry;
   if (group.product.kind === "existing" && group.review) {
-    const [previous] = await getDb(txDb)
-      .select()
-      .from(photoGroupProposal)
-      .where(
-        and(
-          eq(photoGroupProposal.runId, runId),
-          eq(photoGroupProposal.groupKey, group.groupKey),
-        ),
-      );
     await stageExistingProductReview(txDb, {
-      runId,
-      groupKey: group.groupKey,
       productCode: group.product.existingId,
       review: group.review,
       imageCodes: group.images.map((image) => image.id),
@@ -1954,7 +1925,7 @@ async function recheckRegroupedPhotos(
 
   if (group.inventory) {
     // A stock choice was about the previous Product's entries.
-    if (own?.inventory && !sameDestination(group, productId, own))
+    if (own?.inventory && !keptProduct)
       group.inventory = stockForNewProduct(own.inventory, group.inventory);
     // Counting copies is the member's decision, not the unattended grouper's.
     if (origin === "coordinator" && group.inventory.anotherCopy)
@@ -2227,7 +2198,9 @@ export async function proposePhotoGroups(
     }
 
     const processingForBrands = writable.length
-      ? await loadPhotoRunImages(txDb, runImages.ordered)
+      ? await loadPhotoRunContextImages(txDb, runImages.ordered, {
+          withImageUrls: false,
+        })
       : [];
     const brandEvidence = await photoBrandEvidence(
       txDb,
@@ -2289,11 +2262,14 @@ export async function proposePhotoGroups(
       );
       const lineage = new Set([
         ...rosterCodes,
-        ...predecessors.flatMap((row) => [
-          ...(row.review?.candidateScopeImageIds ?? []),
-          ...liveRoster(row, runImages.byId).imageCodes,
-          ...liveRoster(row, runImages.byId).skipCodes,
-        ]),
+        ...predecessors.flatMap((row) => {
+          const { imageCodes, skipCodes } = liveRoster(row, runImages.byId);
+          return [
+            ...(row.review?.candidateScopeImageIds ?? []),
+            ...imageCodes,
+            ...skipCodes,
+          ];
+        }),
       ]);
       // Concerns and their history follow photos just like rejection scope.
       // Only resolvePhotoGroupConcern may clear a predecessor's concern.
@@ -2416,16 +2392,17 @@ export async function proposePhotoGroups(
         );
     }
     for (const entry of resolved) {
+      const previous = existingByKey.get(entry.group.groupKey);
       await recordPhotoBrandRejection(
         txDb,
         run,
         entry,
-        existingByKey.get(entry.group.groupKey),
+        previous,
         origin,
         actor,
         brandEvidence,
       );
-      await upsertProposal(txDb, run.id, entry, origin);
+      await upsertProposal(txDb, run.id, entry, previous, origin);
     }
     if (input.boundaryGroupKey !== undefined)
       await publishPhotoGroupingBoundary(
@@ -2529,6 +2506,14 @@ export async function resolvePhotoGroupConcern(
   });
 }
 
+const stagedInventoryFromView = (
+  inventory: PhotoGroupProposal["inventory"],
+): StagedInventory | undefined => {
+  if (!inventory?.locationId) return undefined;
+  const { locationName: _locationName, ...writable } = inventory;
+  return { ...writable, locationId: inventory.locationId };
+};
+
 /** A reviewer changes only the destination Product; the photo roster and other evidence stay put. */
 export async function chooseExistingProductForPhotoGroup(
   db: Database,
@@ -2542,10 +2527,10 @@ export async function chooseExistingProductForPhotoGroup(
   /** The member; moving off a proven Product records their veto. */
   actor?: ActorContext,
 ) {
-  const review = await listPhotoGroupProposals(db, input.runId);
-  const group = review.proposals.find(
-    (item) => item.groupKey === input.groupKey,
-  );
+  const review = await listPhotoGroupProposals(db, input.runId, {
+    groupKeys: [input.groupKey],
+  });
+  const [group] = review.proposals;
   if (!group || group.state !== "proposed")
     throw new Error("Proposed photo group was not found");
   assertSeenRevision(group.updatedAt, input.expectedRevision);
@@ -2560,9 +2545,7 @@ export async function chooseExistingProductForPhotoGroup(
   const sameProduct =
     group.product.kind === "existing" &&
     group.product.existing?.id === input.productId;
-  const staged = group.inventory?.locationId
-    ? { ...group.inventory, locationId: group.inventory.locationId }
-    : undefined;
+  const staged = stagedInventoryFromView(group.inventory);
   const inventory =
     staged && !sameProduct ? withoutStockChoice(staged) : staged;
   return proposePhotoGroups(
@@ -2627,25 +2610,15 @@ export async function updatePhotoGroupProductDraft(
   /** The member; moving off a proven Product records their veto. */
   actor?: ActorContext,
 ) {
-  const review = await listPhotoGroupProposals(db, input.runId);
-  const group = review.proposals.find(
-    (item) => item.groupKey === input.groupKey,
-  );
+  const review = await listPhotoGroupProposals(db, input.runId, {
+    groupKeys: [input.groupKey],
+  });
+  const [group] = review.proposals;
   if (!group || group.state !== "proposed" || group.product.kind !== "create")
     throw new Error("Proposed new-product group was not found");
   const { runId: _runId, groupKey: _key, expectedRevision, ...edits } = input;
   assertSeenRevision(group.updatedAt, expectedRevision);
-  const inventory = group.inventory?.locationId
-    ? {
-        locationId: group.inventory.locationId,
-        ownershipMode: group.inventory.ownershipMode,
-        ownerPartyId: group.inventory.ownerPartyId,
-        quantity: group.inventory.quantity,
-        mode: group.inventory.mode,
-        existingEntryId: group.inventory.existingEntryId,
-        anotherCopy: group.inventory.anotherCopy,
-      }
-    : undefined;
+  const inventory = stagedInventoryFromView(group.inventory);
   return proposePhotoGroups(
     db,
     servicesFor,
@@ -3174,10 +3147,7 @@ export async function discardPhotoGroupProposal(
   actor: ActorContext,
 ): Promise<PhotoGroupProposalList> {
   const run = await loadRun(db, input.runId);
-  const [images, rows] = await Promise.all([
-    loadRunImages(db, run.id),
-    loadProposalRows(db, run.id),
-  ]);
+  const [images, rows] = await loadPhotoProposalRoster(db, run);
   const row = rows.find((entry) => entry.groupKey === input.groupKey);
   if (!row) throw new Error(`Group ${input.groupKey} does not exist`);
   if (row.state !== "proposed")
@@ -3361,7 +3331,7 @@ async function loadPhotoRunImages(
       position: row.position,
       capturedAt: row.capturedAt?.toISOString() ?? null,
       capturedAtOffsetMinutes: row.capturedAtOffsetMinutes,
-      targetState: photoRunImageState.parse(row.state),
+      targetState: runTargetState.parse(row.state),
       skipReason: row.skipReason,
       originalUrl: rendition.original,
       cutoutUrl: rendition.transparent,

@@ -16,7 +16,6 @@ type Kind = "sign_in" | "captcha";
 type Listener = { dispatch(id: string): void };
 type WorkerNotices = typeof globalThis & {
   created: { id: string; title: string; message: string }[];
-  opened: string[];
 };
 
 /** What the pill says, seen past the closed shadow root as no page can. */
@@ -237,10 +236,10 @@ test("a Run that waits gives one notice, and none once the wait is over", async 
     await expect.poll(shop.open).toHaveLength(1);
     expect(await shop.created()).toHaveLength(2);
 
-    // Disabling this browser ends every wait it knew.
-    await shop.worker.evaluate(() =>
-      chrome.storage.session.remove("memberWaits"),
-    );
+    await shop.options
+      .getByRole("button", { name: "Disable this browser" })
+      .click();
+    await expect.poll(shop.waits).toEqual([]);
     await expect.poll(shop.open).toEqual([]);
     await saysNothing(shop.shopTab());
   } finally {
@@ -424,9 +423,8 @@ test("a member who is faster than the question is not asked", async () => {
 });
 
 test("a store that answers with its homepage waits until orders show, in any tab", async () => {
-  const shop = await waiting(SIGN_IN);
+  const shop = await waiting(`<script>location.replace("/")</script>`);
   try {
-    shop.pages.set("/orders/1", `<script>location.replace("/")</script>`);
     shop.pages.set("/", HOME);
     const run = shop.start("RUN-AAAA");
     expect(await shop.read("RUN-AAAA")).toMatchObject({
@@ -565,7 +563,7 @@ test("a page that hangs holds up no notice, neither its own nor another store's"
   }
 });
 
-test("a slow answer about a wait holds up no read, and brings nothing back after a sign-out", async () => {
+test("a slow answer about a wait holds up no read and cannot restore removed waits", async () => {
   const shop = await waiting(SIGN_IN);
   try {
     const run = shop.start("RUN-AAAA");
@@ -584,7 +582,7 @@ test("a slow answer about a wait holds up no read, and brings nothing back after
       "RUN-BBBB",
     ]);
 
-    // What a sign-out, a disabled browser or another account does.
+    // Remove the waits before the outstanding status response returns.
     await shop.worker.evaluate(() =>
       chrome.storage.session.remove("memberWaits"),
     );

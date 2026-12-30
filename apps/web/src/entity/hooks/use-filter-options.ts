@@ -7,12 +7,8 @@ import {
 
 /**
  * Stabilizes the `filterOptions` map every list page feeds `useEntityList`
- * for its manifest `optionsKey` picklists (the project roster, a recipe's tag
- * universe, ...). Every call site used to hand-build this as
- * `useMemo(() => ({ key: opts }), [opts])` — byte-identical at three sites
- * (expenses/tasks' `{ project }`, recipes' `{ tags }`) and about to gain a
- * fourth and fifth (`cookbook`, `parentLocation`) — so this collapses it to
- * one call, and handles the multi-key case recipes now need.
+ * for its manifest `optionsKey` picklists (e.g. project rosters, recipe tags,
+ * cookbooks, parent locations).
  *
  * Callers may pass a fresh object literal each render — like
  * `useStandardColumns`' `filters` prop, this hashes the VALUES (not the

@@ -3,6 +3,7 @@ import { expect, it } from "vite-plus/test";
 import {
   commandPageLabel,
   recentCommandPages,
+  rememberCommandPage,
   uniqueCommandPages,
 } from "./command-navigation";
 
@@ -34,9 +35,14 @@ it("keeps two pages that share a path but open with different search", () => {
     { label: "Maintenance", to: "/tasks", search: { view: "maintenance" } },
   ]);
   expect(pages).toHaveLength(2);
-  expect(
-    recentCommandPages(pages, ["/tasks?view=maintenance"]).map(
-      (page) => page.label,
-    ),
-  ).toEqual(["Maintenance"]);
+  const stored = rememberCommandPage(
+    ["/tasks", "/tasks?view=maintenance"],
+    { to: "/tasks", search: { view: "maintenance" } },
+    5,
+  );
+  expect(stored).toEqual(["/tasks?view=maintenance", "/tasks"]);
+  expect(recentCommandPages(pages, stored).map((page) => page.label)).toEqual([
+    "Maintenance",
+    "Tasks",
+  ]);
 });

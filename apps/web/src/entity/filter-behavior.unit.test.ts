@@ -1,4 +1,9 @@
 import { entitySchema } from "@cubby/schemas/entity";
+import {
+  buildFiltersFromManifest,
+  filterGetterFromColumnFilters,
+  FILTER_NONE,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
   SHIPMENT_MULTIPLE_MERCHANTS_KEY,
@@ -17,11 +22,6 @@ import {
   withoutGroupDrill,
 } from "./entity-list/group-drill-down";
 import { getEntityFilters } from "./filter-manifest";
-import {
-  buildFiltersFromManifest,
-  filterGetterFromColumnFilters,
-  FILTER_NONE,
-} from "./filters";
 import { entityMetadata } from "./metadata";
 
 const queryClient = await metadataQueryClient();
@@ -85,20 +85,25 @@ describe("declared range presets", () => {
 
 describe("resolveDateRange", () => {
   it.each([
-    ["1m", "2026-02-28"],
-    ["30d", "2026-03-01"],
-    ["90d", "2025-12-31"],
-    ["ytd", "2026-01-01"],
-    ["1y", "2025-03-31"],
-  ])("resolves %s into inclusive household dates", (preset, dateFrom) => {
-    expect(resolveDateRange(preset, "2026-03-31")).toEqual({
-      dateFrom,
-      dateTo: "2026-03-31",
-    });
-  });
+    ["1m", "2026-03-31", "2026-02-28"],
+    ["30d", "2026-03-31", "2026-03-01"],
+    ["90d", "2026-03-31", "2025-12-31"],
+    ["ytd", "2026-03-31", "2026-01-01"],
+    ["1y", "2026-03-31", "2025-03-31"],
+    ["1m", "2024-03-31", "2024-02-29"],
+    ["1y", "2024-02-29", "2023-02-28"],
+  ])(
+    "resolves %s as of %s into inclusive household dates",
+    (preset, asOf, dateFrom) => {
+      expect(resolveDateRange(preset, asOf)).toEqual({
+        dateFrom,
+        dateTo: asOf,
+      });
+    },
+  );
   it("maps typed groups to exact calendar and record predicates", () => {
     // The deadline filter uses dueEndDate ?? dueDate; a start-date group
-    // must not bind to that different expression merely by columnId.
+    // binds to dueStart rather than the deadline column.
     const dueStart = groupPathFilters(
       {
         groupBy: [{ key: "dueDate", bucket: "day" }],
@@ -108,15 +113,9 @@ describe("resolveDateRange", () => {
       },
       ["2026-03-08"],
     );
-    expect(dueStart?.some(({ id }) => id === "dueDate")).not.toBe(true);
-    expect(resolveDateRange("1m", "2024-03-31")).toEqual({
-      dateFrom: "2024-02-29",
-      dateTo: "2024-03-31",
-    });
-    expect(resolveDateRange("1y", "2024-02-29")).toEqual({
-      dateFrom: "2023-02-28",
-      dateTo: "2024-02-29",
-    });
+    expect(dueStart).toEqual([
+      { id: "dueStart", value: "2026-03-08..2026-03-08" },
+    ]);
     const fields = getEntityFilters(queryClient, "product");
     for (const [bucket, start, end] of [
       ["day", "2026-03-08", "2026-03-08"],

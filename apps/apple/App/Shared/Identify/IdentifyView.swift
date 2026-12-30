@@ -91,6 +91,10 @@ struct IdentifyModePanel: View {
             Text("\(count) covers indexed")
                 .font(.cubbyData)
                 .foregroundStyle(CubbyTokens.foreground)
+        case .empty:
+            Text("No product covers could be indexed")
+                .font(.cubbyBody)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
         case .failed:
             Text("Index unavailable")
                 .font(.cubbyBody)
@@ -99,11 +103,7 @@ struct IdentifyModePanel: View {
     }
 }
 
-/// The probe thumbnail and the ranked list, shared by the real screen and `#Preview`s so neither
-/// needs a network round trip or a live `FeaturePrintIndex` to render.
-///
-/// This is closed-set matching — "which of MY products is this" — so the number shown is the raw
-/// feature-print distance. It is never dressed up as a percentage or a confidence.
+/// The probe photo and its ranked matches.
 struct IdentifyResultsSection: View {
     let matches: [IdentificationCandidate]
     let probe: CGImage?
@@ -182,8 +182,6 @@ private struct CandidateRow: View {
         } rail: {
             Text("Distance \(String(format: "%.3f", match.distance))")
                 .monospacedDigit()
-        } supplement: {
-            EmptyView()
         }
         .padding(.horizontal, CubbyTokens.Space.md)
     }

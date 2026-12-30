@@ -11,18 +11,16 @@ import SwiftUI
 package struct SourceStackView<Content: View>: View {
     let label: String
     let levels: [SourceStackLevel]
-    var showsTitles = true
     @ViewBuilder let content: (SourceStackLevel) -> Content
 
     private static var railWidth: CGFloat { 12 }
 
     package init(
-        label: String, levels: [SourceStackLevel], showsTitles: Bool = true,
+        label: String, levels: [SourceStackLevel],
         @ViewBuilder content: @escaping (SourceStackLevel) -> Content
     ) {
         self.label = label
         self.levels = levels
-        self.showsTitles = showsTitles
         self.content = content
     }
 
@@ -35,7 +33,7 @@ package struct SourceStackView<Content: View>: View {
                     HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                         Text(String(level.index + 1))
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        if showsTitles { title(level) }
+                        title(level)
                         statusCaption(level.status)
                     }
                     content(level)
@@ -48,7 +46,7 @@ package struct SourceStackView<Content: View>: View {
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(
-                    showsTitles ? "\(level.title), \(level.status.label)" : level.status.label)
+                    "\(level.title), \(level.status.label)")
             }
         }
         .accessibilityElement(children: .contain)
@@ -177,7 +175,7 @@ struct SourceStackImageStrip: View {
                 filename: image.ownerLabel ?? label,
                 source: .remote(url),
                 imageID: image.id,
-                originalURL: image.originalURL ?? image.url,
+                originalURL: url,
                 transparentURL: image.transparentURL,
                 isCover: image.chosen,
                 isBorrowed: image.isBorrowed,

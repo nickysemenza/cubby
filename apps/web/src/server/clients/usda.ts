@@ -1,6 +1,5 @@
 import type { PaginationParams, SortParams } from "@cubby/schemas/pagination";
 import type {
-  BrandedFoodInfo,
   DataType,
   FoodLookupParam,
   FoodSummary,
@@ -63,9 +62,7 @@ export class USDAClient {
         );
       });
     }
-    return Promise.all(
-      keys.map((key) => this.batchMemo.get(key) ?? Promise.resolve(null)),
-    );
+    return Promise.all(keys.map((key) => this.batchMemo.get(key)!));
   }
 
   async findFood(lookup: FoodLookupParam): Promise<FoodSummary | null> {
@@ -75,10 +72,6 @@ export class USDAClient {
 
   getFoodSummaryByID(fdc_id: number): Promise<FoodSummary | null> {
     return this.findFood({ kind: "fdc", fdc_id });
-  }
-
-  async getBrandedFoodByID(fdc_id: number): Promise<BrandedFoodInfo | null> {
-    return (await this.getFoodSummaryByID(fdc_id))?.brandedFoodInfo ?? null;
   }
 
   /** The active release's id and foods per data type. */

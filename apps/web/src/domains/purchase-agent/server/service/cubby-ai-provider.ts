@@ -100,7 +100,6 @@ function withToolCallLimit(
   return { ...body, parallel_tool_calls: several };
 }
 
-const CLAIM_TOOL = CLAIM_IMPORT_WORK_TOOL;
 // Anthropic allows at most four cache breakpoints per request; pi-ai already
 // marks the system prompt, the last tool and the latest user message.
 const ANTHROPIC_MAX_BREAKPOINTS = 4;
@@ -170,7 +169,8 @@ function withWorkItemCaching(
       message.role === "assistant" &&
       Array.isArray(message.content) &&
       message.content.some(
-        (block) => block.type === "tool_use" && block.name === CLAIM_TOOL,
+        (block) =>
+          block.type === "tool_use" && block.name === CLAIM_IMPORT_WORK_TOOL,
       )
     )
       claim = index;
@@ -231,7 +231,7 @@ interface AgentFetchOptions extends AgentTransportPolicy {
   beforeTransmission?: () => Response | undefined;
   /** Whether one round may hold several tool calls. Pi may open before a Run is bound. */
   severalCalls?: () => boolean;
-  /** Prompt-cache key for OpenAI requests: one per Run. */
+  /** Prompt-cache key for OpenAI requests, shared by Runs of the same purpose. */
   cacheKey?: () => string | undefined;
   /** Each model request's transport, reported before it leaves. */
   onTransport?: (transport: AgentTransport) => void;
@@ -406,43 +406,39 @@ export function cubbyAgentProviders(
           input.onTransport?.(transport);
         },
       });
-      return withContextCapture(
-        async (request, init) => {
-          finalTransport = undefined;
-          const wire = input.modelTurn ? new Request(request, init) : undefined;
-          const response =
-            input.modelTurn && wire
-              ? await input.modelTurn(
-                  {
-                    provider: route,
-                    funding: funding ?? null,
-                    body: await wire.clone().text(),
-                  },
-                  async () =>
-                    withTurnTransport(await routedFetch(wire), finalTransport),
-                  wire.signal,
-                )
-              : await routedFetch(request, init);
-          // A replayed turn sent nothing now; its stored response reports the
-          // original's transport and gateway log, so usage bills as it did.
-          const replayed =
-            !finalTransport &&
-            turnTransport.safeParse(response.headers.get(TURN_TRANSPORT_HEADER))
-              .data;
-          if (replayed) {
-            finalTransport = replayed;
-            onTransport?.(replayed);
-            input.onTransport?.(replayed);
-            input.onResponse?.(gatewayResponseInfo(response));
-          }
-          // Selection can precede quota fallback. Only the final successful
-          // plan response is unbilled; HTTP refusals can trigger SDK retries.
-          if (response.ok && finalTransport === "chatgpt")
-            onUnbilledResponse?.();
-          return response;
-        },
-        { recorder: input.recorder, scope: () => CONTEXT_SCOPE },
-      );
+      return withContextCapture(async (request, init) => {
+        finalTransport = undefined;
+        const wire = input.modelTurn ? new Request(request, init) : undefined;
+        const response =
+          input.modelTurn && wire
+            ? await input.modelTurn(
+                {
+                  provider: route,
+                  funding: funding ?? null,
+                  body: await wire.clone().text(),
+                },
+                async () =>
+                  withTurnTransport(await routedFetch(wire), finalTransport),
+                wire.signal,
+              )
+            : await routedFetch(request, init);
+        // A replayed turn sent nothing now; its stored response reports the
+        // original's transport and gateway log, so usage bills as it did.
+        const replayed =
+          !finalTransport &&
+          turnTransport.safeParse(response.headers.get(TURN_TRANSPORT_HEADER))
+            .data;
+        if (replayed) {
+          finalTransport = replayed;
+          onTransport?.(replayed);
+          input.onTransport?.(replayed);
+          input.onResponse?.(gatewayResponseInfo(response));
+        }
+        // Selection can precede quota fallback. Only the final successful
+        // plan response is unbilled; HTTP refusals can trigger SDK retries.
+        if (response.ok && finalTransport === "chatgpt") onUnbilledResponse?.();
+        return response;
+      }, input.recorder);
     },
     {
       policy,
@@ -478,4 +474,3 @@ export function cubbyAgentModel(
 }
 
 /** One agent instance per Durable Object, so one recorder scope suffices. */
-export const CONTEXT_SCOPE = "run";

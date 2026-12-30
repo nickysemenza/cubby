@@ -3,25 +3,17 @@
  * which parts of a day's header fit, how a compact record reads and ranks.
  * Kept free of React and the DOM so the geometry is testable as numbers.
  */
-import type {
-  CalendarOverviewEventItem,
-  CalendarOverviewItem,
-} from "@cubby/schemas/calendar";
+import type { CalendarOverviewItem } from "@cubby/schemas/calendar";
 import { calendarItemLateDays } from "@cubby/schemas/calendar";
 import { CALENDAR_KIND_SPECS } from "@cubby/schemas/calendar-kind-spec";
-import type { CSSProperties } from "react";
 
-import {
-  calendarColor,
-  compactEventTime,
-  eventTime,
-} from "./calendar-event-style";
+import { eventColor } from "./calendar-event-style";
 
 /**
  * The narrowest Continuous day that still holds a two-digit date and a
  * five-character figure ("−$1.5k") at the grid's 11px text, with its padding.
  */
-export const CONTINUOUS_MIN_CELL_PX = 60;
+const CONTINUOUS_MIN_CELL_PX = 60;
 const CONTINUOUS_MIN_COLUMNS = 10;
 const CONTINUOUS_MAX_COLUMNS = 31;
 
@@ -110,16 +102,19 @@ export function fitDayHeader(
       figure,
     ]);
   const wantsWeekday = parts.weekday > 0;
-  if (parts.figure === 0) {
-    const weekday = wantsWeekday && width(true, 0, 0) <= room;
-    let dots = parts.dots;
-    while (dots > 0 && width(weekday, dots, 0) > room) dots -= 1;
-    return { month, date, weekday, dots, figure: "none" };
+  for (let dots = parts.dots; dots >= 0; dots -= 1) {
+    const weekday = wantsWeekday && width(true, dots, parts.figure) <= room;
+    if (weekday || width(false, dots, parts.figure) <= room)
+      return {
+        month,
+        date,
+        weekday,
+        dots,
+        figure: parts.figure > 0 ? "whole" : "none",
+      };
   }
-  for (const weekday of wantsWeekday ? [true, false] : [false])
-    for (let dots = parts.dots; dots >= 0; dots -= 1)
-      if (width(weekday, dots, parts.figure) <= room)
-        return { month, date, weekday, dots, figure: "whole" };
+  if (parts.figure === 0)
+    return { month, date, weekday: false, dots: 0, figure: "none" };
   // A fallback mark still takes a slot. Recheck the month/date pair
   // before placing it, just as for the full figure.
   if (month && date && width(false, 0, DAY_MARK_PX) > room) {
@@ -138,54 +133,6 @@ export function fitDayHeader(
   };
 }
 
-/** A compact event's colour: its first calendar's. */
-const overviewEventColor = (item: CalendarOverviewEventItem) =>
-  calendarColor(item.calendars[0]?.color);
-
-/** A compact event's line: time, recurrence, title. */
-export function overviewEventTitle(item: CalendarOverviewEventItem) {
-  const time =
-    !item.allDay && item.startAt ? compactEventTime(item.startAt) : "";
-  return [time, item.recurring ? "↻" : "", item.title]
-    .filter(Boolean)
-    .join(" ");
-}
-
-/** A compact event read aloud: title, time, recurrence and its calendars. */
-export function overviewEventLabel(item: CalendarOverviewEventItem) {
-  const time =
-    !item.allDay && item.startAt ? eventTime(item.startAt) : "All day";
-  return [
-    item.title,
-    time,
-    item.recurring ? "Recurring" : null,
-    ...item.calendars.map(({ name }) => name),
-  ]
-    .filter(Boolean)
-    .join(", ");
-}
-
-/** The calendar stripe a Google event card draws, from its compact calendars. */
-export function overviewEventStyle(
-  item: CalendarOverviewEventItem,
-): CSSProperties {
-  const colors = item.calendars.map(({ color }) => calendarColor(color));
-  const primary = overviewEventColor(item);
-  const stripe =
-    colors.length <= 1
-      ? `linear-gradient(${primary}, ${primary})`
-      : `linear-gradient(to bottom, ${colors
-          .map(
-            (color, i) =>
-              `${color} ${(i / colors.length) * 100}% ${((i + 1) / colors.length) * 100}%`,
-          )
-          .join(", ")})`;
-  return {
-    "--google-event-color": primary,
-    "--google-event-stripe": stripe,
-  } as CSSProperties;
-}
-
 /**
  * A compact record's hue from the shared kind table: its domain, or planned
  * spend's warning and overdue states. Events take their calendar's colour.
@@ -194,19 +141,13 @@ export function overviewItemColor(
   item: CalendarOverviewItem,
   today: string,
 ): string {
-  if (item.kind === "event") return overviewEventColor(item);
-  const spec = CALENDAR_KIND_SPECS[item.kind];
-  const planned =
-    item.kind === "expense" && item.future
-      ? today && item.startDate < today
-        ? "overdue"
-        : "planned"
-      : null;
+  if (item.kind === "event") return eventColor(item);
   const token =
-    (planned &&
-      "plannedColorTokens" in spec &&
-      spec.plannedColorTokens[planned]) ||
-    spec.colorToken;
+    item.kind === "expense" && item.future
+      ? CALENDAR_KIND_SPECS.expense.plannedColorTokens[
+          today && item.startDate < today ? "overdue" : "planned"
+        ]
+      : CALENDAR_KIND_SPECS[item.kind].colorToken;
   return `var(--brand-${token})`;
 }
 

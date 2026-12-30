@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { recordKeys } from "./record";
 import { describe, expect, expectTypeOf, it } from "vite-plus/test";
 
 import {
@@ -6,7 +8,6 @@ import {
   type EmailShortcode,
   type RunShortcode,
   type ProductShortcode,
-  type ShortcodeType,
   extractShortcodeFromScan,
   generateShortcode,
   parseShortcode,
@@ -14,9 +15,7 @@ import {
   shortcodeSchema,
 } from "./shortcode";
 
-const ENTITIES = Object.keys(SHORTCODE_PREFIX).filter(
-  (entity): entity is ShortcodeType => Object.hasOwn(SHORTCODE_PREFIX, entity),
-);
+const ENTITIES = recordKeys(SHORTCODE_PREFIX);
 
 const REPRESENTATIVE_ENTITIES = ["product", "run", "email"] as const;
 
@@ -56,11 +55,19 @@ describe("shortcode", () => {
 });
 
 describe("shortcodeSchema", () => {
+  it("publishes a canonical pattern and example in the input schema", () => {
+    const schema = z.toJSONSchema(shortcodeSchema("product"), { io: "input" });
+    expect(schema.description).toBe("product shortcode, e.g. PRD-4K7MN");
+    const pattern = new RegExp(String(schema.pattern));
+    expect(pattern.test("PRD-4K7MN")).toBe(true);
+    expect(pattern.test("prd-4k7mn")).toBe(false);
+  });
+
   it.each(REPRESENTATIVE_ENTITIES)(
     "normalizes and brands a %s code",
     (entity) => {
       const schema = shortcodeSchema(entity);
-      const canonical = `${SHORTCODE_PREFIX[entity]}${"4K7MN4K7MN".slice(0, 4)}`;
+      const canonical = `${SHORTCODE_PREFIX[entity]}4K7M`;
       expect(schema.parse(canonical)).toBe(canonical);
       expect(schema.parse(`  ${canonical.toLowerCase()}  `)).toBe(canonical);
     },
@@ -97,13 +104,14 @@ describe("shortcodeSchema", () => {
 
 describe("generateShortcode", () => {
   it.each(REPRESENTATIVE_ENTITIES)(
-    "produces codes its own schema accepts for %s",
+    "produces canonical codes for %s",
     (entity) => {
-      const schema = shortcodeSchema(entity);
       for (let i = 0; i < 50; i++) {
         const code = generateShortcode(entity);
-        expect(schema.safeParse(code).success).toBe(true);
-        expect(code.slice(SHORTCODE_PREFIX[entity].length)).toHaveLength(5);
+        expect(code.startsWith(SHORTCODE_PREFIX[entity])).toBe(true);
+        expect(code.slice(SHORTCODE_PREFIX[entity].length)).toMatch(
+          /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{5}$/,
+        );
       }
     },
   );

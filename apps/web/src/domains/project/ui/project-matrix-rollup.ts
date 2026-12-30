@@ -10,9 +10,9 @@ export interface ProjectMatrixMetric {
   suggestedCents?: number;
 }
 
-export interface ProjectMatrixNode {
-  id: string;
-  parentProjectId?: string | null;
+export interface ProjectMatrixNode<Id extends string = string> {
+  id: Id;
+  parentProjectId?: Id | null;
 }
 
 export interface ProjectAnalyzeCell {
@@ -64,14 +64,14 @@ function addNestedMetric(
  * `parentProjectId` ancestors, and precomputes each project's descendant IDs
  * so clicking a parent row inspects the entire subtree cleanly.
  */
-export function rollupProjectMatrixCells(input: {
-  projects: readonly ProjectMatrixNode[];
+export function rollupProjectMatrixCells<Id extends string = string>(input: {
+  projects: readonly ProjectMatrixNode<Id>[];
   cells: readonly ProjectAnalyzeCell[];
 }) {
-  const projectById = new Map<string, ProjectMatrixNode>(
+  const projectById = new Map<string, ProjectMatrixNode<Id>>(
     input.projects.map((p) => [p.id, p]),
   );
-  const childrenByParent = new Map<string, string[]>();
+  const childrenByParent = new Map<Id, Id[]>();
   for (const project of input.projects) {
     const parentId = project.parentProjectId;
     if (parentId && projectById.has(parentId) && parentId !== project.id) {
@@ -81,9 +81,9 @@ export function rollupProjectMatrixCells(input: {
     }
   }
 
-  const collectSubtreeIds = (rootId: string): string[] => {
-    const visited = new Set<string>();
-    const stack = [rootId];
+  const collectSubtreeIds = (rootId: Id): Id[] => {
+    const visited = new Set<Id>();
+    const stack: Id[] = [rootId];
     while (stack.length > 0) {
       const current = stack.pop();
       if (!current || visited.has(current)) continue;
@@ -98,7 +98,7 @@ export function rollupProjectMatrixCells(input: {
     return [...visited];
   };
 
-  const subtreeIdsByProject = new Map<string, string[]>();
+  const subtreeIdsByProject = new Map<Id, Id[]>();
   for (const project of input.projects) {
     subtreeIdsByProject.set(project.id, collectSubtreeIds(project.id));
   }

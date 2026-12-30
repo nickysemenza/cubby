@@ -1,4 +1,4 @@
-import { productOut as productTopLevelOut } from "@cubby/schemas/entities/product";
+import { productOut } from "@cubby/schemas/entities/product";
 import { z } from "zod";
 import { optionalAiUnavailableSchema } from "./ai";
 import { batchProgressEvent } from "./batch";
@@ -86,7 +86,7 @@ export const productWorkflowSchemas = {
     input: productInventoryEntriesBatchInput,
     output: productInventoryEntriesByIdOut,
   },
-  quickCreate: { input: productQuickCreatePayload, output: productTopLevelOut },
+  quickCreate: { input: productQuickCreatePayload, output: productOut },
   applyUpcData: {
     input: productApplyUpcInput,
     output: productWithFoodAndSideEffectsOut,

@@ -13,7 +13,6 @@ import {
   CLOUD_IMAGE_SLOTS,
   createImageProcessingJob,
   createImageProcessingJobs,
-  createTransparentDerivativeAndJob,
   readClaimedImageRequester,
   recordCloudImageProviderRequest,
   retryImageProcessingNow,
@@ -21,6 +20,7 @@ import {
 import {
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_IDENTIFICATION_PROCESSOR_REVISION,
+  IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
 } from "~/domains/image-processing/server/repo/processor-policy";
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
@@ -41,6 +41,7 @@ import {
 } from "~/server/errors/work-errors";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
+import { seedSubjectLiftWithDerivative } from "../testing/image-execution.fixtures";
 import { CLOUD_DRAIN_LANES, dispatchDueCloudImageJobs } from "./dispatch";
 
 type Describe = NonNullable<
@@ -194,7 +195,7 @@ describe("cloud image drain", () => {
     const sharedLease = (await claim(shared!))!;
     const sent = (await claim(paid!))!;
     await recordCloudImageProviderRequest(ctx.db, {
-      receiptId: sent.receiptId,
+      jobId: sent.id,
       attemptId: sent.attemptId,
     });
     await q.insert(photoRunImage).values({
@@ -202,24 +203,25 @@ describe("cloud image drain", () => {
       imageId: sharedLease.imageId,
       targetFingerprint: hash,
     });
-    const derivative = (await createTransparentDerivativeAndJob(ctx.db, {
+    const derivative = await seedSubjectLiftWithDerivative(ctx.db, {
       imageId: exclusiveLease.imageId,
       sourceContentHash: hash,
       key: "test/synthetic-transparent.png",
       runId: owner,
-    }))!;
-    const catalog = (await createTransparentDerivativeAndJob(ctx.db, {
-      imageId: sharedLease.imageId,
-      sourceContentHash: hash,
-      key: "test/catalog.png",
-      runId: owner,
-    }))!;
-    const reuse = await createTransparentDerivativeAndJob(ctx.db, {
-      imageId: sharedLease.imageId,
-      sourceContentHash: hash,
-      key: "test/catalog.png",
     });
-    expect(reuse?.jobId).toBe(catalog.jobId);
+    const catalogIdentity = {
+      imageId: sharedLease.imageId,
+      kind: "subject_lift" as const,
+      sourceContentHash: hash,
+      processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
+    };
+    const catalogJobId = await createImageProcessingJob(ctx.db, {
+      ...catalogIdentity,
+      runId: owner,
+    });
+    if (!catalogJobId) throw new Error("Missing catalog lift");
+    const reuseId = await createImageProcessingJob(ctx.db, catalogIdentity);
+    expect(reuseId).toBe(catalogJobId);
     const rows = (ids: ImageJobId[]) =>
       q
         .select()
@@ -230,7 +232,7 @@ describe("cloud image drain", () => {
       runPublicId: ownerRow!.shortcode,
       action: "cancel",
     });
-    expect(await rows([catalog.jobId])).toMatchObject([
+    expect(await rows([catalogJobId])).toMatchObject([
       { state: "pending", runId: null },
     ]);
     await expect(assertImageLeaseHeld(ctx.db, sent)).resolves.toBeUndefined();
@@ -362,14 +364,13 @@ describe("cloud image drain", () => {
   });
 
   it("settles work whose source changed and stays idle", async () => {
-    const [stale] = await queue(1);
+    await queue(1);
     await getDb(ctx.db)
       .update(image)
       .set({ sha256: "d".repeat(64) });
     const { seen, describeImage } = provider(async () => {});
     const wakes: number[] = [];
     expect(await drain(describeImage, (delay) => wakes.push(delay))).toBe(0);
-    expect(stale).toBeDefined();
     expect(await states()).toEqual(["skipped"]);
     expect(seen.calls).toEqual([]);
     expect(wakes).toEqual([]);

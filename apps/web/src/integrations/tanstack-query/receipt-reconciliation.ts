@@ -16,11 +16,12 @@ const envelope = z
   .object({ receipt: z.unknown().optional(), result: z.unknown().optional() })
   .passthrough();
 const record = z.object({ id: z.string() }).passthrough();
+const projectionArray = z.custom<unknown[]>(Array.isArray);
 const container = z
   .object({
-    pages: z.array(z.unknown()).optional(),
-    items: z.array(z.unknown()).optional(),
-    data: z.array(z.unknown()).optional(),
+    pages: projectionArray.optional(),
+    items: projectionArray.optional(),
+    data: projectionArray.optional(),
   })
   .passthrough();
 
@@ -176,7 +177,6 @@ export async function reconcileMutationReceipt(
     if (!fields.size) return;
     for (const query of client.getQueryCache().getAll()) {
       const next = patchRecord(query.state.data, receipt.item.id, fields);
-      // setQueryData also clears failures/invalidation, even for equal data.
       publishProjection(client, query, next);
     }
   } else if (receipt.action === "delete" || receipt.action === "merge") {

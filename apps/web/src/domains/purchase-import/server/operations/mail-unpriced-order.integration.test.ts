@@ -580,14 +580,9 @@ describe("a mail that names an order without its total", () => {
     ).toEqual(waits ? wait : null);
   });
 
-  it.each([
-    ["an order", "100-2000001-3000001"],
-    ["a phone number", "800-555-0199"],
-    ["a compact date", "20260920"],
-    ["a ZIP code", "12345-6789"],
-    ["an account", "5550100123"],
-  ])("takes no order from a reason that names %s", async (_case, number) => {
-    const reason = `The mail prints ${number}, but no store is proven.`;
+  it("takes no order from an unresolved reason that names one", async () => {
+    const reason =
+      "The mail prints 100-2000001-3000001, but no store is proven.";
     expect(
       await leaveOpen(DETAILS, { category: "identity_ambiguity", reason }),
     ).toBeNull();

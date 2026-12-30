@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
-  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -76,25 +75,58 @@ const uniffiBindgenFingerprint = () =>
     ["CARGO_TARGET_DIR"],
   );
 
-function writeFileIfChanged(path: string, content: Buffer): void {
-  try {
-    if (readFileSync(path).equals(content)) return;
-  } catch {
-    // Missing or unreadable: write fresh.
-  }
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, content);
+function hasContents(path: string): boolean {
+  const info = statSync(path, { throwIfNoEntry: false });
+  return !!info?.isFile() && info.size > 0;
 }
 
-function isValidFfiCacheEntry(entryDir: string, key: string): boolean {
-  const cachedMarker = join(entryDir, "CubbyFFI.xcframework/.fingerprint");
-  const cachedShim = join(entryDir, "cubby_ffi.swift");
-  if (!existsSync(cachedMarker) || !existsSync(cachedShim)) return false;
+function isValidFfiOutput(
+  framework: string,
+  shim: string,
+  key: string,
+  targets: string,
+): boolean {
+  const sliceNames: Record<string, string> = {
+    device: "ios-arm64",
+    sim: "ios-arm64-simulator",
+    mac: "macos-arm64",
+  };
   try {
-    return readFileSync(cachedMarker, "utf8").trim() === key;
+    const slices = targets === "all" ? SLICES : targets.split(",");
+    return (
+      readFileSync(join(framework, ".fingerprint"), "utf8").trim() === key &&
+      hasContents(shim) &&
+      hasContents(join(framework, "Info.plist")) &&
+      slices.every((slice) => {
+        const platform = sliceNames[slice];
+        if (!platform) return false;
+        const directory = join(framework, platform);
+        const headers = join(directory, "Headers");
+        return (
+          hasContents(join(directory, "libcubby_ffi.a")) &&
+          hasContents(join(headers, "module.modulemap")) &&
+          readdirSync(headers).some(
+            (name) => name.endsWith(".h") && hasContents(join(headers, name)),
+          )
+        );
+      })
+    );
   } catch {
     return false;
   }
+}
+
+function isValidFfiCacheEntry(
+  entryDir: string,
+  key: string,
+  targets: string,
+): boolean {
+  return isValidFfiOutput(
+    join(entryDir, "CubbyFFI.xcframework"),
+    join(entryDir, "cubby_ffi.swift"),
+    key,
+    targets,
+  );
 }
 
 function restoreFfiFromCache(
@@ -104,20 +136,36 @@ function restoreFfiFromCache(
 ): void {
   mkdirSync(dirname(frameworkDir), { recursive: true });
   const tempFramework = `${frameworkDir}.${process.pid}.tmp`;
+  const tempShim = `${shimPath}.${process.pid}.tmp`;
   rmSync(tempFramework, { recursive: true, force: true });
   try {
+    const shim = readFileSync(join(entryDir, "cubby_ffi.swift"));
+    let shimMatches = false;
+    try {
+      shimMatches = readFileSync(shimPath).equals(shim);
+    } catch {
+      // The replacement will supply the missing or unreadable shim.
+    }
+    if (!shimMatches) {
+      mkdirSync(dirname(shimPath), { recursive: true });
+      writeFileSync(tempShim, shim);
+    }
     cpSync(join(entryDir, "CubbyFFI.xcframework"), tempFramework, {
       recursive: true,
       force: true,
     });
+    const fingerprintPath = join(tempFramework, ".fingerprint");
+    const fingerprint = readFileSync(fingerprintPath);
+    rmSync(fingerprintPath);
     rmSync(frameworkDir, { recursive: true, force: true });
     renameSync(tempFramework, frameworkDir);
-  } catch (error) {
+    if (!shimMatches) renameSync(tempShim, shimPath);
+    // Publish the marker only after the matching framework and shim are installed.
+    writeFileSync(join(frameworkDir, ".fingerprint"), fingerprint);
+  } finally {
     rmSync(tempFramework, { recursive: true, force: true });
-    throw error;
+    rmSync(tempShim, { force: true });
   }
-  // Preserve shim mtime when bytes match so Xcode skips unnecessary recompiles.
-  writeFileIfChanged(shimPath, readFileSync(join(entryDir, "cubby_ffi.swift")));
   const now = new Date();
   try {
     utimesSync(entryDir, now, now);
@@ -137,8 +185,8 @@ function pruneAppleFfiCache(
       .filter(
         (entry) =>
           entry.isDirectory() &&
-          !entry.name.startsWith(".") &&
-          !entry.name.endsWith(".lock"),
+          entry.name !== keepEntryName &&
+          /^[a-f0-9]{32}$/.test(entry.name),
       )
       .map((entry) => {
         const fullPath = join(cacheRoot, entry.name);
@@ -151,8 +199,7 @@ function pruneAppleFfiCache(
         return { name: entry.name, fullPath, mtimeMs };
       })
       .sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const stale of entries.slice(maxEntries)) {
-      if (stale.name === keepEntryName) continue;
+    for (const stale of entries.slice(Math.max(0, maxEntries - 1))) {
       rmSync(stale.fullPath, { recursive: true, force: true });
     }
   } catch {
@@ -196,9 +243,7 @@ export function prepareAppleFfiWithCache(
   );
   if (
     mode === undefined &&
-    existsSync(shimPath) &&
-    existsSync(marker) &&
-    readFileSync(marker, "utf8").trim() === key
+    isValidFfiOutput(frameworkDir, shimPath, key, targets)
   ) {
     // Avoid touching shim mtimes and triggering native recompilation.
     console.log("apple-ffi: CubbyFFI.xcframework is current");
@@ -232,9 +277,16 @@ export function prepareAppleFfiWithCache(
     join(homedir(), ".cache/cubby/apple-ffi");
   const entryName = key.slice(0, 32);
   const entryDir = join(cacheRoot, entryName);
-  if (isValidFfiCacheEntry(entryDir, key)) {
-    restoreFfiFromCache(entryDir, frameworkDir, shimPath);
-    return "restored";
+  if (isValidFfiCacheEntry(entryDir, key, targets)) {
+    try {
+      restoreFfiFromCache(entryDir, frameworkDir, shimPath);
+      return "restored";
+    } catch (error) {
+      console.warn(
+        `apple-ffi: could not restore ${entryDir}; rebuilding`,
+        error,
+      );
+    }
   }
 
   mkdirSync(cacheRoot, { recursive: true });
@@ -277,7 +329,7 @@ export function prepareAppleFfiWithCache(
       force: true,
     });
     cpSync(shimPath, join(stageDir, "cubby_ffi.swift"), { force: true });
-    if (isValidFfiCacheEntry(stageDir, key)) {
+    if (isValidFfiCacheEntry(stageDir, key, targets)) {
       rmSync(entryDir, { recursive: true, force: true });
       renameSync(stageDir, entryDir);
       pruneAppleFfiCache(cacheRoot, entryName, options.maxEntries);

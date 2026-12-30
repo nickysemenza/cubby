@@ -1,8 +1,5 @@
 import { aiRefreshRunInput } from "@cubby/schemas/ai-evaluation";
-import {
-  emailExecutionPolicy,
-  type EmailExecutionPolicy,
-} from "@cubby/schemas/email-fields";
+import type { EmailExecutionPolicy } from "@cubby/schemas/email-fields";
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
 import {
@@ -43,7 +40,7 @@ export async function gmailExecutionPolicy(
       throw new Error(
         "Gmail classification mailbox is outside its persisted Run.",
       );
-    return emailExecutionPolicy.parse(input.executionPolicy);
+    return input.executionPolicy;
   }
   if (current.purpose === "mail_import") return "import";
   if (isAiRefreshMailRun(current)) {
@@ -68,25 +65,14 @@ export async function gmailExecutionPolicy(
 
 /** The relevance model runs for import-authorized work and for a member's Reclassify. */
 export async function gmailRelevanceAllowed(db: Database, runId: string) {
-  if ((await gmailExecutionPolicy(db, runId)) === "import") return true;
-  const [current] = await getDb(db)
-    .select({ purpose: run.purpose, input: run.input })
-    .from(run)
-    .where(eq(run.id, runEntityId.parse(runId)))
-    .limit(1);
-  return (
-    current !== undefined &&
-    (current.purpose === "mail_discovery" ||
-      isMailReclassifyRun(current) ||
-      isAiRefreshMailRun(current))
-  );
+  await gmailExecutionPolicy(db, runId);
+  return true;
 }
 
 /** Resolve the requesting Run for direct uncertain-mail classification (ADR 0036). */
 export async function retainedClassificationOwner(
   db: Database,
   owner: { ledgerPartyId: string; mailboxId: string },
-  _inputHash: string,
   requester: string | null,
 ): Promise<{ id: RunId; askCreatedAtMs: number; retained: boolean } | null> {
   if (!requester) return null;

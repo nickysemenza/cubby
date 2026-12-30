@@ -40,31 +40,21 @@ describe("meal food entry lifecycle", () => {
     });
   const seedIngredient = (name: string) =>
     insertWithShortcode(ctx.db, "ingredient", { name });
-  const omitAmount = <T extends { amount?: unknown }>({
-    amount: _amount,
+  const seedFoodEntry = async ({
+    amount = { value: 1, unit: "g" },
     ...rest
-  }: T) => rest;
-  const seedProductEntry = async (args: {
+  }: {
     mealId: Awaited<ReturnType<typeof seedMeal>>["id"];
     ledgerPartyId: Awaited<ReturnType<typeof seedParty>>["id"];
-    productId: Awaited<ReturnType<typeof seedProduct>>["id"];
     amount?: { value: number; unit: string };
-  }) =>
+  } & (
+    | { productId: Awaited<ReturnType<typeof seedProduct>>["id"] }
+    | { ingredientId: Awaited<ReturnType<typeof seedIngredient>>["id"] }
+  )) =>
     insertAndReturn(ctx.db, mealFoodEntry, {
-      ...omitAmount(args),
-      ...amountToColumns(args.amount ?? { value: 1, unit: "g" }),
-      sourceKind: "product",
-    });
-  const seedIngredientEntry = async (args: {
-    mealId: Awaited<ReturnType<typeof seedMeal>>["id"];
-    ledgerPartyId: Awaited<ReturnType<typeof seedParty>>["id"];
-    ingredientId: Awaited<ReturnType<typeof seedIngredient>>["id"];
-    amount?: { value: number; unit: string };
-  }) =>
-    insertAndReturn(ctx.db, mealFoodEntry, {
-      ...omitAmount(args),
-      ...amountToColumns(args.amount ?? { value: 1, unit: "g" }),
-      sourceKind: "ingredient",
+      ...rest,
+      ...amountToColumns(amount),
+      sourceKind: "productId" in rest ? "product" : "ingredient",
     });
 
   it("rolls back an entire diary save when a later entry is invalid", async () => {
@@ -108,7 +98,7 @@ describe("meal food entry lifecycle", () => {
       seedParty("Next eater"),
       seedProduct("Fixture cereal"),
     ]);
-    const entry = await seedProductEntry({
+    const entry = await seedFoodEntry({
       mealId: meal.id,
       ledgerPartyId: former.id,
       productId: product.id,
@@ -157,13 +147,13 @@ describe("meal food entry lifecycle", () => {
       seedIngredient("Ingredient loser"),
     ]);
     const [liveEntry, removedEntry] = await Promise.all([
-      seedIngredientEntry({
+      seedFoodEntry({
         mealId: meal.id,
         ledgerPartyId: party.id,
         ingredientId: lose.id,
         amount: { value: 2.5, unit: "tbsp" },
       }),
-      seedIngredientEntry({
+      seedFoodEntry({
         mealId: meal.id,
         ledgerPartyId: party.id,
         ingredientId: lose.id,
@@ -226,7 +216,7 @@ describe("meal food entry lifecycle", () => {
       seedProduct("Product keeper"),
       seedProduct("Product loser"),
     ]);
-    const entry = await seedProductEntry({
+    const entry = await seedFoodEntry({
       mealId: meal.id,
       ledgerPartyId: party.id,
       productId: lose.id,
@@ -277,7 +267,7 @@ describe("meal food entry lifecycle", () => {
       seedParty("Party loser"),
       seedProduct("Party merge food"),
     ]);
-    const entry = await seedProductEntry({
+    const entry = await seedFoodEntry({
       mealId: meal.id,
       ledgerPartyId: lose.id,
       productId: product.id,

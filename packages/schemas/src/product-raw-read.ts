@@ -27,12 +27,10 @@ const externalIds = z.array(externalIdOut.omit({ id: true }));
 export const rawProductMcpOutput = rawProductOutput.extend({ externalIds });
 export const rawProductMcpList = rawProductList.extend({
   externalIds,
-  unitMappings: z.array(unitMappingOut),
   food: foodSummaryCompact.nullable(),
 });
 export const rawProductMcpDetail = rawProductDetail.extend({
   externalIds,
-  unitMappings: z.array(unitMappingOut),
   food: foodSummaryCompact.nullable(),
   recipeUsages: z.array(recipeUsageMcpEntityOut),
 });
@@ -43,12 +41,10 @@ export type RawProductDetail = z.output<typeof rawProductDetail>;
 
 export const rawProductMcpWithMappings = rawProductWithMappings.extend({
   externalIds,
-  unitMappings: z.array(unitMappingOut),
 });
 export const rawProductMcpWithMappingsAndFood =
   rawProductWithMappingsAndFood.extend({
     externalIds,
-    unitMappings: z.array(unitMappingOut),
     food: foodSummaryCompact.nullable(),
   });
 export type RawProductWithMappings = z.output<typeof rawProductWithMappings>;

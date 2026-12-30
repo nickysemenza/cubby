@@ -23,7 +23,7 @@ export interface BatchCommand {
 }
 
 /** How many members the command reached, of the active members read. */
-interface BatchCommandResult extends BulkActionResult {
+interface BatchCommandResult {
   done: number;
   total: number;
 }
@@ -56,7 +56,7 @@ async function runBatchCommand<TRow>({
     if (signal.aborted) break;
     if ((await run([member])).success) done += 1;
   }
-  return { success: done > 0, done, total: members.length };
+  return { done, total: members.length };
 }
 
 /** A list's selection commands as batch commands over its batch members. */

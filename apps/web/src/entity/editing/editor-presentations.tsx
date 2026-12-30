@@ -181,9 +181,9 @@ function FinancialAccountFields({ form, record }: EntityEditorFieldsProps) {
         }}
       />
       {render(financialAccountFieldModels.identity)}
-      {kind === "credit_card" ? (
-        <>{render(financialAccountFieldModels.network)}</>
-      ) : null}
+      {kind === "credit_card"
+        ? render(financialAccountFieldModels.network)
+        : null}
       {render(financialAccountFieldModels.cardNumbers)}
       {render(financialAccountFieldModels.providerVendorId)}
       {render(financialAccountFieldModels.sourceAliases)}
@@ -354,7 +354,6 @@ function genericPresentation<E extends EditableEntity>(
   input: {
     entity: E;
     operation: EntityEditOperation;
-    intent: string;
   },
 ): EntityEditorPresentation<E> {
   const { singular } = entityMetadata(queryClient, input.entity).summary;

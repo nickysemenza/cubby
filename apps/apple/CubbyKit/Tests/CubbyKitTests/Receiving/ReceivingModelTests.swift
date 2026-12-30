@@ -14,11 +14,18 @@ import Testing
 @Suite("receivingModel")
 @MainActor
 struct ReceivingModelTests {
-    final class FakeService: ReceivingService, @unchecked Sendable {
-        // Only touched from the @MainActor test bodies, one await at a time.
-        var snapshot: ReceivingSnapshot
+    @MainActor
+    final class FakeService: ReceivingService {
+        struct Call: Equatable {
+            let expenseID: String
+            let productID: ProductCode
+            let locationID: LocationCode
+            let action: ReceivingAction
+        }
+
+        let snapshot: ReceivingSnapshot
         var failure: Error?
-        private(set) var received: [(String, LocationCode, ReceivingAction)] = []
+        private(set) var received: [Call] = []
         private(set) var attemptKeys: [String] = []
         var loseResponse = false
         private var applied: Set<String> = []
@@ -38,7 +45,10 @@ struct ReceivingModelTests {
         ) async throws {
             attemptKeys.append(idempotencyKey)
             if let failure { throw failure }
-            if applied.insert(idempotencyKey).inserted { received.append((expenseID, locationID, action)) }
+            if applied.insert(idempotencyKey).inserted {
+                received.append(
+                    Call(expenseID: expenseID, productID: productID, locationID: locationID, action: action))
+            }
             if loseResponse { throw URLError(.networkConnectionLost) }
         }
     }
@@ -77,10 +87,8 @@ struct ReceivingModelTests {
         id: InventoryEntryCode("INV-1111"), locationID: pantry, locationName: "Pantry", value: 2, unit: "each"
     )
 
-    func loaded(_ snapshot: ReceivingSnapshot, service: FakeService? = nil) async -> (
-        ReceivingModel, FakeService
-    ) {
-        let fake = service ?? FakeService(snapshot: snapshot)
+    func loaded(_ snapshot: ReceivingSnapshot) async -> (ReceivingModel, FakeService) {
+        let fake = FakeService(snapshot: snapshot)
         let model = ReceivingModel(expenseID: "EXP-1", productID: snapshot.productID, service: fake)
         await model.load()
         return (model, fake)
@@ -122,20 +130,25 @@ struct ReceivingModelTests {
     }
 
     @Test func entryAtChosenLocationAddsInItsUnit() async {
-        let (model, fake) = await loaded(
-            Self.snapshot(
-                stock: [Self.pantryStock], alreadyCounted: true,
-                locationPlans: [Self.pantry: .add(entry: Self.pantryStock.id, unit: "each")]))
+        let stock = ReceivingStock(
+            id: Self.pantryStock.id, locationID: Self.pantry, locationName: "Pantry",
+            value: 2, unit: "bag")
+        let modelSnapshot = Self.snapshot(
+            stock: [stock], alreadyCounted: true,
+            locationPlans: [Self.pantry: .add(entry: stock.id, unit: "bag")])
+        let (model, fake) = await loaded(modelSnapshot)
         model.chooseAdditionalUnits()
         model.locationID = Self.pantry
         model.quantityText = "1.5"
-        #expect(model.plan == .add(entry: Self.pantryStock.id, unit: "each"))
+        #expect(model.plan == .add(entry: stock.id, unit: "bag"))
         await model.receive()
         #expect(model.didReceive)
-        #expect(fake.received.count == 1)
         #expect(
-            fake.received[0].2
-                == .add(entry: Self.pantryStock.id, amount: ReceivingAmount(value: 1.5, unit: "each")))
+            fake.received == [
+                .init(
+                    expenseID: "EXP-1", productID: modelSnapshot.productID, locationID: Self.pantry,
+                    action: .add(entry: stock.id, amount: ReceivingAmount(value: 1.5, unit: "bag")))
+            ])
     }
 
     @Test func otherLocationCreatesWithTypedUnit() async {
@@ -149,7 +162,12 @@ struct ReceivingModelTests {
         model.unit = "bag"
         #expect(model.plan == .create)
         await model.receive()
-        #expect(fake.received[0].2 == .create(amount: ReceivingAmount(value: 4, unit: "bag")))
+        #expect(
+            fake.received == [
+                .init(
+                    expenseID: "EXP-1", productID: Self.snapshot().productID, locationID: Self.garage,
+                    action: .create(amount: ReceivingAmount(value: 4, unit: "bag")))
+            ])
     }
 
     @Test func uniqueItemAlreadyStockedMovesAndNeedsADifferentLocation() async {
@@ -163,7 +181,12 @@ struct ReceivingModelTests {
         model.locationID = Self.garage
         #expect(model.canReceive)
         await model.receive()
-        #expect(fake.received[0].2 == .move(entry: Self.pantryStock.id))
+        #expect(
+            fake.received == [
+                .init(
+                    expenseID: "EXP-1", productID: Self.snapshot().productID, locationID: Self.garage,
+                    action: .move(entry: Self.pantryStock.id))
+            ])
     }
 
     @Test func freshProductDefaultsToOneUnitButStillNeedsLocation() async {
@@ -177,14 +200,13 @@ struct ReceivingModelTests {
     }
 
     @Test func serverRefusalIsShownVerbatimAndNothingIsMarkedReceived() async {
-        let service = FakeService(snapshot: Self.snapshot())
+        let (model, service) = await loaded(Self.snapshot())
         service.failure = CubbyAPIError(
             status: 409, operationID: "inventory.receiveExpense",
             detail: .init(
                 code: "CONSTRAINT_VIOLATION",
                 message: "This Product is already stocked here; review and choose Add to count.",
                 reason: nil, requestId: nil))
-        let (model, _) = await loaded(service.snapshot, service: service)
         model.locationID = Self.pantry
         await model.receive()
         #expect(!model.didReceive)

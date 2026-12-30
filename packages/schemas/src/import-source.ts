@@ -23,7 +23,6 @@ export const importSourceIdentity = z.object({
 });
 
 export const importOperationId = z.string().trim().min(1).max(200);
-export const importItemOperationId = z.string().trim().min(1).max(200);
 
 /**
  * Stable execution identity is deliberately separate from the payload hash.
@@ -39,7 +38,7 @@ export const purchaseImportRunExecution = z
     // preparation without either opens a new import Run.
     run: runShortcode.optional(),
     operationId: importOperationId,
-    itemOperationIds: z.array(importItemOperationId).min(1).max(50).optional(),
+    itemOperationIds: z.array(importOperationId).min(1).max(50).optional(),
     /**
      * The coordinator dispatch generation this call belongs to. Stamped by
      * the agent host, signed into the run-bound delegation, and overwritten

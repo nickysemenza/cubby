@@ -14,9 +14,9 @@ import {
   updateDeviceInstall,
 } from "~/domains/device/server/repo/device-install";
 import { upsertDeviceFromHello } from "~/domains/device/server/repo/device-participation";
-import { imageExecutionReceipts } from "~/domains/image-processing/server/repo/execution-receipts";
 import { completeCompanionImageProcessingResult } from "~/domains/image-processing/server/service/image-processing.service";
 import {
+  imageExecutionReceipts,
   readImageExecutions,
   releaseImageFixture,
   updateImageExecution,
@@ -528,10 +528,6 @@ describe("image execution history conservation", () => {
         .where(eq(aiAnalysis.entityId, source.id)),
     ).toEqual([]);
   });
-  // Review finding: a device-normalized AVIF reaches the cloud provider from
-  // the completion path, whose catch recorded an exhausted AI budget (or a
-  // typed provider wait) as a failed attempt with failure backoff. It is a
-  // funding wait, like the drain's own cloud dispatch.
 
   it("does not retry skips or work for an obsolete source", async () => {
     const { source, jobId } = await setup();
@@ -569,10 +565,6 @@ describe("image execution history conservation", () => {
       .update(image)
       .set({ sha256: "a".repeat(64) })
       .where(eq(image.id, source.id));
-    await getDb(ctx.db)
-      .update(imageProcessingJob)
-      .set({ state: "skipped" })
-      .where(eq(imageProcessingJob.id, jobId));
     expect(await retryImageProcessingNow(ctx.db, { imageId })).not.toContain(
       jobId,
     );

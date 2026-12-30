@@ -50,7 +50,7 @@ export function RowQuickAction<TRow extends { id: string | number }>({
       className={cn(
         "table-row-surface shadow-[-10px_0_10px_-2px_var(--table-record-surface,var(--table-row-surface))]",
         !needs &&
-          "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100",
+          "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
       )}
       onClick={async (event) => {
         event.stopPropagation();

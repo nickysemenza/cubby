@@ -7,11 +7,6 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-/**
- * Operator controls, open like every band: the run status reads once the card
- * scrolls into view and repair counts only for the tool in use, so opening
- * Settings stays cheap. The pass's step list keeps its step disclosure.
- */
 export function MaintenanceSettings() {
   return (
     <Stack gap="lg">

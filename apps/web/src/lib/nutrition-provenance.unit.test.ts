@@ -26,13 +26,14 @@ describe("productNutritionProvenance", () => {
     });
     expect(provenance).toMatchObject({
       source: "usda",
+      detail: "SR Legacy",
       usda: {
+        dataTypeLabel: "SR Legacy",
         fdcId: 900001,
         dataType: "sr_legacy_food",
         description: "Grain, example, cooked",
       },
     });
-    expect(provenance?.detail).toBe(provenance?.usda?.dataTypeLabel);
   });
 
   it("prefers the package label but keeps the linked USDA record", () => {

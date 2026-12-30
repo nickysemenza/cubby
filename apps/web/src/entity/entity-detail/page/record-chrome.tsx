@@ -33,8 +33,7 @@ export const isHosted = () =>
   document.documentElement.hasAttribute("data-hosted-workspace");
 
 /** A fine-pointer desktop outside a hosted native workspace: the page has keys. */
-export function useFineDesktop() {
-  const [hosted] = useState(isHosted);
+export function useFineDesktop(hosted: boolean) {
   return useMediaQuery(FINE_DESKTOP) && !hosted;
 }
 
@@ -102,11 +101,11 @@ export function useRecordKeys(
       const root = workspace.current;
       if (!root) return false;
       const rows = () =>
-        Array.from(root.querySelectorAll<HTMLElement>(SECTIONS))
-          .flatMap((section) =>
-            Array.from(section.querySelectorAll<HTMLElement>(ROWS)),
-          )
-          .filter((candidate) => candidate.getClientRects().length > 0);
+        Array.from(root.querySelectorAll<HTMLElement>(ROWS)).filter(
+          (candidate) =>
+            candidate.closest(SECTIONS) !== null &&
+            isVisibleInHost(candidate, root),
+        );
       const place = (next: HTMLElement | null, all: HTMLElement[]) => {
         row.current?.removeAttribute("data-row-cursor");
         row.current = next;
@@ -176,10 +175,11 @@ export function useRecordKeys(
         return true;
       }
       if (/^[1-9]$/u.test(key)) {
-        const item =
-          root.querySelectorAll<HTMLElement>("[data-needs-item]")[
-            Number(key) - 1
-          ];
+        const item = Array.from(
+          root.querySelectorAll<HTMLElement>("[data-needs-item]"),
+        ).filter((candidate) => isVisibleInHost(candidate, root))[
+          Number(key) - 1
+        ];
         if (!item) return false;
         (item.querySelector<HTMLElement>("a, button") ?? item).focus();
         return true;
@@ -322,16 +322,11 @@ export interface RecordTab {
   id: string;
   label: string;
   count?: number;
-  secondary?: boolean;
 }
 
 function TabCount({ count }: { count: number | undefined }) {
   if (count === undefined) return null;
-  return (
-    <span className="record-tab-count" data-zero={count === 0 ? "" : undefined}>
-      {formatCount(count)}
-    </span>
-  );
+  return <span className="record-tab-count">{formatCount(count)}</span>;
 }
 
 /**

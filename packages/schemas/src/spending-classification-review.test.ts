@@ -22,12 +22,8 @@ describe("native spending classification reset requests", () => {
       request.action === "vendor"
         ? "defaultSpendingCategoryId"
         : "spendingCategoryId";
-    expect(spendingClassificationReviewInput.parse(request)).toEqual({
-      ...request,
-      [field]: null,
-    });
-    expect(spendingClassificationReviewInput.parse(request)).toEqual(
-      spendingClassificationReviewInput.parse({ ...request, [field]: null }),
-    );
+    const expected = { ...request, [field]: null };
+    expect(spendingClassificationReviewInput.parse(request)).toEqual(expected);
+    expect(spendingClassificationReviewInput.parse(expected)).toEqual(expected);
   });
 });

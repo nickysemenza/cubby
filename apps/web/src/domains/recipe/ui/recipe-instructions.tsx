@@ -2,6 +2,7 @@ import { cn } from "cn";
 import { useMemo, useState } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { Description } from "~/ui/primitives/description";
 import { Row } from "~/ui/surfaces/row";
@@ -41,13 +42,26 @@ export const lookupIngredientRef = (
   refs: ReadonlyMap<string, InstructionIngredientRef>,
   name: string,
 ): InstructionIngredientRef | undefined => {
-  const key = name.toLowerCase();
+  const key = name.trim().toLowerCase();
   const exact = refs.get(key);
   if (exact) return exact;
+  const words = (text: string) => text.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const tokens = words(key);
+  if (tokens.length === 0) return undefined;
+  let match: InstructionIngredientRef | undefined;
   for (const [candidate, ref] of refs) {
-    if (candidate.includes(key) || key.includes(candidate)) return ref;
+    const candidateWords = words(candidate);
+    const contains = (longer: string[], shorter: string[]) =>
+      shorter.length > 0 &&
+      longer.some((_, index) =>
+        shorter.every((word, offset) => longer[index + offset] === word),
+      );
+    if (!contains(candidateWords, tokens) && !contains(tokens, candidateWords))
+      continue;
+    if (match && match.id !== ref.id) return undefined;
+    match = ref;
   }
-  return undefined;
+  return match;
 };
 
 function IngredientPill({
@@ -100,9 +114,7 @@ export function RecipeInstructions({
   // Extract all ingredient names for rich text highlighting
   const ingredientNames = useMemo(() => {
     return recipe.sections.flatMap((section) =>
-      section.ingredients.map((ing) =>
-        ing.type === "ingredient" ? ing.ingredient.name : ing.recipe.name,
-      ),
+      section.ingredients.map(getRecipeIngredientName),
     );
   }, [recipe.sections]);
 
@@ -137,8 +149,7 @@ export function RecipeInstructions({
                     aria-pressed={isDone}
                     className="min-h-11 w-full cursor-pointer text-left md:gap-4"
                   >
-                    {/* Step number - big italic serif numeral, cookbook style */}
-                    <div
+                    <span
                       className={cn(
                         numerals === "mono"
                           ? "w-8 shrink-0 pt-1.5 text-right font-mono text-xs text-muted-foreground tabular-nums"
@@ -149,9 +160,9 @@ export function RecipeInstructions({
                       {numerals === "mono"
                         ? String(stepIndex + 1).padStart(2, "0")
                         : stepIndex + 1}
-                    </div>
+                    </span>
                     {/* Instruction text with highlighted ingredients and measurements */}
-                    <p
+                    <span
                       className={cn(
                         "flex-1 pt-1 leading-relaxed text-foreground",
                         isDone && "text-muted-foreground line-through",
@@ -183,14 +194,13 @@ export function RecipeInstructions({
                             }
                           : undefined,
                       )}
-                    </p>
+                    </span>
                   </Row>
                 </li>
               );
             })}
           </Stack>
 
-          {/* No instructions message */}
           {section.instructions.length === 0 && (
             <Description className="italic">
               No instructions for this section.

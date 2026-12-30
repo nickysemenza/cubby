@@ -17,6 +17,7 @@ import {
 import {
   ledgerAttributionInput,
   ledgerPartyPersonSummary,
+  ledgerPartyRefOut,
 } from "./ledger-party-fields";
 
 /** The shared inheritance-mode vocabulary: `explicit` with a null owner is
@@ -138,11 +139,6 @@ export const inventoryOwnershipMutationOut = z.object({
 
 export const productOwnerPlanInput = z.object({ productId: productShortcode });
 
-const productOwnerPerson = z.object({
-  id: ledgerPartyShortcode,
-  name: z.string(),
-});
-
 /** Where a Product's Owner can be recorded, and what each choice would touch. */
 export const productOwnerPlanOut = z.object({
   /** The one purchase line stock inherits from; `null` with a `reason` when it cannot take the owner. */
@@ -152,7 +148,7 @@ export const productOwnerPlanOut = z.object({
       name: z.string(),
       cost: z.number().nullable(),
       /** Who the line already counts toward. */
-      beneficiary: productOwnerPerson.nullable(),
+      beneficiary: ledgerPartyRefOut.nullable(),
     })
     .nullable(),
   purchaseLineReason: z.string().nullable(),
@@ -163,7 +159,7 @@ export const productOwnerPlanOut = z.object({
       locationName: z.string(),
       amount: z.object({ value: z.number(), unit: z.string() }),
       mode: inventoryOwnershipMode,
-      owner: productOwnerPerson.nullable(),
+      owner: ledgerPartyRefOut.nullable(),
     }),
   ),
   /** Pass back unchanged; a write refuses when anything above has moved on. */
@@ -230,13 +226,10 @@ export type SetVendorAccountOwnerDefaultInput = z.infer<
   typeof setVendorAccountOwnerDefaultInput
 >;
 
-const vendorAccountOwnerDefaultUndo = z.object({
-  vendorAccountId: vendorAccountShortcode,
-  enabled: z.boolean(),
-  expectedEnabled: z.boolean(),
-  expectedLedgerPartyId: ledgerPartyShortcode,
-  expectedUpdatedAt: z.string().min(1),
-});
+const vendorAccountOwnerDefaultUndo =
+  setVendorAccountOwnerDefaultInput.required({
+    expectedUpdatedAt: true,
+  });
 export type VendorAccountOwnerDefaultUndo = z.infer<
   typeof vendorAccountOwnerDefaultUndo
 >;

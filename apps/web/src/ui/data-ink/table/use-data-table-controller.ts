@@ -119,9 +119,7 @@ export function useDataTableController<TItem extends RowData>({
   const isFetchingNextPage = infiniteScroll?.isFetchingNextPage ?? false;
   const isFetchNextPageError = infiniteScroll?.isFetchNextPageError ?? false;
   const isTransitioning = infiniteScroll?.isTransitioning ?? false;
-  const hasInfiniteScroll = infiniteScroll != null;
   const hasDesktopInfiniteSentinel =
-    hasInfiniteScroll &&
     !isTransitioning &&
     (hasNextPage || isFetchingNextPage || isFetchNextPageError);
 

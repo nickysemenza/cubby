@@ -141,7 +141,7 @@ private struct PhotoScopeControl: View {
     let model: PhotoPickerModel
 
     var body: some View {
-        let binding = Binding(get: { model.grid.scope }, set: { model.setScope($0) })
+        let binding = Binding(get: { model.grid.scope }, set: { model.grid.setScope($0) })
         Picker("Show", selection: binding) {
             ForEach(PhotoPickerScope.allCases) { scope in
                 Text(model.mode.attachTarget != nil && scope == .inCubby ? "Likely Matches" : scope.title)

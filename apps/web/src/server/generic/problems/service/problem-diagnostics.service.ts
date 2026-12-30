@@ -33,7 +33,7 @@ import {
   findDuplicateIssuerOrderIds,
   findUnsettledOrdersWithBankDuplicates,
   findDuplicateSettledMoney,
-  findReferentialLivenessViolations,
+  sampleReferentialLivenessViolations,
   findShipmentFulfillmentAnomalies,
 } from "~/server/generic/problems/repo/detectors-integrity";
 import { findDuplicateVendors } from "~/server/generic/problems/repo/detectors-label-variants";
@@ -217,7 +217,10 @@ export const diagnosticAdapters = {
   "weight-sold-products": listed((db) => findWeightSoldProducts(db)),
   "duplicate-vendors": listed((db) => findDuplicateVendors(db)),
   "referential-liveness-violations": {
-    sample: listed((db) => findReferentialLivenessViolations(db)).sample,
+    sample: async (db, _options, limit) => ({
+      ...(await sampleReferentialLivenessViolations(db, limit)),
+      status: healthy,
+    }),
     count: async (db) => ({
       count: await countReferentialLivenessViolations(db),
       status: healthy,
@@ -230,10 +233,14 @@ export const diagnosticAdapters = {
       status: healthy,
     }),
   },
-  "duplicate-settled-money": listed((db) => findDuplicateSettledMoney(db)),
-  "duplicate-issuer-order-ids": listed((db) => findDuplicateIssuerOrderIds(db)),
+  "duplicate-settled-money": listed((db) =>
+    findDuplicateSettledMoney(db, null),
+  ),
+  "duplicate-issuer-order-ids": listed((db) =>
+    findDuplicateIssuerOrderIds(db, null),
+  ),
   "unsettled-orders-with-bank-duplicates": listed((db) =>
-    findUnsettledOrdersWithBankDuplicates(db),
+    findUnsettledOrdersWithBankDuplicates(db, null),
   ),
   "shipment-fulfillment-anomalies": {
     sample: async (db, _options, limit) => ({
@@ -246,13 +253,13 @@ export const diagnosticAdapters = {
     }),
   },
   "cancellation-conservation-violations": listed((db) =>
-    findCancellationConservationViolations(db),
+    findCancellationConservationViolations(db, null),
   ),
   "conflicting-order-line-decisions": listed((db) =>
     findConflictingOrderLineDecisions(db),
   ),
   "unapplied-order-cancellation": listed((db) =>
-    findUnappliedOrderCancellations(db),
+    findUnappliedOrderCancellations(db, null),
   ),
   "cookbook-source-coverage-gaps": listed((db) =>
     findCookbookSourceCoverageGaps(db),

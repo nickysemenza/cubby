@@ -1,12 +1,8 @@
 /** The MCP result must report the cost checked inside the split transaction
  * even though the original is no longer readable when the tool returns. */
 import type { UserId } from "@cubby/schemas/identifiers";
-import { Client } from "@modelcontextprotocol/client";
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
-import {
-  type CallToolResult,
-  InMemoryTransport,
-} from "@modelcontextprotocol/server";
+import type { CallToolResult } from "@modelcontextprotocol/server";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -15,7 +11,6 @@ import { readExpense } from "~/domains/expense/server/repo/crud";
 import { undoExpenseSplit } from "~/domains/purchase-money/server/repo/split-undo";
 import { splitExpenseWithDeltaOut } from "~/domains/purchase/purchase.contract";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
   type AuthenticatedRequestContext,
   requireActor,
@@ -23,7 +18,7 @@ import {
 import { makeExpenseInput } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { mcpTestPrincipal } from "../testing/mcp-test-utils";
+import { withTestClient } from "../testing/mcp-test-utils";
 import { createMcpServer } from "./server";
 import type { ToolArguments } from "./tools/tool-registration";
 
@@ -31,39 +26,16 @@ async function callTool(
   name: string,
   args: ToolArguments,
   requestContext: AuthenticatedRequestContext,
-  entityKernel: EntityKernelContext,
 ): Promise<CallToolResult> {
-  const server = createMcpServer();
-  const [clientTransport, serverTransport] =
-    InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "test", version: "1.0.0" });
-
-  const originalSend = clientTransport.send.bind(clientTransport);
-  clientTransport.send = (message, options) =>
-    originalSend(message, {
-      ...options,
-      authInfo: {
-        token: "",
-        clientId: "test",
-        scopes: [],
-        extra: {
-          principal: mcpTestPrincipal(requestContext, { entityKernel }),
-        },
-      },
-    });
-
-  await Promise.all([
-    server.connect(serverTransport),
-    client.connect(clientTransport),
-  ]);
-
-  try {
-    return CallToolResultSchema.parse(
-      await client.callTool({ name, arguments: args }),
-    );
-  } finally {
-    await Promise.allSettled([client.close(), server.close()]);
-  }
+  return withTestClient(
+    createMcpServer(),
+    requestContext,
+    { entityKernel: requestContext },
+    async (client) =>
+      CallToolResultSchema.parse(
+        await client.callTool({ name, arguments: args }),
+      ),
+  );
 }
 
 function structured(result: CallToolResult) {
@@ -122,7 +94,6 @@ describe("finance.split_with_delta MCP action — originalCost/partsSum/delta", 
         },
       },
       caller(),
-      workflowContext(ctx.db, ctx.actor.userId),
     );
 
     // oxlint-disable-next-line vitest/valid-expect -- The second argument is an assertion label for this table-driven check.
@@ -170,7 +141,6 @@ describe("finance.split_with_delta MCP action — originalCost/partsSum/delta", 
         },
       },
       caller(),
-      workflowContext(ctx.db, ctx.actor.userId),
     );
 
     expect(result.isError).toBe(true);
@@ -221,7 +191,6 @@ describe("finance.split_with_delta MCP action — originalCost/partsSum/delta", 
         },
       },
       caller(),
-      workflowContext(ctx.db, ctx.actor.userId),
     );
 
     // oxlint-disable-next-line vitest/valid-expect -- The second argument is an assertion label for this table-driven check.
@@ -283,7 +252,6 @@ describe("finance.split_with_delta MCP action — originalCost/partsSum/delta", 
           },
         },
         caller(),
-        workflowContext(ctx.db, ctx.actor.userId),
       );
 
       // oxlint-disable-next-line vitest/valid-expect -- Assertion label for MCP tool check.
@@ -295,9 +263,12 @@ describe("finance.split_with_delta MCP action — originalCost/partsSum/delta", 
         "item_line",
         "item_line",
       ]);
-      expect(
-        (await readExpense(ctx.db, out.items[0]!.id))?.productQuantityUnit,
-      ).toBe(lineBasis === "item_line" ? "lb" : null);
+      const child = await readExpense(ctx.db, out.items[0]!.id);
+      expect(child?.productId).toBe(product.shortcode);
+      expect(child?.productQuantity).toBe(lineBasis === "item_line" ? 1.25 : 1);
+      expect(child?.productQuantityUnit).toBe(
+        lineBasis === "item_line" ? "lb" : null,
+      );
 
       const undone = await undoExpenseSplit(
         ctx.db,
@@ -307,6 +278,9 @@ describe("finance.split_with_delta MCP action — originalCost/partsSum/delta", 
       expect(undone.replayed).toBe(false);
       const restored = await readExpense(ctx.db, original.id);
       expect(restored?.lineBasis).toBe(lineBasis);
+      expect(restored?.productQuantity).toBe(
+        lineBasis === "item_line" ? 1.25 : null,
+      );
       expect(restored?.productQuantityUnit).toBe(
         lineBasis === "item_line" ? "lb" : null,
       );
@@ -353,7 +327,6 @@ describe("finance.split_with_delta MCP action — originalCost/partsSum/delta", 
         },
       },
       caller(),
-      workflowContext(ctx.db, ctx.actor.userId),
     );
 
     expect(result.isError).toBe(true);

@@ -66,6 +66,7 @@ const SERIES_COLORS = [
   "var(--chart-2)",
   "var(--chart-3)",
   "var(--chart-4)",
+  "var(--chart-5)",
 ];
 
 const STANDARD_PARTS = [
@@ -74,6 +75,7 @@ const STANDARD_PARTS = [
   { key: "Subscriber credits", color: "var(--chart-3)" },
   { key: "Cache", color: "var(--chart-4)" },
   { key: "Discount", color: "var(--chart-5)" },
+  { key: "Unallocated standard cost", color: "var(--chart-neutral)" },
 ] as const;
 
 type DayDatum = { day: string } & Record<string, number | string>;
@@ -114,6 +116,17 @@ function chartData(
   if (measure === "standard") {
     for (const row of rows) {
       const { plan, subscriberCredit, cache, discount } = row.savingsByReason;
+      const allocated =
+        row.chargedCost + plan + subscriberCredit + cache + discount;
+      const remainder = row.standardCost - allocated;
+      // Summary rows may include calls priced on only one side or charges
+      // above standard. Use the known standard total when the split cannot reconcile.
+      if (row.standardUnpricedCount > 0 || remainder < -1e-9) {
+        add(row.day, "Unallocated standard cost", row.standardCost);
+        continue;
+      }
+      if (remainder > 1e-9)
+        add(row.day, "Unallocated standard cost", remainder);
       add(row.day, "Charged", row.chargedCost);
       add(row.day, "Plan covered", plan);
       add(row.day, "Subscriber credits", subscriberCredit);
@@ -168,6 +181,7 @@ type UsageDay = {
   cost: number;
   missing: number;
   calls: number;
+  eligibleCalls: number;
   cacheRead: number;
   input: number;
 };
@@ -182,6 +196,7 @@ function usageWindow(
       cost: 0,
       missing: 0,
       calls: 0,
+      eligibleCalls: 0,
       cacheRead: 0,
       input: 0,
     };
@@ -191,6 +206,7 @@ function usageWindow(
         ? row.chargedUnpricedCount
         : row.standardUnpricedCount;
     current.calls += row.count;
+    current.eligibleCalls += row.count - row.failedWithoutUsageCount;
     current.cacheRead += row.cacheReadTokens;
     current.input +=
       row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens;
@@ -202,11 +218,13 @@ function usageWindow(
 function UsageReadout({
   periods,
   byDay,
+  total,
   today,
   measure,
 }: {
   periods: string[];
   byDay: Map<string, UsageDay>;
+  total: Pick<UsageDay, "cost" | "missing" | "calls" | "eligibleCalls">;
   today: string;
   measure: UsageChartMeasure;
 }) {
@@ -214,15 +232,9 @@ function UsageReadout({
   const day = cursor?.period;
   const active = day ? byDay.get(day) : undefined;
   const prior = day ? byDay.get(shiftPlainDate(day, -1)) : undefined;
-  const total = [...byDay.values()].reduce(
-    (sum, value) => ({
-      cost: sum.cost + value.cost,
-      missing: sum.missing + value.missing,
-      calls: sum.calls + value.calls,
-    }),
-    { cost: 0, missing: 0, calls: 0 },
-  );
-  const value = day ? (active ?? { cost: 0, missing: 0, calls: 0 }) : total;
+  const value = day
+    ? (active ?? { cost: 0, missing: 0, eligibleCalls: 0 })
+    : total;
   const delta =
     active &&
     prior &&
@@ -254,7 +266,11 @@ function UsageReadout({
           : "Window total"
       }
       onUnlock={clear}
-      value={formatAiCostSubtotal(value.cost, value.missing, value.calls)}
+      value={formatAiCostSubtotal(
+        value.cost,
+        value.missing,
+        value.eligibleCalls,
+      )}
       delta={
         delta === null
           ? undefined
@@ -575,7 +591,10 @@ export function AiUsageChart({
         return {
           key: day,
           label: formatCalendarDay(day, "dateShort"),
-          value: row ? row.cost : null,
+          value:
+            row && (row.missing === 0 || row.missing < row.eligibleCalls)
+              ? row.cost
+              : null,
           formatValue: (v) => (v == null ? "—" : formatAiCost(v)),
           color: "var(--chart-1)",
           detail: detail || undefined,
@@ -584,8 +603,17 @@ export function AiUsageChart({
     [byDay, cacheShares, partialIndex, periods],
   );
 
-  const totalCost = useMemo(
-    () => [...byDay.values()].reduce((sum, row) => sum + row.cost, 0),
+  const total = useMemo(
+    () =>
+      [...byDay.values()].reduce(
+        (sum, row) => ({
+          cost: sum.cost + row.cost,
+          missing: sum.missing + row.missing,
+          calls: sum.calls + row.calls,
+          eligibleCalls: sum.eligibleCalls + row.eligibleCalls,
+        }),
+        { cost: 0, missing: 0, calls: 0, eligibleCalls: 0 },
+      ),
     [byDay],
   );
 
@@ -638,6 +666,7 @@ export function AiUsageChart({
           <UsageReadout
             periods={periods}
             byDay={byDay}
+            total={total}
             today={today}
             measure={measure}
           />
@@ -646,7 +675,7 @@ export function AiUsageChart({
         rows={tableRows}
         rowsLabel={`Daily ${measure} AI cost`}
         formatValue={(v) => formatAiCost(v)}
-        total={totalCost}
+        total={total.cost}
         totalLabel="Known subtotal"
         hideRowsToggle={empty}
         legend={
@@ -702,7 +731,11 @@ export function AiUsageChart({
                 const share = cacheShares[index];
                 return [
                   row
-                    ? formatAiCostSubtotal(row.cost, row.missing, row.calls)
+                    ? formatAiCostSubtotal(
+                        row.cost,
+                        row.missing,
+                        row.eligibleCalls,
+                      )
                     : formatAiCost(0),
                   share == null
                     ? null

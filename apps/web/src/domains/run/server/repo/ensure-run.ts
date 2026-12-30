@@ -60,11 +60,15 @@ import { sampleRunWork } from "./work-progress";
 
 const completedRun = sqlEnumConstant(runStatus, runStatus.enum.completed);
 
-function readProgressAttempt(progress: unknown): number {
+function asProgressObject(progress: unknown): Record<string, unknown> | null {
+  return progress && typeof progress === "object" && !Array.isArray(progress)
+    ? (progress as Record<string, unknown>)
+    : null;
+}
+
+function readProgressAttempt(progress: Record<string, unknown> | null): number {
   if (
     progress &&
-    typeof progress === "object" &&
-    !Array.isArray(progress) &&
     "attempt" in progress &&
     typeof progress.attempt === "number" &&
     Number.isInteger(progress.attempt) &&
@@ -141,11 +145,13 @@ export async function ensureRun(
   }
   const trigger = input.trigger ?? "ephemeral";
   const completed = trigger === "ephemeral" || input.status === "completed";
-  const useRunActor =
+  const hostedActorPurpose =
     !completed &&
     input.execution !== false &&
     isExecutedRunPurpose(input.purpose) &&
-    isHostedRunStepPurpose(input.purpose);
+    isHostedRunStepPurpose(input.purpose)
+      ? input.purpose
+      : undefined;
   const cause =
     input.cause ?? (trigger === "scheduled" ? "scheduled" : "member_request");
   const memberRequested =
@@ -159,16 +165,11 @@ export async function ensureRun(
       ledgerPartyId: snapshot.ledgerPartyId,
     });
   }
-  const existingProgress =
-    input.progress &&
-    typeof input.progress === "object" &&
-    !Array.isArray(input.progress)
-      ? input.progress
-      : null;
+  const existingProgress = asProgressObject(input.progress);
   const existingAttempt = readProgressAttempt(existingProgress);
   // Stamp `attempt: 1` for RunDO-hosted runs so fence generation matches from turn 1.
   // Never add extra keys to `mail_reclassify` progress (`mailReclassificationCheckpoint` is strict).
-  const stampedProgress: Record<string, unknown> | null = useRunActor
+  const stampedProgress: Record<string, unknown> | null = hostedActorPurpose
     ? {
         ...existingProgress,
         attempt: existingAttempt,
@@ -229,17 +230,11 @@ export async function ensureRun(
             generator,
           )
         ).row;
-    if (
-      useRunActor &&
-      isHostedRunStepPurpose(input.purpose) &&
-      row.status === runStatus.enum.running
-    ) {
-      const actorPurpose = input.purpose;
+    if (hostedActorPurpose && row.status === runStatus.enum.running) {
       await runAfterCommit(tx, async () => {
         await startOrResumeRunActor({
           runId: row.id,
-          purpose: actorPurpose,
-          preferStart: true,
+          purpose: hostedActorPurpose,
           reason: "ensure_run",
         });
       });
@@ -491,17 +486,9 @@ export async function reportCookbookExtractionProgressRecord(
     finished?: boolean;
   },
 ): Promise<{ ok: true }> {
-  const runId = await resolveCookbookExtractionRunId(db, actor, input.runId);
-  await updateFileImportRunWorkProgress(db, runId, {
-    phase: input.phase,
-    label: input.label,
-    unit: input.unit,
-    processed: input.processed,
-    total: input.total,
-    failures: input.failures,
-    detail: input.detail,
-    finished: input.finished,
-  });
+  const { runId: shortcode, ...progress } = input;
+  const runId = await resolveCookbookExtractionRunId(db, actor, shortcode);
+  await updateFileImportRunWorkProgress(db, runId, progress);
   return { ok: true as const };
 }
 

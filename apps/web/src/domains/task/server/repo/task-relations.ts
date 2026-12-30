@@ -75,7 +75,7 @@ export async function taskSubtaskCounts(
 
   const rows = await getDb(db)
     .select({
-      parentTaskId: task.parentTaskId,
+      parentTaskId: sql<TaskId>`${task.parentTaskId}`,
       count: count(),
       doneCount: sql<number>`count(*) filter (where ${task.status} = ${"done"})::int`,
     })
@@ -84,7 +84,6 @@ export async function taskSubtaskCounts(
     .groupBy(task.parentTaskId);
 
   for (const row of rows) {
-    if (!row.parentTaskId) continue;
     out.set(row.parentTaskId, { count: row.count, doneCount: row.doneCount });
   }
   return out;

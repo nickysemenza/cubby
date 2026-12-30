@@ -46,7 +46,6 @@ export function useCreateDockedEditorHost(options?: {
   onEditingStart?: (recordKey: string) => void;
 }): {
   host: DockedEditorHost;
-  editingRecordKey: string | null;
   clearEditing: () => void;
   guardAction: (action: () => void) => void;
 } {
@@ -90,5 +89,5 @@ export function useCreateDockedEditorHost(options?: {
     [editingRecordKey, setEditingRecord, registerGuard, guardAction],
   );
 
-  return { host, editingRecordKey, clearEditing, guardAction };
+  return { host, clearEditing, guardAction };
 }

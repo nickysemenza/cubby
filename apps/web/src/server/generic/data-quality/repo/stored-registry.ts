@@ -91,24 +91,28 @@ export function defineStoredEntityChecks<
   E extends ScoredEntity,
   T extends ScoredTable,
   R extends QualityRecord,
->(entry: {
-  entity: E;
-  table: T;
-  rulesVersion: number;
-  load(db: Database | DrizzleTransaction, ids: readonly string[]): Promise<R[]>;
-  checks: { readonly [C in DataCheckOf<E>]: QualityRule<NoInfer<R>> };
-  /** Wording for record facts whose name does not read as one. */
-  facts?: FactLabels<NoInfer<R>>;
-  liveChecks?(
-    table: T,
-    visible?: PurchaseVisibility,
-  ): Partial<Record<DataCheck, SQL<EntityQualityCheckState>>>;
-  liveChecksOverlay?(table: T): SQL;
-  prepareRelated?(): Promise<void>;
-  related?: RelatedQualityLinks;
-  watchedColumns?: Readonly<Record<string, readonly string[]>>;
-  dirtyPredicates?: Readonly<Record<string, QualityDirtyPredicate>>;
-}): StoredEntityChecks<E, T> {
+>(
+  entry: {
+    entity: E;
+    table: T;
+    rulesVersion: number;
+    load(
+      db: Database | DrizzleTransaction,
+      ids: readonly string[],
+    ): Promise<R[]>;
+    checks: { readonly [C in DataCheckOf<E>]: QualityRule<NoInfer<R>> };
+    /** Wording for record facts whose name does not read as one. */
+    facts?: FactLabels<NoInfer<R>>;
+  } & Pick<
+    StoredEntityChecks<E, T>,
+    | "liveChecks"
+    | "liveChecksOverlay"
+    | "prepareRelated"
+    | "related"
+    | "watchedColumns"
+    | "dirtyPredicates"
+  >,
+): StoredEntityChecks<E, T> {
   const wording = (record?: R): QualityRuleWording[] =>
     Object.entries<QualityRule<R>>(entry.checks).map(([key, rule]) => ({
       // SAFETY: `checks` is keyed by exactly this entity's checks.

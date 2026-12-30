@@ -19,16 +19,6 @@ import {
 
 const resultSchema = z.object({ outcome: z.string() });
 
-function deferred<T = void>() {
-  let resolveDeferred!: (value: T | PromiseLike<T>) => void;
-  let rejectDeferred!: (reason?: unknown) => void;
-  const promise = new Promise<T>((resolve, reject) => {
-    resolveDeferred = resolve;
-    rejectDeferred = reject;
-  });
-  return { promise, resolve: resolveDeferred, reject: rejectDeferred };
-}
-
 describe("RunOperation receipt hardening", () => {
   const ctx = withTestDb();
 
@@ -312,128 +302,81 @@ describe("RunOperation receipt hardening", () => {
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => virtualNow);
 
     try {
-      // Case A: Attempt 1 stalls past LEASE_MS, Attempt 2 reclaims, Attempt 1
-      // tries to complete with a stale result, then Attempt 2 completes cleanly.
-      const completeInput = {
-        runId,
-        operationId: "receipt:expired-lease-complete",
-        kind: "leased_work",
-        payload: { batch: "complete-race" },
-      };
-      const attempt1Entered = deferred();
-      const attempt1Release = deferred();
-      const attempt2Entered = deferred();
-      const attempt2Release = deferred();
+      // Cases A & B: Attempt 1 stalls past LEASE_MS, Attempt 2 reclaims; whether
+      // Attempt 1 tries to complete or throws and calls failOperation, Attempt 2's
+      // live lease stays untouched and Attempt 2 commits its result cleanly.
+      const staleCases = [
+        {
+          operationId: "receipt:expired-lease-complete",
+          payload: { batch: "complete-race" },
+          finishAttempt1: () => ({ winner: "stale-attempt-1" }),
+          attempt1Error: /reclaimed/i,
+          winner2: "attempt-2",
+        },
+        {
+          operationId: "receipt:expired-lease-fail",
+          payload: { batch: "fail-race" },
+          finishAttempt1: () => {
+            throw new Error("stale attempt 1 crashed");
+          },
+          attempt1Error: "stale attempt 1 crashed",
+          winner2: "attempt-2-survived",
+        },
+      ] as const;
 
-      const attempt1 = executeLeasedOperation(
-        ctx.db,
-        completeInput,
-        async () => {
+      for (const staleCase of staleCases) {
+        const input = {
+          runId,
+          operationId: staleCase.operationId,
+          kind: "leased_work",
+          payload: staleCase.payload,
+        };
+        const attempt1Entered = Promise.withResolvers<void>();
+        const attempt1Release = Promise.withResolvers<void>();
+        const attempt2Entered = Promise.withResolvers<void>();
+        const attempt2Release = Promise.withResolvers<void>();
+
+        const attempt1 = executeLeasedOperation(ctx.db, input, async () => {
           attempt1Entered.resolve();
           await attempt1Release.promise;
-          return { winner: "stale-attempt-1" };
-        },
-      );
-      await attempt1Entered.promise;
-      const lease1Row = await stored(runId, completeInput.operationId);
-      expect(lease1Row?.state).toBe("started");
+          return staleCase.finishAttempt1();
+        });
+        await attempt1Entered.promise;
+        const lease1Row = await stored(runId, input.operationId);
+        expect(lease1Row?.state).toBe("started");
 
-      // Advance clock past the 5-minute lease window without mutating the DB row.
-      virtualNow = baseNow + 6 * 60_000;
+        // Advance clock past the 5-minute lease window without mutating the DB row.
+        virtualNow += 6 * 60_000;
 
-      const attempt2 = executeLeasedOperation(
-        ctx.db,
-        completeInput,
-        async () => {
+        const attempt2 = executeLeasedOperation(ctx.db, input, async () => {
           attempt2Entered.resolve();
           await attempt2Release.promise;
-          return { winner: "attempt-2" };
-        },
-      );
-      await attempt2Entered.promise;
-      const lease2Row = await stored(runId, completeInput.operationId);
-      expect(lease2Row?.state).toBe("started");
-      expect(lease2Row?.updatedAt.getTime()).toBeGreaterThan(
-        lease1Row!.updatedAt.getTime(),
-      );
+          return { winner: staleCase.winner2 };
+        });
+        await attempt2Entered.promise;
+        const lease2Row = await stored(runId, input.operationId);
+        expect(lease2Row?.state).toBe("started");
+        expect(lease2Row?.updatedAt.getTime()).toBeGreaterThan(
+          lease1Row!.updatedAt.getTime(),
+        );
 
-      // Attempt 1 finishes while Attempt 2 owns the live lease: Attempt 1 must
-      // fail on lost lease and leave Attempt 2's live lease completely untouched.
-      attempt1Release.resolve();
-      await expect(attempt1).rejects.toThrow(/reclaimed/i);
-      const afterStaleComplete = await stored(runId, completeInput.operationId);
-      expect(afterStaleComplete).toMatchObject({
-        state: "started",
-        result: null,
-        error: null,
-        updatedAt: lease2Row?.updatedAt,
-      });
+        attempt1Release.resolve();
+        await expect(attempt1).rejects.toThrow(staleCase.attempt1Error);
+        expect(await stored(runId, input.operationId)).toMatchObject({
+          state: "started",
+          result: null,
+          error: null,
+          updatedAt: lease2Row?.updatedAt,
+        });
 
-      // Attempt 2 finishes and commits its result.
-      attempt2Release.resolve();
-      await expect(attempt2).resolves.toEqual({ winner: "attempt-2" });
-      expect(await stored(runId, completeInput.operationId)).toMatchObject({
-        state: "completed",
-        result: { winner: "attempt-2" },
-        error: null,
-      });
-
-      // Case B: Attempt 1 stalls past LEASE_MS, Attempt 2 reclaims, Attempt 1
-      // throws an error; Attempt 1's failOperation must not clobber Attempt 2.
-      const failInput = {
-        runId,
-        operationId: "receipt:expired-lease-fail",
-        kind: "leased_work",
-        payload: { batch: "fail-race" },
-      };
-      const fail1Entered = deferred();
-      const fail1Release = deferred();
-      const fail2Entered = deferred();
-      const fail2Release = deferred();
-
-      const failingAttempt1 = executeLeasedOperation(
-        ctx.db,
-        failInput,
-        async () => {
-          fail1Entered.resolve();
-          await fail1Release.promise;
-          throw new Error("stale attempt 1 crashed");
-        },
-      );
-      await fail1Entered.promise;
-
-      virtualNow += 6 * 60_000;
-
-      const survivingAttempt2 = executeLeasedOperation(
-        ctx.db,
-        failInput,
-        async () => {
-          fail2Entered.resolve();
-          await fail2Release.promise;
-          return { winner: "attempt-2-survived" };
-        },
-      );
-      await fail2Entered.promise;
-      const liveLease2 = await stored(runId, failInput.operationId);
-
-      fail1Release.resolve();
-      await expect(failingAttempt1).rejects.toThrow("stale attempt 1 crashed");
-      expect(await stored(runId, failInput.operationId)).toMatchObject({
-        state: "started",
-        result: null,
-        error: null,
-        updatedAt: liveLease2?.updatedAt,
-      });
-
-      fail2Release.resolve();
-      await expect(survivingAttempt2).resolves.toEqual({
-        winner: "attempt-2-survived",
-      });
-      expect(await stored(runId, failInput.operationId)).toMatchObject({
-        state: "completed",
-        result: { winner: "attempt-2-survived" },
-        error: null,
-      });
+        attempt2Release.resolve();
+        await expect(attempt2).resolves.toEqual({ winner: staleCase.winner2 });
+        expect(await stored(runId, input.operationId)).toMatchObject({
+          state: "completed",
+          result: { winner: staleCase.winner2 },
+          error: null,
+        });
+      }
 
       // Case C: Same-millisecond reclaim guarantees a strictly distinct lease
       // timestamp so the prior lease owner cannot match the reclaimed row.

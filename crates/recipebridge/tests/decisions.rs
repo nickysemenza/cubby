@@ -254,7 +254,7 @@ fn excluded_rows_drop_from_totals_and_needs_while_preserving_row_alignment() {
     let flour = || ing("r-flour", "flour", 100.0);
     let garnish = || WRecipeRow {
         name: "fancy garnish".to_string(),
-        optional: true,
+        optional: false,
         ..ing("r-garnish", "missing-herb", 50.0)
     };
     let salt = WRecipeRow {

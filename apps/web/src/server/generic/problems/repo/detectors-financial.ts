@@ -18,13 +18,12 @@ export async function findInvalidFinancialJson(
   db: Database,
 ): Promise<ProblemItem<"invalidFinancialJson">[]> {
   const result = await getDb(db).execute<{
-    entity: "financialAccount" | "financialTransaction";
     id: string;
-    identity?: unknown;
-    sourceAliases?: unknown;
-    cardNumbers?: unknown;
+    identity: unknown;
+    sourceAliases: unknown;
+    cardNumbers: unknown;
   }>(sql`
-    SELECT ${"financialAccount"}::text AS entity, fa.shortcode AS id, fa.identity, fa."sourceAliases", fa."cardNumbers"
+    SELECT fa.shortcode AS id, fa.identity, fa."sourceAliases", fa."cardNumbers"
     FROM "FinancialAccount" fa WHERE ${notDeleted("fa")}
   `);
   // Settlement references are EntityExternalId rows now; only the account's

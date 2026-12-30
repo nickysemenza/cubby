@@ -1,6 +1,7 @@
 import type { WebFetchAttemptInput } from "@cubby/schemas/web-fetch";
 
 import type { ExternalAccountStore } from "~/server/generic/external-account/repo/store";
+import type { ShopAccountRpc } from "~/server/generic/external-account/rpc";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 import { createLogger } from "~/server/observability/log";
 import {
@@ -27,7 +28,6 @@ import {
 } from "../repo/account-store";
 import type { ShopMcpClient } from "../service/mcp-client";
 import type { ShopOAuthSession } from "../service/oauth";
-import type { ShopAccountRpc } from "./rpc";
 
 const log = createLogger("shop.account");
 

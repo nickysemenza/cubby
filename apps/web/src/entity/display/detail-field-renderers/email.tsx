@@ -69,6 +69,9 @@ export const emailDetailFields = {
     const detail = fieldValueOf(email.fields.importOutcomeDetail);
     const outcome = detail?.outcome ?? fieldValueOf(email.fields.importOutcome);
     if (!outcome) return { value: <NoneValue /> };
+    const gapLabel = detail?.category
+      ? mailImportGapLabel(detail.category)
+      : null;
     return {
       value: (
         <div className="flex w-full min-w-0 flex-col items-start gap-1 text-sm">
@@ -86,9 +89,7 @@ export const emailDetailFields = {
                   : "Cubby"}
             </p>
           ) : null}
-          {detail?.category && mailImportGapLabel(detail.category) ? (
-            <p>{mailImportGapLabel(detail.category)}</p>
-          ) : null}
+          {gapLabel ? <p>{gapLabel}</p> : null}
           {detail?.waitingOn ? (
             <p>
               Waiting on <WaitingOn waiting={detail.waitingOn} />

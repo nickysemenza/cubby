@@ -14,7 +14,13 @@ import {
 import { expect, test } from "@playwright/test";
 
 import { isDeniedUrl, verificationDestination } from "../src/deny-list.ts";
-import { connect, fireAlarm, launch, openSettings } from "./harness.ts";
+import {
+  connect,
+  fireAlarm,
+  launch,
+  openSettings,
+  type Harness,
+} from "./harness.ts";
 
 const trackingDestination = (origin: string, trackingNumber: string) => ({
   kind: "carrier_tracking" as const,
@@ -55,12 +61,10 @@ async function setup(
     `trackingChoice:${origin.origin}`,
   );
   const visited: string[] = [];
-  let visits = 0;
   await harness.context.route(
     (url) => url.origin === origin.origin,
     (route) => {
       visited.push(route.request().url());
-      visits += 1;
       const matched = browserEvidenceUrlMatches(target, route.request().url());
       if (!matched) return route.fulfill({ status: 404 });
       return route.fulfill({ contentType: "text/html", body: html });
@@ -94,7 +98,7 @@ async function setup(
   return {
     harness,
     visited,
-    visits: () => visits,
+    visits: () => visited.length,
     results,
     requests,
     async start() {
@@ -692,9 +696,7 @@ for (const sameOrigin of [false, true]) {
               "evidenceRunner:0",
               "evidenceRunner:1",
             ]);
-            return Object.keys(session).filter((key) =>
-              key.startsWith("evidenceRunner:"),
-            );
+            return Object.keys(session);
           }),
         )
         .toEqual([]);
@@ -736,11 +738,14 @@ for (const route of ["?number=", "/"])
     );
     try {
       await fixture.start();
-      await expect.poll(() => fixture.results.length).toBe(1);
-      expect(fixture.results[0]).toMatchObject({
-        kind: "parcel_page",
-        finalUrl: new URL(sourceUrl).origin,
-      });
+      await expect
+        .poll(() => fixture.results)
+        .toMatchObject([
+          {
+            kind: "parcel_page",
+            finalUrl: new URL(sourceUrl).origin,
+          },
+        ]);
       expect(fixture.visited[0]).toBe(sourceUrl);
       expect(fixture.requests[0]).toMatchObject({
         action: "claim",
@@ -793,7 +798,7 @@ for (const [carrier, trackingNumber] of [
             kind: "parcel_page",
             trackingNumber,
             excerpt: trackingNumber + "\nDelivered",
-            finalUrl: browserEvidenceDestination(target)!.origin,
+            finalUrl: origin,
           },
         ]);
       const [result] = fixture.results;
@@ -832,9 +837,7 @@ test("keeps the parcel binding through a canonical redirect and ignores future m
           kind: "parcel_page",
           trackingNumber,
           excerpt: trackingNumber + "\nOn the way",
-          finalUrl: browserEvidenceDestination(
-            trackingDestination("https://tools.usps.com", trackingNumber),
-          )!.origin,
+          finalUrl: "https://tools.usps.com",
         },
       ]);
     const [result] = fixture.results;
@@ -878,15 +881,6 @@ test("revocation after claim blocks the first external request", async () => {
     { revokedBeforeNavigation: true },
   );
   try {
-    const page = await fixture.harness.context.newPage();
-    await page.goto(
-      `chrome-extension://${fixture.harness.extensionId}/options.html`,
-    );
-    await page.evaluate(async () =>
-      chrome.storage.local.set({
-        "trackingChoice:https://www.ups.com": "on",
-      }),
-    );
     await fixture.start();
     await expect
       .poll(() =>
@@ -894,7 +888,7 @@ test("revocation after claim blocks the first external request", async () => {
       )
       .toBe(true);
     expect(
-      await page.evaluate(async () =>
+      await fixture.harness.worker.evaluate(async () =>
         chrome.storage.local.get(
           "lastTracking:00000000-0000-4000-8000-000000000001",
         ),
@@ -1267,11 +1261,6 @@ for (const interactive of [false, true]) {
         const page = await fixture.harness.context.newPage();
         await page.goto(
           `chrome-extension://${fixture.harness.extensionId}/options.html`,
-        );
-        await page.evaluate(async () =>
-          chrome.storage.local.set({
-            "trackingChoice:https://www.ups.com": "on",
-          }),
         );
         await fixture.start();
         await expect
@@ -2045,37 +2034,10 @@ test("scheduled poll drains multiple automatic parcels before recording lastTrac
       );
     }
 
-    const page = await connect(harness);
-    await expect
-      .poll(() => harness.mock.callsTo("commands/next").length)
-      .toBeGreaterThan(0);
-
-    const grantId = harness.mock.config.grant.id;
-    const lastTrackingKey = `lastTracking:${grantId}`;
-    const readLastTracking = () =>
-      harness.worker.evaluate(
-        async (key) => (await chrome.storage.local.get(key))[key],
-        lastTrackingKey,
-      );
-
-    await page.locator("#tracking-sites summary").click();
-    await page.getByRole("checkbox", { name: "USPS" }).check();
-    await page.getByRole("checkbox", { name: "UPS", exact: true }).check();
-    await expect
-      .poll(() =>
-        harness.worker.evaluate(() =>
-          chrome.storage.local.get([
-            "trackingChoice:https://tools.usps.com",
-            "trackingChoice:https://www.ups.com",
-          ]),
-        ),
-      )
-      .toEqual({
-        "trackingChoice:https://tools.usps.com": "on",
-        "trackingChoice:https://www.ups.com": "on",
-      });
-    await page.close();
-    expect(await readLastTracking()).toBeUndefined();
+    const readLastTracking = await enableTrackingForCooldownTest(harness, [
+      { label: "USPS", origin: "https://tools.usps.com" },
+      { label: "UPS", origin: "https://www.ups.com" },
+    ]);
 
     const claims: BrowserEvidenceClaim[] = targets.map((target, index) => ({
       automatic: true as const,
@@ -2178,6 +2140,41 @@ test("scheduled poll drains multiple automatic parcels before recording lastTrac
   }
 });
 
+async function enableTrackingForCooldownTest(
+  harness: Harness,
+  carriers: readonly { label: string; origin: string }[],
+) {
+  const page = await connect(harness);
+  await expect
+    .poll(() => harness.mock.callsTo("commands/next").length)
+    .toBeGreaterThan(0);
+
+  const grantId = harness.mock.config.grant.id;
+  const lastTrackingKey = `lastTracking:${grantId}`;
+  const readLastTracking = () =>
+    harness.worker.evaluate(
+      async (key) => (await chrome.storage.local.get(key))[key],
+      lastTrackingKey,
+    );
+
+  await page.locator("#tracking-sites summary").click();
+  for (const { label } of carriers) {
+    await page.getByRole("checkbox", { name: label, exact: true }).check();
+  }
+  const choiceKeys = carriers.map(({ origin }) => `trackingChoice:${origin}`);
+  await expect
+    .poll(() =>
+      harness.worker.evaluate(
+        (keys) => chrome.storage.local.get(keys),
+        choiceKeys,
+      ),
+    )
+    .toEqual(Object.fromEntries(choiceKeys.map((key) => [key, "on"])));
+  await page.close();
+  expect(await readLastTracking()).toBeUndefined();
+  return readLastTracking;
+}
+
 test("scheduled poll skips lastTracking cooldown when server reports busy null claim", async () => {
   const harness = await launch("consented");
   try {
@@ -2187,37 +2184,14 @@ test("scheduled poll skips lastTracking cooldown when server reports busy null c
       config.trackingSites = DEFAULT_TRACKING_SITES;
     });
 
-    const page = await connect(harness);
-    await expect
-      .poll(() => harness.mock.callsTo("commands/next").length)
-      .toBeGreaterThan(0);
-
-    const grantId = harness.mock.config.grant.id;
-    const lastTrackingKey = `lastTracking:${grantId}`;
-    const readLastTracking = () =>
-      harness.worker.evaluate(
-        async (key) => (await chrome.storage.local.get(key))[key],
-        lastTrackingKey,
-      );
-
-    await page.locator("#tracking-sites summary").click();
-    await page.getByRole("checkbox", { name: "USPS" }).check();
-    await expect
-      .poll(() =>
-        harness.worker.evaluate(
-          async (key) => (await chrome.storage.local.get(key))[key],
-          "trackingChoice:https://tools.usps.com",
-        ),
-      )
-      .toBe("on");
-    await page.close();
-    expect(await readLastTracking()).toBeUndefined();
+    const readLastTracking = await enableTrackingForCooldownTest(harness, [
+      { label: "USPS", origin: "https://tools.usps.com" },
+    ]);
 
     let busy = true;
     const claimRequests: Array<{
       pendingOnly: boolean;
       trackingOrigins: string[] | undefined;
-      busy: boolean;
     }> = [];
     harness.mock.setEvidence((request) => {
       if (request.action !== "claim")
@@ -2226,7 +2200,6 @@ test("scheduled poll skips lastTracking cooldown when server reports busy null c
       claimRequests.push({
         pendingOnly: request.pendingOnly === true,
         trackingOrigins: request.trackingOrigins,
-        busy: isBusy,
       });
       return {
         action: "claim",
@@ -2241,7 +2214,6 @@ test("scheduled poll skips lastTracking cooldown when server reports busy null c
     expect(claimRequests[0]).toEqual({
       pendingOnly: false,
       trackingOrigins: ["https://tools.usps.com"],
-      busy: true,
     });
     expect(await readLastTracking()).toBeUndefined();
 
@@ -2253,7 +2225,6 @@ test("scheduled poll skips lastTracking cooldown when server reports busy null c
     expect(claimRequests[1]).toEqual({
       pendingOnly: false,
       trackingOrigins: ["https://tools.usps.com"],
-      busy: false,
     });
 
     await fireAlarm(harness, "cubby-tasks");
@@ -2261,7 +2232,6 @@ test("scheduled poll skips lastTracking cooldown when server reports busy null c
     expect(claimRequests[2]).toEqual({
       pendingOnly: true,
       trackingOrigins: ["https://tools.usps.com"],
-      busy: false,
     });
     expect(await readLastTracking()).toBe(recordedAt);
   } finally {

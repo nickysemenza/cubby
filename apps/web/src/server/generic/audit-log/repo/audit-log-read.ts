@@ -131,15 +131,22 @@ function collectChangeRefs(
   if (!dbTable) return [];
 
   const refs: EntityRef[] = [];
+  const collectSide = (
+    targetEntity: ShortcodeEntity,
+    value: AuditJsonValue | undefined,
+  ) => {
+    if (Array.isArray(value)) {
+      for (const item of value) collectSide(targetEntity, item);
+      return;
+    }
+    if (isNonEmptyString(value) && z.uuid().safeParse(value).success)
+      refs.push(parseEntityRef(targetEntity, value));
+  };
   for (const [field, diff] of Object.entries(changes)) {
     const targetEntity = changeTargetEntity(entityKind, field);
     if (!targetEntity) continue;
-    for (const value of [diff.from, diff.to].flatMap((side) =>
-      Array.isArray(side) ? side : [side],
-    )) {
-      if (isNonEmptyString(value) && z.uuid().safeParse(value).success)
-        refs.push(parseEntityRef(targetEntity, value));
-    }
+    collectSide(targetEntity, diff.from);
+    collectSide(targetEntity, diff.to);
   }
   return refs;
 }
@@ -324,16 +331,12 @@ export async function buildAuditLogQuery(
   return {
     query: getRelationalDb(db).query.auditLog.findMany({
       where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            conditions.length > 0 ? and(...conditions) : undefined,
-          ),
+        RAW: (table: PgTable) => relationalSql(table, and(...conditions)),
       },
       orderBy: (table: PgTable) =>
-        [[desc(auditLog.createdAt), desc(auditLog.id)]]
-          .flat()
-          .map((value) => relationalSql(table, value)),
+        [desc(auditLog.createdAt), desc(auditLog.id)].map((value) =>
+          relationalSql(table, value),
+        ),
       limit: params.limit + 1, // Fetch one extra to determine if there's more
       with: {
         identity: {
@@ -383,9 +386,10 @@ export async function getAuditLog(
   const entryRefs: EntityRef[] = returnEntries.map((entry) =>
     parseEntityRef(entry.entityKind, entry.entityId),
   );
-  const changeRefs = returnEntries.flatMap((entry) =>
+  const entryChangeRefs = returnEntries.map((entry) =>
     collectChangeRefs(entry.entityKind, entry.changes),
   );
+  const changeRefs = entryChangeRefs.flat();
 
   // AuditLog's identity FK guarantees every subject has an Entity row. Read
   // those codes once, including codes inside changes, instead of querying each
@@ -433,19 +437,22 @@ export async function getAuditLog(
   );
   return {
     entries: returnEntries.map(
-      ({
-        id,
-        entityId,
-        identity,
-        changes,
-        oauthClientId,
-        client,
-        deviceId: _deviceId,
-        runId: _runId,
-        device,
-        run,
-        ...entry
-      }) => ({
+      (
+        {
+          id,
+          entityId,
+          identity,
+          changes,
+          oauthClientId,
+          client,
+          deviceId: _deviceId,
+          runId: _runId,
+          device,
+          run,
+          ...entry
+        },
+        index,
+      ) => ({
         ...entry,
         oauthClient: oauthClientId
           ? { id: oauthClientId, name: client?.name ?? null }
@@ -470,7 +477,7 @@ export async function getAuditLog(
           null,
         changes: publicAuditChanges(entry.entityKind, changes, shortcodeByRef),
         references: Object.fromEntries(
-          collectChangeRefs(entry.entityKind, changes).flatMap((ref) => {
+          entryChangeRefs[index]!.flatMap((ref) => {
             const key = entityRefKey(ref.entity, ref.id);
             const shortcode = shortcodeByRef.get(key);
             return shortcode

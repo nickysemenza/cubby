@@ -48,7 +48,7 @@ private struct DataQualityInspectorRailSpecimen: View {
                     ),
                 ],
                 segments: [
-                    ScoreSegment(id: "passed", label: "5 checks", state: .pass, weight: 5),
+                    ScoreSegment(id: "passed", label: "5 checks", state: .pass, weight: 5, checkCount: 5),
                     ScoreSegment(id: "gap-1", label: "Barcode", state: .gap),
                     ScoreSegment(id: "gap-2", label: "Nutrition mapping", state: .gap),
                 ],

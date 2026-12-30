@@ -32,19 +32,6 @@ const KEYS = {
       input: { entity: "location", shortcode: "LOC-4K7M" },
     },
   ],
-  detailDisabled: [
-    "operation",
-    "entity.detail",
-    { entity: "product", input: { entity: "product", shortcode: "" } },
-  ],
-  detailPlaceholder: [
-    "operation",
-    "entity.detail",
-    {
-      entity: "ingredient",
-      input: { entity: "ingredient", shortcode: "ING-2222" },
-    },
-  ],
   list: [
     "operation",
     "entity.list",
@@ -79,20 +66,6 @@ const KEYS = {
         sort: [{ orderBy: "transactionDate", direction: "desc" }],
         pagination: { pageIndex: 0, pageSize: 50 },
         groupBy: [{ key: "vendor" }],
-      },
-    },
-  ],
-  listUnparseable: [
-    "operation",
-    "entity.list",
-    {
-      entity: "product",
-      input: {
-        entity: "product",
-        includeCount: true,
-        filters: { nameFilter: "bolt", brandId: "VEN-TEST" },
-        sort: [],
-        pagination: { pageIndex: 0, pageSize: 25 },
       },
     },
   ],

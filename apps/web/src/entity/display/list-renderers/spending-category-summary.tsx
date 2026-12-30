@@ -28,11 +28,7 @@ export const categorySummaryListRenderer = <TRow extends object>(
           enableSorting: false,
           meta: { className: "w-40" },
           cell: (info) => {
-            const summary = readRecordField(
-              info.row.original,
-              "spendingCategorySummary",
-              spendingCategorySummarySchema.nullish(),
-            );
+            const summary = info.getValue();
             return summary ? (
               <SpendingCategorySummaryValue summary={summary} compact />
             ) : (

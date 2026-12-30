@@ -1,10 +1,6 @@
 import { z } from "zod";
 
-const diagnosticCount = z
-  .number()
-  .int()
-  .nonnegative()
-  .max(Number.MAX_SAFE_INTEGER);
+const diagnosticCount = z.number().int().nonnegative();
 const diagnosticKey = z.string().min(1).max(128);
 
 /** Private finding identity and captions are published; authorization is always current. */

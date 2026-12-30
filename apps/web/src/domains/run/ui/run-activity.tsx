@@ -93,11 +93,12 @@ export const RunChanges: DetailSlotComponent<"run"> = ({ record, place }) => {
     }),
     enabled: hydrated && !!session.data?.user,
   });
-  const entries = changes.data?.pages.flatMap((page) => page.entries) ?? [];
+  const hasEntries =
+    changes.data?.pages.some((page) => page.entries.length > 0) ?? false;
   const retry = () => void changes.refetch();
   useReportSectionLoad(
     place,
-    entries.length > 0
+    hasEntries
       ? // The list keeps what it loaded and shows a failed refresh itself.
         { state: "ready", hasMore: changes.hasNextPage }
       : changes.isError
@@ -107,7 +108,7 @@ export const RunChanges: DetailSlotComponent<"run"> = ({ record, place }) => {
           : { state: "empty", count: 0 },
   );
   // With nothing loaded, the section's frame shows the failure and its Retry.
-  if (changes.isError && entries.length === 0) return null;
+  if (changes.isError && !hasEntries) return null;
   return <AuditLogList runId={record.id} limit={CHANGES_PAGE_SIZE} />;
 };
 
@@ -123,8 +124,16 @@ export function RunSystemLog({ runId }: { runId: string }) {
     () => foldLogEntries(logRowsOf(log.blocks)),
     [log.blocks],
   );
+  const totalEvents = useMemo(
+    () => folded.reduce((sum, { count }) => sum + count, 0),
+    [folded],
+  );
   const errorCount = useMemo(
-    () => folded.filter(({ first }) => first.failed).length,
+    () =>
+      folded.reduce(
+        (sum, { first, count }) => sum + (first.failed ? count : 0),
+        0,
+      ),
     [folded],
   );
   const rows = allLogRows ? folded : folded.slice(0, FIRST_LOG_ROWS);
@@ -134,10 +143,10 @@ export function RunSystemLog({ runId }: { runId: string }) {
     ? "Loading…"
     : log.error
       ? "Error"
-      : folded.length === 0
+      : totalEvents === 0
         ? "No events"
         : [
-            countLabel(folded.length, "event"),
+            countLabel(totalEvents, "event"),
             errorCount > 0 ? countLabel(errorCount, "error") : null,
           ]
             .filter(Boolean)

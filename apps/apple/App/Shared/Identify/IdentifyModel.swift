@@ -18,6 +18,7 @@ final class IdentifyModel {
         case idle
         case indexing(done: Int, total: Int)
         case ready(count: Int)
+        case empty
         case failed(String)
     }
 
@@ -33,7 +34,7 @@ final class IdentifyModel {
     var isIndexing: Bool {
         switch phase {
         case .idle, .indexing: true
-        case .ready, .failed: false
+        case .ready, .empty, .failed: false
         }
     }
 
@@ -45,7 +46,7 @@ final class IdentifyModel {
     private let index: FeaturePrintIndex
     private let client: CubbyClient
 
-    init(client: CubbyClient, index: FeaturePrintIndex = FeaturePrintIndex()) {
+    init(client: CubbyClient, index: FeaturePrintIndex) {
         self.client = client
         self.index = index
     }
@@ -95,8 +96,6 @@ final class IdentifyModel {
     /// them), so page through the ids of products that have one, then fetch each detail for its
     /// cover with bounded concurrency.
     private func buildIndex() async {
-        phase = .indexing(done: 0, total: 0)
-        candidates = []
         do {
             let client = self.client
             let targetIDs = try await ListPage.collectAll(limit: maxProducts, pageSize: 100) { page, size in
@@ -126,6 +125,14 @@ final class IdentifyModel {
             }
             try await index.saveCache()
             let count = await index.count
+            guard count > 0 else {
+                if let error = failures.first, products.isEmpty {
+                    phase = .failed(error.userMessage)
+                } else {
+                    phase = .empty
+                }
+                return
+            }
             phase = .ready(count: count)
             if let probe { await identify(probe) }
         } catch {

@@ -8,8 +8,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
-import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import {
+  createPurchaseEventRecord,
+  insertPurchaseEventRows,
+} from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import { startImportRunFixture } from "~/domains/purchase-import/server/service/import-run.fixtures";
 import { applyFinancialSettlementAllocation } from "~/domains/purchase-money/server/repo/financial-settlement-allocation";
@@ -117,10 +119,11 @@ describe("settlement conflicts", () => {
     };
   }
 
-  const gaps = async (shortcode: string) =>
-    (await readPurchase(ctx.db, shortcode))?.dataQuality.gaps.map(
-      (gap) => gap.check,
-    ) ?? [];
+  const gaps = async (shortcode: string) => {
+    const purchase = await readPurchase(ctx.db, shortcode);
+    if (!purchase) throw new Error(`Missing synthetic Purchase ${shortcode}`);
+    return purchase.dataQuality.gaps.map((gap) => gap.check);
+  };
 
   const allocate = (
     transactionId: string,
@@ -144,7 +147,7 @@ describe("settlement conflicts", () => {
       purchaseId: order.id,
       amountMinor: moneyToMinor(13.59),
     });
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const check = async (memberOnly: boolean) =>
       (
         await readRecordWorkQueueWith(ctx.db, composition, {
@@ -311,12 +314,8 @@ describe("settlement conflicts", () => {
       .set({ deletedAt })
       .where(eq(purchase.id, predecessor.id));
     const requested = sql`SELECT id FROM unnest(${uuidArrayParam([mailed.id, asserted.id])}) AS requested(id)`;
-    const projection = (
-      links: ReturnType<typeof emailLinkDecisionsForPurchasesSql>,
-    ) =>
-      sql`SELECT id, "purchaseId", "eventId", "emailId", decision, active
-          FROM ${links} projected ORDER BY id, "eventId"`;
-    const scoped = projection(emailLinkDecisionsForPurchasesSql(requested));
+    const scoped = sql`SELECT id, "purchaseId", "eventId", "emailId", decision, active
+      FROM ${emailLinkDecisionsForPurchasesSql(requested)} projected ORDER BY id, "eventId"`;
     type LinkFact = {
       id: string;
       purchaseId: string;
@@ -541,7 +540,7 @@ describe("settlement conflicts", () => {
     ).toBeNull();
   });
 
-  it("refuses a card the order's linked payment accounts do not name, until the link changes", async () => {
+  it("refuses an unlinked card and settles on the linked card", async () => {
     const { buyerCard, giftCard, order, charge } = await world();
     await purchasePaymentAccountsRelationAdapter.execute(
       { db: ctx.db, actorContext: ctx.actor },

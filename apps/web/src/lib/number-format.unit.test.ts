@@ -120,7 +120,10 @@ describe("formatDecimal", () => {
 
 describe("typographic minus in Intl-backed formatters", () => {
   it("normalizes hyphen-minus to U+2212 across compact, small, and percent formatters", () => {
-    expect(formatSmallCurrency(-0.004)).toBe(`${MINUS}<$0.01`);
+    expect([-0.004, 1.25].map(formatSmallCurrency)).toEqual([
+      `${MINUS}<$0.01`,
+      "$1.25",
+    ]);
     expect(formatCompactCurrency(-1200)).toBe(`${MINUS}$1.2K`);
     expect(formatCompactCurrency(-0.004)).toBe(`${MINUS}<$0.01`);
     expect(formatCompactCount(-1200)).toBe(`${MINUS}1.2K`);

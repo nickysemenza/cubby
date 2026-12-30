@@ -1,6 +1,6 @@
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import type { ColumnFiltersState } from "@tanstack/react-table";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import {
   type Filter,
@@ -62,40 +62,36 @@ export function useFilterBarDraft({
     });
   }
 
+  const commitDraft = useCallback(
+    (nextFilters: Filter[], updateDraft: boolean) => {
+      // An empty text filter is real draft UI state but normalizes to no filter.
+      // Compare the normalized key so an untouched input stays mounted.
+      const { columnFilters: nextColumnFilters, externalKey: nextExternalKey } =
+        normalizeBarFilters(nextFilters, fields);
+      const shouldCommit =
+        pendingKeys.at(-1) !== nextExternalKey &&
+        (pendingKeys.length > 0 || nextExternalKey !== externalKey);
+      if (!updateDraft && !shouldCommit) return;
+
+      setState((previous) => ({
+        ...previous,
+        draftFilters: updateDraft ? nextFilters : previous.draftFilters,
+        pendingKeys: shouldCommit
+          ? [...previous.pendingKeys, nextExternalKey]
+          : previous.pendingKeys,
+      }));
+      if (shouldCommit) commit(nextColumnFilters);
+    },
+    [commit, externalKey, fields, pendingKeys],
+  );
+
   useEffect(() => {
     // Saved views, reset, and URL restoration can advance the owner while this
     // hook's debounced value still represents its previous draft. Only a
-    // debounce that has caught up to the latest local draft may write back;
-    // otherwise it would immediately undo the external change.
+    // debounce that has caught up to the latest local draft may write back.
     if (debouncedDraftKey !== draftKey) return;
-
-    // The filter bar creates text filters with an empty value so their focused input can
-    // exist before the user types. That placeholder is real draft UI state but
-    // intentionally normalizes to no filter. Compare the normalized state to
-    // the owner's so an empty input stays mounted instead of being written as
-    // `[]` and then removed by the external-state sync.
-    const { columnFilters: nextColumnFilters, externalKey: nextExternalKey } =
-      normalizeBarFilters(debouncedDraftFilters, fields);
-    if (
-      pendingKeys.at(-1) === nextExternalKey ||
-      (pendingKeys.length === 0 && nextExternalKey === externalKey)
-    )
-      return;
-
-    setState((previous) => ({
-      ...previous,
-      pendingKeys: [...previous.pendingKeys, nextExternalKey],
-    }));
-    commit(nextColumnFilters);
-  }, [
-    commit,
-    debouncedDraftFilters,
-    debouncedDraftKey,
-    draftKey,
-    externalKey,
-    fields,
-    pendingKeys,
-  ]);
+    commitDraft(debouncedDraftFilters, false);
+  }, [commitDraft, debouncedDraftFilters, debouncedDraftKey, draftKey]);
 
   const handleChange = (nextFilters: Filter[]) => {
     const previousByField = new Map(
@@ -124,21 +120,7 @@ export function useFilterBarDraft({
     });
 
     if (commitImmediately) {
-      const { columnFilters: nextColumnFilters, externalKey: nextExternalKey } =
-        normalizeBarFilters(nextFilters, fields);
-      const shouldCommit =
-        pendingKeys.at(-1) !== nextExternalKey &&
-        (pendingKeys.length > 0 || nextExternalKey !== externalKey);
-      setState((previous) => ({
-        ...previous,
-        draftFilters: nextFilters,
-        pendingKeys: shouldCommit
-          ? [...previous.pendingKeys, nextExternalKey]
-          : previous.pendingKeys,
-      }));
-      if (shouldCommit) {
-        commit(nextColumnFilters);
-      }
+      commitDraft(nextFilters, true);
     } else {
       setState((previous) => ({ ...previous, draftFilters: nextFilters }));
     }

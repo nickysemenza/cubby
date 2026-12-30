@@ -53,7 +53,6 @@ describe("operation recorder", () => {
       { apiKey: SYNTHETIC_KEY },
       expect.anything(),
     );
-    expect(logged.length).toBeGreaterThan(0);
     expect(JSON.stringify(logged)).not.toContain(SYNTHETIC_KEY);
     expect(JSON.stringify(logged)).toContain("[redacted]");
   });

@@ -81,7 +81,7 @@ export function rankingRevision(input: RankingRevisionInput): string {
 /** Least-recently-used fit cache. Fits are clock-free, so a revision fully determines one. */
 export function createRankingFitCache(
   maxEntries = RANKING_FIT_CACHE_MAX_ENTRIES,
-): RankingFitCache {
+) {
   return new LRUCache<string, CachedRankingFit>({ max: maxEntries });
 }
 
@@ -117,10 +117,8 @@ interface RankingState {
   member: RankingMember;
   targets: RankingTarget[];
   ranked: RankingTarget[];
-  comparisons: StoredComparison[];
   computation: RankingComputation;
   revision: string;
-  asOf: Date;
 }
 
 async function loadRankingState(
@@ -195,10 +193,8 @@ async function loadRankingState(
     member,
     targets,
     ranked,
-    comparisons,
     computation,
     revision,
-    asOf: params.asOf,
   };
 }
 
@@ -261,23 +257,16 @@ export async function rankingLeaderboard(
     })
     .toSorted((a, b) => a.rank - b.rank);
 
-  const byFitId = new Map(
-    state.targets.map((target) => [target.fitId, target]),
-  );
   const byInternal = new Map(
     state.targets.map((target) => [target.internalId, target]),
   );
   const recentComparisons = computation.activeRows
-    .toSorted(
-      (a, b) =>
-        b.createdAt.getTime() - a.createdAt.getTime() ||
-        (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
-    )
-    .slice(0, RECENT_COMPARISON_LIMIT)
+    .slice(-RECENT_COMPARISON_LIMIT)
+    .reverse()
     .flatMap((row) => {
       const a = byInternal.get(row.aId);
       const b = byInternal.get(row.bId);
-      if (!a || !b || !byFitId.has(a.fitId) || !byFitId.has(b.fitId)) return [];
+      if (!a || !b) return [];
       return [
         {
           id: row.id,
@@ -453,37 +442,35 @@ export async function rankingConsensus(
   const summaryOf = (shortcode: string) =>
     result.members.find((summary) => summary.memberId === shortcode);
 
-  const visible = result.entries.filter((entry) => {
+  const visible = result.entries.flatMap((entry) => {
     const target = targetByFitId.get(entry.id);
-    return (
-      target !== undefined &&
-      (input.scope !== "outing_sets:shows" ||
-        input.includeComedy ||
-        target.setType !== "comedy")
-    );
+    if (
+      !target ||
+      (input.scope === "outing_sets:shows" &&
+        !input.includeComedy &&
+        target.setType === "comedy")
+    )
+      return [];
+    return [{ entry, target }];
   });
-  const entries = visible.flatMap((entry, index) => {
-    const target = targetByFitId.get(entry.id);
-    if (!target) return [];
-    return [
-      {
-        rank: index + 1,
-        // A shared Product keeps no one member's date, place or score.
-        target: targetSummary(
-          ratings
-            ? { ...target, date: null, placeName: null, seedRating: null }
-            : target,
-        ),
-        theta: entry.theta,
-        se: entry.se,
-        sufficient: entry.sufficient,
-        perMemberComparisons: participants.map((voter) => ({
-          ledgerPartyId: voter.shortcode,
-          ledgerPartyName: voter.name,
-          comparisons: entry.memberComparisons[voter.shortcode] ?? 0,
-        })),
-      },
-    ];
+  const entries = visible.map(({ entry, target }, index) => {
+    return {
+      rank: index + 1,
+      // A shared Product keeps no one member's date, place or score.
+      target: targetSummary(
+        ratings
+          ? { ...target, date: null, placeName: null, seedRating: null }
+          : target,
+      ),
+      theta: entry.theta,
+      se: entry.se,
+      sufficient: entry.sufficient,
+      perMemberComparisons: participants.map((voter) => ({
+        ledgerPartyId: voter.shortcode,
+        ledgerPartyName: voter.name,
+        comparisons: entry.memberComparisons[voter.shortcode] ?? 0,
+      })),
+    };
   });
 
   return {

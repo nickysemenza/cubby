@@ -1,4 +1,10 @@
 import { entitySchema } from "@cubby/schemas/entity";
+import {
+  buildFiltersFromManifest,
+  decodeFilters,
+  encodeFilters,
+} from "@cubby/schemas/entity-definitions/list-filters";
+import type { FilterSpecCore } from "@cubby/schemas/entity-definitions/list-filters";
 import { problemQueryDeclarations } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import { describe, expect, it } from "vite-plus/test";
@@ -10,12 +16,6 @@ import {
 } from "~/server/generic/problems/repo/problem-filter-semantics";
 
 import { getEntityFilters } from "../filter-manifest";
-import {
-  buildFiltersFromManifest,
-  decodeFilters,
-  encodeFilters,
-} from "../filters";
-import type { FilterSpecCore } from "../filters";
 
 const queryClient = await metadataQueryClient();
 
@@ -43,30 +43,17 @@ describe("Problem Query UI adapter alignment", () => {
           const { describe: _describe, ...number } = range.number;
           return { ...range, number };
         };
-        const semantic = (spec: FilterSpecCore) => ({
-          columnId: spec.columnId,
-          field: spec.field,
-          kind: spec.kind,
-          urlKey: spec.urlKey,
-          nullableField: spec.nullable?.field,
-          range: bounds(spec.range),
-        });
-        const normalized = semantic(core);
         const ui = uiSpecs.get(core.columnId);
         expect(
           ui,
           `${entity}.${core.columnId} needs a UI adapter spec`,
         ).toBeDefined();
-        expect(urlKeys.has(normalized.urlKey ?? normalized.columnId)).toBe(
-          true,
-        );
-        expect(ui?.field ?? ui?.columnId).toBe(
-          normalized.field ?? normalized.columnId,
-        );
-        expect(ui?.kind).toBe(normalized.kind);
-        expect(ui?.urlKey).toBe(normalized.urlKey);
-        expect(ui?.nullable?.field).toBe(normalized.nullableField);
-        expect(bounds(ui?.range)).toEqual(normalized.range);
+        expect(urlKeys.has(core.urlKey ?? core.columnId)).toBe(true);
+        expect(ui?.field ?? ui?.columnId).toBe(core.field ?? core.columnId);
+        expect(ui?.kind).toBe(core.kind);
+        expect(ui?.urlKey).toBe(core.urlKey);
+        expect(ui?.nullable?.field).toBe(core.nullable?.field);
+        expect(bounds(ui?.range)).toEqual(bounds(core.range));
       }
     }
   });

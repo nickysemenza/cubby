@@ -84,6 +84,7 @@ export function useAllEntityRecords<E extends ListEntity>(
     totalCount: query.data?.pages[0]?.meta.totalCount,
     isLoading: useHydratedLoading(
       enabled &&
+        !query.isError &&
         (query.isPending || query.hasNextPage || query.isFetchingNextPage),
     ),
     error: query.error,
@@ -94,3 +95,47 @@ export function useAllEntityRecords<E extends ListEntity>(
 export type AllEntityRecords<E extends ListEntity> = ReturnType<
   typeof useAllEntityRecords<E>
 >;
+
+/**
+ * Loads every page of a lightweight selected-field vocabulary over the browser
+ * list endpoint, preserving entity-specific row projections and completion state.
+ */
+export function useCompleteVocabulary<
+  E extends ListEntity,
+  TRow extends { id: string },
+>(entity: E, input: EntityListParams<E>, enabled = true) {
+  const query = useInfiniteQuery({
+    ...entityListFor(entity).browserInfiniteQueryOptions(input),
+    enabled,
+  });
+  useLoadAllPages(query, enabled);
+  const categories = useMemo(
+    () =>
+      // SAFETY: the operation parsed each page with entity E's selected schema
+      // for `input.fields`; the union result type is narrowed to TRow once here.
+      flattenUniquePageItems(
+        query.data?.pages as unknown as
+          | ReadonlyArray<{ items: readonly TRow[] }>
+          | undefined,
+      ),
+    [query.data],
+  );
+  return {
+    categories,
+    isLoading: useHydratedLoading(
+      !query.isError &&
+        (query.isPending || query.hasNextPage || query.isFetchingNextPage),
+    ),
+    error: query.error,
+    onRetry: () => {
+      if (query.isFetching) return;
+      if (query.isFetchNextPageError) void query.fetchNextPage();
+      else void query.refetch();
+    },
+    isComplete:
+      !query.isPending &&
+      !query.hasNextPage &&
+      !query.isFetchingNextPage &&
+      !query.isError,
+  };
+}

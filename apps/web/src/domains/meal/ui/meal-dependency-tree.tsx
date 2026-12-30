@@ -15,7 +15,11 @@ import {
 import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
-import type { UnitSystemPreference } from "~/lib/quantity-presentation";
+import { formatEstimate } from "~/lib/nutrition-format";
+import {
+  formatDisplayQuantity,
+  type UnitSystemPreference,
+} from "~/lib/quantity-presentation";
 import { hasRecipeProductChoices } from "~/lib/recipe-decisions";
 import { blockReasonText } from "~/lib/sub-recipe-reason";
 import { DualCostCell } from "~/ui/data-ink/dual-cost-display";
@@ -54,9 +58,8 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { SpokenMeasure } from "./meal-contributions";
-import { formatAmount, statusClass } from "./meal-format";
+import { statusClass } from "./meal-format";
 import { mealEstimateText } from "./meal-measurement";
-import { formatCostEstimate } from "./meal-nutrition";
 import type { MealTreeRow } from "./meal-tree-model";
 import {
   formatDecisionBadgeText,
@@ -73,8 +76,7 @@ import {
 
 const helper = createCubbyColumnHelper<MealTreeRow>();
 const getRowId = (row: MealTreeRow) => row.id;
-const getSubRows = (row: MealTreeRow) =>
-  row.subRows.length > 0 ? row.subRows : undefined;
+const getSubRows = (row: MealTreeRow) => row.subRows;
 
 function InlineScaleControl({
   scale,
@@ -249,7 +251,7 @@ function DecisionOptionsInline({
       {node.options.map((opt, idx) => {
         const isActive = isDecisionNodeOptionActive(node, opt);
         const amountLabel = opt.amount
-          ? formatAmount(opt.amount.value, opt.amount.unit)
+          ? formatDisplayQuantity(opt.amount.value, opt.amount.unit)
           : null;
         return (
           <Fragment key={opt.optionIndex ?? `default-${opt.targetId}`}>
@@ -294,7 +296,7 @@ export interface MealDependencyTreeProps {
   rows: readonly MealTreeRow[];
   /** Unit-system preference shared across Shopping & Meal views. */
   preference?: UnitSystemPreference;
-  /** Default expansion: `"roots"` expands depth-0 rows on mount; `true` expands all; `{}` starts collapsed. */
+  /** Default expansion: `"roots"` expands depth-0 rows on mount; `"all"` expands all; `"none"` starts collapsed. */
   defaultExpanded?: "roots" | "all" | "none";
   isShoppingLoading?: boolean;
   isPending?: boolean;
@@ -392,7 +394,7 @@ export function MealDependencyTree({
   );
 
   const anyNested = useMemo(
-    () => treeHasAny(rows, (row) => row.subRows.length > 0),
+    () => rows.some((row) => row.subRows.length > 0),
     [rows],
   );
 
@@ -523,9 +525,10 @@ export function MealDependencyTree({
                 }
 
                 if (row.kind === "subrecipe") {
-                  const hasChoices =
-                    row.decisionNode != null &&
-                    row.decisionNode.options.length > 1;
+                  const reasonLabel = row.unexpandedReason
+                    ? blockReasonText(row.unexpandedReason)
+                    : null;
+                  const { decisionNode } = row;
                   return (
                     <TreeNodeCell
                       depth={info.row.depth}
@@ -534,9 +537,9 @@ export function MealDependencyTree({
                       onToggle={onToggle}
                       dimmed={row.isOnHand || row.isExcluded}
                       trailing={
-                        row.decisionNode ? (
+                        decisionNode ? (
                           <InlineDecisionControls
-                            node={row.decisionNode}
+                            node={decisionNode}
                             allNodes={row.allMealRecipeNodes}
                             disabled={isPending}
                             onUpdateDecisions={onUpdateDecisions}
@@ -545,9 +548,9 @@ export function MealDependencyTree({
                       }
                     >
                       <Row align="center" gap="xs" wrap>
-                        {hasChoices && row.decisionNode ? (
+                        {decisionNode && decisionNode.options.length > 1 ? (
                           <DecisionOptionsInline
-                            node={row.decisionNode}
+                            node={decisionNode}
                             allNodes={row.allMealRecipeNodes}
                             disabled={isPending}
                             onUpdateDecisions={onUpdateDecisions}
@@ -560,13 +563,13 @@ export function MealDependencyTree({
                             className={cn(row.isExcluded && "line-through")}
                           />
                         )}
-                        {row.unexpandedReason ? (
+                        {reasonLabel ? (
                           <span
                             className="inline-flex items-center gap-1 text-2xs text-warning-ink"
-                            title={blockReasonText(row.unexpandedReason)}
+                            title={reasonLabel}
                           >
                             <WarningIcon className="size-3 shrink-0" />
-                            {blockReasonText(row.unexpandedReason)}
+                            {reasonLabel}
                           </span>
                         ) : null}
                       </Row>
@@ -749,7 +752,7 @@ export function MealDependencyTree({
                   if (row.scaledTotals) {
                     return (
                       <span className="font-mono text-xs tabular-nums">
-                        {formatCostEstimate(row.scaledTotals)}
+                        {formatEstimate(row.scaledTotals.cost, "cost")}
                       </span>
                     );
                   }

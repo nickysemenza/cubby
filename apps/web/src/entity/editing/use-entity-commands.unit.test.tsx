@@ -1,8 +1,10 @@
-import { productOut as productTopLevelOut } from "@cubby/schemas/entities/product";
+import {
+  productCreateInput,
+  productOut as productTopLevelOut,
+} from "@cubby/schemas/entities/product";
 import { publicImpactItemSchema } from "@cubby/schemas/entity-integrity";
 import { testShortcode } from "@cubby/schemas/testing";
 import { act, renderHook } from "@testing-library/react";
-import type { ReactNode } from "react";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
@@ -32,13 +34,9 @@ function refusalPort(error: OperationError) {
 
 async function removeAndReadIssues(error: OperationError) {
   const harness = createBrowserTestHarness();
-  const BrowserWrapper = harness.wrapper;
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <BrowserWrapper>{children}</BrowserWrapper>
-  );
   const { result, unmount } = renderHook(
     () => useEntityCommands("task", { mutationPort: refusalPort(error) }),
-    { wrapper },
+    { wrapper: harness.wrapper },
   );
   const outcome = await result.current.remove(["TSK-4K7M"]);
   unmount();
@@ -47,43 +45,49 @@ async function removeAndReadIssues(error: OperationError) {
 }
 
 describe("useEntityCommands structured refusals", () => {
-  it("retains side effects on schema-correlated create and update results", async () => {
-    const sideEffects = {};
-    const item = mock(productTopLevelOut, {
-      seed: 31,
-      overrides: {
-        id: testShortcode("product", "PRD-4K7M"),
-        externalIds: [],
-      },
-    });
-    const mutation = entityMutation.mutate.withTransport(async () =>
-      entityBrowserMutationResultSchema.parse({
-        action: "update",
+  it.each(["create", "update"] as const)(
+    "retains side effects on a schema-correlated %s result",
+    async (operation) => {
+      const sideEffects = { warnings: ["Synthetic follow-up warning"] };
+      const item = mock(productTopLevelOut, {
+        seed: 31,
+        overrides: {
+          id: testShortcode("product", "PRD-4K7M"),
+          externalIds: [],
+        },
+      });
+      const mutation = entityMutation.mutate.withTransport(async () =>
+        entityBrowserMutationResultSchema.parse({
+          action: operation,
+          entity: "product",
+          item: { id: item.id, name: item.name },
+          appliedFields: ["name"],
+          sideEffects,
+        }),
+      );
+      const transport: EntityMutationTransport = {
+        execute: async (command) =>
+          await mutation.forEntity(command.entity).call(command),
+      };
+      const port = createEntityMutationPort(transport);
+
+      const input = {
         entity: "product",
-        item: { id: item.id, name: item.name },
-        appliedFields: ["name"],
+        intent: "full",
+        data: { name: item.name },
+      } as const;
+      const execution = await port.execute(
+        operation === "create"
+          ? { ...input, operation, data: productCreateInput.parse(input.data) }
+          : { ...input, operation, id: item.id },
+      );
+
+      expect(execution.result).toMatchObject({
+        id: item.id,
         sideEffects,
-      }),
-    );
-    const transport: EntityMutationTransport = {
-      execute: async (command) =>
-        await mutation.forEntity(command.entity).call(command),
-    };
-    const port = createEntityMutationPort(transport);
-
-    const execution = await port.execute({
-      entity: "product",
-      operation: "update",
-      intent: "full",
-      id: item.id,
-      data: { name: item.name },
-    });
-
-    expect(execution.result).toMatchObject({
-      id: item.id,
-      sideEffects,
-    });
-  });
+      });
+    },
+  );
 
   it("attaches each validation issue to the field the server named", async () => {
     const issues = await removeAndReadIssues(
@@ -197,10 +201,6 @@ describe("useEntityCommands structured refusals", () => {
 
   it("preserves draft values on uncertain ack so the user can retry safely or edit", async () => {
     const harness = createBrowserTestHarness();
-    const BrowserWrapper = harness.wrapper;
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <BrowserWrapper>{children}</BrowserWrapper>
-    );
     const id = testShortcode("product", "PRD-4K7M");
     const originalRecord = mock(productTopLevelOut, {
       seed: 42,
@@ -254,7 +254,7 @@ describe("useEntityCommands structured refusals", () => {
           },
           { mutationPort },
         ),
-      { wrapper },
+      { wrapper: harness.wrapper },
     );
 
     act(() => {

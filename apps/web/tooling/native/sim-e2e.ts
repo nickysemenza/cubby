@@ -10,6 +10,7 @@ import { sharedDeviceCommand } from "./shared-device-command";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
+  copyFileSync,
   existsSync,
   readFileSync,
   readdirSync,
@@ -52,8 +53,7 @@ Modes (one per run; no mode = search/detail smoke in the iOS simulator):
   --extended-journey         full native edit, view-switch and filter journey
   --video                    selected journey plus MP4 and contact sheet
   --product-clarity [--video]  focused synthetic Product journey (Maestro)
-  --input-journey [--video]
-                             PhotosPicker input acceptance
+  --input-journey            PhotosPicker input acceptance
   --qa [--hold] [--video] [--journey qa-a,qa-b]
                              seeded synthetic household QA pass; --hold keeps it
                              up; --journey replays only the named scripts
@@ -92,6 +92,7 @@ if (
     .length > 1 ||
   ((qaHold || selectedJourneys.length > 0) && !qa) ||
   (headless && video) ||
+  (inputJourney && video) ||
   (photo && !headless) ||
   (purchase && !photo)
 )
@@ -355,9 +356,9 @@ async function exercisePhotoProcessingJobs(imageIDs: string[]): Promise<void> {
   }
 }
 
-async function simulator(): Promise<
-  NonNullable<ReturnType<typeof selectIOSSimulator>>
-> {
+async function simulator(
+  allowCreate = true,
+): Promise<NonNullable<ReturnType<typeof selectIOSSimulator>>> {
   const raw = execFileSync(
     "xcrun",
     ["simctl", "list", "devices", "available", "-j"],
@@ -371,19 +372,23 @@ async function simulator(): Promise<
   const selected = selectIOSSimulator(parsed, preferred, {
     allowAnyPreferredPhone: Boolean(process.env.CUBBY_E2E_AGENT_DEVICE),
   });
-  if (!selected && !preferred) {
+  if (!selected && !preferred && allowCreate) {
     await run("xcrun", [
       "simctl",
       "create",
       "cubby-e2e-iPhone17",
       iosSimulatorDeviceType,
     ]);
-    return simulator();
+    return simulator(false);
   }
-  if (!selected)
+  if (!selected) {
+    const runtimes = Object.entries(parsed.devices)
+      .map(([runtime, devices]) => `${runtime} (${devices.length})`)
+      .join(", ");
     throw new Error(
-      `No supported iPhone simulator found${preferred ? ` matching ${preferred}` : ""}`,
+      `No supported iPhone simulator found${preferred ? ` matching ${preferred}` : ""}; available runtimes: ${runtimes || "none"}`,
     );
+  }
   return selected;
 }
 
@@ -577,30 +582,58 @@ async function runHeadlessPhotoScenario(
       const products = await pool.query<{ name: string }>(
         `SELECT name FROM "Product"
          WHERE name IN ('Synthetic Gray Crew Shirt', 'Synthetic Brown Boots')
-           AND "deletedAt" IS NULL`,
+           AND "deletedAt" IS NULL
+         ORDER BY name`,
       );
-      if (products.rows.length !== 2)
-        throw new Error("Photo approval did not create both Products");
+      const productNames = products.rows.map((row) => row.name);
+      if (
+        productNames.length !== 2 ||
+        productNames[0] !== "Synthetic Brown Boots" ||
+        productNames[1] !== "Synthetic Gray Crew Shirt"
+      )
+        throw new Error(
+          `Photo approval did not create both distinct Products: ${JSON.stringify(productNames)}`,
+        );
       const attachments = await pool.query<{
         id: string;
+        productName: string;
         purpose: string | null;
       }>(
-        `SELECT i.shortcode AS id, a.purpose
+        `SELECT i.shortcode AS id, p.name AS "productName", a.purpose
          FROM "EntityAttachment" a
          JOIN "Image" i ON i.id = a."imageId"
-         WHERE i.shortcode = ANY($1::text[]) AND a."deletedAt" IS NULL`,
+         JOIN "Product" p ON p.id = a."entityId"
+         WHERE i.shortcode = ANY($1::text[]) AND a."deletedAt" IS NULL
+         ORDER BY i.shortcode, p.name, a.purpose`,
         [imageIDs],
       );
-      const purposes = new Map(
-        attachments.rows.map((row) => [row.id, row.purpose]),
+      const expectedAttachments = [
+        {
+          id: imageIDs[0]!,
+          productName: "Synthetic Gray Crew Shirt",
+          purpose: "item",
+        },
+        {
+          id: imageIDs[1]!,
+          productName: "Synthetic Gray Crew Shirt",
+          purpose: "label",
+        },
+        {
+          id: imageIDs[2]!,
+          productName: "Synthetic Brown Boots",
+          purpose: "item",
+        },
+      ].sort((a, b) =>
+        `${a.id}\0${a.productName}\0${a.purpose}`.localeCompare(
+          `${b.id}\0${b.productName}\0${b.purpose}`,
+        ),
       );
       if (
-        purposes.size !== imageIDs.length ||
-        imageIDs.some(
-          (id, index) => purposes.get(id) !== ["item", "label", "item"][index],
-        )
+        JSON.stringify(attachments.rows) !== JSON.stringify(expectedAttachments)
       )
-        throw new Error("Photo approval lost item or label attachments");
+        throw new Error(
+          `Photo approval attachment mismatch: expected ${JSON.stringify(expectedAttachments)}, got ${JSON.stringify(attachments.rows)}`,
+        );
     } finally {
       await pool.end();
     }
@@ -662,7 +695,6 @@ function nativeBuildMetadata() {
   return {
     build: {
       fingerprint,
-      // The Worker comes from the recorded checkout.
       sourceFresh: nativeFresh,
       matchesSource: nativeFresh,
     },
@@ -694,10 +726,7 @@ function retainRunDiagnostics(failure: Error | undefined): string[] {
       )
         continue;
       const diagnostic = path.join(artifacts, `driver-diagnostic-${index}.log`);
-      writeFileSync(
-        diagnostic,
-        readFileSync(source, "utf8").split("\n").join("\n"),
-      );
+      copyFileSync(source, diagnostic);
       evidenceFiles.push(diagnostic);
     }
   }
@@ -712,10 +741,6 @@ function retainRunDiagnostics(failure: Error | undefined): string[] {
   ]) {
     const evidence = path.join(artifacts, name);
     if (!existsSync(evidence)) continue;
-    writeFileSync(
-      evidence,
-      readFileSync(evidence, "utf8").split("\n").join("\n"),
-    );
     evidenceFiles.push(evidence);
   }
   return [
@@ -897,6 +922,36 @@ async function assertQaOutcomes(): Promise<void> {
   }
 }
 
+async function withStoppedRecording(
+  stopRecording: (() => Promise<void>) | undefined,
+  runJourney: () => Promise<void>,
+  label: string,
+): Promise<void> {
+  const toError = (error: unknown): Error =>
+    error instanceof Error ? error : new Error(String(error), { cause: error });
+  let journeyError: Error | undefined;
+  try {
+    await runJourney();
+  } catch (error) {
+    journeyError = toError(error);
+  }
+  let stopError: Error | undefined;
+  try {
+    await stopRecording?.();
+  } catch (error) {
+    stopError = toError(error);
+  }
+  if (journeyError !== undefined && stopError !== undefined) {
+    throw new AggregateError(
+      [journeyError, stopError],
+      `${label} and video teardown both failed`,
+      { cause: journeyError },
+    );
+  }
+  if (journeyError !== undefined) throw journeyError;
+  if (stopError !== undefined) throw stopError;
+}
+
 /**
  * Replays every `apps/apple/e2e/qa-*.ad` journey against the seeded QA world. Each attempt starts
  * from a relaunched app: a journey's `open` only foregrounds it, so a sheet a previous journey or
@@ -920,14 +975,26 @@ async function runQaJourneys(
       await new Promise((resolve) => setTimeout(resolve, 2000));
     return;
   }
-  const journeys = readdirSync(path.join(appleRoot, "e2e"))
+  const discoveredJourneys = readdirSync(path.join(appleRoot, "e2e"))
     .filter((file) => /^qa-.*\.(ad|yaml)$/u.test(file))
-    .filter(
-      (file) =>
-        selectedJourneys.length === 0 ||
-        selectedJourneys.includes(file.replace(/\.(ad|yaml)$/u, "")),
-    )
     .sort();
+  if (selectedJourneys.length > 0) {
+    const discoveredNames = new Set(
+      discoveredJourneys.map((file) => file.replace(/\.(ad|yaml)$/u, "")),
+    );
+    const unknownJourneys = selectedJourneys.filter(
+      (id) => !discoveredNames.has(id),
+    );
+    if (unknownJourneys.length > 0)
+      throw new Error(
+        `--journey named unknown qa script(s): ${unknownJourneys.join(", ")}`,
+      );
+  }
+  const journeys = discoveredJourneys.filter(
+    (file) =>
+      selectedJourneys.length === 0 ||
+      selectedJourneys.includes(file.replace(/\.(ad|yaml)$/u, "")),
+  );
   if (journeys.length === 0)
     throw new Error(
       `--journey matched no qa script: ${selectedJourneys.join(", ")}`,
@@ -982,34 +1049,43 @@ async function runQaJourneys(
       },
     );
   try {
-    for (const journey of journeys)
-      await withRetry(journey, (attempt) => replay(journey, attempt, qaIds));
-    // The scripted scenarios belong to the full lane; `--journey` replays only
-    // the named qa scripts.
-    if (selectedJourneys.length === 0) {
-      // The stop guard's two phases share one open screen, so only the first relaunches; a
-      // retry seeds a fresh running Run.
-      const { runNativeRunStopJourney } =
-        await import("../scenarios/native-run-stop");
-      const stopPool = createPostgresPool({ connectionString: databaseURL });
-      try {
-        scenarioEvidence.push(
-          await withRetry("run-stop", (attempt) =>
-            runNativeRunStopJourney({
-              pool: stopPool,
-              userId: qaUserId,
-              artifacts,
-              replay: (journey, variables) =>
-                replay(journey, attempt, variables),
-            }),
-          ),
-        );
-      } finally {
-        await stopPool.end();
-      }
-    }
+    await withStoppedRecording(
+      stopRecording,
+      async () => {
+        for (const journey of journeys)
+          await withRetry(journey, (attempt) =>
+            replay(journey, attempt, qaIds),
+          );
+        // The scripted scenarios belong to the full lane; `--journey` replays only
+        // the named qa scripts.
+        if (selectedJourneys.length === 0) {
+          // The stop guard's two phases share one open screen, so only the first relaunches; a
+          // retry seeds a fresh running Run.
+          const { runNativeRunStopJourney } =
+            await import("../scenarios/native-run-stop");
+          const stopPool = createPostgresPool({
+            connectionString: databaseURL,
+          });
+          try {
+            scenarioEvidence.push(
+              await withRetry("run-stop", (attempt) =>
+                runNativeRunStopJourney({
+                  pool: stopPool,
+                  userId: qaUserId,
+                  artifacts,
+                  replay: (journey, variables) =>
+                    replay(journey, attempt, variables),
+                }),
+              ),
+            );
+          } finally {
+            await stopPool.end();
+          }
+        }
+      },
+      "QA journey",
+    );
   } finally {
-    await stopRecording?.();
     if (flaky.length > 0)
       console.log(
         `[${lane}] Failed an attempt: ${[...new Set(flaky)].join(", ")}`,
@@ -1037,31 +1113,32 @@ async function runNativeJourney(
   const stopRecording = video
     ? await recordSimulatorVideo(deviceID)
     : undefined;
-  try {
-    await run("pnpm", [
-      "exec",
-      "agent-device",
-      "test",
-      productClarity
-        ? "apps/apple/e2e/product-clarity.yaml"
-        : extendedJourney
-          ? "apps/apple/e2e/product-edit.ad"
-          : "apps/apple/e2e/product-browse.ad",
-      ...common,
-      ...(productClarity ? ["--maestro"] : []),
-      "--artifacts-dir",
-      artifacts,
-      "--reporter",
-      "default",
-      "--reporter",
-      `junit:${path.join(artifacts, "junit.xml")}`,
-      "-e",
-      `PRODUCT_ID=${productId}`,
-      ...(purchaseId ? ["-e", `PURCHASE_ID=${purchaseId}`] : []),
-    ]);
-  } finally {
-    await stopRecording?.();
-  }
+  await withStoppedRecording(
+    stopRecording,
+    () =>
+      run("pnpm", [
+        "exec",
+        "agent-device",
+        "test",
+        productClarity
+          ? "apps/apple/e2e/product-clarity.yaml"
+          : extendedJourney
+            ? "apps/apple/e2e/product-edit.ad"
+            : "apps/apple/e2e/product-browse.ad",
+        ...common,
+        ...(productClarity ? ["--maestro"] : []),
+        "--artifacts-dir",
+        artifacts,
+        "--reporter",
+        "default",
+        "--reporter",
+        `junit:${path.join(artifacts, "junit.xml")}`,
+        "-e",
+        `PRODUCT_ID=${productId}`,
+        ...(purchaseId ? ["-e", `PURCHASE_ID=${purchaseId}`] : []),
+      ]),
+    "Native journey",
+  );
   if (extendedJourney) await assertNativeEdit(productId);
 }
 
@@ -1315,14 +1392,15 @@ async function main(): Promise<void> {
                 "--state-dir",
                 path.join(artifacts, "agent-device-state"),
               ];
+        const prepareArgs = inputDriverSessionArgs ?? common;
         try {
           await run("pnpm", [
             "exec",
             "agent-device",
             "prepare",
             "ios-runner",
-            "--debug",
-            ...(inputDriverSessionArgs ?? common),
+            ...(prepareArgs.includes("--debug") ? [] : ["--debug"]),
+            ...prepareArgs,
             "--timeout",
             "240000",
           ]);
@@ -1342,19 +1420,16 @@ async function main(): Promise<void> {
           startBackend(),
           bootAndPrepareSimulator(),
         ]);
-        const prepErrors: unknown[] = [];
-        if (simulatorResult.status === "rejected")
-          prepErrors.push(simulatorResult.reason);
-        if (backendResult.status === "rejected")
-          prepErrors.push(backendResult.reason);
-        if (prepErrors.length === 1) throw prepErrors[0];
-        if (prepErrors.length > 1)
+        if (
+          simulatorResult.status === "rejected" &&
+          backendResult.status === "rejected"
+        )
           throw new AggregateError(
-            prepErrors,
+            [simulatorResult.reason, backendResult.reason],
             `${lane} failed during parallel backend and simulator preparation`,
           );
-        if (backendResult.status !== "fulfilled")
-          throw new Error(`${lane} backend startup did not complete`);
+        if (simulatorResult.status === "rejected") throw simulatorResult.reason;
+        if (backendResult.status === "rejected") throw backendResult.reason;
         const { url, userId, productId, purchaseId } = backendResult.value;
         const launch = async () => {
           const launchStarted = performance.now();

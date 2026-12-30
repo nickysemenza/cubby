@@ -731,7 +731,10 @@ struct EntityBulkEditSheet: View {
         switch item.effect {
         case .unchanged: "Unchanged, \(item.from)"
         case .changed, .unknownFallback: "Changes from \(item.from) to \(item.to)"
-        case .notCompared: "\(item.from), not compared"
+        case .notCompared:
+            item.to.isEmpty
+                ? "\(item.from), not compared"
+                : "\(item.from) to \(item.to), not compared"
         }
     }
 }

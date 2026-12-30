@@ -202,14 +202,15 @@ export function productIdentityOverlap(
       .filter(Boolean)
       .join(" "),
   );
-  const distinctiveWanted = productDistinctiveWords(
-    wanted.name,
-    wanted.brandName,
+  const wantedWords = productIdentityWords(wanted.name);
+  const brandWords = wanted.brandName
+    ? productIdentityWords(wanted.brandName)
+    : new Set<string>();
+  const shared = [...wantedWords].filter((word) => words.has(word));
+  const sharedIdentity = shared.filter(
+    (word) =>
+      !brandWords.has(word) && !PRODUCT_NON_IDENTITY_QUALIFIERS.has(word),
   );
-  const shared = [...productIdentityWords(wanted.name)].filter((word) =>
-    words.has(word),
-  );
-  const sharedIdentity = shared.filter((word) => distinctiveWanted.has(word));
   const normalizedWanted = wanted.name.trim().toLowerCase();
   const exactName =
     normalizedWanted.length > 0 &&

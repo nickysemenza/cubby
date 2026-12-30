@@ -124,11 +124,8 @@ export const cloudImageAttemptStartedKey = (attemptId: string) =>
 export const cloudImageProviderRequestedKey = (attemptId: string) =>
   `${attemptId}:cloud-provider-requested`;
 
-// Subject-lift revisions live in `~/server/entity-kernel/repo/image-media-sql` and are re-exported above.
-
 /** Catalog item entity kinds eligible for automatic subject lifting. */
 const AUTOMATIC_SUBJECT_LIFT_ENTITIES: ReadonlySet<Entity> = new Set([
-  "product",
   "ingredient",
   "device",
   "cookbook",

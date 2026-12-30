@@ -49,6 +49,19 @@ export interface EntityKernelContext {
   productIngredientLinkOnly?: boolean;
 }
 
+/** A kernel context whose database and services are bound to `db`. */
+export const bindEntityKernelContext = (
+  context: EntityKernelContext,
+  db: Database,
+): EntityKernelContext => ({
+  ...context,
+  db,
+  services: {
+    ...context.services,
+    recipeCosting: context.services.recipeCosting.bindTo(db),
+  },
+});
+
 /**
  * Builds kernel services bound to one database handle. Repos that run kernel
  * commands take this from their caller so they can bind it to their own

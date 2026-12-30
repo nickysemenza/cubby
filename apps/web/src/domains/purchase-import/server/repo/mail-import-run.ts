@@ -38,7 +38,10 @@ import {
   mailResearchRunInput,
   MAIL_IMPORT_SKILL_REVISION,
 } from "@cubby/schemas/run-fields";
-import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
+import {
+  ENDED_RUN_STATUSES,
+  runStatusEnded,
+} from "@cubby/schemas/run-work-progress";
 import { feedbackAuthority } from "@cubby/schemas/suggestion";
 import { QUIET_HOURS_END } from "@cubby/schemas/values/client-constants";
 import { sha256Hex, sha256Uuid } from "@cubby/schemas/values/sha256";
@@ -222,7 +225,7 @@ function rethrowPassPageControl(error: unknown): void {
   if (error instanceof PassPageBudgetError) throw error;
 }
 
-const passPageLimit = (size: number) => size;
+const MAIL_IMPORT_SOURCE_CAP = 50;
 
 import { mailReadContent } from "./gmail/read-content";
 import { releaseNonPendingMailAttempts } from "./mail-attempts";
@@ -236,10 +239,6 @@ import { authorizeReceiptRepairSource } from "./receipt-repair-handoff";
 
 /** A member's own stop (`controlRun` cancel or abort), not a Run failure. */
 const MEMBER_STOP_FAILURE_CODES = ["user_cancelled", "dispatch_aborted"];
-
-/** A holder no coordinator is working: evidence recovery may readmit its Emails. */
-const ENDED_MAIL_IMPORT_STATUSES: readonly (typeof run.$inferSelect.status)[] =
-  ENDED_RUN_STATUSES;
 
 /** Statuses an ended holder can leave an Email in without settling it. */
 const HELD_UNSETTLED_STATUSES: (typeof emailTable.$inferSelect.status)[] = [
@@ -307,15 +306,14 @@ function skipsSource(
  */
 async function endedHolderLeftUnsettled(
   tx: DrizzleTransaction,
-  owner: Awaited<ReturnType<typeof readMailSourceHolderRun>>,
+  owner: NonNullable<Awaited<ReturnType<typeof readMailSourceHolderRun>>>,
   message: LockedMailSource | undefined,
 ) {
   if (
     !message ||
-    owner?.purpose !== "mail_import" ||
-    owner.retiredAt ||
+    owner.purpose !== "mail_import" ||
     owner.live ||
-    !ENDED_MAIL_IMPORT_STATUSES.includes(owner.status) ||
+    !runStatusEnded(owner.status) ||
     !readmissibleHeldStatus(message.status, false)
   )
     return false;
@@ -940,7 +938,7 @@ async function partitionOwnership(
     if (
       senderRevision &&
       owner?.purpose === "mail_import" &&
-      (owner.retiredAt || ENDED_MAIL_IMPORT_STATUSES.includes(owner.status)) &&
+      (owner.retiredAt || runStatusEnded(owner.status)) &&
       message &&
       readmissibleHeldStatus(message.status, sourceChanged) &&
       mailResearchRunInput.safeParse(owner.input).data?.evidenceRevision !==
@@ -1122,8 +1120,7 @@ async function admissionRevision(
             ],
       ),
     );
-  if (input.capabilityRecheck)
-    return sha256Hex(JSON.stringify(["importer", MAIL_IMPORT_SKILL_REVISION]));
+  if (input.capabilityRecheck) return capabilityRevision();
 }
 
 /**
@@ -1409,7 +1406,7 @@ async function preloadStaleFirstAutomaticSources(
     );
   const staleIds = stored
     .filter((row) => {
-      if (!row.orderMailId || !row.orderKeys || !row.trackingKeys) return true;
+      if (!row.orderKeys || !row.trackingKeys) return true;
       if (row.mailKeysChecksum !== row.checksum) return true;
       const signals = emailStructuredSignals.safeParse(row.structuredSignals);
       return (
@@ -1506,15 +1503,6 @@ export async function admitMailImport(
   const selectedSources = new Set(
     input.expectedChecksums?.map((source) => source.orderMailId),
   );
-  // A first automatic admission keeps one order's Emails in one Run. A
-  // recheck shares work only after validating each original independently.
-  const firstAutomatic = Boolean(
-    input.automatic &&
-    !input.waitRecheck &&
-    !input.senderRecheck &&
-    !input.sourceRecheck &&
-    !input.capabilityRecheck,
-  );
   const memberSelected =
     !input.automatic &&
     (!input.parentRunId || input.receiptRepair !== undefined) &&
@@ -1530,6 +1518,8 @@ export async function admitMailImport(
     input.waitRecheck ||
     input.capabilityRecheck,
   );
+  // First admission groups one order's Emails. Rechecks validate each original independently.
+  const firstAutomatic = Boolean(input.automatic && !needsEvidenceWrite);
   const inCallerTx = isTransaction(db) || boundTransaction(db) !== undefined;
   const preloadedById = new Map<string, RetainedMail>();
 
@@ -1595,12 +1585,11 @@ export async function admitMailImport(
       // Serialize the switch with automatic admission; already admitted Runs keep their controls.
       if (!(await canAdmitAutomaticMailImport(tx, input, controlled, true)))
         return [];
-      if (input.parentRunId)
+      if (input.parentRunId) {
         await assertRunParent(tx, input.parentRunId, {
           actorUserId: actorId,
           ledgerPartyId: partyId,
         });
-      if (input.parentRunId) {
         if (
           parent?.purpose === "mail_discovery" &&
           (!parentPolicy.success ||
@@ -1850,10 +1839,7 @@ export async function admitMailImport(
                 eq(emailTable.checksum, selected.col("checksum")),
               ),
             )
-            .returning({
-              id: emailTable.id,
-              orderMailId: emailTable.orderMailId,
-            });
+            .returning({ id: emailTable.id });
           if (assigned.length !== freshSources.length)
             throw new Error("Mail source ownership assignment is incomplete.");
           // Only a member can pay for another reading of the same evidence.
@@ -1876,7 +1862,6 @@ export async function admitMailImport(
           await scheduleCoordinatorExecution(databaseForTransaction(tx), {
             runId: row.id,
             purpose: row.purpose,
-            eventId: row.dispatchEventId!,
             trigger: row.trigger,
             memberRequested: input.memberRequested,
             isNewRun: true,
@@ -1897,7 +1882,7 @@ export async function admitMailImport(
       return admitted;
     });
   const admitted = needsEvidenceWrite
-    ? await withEmailEvidenceWrite(db, (writeDb) => admit(writeDb))
+    ? await withEmailEvidenceWrite(db, admit)
     : await admit(db);
   // Preserve admitted Runs and let the discovery Pass revisit the untouched suffix.
   if (overflow && discoveryClaim && !inCallerTx)
@@ -2060,7 +2045,7 @@ const noLiveMailImportHolder = sql`NOT EXISTS (SELECT 1 FROM "Run" holder
   WHERE holder.id = ${emailTable.runId} AND holder.purpose = ${"mail_import"}
     AND ${notDeleted("holder")}
     AND holder.status NOT IN (${sql.join(
-      ENDED_MAIL_IMPORT_STATUSES.map((status) => sql`${status}`),
+      ENDED_RUN_STATUSES.map((status) => sql`${status}`),
       sql`, `,
     )}))`;
 
@@ -2261,7 +2246,7 @@ async function currentExactOrderWaits(
           : undefined,
         unattemptedSenderMapping(sql`${revision}`),
         inArray(run.purpose, ["mail_import", "file_import"]),
-        inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+        inArray(run.status, ENDED_RUN_STATUSES),
         notDeleted(run),
         untouchedAutomaticUnresolved(
           false,
@@ -2422,7 +2407,7 @@ async function liveHeldOrderKeys(
       and(
         eq(emailTable.ledgerPartyId, partyId),
         eq(run.purpose, "mail_import"),
-        notInArray(run.status, [...ENDED_MAIL_IMPORT_STATUSES]),
+        notInArray(run.status, [...ENDED_RUN_STATUSES]),
         notDeleted(run),
         notDeleted(emailTable),
         eq(emailTable.mailKeysChecksum, emailTable.checksum),
@@ -2471,7 +2456,6 @@ async function withoutHeldOrders(
   sources: RetainedMailRow[],
   preloadedById?: ReadonlyMap<string, RetainedMail>,
 ) {
-  if (!sources.length) return sources;
   const db = databaseForTransaction(tx);
   const stored = new Map(
     (
@@ -2670,7 +2654,7 @@ function packAdmissionBatches<Row>(
   groups: readonly (readonly Row[])[],
   size: number,
 ): Row[][] {
-  const groupLimit = passPageLimit(50);
+  const groupLimit = MAIL_IMPORT_SOURCE_CAP;
   const batches: Row[][] = [];
   let batch: Row[] = [];
   for (const group of groups)
@@ -2932,7 +2916,7 @@ export async function importPendingEmails(
       pending,
       capacityReached: false,
     };
-  const size = options.resume ? 50 : passPageLimit(50);
+  const size = MAIL_IMPORT_SOURCE_CAP;
   // Walk only live related emails with retained content that can still be
   // admitted or rechecked (backed by `Email_discovery_candidate_idx`).
   const { page, knownAttributions } = await transaction(async (tx) => {
@@ -3000,7 +2984,6 @@ export async function importPendingEmails(
     return admitMailImport(db, input, options.claim);
   };
   const recordItemError = (id: string, error: unknown) => {
-    rethrowPassPageControl(error);
     errors.push(error);
     const code = findPgError(error)?.code;
     if (code === "57014" || code === "57P05" || code === "25P04")
@@ -3028,19 +3011,10 @@ export async function importPendingEmails(
     };
     // A resumed page keeps its frozen boundary. Its individual publications
     // can still shrink without losing the unprocessed suffix.
-    const batchSize = passPageLimit(50);
-    const batches: Row[][] = [];
-    let batch: Row[] = [];
-    for (const group of groupsOf(remaining))
-      for (let start = 0; start < group.length; start += batchSize) {
-        const part = group.slice(start, start + batchSize);
-        if (batch.length && batch.length + part.length > batchSize) {
-          batches.push(batch);
-          batch = [];
-        }
-        batch.push(...part);
-      }
-    if (batch.length) batches.push(batch);
+    const batches = packAdmissionBatches(
+      groupsOf(remaining),
+      MAIL_IMPORT_SOURCE_CAP,
+    );
     const admitOrSplit = async (items: readonly Row[]): Promise<void> => {
       try {
         await admitItems(items);
@@ -3092,7 +3066,11 @@ export async function importPendingEmails(
         );
     }
     const identities = knownAttributions.filter(
-      (row) => row.state === "verified" && row.vendorId !== null,
+      (
+        row,
+      ): row is (typeof knownAttributions)[number] & {
+        vendorId: NonNullable<(typeof knownAttributions)[number]["vendorId"]>;
+      } => row.state === "verified" && row.vendorId !== null,
     );
     const recheckIdentities = await Promise.all(
       identities.map(async (row) => ({
@@ -3100,7 +3078,7 @@ export async function importPendingEmails(
         vendorId: row.vendorId,
         revision: await senderRecheckRevision({
           sender: row.sender,
-          vendorId: row.vendorId ?? "",
+          vendorId: row.vendorId,
         }),
       })),
     );
@@ -3130,21 +3108,12 @@ export async function importPendingEmails(
               keysChecksum: emailTable.mailKeysChecksum,
             })
             .from(emailTable)
-            .innerJoin(
-              orderMail,
-              and(
-                eq(orderMail.id, emailTable.orderMailId),
-                eq(orderMail.rawChecksum, emailTable.checksum),
-              ),
-            )
+            .innerJoin(orderMail, readyOrderMailJoin)
             .leftJoin(run, eq(run.id, emailTable.runId))
             .where(
               and(
                 pageIds,
-                eq(
-                  emailTable.ledgerPartyId,
-                  parseEntityId("ledgerParty", target.ledgerPartyId),
-                ),
+                eq(emailTable.ledgerPartyId, target.ledgerPartyId),
                 eq(emailTable.mailboxId, target.mailboxId),
                 eq(emailTable.classification, "related"),
                 or(
@@ -3210,26 +3179,17 @@ export async function importPendingEmails(
           const changed = await getDb(tx)
             .select({ id: orderMail.id, checksum: orderMail.rawChecksum })
             .from(emailTable)
-            .innerJoin(
-              orderMail,
-              and(
-                eq(orderMail.id, emailTable.orderMailId),
-                eq(orderMail.rawChecksum, emailTable.checksum),
-              ),
-            )
+            .innerJoin(orderMail, readyOrderMailJoin)
             .innerJoin(run, eq(run.id, emailTable.runId))
             .where(
               and(
                 pageIds,
-                eq(
-                  emailTable.ledgerPartyId,
-                  parseEntityId("ledgerParty", target.ledgerPartyId),
-                ),
+                eq(emailTable.ledgerPartyId, target.ledgerPartyId),
                 eq(emailTable.mailboxId, target.mailboxId),
                 eq(emailTable.status, "pending"),
                 eq(emailTable.classification, "related"),
                 eq(run.purpose, "mail_import"),
-                inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+                inArray(run.status, ENDED_RUN_STATUSES),
                 notDeleted(run),
                 notDeleted(emailTable),
                 retainedEmailImportContentCondition(),
@@ -3274,13 +3234,7 @@ export async function importPendingEmails(
               preexistingOrder: preexistingOrderWait.as("preexistingOrder"),
             })
             .from(emailTable)
-            .innerJoin(
-              orderMail,
-              and(
-                eq(orderMail.id, emailTable.orderMailId),
-                eq(orderMail.rawChecksum, emailTable.checksum),
-              ),
-            )
+            .innerJoin(orderMail, readyOrderMailJoin)
             .innerJoin(sql`LATERAL (${newestWaitOutcome}) newest`, sql`true`)
             // The Run that recorded the wait: an ended Mail import, or a
             // Member session's receipt Run.
@@ -3299,15 +3253,12 @@ export async function importPendingEmails(
             .where(
               and(
                 pageIds,
-                eq(
-                  emailTable.ledgerPartyId,
-                  parseEntityId("ledgerParty", target.ledgerPartyId),
-                ),
+                eq(emailTable.ledgerPartyId, target.ledgerPartyId),
                 eq(emailTable.mailboxId, target.mailboxId),
                 heldUnsettledSql(),
                 eq(emailTable.classification, "related"),
                 inArray(run.purpose, ["mail_import", "file_import"]),
-                inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+                inArray(run.status, ENDED_RUN_STATUSES),
                 notDeleted(run),
                 noLiveMailImportHolder,
                 notDeleted(emailTable),
@@ -3418,13 +3369,7 @@ export async function importPendingEmails(
               evidence: sql<string | null>`settled.evidence`.as("evidence"),
             })
             .from(emailTable)
-            .innerJoin(
-              orderMail,
-              and(
-                eq(orderMail.id, emailTable.orderMailId),
-                eq(orderMail.rawChecksum, emailTable.checksum),
-              ),
-            )
+            .innerJoin(orderMail, readyOrderMailJoin)
             .innerJoin(
               sql`LATERAL (${newestPurchaserQuestion}) newest`,
               sql`true`,
@@ -3434,15 +3379,12 @@ export async function importPendingEmails(
             .where(
               and(
                 pageIds,
-                eq(
-                  emailTable.ledgerPartyId,
-                  parseEntityId("ledgerParty", target.ledgerPartyId),
-                ),
+                eq(emailTable.ledgerPartyId, target.ledgerPartyId),
                 eq(emailTable.mailboxId, target.mailboxId),
                 heldUnsettledSql(),
                 eq(emailTable.classification, "related"),
                 inArray(run.purpose, ["mail_import", "file_import"]),
-                inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+                inArray(run.status, ENDED_RUN_STATUSES),
                 notDeleted(run),
                 noLiveMailImportHolder,
                 notDeleted(emailTable),
@@ -3498,13 +3440,7 @@ export async function importPendingEmails(
           const outdated = await getDb(tx)
             .select({ id: orderMail.id, checksum: orderMail.rawChecksum })
             .from(emailTable)
-            .innerJoin(
-              orderMail,
-              and(
-                eq(orderMail.id, emailTable.orderMailId),
-                eq(orderMail.rawChecksum, emailTable.checksum),
-              ),
-            )
+            .innerJoin(orderMail, readyOrderMailJoin)
             .innerJoin(run, eq(run.id, emailTable.runId))
             .innerJoin(
               sql`LATERAL (${newestUnresolvedOutcome}) newest`,
@@ -3513,15 +3449,12 @@ export async function importPendingEmails(
             .where(
               and(
                 pageIds,
-                eq(
-                  emailTable.ledgerPartyId,
-                  parseEntityId("ledgerParty", target.ledgerPartyId),
-                ),
+                eq(emailTable.ledgerPartyId, target.ledgerPartyId),
                 eq(emailTable.mailboxId, target.mailboxId),
                 heldUnsettledSql(),
                 eq(emailTable.classification, "related"),
                 eq(run.purpose, "mail_import"),
-                inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+                inArray(run.status, ENDED_RUN_STATUSES),
                 ne(run.skillRevision, MAIL_IMPORT_SKILL_REVISION),
                 notDeleted(run),
                 notDeleted(emailTable),
@@ -3570,13 +3503,7 @@ export async function importPendingEmails(
                 ),
             })
             .from(emailTable)
-            .innerJoin(
-              orderMail,
-              and(
-                eq(orderMail.id, emailTable.orderMailId),
-                eq(orderMail.rawChecksum, emailTable.checksum),
-              ),
-            )
+            .innerJoin(orderMail, readyOrderMailJoin)
             .innerJoin(run, eq(run.id, emailTable.runId))
             // Normalize each sender once. As a join filter it ran for every
             // Email × identity pair.
@@ -3591,10 +3518,7 @@ export async function importPendingEmails(
             .where(
               and(
                 pageIds,
-                eq(
-                  emailTable.ledgerPartyId,
-                  parseEntityId("ledgerParty", target.ledgerPartyId),
-                ),
+                eq(emailTable.ledgerPartyId, target.ledgerPartyId),
                 eq(emailTable.mailboxId, target.mailboxId),
                 heldUnsettledSql(),
                 eq(emailTable.classification, "related"),
@@ -3606,7 +3530,7 @@ export async function importPendingEmails(
                   ),
                 ),
                 eq(run.purpose, "mail_import"),
-                inArray(run.status, ENDED_MAIL_IMPORT_STATUSES),
+                inArray(run.status, ENDED_RUN_STATUSES),
                 notDeleted(run),
                 notDeleted(emailTable),
                 retainedEmailImportContentCondition(),
@@ -3619,9 +3543,7 @@ export async function importPendingEmails(
           if (!senderRows.length) return null;
           checkPassPageTime(options.claim);
           const originalRows = await readRetainedMailRows(tx, {
-            ledgerPartyIds: [
-              parseEntityId("ledgerParty", target.ledgerPartyId),
-            ],
+            ledgerPartyIds: [target.ledgerPartyId],
             orderMailIds: senderRows.map((row) => row.id),
           });
           return async () => {
@@ -3698,8 +3620,7 @@ export async function importPendingEmails(
                 row,
               ]);
             for (const group of groups.values()) {
-              const identity = group[0];
-              if (!identity) continue;
+              const identity = group[0]!;
               await admitBatch(
                 group,
                 (items) =>

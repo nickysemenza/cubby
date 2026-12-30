@@ -41,7 +41,11 @@ export function dispatchesOperation(
 
 const lineSchema = z.object({
   i: z.number(),
-  r: z.object({ ok: z.literal(true), value: z.unknown() }),
+  r: z.unknown(),
+});
+const successFrame = z.object({
+  ok: z.literal(true),
+  value: z.unknown(),
 });
 
 /**
@@ -65,7 +69,8 @@ export async function operationResult<Schema extends z.ZodType>(
   for (const line of (await response.text()).split("\n")) {
     if (!line) continue;
     const { i, r } = lineSchema.parse(JSON.parse(line));
-    if (i === index) return schema.parse(envelope.parse(r.value).data);
+    if (i === index)
+      return schema.parse(envelope.parse(successFrame.parse(r).value).data);
   }
   throw new Error(`${operation} had no result line`);
 }

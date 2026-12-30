@@ -101,6 +101,7 @@ export async function nextOrderSearch(
     const wanted: OrderSearch["wanted"] = [];
     for (const { id, shortcode, date, money, open, askedAt } of rows) {
       if (wanted.length === CANDIDATE_LIMIT) break;
+      if (open || askedAt || !date) continue;
       const facts = await searchFacts(
         start,
         account.vendorAccountId,
@@ -109,7 +110,7 @@ export async function nextOrderSearch(
         date,
         money,
       );
-      if (open || askedAt || !date || given.has(facts)) continue;
+      if (given.has(facts)) continue;
       const payments = await recordedPayments(db, id);
       // Without its day a payment proves no order, nor who used the card.
       if (

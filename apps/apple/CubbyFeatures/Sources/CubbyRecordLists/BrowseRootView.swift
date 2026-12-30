@@ -7,7 +7,7 @@ import SwiftUI
 /// The Records list chooser shared by iPhone, iPad, and Mac: leads with Photos, then every
 /// record list grouped by topic from `SidebarManifest`. The Mac sidebar's links skip this chooser.
 package struct BrowseRootView<HealthDestination: View>: View {
-    package var title = SidebarManifest.Root.records.label
+    package var title: String
 
     @Environment(AppModel.self) private var model
     @State private var query = ""
@@ -232,12 +232,7 @@ package struct BrowseRootView<HealthDestination: View>: View {
             Text(title).font(.subheadline.weight(.semibold)).textCase(nil)
             Spacer()
         }
-        .listRowInsets(
-            EdgeInsets(
-                top: 0, leading: CubbyTokens.Space.md,
-                bottom: 0, trailing: CubbyTokens.Space.md
-            )
-        )
+        .listRowInsets(browseRowInsets)
     }
 
     @ViewBuilder

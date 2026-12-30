@@ -103,6 +103,7 @@ const classificationDecisionValue = z.object({
 });
 
 const linkDecisionValue = z.object({
+  originalId: z.string().nullish(),
   decision: z.enum(["linked", "suggested", "dismissed", "distinct"]),
   evidenceChecksum: z.string().nullable().optional(),
   proposedBy: z
@@ -110,6 +111,15 @@ const linkDecisionValue = z.object({
     .nullable()
     .optional(),
 });
+
+function readLinkDecisionForOriginal(
+  value: unknown,
+  originalId: string | null,
+) {
+  const { data } = linkDecisionValue.safeParse(value);
+  // A decision with a retained original follows the original to its current holder.
+  return data?.originalId && data.originalId !== originalId ? null : data;
+}
 
 function normalizeLinkProposer(
   raw:
@@ -896,6 +906,7 @@ const normalizeLinkKey = (item: {
   eventId: string | null;
   decisionId: string | null;
   source: string | null;
+  acceptedAt: Date | null;
   changed: boolean;
   ownerEligible: boolean;
 }) =>
@@ -906,6 +917,7 @@ const normalizeLinkKey = (item: {
     item.eventId ?? "",
     item.decisionId ?? "",
     item.source ?? "",
+    item.acceptedAt?.toISOString() ?? "",
     item.changed ? "1" : "0",
     item.ownerEligible ? "1" : "0",
   ].join("\u001f");
@@ -921,6 +933,7 @@ async function persistEmailReconcileResult(
       eventId: string | null;
       decisionId: string | null;
       source: string | null;
+      acceptedAt: Date | null;
       changed: boolean;
       ownerEligible: boolean;
     }>;
@@ -1076,6 +1089,7 @@ async function loadEmailReconcileInputs(
         eventId: emailPurchaseLink.eventId,
         decisionId: emailPurchaseLink.decisionId,
         source: emailPurchaseLink.source,
+        acceptedAt: emailPurchaseLink.acceptedAt,
         changed: emailPurchaseLink.changed,
         ownerEligible: emailPurchaseLink.ownerEligible,
       })
@@ -1215,19 +1229,19 @@ async function reconcileEmailLocked(
     const rawTarget = k.slice("assignment:link:".length);
     const [purchaseId, eventId] = rawTarget.split(":");
     if (!purchaseId) continue;
-    const parsed = linkDecisionValue.safeParse(d.value);
-    if (!parsed.success) continue;
+    const value = readLinkDecisionForOriginal(d.value, row.orderMailId);
+    if (!value) continue;
     linkedPurchaseIds.add(purchaseId);
     factInputs.push({
       purchaseId,
       eventId: eventId || null,
       decisionId: d.decisionId,
-      kind: parsed.data.decision,
+      kind: value.decision,
       changed:
-        parsed.data.evidenceChecksum != null &&
+        value.evidenceChecksum != null &&
         row.checksum != null &&
-        parsed.data.evidenceChecksum !== row.checksum,
-      proposedBy: normalizeLinkProposer(parsed.data.proposedBy ?? d.actorKind),
+        value.evidenceChecksum !== row.checksum,
+      proposedBy: normalizeLinkProposer(value.proposedBy ?? d.actorKind),
     });
   }
   // A choice on a retained event follows the event's original to the Email
@@ -1383,7 +1397,6 @@ async function reconcileEmailLocked(
     emailId: row.id,
     ownerId: row.ledgerPartyId,
     purchases: gates,
-    scope: null,
   });
   const linked = links.some((l) => l.state === "linked");
 

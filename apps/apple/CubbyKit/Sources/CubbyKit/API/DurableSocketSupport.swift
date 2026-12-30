@@ -13,7 +13,12 @@ package enum AuthenticatedSocketSupport {
 
     package static func socketURL(baseURL: URL, path: String, queryItems: [URLQueryItem]? = nil) throws -> URL
     {
-        var components = try endpoint(baseURL, path: path, queryItems: queryItems)
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            throw URLError(.badURL)
+        }
+        components.path = path
+        components.queryItems = queryItems
+        components.fragment = nil
         guard let host = components.host?.lowercased() else { throw URLError(.badURL) }
         switch components.scheme?.lowercased() {
         case "https": components.scheme = "wss"
@@ -22,18 +27,6 @@ package enum AuthenticatedSocketSupport {
         }
         guard let url = components.url else { throw URLError(.badURL) }
         return url
-    }
-
-    private static func endpoint(
-        _ baseURL: URL, path: String, queryItems: [URLQueryItem]? = nil
-    ) throws -> URLComponents {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-            throw URLError(.badURL)
-        }
-        components.path = path
-        components.queryItems = queryItems
-        components.fragment = nil
-        return components
     }
 
     package static func request(url: URL, bearerToken: String, userAgent: String) throws -> URLRequest {

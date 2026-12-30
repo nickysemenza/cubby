@@ -125,7 +125,7 @@ function parseAdd(rest: string): QuickAddDraft | null {
     }
   } else return null;
   const thing = thingWords.join(" ").trim();
-  if (!thing || !(value > 0)) return null;
+  if (!thing || !Number.isFinite(value) || value <= 0) return null;
   return { verb: "add", amount: { value, unit }, thing, place };
 }
 
@@ -133,7 +133,7 @@ function parseSlashCommand(text: string): QuickAddDraft | null {
   const match = /^\/([a-z]+)(?:\s+(.*))?$/i.exec(text);
   const command = match?.[1]?.toLowerCase();
   const rest = match?.[2]?.trim() ?? "";
-  if (command === "receipt") return { verb: "receipt" };
+  if (command === "receipt") return rest ? null : { verb: "receipt" };
   if (!rest) return null;
   if (command === "meal") return parseQuickAdd(`log ${rest}`);
   if (command === "task") return { verb: "task", title: rest };

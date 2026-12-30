@@ -15,7 +15,7 @@ import {
 import { shortcodeSchema, sha256HexSchema } from "./identifier-fields";
 import { tradeSchema } from "./task-fields";
 import { wholeCentAmount } from "./money";
-import { financialTransactionAllocationInput } from "./financial-transaction";
+import { financialTransactionAllocations } from "./financial-transaction-fields";
 import {
   financialTransactionKind,
   financialTransactionStatus,
@@ -90,7 +90,6 @@ export const financialBookingInput = z.object({
 });
 export const financialBookingPreview = financialBookingInput.extend({
   purchaserSnapshot: z.string(),
-  spendingCategoryId: spendingCategoryShortcode.nullable().default(null),
   categoryOverride: spendingCategoryShortcode.nullable().default(null),
   /** Optional only so completed predecessor receipts keep their exact parsed bytes. */
   effectiveCategory: publicFieldResolutionSchema.optional(),
@@ -146,12 +145,10 @@ export type FinancialConvergenceInput = z.infer<
 
 export const financialSettlementAllocationInput = z.strictObject({
   transactionId: financialTransactionShortcode,
-  priorAllocations: z
-    .array(financialTransactionAllocationInput)
-    .describe(
-      "Echo the current allocations from the transaction read, including confirmsMerchant. This is the expected state for the stale-write guard.",
-    ),
-  allocations: z.array(financialTransactionAllocationInput),
+  priorAllocations: financialTransactionAllocations.describe(
+    "Echo the current allocations from the transaction read, including confirmsMerchant. This is the expected state for the stale-write guard.",
+  ),
+  allocations: financialTransactionAllocations,
   acknowledgeConflicts: z
     .strictObject({ note: z.string().trim().min(1).max(2_000) })
     .optional()

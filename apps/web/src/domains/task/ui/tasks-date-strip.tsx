@@ -2,6 +2,11 @@ import type {
   CalendarItem,
   EntityCalendarSourceKind,
 } from "@cubby/schemas/calendar";
+import {
+  buildFiltersFromManifest,
+  filterGetterFromSearch,
+} from "@cubby/schemas/entity-definitions/list-filters";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -25,10 +30,6 @@ import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialo
 import { RequestedEntityDialog } from "~/entity/editing/requested-entity-dialog";
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
 import { prefetchEntityPreview } from "~/entity/entity-query";
-import {
-  buildFiltersFromManifest,
-  filterGetterFromSearch,
-} from "~/entity/filters";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
@@ -298,9 +299,6 @@ export function TasksDateStrip({
 type DayCounts = { taskCount: number; openTaskCount: number };
 const EMPTY_COUNTS: DayCounts = { taskCount: 0, openTaskCount: 0 };
 
-const plural = (count: number, word: string) =>
-  `${count} ${word}${count === 1 ? "" : "s"}`;
-
 /** What a day holds, in words: the label a reader hears and the hover reads. */
 function countsText(summary: DayCounts | undefined) {
   if (!summary) return "counts loading";
@@ -308,7 +306,7 @@ function countsText(summary: DayCounts | undefined) {
   if (summary.taskCount === 0) return "no tasks";
   return [
     summary.openTaskCount > 0
-      ? plural(summary.openTaskCount, "open task")
+      ? countLabel(summary.openTaskCount, "open task")
       : "no open tasks",
     done > 0 ? `${done} done` : null,
   ]
@@ -354,9 +352,7 @@ function StripDay({
         aria-hidden
         className={cn(
           "text-2xs tracking-wide uppercase",
-          past && !isToday
-            ? "text-muted-foreground/70"
-            : "text-muted-foreground",
+          past ? "text-muted-foreground/70" : "text-muted-foreground",
         )}
       >
         {formatCalendarDay(zoned, "weekdayShort")}
@@ -365,7 +361,7 @@ function StripDay({
         aria-hidden
         className={cn(
           "flex h-5 min-w-5 shrink-0 items-center justify-center rounded-chip px-1 font-medium tabular-nums",
-          past && !isToday && "text-muted-foreground",
+          past && "text-muted-foreground",
           // The fill marks today, as on the Calendar's day cells.
           isToday && "bg-primary font-normal text-primary-foreground",
         )}

@@ -1,18 +1,13 @@
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { type BulkProgressEvent, collectBulkStream } from "~/lib/bulk-progress";
-import { type UnparsedError } from "~/lib/error-utils";
 import { showErrorToast } from "~/ui/primitives/error-details";
 
-interface BulkStreamState<Result> {
+interface BulkStreamState {
   /** Latest `{ done, total }`, or null before the first event. */
   progress: { done: number; total: number } | null;
   running: boolean;
-  error: string | null;
-  /** Final summary, available once the stream completes. */
-  result: Result | null;
 }
 
 interface BulkStreamHandlers<Item, Result> {
@@ -24,9 +19,7 @@ interface BulkStreamHandlers<Item, Result> {
   onDone?: (result: Result) => void;
   /** Success-toast text built from the final summary; return null/"" to skip the toast. */
   successToast?: (result: Result) => string | null;
-  /** Error-toast text; defaults to `getErrorMessage(error)`. */
-  errorToast?: (error: UnparsedError) => string;
-  /** The caller's cancel; aborting it ends the run silently, like `reset`. */
+  /** The caller's cancel; aborting it ends the run silently. */
   signal?: AbortSignal;
 }
 
@@ -42,26 +35,17 @@ interface BulkStreamHandlers<Item, Result> {
  *   onItem, onProgress, successToast,
  * });
  * ```
- * A monotonic run id supersedes and aborts any in-flight stream on restart/reset.
+ * A monotonic run id supersedes and aborts any in-flight stream on restart.
  */
 export function useBulkStream<Item = unknown, Result = unknown>() {
-  const [state, setState] = useState<BulkStreamState<Result>>({
+  const [state, setState] = useState<BulkStreamState>({
     progress: null,
     running: false,
-    error: null,
-    result: null,
   });
   const runIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => () => abortRef.current?.abort(), []);
-
-  const reset = useCallback(() => {
-    runIdRef.current++;
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setState({ progress: null, running: false, error: null, result: null });
-  }, []);
 
   const start = useCallback(
     async (
@@ -74,7 +58,7 @@ export function useBulkStream<Item = unknown, Result = unknown>() {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
-      setState({ progress: null, running: true, error: null, result: null });
+      setState({ progress: null, running: true });
       const signal = handlers.signal
         ? AbortSignal.any([controller.signal, handlers.signal])
         : controller.signal;
@@ -100,7 +84,7 @@ export function useBulkStream<Item = unknown, Result = unknown>() {
             handlers.onItem?.(event.item);
         });
         signal.throwIfAborted();
-        setState((s) => ({ ...s, running: false, result }));
+        setState((s) => ({ ...s, running: false }));
         handlers.onDone?.(result);
         if (signal.aborted) return;
         const msg = handlers.successToast?.(result);
@@ -112,10 +96,8 @@ export function useBulkStream<Item = unknown, Result = unknown>() {
           stopShowingProgress();
           return;
         }
-        const customMessage = handlers.errorToast?.(error);
-        const message = customMessage ?? getErrorMessage(error);
-        setState((s) => ({ ...s, running: false, error: message }));
-        showErrorToast(error, customMessage);
+        setState((s) => ({ ...s, running: false }));
+        showErrorToast(error);
       } finally {
         handlers.signal?.removeEventListener("abort", stopShowingProgress);
         if (abortRef.current === controller) abortRef.current = null;
@@ -124,5 +106,5 @@ export function useBulkStream<Item = unknown, Result = unknown>() {
     [],
   );
 
-  return { ...state, start, reset };
+  return { ...state, start };
 }

@@ -54,11 +54,9 @@ private struct HouseholdPulseSpecimen: View {
             ],
             quietHoursActive: false, quietHoursUntil: nil, updatedAt: date)
         var quiet = loaded
-        quiet.statusTone = .quiet
         quiet.quietHoursActive = true
         quiet.quietHoursUntil = date.addingTimeInterval(60 * 60)
         var needsAttention = loaded
-        needsAttention.statusTone = .warn
         needsAttention.needsYouCount = 3
         needsAttention.caughtUpSentence = "3 items need you · 2 packages arriving"
 

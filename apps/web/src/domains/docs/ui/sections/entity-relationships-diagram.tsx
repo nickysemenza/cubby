@@ -9,6 +9,7 @@ import { entityRoster } from "@cubby/schemas/entity-roster";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { createServerFn } from "@tanstack/react-start";
 
+const DIAGRAM_WIDTH = 960;
 const ROW_HEIGHT = 34;
 const HEADER_HEIGHT = 38;
 
@@ -23,19 +24,14 @@ const readLogicalEdges = createServerFn({ method: "GET" }).handler(async () => {
         label: relation.label,
         target: relation.target,
         cardinality: relation.cardinality,
-        sourceKey: relation.sourceKey,
-        sources: relation.sources.map(({ key }) => ({ key })),
+        provenance: [
+          relation.sourceKey,
+          ...relation.sources.map((source) => source.key),
+        ].join(" + "),
       },
     })),
   );
 });
-
-const provenanceLabel = (
-  relation: Awaited<ReturnType<typeof readLogicalEdges>>[number]["relation"],
-) =>
-  [relation.sourceKey, ...relation.sources.map((source) => source.key)].join(
-    " + ",
-  );
 
 export function EntityRelationshipsDiagram() {
   const { data: LOGICAL_EDGES } = useSuspenseQuery({
@@ -47,10 +43,10 @@ export function EntityRelationshipsDiagram() {
   return (
     /* oxlint-disable-next-line cubby/no-raw-svg-chart -- static docs schema ER diagram */
     <svg
-      viewBox={`0 0 960 ${height}`}
+      viewBox={`0 0 ${DIAGRAM_WIDTH} ${height}`}
       width="100%"
       aria-label="Generated logical entity relationship graph"
-      style={{ maxWidth: "100%", height: "auto" }}
+      style={{ minWidth: DIAGRAM_WIDTH, height: "auto" }}
     >
       <title>Generated Cubby entity relationships</title>
       <text x={16} y={24} fontSize={11} fill="var(--muted-foreground)">
@@ -70,7 +66,7 @@ export function EntityRelationshipsDiagram() {
             <rect
               x={0}
               y={y}
-              width={960}
+              width={DIAGRAM_WIDTH}
               height={ROW_HEIGHT}
               fill={index % 2 === 0 ? "var(--muted)" : "transparent"}
               fillOpacity={0.28}
@@ -79,8 +75,7 @@ export function EntityRelationshipsDiagram() {
               {entityRoster[source].singular}
             </text>
             <text x={220} y={y + 21} fontSize={12} fill="var(--foreground)">
-              {relation.label} · {relation.cardinality} ·{" "}
-              {provenanceLabel(relation)}
+              {relation.label} · {relation.cardinality} · {relation.provenance}
             </text>
             <path
               d={`M 720 ${y + 17} H 774`}

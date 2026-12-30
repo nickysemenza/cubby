@@ -10,10 +10,9 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
  * The operator chooses move, add, or create here; the shared receiving command
  * rechecks the choice against current stock and resolves delivery atomically.
  *
- * Import stays stock-neutral: when the Product already has stock, or a stocked
- * Product (e.g. a photo import) may be the same item, the dialog shows that
- * first and defaults to "Nothing new arrived". Units are added only after an
- * explicit "Additional units arrived" and a typed quantity.
+ * When the selected Product already has stock, show it first and default to
+ * "Nothing new arrived". Units are added after the member chooses "Additional
+ * units arrived" and enters a quantity.
  */
 import {
   locationShortcode,

@@ -114,6 +114,7 @@ package struct CatalogTablesView: View {
 
     package var body: some View {
         let caps = tableCaps
+        let firstVisible = caps.firstIndex { $0 != 0 }
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
             ForEach(Array(tables.enumerated()), id: \.element.id) { index, table in
                 if let cap = caps[index], cap == 0 {
@@ -122,7 +123,7 @@ package struct CatalogTablesView: View {
                     CatalogTableSectionView(
                         table: table,
                         hideHeading: CatalogTableModel.shouldHideHeading(tables: tables, table: table),
-                        showsPhotoSizeToggle: index == 0,
+                        showsPhotoSizeToggle: index == firstVisible,
                         photoSize: photoSizeBinding,
                         usesStackedLayout: usesStackedLayout,
                         rowLimit: caps[index],
@@ -207,11 +208,11 @@ private struct CatalogTableSectionView: View {
         var kept: [CatalogDisplayEntry] = []
         var rowsSeen = 0
         for entry in entries {
+            guard rowsSeen < rowLimit else { break }
             switch entry {
             case .group:
-                if rowsSeen < rowLimit { kept.append(entry) }
+                kept.append(entry)
             case .row:
-                guard rowsSeen < rowLimit else { break }
                 kept.append(entry)
                 rowsSeen += 1
             }
@@ -261,28 +262,10 @@ private struct CatalogTableSectionView: View {
 
     @ViewBuilder
     private func sectionHeader(processed: CatalogProcessedTable) -> some View {
-        let showHeader = !hideHeading || showsPhotoSizeToggle || true
-        if showHeader {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    sectionTitleAndCount(processed: processed)
-                    HStack(spacing: CubbyTokens.Space.sm) {
-                        sortMenu
-                        if showsPhotoSizeToggle {
-                            ChoiceStrip(
-                                "Photo size",
-                                selection: $photoSize,
-                                options: CatalogPhotoSize.allCases.map { ($0, $0.label) }
-                            )
-                            .fixedSize()
-                        }
-                        Spacer(minLength: 0)
-                    }
-                }
-            } else {
-                HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-                    sectionTitleAndCount(processed: processed)
-                    Spacer(minLength: CubbyTokens.Space.xs)
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                sectionTitleAndCount(processed: processed)
+                HStack(spacing: CubbyTokens.Space.sm) {
                     sortMenu
                     if showsPhotoSizeToggle {
                         ChoiceStrip(
@@ -292,6 +275,21 @@ private struct CatalogTableSectionView: View {
                         )
                         .fixedSize()
                     }
+                    Spacer(minLength: 0)
+                }
+            }
+        } else {
+            HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+                sectionTitleAndCount(processed: processed)
+                Spacer(minLength: CubbyTokens.Space.xs)
+                sortMenu
+                if showsPhotoSizeToggle {
+                    ChoiceStrip(
+                        "Photo size",
+                        selection: $photoSize,
+                        options: CatalogPhotoSize.allCases.map { ($0, $0.label) }
+                    )
+                    .fixedSize()
                 }
             }
         }

@@ -1,8 +1,5 @@
 import { createCimdClientDiscovery } from "@better-auth/cimd";
-import type {
-  ClientDiscovery,
-  ClientMetadataResourceFetch,
-} from "@better-auth/oauth-provider";
+import type { ClientDiscovery } from "@better-auth/oauth-provider";
 
 import { createCimdResourceFetcher } from "./cimd-fetch";
 
@@ -19,12 +16,8 @@ import { createCimdResourceFetcher } from "./cimd-fetch";
  * `mcp-2026-07-28` validation, DB caching, and `client_id_metadata_document_supported`
  * authorization-server metadata advertisement.
  */
-export function createWorkersCimdClientDiscovery(options?: {
-  fetchClientMetadataResource?: ClientMetadataResourceFetch;
-}): ClientDiscovery {
-  const fetchClientMetadataResource =
-    options?.fetchClientMetadataResource ?? createCimdResourceFetcher();
-
+export function createWorkersCimdClientDiscovery(): ClientDiscovery {
+  const fetchClientMetadataResource = createCimdResourceFetcher();
   const buildDiscovery = () =>
     createCimdClientDiscovery({
       fetchClientMetadataResource,
@@ -35,12 +28,7 @@ export function createWorkersCimdClientDiscovery(options?: {
   const descriptor = buildDiscovery();
 
   return {
-    id: descriptor.id,
-    matches: descriptor.matches,
-    fetchClientMetadataResource: descriptor.fetchClientMetadataResource,
-    isCrossOriginJwksUriAllowed: descriptor.isCrossOriginJwksUriAllowed,
-    jwksStaleIfError: descriptor.jwksStaleIfError,
-    discoveryMetadata: descriptor.discoveryMetadata,
+    ...descriptor,
     resolve: (ctx, clientId, existing) =>
       buildDiscovery().resolve(ctx, clientId, existing),
   };

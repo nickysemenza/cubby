@@ -5,7 +5,7 @@ import {
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { parseEntityRef, type RunId } from "@cubby/schemas/identifiers";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
-import { and, count, desc, eq, inArray, max, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, max, sql } from "drizzle-orm";
 
 import type { RunDetailStep } from "~/contracts/run-detail.contract";
 import type { Database } from "~/server/db/database";
@@ -18,7 +18,6 @@ const RECORD_LIMIT = 25;
 export async function runResultsBlocks(
   db: Database,
   runId: RunId,
-  _code: string,
   steps: readonly Pick<
     RunDetailStep,
     "key" | "label" | "done" | "skipped" | "failed"
@@ -52,29 +51,36 @@ export async function runResultsBlocks(
     )
     .groupBy(auditLog.entityKind, auditLog.entityId)
     .as("changed");
-  const [rows, [totals]] = await Promise.all([
-    connection
-      .select()
-      .from(changed)
-      .orderBy(desc(changed.at), changed.entity, changed.id)
-      .limit(RECORD_LIMIT),
-    connection
-      .select({
-        records: count(),
-        created:
-          sql<number>`count(*) filter (where ${changed.created})`.mapWith(
-            Number,
-          ),
-        edited: sql<number>`count(*) filter (where ${changed.edited})`.mapWith(
+  const rows = await connection
+    .select({
+      entity: changed.entity,
+      id: changed.id,
+      created: changed.created,
+      edited: changed.edited,
+      deleted: changed.deleted,
+      totalRecords: sql<number>`count(*) OVER()`.mapWith(Number),
+      totalCreated:
+        sql<number>`count(*) FILTER (WHERE ${changed.created}) OVER()`.mapWith(
           Number,
         ),
-        deleted:
-          sql<number>`count(*) filter (where ${changed.deleted})`.mapWith(
-            Number,
-          ),
-      })
-      .from(changed),
-  ]);
+      totalEdited:
+        sql<number>`count(*) FILTER (WHERE ${changed.edited}) OVER()`.mapWith(
+          Number,
+        ),
+      totalDeleted:
+        sql<number>`count(*) FILTER (WHERE ${changed.deleted}) OVER()`.mapWith(
+          Number,
+        ),
+    })
+    .from(changed)
+    .orderBy(desc(changed.at), changed.entity, changed.id)
+    .limit(RECORD_LIMIT);
+  const totals = rows[0] ?? {
+    totalRecords: 0,
+    totalCreated: 0,
+    totalEdited: 0,
+    totalDeleted: 0,
+  };
   const figure = (
     label: string,
     value: number,
@@ -90,16 +96,16 @@ export async function runResultsBlocks(
       kind: "stats",
       title: "Changed by this Run",
       figures: [
-        figure("Records", totals?.records ?? 0, "records"),
-        figure("Created", totals?.created ?? 0, "created"),
-        figure("Edited", totals?.edited ?? 0, "update"),
-        figure("Deleted", totals?.deleted ?? 0, "delete"),
+        figure("Records", totals.totalRecords, "records"),
+        figure("Created", totals.totalCreated, "created"),
+        figure("Edited", totals.totalEdited, "update"),
+        figure("Deleted", totals.totalDeleted, "delete"),
       ],
     },
     {
       kind: "records",
       title: "Records changed",
-      totalCount: totals?.records ?? 0,
+      totalCount: totals.totalRecords,
       empty:
         "No record changes are attributed to this Run. Published Suggestions and processed inputs appear separately.",
       rows: rows.map((row) => {
@@ -118,7 +124,7 @@ export async function runResultsBlocks(
       }),
     },
   ];
-  if ((totals?.records ?? 0) > 0)
+  if (totals.totalRecords > 0)
     blocks.push({
       kind: "note",
       text: "Each record is counted once per action, even if changed repeatedly. A record can be both created and edited. Changes contains the full history and field differences.",

@@ -199,9 +199,14 @@ struct NativeCodecTests {
         let present: JSONValue = ["command": .null, "commands": [], "remotePaused": false]
         let output: PullCompanionImageProcessingOutput = try present.decoded()
         #expect(output.command == nil)
-        #expect(throws: DecodingError.self) {
-            let _: PullCompanionImageProcessingOutput = try JSONValue.object(["remotePaused": false])
-                .decoded()
+        do {
+            let _: PullCompanionImageProcessingOutput = try JSONValue.object([
+                "commands": [], "remotePaused": false,
+            ])
+            .decoded()
+            Issue.record("Expected DecodingError.keyNotFound for missing command")
+        } catch DecodingError.keyNotFound(let key, _) {
+            #expect(key.stringValue == "command")
         }
     }
 
@@ -291,10 +296,7 @@ struct NativeCodecTests {
 
     @Test func numericLiteralArraysRetainKnownAndFutureValues() throws {
         let values: [EntityGraphExploreInputDepth] = try JSONValue.array([1, 2, 4, 99]).decoded()
-        #expect(values[0] == ._1)
-        #expect(values[1] == ._2)
-        #expect(values[2] == ._4)
-        #expect(values[3] == .unrecognized(99))
+        #expect(values == [._1, ._2, ._4, .unrecognized(99)])
         #expect(try JSONValue(encoding: values) == .array([1, 2, 4, 99]))
     }
 
@@ -308,11 +310,11 @@ struct NativeCodecTests {
         let transcoder = LenientISO8601DateTranscoder()
         let fractional = try transcoder.decode("2026-01-01T00:00:00.000Z")
         #expect(try transcoder.decode("2026-01-01T00:00:00Z") == fractional)
-        #expect(try transcoder.encode(fractional) == "2026-01-01T00:00:00.000Z")
+        #expect(transcoder.encode(fractional) == "2026-01-01T00:00:00.000Z")
         for milliseconds in ["001", "010", "123", "280", "283", "999"] {
             let revision = "2026-10-24T05:34:23.\(milliseconds)Z"
             let decoded = try transcoder.decode(revision)
-            #expect(try transcoder.encode(decoded) == revision)
+            #expect(transcoder.encode(decoded) == revision)
             #expect(try JSONValue(encoding: decoded) == .string(revision))
         }
     }

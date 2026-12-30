@@ -668,7 +668,6 @@ describe("operation call", () => {
   it("aborts automatic replay and preserves user A's uncertain attempt if the active actor changes mid-flight", async () => {
     const storage = createMemoryStorage();
     vi.stubGlobal("window", { localStorage: storage });
-    vi.stubGlobal("localStorage", storage);
     setMutationAttemptActorScope("user-alpha");
 
     const seenActorHeaders: (string | null)[] = [];
@@ -779,7 +778,6 @@ describe("operation call", () => {
       },
     };
     vi.stubGlobal("window", { localStorage: storage });
-    vi.stubGlobal("localStorage", storage);
     vi.stubGlobal("navigator", { locks: mockLocks });
     setMutationAttemptActorScope("user-alpha");
 
@@ -997,7 +995,6 @@ describe("operation call", () => {
       },
     };
     vi.stubGlobal("window", { localStorage: storage });
-    vi.stubGlobal("localStorage", storage);
     vi.stubGlobal("navigator", { locks: mockLocks });
     setMutationAttemptActorScope("user-alpha");
 

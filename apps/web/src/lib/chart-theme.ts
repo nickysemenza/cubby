@@ -2,7 +2,6 @@ import type { PlotSeriesOut } from "@cubby/schemas/plot";
 import { useContext, useMemo, useSyncExternalStore } from "react";
 
 import { ColorSchemeOverrideContext } from "~/lib/hooks/use-appearance";
-import { formatCompactCurrency } from "~/lib/number-format";
 
 /**
  * How a series is drawn when it is not settled fact: `hatch` for projected,
@@ -170,14 +169,21 @@ function resolveColorUncached(cssColor: string, scheme: ChartScheme): string {
   if (el && typeof window !== "undefined") {
     el.style.color = "";
     el.style.color = trimmed;
-    const computed = window.getComputedStyle(el).color?.trim();
-    if (computed && computed !== "") {
+    const computed = window.getComputedStyle(el).color.trim();
+    if (computed) {
       if (SRGB_RE.test(computed)) return computed;
       const ctx = getProbeCanvasCtx();
       if (ctx) {
         ctx.clearRect(0, 0, 1, 1);
-        ctx.fillStyle = "rgba(0, 0, 0, 0)";
+        ctx.fillStyle = "#000000";
         ctx.fillStyle = computed;
+        if (ctx.fillStyle === "#000000") {
+          // A rejected assignment leaves fillStyle unchanged.
+          ctx.fillStyle = "#ffffff";
+          ctx.fillStyle = computed;
+          if (ctx.fillStyle === "#ffffff")
+            return FALLBACK_COLORS[trimmed] ?? trimmed;
+        }
         ctx.fillRect(0, 0, 1, 1);
         const data = ctx.getImageData(0, 0, 1, 1).data;
         const r = data[0] ?? 0;
@@ -185,10 +191,9 @@ function resolveColorUncached(cssColor: string, scheme: ChartScheme): string {
         const b = data[2] ?? 0;
         const a = data[3] ?? 255;
         if (a === 255) return `rgb(${r}, ${g}, ${b})`;
-        if (a > 0) {
-          // oxlint-disable-next-line cubby/no-raw-to-fixed -- CSS rgba() alpha channel serialization
-          return `rgba(${r}, ${g}, ${b}, ${Number((a / 255).toFixed(3))})`;
-        }
+        if (a === 0) return "transparent";
+        // oxlint-disable-next-line cubby/no-raw-to-fixed -- CSS rgba() alpha channel serialization
+        return `rgba(${r}, ${g}, ${b}, ${Number((a / 255).toFixed(3))})`;
       }
     }
   }
@@ -313,12 +318,6 @@ export function useChartTokens(): ChartTokens {
 }
 
 /**
- * Resolve a plot series' semantic role, palette rank, and domain tone into one
- * concrete Orchard color plus optional Sunroom pattern. The wire carries
- * meaning (`role`, `rank`, `semanticTone`) and never CSS; every web chart maps
- * it here so Explore and the domain hubs draw a series identically.
- */
-/**
  * Canonical sleep-stage palette shared between stacked sleep-stage bars
  * (`resolvePlotSeriesStyle`) and the sleep mix `WaffleChart`.
  */
@@ -330,6 +329,12 @@ export const SLEEP_STAGE_COLORS = {
   asleepUnspecified: "color-mix(in oklab, var(--chart-6) 50%, var(--card))",
 } as const satisfies Record<string, string>;
 
+/**
+ * Resolve a plot series' semantic role, palette rank, and domain tone into one
+ * concrete Orchard color plus optional Sunroom pattern. The wire carries
+ * meaning (`role`, `rank`, `semanticTone`) and never CSS; every web chart maps
+ * it here so Explore and the domain hubs draw a series identically.
+ */
 export function resolvePlotSeriesStyle(
   series: Pick<PlotSeriesOut, "role" | "rank" | "semanticTone">,
   tokens: ChartTokens,
@@ -393,12 +398,7 @@ export function resolvePlotSeriesStyle(
  * ECharts `decal` config mirroring `ChartSwatch`'s diagonal hatch and dot
  * patterns for projected, committed, or unreconciled data.
  */
-function echartsDecal(
-  pattern: SunroomPattern,
-  strokeColor: string,
-  tokens: ChartTokens,
-) {
-  const color = tokens.resolveColor(strokeColor);
+function echartsDecal(pattern: SunroomPattern, color: string) {
   if (pattern === "hatch") {
     return {
       symbol: "rect",
@@ -443,7 +443,7 @@ export function patternedItemStyle(
     color: tokens.card,
     borderColor: resolved,
     borderWidth: 1,
-    decal: echartsDecal(pattern, resolved, tokens),
+    decal: echartsDecal(pattern, resolved),
   };
 }
 
@@ -559,10 +559,6 @@ export function axisTooltip(
   };
 }
 
-export function formatCurrencyAxisTick(value: number): string {
-  return formatCompactCurrency(value);
-}
-
 /** Escape plain text before embedding inside an ECharts HTML tooltip formatter. */
 export function escapeTooltipHtml(value: string): string {
   return value
@@ -629,17 +625,12 @@ export function seriesTooltipHtml(
 // `ChartTokens`; charts compose them instead of restating chrome inline.
 // ---------------------------------------------------------------------------
 
-/** True when finite values sit on both sides of zero (or touch it from below). */
+/** True when the data includes any finite value below zero. */
 export function crossesZero(values: Iterable<number | null | undefined>) {
-  let negative = false;
-  let positive = false;
   for (const value of values) {
-    if (value == null || !Number.isFinite(value)) continue;
-    if (value < 0) negative = true;
-    else if (value > 0) positive = true;
-    if (negative && positive) return true;
+    if (value != null && Number.isFinite(value) && value < 0) return true;
   }
-  return negative;
+  return false;
 }
 
 /**
@@ -727,7 +718,7 @@ export function bandSeries({
 function horizonFill(tokens: ChartTokens) {
   const color = tokens.mutedForeground;
   if (typeof document === "undefined" || !getProbeCanvasCtx()) return color;
-  const hatch = echartsDecal("hatch", color, tokens);
+  const hatch = echartsDecal("hatch", color);
   const [ink = 2, gap = 3] = hatch.dashArrayY;
   const image = document.createElement("canvas");
   image.width = image.height = ink + gap;
@@ -890,7 +881,6 @@ export function splitPartialLineSeries<S extends Record<string, unknown>>(
       connectNulls: false,
       lineStyle: { ...baseSeries.lineStyle, type: PARTIAL_LINE_DASH },
       areaStyle: undefined,
-      endLabel: baseSeries.endLabel,
     },
   ];
   if (partialIndex === 0) return series;

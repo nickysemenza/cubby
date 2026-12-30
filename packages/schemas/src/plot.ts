@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { epochDayOf } from "./values/calendar-layout/days";
 
 import { entitySchema, type Entity } from "./entity-core";
 import { ENTITY_ANALYTICS_MEASURES } from "./generated/entity-analytics-measures.gen";
@@ -69,6 +70,7 @@ import {
   type PlotSemanticTone,
   type PlotSourceId,
   type PlotUnit,
+  validatePlotDateOrder,
 } from "./plot-primitives";
 
 export const ENTITY_ANALYTICS_MEASURE_BY_ID: ReadonlyMap<
@@ -345,29 +347,17 @@ export const plotSeriesRequestSchema = z.object({
 });
 export type PlotSeriesRequest = z.infer<typeof plotSeriesRequestSchema>;
 
-function calendarDaysBetween(from: string, to: string): number {
-  const [fy, fm, fd] = from.split("-").map(Number);
-  const [ty, tm, td] = to.split("-").map(Number);
-  return Math.round(
-    (Date.UTC(ty!, tm! - 1, td) - Date.UTC(fy!, fm! - 1, fd)) / 86_400_000,
-  );
-}
-
-const MAX_PLOT_SPAN_DAYS = 7305;
+export const MAX_PLOT_SPAN_DAYS = 7305;
 
 function validatePlotDateRange(
   input: { dateFrom: string; dateTo: string },
   ctx: z.RefinementCtx,
 ) {
-  if (input.dateFrom > input.dateTo) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["dateTo"],
-      message: "dateTo must be on or after dateFrom",
-    });
-    return;
-  }
-  if (calendarDaysBetween(input.dateFrom, input.dateTo) > MAX_PLOT_SPAN_DAYS) {
+  if (!validatePlotDateOrder(input, ctx)) return;
+  if (
+    epochDayOf(input.dateTo) - epochDayOf(input.dateFrom) >
+    MAX_PLOT_SPAN_DAYS
+  ) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ["dateTo"],
@@ -508,21 +498,17 @@ export const plotBucketSchema = z.object({
 });
 export type PlotBucket = z.infer<typeof plotBucketSchema>;
 
+const spendingSparklineDimensions = [
+  "spendingCategory",
+  "vendor",
+  "project",
+  "beneficiary",
+  "funder",
+] as const;
+
 const plotSparklineMetrics = {
-  "expense.spending_net": [
-    "spendingCategory",
-    "vendor",
-    "project",
-    "beneficiary",
-    "funder",
-  ],
-  "expense.spending_gross": [
-    "spendingCategory",
-    "vendor",
-    "project",
-    "beneficiary",
-    "funder",
-  ],
+  "expense.spending_net": spendingSparklineDimensions,
+  "expense.spending_gross": spendingSparklineDimensions,
   "purchase.count": ["vendor"],
   "financialTransaction.count": ["accountId"],
   "run.count": ["purpose"],
@@ -531,14 +517,11 @@ const plotSparklineMetrics = {
 
 export const plotSparklinesInputSchema = z
   .object({
-    metric: z.enum([
-      "expense.spending_net",
-      "expense.spending_gross",
-      "purchase.count",
-      "financialTransaction.count",
-      "run.count",
-      "email.count",
-    ]),
+    metric: z.enum(
+      Object.keys(
+        plotSparklineMetrics,
+      ) as (keyof typeof plotSparklineMetrics)[],
+    ),
     dimension: plotGroupBySchema.extract([
       "spendingCategory",
       "vendor",
@@ -645,13 +628,9 @@ const plotSeriesMetaSchema = z
     suggestedCents: z.number().int().optional(),
     /** True when `compareTotal` includes such suggestions. Absent otherwise. */
     compareSuggested: z.boolean().optional(),
-    sampleCount: plotSeriesMetaBaseFields.sampleCount,
-    sampleCounts: plotSeriesMetaBaseFields.sampleCounts,
-    eligibleCounts: plotSeriesMetaBaseFields.eligibleCounts,
+    ...plotSeriesMetaBaseFields,
     /** Compact per-bucket 31-bit day-of-bucket coverage bitmask (week/month grain only). */
     dayMasks: z.array(z.number().int().min(0).max(0x7fffffff)).optional(),
-    exclusions: plotSeriesMetaBaseFields.exclusions,
-    quality: plotSeriesMetaBaseFields.quality,
     positiveShareDenominatorCents: z.number().int().nonnegative().optional(),
   })
   .optional();
@@ -1280,11 +1259,12 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
   preset({
     id: "finance-grocery-vs-meals",
     title: "Spending vs meals logged",
-    subtitle: "Cross-domain dual-axis comparison",
+    subtitle: "Weekly spending and meal counts on a shared timeline",
     domain: "finance",
     featured: true,
     defaultDays: 180,
     granularity: "week",
+    layout: "lanes",
     series: [["expense.spending_net"], ["meal.count"]],
   }),
   preset({

@@ -19,8 +19,6 @@ export interface CategoryCellMetric {
   unpricedCount: number;
   /** The part of `netCents` whose category is only an AI suggestion. */
   suggestedCents?: number;
-  /** Expenses whose leaf ProductCategory's configured SPC matches the booked column. */
-  matchedCount: number;
   /** Expenses whose leaf ProductCategory has a configured SPC that differs from the booked column. */
   divergedCount: number;
   /** Expenses whose leaf ProductCategory has no configured SPC (unmapped/blocked). */
@@ -41,7 +39,6 @@ function addMetric(
       existing.suggestedCents,
       delta.suggestedCents,
     );
-    existing.matchedCount += delta.matchedCount;
     existing.divergedCount += delta.divergedCount;
     existing.unmappedCount += delta.unmappedCount;
   } else {
@@ -80,19 +77,13 @@ const suggestedCentsOf = ({ current }: AnalyzeCellLike) =>
     : Math.round(current.suggestedNet * 100);
 
 interface RollupProductNode {
-  id: string;
   parentId?: string | null;
   effectiveSpendingCategoryId: string | null;
 }
 
-interface RollupSpendingNode {
-  id: string;
-  parentId?: string | null;
-}
-
 export function rollupCategoryMatrixCells(input: {
   products: ReadonlyMap<string, RollupProductNode>;
-  spendings: ReadonlyMap<string, RollupSpendingNode>;
+  spendings: Pick<ReadonlySet<string>, "has">;
   cells: readonly AnalyzeCellLike[];
   isSpendingDescendant: (
     id: string | null | undefined,
@@ -134,7 +125,6 @@ export function rollupCategoryMatrixCells(input: {
       count: cell.current.count,
       unpricedCount: cell.current.unpricedCount,
       suggestedCents: suggestedCentsOf(cell),
-      matchedCount: isLeafMatch ? cell.current.count : 0,
       divergedCount: !isLeafMatch && leafEffSpcId ? cell.current.count : 0,
       unmappedCount: !leafEffSpcId ? cell.current.count : 0,
     };
@@ -176,7 +166,6 @@ function rollupSpendingSubtreeMetrics(
       count: cell.current.count,
       unpricedCount: cell.current.unpricedCount,
       suggestedCents: suggestedCentsOf(cell),
-      matchedCount: 0,
       divergedCount: 0,
       unmappedCount: 0,
     };
@@ -319,7 +308,6 @@ export function useCategoryWorkspaceData() {
       productRows.map((row) => [
         row.id,
         {
-          id: row.id,
           parentId: row.parentId ?? null,
           effectiveSpendingCategoryId:
             row.spendingCategoryMapping?.category?.id ?? null,
@@ -368,14 +356,8 @@ export function useCategoryWorkspaceData() {
       );
 
     /** Direct or descendant spend landed in a different SPC than its configured mapping. */
-    const hasSpendDivergence = (catId: string): boolean => {
-      const splits = splitsByProduct.get(catId);
-      if (!splits) return false;
-      for (const metric of splits.values()) {
-        if (metric.divergedCount > 0) return true;
-      }
-      return false;
-    };
+    const hasSpendDivergence = (catId: string): boolean =>
+      (productSubtreeMetrics.get(catId)?.divergedCount ?? 0) > 0;
 
     const hasProductGap = (cat: ProductCategoryRow): boolean => {
       if (cat.groupOnly) return false;
@@ -391,14 +373,12 @@ export function useCategoryWorkspaceData() {
     };
 
     const activeLeafSpendingIds = new Set<string>();
-    for (const splits of splitsByProduct.values()) {
-      for (const [colKey, metric] of splits.entries()) {
-        if (
-          colKey !== UNCATEGORIZED_SPENDING_KEY &&
-          (metric.netCents !== 0 || metric.count !== 0)
-        ) {
-          activeLeafSpendingIds.add(colKey);
-        }
+    for (const [colKey, metric] of spendingColumnTotals) {
+      if (
+        colKey !== UNCATEGORIZED_SPENDING_KEY &&
+        (metric.netCents !== 0 || metric.count !== 0)
+      ) {
+        activeLeafSpendingIds.add(colKey);
       }
     }
     const hasUncategorizedMatrixSpend =

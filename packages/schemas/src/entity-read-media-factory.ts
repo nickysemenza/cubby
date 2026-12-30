@@ -31,7 +31,6 @@ export function createEntityReadMedia<ImageFields extends z.ZodRawShape>(
     attachments: entityAttachmentList,
     /** Records above this one, from a declared `hero.breadcrumb` field. */
     breadcrumb: detailBreadcrumbSchema.optional(),
-    /** Where facts about this record were seen, newest first. */
   });
 
   const entityReadObject = (schema: z.ZodType) => {

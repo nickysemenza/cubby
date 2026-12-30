@@ -44,7 +44,7 @@ const valuationSummary: ListRenderer<"location"> = (helper) =>
           cell: (info) => (
             <InventoryValuationSummary
               valuation={info.row.original.fields.valuation}
-              variant="compact"
+              directValue={info.getValue()}
             />
           ),
           meta: {

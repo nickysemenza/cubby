@@ -54,12 +54,7 @@ export function ProductWishlistToggle({ productId }: { productId: string }) {
     .sort((a, b) => {
       if (a.kind !== b.kind) return a.kind === "member" ? -1 : 1;
       return a.name.localeCompare(b.name);
-    })
-    .map((party) => ({
-      id: party.id,
-      name: party.name,
-      kind: party.kind,
-    }));
+    });
 
   const itemsQuery = useQuery({
     ...entityListFor("wishlistItem").queryOptions({
@@ -159,6 +154,7 @@ export function ProductWishlistToggle({ productId }: { productId: string }) {
               <button
                 key={party.id}
                 type="button"
+                aria-pressed={Boolean(saved)}
                 disabled={pendingPartyId !== null || itemsQuery.isFetching}
                 onClick={() => {
                   void toggleParty(party);

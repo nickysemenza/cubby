@@ -52,24 +52,40 @@ describe("provenEmailSettlement", () => {
     return { party, vendor, card };
   }
 
+  const otherPurchaseFor = (
+    world: Awaited<ReturnType<typeof seedWorld>>,
+    date: string,
+    statedTotal: bigint,
+    orderId?: string,
+  ) =>
+    createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: world.vendor.id,
+        purchaserOverrideId: world.party.id,
+        date,
+        statedTotal,
+        ...(orderId !== undefined && { orderId }),
+      },
+      ctx.actor,
+    );
+
   async function importEmailOrder(
     world: Awaited<ReturnType<typeof seedWorld>>,
     input: {
-      key?: string;
-      messageId?: string;
       checksum?: string;
       orderId?: string;
       orderedAt?: string;
-      total?: number;
     } = {},
   ) {
     const orderId = input.orderId ?? "SYN-ORDER-1001";
     const orderedAt = input.orderedAt ?? "2026-09-10T12:00:00.000Z";
-    const total = input.total ?? 48.5;
+    const total = 48.5;
     const mail = await retainedMailFixture(ctx.db, {
       ledgerPartyId: world.party.id,
       vendorId: world.vendor.id,
-      messageId: input.messageId ?? `synthetic-mail-${orderId.toLowerCase()}`,
+      messageId: `synthetic-mail-${orderId.toLowerCase()}`,
       orderKeys: [orderId],
       checksum: input.checksum ?? "a".repeat(64),
       receivedAt: new Date(orderedAt),
@@ -77,7 +93,7 @@ describe("provenEmailSettlement", () => {
       bodyText: `Synthetic order ${orderId} total $${total.toFixed(2)}`,
     });
     const { committed } = await memberImport(ctx.db, ctx.actor, {
-      key: input.key ?? `synthetic-import-${orderId.toLowerCase()}`,
+      key: `synthetic-import-${orderId.toLowerCase()}`,
       defaultTrade: "other",
       orders: [
         {
@@ -299,16 +315,10 @@ describe("provenEmailSettlement", () => {
     const world = await seedWorld();
     const { mail, amountMinor } = await importEmailOrder(world);
     const charge = await seedCardCharge(world, { amountMinor });
-    const unrelatedPurchase = await createPurchaseEventRecord(
-      ctx.db,
-      "purchase",
-      {
-        vendorId: world.vendor.id,
-        date: "2026-09-11",
-        statedTotal: amountMinor,
-        purchaserOverrideId: world.party.id,
-      },
-      ctx.actor,
+    const unrelatedPurchase = await otherPurchaseFor(
+      world,
+      "2026-09-11",
+      amountMinor,
     );
     await commitSettlementAllocations(
       ctx.db,
@@ -337,17 +347,7 @@ describe("provenEmailSettlement", () => {
     const { mail, acceptedPurchase, amountMinor } =
       await importEmailOrder(world);
     const charge = await seedCardCharge(world, { amountMinor });
-    const otherPurchase = await createPurchaseEventRecord(
-      ctx.db,
-      "purchase",
-      {
-        vendorId: world.vendor.id,
-        date: "2026-09-11",
-        statedTotal: 1850n,
-        purchaserOverrideId: world.party.id,
-      },
-      ctx.actor,
-    );
+    const otherPurchase = await otherPurchaseFor(world, "2026-09-11", 1850n);
     await commitSettlementAllocations(
       ctx.db,
       [
@@ -386,18 +386,7 @@ describe("provenEmailSettlement", () => {
       eq(purchase.id, acceptedPurchase.id),
       ctx.actor,
     );
-    await createPurchaseEventRecord(
-      ctx.db,
-      "purchase",
-      {
-        vendorId: world.vendor.id,
-        date: "2026-09-10",
-        orderId: "SYN-ORDER-1001",
-        statedTotal: amountMinor,
-        purchaserOverrideId: world.party.id,
-      },
-      ctx.actor,
-    );
+    await otherPurchaseFor(world, "2026-09-10", amountMinor, "SYN-ORDER-1001");
     const charge = await seedCardCharge(world, { amountMinor });
 
     expect(
@@ -473,12 +462,9 @@ describe("provenEmailSettlement", () => {
     const world = await seedWorld();
     const { mail, amountMinor } = await importEmailOrder(world);
     await importEmailOrder(world, {
-      key: "synthetic-import-rival",
-      messageId: "synthetic-rival-order-mail",
       checksum: "b".repeat(64),
       orderId: "SYN-ORDER-1002",
       orderedAt: "2026-09-10T16:00:00.000Z",
-      total: 48.5,
     });
     const charge = await seedCardCharge(world, { amountMinor });
 
@@ -511,16 +497,10 @@ describe("provenEmailSettlement", () => {
       const world = await seedWorld();
       const { mail, observation, amountMinor } = await importEmailOrder(world);
       const charge = await seedCardCharge(world, { amountMinor });
-      const otherPurchase = await createPurchaseEventRecord(
-        ctx.db,
-        "purchase",
-        {
-          vendorId: world.vendor.id,
-          date: "2026-09-10",
-          statedTotal: amountMinor,
-          purchaserOverrideId: world.party.id,
-        },
-        ctx.actor,
+      const otherPurchase = await otherPurchaseFor(
+        world,
+        "2026-09-10",
+        amountMinor,
       );
       await appendDecisionFixtures(ctx.db, ctx.actor, [
         {

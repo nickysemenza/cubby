@@ -292,7 +292,9 @@ export async function readPurchaseStates(
   const linesById = new Map<string, (typeof lines)[number][]>();
   for (const line of lines) {
     const id = line.purchaseId as string;
-    linesById.set(id, [...(linesById.get(id) ?? []), line]);
+    const bucket = linesById.get(id);
+    if (bucket) bucket.push(line);
+    else linesById.set(id, [line]);
   }
   const heldIds = new Set(held.map((row) => row.purchaseId as string));
   const checksById = new Map(snapshots.map((row) => [row.entityId, row]));

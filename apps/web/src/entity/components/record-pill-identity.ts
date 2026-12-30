@@ -20,8 +20,7 @@ const factValue = z
 const text = z.string().nullish().catch(null);
 
 /** A row a reference came from: plain values or canonical field envelopes. */
-export type ReferenceRecord = z.infer<typeof referenceRecord>;
-const referenceRecord = z.looseObject({});
+export type ReferenceRecord = Record<string, unknown>;
 
 /** The mono prefix a mixed list shows: "EXP" for `EXP-`. */
 export const recordTypeCode = (entity: Entity): string | null =>
@@ -72,7 +71,9 @@ export function titleWithoutQualifier(
 ): string {
   if (!qualifier) return title;
   if (!title.toLowerCase().startsWith(qualifier.toLowerCase())) return title;
-  const rest = title.slice(qualifier.length).replace(/^[\s:,·–—-]+/, "");
+  const suffix = title.slice(qualifier.length);
+  if (!/^[\s:,·–—-]/.test(suffix)) return title;
+  const rest = suffix.replace(/^[\s:,·–—-]+/, "");
   if (!rest) return title;
   return rest.charAt(0).toUpperCase() + rest.slice(1);
 }

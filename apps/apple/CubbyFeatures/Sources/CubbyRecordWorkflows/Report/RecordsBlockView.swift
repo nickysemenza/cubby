@@ -139,9 +139,9 @@ struct RecordRowView: View {
         }
     }
 
-    /// The row's other targets, ahead of nothing else: a long press never navigates.
+    /// The row's context menu.
     @ViewBuilder private func menu(
-        _ links: RecordRowLinks, leading: (command: ReportCommand, symbol: CubbyIcon)? = nil
+        _ links: RecordRowLinks, leading: (command: ReportCommand, symbol: CubbyIcon)?
     ) -> some View {
         if let leading, let model {
             Button(leading.command.label, systemImage: leading.symbol.systemName) {
@@ -607,7 +607,7 @@ struct RecordsBlockView: View {
             if records.rows.isEmpty {
                 CubbyEmptyState(records.empty.isEmpty ? "No items" : records.empty, style: .inline)
             }
-            if records.filmstrip { captureFilmstrip }
+            if records.filmstrip && !records.rows.isEmpty { captureFilmstrip }
             ForEach(records.filmstrip ? [] : visibleRows) { row in
                 if records.timeline {
                     HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
@@ -828,9 +828,7 @@ package enum LocalWallTimeFormatter {
         currentYear: Int? = nil
     ) -> String {
         let resolvedYear = currentYear ?? Int(HouseholdDay.string(for: .now).prefix(4)) ?? 0
-        let trimmed = String(
-            value.drop(while: \.isWhitespace).reversed().drop(while: \.isWhitespace).reversed()
-        )
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let zoneSuffix = timezone ?? "local"
         let parts = trimmed.split(maxSplits: 1) { $0 == "T" || $0 == " " }
         guard let datePart = parts.first else { return "\(trimmed) · \(zoneSuffix)" }

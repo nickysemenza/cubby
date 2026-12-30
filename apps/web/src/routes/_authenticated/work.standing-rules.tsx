@@ -13,16 +13,14 @@ export const Route = createFileRoute("/_authenticated/work/standing-rules")({
   }),
   loaderDeps: ({ search }) => ({ domain: search.domain }),
   loader: ({ context, deps }) => {
-    void Promise.allSettled([
-      context.queryClient.prefetchQuery(
-        standingRules.list.queryOptions(
-          deps.domain ? { domain: deps.domain } : {},
-        ),
+    void context.queryClient.prefetchQuery(
+      standingRules.list.queryOptions(
+        deps.domain ? { domain: deps.domain } : {},
       ),
-      context.queryClient.prefetchQuery(
-        workQueue.standingRules.queryOptions({}),
-      ),
-    ]);
+    );
+    void context.queryClient.prefetchQuery(
+      workQueue.standingRules.queryOptions({}),
+    );
   },
   head: () => ({ meta: [{ title: pageTitle("Standing rules") }] }),
   component: StandingRulesPage,

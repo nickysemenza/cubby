@@ -30,12 +30,7 @@ export function useChunkedRecordQuery<
   const idChunks = useMemo(() => chunk(sortedIds, ID_CHUNK_SIZE), [sortedIds]);
 
   return useQueries({
-    queries: idChunks.map((chunkIds) => {
-      const options = queryOptions(chunkIds);
-      return options.enabled === undefined
-        ? { ...options, enabled: chunkIds.length > 0 }
-        : options;
-    }),
+    queries: idChunks.map(queryOptions),
     combine: (results): TRecord => {
       if (results.every((result) => !result.data)) {
         return empty;

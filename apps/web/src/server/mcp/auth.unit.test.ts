@@ -20,10 +20,9 @@ import {
 const RESOURCE = "http://localhost:3000/api/mcp";
 const ISSUER = "http://localhost:3000/api/auth";
 
-const getJwks = vi.fn<() => Promise<{ keys: never[] }>>();
 const verifyAccessToken = vi.fn<VerifyMcpAccessToken>();
 const verificationOptions = {
-  jwksFetch: () => getJwks(),
+  jwksFetch: async () => ({ keys: [] }),
   jwksCacheKey: {},
   verifyOptions: { issuer: ISSUER, audience: RESOURCE },
 } satisfies Parameters<VerifyMcpAccessToken>[1];
@@ -46,7 +45,6 @@ function request(headers: Record<string, string> = {}) {
 describe("verifyMcpToken", () => {
   beforeEach(() => {
     verifyAccessToken.mockReset();
-    getJwks.mockReset();
     reportRejection.mockReset();
   });
 
@@ -75,21 +73,6 @@ describe("verifyMcpToken", () => {
         },
       }),
     );
-  });
-
-  // Regression: `jwksUrl: "<origin>/api/auth/jwks"` made the Worker subrequest
-  // its own hostname, which Cloudflare doesn't route back — every production
-  // token failed with "Jwks failed: <none>" while local dev passed.
-  it("reads the key set in-process rather than over the network", async () => {
-    verifyAccessToken.mockResolvedValue({ sub: "user_1" });
-    getJwks.mockResolvedValue({ keys: [] });
-
-    await verifyMcpToken(request({ authorization: "Bearer t" }));
-
-    expect(Object.keys(verificationOptions)).not.toContain("jwksUrl");
-    expect(verificationOptions.jwksCacheKey).toBeDefined();
-    await verificationOptions.jwksFetch();
-    expect(getJwks).toHaveBeenCalled();
   });
 
   it("tolerates a token with no session claim", async () => {

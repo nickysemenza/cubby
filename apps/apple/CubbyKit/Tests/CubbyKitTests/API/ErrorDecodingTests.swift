@@ -43,6 +43,7 @@ struct ErrorDecodingTests {
         case .staleInventory(let reason):
             #expect(error.isStaleInventory)
             #expect(error.reason == reason)
+            #expect(error.detail?.code == "CONFLICT")
             #expect(!error.isUnauthorized)
         }
     }
@@ -74,7 +75,7 @@ struct ErrorDecodingTests {
         )
         #expect(error.detail?.code == "VALIDATION_ERROR")
         let issues = try #require(error.detail?.validationIssues)
-        #expect(issues.count == 1)
+        try #require(issues.count == 1)
         #expect(issues[0].code == "invalid_type")
         #expect(issues[0].path == ["name"])
         #expect(issues[0].message == "Sample field error")

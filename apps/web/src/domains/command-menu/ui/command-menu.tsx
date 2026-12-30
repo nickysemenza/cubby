@@ -23,6 +23,7 @@ import {
   buildVisibleSearchScopes,
   SearchScopeStrip,
 } from "~/domains/search/ui/search-scope-strip";
+import type { ActionItem } from "~/entity/actions/action-items";
 import type { EntityActionRow } from "~/entity/actions/entity-actions";
 import {
   EntityEditDialog,
@@ -74,6 +75,7 @@ import {
   commandPageLabel,
   commandPagePath,
   recentCommandPages,
+  rememberCommandPage,
   uniqueCommandPages,
 } from "./command-navigation";
 import {
@@ -84,7 +86,6 @@ import {
 import { PaletteSearchNotice } from "./palette-search-notice";
 import { parsePastedShortcode } from "./pasted-shortcode";
 import { quickActions } from "./quick-actions";
-import type { QuickAction } from "./quick-actions";
 import { matchingSlashCommands, parseQuickAdd } from "./quick-add";
 import {
   QuickAddDraftGroup,
@@ -286,10 +287,11 @@ export function GlobalCommandMenu({
   const goToPage: GoToPage = (path, searchParams) => {
     path = canonicalCommandPage(path);
     setRecentPages((recent) =>
-      [
-        path,
-        ...recent.filter((item) => canonicalCommandPage(item) !== path),
-      ].slice(0, RECENT_PAGE_LIMIT),
+      rememberCommandPage(
+        recent,
+        { to: path, search: searchParams },
+        RECENT_PAGE_LIMIT,
+      ),
     );
     void navigate({
       to: path,
@@ -527,6 +529,7 @@ export function GlobalCommandMenu({
                     onOpenEditor={openDraftEditor}
                     onFindWhere={findWhere}
                     onDropReceipt={() => goToPage("/images", { upload: true })}
+                    onNavigate={() => setOpen(false)}
                   />
                 )}
                 {slashCommands && (
@@ -637,7 +640,6 @@ export function GlobalCommandMenu({
                     <PaletteSearchNotice
                       title="Related matches"
                       error={relatedError}
-                      status={relatedStatus}
                       onRetry={retryRelated}
                     />
                   </div>
@@ -647,7 +649,6 @@ export function GlobalCommandMenu({
                     <PaletteSearchNotice
                       title="Photo search"
                       error={media.photosError}
-                      status={media.photosStatus}
                       reason={media.photosReason}
                       detail={media.photosDetail}
                       onRetry={media.refetchPhotos}
@@ -690,7 +691,6 @@ export function GlobalCommandMenu({
                     <PaletteSearchNotice
                       title="PDF document search"
                       error={media.documentsError}
-                      status={media.documentsStatus}
                       detail={media.documentsDetail}
                       onRetry={media.refetchDocuments}
                     />
@@ -880,7 +880,7 @@ function MatchingQuickActions({
   isLoading,
   onGoToPage,
 }: {
-  actions: QuickAction[];
+  actions: ActionItem[];
   hasResults: boolean;
   hasSearch: boolean;
   isLoading: boolean;
@@ -1064,7 +1064,7 @@ function DefaultCommandMenu({
   recentPages,
   searchScope,
 }: {
-  filteredActions: QuickAction[];
+  filteredActions: ActionItem[];
   hasSearch: boolean;
   isLoading: boolean;
   onFill: (text: string) => void;
@@ -1121,7 +1121,7 @@ function QuickActionItems({
   actions,
   onGoToPage,
 }: {
-  actions: QuickAction[];
+  actions: ActionItem[];
   onGoToPage: GoToPage;
 }) {
   return (

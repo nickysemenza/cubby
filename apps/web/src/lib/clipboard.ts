@@ -76,6 +76,21 @@ export async function copyTextWithToast(
   return copied;
 }
 
+function copyListWithToast(
+  items: string[],
+  plural: string,
+  port: ClipboardPort,
+): Promise<boolean> {
+  if (items.length === 0) return Promise.resolve(false);
+  return copyTextWithToast(
+    items.join("\n"),
+    items.length === 1
+      ? `Copied ${items[0]}`
+      : `Copied ${items.length} ${plural}`,
+    port,
+  );
+}
+
 /**
  * Copy public shortcodes, one per line, and toast the outcome.
  *
@@ -83,35 +98,17 @@ export async function copyTextWithToast(
  * with `\n`), so a column of codes pastes into a spreadsheet — or a prompt — as
  * the list it looks like.
  */
-export async function copyShortcodes(
+export function copyShortcodes(
   codes: string[],
   port: ClipboardPort = productionClipboardPort,
 ): Promise<boolean> {
-  if (codes.length === 0) return false;
-  const copied = await copyText(codes.join("\n"), port);
-  if (!copied) {
-    port.notifications.error("Copy failed");
-    return false;
-  }
-  port.notifications.success(
-    codes.length === 1 ? `Copied ${codes[0]}` : `Copied ${codes.length} codes`,
-  );
-  return true;
+  return copyListWithToast(codes, "codes", port);
 }
 
 /** Copy external public identifiers for entities that do not use shortcodes. */
-export async function copyIdentifiers(
+export function copyIdentifiers(
   ids: string[],
   port: ClipboardPort = productionClipboardPort,
 ): Promise<boolean> {
-  if (ids.length === 0) return false;
-  const copied = await copyText(ids.join("\n"), port);
-  if (!copied) {
-    port.notifications.error("Copy failed");
-    return false;
-  }
-  port.notifications.success(
-    ids.length === 1 ? `Copied ${ids[0]}` : `Copied ${ids.length} identifiers`,
-  );
-  return true;
+  return copyListWithToast(ids, "identifiers", port);
 }

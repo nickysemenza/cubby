@@ -694,10 +694,6 @@ struct PhotoImportFlowTests {
                 suggestions: ["photo-1": .planting]) == nil)
     }
 
-    @Test func mixedBatchKeepsPartialSourceSuggestionsActionable() throws {
-
-    }
-
     private func selection(filename: String, capturedAt: Date? = nil) throws -> PhotoSelectionItem {
         let image = try #require(
             CGContext(

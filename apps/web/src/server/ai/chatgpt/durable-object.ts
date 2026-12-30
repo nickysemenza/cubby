@@ -20,7 +20,6 @@ export class ChatGptPlanDurableObject extends SqlDurableObject {
     this.session = new ChatGptSession({
       get: (key) => ctx.storage.get(key),
       put: (key, value) => ctx.storage.put(key, value),
-      delete: (key) => ctx.storage.delete(key),
     });
     this.requests = new ChatGptInferenceRequests(
       (body, model, signal, deadlineAt) =>

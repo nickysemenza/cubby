@@ -775,8 +775,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const home = await household();
         await noAccounts();
         const { look, press } = capture();
-        expect(await look()).toMatchObject({ similar: "pending" });
-        expect((await look()).charges).toBeUndefined();
+        const initial = await look();
+        expect(initial).toMatchObject({ similar: "pending" });
+        expect(initial.charges).toBeUndefined();
 
         const february = await bankPurchase(home);
         const march = await bankPurchase(home, { date: "2026-03-03" });

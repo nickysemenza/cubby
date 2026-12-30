@@ -38,7 +38,8 @@ const SEARCH_SCOPE_ALIASES = {
 
 const isSearchScopeAlias = (
   value: string,
-): value is keyof typeof SEARCH_SCOPE_ALIASES => value in SEARCH_SCOPE_ALIASES;
+): value is keyof typeof SEARCH_SCOPE_ALIASES =>
+  Object.hasOwn(SEARCH_SCOPE_ALIASES, value);
 
 interface CommandSearchScope {
   entityKind: SearchableEntity | null;

@@ -139,12 +139,12 @@ async function runClaimedCloudImageJob(
       const workersAi = meta?.provider === "workers-ai";
       if (!workersAi && meteredSent) throw new WorkSupersededError();
       // Record the per-attempt-token request marker atomically with the send
-      // fence before any provider call leaves, keyed directly by receiptId so
+      // fence before any provider call leaves, keyed directly by job ID so
       // a token change on the job can never lose the marker.
       await withImageProcessingTransaction(db, async (tx) => {
         await assertImageLeaseHeld(tx, claimed, true);
         await recordCloudImageProviderRequest(tx, {
-          receiptId: claimed.receiptId,
+          jobId: claimed.id,
           attemptId: claimed.attemptId,
           provider: meta?.provider,
         });
@@ -322,7 +322,6 @@ export async function dispatchDueCloudImageJobs(
   options: {
     wake: (delaySeconds: number) => Promise<unknown>;
     describe?: CloudImageDispatchOptions["describe"];
-    claimMs?: number;
   },
 ): Promise<number> {
   const roomForDrain = (backlog: { due: number; live: number }) =>
@@ -332,7 +331,7 @@ export async function dispatchDueCloudImageJobs(
   await retireObsoleteImageProcessingJobs(db, { limit: 100, lane: "cloud" });
   if (!roomForDrain(await readCloudImageBacklog(db))) return 0;
 
-  const claimUntil = Date.now() + (options.claimMs ?? CLOUD_DRAIN_CLAIM_MS);
+  const claimUntil = Date.now() + CLOUD_DRAIN_CLAIM_MS;
   let ran = 0;
   let deferred = false;
   let progressed = false;
@@ -439,7 +438,7 @@ class UnsupportedImageError extends Error {}
 
 /** Both transports mint exactly the same source/output capabilities. */
 export async function prepareCompanionImageCommand(
-  claimed: NonNullable<Awaited<ReturnType<typeof claimImageProcessingJob>>>,
+  claimed: ClaimedImageProcessingJob,
 ) {
   if (claimed.kind === "identify_image")
     throw new Error("Image identification is server-only");

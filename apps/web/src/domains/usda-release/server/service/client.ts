@@ -3,8 +3,6 @@ import { getUsdaReleaseEnv } from "~/server/cf-env";
 import { releaseId, usdaReleaseObjectName } from "../../release";
 import type { UsdaReleaseRpc } from "../operations/rpc";
 
-export { usdaReleaseObjectName };
-
 /**
  * The active USDA release's Durable Object. Pinned to western North America,
  * beside the database and the Worker's placement: an object lives where it is

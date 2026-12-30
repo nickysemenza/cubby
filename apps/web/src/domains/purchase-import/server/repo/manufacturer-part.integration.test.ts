@@ -1,3 +1,4 @@
+import type { LedgerPartyId, VendorId } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -57,6 +58,21 @@ describe("manufacturer_part identity", () => {
     return { id: created.entityId, shortcode: row!.shortcode };
   };
 
+  const startManualVendorRun = async (
+    partyId: LedgerPartyId,
+    vendorId: VendorId,
+  ) => {
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId,
+      ledgerPartyId: partyId,
+    });
+    return startImportRunFixture(ctx.db, {
+      ledgerPartyId: partyId,
+      vendorAccountId: account.id,
+      trigger: "manual",
+    });
+  };
+
   it("round-trips, resolves a line to the exact Product, and only ranks a shared model", async () => {
     const black = await makeProduct("Crew Tee Black M");
     const blue = await makeProduct("Crew Tee Blue L");
@@ -102,15 +118,7 @@ describe("manufacturer_part identity", () => {
         browserDomains: ["forgewear.example.test"],
       },
     });
-    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
-      vendorId: vendor.id,
-      ledgerPartyId: party.id,
-    });
-    const run = await startImportRunFixture(ctx.db, {
-      ledgerPartyId: party.id,
-      vendorAccountId: account.id,
-      trigger: "manual",
-    });
+    const run = await startManualVendorRun(party.id, vendor.id);
     const line = (title: string, sku: string) => ({
       title,
       amount: 20,
@@ -222,15 +230,7 @@ describe("manufacturer_part identity", () => {
         name: "Synthetic tools retailer",
       },
     });
-    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
-      vendorId: vendor.id,
-      ledgerPartyId: party.id,
-    });
-    const run = await startImportRunFixture(ctx.db, {
-      ledgerPartyId: party.id,
-      vendorAccountId: account.id,
-      trigger: "manual",
-    });
+    const run = await startManualVendorRun(party.id, vendor.id);
     const prepared = await preparePurchaseImport(
       ctx.db,
       {

@@ -110,7 +110,7 @@ describe("MCP write connection budget", () => {
       locked.resolve();
       await release.promise;
     });
-    await locked.promise;
+    await Promise.race([locked.promise, blocker]);
     let first;
     try {
       first = await callMcpTool(createMcpServer(), "run", args, session);

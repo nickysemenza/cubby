@@ -25,6 +25,7 @@ nonisolated struct HealthTypeCheckpoint: Sendable, Codable, Equatable {
     var snapshotDigests: [String: String] = [:]
     /// Rough total for the history drain, extrapolated from recent density. ETA only.
     var estimatedSampleCount: Int?
+    var lastHistoryEstimateAttemptAt: Date?
     /// Samples and deletions processed by the history drain since the anchor was last reset.
     var drainedCount: Int = 0
 
@@ -55,6 +56,8 @@ nonisolated struct HealthTypeCheckpoint: Sendable, Codable, Equatable {
         self.snapshotDigests =
             try container.decodeIfPresent([String: String].self, forKey: .snapshotDigests) ?? [:]
         self.estimatedSampleCount = try container.decodeIfPresent(Int.self, forKey: .estimatedSampleCount)
+        self.lastHistoryEstimateAttemptAt = try container.decodeIfPresent(
+            Date.self, forKey: .lastHistoryEstimateAttemptAt)
         self.drainedCount = try container.decodeIfPresent(Int.self, forKey: .drainedCount) ?? 0
     }
 

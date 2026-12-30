@@ -20,9 +20,6 @@ package final class PhotoEntityChooserModel {
 
     package let descriptor: EntityDescriptor
     package private(set) var captureDate: Date?
-    /// The current device Gregorian day used by callers that need the photo workflow's day
-    /// boundary; keeping it on the policy model makes timezone behavior injectable in tests.
-    package let currentGregorianDay: Date
     private let dateLane: GenericEntityListModel
     private let recentLane: GenericEntityListModel
     /// The one owner of recent next-page requests; see `drainRecents`.
@@ -73,8 +70,9 @@ package final class PhotoEntityChooserModel {
         let dateMatchIDs = Set(dateLane.rows.map(\.id)).union(suggestedIDs)
         return recentLane.rows.filter { row in
             if dateMatchIDs.contains(row.id) { return false }
-            return !Self.isSameSemanticDay(
-                row, key: key, captureDate: captureDate, captureDay: captureDay, calendar: calendar)
+            return !Self.isInCaptureScope(
+                row, key: key, isTimestamp: descriptor.field(key)?.kind == .timestamp,
+                captureDate: captureDate, captureDay: captureDay)
         }
     }
     package var hasMoreDateMatches: Bool { hasDateMatches && dateLane.hasMore }
@@ -93,7 +91,6 @@ package final class PhotoEntityChooserModel {
         client: CubbyClient,
         captureDates: [Date?],
         calendar: Calendar = Calendar(identifier: .gregorian),
-        now: Date = .now,
         searchDebounceNanoseconds: UInt64 = 250_000_000,
         loader: @escaping Loader
     ) {
@@ -105,7 +102,6 @@ package final class PhotoEntityChooserModel {
         // Keep the caller's timezone: tests and device-local photo boundaries both depend on
         // the Gregorian calendar being evaluated in the supplied local context.
         self.calendar = calendar
-        self.currentGregorianDay = calendar.startOfDay(for: now)
         self.loader = loader
         let semanticDateKey = Self.semanticDateKey(for: descriptor)
         self.semanticDateKey = semanticDateKey
@@ -141,15 +137,15 @@ package final class PhotoEntityChooserModel {
         await drainRecents(toVisible: 1, .restart)
     }
 
-    /// Stops recent draining (the chooser was dismissed). A page already in flight still
-    /// completes inside the list model, whose request task does not observe this cancellation;
-    /// its rows land in the cached model, and no further page is requested. Reappearance joins
-    /// that surviving page before its replacement drain decides whether to request another.
     /// Returns once the recent-lane drain, including any drain that replaced it, has ended.
     package func drained() async {
         while !Task.isCancelled, let drainTask { await drainTask.waitUnlessCancelled() }
     }
 
+    /// Stops recent draining (the chooser was dismissed). A page already in flight still
+    /// completes inside the list model, whose request task does not observe this cancellation;
+    /// its rows land in the cached model, and no further page is requested. Reappearance joins
+    /// that surviving page before its replacement drain decides whether to request another.
     package func stopPaging() {
         lifecycleGeneration += 1
         drainTask?.cancel()
@@ -281,14 +277,20 @@ package final class PhotoEntityChooserModel {
             searchPage: descriptor.primarySearch == nil ? nil : searchPage)
     }
 
-    private nonisolated static func isSameSemanticDay(
-        _ row: EntityRow, key: String, captureDate: Date, captureDay: String, calendar: Calendar
+    private nonisolated static func isInCaptureScope(
+        _ row: EntityRow, key: String, isTimestamp: Bool, captureDate: Date, captureDay: String
     ) -> Bool {
         guard let raw = row.raw[key]?.stringValue else { return false }
-        if raw.count >= 10 { return raw.prefix(10) == captureDay }
-        guard let parsed = ISO8601DateFormatter().date(from: raw) else { return false }
-        return calendar.isDate(parsed, inSameDayAs: captureDate)
+        guard isTimestamp else { return raw == captureDay }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let parsed = formatter.date(from: raw) ?? ISO8601DateFormatter().date(from: raw) else {
+            return false
+        }
+        return abs(parsed.timeIntervalSince(captureDate)) <= captureTimestampRadius
     }
+
+    nonisolated private static let captureTimestampRadius: TimeInterval = 3_600
 
     private nonisolated static func isIntervalCaptureDayFilter(for descriptor: EntityDescriptor) -> Bool {
         guard let filterKey = PhotoImportCatalog.routingPolicies[descriptor.key]?.captureDayFilter,
@@ -344,8 +346,10 @@ package final class PhotoEntityChooserModel {
         if descriptor.field(key)?.kind == .timestamp {
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            result.set([formatter.string(from: captureDate.addingTimeInterval(-3_600))], for: from)
-            result.set([formatter.string(from: captureDate.addingTimeInterval(3_600))], for: to)
+            result.set(
+                [formatter.string(from: captureDate.addingTimeInterval(-captureTimestampRadius))], for: from)
+            result.set(
+                [formatter.string(from: captureDate.addingTimeInterval(captureTimestampRadius))], for: to)
         } else {
             let day = plainDate(captureDate, calendar: calendar)
             result.set([day], for: from)

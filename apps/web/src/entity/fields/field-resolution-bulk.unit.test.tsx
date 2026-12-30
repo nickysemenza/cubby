@@ -17,12 +17,21 @@ function createCategoryBulk(
     matches?: boolean;
     conflict?: boolean;
     approve?: boolean;
+    expectedExpenseIds?: string[];
     onFetch?: (
       preview: FieldExplanationOutput,
+      queryOptions: { queryKey?: readonly unknown[] },
+      makePreview: (matches: boolean) => FieldExplanationOutput,
     ) => Promise<FieldExplanationOutput>;
   } = {},
 ) {
-  const { matches = true, conflict = false, approve = true, onFetch } = options;
+  const {
+    matches = true,
+    conflict = false,
+    approve = true,
+    expectedExpenseIds = ids,
+    onFetch,
+  } = options;
   const harness = createEditorBrowserTestHarness();
   const value = testShortcode("spendingCategory", "synthetic-bulk-project");
   const envelope: ReadableFieldEnvelope = {
@@ -46,14 +55,14 @@ function createCategoryBulk(
   const record = { id: ids[0]!, fields: { spendingCategoryId: envelope } };
   const request = {
     action: "expenses",
-    expenseIds: ids,
+    expenseIds: expectedExpenseIds,
     spendingCategoryId: null,
   };
   const impact = {
     request,
     fingerprint: "a".repeat(64),
     policyRevision: "synthetic",
-    expenseCount: ids.length,
+    expenseCount: expectedExpenseIds.length,
     changedExpenseCount: conflict ? 1 : 0,
     unpricedExpenseCount: 0,
     beforeUncategorizedExpenseCount: 0,
@@ -67,7 +76,11 @@ function createCategoryBulk(
       if (operation === "spendingClassification.apply")
         return {
           ok: true,
-          data: { applied: true, updatedRecords: ids.length, impact },
+          data: {
+            applied: true,
+            updatedRecords: expectedExpenseIds.length,
+            impact,
+          },
         };
       throw new Error(operation);
     },
@@ -77,44 +90,48 @@ function createCategoryBulk(
   const rows = ids.map((id) =>
     fromPartial<CubbyRow<typeof record>>({ original: { ...record, id } }),
   );
-  const preview = fromPartial<FieldExplanationOutput>({
-    envelope: {
-      ...envelope,
-      current: {
-        ...envelope.current,
-        controls: {
-          kind: "editable",
-          canSetNone: false,
-          canConfirm: false,
-          reset: {
-            kind: "available",
-            preview: {
-              kind: "ready",
-              result: {
-                kind: "live",
-                decision: {
-                  outcome: {
-                    kind: "value",
-                    value: matches
-                      ? value
-                      : testShortcode(
-                          "spendingCategory",
-                          "different-bulk-project",
-                        ),
+  const makePreview = (doesMatch: boolean) =>
+    fromPartial<FieldExplanationOutput>({
+      envelope: {
+        ...envelope,
+        current: {
+          ...envelope.current,
+          controls: {
+            kind: "editable",
+            canSetNone: false,
+            canConfirm: false,
+            reset: {
+              kind: "available",
+              preview: {
+                kind: "ready",
+                result: {
+                  kind: "live",
+                  decision: {
+                    outcome: {
+                      kind: "value",
+                      value: doesMatch
+                        ? value
+                        : testShortcode(
+                            "spendingCategory",
+                            "different-bulk-project",
+                          ),
+                    },
+                    provenance: null,
                   },
-                  provenance: null,
                 },
               },
             },
           },
         },
       },
-    },
-  });
+    });
+  const preview = makePreview(matches);
   const fetch = vi
     .spyOn(harness.queryClient, "fetchQuery")
-    .mockImplementation(() =>
-      onFetch ? onFetch(preview) : Promise.resolve(preview),
+    .mockImplementation((queryOptions) =>
+      onFetch
+        ? onFetch(preview, queryOptions, makePreview)
+        : Promise.resolve(preview),
     );
   const { result } = renderHook(
     () => useRedundantOverrideBulkActions<typeof record>("expense", confirm),
@@ -178,25 +195,38 @@ it("bounds concurrent explanation requests and keeps selection order", async () 
   const ids = Array.from({ length: 8 }, (_, index) =>
     testShortcode("expense", `synthetic-bulk-expense-${index}`),
   );
+  const matchingIds = ids.filter((_, index) => index % 2 === 0);
+  const matchingSet = new Set(matchingIds);
   let inFlight = 0;
   let maxInFlight = 0;
-  let call = 0;
+  const pending: Array<() => void> = [];
   const { action, dispatch, fetch, fingerprint, request, rows } =
     createCategoryBulk(ids, {
-      onFetch: (preview) =>
-        new Promise((resolve) => {
+      expectedExpenseIds: matchingIds,
+      onFetch: (_preview, queryOptions, makePreview) => {
+        const serialized = JSON.stringify(queryOptions.queryKey ?? []);
+        const id = ids.find((candidate) => serialized.includes(candidate));
+        if (!id) {
+          throw new Error(`Missing requested expense id in ${serialized}`);
+        }
+        return new Promise((resolve) => {
           inFlight += 1;
           maxInFlight = Math.max(maxInFlight, inFlight);
-          setTimeout(
-            () => {
-              inFlight -= 1;
-              resolve(preview);
-            },
-            call++ % 2 === 0 ? 5 : 0,
-          );
-        }),
+          pending.push(() => {
+            inFlight -= 1;
+            resolve(makePreview(matchingSet.has(id)));
+          });
+        });
+      },
     });
-  expect(await action.onExecute(rows)).toEqual({ success: true });
+  const execution = action.onExecute(rows);
+  // Drain each concurrent wave in reverse order so out-of-order completion cannot mask misordered results.
+  while (pending.length > 0 || fetch.mock.calls.length < ids.length) {
+    await Promise.resolve();
+    const wave = pending.splice(0, pending.length).reverse();
+    for (const finish of wave) finish();
+  }
+  expect(await execution).toEqual({ success: true });
   expect(fetch).toHaveBeenCalledTimes(ids.length);
   expect(maxInFlight).toBeGreaterThan(1);
   expect(maxInFlight).toBeLessThan(ids.length);

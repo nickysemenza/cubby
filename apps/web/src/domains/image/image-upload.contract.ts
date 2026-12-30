@@ -96,7 +96,6 @@ export const imageUploadContract = defineContract(
       invalidates: ["imageCull"],
     }),
     // Agent-facing (MCP `image`, batched per item).
-    /** Stage one local file and presign its PUT. */
     createFileUpload: mutation({
       exposure: "capability",
       description:
@@ -104,7 +103,6 @@ export const imageUploadContract = defineContract(
       input: createFileUploadInput,
       output: createFileUploadResponse,
     }),
-    /** Attach one file by URL or staged upload to the entity its shortcode names. */
     attachFile: mutation({
       exposure: "capability",
       description:

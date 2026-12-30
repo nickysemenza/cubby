@@ -17,6 +17,19 @@ import {
 } from "../identifier-fields.js";
 import { defineEntity, defineEntityModel } from "./definition.js";
 
+const DEVICE_PLATFORM_OPTIONS = [
+  {
+    value: "ios",
+    label: "iOS",
+    glyph: "mobile",
+  },
+  {
+    value: "macos",
+    label: "macOS",
+    glyph: "laptop",
+  },
+] as const;
+
 const { definition, readSchemas } = defineEntityModel({
   key: "device",
   edges: [
@@ -257,18 +270,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "enum",
         control: {
           kind: "select",
-          options: [
-            {
-              value: "ios",
-              label: "iOS",
-              glyph: "mobile",
-            },
-            {
-              value: "macos",
-              label: "macOS",
-              glyph: "laptop",
-            },
-          ],
+          options: [...DEVICE_PLATFORM_OPTIONS],
         },
         display: {
           mobile: { slot: "subtitle", priority: 10 },
@@ -464,10 +466,10 @@ const { definition, readSchemas } = defineEntityModel({
         placeholder: "Filter by platform...",
         deriveSchema: true,
         schemaFromRead: true,
-        options: [
-          { value: "ios", label: "iOS" },
-          { value: "macos", label: "macOS" },
-        ],
+        options: DEVICE_PLATFORM_OPTIONS.map(({ value, label }) => ({
+          value,
+          label,
+        })),
       },
       {
         columnId: "ledgerPartyId",

@@ -42,7 +42,7 @@ import {
 } from "@tanstack/react-query";
 import { cn } from "cn";
 import {
-  type ComponentProps,
+  Fragment,
   createContext,
   useCallback,
   useContext,
@@ -150,7 +150,7 @@ import {
   isStaleRevisionError,
   mergeGroups,
   moveImage,
-  proposalDisplayName,
+  proposalDisplayName as proposalName,
   reviewOutcomeToasts,
   setAsideImage,
   toGroupInput,
@@ -170,7 +170,7 @@ import {
   PhotoReviewActionBar,
   PhotoReviewDetailNav,
   PhotoReviewShelf,
-  representativePhoto,
+  representativePhoto as coverPhoto,
 } from "./photo-review-shelf";
 import { PhotoReviewTable } from "./photo-review-table";
 import {
@@ -399,9 +399,6 @@ function useReviewAction(
       for (const { tone, title, description } of reviewOutcomeToasts(data))
         toast[tone](title, description ? { description } : undefined);
     },
-    onError: (error, action) => {
-      if (action.action !== "approve") showErrorToast(error);
-    },
   });
 }
 
@@ -461,9 +458,6 @@ const splitTags = (value: string) =>
     .map((tag) => tag.trim())
     .filter(Boolean);
 
-const coverPhoto = representativePhoto;
-const proposalName = proposalDisplayName;
-
 function PhotoCategoryPicker({
   label,
   value,
@@ -513,7 +507,6 @@ const shouldShowPhotoTable = (
   images: readonly PhotoRunImage[],
   review: PhotoRunReview["review"],
 ) =>
-  images.length > 0 &&
   !(
     review.proposals.length === 0 &&
     review.unassignedImageIds.length === images.length
@@ -689,69 +682,36 @@ function ImageMenu({
               ))}
             </DropdownMenuGroup>
           ) : (
-            <>
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>Attach as label to</DropdownMenuLabel>
-                {targets.map((target) => (
-                  <DropdownMenuItem
-                    key={`label-${target.groupKey}`}
-                    onClick={() =>
-                      onRegroup({
-                        kind: "move",
-                        imageId,
-                        fromGroupKey: null,
-                        toGroupKey: target.groupKey,
-                        purpose: "label",
-                      })
-                    }
-                  >
-                    <span className="truncate">{proposalName(target)}</span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>Attach as item photo to</DropdownMenuLabel>
-                {targets.map((target) => (
-                  <DropdownMenuItem
-                    key={`item-${target.groupKey}`}
-                    onClick={() =>
-                      onRegroup({
-                        kind: "move",
-                        imageId,
-                        fromGroupKey: null,
-                        toGroupKey: target.groupKey,
-                        purpose: "item",
-                      })
-                    }
-                  >
-                    <span className="truncate">{proposalName(target)}</span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>
-                  Attach as packaging photo to
-                </DropdownMenuLabel>
-                {targets.map((target) => (
-                  <DropdownMenuItem
-                    key={`packaging-${target.groupKey}`}
-                    onClick={() =>
-                      onRegroup({
-                        kind: "move",
-                        imageId,
-                        fromGroupKey: null,
-                        toGroupKey: target.groupKey,
-                        purpose: "packaging",
-                      })
-                    }
-                  >
-                    <span className="truncate">{proposalName(target)}</span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuGroup>
-            </>
+            (
+              [
+                { purpose: "label", label: "Attach as label to" },
+                { purpose: "item", label: "Attach as item photo to" },
+                { purpose: "packaging", label: "Attach as packaging photo to" },
+              ] as const
+            ).map(({ purpose, label }, index) => (
+              <Fragment key={purpose}>
+                {index > 0 ? <DropdownMenuSeparator /> : null}
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>{label}</DropdownMenuLabel>
+                  {targets.map((target) => (
+                    <DropdownMenuItem
+                      key={`${purpose}-${target.groupKey}`}
+                      onClick={() =>
+                        onRegroup({
+                          kind: "move",
+                          imageId,
+                          fromGroupKey: null,
+                          toGroupKey: target.groupKey,
+                          purpose,
+                        })
+                      }
+                    >
+                      <span className="truncate">{proposalName(target)}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+              </Fragment>
+            ))
           )
         ) : null}
       </DropdownMenuContent>
@@ -1033,16 +993,14 @@ function CommitInput({
     crossCheck && (crossCheck.labelValue || crossCheck.mark !== "unknown")
       ? crossCheck
       : null;
+  const trimmedDraft = draft.trim();
+  const invalidNumber = type === "number" && !/^[1-9]\d*$/.test(trimmedDraft);
+  const invalidRequired = Boolean(required && !trimmedDraft);
   const commit = () => {
-    if (
-      (type === "number" && !/^[1-9]\d*$/.test(draft.trim())) ||
-      (required && !draft.trim())
-    )
-      return;
-    const next = draft.trim();
-    if (next === value.trim()) return;
-    void onCommit(next, () =>
-      flushSync(() => session.acknowledge(inputId, next)),
+    if (invalidNumber || invalidRequired) return;
+    if (trimmedDraft === value.trim()) return;
+    void onCommit(trimmedDraft, () =>
+      flushSync(() => session.acknowledge(inputId, trimmedDraft)),
     );
   };
   return (
@@ -1066,10 +1024,7 @@ function CommitInput({
           // Text with a numeric keyboard: the draft is validated as a
           // positive whole number below, so partial entry stays visible.
           inputMode={type === "number" ? "numeric" : undefined}
-          aria-invalid={
-            (type === "number" && !/^[1-9]\d*$/.test(draft)) ||
-            (required && !draft.trim())
-          }
+          aria-invalid={invalidNumber || invalidRequired}
           value={draft}
           disabled={disabled}
           onChange={(event) =>
@@ -1124,7 +1079,7 @@ function CommitInput({
           </Button>
         </Row>
       ) : null}
-      {type === "number" && !/^[1-9]\d*$/.test(draft) && (
+      {invalidNumber && (
         <StatusText tone="destructive">
           Enter a whole number greater than 0.
         </StatusText>
@@ -2058,7 +2013,7 @@ function ProductPanel({
   const observedFacts = (() => {
     const observed = proposal.review?.observedIdentity;
     // Without the Product there is nothing to compare against yet.
-    if (!observed || currentProduct.isPending) return [];
+    if (!observed || !currentProduct.data) return [];
     const entries: {
       key: PhotoApparelFieldKey;
       label: string;
@@ -2315,7 +2270,7 @@ function ProductPanel({
             <Button
               size="sm"
               variant="ghost"
-              disabled={busy || reject.isPending}
+              disabled={busy || reject.isPending || !product.existing}
               onClick={() => {
                 if (product.existing)
                   reject.mutate({
@@ -2484,7 +2439,8 @@ function PhotoProductSuggestions({
     );
   const selectedClosest =
     proposal.product.kind === "existing" &&
-    closest?.id === proposal.product.existing?.id;
+    closest !== undefined &&
+    closest.id === proposal.product.existing?.id;
   if (selectedClosest && !open) return null;
   return (
     <Stack gap="xs">
@@ -2548,12 +2504,12 @@ function PhotoProductSuggestions({
                 ) : null
               }
               actions={
-                settled && proposal.committedProduct ? null : (
+                !onPick || (settled && proposal.committedProduct) ? null : (
                   <Button
                     size="sm"
                     variant="outline"
                     disabled={busy}
-                    onClick={() => onPick?.(candidate.id)}
+                    onClick={() => onPick(candidate.id)}
                   >
                     {proposal.product.kind === "existing" &&
                     proposal.product.existing?.id === candidate.id
@@ -2944,12 +2900,7 @@ function ReceiveStockControls({
               : `Add ${quantity}${copySuffix} to the explicitly selected entry at ${inventory.locationName}.`
             : `Create a count of ${quantity}${copySuffix} at ${inventory.locationName}.`}
         </p>
-      ) : (
-        <Description size="xs" className="mt-2">
-          Choose a location to receive stock, or choose a stock decision that
-          leaves Inventory unchanged.
-        </Description>
-      )}
+      ) : null}
       {proposal.product.kind === "existing" && proposal.product.existing ? (
         <EntityReferencePicker
           entity="inventory"
@@ -3846,7 +3797,9 @@ function SettledGroup({
           ) : null}
           {proposal.committedInventoryId ? (
             <span>
-              Received {proposal.inventory?.quantity ?? 0} at{" "}
+              {proposal.inventory?.mode === "move" ? "Moved" : "Received"}{" "}
+              {proposal.inventory?.quantity ?? 0}{" "}
+              {proposal.inventory?.mode === "move" ? "to" : "at"}{" "}
               <EntityRefLink
                 entity="inventory"
                 data={{
@@ -3955,10 +3908,9 @@ function PhotoRunDestination({
   onChange: (defaults: PhotoRunDefaults) => void;
 }) {
   defaults ??= { stockIntent: "receive", locationId: null };
-  const current = defaults;
   const [selected] = useSelectedPickerItems(
     "location",
-    current.locationId ? [current.locationId] : [],
+    defaults.locationId ? [defaults.locationId] : [],
     [],
   );
   return (
@@ -4008,7 +3960,7 @@ function PhotoRunDestination({
             placeholder="Choose storage location"
             setValue={(item) =>
               onChange({
-                ...current,
+                ...defaults,
                 locationId: item
                   ? parseShortcodeFor("location", item.id)
                   : null,
@@ -4157,9 +4109,7 @@ function usePhotoApproval(
     }
   };
 
-  const approvalPaused = Boolean(
-    approvalBatch?.pauseReason && !approvalBatch.stopped,
-  );
+  const approvalPaused = Boolean(approvalBatch?.pauseReason);
   const resumeApproval = () => {
     if (approvalBatch && approvalPaused)
       void session.approve(
@@ -4426,14 +4376,6 @@ function photoReviewCaption(
   ].join(" · ");
 }
 
-/** The review surface, or nothing for a batch that never received a photo. */
-function PhotoReviewSurfaceIfAny({
-  shown,
-  ...surface
-}: { shown: boolean } & ComponentProps<typeof PhotoReviewSurface>) {
-  return shown ? <PhotoReviewSurface {...surface} /> : null;
-}
-
 export function PhotoGroupReview({
   runId,
   query,
@@ -4589,6 +4531,7 @@ export function PhotoGroupReview({
   ) => {
     let touchedKeys: string[] = [];
     let saved = false;
+    let mutated = false;
     try {
       await session.save(async () => {
         const edit = await build();
@@ -4599,6 +4542,7 @@ export function PhotoGroupReview({
           ]),
         ];
         const expectedRevisions = buildExpectedRevisions(seen, edit);
+        mutated = true;
         const result = await action.mutateAsync({
           action: "save",
           ...edit,
@@ -4626,7 +4570,8 @@ export function PhotoGroupReview({
       if (offerReloadIfStale(error, touchedKeys))
         // A held regroup can only be refused again; reopen it after reloading.
         regroup.close();
-      showErrorToast(error);
+      // Workflow command failures already toast once inside `useWorkflowCommand`.
+      if (!mutated) showErrorToast(error);
       return false;
     }
   };
@@ -4820,12 +4765,14 @@ export function PhotoGroupReview({
   const settled = review.proposals.filter(
     (proposal) => proposal.state !== "proposed",
   );
-  const results = review.proposals.filter(
-    (proposal) => proposal.state === "committed" && proposal.committedProduct,
-  );
+  const isCommittedResult = (
+    proposal: PhotoGroupProposal,
+  ): proposal is PhotoGroupProposal & {
+    committedProduct: NonNullable<PhotoGroupProposal["committedProduct"]>;
+  } => proposal.state === "committed" && proposal.committedProduct !== null;
+  const results = review.proposals.filter(isCommittedResult);
   const productsById = new Map<string, (typeof results)[number]>();
   for (const proposal of results) {
-    if (!proposal.committedProduct) continue;
     const previous = productsById.get(proposal.committedProduct.id);
     if (!previous || proposal.product.kind === "create")
       productsById.set(proposal.committedProduct.id, proposal);
@@ -4993,17 +4940,16 @@ export function PhotoGroupReview({
                 <RecordList aria-label="Products from this import">
                   {resultProducts.map((proposal) => {
                     const product = proposal.committedProduct;
-                    if (!product) return null;
                     const received = results.flatMap((result) =>
-                      result.committedProduct?.id === product.id &&
+                      result.committedProduct.id === product.id &&
                       result.committedInventoryId
                         ? [
                             <EntityRefLink
-                              key={result.committedInventoryId}
+                              key={result.groupKey}
                               entity="inventory"
                               data={{
                                 id: result.committedInventoryId,
-                                name: `${result.inventory?.quantity ?? 0} received`,
+                                name: `${result.inventory?.quantity ?? 0} ${result.inventory?.mode === "move" ? "moved" : "received"}`,
                               }}
                             />,
                           ]
@@ -5047,19 +4993,20 @@ export function PhotoGroupReview({
                 </RecordList>
               </Section>
             ) : null}
-            <PhotoReviewSurfaceIfAny
-              shown={hasGroups || images.length > 0}
-              caption={reviewCaption}
-              layout={layout}
-              active={activeKey !== null}
-              listControls={listControls}
-              destination={destination}
-              status={reviewStatus}
-              emptyScope={emptyScope}
-              browse={browse}
-              approvalBar={approvalBar}
-              setLayout={setLayout}
-            />
+            {hasGroups || images.length > 0 ? (
+              <PhotoReviewSurface
+                caption={reviewCaption}
+                layout={layout}
+                active={activeKey !== null}
+                listControls={listControls}
+                destination={destination}
+                status={reviewStatus}
+                emptyScope={emptyScope}
+                browse={browse}
+                approvalBar={approvalBar}
+                setLayout={setLayout}
+              />
+            ) : null}
             {admitted.length > 0 ? (
               <div className="min-w-0 space-y-4" hidden={activeKey === null}>
                 {activeKey !== null ? (
@@ -5074,13 +5021,13 @@ export function PhotoGroupReview({
                       }
                       activeGroupKey={activeKey}
                       imagesById={imagesById}
-                      runStatus={review.runStatus}
+                      classifications={reviewView.classifications}
                       onBack={backToShelf}
                       onSelect={openGroup}
                     />
                   </div>
                 ) : null}
-                <div className="min-w-0" hidden={activeKey === null}>
+                <div className="min-w-0">
                   {/* Hidden editors stay mounted so Shelf ↔ Detail switching preserves unsaved drafts. */}
                   {admitted.map((selected) => (
                     <div

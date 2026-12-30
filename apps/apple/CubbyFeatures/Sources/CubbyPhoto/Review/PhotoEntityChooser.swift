@@ -12,7 +12,7 @@ struct PhotoEntityChooser: View {
     let key: EntityKey
     let captureDates: [Date?]
     let heroItems: [PhotoSelectionItem]
-    let importManifest: PhotoImportManifest?
+    let importManifest: PhotoImportManifest
     let onCreateNew: (PhotoNewRecordAffordance) -> Void
     let onSelect: (EntityRow) -> Void
     @State private var model: PhotoEntityChooserModel?
@@ -25,7 +25,6 @@ struct PhotoEntityChooser: View {
     private var descriptor: EntityDescriptor { EntityCatalog[key] }
 
     private var proposedSource: EntityRow? {
-        guard let importManifest else { return nil }
         if !importManifest.selectedIDs.isEmpty,
             let group = importManifest.groups.first(where: {
                 $0.source == key && importManifest.selectedIDs.isSubset(of: Set($0.photoIDs))
@@ -66,17 +65,15 @@ struct PhotoEntityChooser: View {
     private var content: some View {
         VStack(spacing: 0) {
             if !heroItems.isEmpty {
-                PhotoImportHero(items: heroItems, heightCap: (120, 0.14))
+                PhotoImportHero(items: heroItems)
             }
-            if let importManifest {
-                if developerOverlays { PhotoAnalysisDisclosure(manifest: importManifest) }
-                if importManifest.isResolvingSourceRecord {
-                    LoadingIndicator(label: "Finding existing…")
-                        .font(.caption)
-                        .padding(.horizontal)
-                        .padding(.top, CubbyTokens.Space.xs)
-                        .accessibilityIdentifier("photos.manifest.resolvingSource")
-                }
+            if developerOverlays { PhotoAnalysisDisclosure(manifest: importManifest) }
+            if importManifest.isResolvingSourceRecord {
+                LoadingIndicator(label: "Finding existing…")
+                    .font(.caption)
+                    .padding(.horizontal)
+                    .padding(.top, CubbyTokens.Space.xs)
+                    .accessibilityIdentifier("photos.manifest.resolvingSource")
             }
             if let proposedSource {
                 Button {
@@ -164,8 +161,8 @@ struct PhotoEntityChooser: View {
         let searchIDs = model?.searchRows.map(\.id).joined(separator: ",") ?? ""
         // The evidence side: a republished analysis, or a change to which pending photos the pick
         // applies to (selection, handoff, Undo, commit), re-ranks the same rows.
-        let revision = importManifest?.analysisRevision ?? 0
-        let photoIDs = importManifest?.scopedPendingPhotoIDs.joined(separator: ",") ?? ""
+        let revision = importManifest.analysisRevision
+        let photoIDs = importManifest.scopedPendingPhotoIDs.joined(separator: ",")
         return "\(key.rawValue)|\(searchQuery)|\(dateIDs)|\(recentIDs)|\(searchIDs)|\(revision)|\(photoIDs)"
     }
 
@@ -182,12 +179,6 @@ struct PhotoEntityChooser: View {
     /// view-owned so a new search/type selection cancels stale work without coupling the list
     /// model to Vision or catalog services.
     private func rankLoadedRows() async {
-        guard let importManifest else {
-            rankOrder = [:]
-            rankScores = [:]
-            isRanking = false
-            return
-        }
         let rows = loadedRows
         guard !rows.isEmpty else {
             rankOrder = [:]
@@ -265,7 +256,7 @@ struct PhotoEntityChooser: View {
                     if let error = model.dateError {
                         InlineLoadFailure(message: error) { await model.refresh() }
                     }
-                    ForEach(ordered(model.dateMatches)) { row in destinationRow(row, model: model) }
+                    ForEach(ordered(model.dateMatches)) { row in destinationRow(row) }
                     if model.hasMoreDateMatches {
                         Button {
                             Task { await model.loadMoreDateMatches() }
@@ -289,7 +280,7 @@ struct PhotoEntityChooser: View {
                 if let error = model.recentError {
                     InlineLoadFailure(message: error) { await model.refresh() }
                 }
-                ForEach(ordered(model.recentRows)) { row in destinationRow(row, model: model) }
+                ForEach(ordered(model.recentRows)) { row in destinationRow(row) }
                 if model.hasMoreRecents {
                     Button {
                         Task { await model.loadMoreRecents() }
@@ -326,8 +317,12 @@ struct PhotoEntityChooser: View {
                 }
             } else {
                 List {
-                    ForEach(ordered(search.rows)) { row in destinationRow(row, model: model) }
-                    if search.hasMore {
+                    ForEach(ordered(search.rows)) { row in destinationRow(row) }
+                    if let error = search.nextPageError {
+                        InlineLoadFailure(message: error, isRetrying: search.phase != .loaded) {
+                            await search.loadNextPage()
+                        }
+                    } else if search.hasMore {
                         Button {
                             Task { await search.loadNextPage() }
                         } label: {
@@ -348,7 +343,7 @@ struct PhotoEntityChooser: View {
     }
 
     @ViewBuilder
-    private func destinationRow(_ row: EntityRow, model: PhotoEntityChooserModel) -> some View {
+    private func destinationRow(_ row: EntityRow) -> some View {
         Button {
             onSelect(row)
         } label: {

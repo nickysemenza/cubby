@@ -43,7 +43,7 @@ const stubDispatch = (
   return { sent, fetchMock };
 };
 
-const transport = () => ({ headers: {} });
+const transport = { headers: {} };
 
 afterEach(() => {
   vi.useRealTimers();
@@ -63,7 +63,7 @@ describe("browser operation transport", () => {
       dispatchBrowserOperation(
         "ai.applyFinanceCategorySuggestion",
         {},
-        transport(),
+        transport,
       ),
     ).resolves.toEqual({
       ok: false,
@@ -82,10 +82,10 @@ describe("browser operation transport", () => {
           }),
     );
     const errors = await Promise.all([
-      dispatchBrowserOperation("dashboard.counts", {}, transport()).catch(
+      dispatchBrowserOperation("dashboard.counts", {}, transport).catch(
         (error) => error,
       ),
-      dispatchBrowserOperation("entity.list", {}, transport()).catch(
+      dispatchBrowserOperation("entity.list", {}, transport).catch(
         (error) => error,
       ),
     ]);
@@ -128,16 +128,22 @@ describe("browser operation transport", () => {
     expect(second.get("x-cubby-operation-entity")).toBe("product");
   });
   it("sends the household pulse on its own authenticated route alongside other reads", async () => {
-    const { sent } = stubDispatch();
+    const { sent, fetchMock } = stubDispatch();
     await Promise.all([
-      dispatchBrowserOperation("observability.householdPulse", {}, transport()),
-      dispatchBrowserOperation("entity.list", {}, transport()),
+      dispatchBrowserOperation("observability.householdPulse", {}, transport),
+      dispatchBrowserOperation("entity.list", {}, transport),
     ]);
     expect(
       sent
         .map((body) => body.operation)
         .sort((a, b) => String(a).localeCompare(String(b))),
     ).toEqual(["entity.list", "observability.householdPulse"]);
+    const pulseRequest = sent.findIndex(
+      ({ operation }) => operation === "observability.householdPulse",
+    );
+    expect(fetchMock.mock.calls[pulseRequest]?.[0]).toBe(
+      "/api/operations/observability.householdPulse",
+    );
   });
   // Work partitioned for an invocation budget must not be coalesced again by transport.
   it("keeps opted-out reads in separate requests while default reads coalesce", async () => {
@@ -146,15 +152,15 @@ describe("browser operation transport", () => {
       dispatchBrowserOperation(
         "dashboard.counts",
         {},
-        { ...transport(), batch: false },
+        { ...transport, batch: false },
       ),
       dispatchBrowserOperation(
         "dashboard.counts",
         {},
-        { ...transport(), batch: false },
+        { ...transport, batch: false },
       ),
-      dispatchBrowserOperation("dashboard.counts", {}, transport()),
-      dispatchBrowserOperation("dashboard.counts", {}, transport()),
+      dispatchBrowserOperation("dashboard.counts", {}, transport),
+      dispatchBrowserOperation("dashboard.counts", {}, transport),
     ]);
     expect(sent.filter((body) => body.operation)).toHaveLength(2);
     expect(sent.filter((body) => body.batch)).toHaveLength(1);
@@ -176,7 +182,7 @@ describe("browser operation transport", () => {
       return Response.json({ ok: true, data: body.operation });
     });
     const pending = Array.from({ length: 8 }, () =>
-      dispatchBrowserOperation("dashboard.counts", {}, transport()),
+      dispatchBrowserOperation("dashboard.counts", {}, transport),
     );
     await vi.waitFor(() =>
       expect(sent.filter((body) => !body.batch).length).toBeGreaterThanOrEqual(
@@ -237,7 +243,7 @@ describe("browser operation transport", () => {
       });
     });
     const initial = Array.from({ length: 16 }, () =>
-      dispatchBrowserOperation("dashboard.counts", {}, transport()),
+      dispatchBrowserOperation("dashboard.counts", {}, transport),
     );
     await vi.waitFor(() => expect(tails).toHaveLength(4));
 
@@ -251,7 +257,7 @@ describe("browser operation transport", () => {
     );
     // The next batch shares the same header group as all four tail streams.
     const next = Array.from({ length: 4 }, () =>
-      dispatchBrowserOperation("entity.connectedRecords", {}, transport()),
+      dispatchBrowserOperation("entity.connectedRecords", {}, transport),
     );
     await Promise.resolve();
     await Promise.resolve();
@@ -402,7 +408,7 @@ describe("browser operation transport", () => {
               "entity.connections",
             ] as const
           ).map((operation) =>
-            dispatchBrowserOperation(operation, {}, transport()),
+            dispatchBrowserOperation(operation, {}, transport),
           ),
         ),
       ).toEqual(results);
@@ -421,8 +427,8 @@ describe("browser operation transport", () => {
         : Response.json({ ok: true, data: body.operation }),
     );
     const results = await Promise.all([
-      dispatchBrowserOperation("dashboard.counts", {}, transport()),
-      dispatchBrowserOperation("entity.connectedRecords", {}, transport()),
+      dispatchBrowserOperation("dashboard.counts", {}, transport),
+      dispatchBrowserOperation("entity.connectedRecords", {}, transport),
     ]);
     expect(results).toEqual([
       { ok: true, data: "dashboard.counts" },
@@ -439,7 +445,7 @@ describe("browser operation transport", () => {
       }),
     );
     await expect(
-      dispatchBrowserOperation("entity.mutate", {}, transport()),
+      dispatchBrowserOperation("entity.mutate", {}, transport),
     ).rejects.toMatchObject({ name: "AbortError" });
 
     vi.stubGlobal(
@@ -456,7 +462,7 @@ describe("browser operation transport", () => {
       })),
     );
     await expect(
-      dispatchBrowserOperation("entity.mutate", {}, transport()),
+      dispatchBrowserOperation("entity.mutate", {}, transport),
     ).rejects.toMatchObject({ name: "AbortError" });
   });
 });

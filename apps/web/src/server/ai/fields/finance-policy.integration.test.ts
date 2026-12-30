@@ -140,54 +140,60 @@ describe("reviewed finance suggestions", () => {
       const roster = Object.values(request.questions.selection.criteria).join(
         "\n",
       );
-      expect(roster).toContain("Fixture food > Fixture dining");
       expect(roster).not.toContain("Retired fixture dining");
       expect(await getDb(ctx.db).select().from(spendingCategory)).toEqual(
         before,
       );
-      // A separate reviewed write can apply a policy proposal; suggestion itself cannot.
-      const policy = await suggest(
-        {
-          entity: "spendingCategory",
-          basisMode: "provided",
-          targets: ["itemizationExpectation"],
-          basis: { name: "Fixture groceries", parentId: parent.shortcode },
-        },
-        modelPicking("not_expected:"),
-      );
-      expect(policy.suggestions.itemizationExpectation?.value).toBe(
-        "not_expected",
-      );
-      expect(
-        (
-          await getDb(ctx.db)
-            .select()
-            .from(spendingCategory)
-            .where(eq(spendingCategory.id, parent.id))
-        )[0]?.itemizationExpectation,
-      ).toBe("unknown");
-      await executeEntity(
-        entityKernelContextSchema.parse({
-          ...createTestRequestContext(ctx.db),
-          actorContext: ctx.actor,
-        }),
-        {
-          action: "update",
-          entity: "spendingCategory",
-          id: spendingCategoryShortcode.parse(parent.shortcode),
-          data: { itemizationExpectation: "not_expected" },
-        },
-      );
-      expect(
-        (
-          await getDb(ctx.db)
-            .select()
-            .from(spendingCategory)
-            .where(eq(spendingCategory.id, parent.id))
-        )[0]?.itemizationExpectation,
-      ).toBe("not_expected");
     },
   );
+
+  it("proposes a spendingCategory policy without writing it and applies it only after review", async () => {
+    const parent = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Fixture food",
+      itemizationExpectation: "unknown",
+      productExpectation: "unknown",
+    });
+    const policy = await suggest(
+      {
+        entity: "spendingCategory",
+        basisMode: "provided",
+        targets: ["itemizationExpectation"],
+        basis: { name: "Fixture groceries", parentId: parent.shortcode },
+      },
+      modelPicking("not_expected:"),
+    );
+    expect(policy.suggestions.itemizationExpectation?.value).toBe(
+      "not_expected",
+    );
+    expect(
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(spendingCategory)
+          .where(eq(spendingCategory.id, parent.id))
+      )[0]?.itemizationExpectation,
+    ).toBe("unknown");
+    await executeEntity(
+      entityKernelContextSchema.parse({
+        ...createTestRequestContext(ctx.db),
+        actorContext: ctx.actor,
+      }),
+      {
+        action: "update",
+        entity: "spendingCategory",
+        id: spendingCategoryShortcode.parse(parent.shortcode),
+        data: { itemizationExpectation: "not_expected" },
+      },
+    );
+    expect(
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(spendingCategory)
+          .where(eq(spendingCategory.id, parent.id))
+      )[0]?.itemizationExpectation,
+    ).toBe("not_expected");
+  });
 
   it("does not call the model or invent a category when no live roster exists", async () => {
     await insertWithShortcode(ctx.db, "spendingCategory", {

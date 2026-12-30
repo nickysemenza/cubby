@@ -13,7 +13,7 @@ import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/re
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 
-import { reportRows } from "./query";
+import { reportRow, reportRows } from "./query";
 
 const shape = sourcesOverviewData.shape;
 const emailFunnelCounts = (
@@ -37,8 +37,7 @@ const extra = z.object({
   baselineSkipped: z.int(),
   independent: z.int(),
 });
-function emailEvidenceCtes(since?: string, vendorId?: string) {
-  const period = since ? sql`AND e."receivedAt" >= ${since}::timestamp` : sql``;
+function emailEvidenceCtes(vendorId?: string) {
   const vendorPurchaseFilter = vendorId
     ? sql`AND p."vendorId" = ${vendorId}::uuid`
     : sql``;
@@ -46,7 +45,7 @@ function emailEvidenceCtes(since?: string, vendorId?: string) {
     SELECT epl."emailId" AS id, p."vendorId",
       bool_or(epl.kind = ${emailLinkEvidenceKind.enum.accepted}) AS accepted
     FROM "EmailPurchaseLink" epl
-    JOIN "Email" e ON e.id = epl."emailId" AND ${notDeleted("e")} ${period}
+    JOIN "Email" e ON e.id = epl."emailId" AND ${notDeleted("e")}
     JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted("p")} ${vendorPurchaseFilter}
     LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
     WHERE epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
@@ -69,7 +68,7 @@ function emailEvidenceCtes(since?: string, vendorId?: string) {
       e."funnelFailed" AS failed
     FROM "Email" e
     LEFT JOIN linked_emails le ON le.id = e.id
-    WHERE ${notDeleted("e")} ${period}
+    WHERE ${notDeleted("e")}
       ${vendorId ? sql`AND (e."attributedVendorId" = ${vendorId}::uuid OR le.id IS NOT NULL)` : sql``}
   ), attribution AS (
     SELECT id, "vendorId" FROM f WHERE "vendorId" IS NOT NULL
@@ -77,27 +76,23 @@ function emailEvidenceCtes(since?: string, vendorId?: string) {
     SELECT lv.id, lv."vendorId" FROM linked_vendors lv JOIN f ON f.id = lv.id WHERE lv."vendorId" IS NOT NULL
   )`;
 }
-const vendorFunnelSummarySchema = shape.globalEmailFunnel.omit({
+const funnelSummarySchema = shape.globalEmailFunnel.omit({
   approximateInboxNote: true,
 });
 
 /** Single-vendor email intake funnel for `vendor.operator`. */
 export async function readVendorEmailFunnel(db: Database, vendorId: string) {
-  const [row] = await reportRows(
+  return reportRow(
     db,
-    vendorFunnelSummarySchema,
-    sql`WITH ${emailEvidenceCtes(undefined, vendorId)}
+    funnelSummarySchema,
+    sql`WITH ${emailEvidenceCtes(vendorId)}
       SELECT ${emailFunnelCounts()}
       FROM f`,
   );
-  return row ?? null;
 }
 
 export async function readEmailFunnels(db: Database) {
-  const globalSchema = shape.globalEmailFunnel.omit({
-    approximateInboxNote: true,
-  });
-  const rowSchema = globalSchema.extend({
+  const rowSchema = funnelSummarySchema.extend({
     vendorName: z.string().nullable(),
     vendorShortcode:
       shape.vendorFunnels.element.shape.vendorShortcode.nullable(),
@@ -111,7 +106,7 @@ export async function readEmailFunnels(db: Database) {
     SELECT "vendorId", count(DISTINCT id)::int AS independent FROM (
       SELECT s."vendorId", coalesce(s."linkedPurchaseId",s.id) AS id FROM "ShopOrder" s
       WHERE ${notDeleted("s")} AND s.source=${shopOrderSource.enum.shopify} AND s."vendorId" IS NOT NULL AND s."placedAt">=now()-interval '30 days'
-      UNION
+      UNION ALL
       SELECT p."vendorId", p.id FROM "Purchase" p
       JOIN "FinancialTransactionAllocation" a ON a."purchaseId"=p.id AND ${notDeleted("a")}
       JOIN "FinancialTransaction" t ON t.id=a."transactionId" AND ${notDeleted("t")}
@@ -155,12 +150,8 @@ export async function readEmailFunnels(db: Database) {
     UNION ALL
     SELECT NULL::uuid AS id, NULL::text AS "vendorShortcode", NULL::text AS "vendorName",
       ${emailFunnelCounts()},
-      count(f.id) FILTER (WHERE f."vendorId" IS NULL)::int AS "unattributedCount",
-      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days')::int AS recent,
-      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days')::int AS baseline,
-      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days' AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "recentSkipped",
-      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days' AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "baselineSkipped",
-      0::int AS independent
+      0::int AS "unattributedCount", 0::int AS recent, 0::int AS baseline,
+      0::int AS "recentSkipped", 0::int AS "baselineSkipped", 0::int AS independent
     FROM f
   ) SELECT "vendorShortcode", "vendorName", known, related, disregarded, "bodyDropped",
       "previewReady", "previewSkipped", accepted, linked, failed, pending, unsettled,
@@ -171,7 +162,7 @@ export async function readEmailFunnels(db: Database) {
   const vendors = rows.filter((row) => row.vendorShortcode !== null);
   return {
     globalEmailFunnel: {
-      ...globalSchema.parse(global),
+      ...funnelSummarySchema.parse(global),
       approximateInboxNote:
         "Counts cover retained Email records. Provider inbox totals and messages outside completed searches are unknown.",
     },

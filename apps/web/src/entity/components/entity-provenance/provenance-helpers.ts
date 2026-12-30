@@ -160,21 +160,18 @@ const sourceKey = (
   >,
   layer: PrecedenceLayer,
 ) =>
-  [
+  JSON.stringify([
     layer,
-    candidate.entityRef
-      ? `${candidate.entityRef.entityKind}:${candidate.entityRef.entityId}`
-      : candidate.sourceLabel,
-    candidate.evidenceRef,
-  ]
-    .filter(Boolean)
-    .join(":");
+    candidate.entityRef?.entityKind ?? null,
+    candidate.entityRef?.entityId ?? null,
+    candidate.entityRef ? null : candidate.sourceLabel,
+    candidate.evidenceRef ?? null,
+  ]);
 
 /**
- * Every source behind the loaded facts, top layer first: the graph's own
- * source nodes, plus any candidate source they do not name. What a source
- * supplies or shadows follows the peeled resolution, so it matches the fact
- * rows; a source on a peeled layer neither supplies nor shadows.
+ * Sources present in the loaded facts, top layer first. Graph nodes can
+ * supply display metadata. Supply and shadow counts follow the peeled
+ * resolution and exclude blocked and peeled candidates.
  */
 export function sourcesOf(
   graph: Pick<EntityProvenanceGraphOutput, "facts" | "sources">,
@@ -221,7 +218,7 @@ export function sourcesOf(
       present.add(key);
       if (peeled.has(layer)) continue;
       if (winner?.id === candidate.id) source.supplies.add(fact.id);
-      else source.shadows.add(fact.id);
+      else if (usable(candidate)) source.shadows.add(fact.id);
     }
   }
   return [...byKey.values()]
@@ -307,7 +304,6 @@ export function mapFactsToTraceValues(
     }
 
     const hasValue = fact.state !== "unset" && fact.effectiveValue !== null;
-    // `winningLayer` is the winning candidate's own layer.
     const kind = !hasValue
       ? "unrecorded"
       : fact.whyField === null

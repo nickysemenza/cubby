@@ -1,3 +1,8 @@
+import {
+  buildFiltersFromManifest,
+  filterGetterFromSearch,
+  paramToSort,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import type { ListGroupBy, ListNesting } from "@cubby/schemas/pagination";
 import type { QueryClient } from "@tanstack/react-query";
 
@@ -7,11 +12,6 @@ import { entityListFor, type EntityListParams } from "./entity-list-query";
 import { listGroupBy } from "./entity-list/list-grouping";
 import type { ListSearch } from "./entity-list/list-slot-types";
 import { getEntityFilterCores } from "./filter-specs-core";
-import {
-  buildFiltersFromManifest,
-  filterGetterFromSearch,
-  paramToSort,
-} from "./filters";
 import { entityMetadata } from "./metadata";
 import {
   type EntityListParseInput,

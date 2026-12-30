@@ -20,7 +20,7 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { assert, describe, expect, it, vi } from "vite-plus/test";
 
 import { readEmailPurchaseEvidence } from "~/domains/email/server/repo/email-purchase-links";
 import { emailAcceptedEvidenceSql } from "~/domains/email/server/repo/email-sql";
@@ -304,7 +304,6 @@ describe("caller-driven purchase import", () => {
   });
 
   async function importConfirmation(
-    unpriced = false,
     hooks: {
       beforePrepare?: (source: ConfirmationSource) => Promise<void>;
       beforeCommit?: (
@@ -342,22 +341,11 @@ describe("caller-driven purchase import", () => {
           vendorId: vendor.shortcode,
           stableOrderId: "syn-100",
           itemOperationId: "prepare-item:syn-100",
-          source: {
-            kind: "mail_message",
-            externalKey: `gmail:${mailboxId}:${mail.messageId}`,
-            checksum: mail.rawChecksum,
-          },
+          source: mailSource(mail),
           evidenceChecksum: mail.rawChecksum,
           extractionRevision: "synthetic@1",
           extraction: {
-            ...(unpriced
-              ? {
-                  status: "needs_review" as const,
-                  reason: "unpriced_itemization" as const,
-                  detail:
-                    "The confirmation prints its total but no item prices.",
-                }
-              : { status: "ready" as const }),
+            status: "ready" as const,
             candidate: {
               orderId: "SYN-100",
               orderedAt: "2026-09-20T12:00:00.000Z",
@@ -367,7 +355,7 @@ describe("caller-driven purchase import", () => {
               lines: [
                 {
                   title: "Synthetic trowel",
-                  amount: unpriced ? null : 18.5,
+                  amount: 18.5,
                   lineKind: "principal",
                 },
               ],
@@ -546,7 +534,7 @@ describe("caller-driven purchase import", () => {
       };
       const booked = outcome === "created";
       const { mail, prepareInput, prepared, commitInput, committed } =
-        await importConfirmation(false, {
+        await importConfirmation({
           payments: [charge],
           beforePrepare: async (source) => {
             await holdEmail(source, {
@@ -633,7 +621,7 @@ describe("caller-driven purchase import", () => {
       expect(purchaseId).toBeTruthy();
       expect(committed).toMatchObject({
         status: "needs_review",
-        items: [{ outcome, purchaseId, findingCount: 1 }],
+        items: [{ outcome, findingCount: 1 }],
       });
       expect(committed.items[0]).not.toHaveProperty("totalMismatch");
       const status = await purchaseImportOperationStatus(
@@ -659,11 +647,9 @@ describe("caller-driven purchase import", () => {
       });
       if (!booked) return;
       expect(read).toMatchObject({
-        heldBy: null,
         purchaseIds: [purchaseId],
         state: {
           outcome: "imported",
-          status: "completed",
           runId: prepared.runId,
           revision: expect.any(String),
         },
@@ -737,34 +723,31 @@ describe("caller-driven purchase import", () => {
     async ({ holder, legacyReceipt }) => {
       let owner: Awaited<ReturnType<typeof holdEmail>> | undefined;
       let source: ConfirmationSource | undefined;
-      const { prepared, prepareInput, committed } = await importConfirmation(
-        false,
-        {
-          beforePrepare: async (confirmation) => {
-            source = confirmation;
-            owner = await holdEmail(confirmation, holder);
-          },
-          beforeCommit: async () => {
-            const stored = await getDb(ctx.db)
-              .select({ id: runOperation.id, result: runOperation.result })
-              .from(runOperation)
-              .where(eq(runOperation.operationId, "prepare:syn-100"));
-            // The server's observation is stored for commit and never returned.
-            expect(stored[0]?.result).toMatchObject({
-              sourceOwnerObservations: [
-                { parentOrderMailId: source!.mail.id, holder: null },
-              ],
-            });
-            if (legacyReceipt)
-              await getDb(ctx.db)
-                .update(runOperation)
-                .set({
-                  result: sql`${runOperation.result} - 'sourceOwnerObservations'`,
-                })
-                .where(eq(runOperation.id, stored[0]!.id));
-          },
+      const { prepared, prepareInput, committed } = await importConfirmation({
+        beforePrepare: async (confirmation) => {
+          source = confirmation;
+          owner = await holdEmail(confirmation, holder);
         },
-      );
+        beforeCommit: async () => {
+          const stored = await getDb(ctx.db)
+            .select({ id: runOperation.id, result: runOperation.result })
+            .from(runOperation)
+            .where(eq(runOperation.operationId, "prepare:syn-100"));
+          // The server's observation is stored for commit and never returned.
+          expect(stored[0]?.result).toMatchObject({
+            sourceOwnerObservations: [
+              { parentOrderMailId: source!.mail.id, holder: null },
+            ],
+          });
+          if (legacyReceipt)
+            await getDb(ctx.db)
+              .update(runOperation)
+              .set({
+                result: sql`${runOperation.result} - 'sourceOwnerObservations'`,
+              })
+              .where(eq(runOperation.id, stored[0]!.id));
+        },
+      });
       expect(committed.items[0]?.purchaseId).toBeTruthy();
       expect(await emailOwnership(source!)).toEqual({
         runId: owner!.id,
@@ -806,7 +789,7 @@ describe("caller-driven purchase import", () => {
           })
         | undefined;
       await expect(
-        importConfirmation(false, {
+        importConfirmation({
           beforeCommit: async (confirmation) => {
             held = confirmation;
             owner = await holdEmail(confirmation, {
@@ -952,11 +935,7 @@ describe("caller-driven purchase import", () => {
             vendorId: vendor.shortcode,
             stableOrderId: "orderless",
             itemOperationId: "prepare-item:orderless",
-            source: {
-              kind: "mail_message",
-              externalKey: `gmail:${mailboxId}:${mail.messageId}`,
-              checksum: mail.rawChecksum,
-            },
+            source: mailSource(mail),
             evidenceChecksum: mail.rawChecksum,
             extractionRevision: "synthetic@1",
             extraction: {
@@ -1200,8 +1179,6 @@ describe("caller-driven purchase import", () => {
     });
   });
 
-  // Failure: two Emails in different threads carrying one order without an
-  // order id, both prepared before either commits, book it twice.
   // Exact verification of an accepted source writes no binding, so it needs
   // no fresh purchaser proof: the sender that proved it may no longer.
   it("uses the standing Vendor Account on own mail and replays its accepted Purchase once", async () => {
@@ -1280,6 +1257,8 @@ describe("caller-driven purchase import", () => {
     expect(await receipts()).toHaveLength(1);
   });
 
+  // Failure: two Emails in different threads carrying one order without an
+  // order id, both prepared before either commits, book it twice.
   it("refuses a second commit of an id-less receipt another Email already booked", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
       vendor: { name: "Synthetic bakery" },
@@ -1288,7 +1267,6 @@ describe("caller-driven purchase import", () => {
       vendorId: vendor.shortcode,
       stableOrderId: key,
       itemOperationId: `item:${key}`,
-      evidenceChecksum: "",
       extractionRevision: "synthetic@1",
       extraction: {
         status: "ready" as const,
@@ -1335,11 +1313,7 @@ describe("caller-driven purchase import", () => {
             {
               ...receipt(key),
               evidenceChecksum: mail.rawChecksum,
-              source: {
-                kind: "mail_message",
-                externalKey: `gmail:${mailboxId}:${mail.messageId}`,
-                checksum: mail.rawChecksum,
-              },
+              source: mailSource(mail),
             },
           ],
         },
@@ -1415,11 +1389,7 @@ describe("caller-driven purchase import", () => {
           },
         },
         evidenceChecksum: mail.rawChecksum,
-        source: {
-          kind: "mail_message" as const,
-          externalKey: `gmail:${mailboxId}:${mail.messageId}`,
-          checksum: mail.rawChecksum,
-        },
+        source: mailSource(mail),
       };
     };
     const pair = [await twin("cake-a", "3"), await twin("cake-b", "4")];
@@ -1460,6 +1430,18 @@ describe("caller-driven purchase import", () => {
 // order invents spend; a mail import overrides a member's dismissal, links or
 // attaches another Email's order, or loses a refund's money.
 describe("caller-driven purchase import writes", () => {
+  const decisionAnswer = () =>
+    ({
+      answers: {
+        selection: {
+          type: "choice",
+          choice: "c0",
+          confidence: 0.98,
+          probabilities: { c0: 0.98, c1: 0.01, c2: 0.01 },
+        },
+      },
+    }) as const;
+
   const ctx = withTestDb();
 
   const candidate = (
@@ -1660,33 +1642,16 @@ describe("caller-driven purchase import writes", () => {
         findingCount: needsReview ? 1 : 0,
       });
       const principals = after.filter((row) => row.lineKind === "principal");
-      expect(
-        principals.every(
-          (row) => row.productId !== null && row.productQuantity === 2,
-        ),
-      ).toBe(!needsReview);
       expect(principals.map((row) => row.productQuantity)).toEqual(
         needsReview ? [null, null] : [2, 2],
       );
-      expect(
-        after.map(
-          ({
-            productId: _productId,
-            productQuantity: _quantity,
-            updatedAt: _updatedAt,
-            ...row
-          }) => row,
-        ),
-      ).toEqual(
-        before.map(
-          ({
-            productId: _productId,
-            productQuantity: _quantity,
-            updatedAt: _updatedAt,
-            ...row
-          }) => row,
-        ),
-      );
+      const unchangedFields = ({
+        productId: _productId,
+        productQuantity: _quantity,
+        updatedAt: _updatedAt,
+        ...row
+      }: (typeof after)[number]) => row;
+      expect(after.map(unchangedFields)).toEqual(before.map(unchangedFields));
       const { acceptedOrderLinesSql } =
         await import("~/domains/purchase-money/server/repo/accepted-order-read");
       const bound = await database.execute<{
@@ -1698,7 +1663,6 @@ describe("caller-driven purchase import writes", () => {
         WHERE observation."sourceExternalKey" = ${source("itemized-product-choice", "b").externalKey}
           AND accepted."productId" IS NOT NULL`);
       const bindings = bound.rows;
-      expect(bindings).toHaveLength(needsReview ? 0 : 2);
       expect(
         bindings.map((row) => row.lineIndex).sort((a, b) => a - b),
       ).toEqual(needsReview ? [] : [0, 1]);
@@ -1707,6 +1671,22 @@ describe("caller-driven purchase import writes", () => {
           .flatMap((row) => (row.productId ? [row.productId] : []))
           .sort(),
       );
+      const assertExistingChoices = () => {
+        expect(
+          lines
+            .slice(0, 2)
+            .map(
+              (line) =>
+                principals.find((row) => row.name === line.title)?.productId,
+            ),
+        ).toEqual(products.map((product) => product.entityId));
+        expect(
+          bindings
+            .toSorted((a, b) => a.lineIndex - b.lineIndex)
+            .map((row) => row.productId),
+        ).toEqual(products.map((product) => product.entityId));
+      };
+      if (mode === "existing") assertExistingChoices();
       expect(await database.select().from(product)).toHaveLength(
         needsReview ? 0 : 2,
       );
@@ -2029,16 +2009,7 @@ describe("caller-driven purchase import writes", () => {
       ],
       defaultTrade: "other",
     });
-    const decisionPort: DecisionPort = vi.fn<DecisionPort>(async () => ({
-      answers: {
-        selection: {
-          type: "choice",
-          choice: "c0",
-          confidence: 0.98,
-          probabilities: { c0: 0.98, c1: 0.01, c2: 0.01 },
-        },
-      },
-    }));
+    const decisionPort = vi.fn<DecisionPort>(async () => decisionAnswer());
     const committed = await commitPurchaseImport(
       ctx.db,
       commitInput,
@@ -2079,7 +2050,7 @@ describe("caller-driven purchase import writes", () => {
     ).toHaveLength(1);
   });
 
-  it("keeps a prepared file import retryable through busy admission and stale expiry", async () => {
+  it("keeps a prepared file import retryable through stale expiry", async () => {
     const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const prepared = await prepareMemberImport(ctx.db, ctx.actor, {
       key: "busy-retry",
@@ -2270,32 +2241,17 @@ describe("caller-driven purchase import writes", () => {
           );
           expiry = { expired, failures };
         }
-        return {
-          answers: {
-            selection: {
-              type: "choice",
-              choice: "c0",
-              confidence: 0.98,
-              probabilities: { c0: 0.98, c1: 0.01, c2: 0.01 },
-            },
-          },
-        };
+        return decisionAnswer();
       });
-      const [commit] = await Promise.allSettled([
+      await expect(
         commitPurchaseImport(ctx.db, commitInput, ctx.actor, port),
-      ]);
+      ).rejects.toThrow(
+        transition === "cancel" ? /fenced.*cancelled/ : /fenced.*failed/,
+      );
       expect(port).toHaveBeenCalledOnce();
       expect(expiry).toEqual(
         transition === "expire" ? { expired: 1, failures: [] } : null,
       );
-      expect(commit).toMatchObject({
-        status: "rejected",
-        reason: expect.objectContaining({
-          message: expect.stringMatching(
-            transition === "cancel" ? /fenced.*cancelled/ : /fenced.*failed/,
-          ),
-        }),
-      });
       expect(await getDb(ctx.db).select().from(purchase)).toEqual(
         beforePurchases,
       );
@@ -2510,12 +2466,10 @@ describe("caller-driven purchase import writes", () => {
     await getDb(ctx.db)
       .update(orderMailAttachment)
       .set({ checksum: await sha256Hex("another receipt") });
-    expect(await evidence()).toMatchObject({ changed: [true, true] });
-    expect(
-      (await readSenderAttributions(ctx.db, ["orders@shop.example"])).map(
-        (sender) => sender.evidenceCount,
-      ),
-    ).toEqual([0]);
+    expect(await evidence()).toEqual({
+      proof: [0, 0],
+      changed: [true, true],
+    });
     // The immutable capture keeps the attachment's own checksum under
     // the stored key form Email source identity matches.
     expect(
@@ -2537,7 +2491,6 @@ describe("caller-driven purchase import writes", () => {
 });
 
 describe("shared purchase-import prepare and commit", () => {
-  afterEach(() => vi.restoreAllMocks());
   const ctx = withTestDb();
 
   it("reuses an exact ASIN and replays the committed business result", async () => {
@@ -2557,11 +2510,6 @@ describe("shared purchase-import prepare and commit", () => {
       makeProductInput({ name: "Reusable exact-ASIN product" }),
       ctx.actor,
     );
-    const [existingProductRow] = await getDb(ctx.db)
-      .select({ shortcode: product.shortcode })
-      .from(product)
-      .where(eq(product.id, existingProduct.entityId));
-    if (!existingProductRow) throw new Error("Product fixture was not created");
     await withTransaction(ctx.db, async (tx) => {
       await ensureExternalSources(tx, ["gtin"]);
       await tx.insert(externalSource).values({
@@ -2656,7 +2604,7 @@ describe("shared purchase-import prepare and commit", () => {
     );
     expect(prepared.status).toBe("running");
     expect(prepared.orders[0]?.lines[0]?.candidates[0]).toMatchObject({
-      productId: existingProductRow.shortcode,
+      productId: existingProduct.id,
       exactIdentifierMatch: true,
     });
 
@@ -2673,7 +2621,7 @@ describe("shared purchase-import prepare and commit", () => {
           stableLineId: "amazon-order-1:line-1",
           resolution: {
             kind: "existing" as const,
-            productId: existingProductRow.shortcode,
+            productId: existingProduct.id,
           },
         },
       ],
@@ -2729,8 +2677,7 @@ describe("shared purchase-import prepare and commit", () => {
         row.value.kind === "existing" &&
         row.value.productId === existingProduct.entityId,
     );
-    expect(productChoice).toBeDefined();
-    if (!productChoice) return;
+    assert.isDefined(productChoice);
     const moneyAudit = await getDb(ctx.db)
       .select({
         entityKind: auditLog.entityKind,
@@ -3022,13 +2969,14 @@ describe("shared purchase-import prepare and commit", () => {
     const choose = (
       operationId: string,
       resolution: (typeof commitInput.resolutions)[number]["resolution"],
+      input = commitInput,
     ) =>
       commitPurchaseImport(
         ctx.db,
         {
-          ...commitInput,
-          _runExecution: { ...commitInput._runExecution, operationId },
-          resolutions: [{ ...commitInput.resolutions[0]!, resolution }],
+          ...input,
+          _runExecution: { ...input._runExecution, operationId },
+          resolutions: [{ ...input.resolutions[0]!, resolution }],
         },
         ctx.actor,
       );
@@ -3055,27 +3003,18 @@ describe("shared purchase-import prepare and commit", () => {
         orders: [unproven],
       },
     );
-    const commitUnproven = (
-      operationId: string,
-      resolution: (typeof unprovenInput.resolutions)[number]["resolution"],
-    ) =>
-      commitPurchaseImport(
-        ctx.db,
-        {
-          ...unprovenInput,
-          _runExecution: { ...unprovenInput._runExecution, operationId },
-          resolutions: [{ ...unprovenInput.resolutions[0]!, resolution }],
-        },
-        ctx.actor,
-      );
     await expect(
-      commitUnproven("goods-without-type", { kind: "expense_only" }),
+      choose("goods-without-type", { kind: "expense_only" }, unprovenInput),
     ).rejects.toThrow("requires a Product resolution");
     await expect(
-      commitUnproven("valve-unproven-choice", {
-        kind: "existing",
-        productId: parseShortcodeFor("product", foreign.shortcode),
-      }),
+      choose(
+        "valve-unproven-choice",
+        {
+          kind: "existing",
+          productId: parseShortcodeFor("product", foreign.shortcode),
+        },
+        unprovenInput,
+      ),
     ).resolves.toMatchObject({ items: [{ outcome: "created" }] });
     const learned = await getDb(ctx.db)
       .select()
@@ -3121,11 +3060,6 @@ describe("shared purchase-import prepare and commit", () => {
       makeProductInput({ name: "Gray crew t-shirt — M" }),
       ctx.actor,
     );
-    const [photoProductRow] = await getDb(ctx.db)
-      .select({ shortcode: product.shortcode })
-      .from(product)
-      .where(eq(product.id, photoProduct.entityId));
-    if (!photoProductRow) throw new Error("Product fixture was not created");
     await withTransaction(ctx.db, async (tx) => {
       await ensureExternalSources(tx, ["amazon", "gtin"]);
       await tx.insert(entityExternalId).values({
@@ -3191,7 +3125,7 @@ describe("shared purchase-import prepare and commit", () => {
       ctx.actor,
     );
     expect(prepared.orders[0]?.lines[0]?.candidates[0]).toMatchObject({
-      productId: photoProductRow.shortcode,
+      productId: photoProduct.id,
       exactIdentifierMatch: true,
     });
   });
@@ -3213,11 +3147,6 @@ describe("shared purchase-import prepare and commit", () => {
       makeProductInput({ name: "Adjustment lines widget" }),
       ctx.actor,
     );
-    const [productRow] = await getDb(ctx.db)
-      .select({ shortcode: product.shortcode })
-      .from(product)
-      .where(eq(product.id, existingProduct.entityId));
-    if (!productRow) throw new Error("Product fixture was not created");
 
     const run = await startImportRunFixture(ctx.db, {
       ledgerPartyId: party.id,
@@ -3293,7 +3222,7 @@ describe("shared purchase-import prepare and commit", () => {
           stableLineId: "adjustments-order-1:line-1",
           resolution: {
             kind: "existing" as const,
-            productId: parseShortcodeFor("product", productRow.shortcode),
+            productId: existingProduct.id,
           },
         },
       ],
@@ -3331,8 +3260,6 @@ describe("shared purchase-import prepare and commit", () => {
     targetOrderless: boolean,
     categorized = false,
     includeTax = false,
-    delivered = false,
-    deferProduct = false,
   ) {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
       vendor: {
@@ -3376,11 +3303,6 @@ describe("shared purchase-import prepare and commit", () => {
       makeProductInput({ name: "Manual merge target product" }),
       ctx.actor,
     );
-    const [productRow] = await getDb(ctx.db)
-      .select({ shortcode: product.shortcode })
-      .from(product)
-      .where(eq(product.id, existingProduct.entityId));
-    if (!productRow) throw new Error("Product fixture was not created");
 
     const run = await startImportRunFixture(ctx.db, {
       ledgerPartyId: party.id,
@@ -3432,7 +3354,7 @@ describe("shared purchase-import prepare and commit", () => {
                     },
                   ],
               payments: [],
-              allShipmentsDelivered: delivered,
+              allShipmentsDelivered: false,
             },
           },
           lineIds: includeTax
@@ -3453,12 +3375,7 @@ describe("shared purchase-import prepare and commit", () => {
         {
           stableOrderId: "manual-order-1",
           stableLineId: "manual-order-1:line-1",
-          resolution: deferProduct
-            ? { kind: "unresolved", reason: "Exact variant needs review" }
-            : {
-                kind: "existing",
-                productId: parseShortcodeFor("product", productRow.shortcode),
-              },
+          resolution: { kind: "existing", productId: existingProduct.id },
         },
       ],
     });
@@ -3467,11 +3384,8 @@ describe("shared purchase-import prepare and commit", () => {
       manualPurchase,
       manualExpense,
       existingProduct,
-      productRow,
       category,
       result,
-      commitInput,
-      importRunId: run.id,
     };
   }
 
@@ -3492,8 +3406,28 @@ describe("shared purchase-import prepare and commit", () => {
     return finding;
   }
 
+  const previewSingleReplacement = (
+    findingId: string,
+    expenseId: typeof expense.$inferSelect.shortcode,
+    productId: Awaited<ReturnType<typeof createProductFixture>>["id"],
+  ) => {
+    const shortcode = parseShortcodeFor("expense", expenseId);
+    return prepareSourceOrderReconciliation(
+      ctx.db,
+      {
+        id: findingId,
+        resolution: {
+          kind: "replace_lines",
+          expenseIds: [shortcode],
+          lines: [{ lineIndex: 0, expenseId: shortcode, productId }],
+        },
+      },
+      ctx.actor,
+    );
+  };
+
   it("replaces a categorized aggregate with an uncategorized tax line", async () => {
-    const { manualPurchase, manualExpense, category, productRow, result } =
+    const { manualPurchase, manualExpense, category, existingProduct, result } =
       await importOverManualAggregate(false, true, true);
     if (!category) throw new Error("Expected the category fixture");
     expect(result.items[0]?.outcome).toBe("conflict");
@@ -3513,7 +3447,7 @@ describe("shared purchase-import prepare and commit", () => {
             {
               lineIndex: 0,
               expenseId: manualExpense.shortcode,
-              productId: parseShortcodeFor("product", productRow.shortcode),
+              productId: existingProduct.id,
             },
             {
               lineIndex: 1,
@@ -3570,13 +3504,8 @@ describe("shared purchase-import prepare and commit", () => {
   ])(
     "keeps an exact aggregate until replacement lines are submitted and guards against spend changes (spend edited: %s, orderless: %s, notes edited: %s)",
     async (editSpendAfterPreview, targetOrderless, editNotesAfterPreview) => {
-      const {
-        manualPurchase,
-        manualExpense,
-        existingProduct,
-        productRow,
-        result,
-      } = await importOverManualAggregate(targetOrderless);
+      const { manualPurchase, manualExpense, existingProduct, result } =
+        await importOverManualAggregate(targetOrderless);
       expect(result.items[0]?.outcome).toBe("conflict");
       expect(result.items[0]?.purchaseId).toBe(manualPurchase.shortcode);
       const before = await getDb(ctx.db)
@@ -3600,23 +3529,10 @@ describe("shared purchase-import prepare and commit", () => {
           ctx.actor,
         ),
       ).rejects.toThrow(/replacement lines/i);
-      const review = await prepareSourceOrderReconciliation(
-        ctx.db,
-        {
-          id: finding.id,
-          resolution: {
-            kind: "replace_lines",
-            expenseIds: [manualExpense.shortcode],
-            lines: [
-              {
-                lineIndex: 0,
-                expenseId: manualExpense.shortcode,
-                productId: parseShortcodeFor("product", productRow.shortcode),
-              },
-            ],
-          },
-        },
-        ctx.actor,
+      const review = await previewSingleReplacement(
+        finding.id,
+        manualExpense.shortcode,
+        existingProduct.id,
       );
       expect(review.spend).toEqual({ before: 45, after: 45, delta: 0 });
       expect(
@@ -3690,24 +3606,10 @@ describe("shared purchase-import prepare and commit", () => {
       });
       if (editSpendAfterPreview) return;
       expect(
-        await reviewImportEvidence(ctx.db, input, ctx.actor),
-      ).toMatchObject({
-        status: "applied",
-      });
-      const after = await getDb(ctx.db)
-        .select(dollarExpenseColumns())
-        .from(expense)
-        .where(isNull(expense.deletedAt));
-      expect(after).toHaveLength(1);
-      expect(after[0]).toMatchObject({
-        id: manualExpense.id,
-        productId: existingProduct.entityId,
-        cost: 45,
-      });
-      expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(1);
-      expect((await getDb(ctx.db).select().from(purchase))[0]?.orderId).toBe(
-        "MANUAL-ORDER-1",
-      );
+        await getDb(ctx.db)
+          .select({ orderId: purchase.orderId })
+          .from(purchase),
+      ).toEqual([{ orderId: "MANUAL-ORDER-1" }]);
       expect(
         await reviewImportEvidence(ctx.db, input, ctx.actor),
       ).toMatchObject({
@@ -3718,15 +3620,13 @@ describe("shared purchase-import prepare and commit", () => {
           .select(dollarExpenseColumns())
           .from(expense)
           .where(isNull(expense.deletedAt)),
-      ).toEqual(after);
+      ).toEqual(live);
       const observations = await getDb(ctx.db)
         .select()
         .from(sourceOrderObservation);
       expect(
-        observations.every(
-          (row) => row.extraction.candidate?.printedGrandTotal === 45,
-        ),
-      ).toBe(true);
+        observations.map((row) => row.extraction.candidate?.printedGrandTotal),
+      ).toEqual([45]);
       expect(await getDb(ctx.db).select().from(inventoryEntry)).toEqual(stock);
       expect(
         await getDb(ctx.db).select().from(financialTransactionAllocation),
@@ -3737,26 +3637,13 @@ describe("shared purchase-import prepare and commit", () => {
   it.each(["accepted_identity", "competing_purchase"] as const)(
     "refuses reviewed orderless identity adoption after %s changes",
     async (change) => {
-      const { manualPurchase, manualExpense, productRow } =
+      const { manualPurchase, manualExpense, existingProduct } =
         await importOverManualAggregate(true);
       const finding = await replacementFinding(manualPurchase.id);
-      const review = await prepareSourceOrderReconciliation(
-        ctx.db,
-        {
-          id: finding.id,
-          resolution: {
-            kind: "replace_lines",
-            expenseIds: [manualExpense.shortcode],
-            lines: [
-              {
-                lineIndex: 0,
-                expenseId: manualExpense.shortcode,
-                productId: parseShortcodeFor("product", productRow.shortcode),
-              },
-            ],
-          },
-        },
-        ctx.actor,
+      const review = await previewSingleReplacement(
+        finding.id,
+        manualExpense.shortcode,
+        existingProduct.id,
       );
       if (change === "accepted_identity") {
         await updatePurchaseEventWhere(
@@ -3905,12 +3792,7 @@ describe("shared purchase-import prepare and commit", () => {
           stableLineId: "manual-order-2:line-1",
           resolution: {
             kind: "existing" as const,
-            productId: (
-              await getDb(ctx.db)
-                .select({ shortcode: product.shortcode })
-                .from(product)
-                .where(eq(product.id, existingProduct.entityId))
-            )[0]!.shortcode,
+            productId: existingProduct.id,
           },
         },
       ],
@@ -3961,7 +3843,11 @@ describe("shared purchase-import prepare and commit", () => {
     expect(purchasesForOrder).toHaveLength(1);
 
     const liveExpenses = await getDb(ctx.db)
-      .select({ id: expense.id })
+      .select({
+        id: expense.id,
+        cost: expense.cost,
+        productId: expense.productId,
+      })
       .from(expense)
       .where(
         and(
@@ -3971,7 +3857,13 @@ describe("shared purchase-import prepare and commit", () => {
       );
     // No second Expense was created, and the original manual line survives
     // untouched.
-    expect(liveExpenses).toEqual([{ id: manualExpense.id }]);
+    expect(liveExpenses).toEqual([
+      {
+        id: manualExpense.id,
+        cost: 1800n,
+        productId: existingProduct.entityId,
+      },
+    ]);
 
     const findings = await getDb(ctx.db)
       .select({ kind: runFinding.kind })

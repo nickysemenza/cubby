@@ -10,6 +10,7 @@ import {
   type NutritionTotals,
   withMacros,
 } from "@cubby/schemas/nutrition";
+import type { McpToolCallEvent } from "@cubby/schemas/telemetry";
 import { testUserId } from "@cubby/schemas/testing";
 import { foodSummary } from "@cubby/schemas/usda-food";
 import {
@@ -71,7 +72,7 @@ function kernelServer(
   return server;
 }
 
-const emit = vi.fn(async () => undefined);
+const emit = vi.fn<(event: McpToolCallEvent) => void>();
 
 /** A real HTTP MCP client against the production handler. */
 function httpClient(
@@ -266,17 +267,25 @@ describe("MCP protocol smoke", () => {
         await call({
           action: "read",
           input: {
-            path: "shared/docs--guide--work-queue.md",
+            path: "purchase-import/shared/docs--guide--work-queue.md",
             heading: "#session-authority",
           },
         }),
       ).toMatchObject({ content: expect.stringMatching(/Session authority/u) });
+      const ambiguous = await client.callTool({
+        name: "playbook",
+        arguments: {
+          action: "read",
+          input: { path: "shared/docs--guide--work-queue.md" },
+        },
+      });
+      expect(ambiguous.isError).toBe(true);
     } finally {
       await client.close();
     }
   });
 
-  it("serves the Orchard entity_preview MCP App resource and sanitizes X-Forwarded-User-Agent", async () => {
+  it("serves the Orchard entity_preview MCP App resource and surfaces", async () => {
     const { client, connect } = httpClient({ mode: { pin: "2026-07-28" } });
     try {
       await connect();
@@ -418,9 +427,7 @@ describe("MCP protocol smoke", () => {
       })
       .parse(tools.find((tool) => tool.name === "entity")?.inputSchema);
 
-    expect(names).toContain("entity");
     expect(names).toContain("entity_read");
-    expect(names).toContain("entity_preview");
     expect(tools.find((tool) => tool.name === "entity_preview")).toMatchObject({
       annotations: { readOnlyHint: true },
       _meta: { ui: { resourceUri: ENTITY_PREVIEW_RESOURCE } },
@@ -446,7 +453,6 @@ describe("MCP protocol smoke", () => {
       ),
     ).toEqual([]);
     for (const retired of [
-      "get_entities",
       "entity_batch",
       "move_inventory_entries",
       "delete_entity",
@@ -638,7 +644,7 @@ describe("MCP protocol smoke", () => {
     expect(full.content).toEqual([{ type: "text", text: fullJson }]);
   });
 
-  it("projects storage-only child ids out of generic entity results", async () => {
+  it("preserves meal child edit handles in generic entity results", async () => {
     const totals: NutritionTotals = withMacros({
       cost: { status: "unavailable", reason: "no_data" },
       nutrition: buildNutrition((key) =>
@@ -793,7 +799,7 @@ describe("MCP protocol smoke", () => {
       nullKernel,
     );
     const ingredientRead = await callMcpTool(
-      kernelServer(runEntity),
+      server,
       "entity_read",
       {
         action: "get",
@@ -874,7 +880,7 @@ describe("MCP protocol smoke", () => {
     ]);
   });
 
-  it("runs each keyed member-session command as its own receipted operation", async () => {
+  it("assigns per-item operation labels and suffixed idempotency keys to member-session commands", async () => {
     const observed = observedMcpRuntime({});
     const calls: Array<readonly [unknown, string | null]> = [];
     const executeOperation: typeof observed.executeOperation = (options) => {

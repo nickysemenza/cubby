@@ -20,6 +20,8 @@ import { fileURLToPath } from "node:url";
 import { commitUrl } from "@cubby/schemas/values/repository";
 import { build } from "esbuild";
 
+import { parseCaptureOrigins } from "./capture-origins.ts";
+
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = join(root, "../..");
 const src = join(root, "src");
@@ -49,7 +51,6 @@ const dist = outOverride ?? join(root, isSafari ? "dist-safari" : "dist");
 const captureWeb = join(repo, "packages/wasm/capture-web");
 const CAPTURE_FILES = ["cubby_capture.js", "cubby_capture_bg.wasm"] as const;
 
-/** The commit, linked to its page, and its date. */
 function gitBuildLabel() {
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", repo, ...args], {
@@ -91,20 +92,16 @@ if (versionOverride) {
     );
   }
 }
-const version = versionOverride || String(rawManifest["version"] ?? "2.72.0");
+const version = versionOverride || rawManifest["version"];
+if (typeof version !== "string" || !version.trim())
+  throw new Error("manifest.json is missing its extension version");
 // Xcode fills in the app's build number, the one TestFlight lists.
 const appBuild = isSafari ? " · app build __CUBBY_APP_BUILD__" : "";
 const buildLabel = `v${version} · ${gitBuildLabel()}${appBuild}`;
 
-const captureOrigins = (process.env["CUBBY_CAPTURE_ORIGINS"] ?? "")
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
-for (const origin of captureOrigins)
-  if (!URL.canParse(origin) || new URL(origin).origin !== origin)
-    throw new Error(`CUBBY_CAPTURE_ORIGINS: ${origin} is not an origin`);
-  else if (new URL(origin).protocol !== "https:")
-    throw new Error(`CUBBY_CAPTURE_ORIGINS: ${origin} is not https`);
+const captureOrigins = parseCaptureOrigins(
+  process.env["CUBBY_CAPTURE_ORIGINS"] ?? "",
+).map((url) => url.origin);
 
 // Tasks (CUBBY_TASK, root vite.config.ts) and release jobs prepare capture
 // before bundling. Direct builds also need to pick up local Rust edits, even
@@ -242,16 +239,15 @@ const manifestObj: Record<string, unknown> = {
   ...rawManifest,
   version,
 };
+const localHostPatterns = allowLocalOrigins
+  ? ["http://localhost/*", "http://127.0.0.1/*"]
+  : [];
 if (allowLocalOrigins) {
   const existingHostPerms = Array.isArray(manifestObj["host_permissions"])
     ? (manifestObj["host_permissions"] as string[])
     : [];
   manifestObj["host_permissions"] = [
-    ...new Set([
-      ...existingHostPerms,
-      "http://localhost/*",
-      "http://127.0.0.1/*",
-    ]),
+    ...new Set([...existingHostPerms, ...localHostPatterns]),
   ];
 }
 if (isSafari) {
@@ -285,7 +281,7 @@ if (isSafari) {
 }
 const cubbyMatches = [
   ...captureOrigins.map((origin) => `${origin}/*`),
-  ...(allowLocalOrigins ? ["http://localhost/*", "http://127.0.0.1/*"] : []),
+  ...localHostPatterns,
 ];
 if (cubbyMatches.length) {
   manifestObj["content_scripts"] = [

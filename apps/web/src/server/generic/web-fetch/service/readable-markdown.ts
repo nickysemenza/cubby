@@ -18,14 +18,17 @@ export const CHALLENGE_SHELL_PATTERNS = [
 
 const decodeHtmlEntities = (text: string): string =>
   text
-    .replace(/&#x([0-9a-f]+);/giu, (_, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
-    })
-    .replace(/&#(\d+);/gu, (_, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
-    })
+    .replace(
+      /&#(?:x([0-9a-f]+)|(\d+));/giu,
+      (_, hex?: string, dec?: string) => {
+        const code = hex
+          ? Number.parseInt(hex, 16)
+          : Number.parseInt(dec ?? "", 10);
+        return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)
+          ? String.fromCodePoint(code)
+          : "\uFFFD";
+      },
+    )
     .replace(/&nbsp;/giu, " ")
     .replace(/&amp;/giu, "&")
     .replace(/&lt;/giu, "<")
@@ -33,16 +36,17 @@ const decodeHtmlEntities = (text: string): string =>
     .replace(/&quot;/giu, '"')
     .replace(/&apos;/giu, "'");
 
+const cleanInlineHtml = (html: string): string =>
+  decodeHtmlEntities(html.replace(/<[^>]+>/gu, ""))
+    .replace(/\s+/gu, " ")
+    .trim();
+
 export function htmlToReadableMarkdown(html: string): {
   title: string | null;
   markdown: string;
 } {
   const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/iu.exec(html);
-  const title = titleMatch?.[1]
-    ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/gu, ""))
-        .replace(/\s+/gu, " ")
-        .trim() || null
-    : null;
+  const title = titleMatch?.[1] ? cleanInlineHtml(titleMatch[1]) || null : null;
 
   let text = html
     .replace(/<!--[\s\S]*?-->/gu, " ")
@@ -53,18 +57,14 @@ export function htmlToReadableMarkdown(html: string): {
     .replace(
       /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/giu,
       (_, level: string, inner: string) => {
-        const heading = decodeHtmlEntities(inner.replace(/<[^>]+>/gu, ""))
-          .replace(/\s+/gu, " ")
-          .trim();
+        const heading = cleanInlineHtml(inner);
         return heading ? `\n\n${"#".repeat(Number(level))} ${heading}\n\n` : "";
       },
     )
     .replace(
       /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/giu,
       (_, href: string, inner: string) => {
-        const label = decodeHtmlEntities(inner.replace(/<[^>]+>/gu, ""))
-          .replace(/\s+/gu, " ")
-          .trim();
+        const label = cleanInlineHtml(inner);
         if (!label) return "";
         const safeHref = href.trim();
         if (
@@ -98,13 +98,20 @@ export function htmlToReadableMarkdown(html: string): {
   return { title, markdown: text };
 }
 
+const matchesChallengeShell = (
+  markdown: string,
+  nonWhitespaceLength: number,
+): boolean =>
+  nonWhitespaceLength < CHALLENGE_CHECK_MAX_CHARS &&
+  CHALLENGE_SHELL_PATTERNS.some((pattern) => pattern.test(markdown));
+
 export function isMinimalScriptPage(markdown: string, html: string) {
   const length = markdown.replace(/\s+/gu, "").length;
   return (
     length > 0 &&
     length < MIN_DIRECT_HTML_TEXT_CHARS &&
     /<script\b/iu.test(html) &&
-    !isChallengeShellText(markdown)
+    !matchesChallengeShell(markdown, length)
   );
 }
 
@@ -116,13 +123,13 @@ export function detectJsShellOrChallenge(
   if (nonWhitespaceLength === 0) {
     return "direct fetch returned empty HTML content";
   }
-  if (
-    nonWhitespaceLength < CHALLENGE_CHECK_MAX_CHARS &&
-    CHALLENGE_SHELL_PATTERNS.some((pattern) => pattern.test(markdown))
-  ) {
+  if (matchesChallengeShell(markdown, nonWhitespaceLength)) {
     return "direct fetch returned a JavaScript or bot-challenge shell";
   }
-  if (isMinimalScriptPage(markdown, rawHtml)) {
+  if (
+    nonWhitespaceLength < MIN_DIRECT_HTML_TEXT_CHARS &&
+    /<script\b/iu.test(rawHtml)
+  ) {
     return `direct fetch returned a minimal JS shell (${nonWhitespaceLength} chars)`;
   }
   return null;
@@ -192,7 +199,8 @@ const boundedText = (value: unknown): string | undefined => {
 
 /** An absolute http(s) URL, resolved against the page when relative. */
 function absoluteHttpUrl(value: unknown, baseUrl?: string): string | null {
-  const text = boundedText(value);
+  if (typeof value !== "string") return null;
+  const text = decodeHtmlEntities(value).trim();
   if (!text) return null;
   try {
     const url = baseUrl ? new URL(text, baseUrl) : new URL(text);
@@ -463,11 +471,10 @@ export function extractHtmlStructuredMetadata(
     ...(listingLabel && { listingLabel }),
     canonicalUrl,
     ogTitle: boundedText(meta.get("og:title")) ?? null,
-    ogImage:
-      absoluteHttpUrl(
-        meta.get("og:image:secure_url") ?? meta.get("og:image"),
-        baseUrl,
-      ) ?? null,
+    ogImage: absoluteHttpUrl(
+      meta.get("og:image:secure_url") ?? meta.get("og:image"),
+      baseUrl,
+    ),
     ogDescription: boundedText(meta.get("og:description")) ?? null,
     jsonLdProducts,
   };
@@ -493,5 +500,4 @@ export const hasStructuredMetadata = (
 
 /** Whether readable text matches a bot-challenge or "enable JavaScript" shell. */
 export const isChallengeShellText = (markdown: string): boolean =>
-  markdown.replace(/\s+/gu, "").length < CHALLENGE_CHECK_MAX_CHARS &&
-  CHALLENGE_SHELL_PATTERNS.some((pattern) => pattern.test(markdown));
+  matchesChallengeShell(markdown, markdown.replace(/\s+/gu, "").length);

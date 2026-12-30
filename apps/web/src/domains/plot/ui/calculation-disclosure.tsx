@@ -24,7 +24,7 @@ export function CalculationDisclosure({
         size="xs"
         variant="ghost"
         aria-expanded={open}
-        aria-controls={contentId}
+        aria-controls={open ? contentId : undefined}
         onClick={() => setOpen((prev) => !prev)}
         className="px-1.5 text-muted-foreground hover:text-foreground"
       >

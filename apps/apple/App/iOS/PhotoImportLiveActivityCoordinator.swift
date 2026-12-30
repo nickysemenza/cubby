@@ -22,6 +22,13 @@ final class PhotoImportLiveActivityCoordinator {
     private var activityBatches: [String: String] =
         UserDefaults.standard.dictionary(
             forKey: "photoRunActivityBatches") as? [String: String] ?? [:]
+    {
+        didSet {
+            if oldValue != activityBatches {
+                UserDefaults.standard.set(activityBatches, forKey: "photoRunActivityBatches")
+            }
+        }
+    }
     private var lastStates: [String: PhotoRunActivityAttributes.ContentState] = [:]
 
     private weak var model: AppModel?
@@ -78,7 +85,7 @@ final class PhotoImportLiveActivityCoordinator {
                 await reconcile()
                 if dirty { continue }
                 guard model?.phase == .signedIn else { break }
-                let hasLiveActivity = await !Self.activePhotoRunIDs().isEmpty
+                let hasLiveActivity = await !Self.activePhotoRunActivities().isEmpty
                 if dirty { continue }
                 guard hasLiveActivity || model?.hasPendingPhotoImports == true else { break }
                 do { try await Task.sleep(for: .seconds(5)) } catch { break }
@@ -127,7 +134,6 @@ final class PhotoImportLiveActivityCoordinator {
     ) async {
         let client = model.client
         let flows = model.latestPhotoImportFlows
-        defer { UserDefaults.standard.set(activityBatches, forKey: "photoRunActivityBatches") }
         var active = await Self.activePhotoRunActivities()
         guard isCurrent() else { return }
         for (runID, id) in trackedActivities {
@@ -142,17 +148,11 @@ final class PhotoImportLiveActivityCoordinator {
             for activity in active {
                 guard isCurrent() else { return }
                 let runID = activity.runID
-                if let latest = flows.first(where: { $0.session.runID == runID }),
-                    activityBatches[activity.id] != latest.liveActivityBatchID
-                {
-                    continue
+                if let latest = flows.first(where: { $0.session.runID == runID }) {
+                    guard activityBatches[activity.id] == latest.liveActivityBatchID,
+                        !latest.isBusy, !latest.needsAttention, latest.session.phase != .cancelled
+                    else { continue }
                 }
-                guard
-                    !model.photoImportFlows.contains(where: {
-                        $0.session.runID == runID
-                            && ($0.isBusy || $0.needsAttention || $0.session.phase == .cancelled)
-                    })
-                else { continue }
                 do {
                     let lifecycle = try await client.photoRunReview(.init(runId: runID)).lifecycle
                     guard isCurrent() else { return }
@@ -177,6 +177,7 @@ final class PhotoImportLiveActivityCoordinator {
                             client: client, isCurrent: isCurrent)
                     } else if lastStates[runID] != state {
                         await PhotoRunActivityAttributes.update(activity.id, state: state)
+                        guard isCurrent() else { return }
                         lastStates[runID] = state
                     }
                 } catch { Diagnostics.report(error, context: "photos.import.liveActivity.refresh") }
@@ -237,6 +238,8 @@ final class PhotoImportLiveActivityCoordinator {
                 activityID = existing.id
                 if uploading, lastStates[runID] != state {
                     await PhotoRunActivityAttributes.update(existing.id, state: state)
+                    guard isCurrent() else { return }
+                    lastStates[runID] = state
                 }
             } else {
                 guard foreground, flow.isBusy, uploading, !startedBatches.contains(flow.liveActivityBatchID),
@@ -250,6 +253,7 @@ final class PhotoImportLiveActivityCoordinator {
                     }
                     importStartBackoff.succeeded()
                     activityID = newID
+                    lastStates[runID] = state
                     active.append((id: newID, runID: runID))
                 case .disabled:
                     continue
@@ -272,10 +276,8 @@ final class PhotoImportLiveActivityCoordinator {
             startedBatches.insert(flow.liveActivityBatchID)
             trackedActivities[runID] = activityID
             activityBatches[activityID] = flow.liveActivityBatchID
-            UserDefaults.standard.set(activityBatches, forKey: "photoRunActivityBatches")
             UserDefaults.standard.set(
                 "\(model.baseURL.absoluteString)|\(model.workOwner.draftNamespace)", forKey: Self.ownerKey)
-            lastStates[runID] = state
             if tokenTasks[runID] == nil {
                 tokenTasks[runID] = Task {
                     await Self.observePhotoRunPushTokens(
@@ -304,13 +306,6 @@ final class PhotoImportLiveActivityCoordinator {
 
     // ActivityKit's synchronous XPC calls (`activities`, `areActivitiesEnabled`, `request`) and
     // non-Sendable `Activity` handles stay off the main actor so a slow daemon reply never blocks UI.
-    @concurrent private static func activePhotoRunIDs() async -> Set<String> {
-        Set(
-            Activity<PhotoRunActivityAttributes>.activities
-                .filter { $0.activityState == .active || $0.activityState == .stale }
-                .map { $0.attributes.runId })
-    }
-
     @concurrent private static func activePhotoRunActivities() async -> [(id: String, runID: String)] {
         Activity<PhotoRunActivityAttributes>.activities
             .filter { $0.activityState == .active || $0.activityState == .stale }

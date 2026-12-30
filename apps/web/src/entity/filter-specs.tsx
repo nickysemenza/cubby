@@ -1,4 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
+import type { FilterSpecCore } from "@cubby/schemas/entity-definitions/list-filters";
 import type { GeneratedListFieldPresentation } from "@cubby/schemas/entity-projection-types";
 import { filterFieldLabel } from "@cubby/schemas/filter-sentinel-fields";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
@@ -9,8 +10,7 @@ import type { FilterValueType } from "~/ui/data-ink/table/filter-bar-core";
 import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import type { PickerOption } from "~/ui/forms/picker-option-types";
 
-import { compileFilterSpecCore } from "./filter-specs-core";
-import type { FilterSpecCore } from "./filters";
+import { getEntityFilterCores } from "./filter-specs-core";
 import {
   entityMetadata,
   listFieldPresentation,
@@ -91,10 +91,11 @@ export const getEntityFilters = (
   const metadata = entityMetadata(queryClient, entity);
   const existing = filtersByMetadata.get(metadata);
   if (existing) return existing;
+  const cores = getEntityFilterCores(queryClient, entity);
   const filters = metadata.filterDescriptors.map(
-    (descriptor: FilterDescriptor): FilterSpec => {
+    (descriptor: FilterDescriptor, index): FilterSpec => {
       const spec: FilterSpec = {
-        ...compileFilterSpecCore(descriptor),
+        ...cores[index]!,
         presentation: listFieldPresentation(
           queryClient,
           entity,

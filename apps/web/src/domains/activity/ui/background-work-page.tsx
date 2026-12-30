@@ -4,7 +4,7 @@ import type { RecordStage } from "@cubby/schemas/field-provenance";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
@@ -136,10 +136,12 @@ function Target({
 
 function GroupItems({
   group,
+  observedAt,
   onRun,
   running,
 }: {
   group: WorkGroup;
+  observedAt: string;
   onRun: (id: string) => void;
   running: boolean;
 }) {
@@ -156,6 +158,13 @@ function GroupItems({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+  const previousObservation = useRef(observedAt);
+  const { refetch } = query;
+  useEffect(() => {
+    if (previousObservation.current === observedAt) return;
+    previousObservation.current = observedAt;
+    void refetch();
+  }, [observedAt, refetch]);
   if (query.isError) return <QueryError query={query} title="work items" />;
   if (!query.data) return <output>Reading work items…</output>;
   if (query.data.partialReason)
@@ -391,17 +400,9 @@ export function BackgroundWorkPage() {
     refetchOnReconnect: false,
     refetchOnMount: "always",
   });
-  const [runResult, setRunResult] = useState<string | null>(null);
   const run = useMutation(
     machinery.runNow.mutationOptions({
-      onSuccess: (result) => {
-        setRunResult(
-          result.started
-            ? "Selected work started."
-            : "Work changed before it could start. The overview has been refreshed.",
-        );
-        void query.refetch();
-      },
+      onSuccess: () => query.refetch(),
     }),
   );
   const now = useDisplayNow();
@@ -545,13 +546,18 @@ export function BackgroundWorkPage() {
               </p>
             </Section>
           ) : null}
-          {runResult ? <output>{runResult}</output> : null}
+          {run.isSuccess ? (
+            <output>
+              {run.data.started
+                ? "Selected work started."
+                : "Work changed before it could start. Review the latest overview."}
+            </output>
+          ) : null}
           {run.isError ? (
             <ErrorDisplay
               title="starting work"
               error={run.error}
               live="alert"
-              onRetry={() => void query.refetch()}
             />
           ) : null}
           {data.count === undefined ? (
@@ -605,8 +611,8 @@ export function BackgroundWorkPage() {
                       rowDetail={(group) =>
                         expandedGroups.includes(group.id) ? (
                           <GroupItems
-                            key={data.observedAt}
                             group={group}
+                            observedAt={data.observedAt}
                             running={run.isPending}
                             onRun={(itemId) => run.mutate({ itemId })}
                           />

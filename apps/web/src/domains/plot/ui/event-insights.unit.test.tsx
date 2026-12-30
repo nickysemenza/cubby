@@ -1,24 +1,21 @@
 import type {
-  LedgerPartyShortcode,
-  OutingShortcode,
-} from "@cubby/schemas/identifiers";
-import type {
   PlotBucket,
   PlotEventsOutput,
   PlotQueryOutput,
 } from "@cubby/schemas/plot";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { testShortcode } from "@cubby/schemas/testing";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { EventBands, EventWellness } from "./event-insights";
 import { wellnessQueryWindow } from "./event-wellness";
 
-const outId = (code: string) =>
-  `OUT-2${code.replaceAll("0", "A").replaceAll("1", "B")}` as OutingShortcode;
-const memberId = "LPY-2222" as LedgerPartyShortcode;
+const outId = (code: string) => testShortcode("outing", code);
+const memberId = testShortcode("ledgerParty", "member-2");
 
 function makeDailyBuckets(fromDay: number, toDay: number): PlotBucket[] {
   const buckets: PlotBucket[] = [];
@@ -124,112 +121,113 @@ describe("EventBands", () => {
 });
 
 describe("EventWellness", () => {
-  it("renders Sleep after concerts from a single seeded daily plot.query without per-event fetches", () => {
-    const dateFrom = "2030-06-01";
-    const dateTo = "2030-06-15";
-    const window = wellnessQueryWindow(
-      "sleep-after-concerts",
-      dateFrom,
-      dateTo,
-    );
-    const buckets = [
-      ...makeDailyBuckets(1, 15),
-      {
-        key: "2030-06-16",
-        label: "Jun 16",
-        start: "2030-06-16",
-        end: "2030-06-16",
-        isPartial: false,
-      },
-    ];
-    const sleepValues = buckets.map((b) => {
-      if (b.start === "2030-06-08") return 6.0; // wake after Fri Jun 7 concert
-      if (b.start === "2030-06-01") return 8.0; // non-event Sat wake baseline
-      if (b.start === "2030-06-15") return 8.0; // non-event Sat wake baseline
-      return null;
+  it("renders Sleep after concerts from a single seeded daily plot.query without dispatching extra requests", () => {
+    const dispatched: string[] = [];
+    const restoreDispatch = overrideOperationDispatch(async (operationId) => {
+      dispatched.push(operationId);
+      throw new Error(`Unexpected operation dispatch: ${operationId}`);
     });
+    try {
+      const dateFrom = "2030-06-01";
+      const dateTo = "2030-06-15";
+      const window = wellnessQueryWindow(
+        "sleep-after-concerts",
+        dateFrom,
+        dateTo,
+      );
+      const buckets = makeDailyBuckets(1, 16);
+      const sleepValues = buckets.map((b) => {
+        if (b.start === "2030-06-08") return 6.0; // wake after Fri Jun 7 concert
+        if (b.start === "2030-06-01") return 8.0; // non-event Sat wake baseline
+        if (b.start === "2030-06-15") return 8.0; // non-event Sat wake baseline
+        return null;
+      });
 
-    const queryResult: PlotQueryOutput = {
-      dateFrom: window.dateFrom,
-      dateTo: window.dateTo,
-      granularity: "day",
-      compare: "none",
-      compareRange: null,
-      buckets,
-      series: [
-        {
-          id: "s0",
-          requestId: "r0",
-          metric: "health.sleep_duration",
-          label: "Sleep",
-          unit: "hours",
-          missingPolicy: "gap",
-          aggregation: "avg",
-          additive: false,
-          role: "named",
-          rank: 0,
-          countNoun: ["night", "nights"],
-          semanticTone: null,
-          breakdownKey: null,
-          breakdownLabel: null,
-          emoji: null,
-          values: sleepValues,
-          compareValues: null,
-          total: 7.33,
-          compareTotal: null,
-          count: 3,
-          drill: null,
-        },
-      ],
-      warnings: [],
-    };
+      const queryResult: PlotQueryOutput = {
+        dateFrom: window.dateFrom,
+        dateTo: window.dateTo,
+        granularity: "day",
+        compare: "none",
+        compareRange: null,
+        buckets,
+        series: [
+          {
+            id: "s0",
+            requestId: "r0",
+            metric: "health.sleep_duration",
+            label: "Sleep",
+            unit: "hours",
+            missingPolicy: "gap",
+            aggregation: "avg",
+            additive: false,
+            role: "named",
+            rank: 0,
+            countNoun: ["night", "nights"],
+            semanticTone: null,
+            breakdownKey: null,
+            breakdownLabel: null,
+            emoji: null,
+            values: sleepValues,
+            compareValues: null,
+            total: 7.33,
+            compareTotal: null,
+            count: 3,
+            drill: null,
+          },
+        ],
+        warnings: [],
+      };
 
-    const opts = plot.query.queryOptions({
-      dateFrom: window.dateFrom,
-      dateTo: window.dateTo,
-      granularity: "day",
-      compare: "none",
-      series: [
-        { metric: "health.sleep_duration", filters: { member: memberId } },
-      ],
-    });
-    harness.queryClient.setQueryDefaults(opts.queryKey, {
-      staleTime: Number.POSITIVE_INFINITY,
-      refetchOnMount: false,
-    });
-    harness.queryClient.setQueryData(opts.queryKey, queryResult);
+      const opts = plot.query.queryOptions({
+        dateFrom: window.dateFrom,
+        dateTo: window.dateTo,
+        granularity: "day",
+        compare: "none",
+        series: [
+          { metric: "health.sleep_duration", filters: { member: memberId } },
+        ],
+      });
+      harness.queryClient.setQueryDefaults(opts.queryKey, {
+        staleTime: Number.POSITIVE_INFINITY,
+        refetchOnMount: false,
+      });
+      harness.queryClient.setQueryData(opts.queryKey, queryResult);
 
-    const events: PlotEventsOutput = {
-      events: [
-        {
-          outingId: outId("401"),
-          name: "Friday Hall Show",
-          kind: "concert",
-          start: "2030-06-07",
-          end: "2030-06-07",
-          attendedSetDates: ["2030-06-07"],
-        },
-      ],
-    };
+      const events: PlotEventsOutput = {
+        events: [
+          {
+            outingId: outId("401"),
+            name: "Friday Hall Show",
+            kind: "concert",
+            start: "2030-06-07",
+            end: "2030-06-07",
+            attendedSetDates: ["2030-06-07"],
+          },
+        ],
+      };
 
-    render(
-      <EventWellness
-        data={events}
-        report="sleep-after-concerts"
-        member={memberId}
-        dateFrom={dateFrom}
-        dateTo={dateTo}
-      />,
-      { wrapper: harness.wrapper },
-    );
+      render(
+        <EventWellness
+          data={events}
+          report="sleep-after-concerts"
+          member={memberId}
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+        />,
+        { wrapper: harness.wrapper },
+      );
 
-    expect(screen.getByText("Sleep after concerts")).toBeInTheDocument();
-    expect(
-      screen.getByText(/6h average sleep after concerts \(−2h vs matched/),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: /Friday Hall Show/ }),
-    ).toHaveAttribute("href", `/outings/${outId("401")}`);
+      expect(screen.getByText("Sleep after concerts")).toBeInTheDocument();
+      expect(
+        screen.getByText(/6h average sleep after concerts \(−2h vs matched/),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("link", { name: /Friday Hall Show/ }),
+      ).toHaveAttribute("href", `/outings/${outId("401")}`);
+      expect(dispatched).toEqual([]);
+    } finally {
+      restoreDispatch();
+    }
   });
 
   it("renders Festival activity with partial attendance and aligned pre/post windows", () => {
@@ -340,21 +338,36 @@ describe("EventWellness", () => {
     ).toHaveAttribute("href", `/outings/${outId("501")}`);
     expect(screen.getByText("Partial 1/3d")).toBeInTheDocument();
     expect(screen.getByText("+12,000 steps vs pre · 1/1d")).toBeInTheDocument();
-    expect(screen.getAllByText("21,000 steps").length).toBeGreaterThan(0);
+    const comparisonTable = screen.getByRole("table", {
+      name: "Pre, festival, and post activity comparison",
+    });
+    expect(
+      within(comparisonTable).getByText("21,000 steps"),
+    ).toBeInTheDocument();
   });
 
   it("shows an empty-window notice without querying when no matching outings exist", () => {
-    render(
-      <EventWellness
-        data={{ events: [] }}
-        report="sleep-after-concerts"
-        dateFrom="2030-06-01"
-        dateTo="2030-06-30"
-      />,
-      { wrapper: harness.wrapper },
-    );
-    expect(
-      screen.getByText(/No attended concerts overlap/),
-    ).toBeInTheDocument();
+    const dispatched: string[] = [];
+    const restoreDispatch = overrideOperationDispatch(async (operationId) => {
+      dispatched.push(operationId);
+      throw new Error(`Unexpected operation dispatch: ${operationId}`);
+    });
+    try {
+      render(
+        <EventWellness
+          data={{ events: [] }}
+          report="sleep-after-concerts"
+          dateFrom="2030-06-01"
+          dateTo="2030-06-30"
+        />,
+        { wrapper: harness.wrapper },
+      );
+      expect(
+        screen.getByText(/No attended concerts overlap/),
+      ).toBeInTheDocument();
+      expect(dispatched).toEqual([]);
+    } finally {
+      restoreDispatch();
+    }
   });
 });

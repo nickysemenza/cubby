@@ -60,9 +60,6 @@ function ArtistDraftEditorBody({
   disabled: boolean;
   error: string | null;
 }) {
-  const [pickerValue, setPickerValue] =
-    useState<ComboboxItem<ArtistShortcode> | null>(null);
-
   const selectedIds = useMemo(
     () => new Set(draft.map((item) => item.id)),
     [draft],
@@ -112,13 +109,12 @@ function ArtistDraftEditorBody({
         placeholder="Search or create artist..."
         creatable
         disabled={disabled}
-        value={pickerValue}
+        value={null}
         mapItems={mapItems}
         setValue={(next) => {
           if (next) {
             onAdd(next);
           }
-          setPickerValue(null);
         }}
       />
 
@@ -361,11 +357,7 @@ export function ProductArtistsField({
   );
 }
 
-/**
- * Action-menu overlay so any Product (including non-music apparel, posters,
- * books, or gear) can link or unlink Artists without cluttering its Identity
- * section when empty.
- */
+/** Action-menu overlay to link or unlink Artists on eligible Products. */
 export function ProductArtistsDialog({
   open,
   onOpenChange,

@@ -27,7 +27,6 @@ import {
 } from "~/entity/editing/entity-edit-dialog";
 import { hostedDraftKey, readHostedDraft } from "~/entity/editing/hosted-draft";
 import type { EditableEntity } from "~/entity/editing/types";
-import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 import {
   entityIdentity,
   isBrowserRoutedEntity,
@@ -55,7 +54,7 @@ import { DetailActionProvider, DetailActionTarget } from "./detail-action-bar";
 import { detailEditOverrideFor } from "./detail-edit-overrides";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { detailFiles, RecordStatus } from "./generic-entity-summary";
-import { permittedEdit } from "./page/page-actions";
+import { canHeroEdit, permittedEdit } from "./page/page-actions";
 import type { PageOperations } from "./page/page-operations";
 import { RecordPageBody } from "./page/record-page-body";
 import {
@@ -275,8 +274,7 @@ export function GenericEntityDetail<E extends GenericDetailEntity>({
   const heroActions: readonly string[] = detail.hero.actions;
   const onEdit = permittedEdit(
     { ...record, id: bag.id },
-    heroActions.includes("edit") &&
-      (EditOverride !== undefined || isGeneratedBrowserCrudEntity(entity))
+    canHeroEdit(entity, heroActions, EditOverride !== undefined)
       ? () => setEditing(true)
       : null,
   );

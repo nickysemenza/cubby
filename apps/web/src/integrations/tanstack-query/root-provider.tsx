@@ -3,7 +3,7 @@ import { SkulletProvider } from "skullet/react";
 
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 
-export { getContext, type RootMutationSuccessRuntime } from "./query-context";
+export { getContext } from "./query-context";
 
 const EMPTY_REFS = [] as const;
 const SKULLET_THEME = {

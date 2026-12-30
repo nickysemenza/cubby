@@ -7,9 +7,9 @@ import { createRequestBatcher } from "./request-batcher";
 
 type Item = { id: string };
 const input = (id: string): Item => ({ id });
-const echo = vi.fn(async (items: Item[]): Promise<BatchOut<string>> => ({
+const echo = async (items: Item[]): Promise<BatchOut<string>> => ({
   results: items.map((item) => ({ ok: true, value: `answer:${item.id}` })),
-}));
+});
 
 const live = () => new AbortController().signal;
 
@@ -97,7 +97,10 @@ describe("request batcher", () => {
     expect(requestSignal!.aborted).toBe(false);
     controllers[1]!.abort();
     expect(requestSignal!.aborted).toBe(true);
-    await expect(Promise.allSettled(rows)).resolves.toHaveLength(2);
+    expect(await Promise.allSettled(rows)).toMatchObject([
+      { status: "rejected", reason: { name: "AbortError" } },
+      { status: "rejected", reason: { name: "AbortError" } },
+    ]);
   });
 
   it("resolves a streamed item before the rest of its batch finishes", async () => {
@@ -135,8 +138,6 @@ describe("request batcher", () => {
     });
   });
 
-  // Failure: a lone item queued behind full batches (slow suggestion batches,
-  // say) waits for a slot it never needed — a typed search stalls behind them.
   it("sends a lone item through sendOne without waiting for a slot", async () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
@@ -162,6 +163,35 @@ describe("request batcher", () => {
     );
     release();
     await blocked;
+  });
+
+  it("settles singleton throws and removes each load's abort listener", async () => {
+    const signal = live();
+    const remove = vi.spyOn(signal, "removeEventListener");
+    const add = vi.spyOn(signal, "addEventListener");
+    const batcher = createRequestBatcher(echo, {
+      max: 1,
+      sendOne: (item) => {
+        if (item.id === "bad") throw new Error("could not send");
+        return Promise.resolve(item.id);
+      },
+    });
+    try {
+      const settled = await Promise.allSettled([
+        batcher.load(input("bad"), signal),
+        batcher.load(input("good"), signal),
+      ]);
+      expect(settled).toMatchObject([
+        { status: "rejected", reason: { message: "could not send" } },
+        { status: "fulfilled", value: "good" },
+      ]);
+      for (const [, listener] of add.mock.calls)
+        expect(remove).toHaveBeenCalledWith("abort", listener);
+      expect(remove).toHaveBeenCalledTimes(2);
+    } finally {
+      add.mockRestore();
+      remove.mockRestore();
+    }
   });
 
   it("never runs more requests at once than its limit", async () => {

@@ -146,18 +146,26 @@ export async function advancePhotoRunsForImageWithRepair(
   repairDescriptions: RepairPhotoRunDescriptions,
 ) {
   const targets = await getDb(db)
-    .selectDistinct({ runId: photoRunImage.runId })
+    .selectDistinct({
+      runId: photoRunImage.runId,
+      shortcode: runTable.shortcode,
+    })
     .from(photoRunImage)
     .innerJoin(runTable, eq(runTable.id, photoRunImage.runId))
     .where(
       and(
         eq(photoRunImage.imageId, targetImageId),
         eq(runTable.status, "running"),
+        eq(runTable.purpose, "photo_inventory"),
       ),
     );
   await Promise.all(
-    targets.map(({ runId }) =>
-      advancePhotoRunQuietlyWithRepair(db, runId, repairDescriptions),
-    ),
+    targets.map(async ({ runId, shortcode }) => {
+      try {
+        await advancePhotoRunWithRepair(db, shortcode, repairDescriptions);
+      } catch (error) {
+        log.error("photo run advance failed", { runId, error });
+      }
+    }),
   );
 }

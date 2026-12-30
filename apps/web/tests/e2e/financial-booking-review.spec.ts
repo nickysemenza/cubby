@@ -1,6 +1,7 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { entityApi } from "./support/entity-api";
+import { operationCall } from "./support/operation";
 import {
   financialBookingPreview,
   financialBookingResult,
@@ -134,37 +135,29 @@ test("reviews spending in the browser with stale and replay guards", async ({
   await expect(
     page.getByText("Not expected", { exact: true }).first(),
   ).toBeVisible();
-  const replay = await page.request.post(
-    "/api/operations/financialTransaction.commitBooking",
-    {
-      headers,
-      data: { operation: "financialTransaction.commitBooking", input: review },
-    },
-  );
+  const commit = (input: typeof review) =>
+    operationCall(page.request, "financialTransaction.commitBooking", input);
+  const replay = await commit(review);
   expect(replay.ok(), await replay.text()).toBeTruthy();
-  expect(financialBookingResult.parse((await replay.json()).data)).toEqual({
+  expect(financialBookingResult.parse(replay.body)).toEqual({
     ...result,
     replayed: true,
   });
-  const altered = await page.request.post(
-    "/api/operations/financialTransaction.commitBooking",
-    {
-      headers,
-      data: {
-        operation: "financialTransaction.commitBooking",
-        input: { ...review, name: "Synthetic altered approval" },
-      },
-    },
+  const altered = await commit({
+    ...review,
+    name: "Synthetic altered approval",
+  });
+  expect(altered.status(), await altered.text()).toBe(400);
+  expect(z.object({ reason: z.string() }).parse(altered.body).reason).toBe(
+    "CONSTRAINT_VIOLATION",
   );
-  expect(altered.ok()).toBeFalsy();
   const purchaseResponse = await entityApi(page.request).get(
     "purchase",
     result.purchaseId,
     {},
   );
-  const purchase = entityFieldEnvelopeSchemas.purchase.detail
-    .pick({})
-    .extend({
+  const purchase = z
+    .object({
       fields: entityFieldEnvelopeSchemas.purchase.detail.shape.fields.pick({
         expenseTotal: true,
       }),

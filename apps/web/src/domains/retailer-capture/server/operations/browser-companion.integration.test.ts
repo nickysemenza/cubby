@@ -13,6 +13,7 @@ import { seedBankTransaction } from "~/domains/financial-transaction/server/repo
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
+import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -23,12 +24,15 @@ import { loadOperationHandler } from "~/server/operation-runtime/operation-handl
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
+  GRANT_LAST_SEEN_THROTTLE_MS,
   lockCapture,
   memberAccounts,
   resolveBrowserInstance,
   revokeMemberGrant,
   toBinding,
+  touchGrant,
 } from "../repo/grants";
+import { setRepairWritesSwitch } from "../repo/itemization-switch";
 import {
   BROWSER_INSTANCE_HEADER,
   PINNED_CHROME_EXTENSION_ORIGIN,
@@ -452,5 +456,63 @@ describe("Browser Companion operations", () => {
     expect(
       await release({ data: { observationId: "not-a-uuid" }, request }),
     ).toMatchObject({ ok: false });
+  });
+
+  it("throttles touchGrant in Postgres for stale, null, fresh and revoked grants and preserves unattended hint on autoRegister", async () => {
+    const { party } = await memberRequest();
+    await setRepairWritesSwitch(
+      ctx.db,
+      { enabled: true, unattended: true },
+      party.id,
+    );
+    const resolved = await resolveBrowserInstance(
+      ctx.db,
+      ctx.actor.userId,
+      crypto.randomUUID(),
+      { autoRegister: true, deviceLabel: "Synthetic Chrome" },
+    );
+    if (resolved.kind !== "active") throw new Error("Expected active grant");
+    expect(resolved.unattended).toBe(true);
+
+    const q = repositoryQueries(ctx.db);
+    const readLastSeen = async () =>
+      (
+        await q
+          .select({ lastSeenAt: browserCompanionGrant.lastSeenAt })
+          .from(browserCompanionGrant)
+          .where(eq(browserCompanionGrant.id, resolved.grant.id))
+      )[0]?.lastSeenAt ?? null;
+
+    // Fresh grant is skipped by Postgres predicate.
+    const freshAt = await readLastSeen();
+    expect(await touchGrant(ctx.db, resolved.grant.id)).toBe(false);
+    expect(await readLastSeen()).toEqual(freshAt);
+
+    // Null lastSeenAt updates.
+    await q
+      .update(browserCompanionGrant)
+      .set({ lastSeenAt: null })
+      .where(eq(browserCompanionGrant.id, resolved.grant.id));
+    expect(await touchGrant(ctx.db, resolved.grant.id)).toBe(true);
+    expect(await readLastSeen()).toBeInstanceOf(Date);
+
+    // Stale lastSeenAt updates.
+    const staleAt = new Date(Date.now() - GRANT_LAST_SEEN_THROTTLE_MS - 60_000);
+    await q
+      .update(browserCompanionGrant)
+      .set({ lastSeenAt: staleAt })
+      .where(eq(browserCompanionGrant.id, resolved.grant.id));
+    expect(await touchGrant(ctx.db, resolved.grant.id)).toBe(true);
+    expect((await readLastSeen())!.getTime()).toBeGreaterThan(
+      staleAt.getTime(),
+    );
+
+    // Revoked stale grant does not update.
+    await q
+      .update(browserCompanionGrant)
+      .set({ lastSeenAt: staleAt, revokedAt: new Date() })
+      .where(eq(browserCompanionGrant.id, resolved.grant.id));
+    expect(await touchGrant(ctx.db, resolved.grant.id)).toBe(false);
+    expect(await readLastSeen()).toEqual(staleAt);
   });
 });

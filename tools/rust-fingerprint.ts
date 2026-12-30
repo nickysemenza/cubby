@@ -87,12 +87,6 @@ const workspaceBuildSettings = (manifest: string): string =>
     .map((section) => section[0])
     .join("");
 
-// This runs before workspace dependencies are installed in the native CI jobs.
-// SAFETY: Cargo owns the `--format-version=1` output contract and its command
-// failure is already fatal in `command`; these are the only fields consumed.
-const parseCargoMetadata = (input: string): CargoMetadata =>
-  JSON.parse(input) as CargoMetadata;
-
 // Progress output (Cargo's crate downloads, rustup's toolchain sync) stays
 // captured: it varies between cold and warm runners and must never reach a
 // key. A failure throws with it attached.
@@ -136,7 +130,9 @@ export const cargoMetadata = (
   } catch {
     metadata = command("cargo", metadataArgs, env);
   }
-  return parseCargoMetadata(metadata);
+  // Native CI runs before workspace dependencies are installed. Cargo owns
+  // the --format-version=1 output contract and command failures are fatal.
+  return JSON.parse(metadata) as CargoMetadata;
 };
 
 // `extra` carries the tool versions and flags specific to one artifact
@@ -174,9 +170,6 @@ export const rustFingerprintForGraph = (
     visit(pkg.id);
   }
   const packages = graph.packages.filter((pkg) => reachable.has(pkg.id));
-  const roots = packages
-    .filter((pkg) => pkg.source === null)
-    .map((pkg) => dirname(pkg.manifest_path));
   const localPaths = packages
     .filter((pkg) => pkg.source === null)
     .map((pkg) => [dirname(pkg.manifest_path), `<local:${pkg.name}>`] as const)
@@ -207,7 +200,12 @@ export const rustFingerprintForGraph = (
         .sort((left, right) => left.id.localeCompare(right.id)),
     ),
   );
-  add(sourceInputs(roots, graph.workspace_root));
+  add(
+    sourceInputs(
+      localPaths.map(([path]) => path),
+      graph.workspace_root,
+    ),
+  );
   add(
     workspaceBuildSettings(
       readFileSync(join(graph.workspace_root, "Cargo.toml"), "utf8"),

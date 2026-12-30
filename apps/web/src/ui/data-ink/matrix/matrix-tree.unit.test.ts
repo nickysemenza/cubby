@@ -93,7 +93,18 @@ describe("flattenMatrixTree", () => {
     const rows = flattenMatrixTree(cyclic, {
       expandedIds: new Set(["a", "b"]),
     });
-    expect(rows.map((r) => r.id)).toEqual(["a", "b"]);
+    expect(
+      rows.map(({ id, depth, childCount, hasChildren }) => ({
+        id,
+        depth,
+        childCount,
+        hasChildren,
+      })),
+    ).toEqual([
+      { id: "a", depth: 0, childCount: 1, hasChildren: true },
+      { id: "b", depth: 1, childCount: 0, hasChildren: false },
+    ]);
+    expect(collectBranchIds(cyclic)).toEqual(["a"]);
   });
 
   it("collects every node that has children", () => {

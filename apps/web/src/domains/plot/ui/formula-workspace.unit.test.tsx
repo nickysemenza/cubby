@@ -422,5 +422,12 @@ describe("FormulaWorkspace", () => {
     expect(
       within(editor).getByLabelText<HTMLInputElement>("Formula name").value,
     ).toContain("(copy)");
+    const configure = within(editor).getByRole("button", {
+      name: /Configure .*sums/,
+    });
+    configure.focus();
+    expect(configure).toHaveFocus();
+    fireEvent.click(configure);
+    expect(configure).toHaveAttribute("aria-pressed", "true");
   });
 });

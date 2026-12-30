@@ -154,7 +154,7 @@ function RecordToolbar({
   interaction: GraphCanvasInteractionState;
 }) {
   const { record } = data;
-  const canExpand = !data.isExpanded || data.hiddenConnections > 0;
+  const canExpand = !data.isExpanded || data.expandableBranchCount > 0;
   const isIsolated = interaction.isolatedNodeId === data.key;
   const isPathOrigin = interaction.pathStartKey === data.key;
 
@@ -304,7 +304,7 @@ function RecordLensOverlay({
       interaction.maxSpend > 0 && data.spendAmount > 0
         ? Math.min(
             100,
-            Math.max(4, (data.spendAmount / interaction.maxSpend) * 100),
+            Math.max(0, (data.spendAmount / interaction.maxSpend) * 100),
           )
         : 0;
     return (
@@ -323,7 +323,7 @@ function RecordLensOverlay({
           ) : null}
         </div>
         <MeterBar
-          value={ratio}
+          value={ratio > 0 ? Math.max(4, ratio) : 0}
           max={100}
           size="xs"
           fillClassName="bg-primary transition-[width] duration-200"
@@ -405,7 +405,7 @@ function RecordExpandFooter({
   data: FlowData<GraphNodeViewModel>;
   actions: GraphCanvasActions;
 }) {
-  const showExpand = data.hiddenConnections > 0 || !data.isExpanded;
+  const showExpand = data.expandableBranchCount > 0 || !data.isExpanded;
   if (!showExpand) return null;
 
   const badgeLabel =
@@ -524,8 +524,11 @@ const GraphRecordNode = memo(function GraphRecordNode({
   const cardStyle: CSSProperties | undefined =
     recencyOpacity !== undefined ? { opacity: recencyOpacity } : undefined;
 
-  const depthPillText =
-    data.isRoot || data.depth === 0 ? "Focus" : countLabel(data.depth, "link");
+  const depthPillText = data.isRoot
+    ? "Focus"
+    : data.depth > 0
+      ? countLabel(data.depth, "link")
+      : "No visible path";
 
   const handleActive =
     isHovered || Boolean(selected) || interaction.pathStartKey !== undefined;
@@ -611,7 +614,7 @@ const GraphRecordNode = memo(function GraphRecordNode({
                 variant="secondary"
                 className={cn(
                   "px-1.5 py-0.5 text-2xs font-medium tabular-nums",
-                  data.isRoot || data.depth === 0
+                  data.isRoot
                     ? cn(color.bg, color.text)
                     : "text-muted-foreground",
                 )}
@@ -782,7 +785,6 @@ const GraphBranchNode = memo(function GraphBranchNode({
 
 const GraphGroupNode = memo(function GraphGroupNode({
   data,
-  selected,
 }: NodeProps<GraphGroupFlowNode>) {
   const actions = useGraphCanvasActions();
   const color = entityColorFor(data.entityKind);
@@ -791,9 +793,7 @@ const GraphGroupNode = memo(function GraphGroupNode({
     <div
       className={cn(
         "flex h-full w-full flex-col overflow-hidden rounded-2xl border border-dashed transition-colors duration-150",
-        selected
-          ? "border-primary/70 ring-1 ring-primary/30"
-          : "border-border/90",
+        "border-border/90",
       )}
       style={{
         backgroundColor: `color-mix(in oklab, ${color.accent} 5%, transparent)`,
@@ -834,12 +834,6 @@ const GraphGroupNode = memo(function GraphGroupNode({
           <span className="truncate text-xs font-semibold text-foreground">
             {data.label}
           </span>
-
-          {data.subtitle ? (
-            <span className="truncate text-2xs text-muted-foreground">
-              {data.subtitle}
-            </span>
-          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">

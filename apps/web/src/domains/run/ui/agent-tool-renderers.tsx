@@ -302,8 +302,29 @@ function readRecords(output: JsonValue | undefined): ReadRecord[] | null {
   );
 }
 
+const readBatchOutput = z.object({
+  summary: z.object({
+    succeeded: z.number(),
+    failed: z.number(),
+    omitted: z.number().optional(),
+    notStarted: z.number().optional(),
+  }),
+});
+
 const entityReads: ToolRenderer = {
   summary: (call) => {
+    const batch = readBatchOutput.safeParse(parseToolValue(call.output)).data;
+    if (batch) {
+      const { succeeded, failed, omitted, notStarted } = batch.summary;
+      return [
+        countLabel(succeeded, "result"),
+        failed ? `${failed} failed` : null,
+        omitted ? `${omitted} omitted from response` : null,
+        notStarted ? `${notStarted} not started` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    }
     const inp = z
       .object({
         query: z.string().optional(),

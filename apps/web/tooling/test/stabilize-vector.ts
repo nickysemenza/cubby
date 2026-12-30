@@ -1,10 +1,30 @@
+import {
+  SHORTCODE_BODY_LENGTH,
+  SHORTCODE_BODY_PATTERN,
+  SHORTCODE_CHARS,
+} from "@cubby/schemas/values/shortcode-alphabet";
 import { z } from "zod";
 
 const UUID =
   /"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"/giu;
-const SHORTCODE = /"([A-Z]+)-[2-9A-HJKMNP-Z]{4,5}"/gu;
+const SHORTCODE = new RegExp(`"([A-Z]+)-${SHORTCODE_BODY_PATTERN}"`, "gu");
 const INSTANT = /"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z"/gu;
 const SOURCE_KEY = /"v1:[0-9a-f]{64}"/gu;
+
+function stableShortcodeBody(ordinal: number): string {
+  // Keep the existing golden vectors for the first eight distinct codes.
+  if (ordinal <= 8) return String(ordinal + 1).repeat(4);
+  const base = SHORTCODE_CHARS.length;
+  let value = ordinal - 9;
+  if (value >= base ** SHORTCODE_BODY_LENGTH)
+    throw new Error("Too many distinct shortcodes in golden vector");
+  let code = "";
+  for (let digit = 0; digit < SHORTCODE_BODY_LENGTH; digit++) {
+    code = SHORTCODE_CHARS[value % base]! + code;
+    value = Math.floor(value / base);
+  }
+  return code;
+}
 
 /**
  * Replaces everything a database mints (ids, shortcodes, instants, hashed claim keys) with stable
@@ -29,9 +49,8 @@ export const stabilize = (payload: z.core.util.JSONType) => {
         (n) => `"${String(n).padStart(8, "0")}-0000-4000-8000-000000000000"`,
       ),
     )
-    // Digits 2-9 are in the shortcode alphabet, so `RCP-2222` is a valid code.
     .replaceAll(SHORTCODE, (raw, prefix: string) =>
-      stable(raw, prefix, (n) => `"${prefix}-${String(n + 1).repeat(4)}"`),
+      stable(raw, prefix, (n) => `"${prefix}-${stableShortcodeBody(n)}"`),
     )
     .replaceAll(SOURCE_KEY, (raw) =>
       stable(raw, "key", (n) => `"v1:${String(n).padStart(64, "0")}"`),

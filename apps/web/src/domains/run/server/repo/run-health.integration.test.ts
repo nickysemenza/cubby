@@ -53,7 +53,7 @@ it("surfaces a rate-limited Shop backfill's own retry ahead of its step timer", 
       await client
         .select({ id: run.id })
         .from(run)
-        .where(and(eq(run.id, id), runStalledSql({ now, population: true })))
+        .where(and(eq(run.id, id), runStalledSql({ now })))
     ).length > 0;
   await setRun({});
   expect(await matchesStalledFilter()).toBe(false);

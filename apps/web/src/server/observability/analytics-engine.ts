@@ -119,8 +119,8 @@ export function recordMcpToolCall(
   input: McpToolCallEvent,
   dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
 ): void {
-  const event = mcpToolCallEventSchema.parse(input);
   if (!dataset) return;
+  const event = mcpToolCallEventSchema.parse(input);
   try {
     dataset.writeDataPoint({
       indexes: [TELEMETRY_EVENT_INDEX.mcpToolCall],
@@ -141,9 +141,9 @@ export function recordMcpToolCall(
       ],
       doubles: [
         event.registeredAtCall ? 1 : 0,
-        finiteNonNegative(event.durationMs),
-        finiteNonNegative(event.resultBytes),
-        finiteNonNegative(event.sqlStatements),
+        event.durationMs ?? 0,
+        event.resultBytes ?? 0,
+        event.sqlStatements ?? 0,
         event.attributionOnly ? 1 : 0,
       ],
     });
@@ -366,12 +366,31 @@ export function parseAnalyticsTimestamp(value: string): Date {
   return parsed;
 }
 
+export const analyticsTimestampSchema = z.string().transform((value, ctx) => {
+  try {
+    return parseAnalyticsTimestamp(value);
+  } catch {
+    ctx.addIssue({
+      code: "custom",
+      message: "Invalid Analytics Engine timestamp",
+    });
+    return z.NEVER;
+  }
+});
+
+export const analyticsIsoTimestampSchema = analyticsTimestampSchema.transform(
+  (at) => at.toISOString(),
+);
+
 /** Coerce a ClickHouse JSON numeric aggregate (number or stringified UInt64/Float64) to a non-negative integer. */
 export const analyticsCountSchema = z
   .union([z.number(), z.string()])
   .transform((value, ctx) => {
+    const decimal =
+      typeof value === "number" ||
+      /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/iu.test(value.trim());
     const n = Number(value);
-    if (!Number.isFinite(n) || n < 0) {
+    if (!decimal || !Number.isFinite(n) || n < 0) {
       ctx.addIssue({
         code: "custom",
         message: `Expected non-negative numeric aggregate, received ${String(value)}`,

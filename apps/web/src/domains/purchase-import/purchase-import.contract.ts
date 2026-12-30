@@ -106,7 +106,7 @@ export const purchaseImportContract = defineContract(
       output: emailImportOut,
       invalidates: ["email", "runOnly"],
     }),
-    /** Link or dismiss one Email for one Purchase (Purchase, Vendor and Email pages). */
+    /** Used by the Purchase, Vendor and Email pages. */
     emailPurchaseDecide: mutation({
       description:
         "A member's review of one Email for one Purchase at the Email's checksum and opaque choice basis from its current `purchaseLinks` (`id` EML- code and checksum from purchase_import.mail_search or purchase_import_read.mail_read). `linked` links every order event of the Email that suggests or was decided for that Purchase, replacing another Purchase's link on those events, and marks the Email related; `dismissed` dismisses them; `distinct` returns the Email to Agent research as a separate order. An import-accepted source cannot be dismissed. List an Email's pairs with entity_read on email (`purchaseLinks`) or the Email list filtered by purchaseId/vendorId.",
@@ -157,14 +157,12 @@ export const purchaseImportContract = defineContract(
       output: prepareSourceOrderReconciliationOut,
       invalidates: ["runOnly"],
     }),
-    /** Persist an immutable proposed import; writes no Purchase, Expense, or Product. */
     prepare: mutation({
       description:
         "Persist an immutable proposed purchase import. Each order names its Vendor (`vendorId`, or `vendor.name` to reuse the Vendor its sender or website domain proves or an exact-name Vendor, else create one; similar candidates need `vendor.distinctFrom`) and its source: a retained Email (`mail_message`, key `gmail:<mailboxId>:<messageId>` and the checksum purchase_import_read.mail_read returned), a receipt photo, or a vendor export. Without `_runExecution.run`, a member's preparation opens its own import Run and returns its RUN- code. Returns stable order and line ids plus existing Vendor candidates (`vendorCandidates`) and Product candidates to reuse before creating one. Never writes Purchases, Expenses, or Products.",
       input: preparePurchaseImportInput,
       output: preparePurchaseImportOut,
     }),
-    /** Commit one exact prepared import; replay-safe. */
     commit: mutation({
       description:
         "Commit one exact previously prepared purchase import (name its Run in `_runExecution.run`). Supply a deliberate defaultTrade, or a defaultProjectId whose effective defaults provide a trade, for principal lines. Every principal line maps to an existing Product shortcode, an explicit new Product, or unresolved; unresolved lines create a finding for review — never a speculative Product. A retained-Email source is linked to the Purchase as its confirmation. Replay-safe by operation id; rechecks targets and evidence. Commits never start Product research.",
@@ -233,14 +231,12 @@ export const purchaseImportContract = defineContract(
       input: mailTriagePreviewInput,
       output: mailTriagePreviewOut,
     }),
-    /** Scoped live Gmail search for a missing original. */
     mailSearch: mutation({
       description:
         "Search the member's connected Gmail (Gmail search syntax; Spam and Trash are always excluded) to recover a missing original, e.g. by order number. An exact same-checksum body can refill an existing related or uncertain original without changing its classification or import outcome. Member searches atomically queue normal classification for new matches in resumable Runs; pending results remain uncertain until those Jobs run. Under Pi's Mail import Run matches are classified in that Run. Disabling automatic import never skips classification. Searching never advances mailbox coverage. Page with `nextPageToken`. With several connected mailboxes, pass `mailboxId`. A Vendor-scoped Mail import Run searches only its selected mailbox and only its Vendor's senders: the query narrows that scope and cannot widen it.",
       input: mailSearchInput,
       output: mailSearchOut,
     }),
-    /** Review or record the disposition of one retained Email. */
     mailResolve: mutation({
       description:
         "Resolve one retained Email at its checksum: `linked` names every supported Purchase in purchaseIds for a lifecycle event. `shipment` names the unlinked Shipment already backed by the exact carrier-only original and adds no Purchase. With `linked`, optional settlement (only with event `refunded`) records a member-reviewed mapping to existing posted refunds and their accounts, which must explain every Purchase this Email links as refunded. Use financial for a confirmed or scheduled card payment notice. Use dryRun to preview both posted payment legs. The sender and printed label must prove one issuer and card through an issuer-scoped alias or a unique active ending consistent with any printed network. Copy the complete ending. A minimum-due or statement-ready notice alone is insufficient. Exactly one posted card credit and one equal, opposite funding debit must match the notice's payment or due date or the next three days. Preserve member decisions; another notice cannot claim the payment. Cubby records an automatic association when both legs are proved and waits for missing postings. Other financial associations require member review. Writes no money or stock. `unresolved` names the gap; `unrelated` clears unaccepted content while preserving metadata and provenance. Matching reviews replay while evidence remains current; conflicting reviews refuse.",

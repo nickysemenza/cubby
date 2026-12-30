@@ -125,6 +125,9 @@ import {
 } from "./repair-target";
 import { kernelCreate } from "./staged-media";
 
+export const SAME_TITLE_DOUBT_REASON =
+  "Another item on this purchase has the same title.";
+
 type Line = LinkProductsRequest["lines"][number];
 type LineResult = LinkProductsResult["lines"][number];
 type Cited = Awaited<ReturnType<typeof readOrderPage>>;
@@ -393,7 +396,7 @@ async function linkLine(
       saved.others.some(
         (other) => foldTitle(other.name) === foldTitle(saved.name),
       )
-        ? "Another item on this purchase has the same title."
+        ? SAME_TITLE_DOUBT_REASON
         : null),
   };
   const evidence = orderItemEvidence(
@@ -774,7 +777,7 @@ export async function openLine(
           (other) =>
             !other.productId && foldTitle(other.name) === foldTitle(row.name),
         )
-      ? "Another item on this purchase has the same title."
+      ? SAME_TITLE_DOUBT_REASON
       : null;
   return { ...row, others, doubt };
 }
@@ -967,19 +970,18 @@ async function weighListing(
   const coded = productsOf(ownCodes);
   const below = productsOf(codedBy(lines));
   /** What Cubby has of a Product that the item's own title denies. */
+  const deniedByRow = (known: (typeof rows)[number]) =>
+    differ([item.name, known.name, known.size ?? ""]) ??
+    (known.otherBrand ? "brand" : null);
   const deniedBy = (existing: string | null) => {
     const known = rows.find(({ shortcode }) => shortcode === existing);
-    if (!known) return null;
-    return (
-      differ([item.name, known.name, known.size ?? ""]) ??
-      (known.otherBrand ? "brand" : null)
-    );
+    return known ? deniedByRow(known) : null;
   };
   /** Whether the page says of the item what is not this Product's. A labelled
    * part that is not below the title counts where none there has its label. */
   const contradicts = (existing: string | null) => {
     const known = rows.find(({ shortcode }) => shortcode === existing);
-    if (!known || deniedBy(existing)) return true;
+    if (!known || deniedByRow(known)) return true;
     const label = /\b(size|colou?r|flavou?r|pack|model)\s*[:#].*/iu;
     const labelOf = (text: string) => label.exec(text)?.[1]?.toLowerCase();
     const below = partsOf(lines.join("\n").replaceAll(item.name, "\n"));
@@ -1018,10 +1020,15 @@ async function weighListing(
     return [path[at - 1], after.trim()];
   };
   /** Whether an address of this Product has each parameter of the item's. */
-  const hasParams = ({ url }: (typeof rows)[number]) =>
-    [...(URL.parse(listing ?? "")?.searchParams ?? [])].every(
-      ([key, value]) => URL.parse(url ?? "")?.searchParams.get(key) === value,
+  const listingParams = [...(URL.parse(listing ?? "")?.searchParams ?? [])];
+  const hasParams = ({ url }: (typeof rows)[number]) => {
+    if (!listingParams.length) return true;
+    const candidateParams = URL.parse(url ?? "")?.searchParams;
+    if (!candidateParams) return false;
+    return listingParams.every(
+      ([key, value]) => candidateParams.get(key) === value,
     );
+  };
   /** Whether this is the item bought before, on a page nobody saved. The page
    * calls the code the item's and the names are equal. Or the address has it
    * exactly where another listing of this store does, and the names agree. */

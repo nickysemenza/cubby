@@ -1,9 +1,8 @@
+import { compactStatementMerchantKey } from "@cubby/schemas/statement-answers";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   compactVendorNameCollisions,
-  compactVendorNameKey,
-  isCompactVendorNameCollision,
   vendorDescriptorResolution,
   vendorPair,
 } from "./vendor-identity";
@@ -17,33 +16,47 @@ const row = (
 
 describe("vendor-identity compact-name collision detection", () => {
   it("normalizes compact keys by stripping whitespace and punctuation", () => {
-    expect(compactVendorNameKey("Acme of Widgets")).toBe("acmeofwidgets");
-    expect(compactVendorNameKey("Acme Ofwidgets")).toBe("acmeofwidgets");
-    expect(compactVendorNameKey("O'Reilly-Hardware, Inc.")).toBe(
+    expect(compactStatementMerchantKey("Acme of Widgets")).toBe(
+      "acmeofwidgets",
+    );
+    expect(compactStatementMerchantKey("Acme Ofwidgets")).toBe("acmeofwidgets");
+    expect(compactStatementMerchantKey("O'Reilly-Hardware, Inc.")).toBe(
       "oreillyhardwareinc",
     );
   });
 
   it("detects spacing and punctuation collisions without flagging exact keys or tiny strings", () => {
+    const acme = row("v-1", "VEN-AAAA", "Acme of Widgets");
+    const northStar = row("v-2", "VEN-BBBB", "North Star Hardware");
+    const ups = row("v-3", "VEN-CCCC", "UPS");
+    const shortAb = row("v-4", "VEN-DDDD", "AB");
+    const shortIo = row("v-5", "VEN-EEEE", "IO");
+    const rows = [acme, northStar, ups, shortAb, shortIo];
+
     expect(
-      isCompactVendorNameCollision("Acme Ofwidgets", "Acme of Widgets"),
-    ).toBe(true);
+      compactVendorNameCollisions(rows, "Acme Ofwidgets", new Set()),
+    ).toEqual([acme]);
     expect(
-      isCompactVendorNameCollision(
-        "North-Star Hardware",
-        "North Star Hardware",
-      ),
-    ).toBe(true);
-    expect(isCompactVendorNameCollision("U.P.S.", "UPS")).toBe(true);
+      compactVendorNameCollisions(rows, "North-Star Hardware", new Set()),
+    ).toEqual([northStar]);
+    expect(compactVendorNameCollisions(rows, "U.P.S.", new Set())).toEqual([
+      ups,
+    ]);
 
     // Exact statementMerchantKey match is handled by exact resolution, not compact collision.
     expect(
-      isCompactVendorNameCollision("Acme  of   Widgets", "acme of widgets"),
-    ).toBe(false);
+      compactVendorNameCollisions(rows, "Acme  of   Widgets", new Set()),
+    ).toEqual([]);
+    expect(
+      vendorDescriptorResolution(rows, "Acme  of   Widgets", new Set()),
+    ).toEqual({
+      kind: "match",
+      row: acme,
+    });
 
     // Very short (< 3 alphanumeric) strings never collide on compact key alone.
-    expect(isCompactVendorNameCollision("A & B", "AB")).toBe(false);
-    expect(isCompactVendorNameCollision("I/O", "IO")).toBe(false);
+    expect(compactVendorNameCollisions(rows, "A & B", new Set())).toEqual([]);
+    expect(compactVendorNameCollisions(rows, "I/O", new Set())).toEqual([]);
   });
 
   it("surfaces probable collisions through vendorDescriptorResolution without auto-merging", () => {

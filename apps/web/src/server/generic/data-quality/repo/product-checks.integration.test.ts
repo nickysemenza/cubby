@@ -1,4 +1,5 @@
 import { entitySummary } from "@cubby/schemas/entity-summary";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { productFiltersSchema } from "@cubby/schemas/product";
 import { workQueueInput } from "@cubby/schemas/work-queue";
 import { memberCanWork } from "@cubby/schemas/work-queue-policy";
@@ -20,8 +21,10 @@ import {
   detachProductComponents,
 } from "~/domains/product/server/repo/product-components";
 import { fetchProductPageMarkdownForProduct } from "~/domains/product/server/repo/public-urls";
+import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import { readRecordWorkQueue } from "~/domains/work/server/service/work-queue-read";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { compileProblemFilters } from "~/server/generic/problems/repo/problem-filter-semantics";
@@ -172,6 +175,39 @@ describe("stored Product quality", () => {
     expect(await gaps()).not.toContain("product_image");
   });
 
+  it("does not log a change when resaving the first of two unchanged waivers", async () => {
+    const { item } = await seed();
+    const categoryWaiver = {
+      entityId: item.id,
+      check: "product_category",
+      reason: "not_applicable",
+      note: "Synthetic uncatalogued part.",
+    } as const;
+    await setDataException(ctx.db, categoryWaiver, ctx.actor);
+    await setDataException(
+      ctx.db,
+      {
+        entityId: item.id,
+        check: "product_image",
+        reason: "not_applicable",
+        note: "Synthetic missing photo waiver.",
+      },
+      ctx.actor,
+    );
+    const waiverChanges = async () => {
+      const { rows } = await repositoryQueries(ctx.db).execute<{
+        count: number;
+      }>(
+        sql`SELECT count(*)::int AS count FROM "AuditLog"
+          WHERE "entityId" = ${item.entityId} AND changes ? 'dataExceptions'`,
+      );
+      return rows[0]?.count;
+    };
+    expect(await waiverChanges()).toBe(2);
+    await setDataException(ctx.db, categoryWaiver, ctx.actor);
+    expect(await waiverChanges()).toBe(2);
+  });
+
   it("keeps an absence decision through unrelated edits and retires it after contradictory evidence", async () => {
     const { item } = await seed();
     await updateProduct(ctx.db, item.entityId, { model: null }, ctx.actor);
@@ -187,7 +223,7 @@ describe("stored Product quality", () => {
       },
       ctx.actor,
     );
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const shared = { memberOnly: true, memberPartyId: null };
     const imageSummary = await readWorkCausesWith(ctx.db, composition, {
       ...shared,
@@ -578,12 +614,30 @@ describe("stored Product quality", () => {
       makeLocationInput({ name: "Synthetic image-optional shelf" }),
       ctx.actor,
     );
+    const imageOptionalCategory = await insertFieldsFixture(
+      ctx.db,
+      "productCategory",
+      {
+        name: "Synthetic image-optional category",
+        commodity: false,
+      },
+    );
     const stockedOnlyImageMissing = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({
         name: "Synthetic image-optional stocked item",
         model: "SYN-IMG-OPT",
-        commodity: true,
+        brandId: await findOrCreateVendor(
+          ctx.db,
+          "Synthetic image-optional brand",
+        ),
+        categoryId: parseShortcodeFor(
+          "productCategory",
+          imageOptionalCategory.shortcode,
+        ),
+        acquisitionOrigin: "gift",
+        price: 10,
+        commodity: false,
       }),
       ctx.actor,
     );
@@ -625,6 +679,18 @@ describe("stored Product quality", () => {
     expect(ids).toContain(recurringConsumable.id);
     expect(ids).toContain(durableOld.id);
     expect(ids).toContain(stockedConsumable.id);
+    expect(ids).not.toContain(stockedOnlyImageMissing.id);
+    const stockedImageQuality = (
+      await loadDataQualities(
+        ctx.db,
+        "product",
+        [stockedOnlyImageMissing.entityId],
+        "live",
+      )
+    ).get(stockedOnlyImageMissing.entityId);
+    expect(stockedImageQuality?.gaps.map((gap) => gap.check)).toContain(
+      "product_image",
+    );
 
     const qualities = await loadDataQualities(
       ctx.db,

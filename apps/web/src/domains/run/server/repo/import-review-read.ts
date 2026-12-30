@@ -87,9 +87,7 @@ export function importReviewRows(name: string, withHistory = false) {
       autoApplied: sql<boolean>`source."autoApplied"`.as("autoApplied"),
       resolutions: sql<unknown>`source.resolutions`.as("resolutions"),
       createdAt: sql<Date>`source."createdAt"`
-        .mapWith({
-          mapFromDriverValue: (value) => decision.at.mapFromDriverValue(value),
-        })
+        .mapWith(decision.at)
         .as("createdAt"),
     })
     .from(sql`(${contents}) source`)
@@ -140,8 +138,6 @@ export async function openSourceReview(
     .limit(1);
   return open?.summary ?? null;
 }
-
-export { findingHasExpired } from "./import-review-expiry";
 
 export const openRunImportReviews = (runId: ReturnType<typeof sql>) => sql`(
   (${runId}) IN (SELECT ${importReviewGap.runId} FROM ${importReviewGap}

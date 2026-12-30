@@ -99,6 +99,12 @@ final class FoodSourceModel {
 
     typealias RecordReader = @MainActor @Sendable (EntityKey, String) async throws -> JSONValue?
 
+    private struct MissingSource: LocalizedError {
+        let kind: String
+
+        var errorDescription: String? { "This \(kind) is no longer available." }
+    }
+
     private(set) var comparison: IngredientNutritionComparison?
     private(set) var ingredients: [Ingredient] = []
     private(set) var isLoading = false
@@ -135,10 +141,18 @@ final class FoodSourceModel {
         do {
             switch food {
             case .ingredient(let item):
-                let raw = try await read(.ingredient, item.ingredientId)
-                comparison = IngredientNutritionComparison(raw?["nutritionComparison"])
+                guard let raw = try await read(.ingredient, item.ingredientId) else {
+                    comparison = nil
+                    throw MissingSource(kind: "ingredient")
+                }
+                try Task.checkCancellation()
+                comparison = IngredientNutritionComparison(raw["nutritionComparison"])
             case .recipe(let item):
-                guard let raw = try await read(.recipe, item.recipeId) else { return }
+                guard let raw = try await read(.recipe, item.recipeId) else {
+                    ingredients = []
+                    throw MissingSource(kind: "recipe")
+                }
+                try Task.checkCancellation()
                 ingredients = Self.ingredients(inRecipe: raw)
                 await loadEvidence()
             case .product, .manual, .unrecognized:

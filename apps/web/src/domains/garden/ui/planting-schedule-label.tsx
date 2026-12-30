@@ -55,7 +55,7 @@ export function usePlantingScheduleLabel(
               title={source.name}
               className="min-w-0 truncate text-primary hover:underline focus-visible:underline"
             >
-              {source.name}
+              {row.name}
             </a>
           );
       }

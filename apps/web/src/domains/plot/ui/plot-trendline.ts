@@ -122,22 +122,6 @@ export function computeRollingAverageDetailed(
 }
 
 /**
- * Gap-aware trailing rolling average. Averages all finite readings inside
- * `[max(0, i - window + 1), i]` and emits `null` whenever fewer than
- * `minSamples` readings fall in the window so multi-week outages stay blank
- * rather than fabricating a flat line.
- */
-export function computeRollingAverage(
-  values: readonly (number | null)[],
-  windowSize: number,
-  minSamples = 2,
-): Array<number | null> {
-  return computeRollingAverageDetailed(values, windowSize, minSamples, {
-    requireCurrent: false,
-  }).values;
-}
-
-/**
  * Ordinary least-squares linear time trend with slope per bucket, intercept,
  * and R², evaluated strictly between the first and last observed indices.
  * Suppresses undefined fits when fewer than 3 readings exist or values are constant.
@@ -202,18 +186,6 @@ export function computeLinearTrendDetailed(
   };
 }
 
-/**
- * Ordinary least-squares linear trend across all finite `(index, value)` pairs,
- * evaluated from the first observed index to the last observed index.
- * Requires at least 3 finite readings.
- */
-export function computeLinearTrend(
-  values: readonly (number | null)[],
-): Array<number | null> {
-  const detail = computeLinearTrendDetailed(values);
-  return detail ? detail.values : values.map(() => null);
-}
-
 export function buildTrendlineSeries(
   values: readonly (number | null)[],
   mode: PlotTrendlineMode,
@@ -222,7 +194,7 @@ export function buildTrendlineSeries(
   if (mode === "none") return null;
   if (mode === "linear") {
     const detail = computeLinearTrendDetailed(values);
-    if (!detail || !detail.values.some((v) => v !== null)) return null;
+    if (!detail) return null;
     return {
       mode: "linear",
       values: detail.values,

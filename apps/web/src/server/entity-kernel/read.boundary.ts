@@ -25,10 +25,10 @@ export async function repositoryReadBinding(entity: Entity): Promise<{
       const {
         repository: { scaffold },
       } = await binding.load();
-      return (scaffold?.fencedSuggestionInputs ?? [])
+      return (scaffold.fencedSuggestionInputs ?? [])
         .filter((key) => keys.includes(key))
         .map((key) => {
-          const value = scaffold?.valueSql(key);
+          const value = scaffold.valueSql(key);
           if (!value)
             throw new Error(`No suggestion input SQL for ${entity}.${key}`);
           return [key, value];

@@ -28,19 +28,7 @@ const RecordOverlaySlotsContext = createContext<RecordOverlaySlots | null>(
 );
 
 /** Supplies the lazy hover-preview and inspector-drill renderers from the app shell. */
-export function RecordOverlaySlotsProvider({
-  slots,
-  children,
-}: {
-  slots: RecordOverlaySlots;
-  children: ReactNode;
-}) {
-  return (
-    <RecordOverlaySlotsContext.Provider value={slots}>
-      {children}
-    </RecordOverlaySlotsContext.Provider>
-  );
-}
+export const RecordOverlaySlotsProvider = RecordOverlaySlotsContext.Provider;
 
 export const useRecordOverlaySlots = () =>
   useContext(RecordOverlaySlotsContext);

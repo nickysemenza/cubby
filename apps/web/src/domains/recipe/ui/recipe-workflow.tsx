@@ -39,7 +39,7 @@ import { RecipePrepSheetView } from "./recipe-prep-sheet-view";
 import { RecipeScaleControl } from "./recipe-scale-control";
 import { RecipeStandardView } from "./recipe-standard-view";
 import { RecipeTagList } from "./recipe-tag";
-import type { RecipeViewMode } from "./recipe-views";
+import { recipeViewModes, type RecipeViewMode } from "./recipe-views";
 import { useRecipeWorkflowModel } from "./recipe-workflow-model";
 import {
   clearLocalRecipeView,
@@ -48,13 +48,15 @@ import {
 
 type RecipeOut = DetailRecordOf<"recipe">;
 
-const VIEW_OPTIONS: readonly (PickerOption & { value: RecipeViewMode })[] = [
-  { value: "standard", label: "Standard" },
-  { value: "formula", label: "Formula" },
-  { value: "cook", label: "Cook" },
-  { value: "prep", label: "Prep" },
-  { value: "matrix", label: "Matrix" },
-];
+const VIEW_LABELS = {
+  standard: "Standard",
+  formula: "Formula",
+  cook: "Cook",
+  prep: "Prep",
+  matrix: "Matrix",
+} satisfies Record<RecipeViewMode, string>;
+const VIEW_OPTIONS: readonly (PickerOption & { value: RecipeViewMode })[] =
+  recipeViewModes.map((value) => ({ value, label: VIEW_LABELS[value] }));
 
 /**
  * Ingredients and method in five views over one scale, one set of line choices

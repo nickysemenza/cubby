@@ -19,14 +19,6 @@ const uniqueRefs = (refs: readonly EntityRef[]): EntityRef[] => [
   ).values(),
 ];
 
-const edgePairKey = (left: EntityRef, right: EntityRef): string =>
-  [
-    entityRefKey(left.entityKind, left.entityId),
-    entityRefKey(right.entityKind, right.entityId),
-  ]
-    .sort()
-    .join("|");
-
 const DEADLINE_MS = 10_000;
 class GraphPathDeadlineError extends Error {}
 
@@ -110,22 +102,19 @@ export async function getEntityGraphPaths(
           liveKeys.has(entityRefKey(ref.entityKind, ref.entityId)),
         ),
       );
-      const pairs = new Set(
+      const nodeKeys = new Set(
         paths.flatMap((path) =>
-          path.nodeRefs.slice(1).map((node, index) => {
-            const previous = path.nodeRefs[index];
-            if (!previous) {
-              throw new Error("Path is missing its previous node");
-            }
-            return edgePairKey(previous, node);
-          }),
+          path.nodeRefs.map((ref) =>
+            entityRefKey(ref.entityKind, ref.entityId),
+          ),
         ),
       );
+      const edgeIds = new Set(paths.flatMap((path) => path.edgeIds));
       return {
-        nodes: hydrated,
-        edges: result.edges.filter((edge) =>
-          pairs.has(edgePairKey(edge.source, edge.target)),
+        nodes: hydrated.filter((node) =>
+          nodeKeys.has(entityRefKey(node.entityKind, node.entityId)),
         ),
+        edges: result.edges.filter((edge) => edgeIds.has(edge.id)),
         paths,
         completion: result.completion,
         shortestPathCertain: result.shortestPathCertain,

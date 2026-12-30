@@ -111,7 +111,7 @@ export class CalendarFeedDurableObject
         "http.request.method": request.method,
         "http.route": httpRouteTemplate(url.pathname),
       });
-      const origin = new URL(request.url).origin;
+      const { origin } = url;
       const backend: CalDavHttpBackend = {
         authenticate: (authorization) =>
           withTrace("caldav.authenticate", async (authSpan) => {
@@ -251,7 +251,13 @@ export class CalendarFeedDurableObject
     const document = store.document(feed);
     if (!document) return { result: "unavailable" };
     return contracts.etagMatches(ifNoneMatch, document.etag)
-      ? { result: "not_modified", ...document }
+      ? {
+          result: "not_modified",
+          etag: document.etag,
+          generatedAt: document.generatedAt,
+          revision: document.revision,
+          itemCount: document.itemCount,
+        }
       : { result: "served", ...document };
   }
   async markDirty(reason: string, origin: string) {
@@ -259,7 +265,7 @@ export class CalendarFeedDurableObject
     store.dirty(reason, origin);
     await this.armDirtyAlarm(dirtyDelayMs(reason));
   }
-  private async armDirtyAlarm(delayMs = DIRTY_DELAY_MS) {
+  private async armDirtyAlarm(delayMs: number) {
     const now = Date.now();
     const target = now + delayMs;
     const alarm = await this.ctx.storage.getAlarm();
@@ -271,10 +277,8 @@ export class CalendarFeedDurableObject
     if (alarm === null || alarm <= now || pullForward)
       await this.ctx.storage.setAlarm(target);
   }
-  async refreshNow(reason: string, origin: string) {
-    return this.serializePublication(async () => {
-      return this.refresh(origin, reason);
-    });
+  refreshNow(reason: string, origin: string) {
+    return this.serializePublication(() => this.refresh(origin, reason));
   }
   async alarm() {
     return withWorkerInvocation(
@@ -295,7 +299,7 @@ export class CalendarFeedDurableObject
           return;
         }
         try {
-          await this.refreshNow(meta.dirtyReason ?? "reconcile", meta.origin);
+          await this.refreshNow(meta.dirtyReason, meta.origin);
         } catch (error) {
           await this.ctx.storage.setAlarm(Date.now() + 30_000);
           throw error;

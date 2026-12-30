@@ -275,14 +275,6 @@ export async function resolveDependentTargets(
         },
       ]
     : (dependency.path ?? null);
-  const live = (ids: readonly string[]) =>
-    distinctValues(
-      db,
-      sql`SELECT target.id::text AS value FROM ${sql.identifier(declaration.table)} target
-        JOIN "Entity" identity ON identity.id = target.id AND identity.kind = ${declaration.entity}
-        WHERE target.id = ANY(${columnArrayParam(ids)})
-          AND ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL`,
-    );
   const walk = async (ids: readonly string[]) => {
     let values = ids;
     for (const step of steps ?? []) {
@@ -291,22 +283,30 @@ export async function resolveDependentTargets(
       if (values.length > limit)
         throw new BroadDerivedWrite(declaration.target);
     }
-    return values.length ? live(values) : [];
+    return values.length
+      ? liveTargets(
+          db,
+          declaration,
+          [sql`target.id = ANY(${columnArrayParam(values)})`],
+          limit,
+        )
+      : [];
   };
   const reach = async (ids: readonly string[]) =>
     steps
       ? walk(ids)
       : sourceColumn === "id" && targetColumn === "id"
         ? [...ids]
-        : distinctValues(
+        : liveTargets(
             db,
-            sql`SELECT target.id::text AS value FROM ${sql.identifier(declaration.table)} target
-            JOIN "Entity" identity ON identity.id = target.id AND identity.kind = ${declaration.entity}
-            WHERE ${column("target", targetColumn)} IN (
-              SELECT ${column("dependency", sourceColumn)} FROM ${sql.identifier(source.table)} dependency
-              WHERE dependency.id = ANY(${columnArrayParam(ids)})
-            ) AND ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
-            LIMIT ${limit + 1}`,
+            declaration,
+            [
+              sql`${column("target", targetColumn)} IN (
+                SELECT ${column("dependency", sourceColumn)} FROM ${sql.identifier(source.table)} dependency
+                WHERE dependency.id = ANY(${columnArrayParam(ids)})
+              )`,
+            ],
+            limit,
           );
   const recursive = source.target === declaration.target;
   const reached = new Set<string>(recursive ? sourceIds : []);
@@ -356,22 +356,19 @@ export async function resolvePeerTargets(
   limit: number,
 ): Promise<string[]> {
   if (peers && !peers.length) return [];
-  const ids =
-    peers && peers.length > limit
-      ? peers
-      : await liveTargets(
-          db,
-          declaration,
-          [
-            ...(peers
-              ? [sql`target.id = ANY(${columnArrayParam(peers)})`]
-              : []),
-            ...targetWhereOf(input),
-          ],
-          limit,
-        );
+  if (peers && peers.length > limit)
+    throw new BroadDerivedWrite(declaration.target);
+  const ids = await liveTargets(
+    db,
+    declaration,
+    [
+      ...(peers ? [sql`target.id = ANY(${columnArrayParam(peers)})`] : []),
+      ...targetWhereOf(input),
+    ],
+    limit,
+  );
   if (ids.length > limit) throw new BroadDerivedWrite(declaration.target);
-  return [...ids];
+  return ids;
 }
 
 /**
@@ -451,7 +448,7 @@ export async function resolveInputTargets(
           );
           if (!frontier.length) break;
           for (const value of frontier) all.add(value);
-          bounded([...all]);
+          if (all.size > limit) throw new BroadDerivedWrite(declaration.target);
         }
         values = [...all];
       } else {

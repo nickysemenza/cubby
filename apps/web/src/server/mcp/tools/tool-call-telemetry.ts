@@ -67,19 +67,14 @@ export function toolCallResultTraceAttributes(result: Result) {
     // response into a transport failure; `serializedBytes` just stays
     // `undefined` and is omitted from the trace attributes below.
   }
-  if (isInputRequiredResult(result)) {
+  const specialResultType = isInputRequiredResult(result)
+    ? "input_required"
+    : isTaskToolResult(result)
+      ? "task"
+      : undefined;
+  if (specialResultType) {
     return {
-      "mcp.result.type": "input_required",
-      "mcp.result.is_error": false,
-      "mcp.result.serialized_bytes": serializedBytes,
-      "mcp.batch.requested": undefined,
-      "mcp.batch.succeeded": undefined,
-      "mcp.batch.failed": undefined,
-    };
-  }
-  if (isTaskToolResult(result)) {
-    return {
-      "mcp.result.type": "task",
+      "mcp.result.type": specialResultType,
       "mcp.result.is_error": false,
       "mcp.result.serialized_bytes": serializedBytes,
       "mcp.batch.requested": undefined,

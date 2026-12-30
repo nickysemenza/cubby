@@ -252,7 +252,7 @@ describe("entity provenance graph API", () => {
     );
   });
 
-  it("computes exact multi-line Purchase party share dollar amounts and percentages and fails closed on non-mail/deleted/userless observation owners", async () => {
+  it("computes exact multi-line Purchase party share dollar amounts and percentages and fails closed on non-mail/other-owner/userless observation owners", async () => {
     const memberA = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic Alex",
       kind: "member" as const,

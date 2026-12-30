@@ -13,11 +13,7 @@
     /// would silently never match — this asserts every effective label is one Vision actually emits.
     @Suite("PhotoCategoryClassifierLabels")
     struct PhotoCategoryClassifierLabelsTests {
-        // `ClassifyImageRequest` needs iOS 18 / macOS 15 (Package.swift already declares iOS/macOS 26
-        // as CubbyKit's floor, so this is always satisfied today); the `@available` guard lets Swift
-        // Testing skip this test cleanly instead of failing to build if that floor is ever lowered.
         @Test
-        @available(iOS 18, macOS 15, tvOS 18, visionOS 2, *)
         func everyCategorysEffectiveLabelsAreVisionSupported() {
             let supported = Set(ClassifyImageRequest().supportedIdentifiers)
             for category in PhotoImportCatalog.categories {

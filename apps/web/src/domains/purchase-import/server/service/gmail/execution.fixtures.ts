@@ -10,7 +10,7 @@ import { getDb } from "~/server/db/helpers/core";
 export async function syntheticMailImportRun(
   db: Database,
   actor: ActorContext,
-  input: { ledgerPartyId: string; mailboxId: string },
+  input: { mailboxId: string },
 ) {
   await getDb(db).insert(account).values({
     id: crypto.randomUUID(),

@@ -27,11 +27,11 @@ type ExtractedNotice = {
 const decimal = String.raw`(?:-?(?:[$\u20ac£¥])?)(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?`;
 const moneyLiteral = String.raw`(?:${decimal} [A-Z]{3}|[A-Z]{3} ${decimal})`;
 
-function collect(text: string, pattern: RegExp, group = 1) {
+function collect(text: string, pattern: RegExp) {
   return [
     ...new Set(
       [...text.matchAll(pattern)].flatMap((match) =>
-        match[group] ? [match[group]] : [],
+        match[1] ? [match[1]] : [],
       ),
     ),
   ];
@@ -139,16 +139,20 @@ export function parseSettlementNotice(
   ];
   const components = labels.flatMap((label) =>
     readLabeledAmounts(text, label).map((literal) => ({
+      label,
       literal,
       amount: noticeAmount(label, literal),
     })),
   );
-  const totals = payout
-    ? ["Payout amount", "Net amount"].flatMap((label) =>
-        readLabeledAmounts(text, label),
-      )
-    : refund
-      ? readLabeledAmounts(text, "Refund amount")
+  const totals =
+    payout || refund
+      ? components
+          .filter(({ label }) =>
+            payout
+              ? label === "Payout amount" || label === "Net amount"
+              : label === "Refund amount",
+          )
+          .map(({ literal }) => literal)
       : collect(
           text,
           new RegExp(

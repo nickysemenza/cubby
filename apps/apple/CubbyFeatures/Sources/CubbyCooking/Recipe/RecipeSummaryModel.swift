@@ -8,7 +8,7 @@ import Foundation
 /// recipe-level cost and energy estimates. Scaling % is mass over the anchor line's mass, so it
 /// is the same at every scale. Nothing here estimates a mass a line does not state; a line
 /// without one is a data gap (◐) and makes the total a floor.
-struct RecipeSummaryModel {
+package struct RecipeSummaryModel {
     struct RelatedRecipe: Identifiable {
         let id: String
         let name: String?
@@ -62,10 +62,17 @@ struct RecipeSummaryModel {
     }
 
     struct Line: Identifiable, Hashable {
+        enum TargetKey: Hashable {
+            case ingredient(String)
+            case recipe(String)
+            case raw(String)
+        }
+
         let id: Int
         let sectionID: Int
         /// The server's ingredient line id, used as the key in `ReportSetting.decisions`.
         let lineID: String?
+        let targetKey: TargetKey
         let name: String
         let modifier: String?
         let amounts: [IngredientParser.Amount]
@@ -91,7 +98,7 @@ struct RecipeSummaryModel {
     let calories: MeasuredAmount
     let headnote: String?
 
-    init(plan: RecipeCookPlan, raw: JSONValue) {
+    package init(plan: RecipeCookPlan, raw: JSONValue) {
         self.plan = plan
         let rawSections = raw["sections"]?.arrayValue ?? []
         sections = plan.sections.map { section in
@@ -100,14 +107,28 @@ struct RecipeSummaryModel {
                 ? rawSections[section.id]["ingredients"]?.arrayValue ?? [] : []
             let lines = section.ingredients.enumerated().map { index, line in
                 let rawLine: JSONValue = index < rawLines.count ? rawLines[index] : .null
-                let isRecipe = rawLine["type"]?.stringValue == "recipe"
+                let kind = rawLine["type"]?.stringValue
+                let recipeID =
+                    kind == "recipe" ? (rawLine["recipe"]?["id"] ?? rawLine["recipeId"])?.stringValue : nil
+                let ingredientID =
+                    kind == "ingredient"
+                    ? (rawLine["ingredient"]?["id"] ?? rawLine["ingredientId"])?.stringValue : nil
+                let targetKey: Line.TargetKey =
+                    if let recipeID, !recipeID.isEmpty {
+                        .recipe(recipeID)
+                    } else if let ingredientID, !ingredientID.isEmpty {
+                        .ingredient(ingredientID)
+                    } else {
+                        .raw(line.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                    }
                 return Line(
                     id: line.id, sectionID: section.id, lineID: rawLine["id"]?.stringValue,
+                    targetKey: targetKey,
                     name: line.name, modifier: line.modifier,
                     amounts: line.amounts,
                     grams: line.amounts.lazy.compactMap(Self.grams).first,
                     volume: line.amounts.first { RecipePortion.unitKind($0.unit) == "volume" },
-                    subRecipeID: isRecipe ? rawLine["recipe"]?["id"]?.stringValue : nil)
+                    subRecipeID: recipeID)
             }
             return Section(id: section.id, name: section.name, lines: lines)
         }
@@ -182,13 +203,15 @@ enum RecipeStepTimers {
         let seconds: Int
     }
 
-    static func timers(in text: String) -> [Timer] {
+    private static let regex: NSRegularExpression? = {
         let duration = #"(?:\d+\s+)?\d+\s*[/⁄]\s*\d+|\d+(?:\.\d+)?"#
         let pattern =
             #"(?<![\d./⁄])(\#(duration))(?:\s*(?:-|–|to)\s*(\#(duration)))?\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)\b"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return []
-        }
+        return try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+    }()
+
+    static func timers(in text: String) -> [Timer] {
+        guard let regex else { return [] }
         let range = NSRange(text.startIndex..., in: text)
         return regex.matches(in: text, range: range).enumerated().compactMap { index, match in
             func group(_ number: Int) -> String? {
@@ -231,17 +254,6 @@ enum RecipeStepTimers {
 /// the member's picked scale and Make / Already made choices.
 package enum RecipeWorkflowSetting {
     package static func make(
-        factor: Double,
-        alreadyMade: Set<Int>,
-        raw: JSONValue
-    ) -> ReportSetting? {
-        guard let plan = RecipeCookPlan(recipe: raw) else {
-            return abs(factor - 1.0) > 0.0001 ? ReportSetting(scale: factor, decisions: nil) : nil
-        }
-        return make(factor: factor, alreadyMade: alreadyMade, model: RecipeSummaryModel(plan: plan, raw: raw))
-    }
-
-    static func make(
         factor: Double,
         alreadyMade: Set<Int>,
         model: RecipeSummaryModel

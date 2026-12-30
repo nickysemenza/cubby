@@ -39,8 +39,7 @@ public enum DiagnosticGrouping {
         return nsError.domain == NSURLErrorDomain && transientURLErrorCodes.contains(nsError.code)
     }
 
-    /// Connectivity blips a later request recovers from on its own: timed out, connection lost,
-    /// offline, host unreachable.
+    /// Connectivity blips a later request recovers from on its own.
     static let transientURLErrorCodes: Set<Int> = [
         NSURLErrorTimedOut,
         NSURLErrorNetworkConnectionLost,

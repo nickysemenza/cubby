@@ -458,13 +458,24 @@ export function RubricPane({
     });
   const rubric = useQuery({
     ...observability.qualityRubric.queryOptions({ entity, record }),
-    // Keep the rules on screen while another record of the type loads.
+    // Keep the rules on screen while another record of the type loads, without
+    // showing the prior record's evaluation or fact truth marks.
     placeholderData: (previous) =>
       previous?.rules.length &&
       previous.rules.every((rule) =>
         dataChecksByEntity[entity].options.some((key) => key === rule.key),
       )
-        ? previous
+        ? {
+            ...previous,
+            record: null,
+            rules: previous.rules.map((rule) => ({
+              ...rule,
+              when:
+                rule.when?.map((segment) => ({ ...segment, holds: null })) ??
+                null,
+              pass: rule.pass.map((segment) => ({ ...segment, holds: null })),
+            })),
+          }
         : undefined,
   });
   const breakdown = rubric.data?.record;

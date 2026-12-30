@@ -21,7 +21,7 @@ struct BrowserCompanionTests {
 
     /// Answers every request with `reply` and returns each operation id and input it saw.
     private func capture(
-        status: Int = 200, reply: String, _ body: (CubbyClient) async throws -> Void
+        reply: String, _ body: (CubbyClient) async throws -> Void
     ) async throws -> [(operation: String, input: JSONValue?)] {
         defer { BrowserCompanionStub.handler.withLock { $0 = nil } }
         let seen = Mutex<[(operation: String, input: JSONValue?)]>([])
@@ -31,7 +31,7 @@ struct BrowserCompanionTests {
                 #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-token")
                 let operation = request.url?.lastPathComponent ?? ""
                 seen.withLock { $0.append((operation, StubNetworking.operationInput(of: request))) }
-                return (status, Data(reply.utf8))
+                return (200, Data(reply.utf8))
             }
         }
         try await body(try client())
@@ -68,7 +68,7 @@ struct BrowserCompanionTests {
             }
             """
         let overview = try JSONDecoder.cubby().decode(BrowserCompanionOverview.self, from: Data(json.utf8))
-        #expect(overview.grants.count == 2)
+        try #require(overview.grants.count == 2)
         #expect(overview.activeGrants.map(\.deviceLabel) == ["Example Mac Chrome"])
         #expect(overview.grants[0].extensionVersion == "0.12.0")
         #expect(overview.grants[1].revokedAt != nil)
@@ -90,8 +90,12 @@ struct BrowserCompanionTests {
             { client in
                 let out = try await client.releaseHeldReceipt(
                     ReleaseHeldReceiptInput(observationId: "00000000-0000-4000-8000-0000000000b1"))
+                #expect(out.released)
                 #expect(out.purchaseShortcode == nil)
             })
         #expect(release.map(\.operation) == ["work.releaseHeldReceipt"])
+        #expect(
+            release.first?.input?["observationId"]?.stringValue
+                == "00000000-0000-4000-8000-0000000000b1")
     }
 }

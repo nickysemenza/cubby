@@ -275,18 +275,13 @@ function valueMatchesSpec(
     case "datetime":
       return typeof value === "string";
     case "number":
-      return typeof value === "number" && Number.isFinite(value);
+      return typeof value === "number";
     case "duration":
-      return (
-        typeof value === "string" ||
-        (typeof value === "number" && Number.isFinite(value))
-      );
+      return typeof value === "string" || typeof value === "number";
     case "list":
       if (!Array.isArray(value)) return false;
       return spec.items === "number"
-        ? value.every(
-            (entry) => typeof entry === "number" && Number.isFinite(entry),
-          )
+        ? value.every((entry) => typeof entry === "number")
         : value.every((entry) => typeof entry === "string");
     case "enum":
       return typeof value === "string" && spec.enum.includes(value);
@@ -389,7 +384,7 @@ export function buildClairicRequest(args: {
     ...(images ? { images } : {}),
     fields: args.fields,
   };
-  if (images) assertWorkersAiBodyFits("Clairic", request);
+  assertWorkersAiBodyFits("Clairic", request);
   return request;
 }
 
@@ -452,11 +447,7 @@ export async function runClairicExtraction<Fields extends ClairicFieldsSchema>(
     );
   }
 
-  const request = buildClairicRequest({
-    state: args.state,
-    fields: args.fields,
-    images: args.images,
-  });
+  const request = buildClairicRequest(args);
   const model = args.model ?? args.feature.model;
   const feature: AiExtractionFeature = { ...args.feature, model };
 
@@ -467,11 +458,7 @@ export async function runClairicExtraction<Fields extends ClairicFieldsSchema>(
       feature: feature.feature,
       model: feature.model,
       promptVersion: feature.promptVersion,
-      extraction: {
-        state: request.state,
-        fields: request.fields,
-        ...(request.images ? { images: request.images } : {}),
-      },
+      extraction: request,
     },
     validate: (value) => validateClairicResponse(value, args.fields),
     onHit: (durationMs, avoidedUsage) =>

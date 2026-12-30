@@ -22,13 +22,14 @@ export function EntityGraphPicker({
   placeholder?: string;
 }) {
   const [draft, setDraft] = useState("");
-  const [query] = useDebouncedValue(draft, { wait: 200 });
+  const [debounced] = useDebouncedValue(draft, { wait: 200 });
+  const query = debounced.trim();
   const results = useInfiniteQuery({
     ...pickerLexicalQueryOptions({
-      query: query.trim() || "inactive-search",
+      query: query || "inactive-search",
       limit: pagination.pageSize,
     }),
-    enabled: query.trim().length > 0,
+    enabled: query.length > 0,
   });
   const items = useMemo(
     () =>

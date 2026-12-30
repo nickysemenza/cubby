@@ -6,32 +6,11 @@ const now = new Date("2026-01-15T20:00:00.000Z");
 const minutesAgo = (minutes: number) =>
   new Date(now.getTime() - minutes * 60_000);
 
-/** A RunDO mid-turn, as the household summary reports it. */
-function turningActor(updatedAt: Date) {
-  return {
-    passes: [
-      {
-        name: "maintenance",
-        key: "run-1",
-        stage: "working" as const,
-        cursor: null,
-        claimToken: "run_actor",
-        claimDeadline: new Date(
-          updatedAt.getTime() + 15 * 60_000,
-        ).toISOString(),
-        availableAt: null,
-        waitCause: null,
-        attempts: 0,
-        maxAttempts: 1,
-        durationHistory: [],
-        lastError: null,
-      },
-    ],
-    waitingOn: null,
-    stallReason: null,
-    ask: undefined,
-  };
-}
+const emptyHealthRows = {
+  passes: [],
+  waitingOn: null,
+  stallReason: null,
+};
 
 const base = {
   now,
@@ -55,7 +34,7 @@ describe("buildRunHealth on a long step", () => {
   };
 
   it("dates last progress from the latest step page, not the step's start event", () => {
-    const health = buildRunHealth(turningActor(minutesAgo(2)), {
+    const health = buildRunHealth(emptyHealthRows, {
       ...base,
       heartbeat: minutesAgo(1),
       progress: [stepStarted],
@@ -64,10 +43,13 @@ describe("buildRunHealth on a long step", () => {
     expect(health.verdict).toBe("progressing");
     expect(health.heartbeatAgeS).toBe(60);
     expect(health.lastProgressAgeS).toBe(60);
+    expect(health.lease).toBeNull();
+    expect(health.nextWakeAt).toBeNull();
+    expect(health.wakeSource).toBeNull();
   });
 
   it("falls back to the step's start event without a recorded page", () => {
-    const health = buildRunHealth(turningActor(minutesAgo(2)), {
+    const health = buildRunHealth(emptyHealthRows, {
       ...base,
       heartbeat: minutesAgo(146),
       progress: [stepStarted],
@@ -75,20 +57,39 @@ describe("buildRunHealth on a long step", () => {
     expect(health.lastProgressAgeS).toBe(146 * 60);
   });
 
-  it("reports the live actor's stall cutoff as its lease, never as a wake", () => {
-    const health = buildRunHealth(turningActor(minutesAgo(2)), {
-      ...base,
-      heartbeat: minutesAgo(1),
-      progress: [stepStarted],
-      lastStepAt: minutesAgo(1),
-    });
-    expect(health.lease).toEqual({
-      executor: "maintenance",
-      deadline: new Date(minutesAgo(2).getTime() + 15 * 60_000).toISOString(),
-      expired: false,
-    });
-    expect(health.nextWakeAt).toBeNull();
-    expect(health.wakeSource).toBeNull();
+  it("reports stalled when heartbeat staleness is present without a wait, and yields to an active wait", () => {
+    const stalled = buildRunHealth(
+      { ...emptyHealthRows, stallReason: "Run heartbeat stalled" },
+      {
+        ...base,
+        heartbeat: minutesAgo(30),
+        progress: [stepStarted],
+      },
+    );
+    expect(stalled.verdict).toBe("stalled");
+    expect(stalled.stallReason).toBe("Run heartbeat stalled");
+    expect(stalled.nextWakeAt).toBeNull();
+
+    const waitingUntil = new Date(now.getTime() + 10 * 60_000).toISOString();
+    const waiting = buildRunHealth(
+      {
+        passes: [],
+        waitingOn: {
+          cause: "timer",
+          until: waitingUntil,
+          detail: "Scheduled retry",
+        },
+        stallReason: "Run heartbeat stalled",
+      },
+      {
+        ...base,
+        heartbeat: minutesAgo(30),
+        progress: [stepStarted],
+      },
+    );
+    expect(waiting.verdict).toBe("waiting");
+    expect(waiting.stallReason).toBeNull();
+    expect(waiting.nextWakeAt).toBe(waitingUntil);
   });
 });
 

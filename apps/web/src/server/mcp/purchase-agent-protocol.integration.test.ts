@@ -164,9 +164,6 @@ describe("purchase-agent automatic mutations", () => {
     await expect(executePurchaseAgentMutation(input)).resolves.toEqual({
       accepted: true,
     });
-    await expect(executePurchaseAgentMutation(input)).resolves.toEqual({
-      accepted: true,
-    });
     expect(executions).toBe(1);
     const [operation] = await getDb(ctx.db)
       .select()

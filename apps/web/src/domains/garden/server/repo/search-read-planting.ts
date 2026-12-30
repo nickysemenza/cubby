@@ -9,12 +9,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
-import {
-  plant as searchTableplant,
-  location as searchTablelocation,
-  planting as searchTableplanting,
-} from "~/server/db/schema";
-import { planting } from "~/server/db/schema";
+import { location, plant, planting } from "~/server/db/schema";
 import { withOptionalLimit } from "~/server/generic/embedding/repo/embedding-load-options";
 import { buildPlantingEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import type {
@@ -71,8 +66,8 @@ export const plantingSearch = {
         concat_ws(' · ', pl."status", l."name"), pl."status",
         ARRAY[]::text[], ARRAY[p."gardenGuideKey", l."name"]::text[]
       FROM "Planting" pl
-      LEFT JOIN "Plant" p ON p."id" = pl."plantId" AND ${notDeleted(alias(searchTableplant, "p"))}
-      LEFT JOIN "Location" l ON l."id" = pl."locationId" AND ${notDeleted(alias(searchTablelocation, "l"))}
-      WHERE ${notDeleted(alias(searchTableplanting, "pl"))} AND ${entitySchema.enum.planting} IN (${types}) AND ${requested?.match({ entity: "planting", id: sql`pl."id"` }) ?? sql`TRUE`} AND ${bounded(sql`pl."createdAt"`)}`,
+      LEFT JOIN "Plant" p ON p."id" = pl."plantId" AND ${notDeleted(alias(plant, "p"))}
+      LEFT JOIN "Location" l ON l."id" = pl."locationId" AND ${notDeleted(alias(location, "l"))}
+      WHERE ${notDeleted(alias(planting, "pl"))} AND ${entitySchema.enum.planting} IN (${types}) AND ${requested?.match({ entity: "planting", id: sql`pl."id"` }) ?? sql`TRUE`} AND ${bounded(sql`pl."createdAt"`)}`,
   embedding: loadEmbeddingText,
 } satisfies SearchReadPort;

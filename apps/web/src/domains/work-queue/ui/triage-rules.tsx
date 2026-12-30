@@ -257,11 +257,9 @@ function RuleSource({ rule }: { rule: StandingRuleRecord }) {
 function TriageRuleRows({
   rules,
   label,
-  showDomain = true,
 }: {
   rules: readonly StandingRuleRecord[];
   label: string;
-  showDomain?: boolean;
 }) {
   const actions = useRuleActions();
   const [confirming, setConfirming] = useState<StandingRuleRecord | null>(null);
@@ -280,11 +278,9 @@ function TriageRuleRows({
                     {rule.label}
                   </span>
                   <RuleCode code={rule.shortcode} />
-                  {showDomain ? (
-                    <Badge variant="outline" size="sm">
-                      {DOMAIN_LABELS[rule.domain]}
-                    </Badge>
-                  ) : null}
+                  <Badge variant="outline" size="sm">
+                    {DOMAIN_LABELS[rule.domain]}
+                  </Badge>
                   <Badge variant={STATUS_TONES[rule.status]} size="sm">
                     {STATUS_LABELS[rule.status]}
                   </Badge>
@@ -524,7 +520,7 @@ function CreateRuleForm({
           },
           {
             onSuccess: (rule) => {
-              toast.success(`Saved rule ${rule.shortcode}: ${rule.label}.`);
+              toast.success(`Saved rule ${rule.label}.`);
               onDone();
             },
             onError: (error) => showErrorToast(error, "Couldn't create rule"),

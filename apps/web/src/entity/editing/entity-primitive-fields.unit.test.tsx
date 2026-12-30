@@ -61,13 +61,11 @@ function TestForm({
 function NumericForm({
   entity,
   field,
-  exclude,
   defaultValue,
   onSubmit,
 }: {
   entity: "product" | "ledgerTransfer";
   field: string;
-  exclude: readonly string[];
   defaultValue: number | null;
   onSubmit: (values: NumericValues) => void;
 }) {
@@ -80,7 +78,7 @@ function NumericForm({
         <EntityPrimitiveFields
           entity={entity}
           mode="create"
-          exclude={exclude}
+          include={[field]}
         />
         <button type="submit">Save</button>
       </form>
@@ -338,40 +336,10 @@ describe("EntityPrimitiveFields", () => {
     "keeps empty %s numeric values truthful",
     async (_, entity, field, initial, expected) => {
       let submitted: unknown;
-      const excluded =
-        entity === "product"
-          ? [
-              "name",
-              "aliases",
-              "tags",
-              "upc",
-              "isbn",
-              "fdc_id",
-              "brandName",
-              "model",
-              "notes",
-              "category",
-              "ingredientId",
-              "price",
-              "unitMappings",
-              "externalIds",
-              "usdaUnavailable",
-              "stockTracked",
-              "pendingImageIds",
-            ]
-          : [
-              "fromPartyId",
-              "toPartyId",
-              "date",
-              "notes",
-              "sourceClaims",
-              "evidenceTransactionIds",
-            ];
       render(
         <NumericForm
           entity={entity}
           field={field}
-          exclude={excluded}
           defaultValue={initial}
           onSubmit={(values) => (submitted = values)}
         />,
@@ -562,10 +530,8 @@ describe("EntityIntentFields", () => {
   });
 
   it("holds a high-confidence tax role suggestion for review without clearing explicit fields", async () => {
-    let suggestionRequests = 0;
     const operations: EntitySuggestionsOperations = {
       suggestFields: ai.suggestFields.withTransport(async () => {
-        suggestionRequests += 1;
         return {
           suggestions: {
             lineKind: {
@@ -594,7 +560,10 @@ describe("EntityIntentFields", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Suggest line kind" }));
 
-    await waitFor(() => expect(suggestionRequests).toBeGreaterThan(0));
+    expect(
+      await screen.findByRole("button", { name: /accept/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Tax")).toBeInTheDocument();
     expect(screen.getByTestId("line-kind-value")).toHaveTextContent("auto");
     expect(screen.getByLabelText("Project")).toBeInTheDocument();
     expect(screen.getByLabelText("Spending category")).toBeInTheDocument();

@@ -17,12 +17,12 @@ import { GENERIC_SECTION_IDS } from "@cubby/schemas/record-page";
 import { LEGACY_SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 
 import { entityOverrideComparisons } from "~/entity/generated/entity-override-comparisons.gen";
+import { freezeMetadata } from "~/entity/immutable-metadata";
 import {
   CRUD_SLOTS,
   type RelationDetail,
 } from "~/entity/platform/entity-schema-model";
 import { ENTITY_NATIVE_COVERAGE } from "~/lib/generated/entity-native-coverage.gen";
-import { immutableMetadataSchema } from "~/server/entity-kernel/metadata/immutable-slice";
 
 type Relationship = EntityDescriptor["relationships"][number];
 
@@ -32,8 +32,8 @@ function schemaSource(entity: Entity) {
   return {
     entity,
     descriptor: entityDescriptor.parse(entityManifest[entity]),
-    facts: immutableMetadataSchema(facts).parse(facts),
-    summary: immutableMetadataSchema(summary).parse(summary),
+    facts: freezeMetadata(facts),
+    summary: freezeMetadata(summary),
   };
 }
 
@@ -248,7 +248,7 @@ export function loadSchemaOverview() {
       classifierLabels: category.classifierLabels,
     })),
   };
-  return immutableMetadataSchema(expected).parse(expected);
+  return freezeMetadata(expected);
 }
 
 /** Comparisons are large source reports: admit them only for their own sheet. */
@@ -256,7 +256,7 @@ export function loadSchemaOverrides() {
   const expected = allEntities.flatMap((entity) =>
     overridesFor(entity).map((comparison) => ({ entity, ...comparison })),
   );
-  return immutableMetadataSchema(expected).parse(expected);
+  return freezeMetadata(expected);
 }
 
 /** Only the visible inspector crosses the wire. Each nested projection lists
@@ -291,5 +291,5 @@ export function loadSchemaEntity(entity: Entity) {
     })),
     overrides: overridesFor(entity),
   };
-  return immutableMetadataSchema(expected).parse(expected);
+  return freezeMetadata(expected);
 }

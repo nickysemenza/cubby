@@ -59,38 +59,29 @@ describe("inline suggestion review", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it.each([false, true])(
-    "keeps evidence collapsed until Review without hiding the actionable proposal (phone=%s)",
-    async (phone) => {
-      vi.stubGlobal("matchMedia", (media: string) => ({
-        matches: phone,
-        media,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      }));
-      const save = vi.fn();
-      render(
-        <SuggestionReview
-          suggestion={{ ...suggestion, reasoning: "Evidence from the record" }}
-          currentValue={null}
-          questionKey="compact-review"
-          onApply={save}
-        />,
-      );
-      expect(screen.getByRole("button", { name: "Accept" })).toBeVisible();
-      expect(screen.queryByText("Evidence from the record")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Review" }));
-      await waitFor(() =>
-        expect(screen.getByText("Evidence from the record")).toBeVisible(),
-      );
-      fireEvent.click(
-        within(screen.getByRole("dialog")).getByRole("button", {
-          name: "Accept",
-        }),
-      );
-      expect(save).toHaveBeenCalledOnce();
-    },
-  );
+  it("keeps evidence collapsed until Review without hiding the actionable proposal", async () => {
+    const save = vi.fn();
+    render(
+      <SuggestionReview
+        suggestion={{ ...suggestion, reasoning: "Evidence from the record" }}
+        currentValue={null}
+        questionKey="compact-review"
+        onApply={save}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Accept" })).toBeVisible();
+    expect(screen.queryByText("Evidence from the record")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    await waitFor(() =>
+      expect(screen.getByText("Evidence from the record")).toBeVisible(),
+    );
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Accept",
+      }),
+    );
+    expect(save).toHaveBeenCalledOnce();
+  });
   it("shows a remove proposal's own apply/secondary labels and muted reason", () => {
     const save = vi.fn().mockResolvedValue(undefined);
     render(
@@ -103,8 +94,6 @@ describe("inline suggestion review", () => {
         <span>mount</span>
       </SuggestionReview>,
     );
-    // The current chips (`children`) always render for a remove proposal —
-    // there is no "replace with a new value" arrow flow.
     expect(screen.getByText("mount")).toBeInTheDocument();
     expect(
       screen.getByText(

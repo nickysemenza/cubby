@@ -315,7 +315,6 @@ export async function readInvestigationTarget(
     if (!row) throw unavailable();
     purchaseIds = [row.id];
     vendorId = row.vendorId;
-    add({ kind: "order", value: row.orderId });
   }
   // Browser ownership remains private. Household evidence can authorize only a sealed receipt repair.
   const purchases = candidates.filter(({ owned }) => owned);
@@ -373,20 +372,20 @@ export async function readInvestigationTarget(
     : [];
   if (!anchors.length && only)
     add({ kind: "merchant", value: seller?.name, date: only.date });
+  const sellerDomain = distinctWebsiteDomain(seller?.website ?? null);
   if (seller) clues.merchant ??= seller.name;
-  clues.senderDomain ??= distinctWebsiteDomain(seller?.website ?? null);
+  clues.senderDomain ??= sellerDomain;
   if (seller) clues.aliases = seller.aliases.slice(0, 12);
   if (only) clues.date ??= only.date;
   clues.amount ??= only?.total == null ? null : minorToMoney(only.total);
   if (clues.amount !== null) clues.currency ??= "USD";
   if (only && !clues.items.length)
     clues.items = await purchaseItemTitles(db, only.id);
-  clues.items = clues.items.slice(0, 12).map((name) => name.slice(0, 240));
+  else clues.items = clues.items.slice(0, 12).map((name) => name.slice(0, 240));
 
   return {
     vendorId,
-    senderDomain:
-      distinctWebsiteDomain(seller?.website ?? null) ?? shopSenderDomain,
+    senderDomain: sellerDomain ?? shopSenderDomain,
     sourceRevision,
     householdReceipt,
     purchaseCount: new Set(purchaseIds).size,

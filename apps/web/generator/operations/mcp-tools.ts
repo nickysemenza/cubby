@@ -76,7 +76,6 @@ const kernelUiResource = (
 };
 
 const IDENTIFIER = /^[a-z][a-z0-9_]*$/u;
-const ACTION_NAME = /^[a-z][A-Za-z0-9_]*$/u;
 
 /** `kernelAction(verb, kind)` in `contracts/mcp-define.ts`. */
 const kernelRef = z.object({
@@ -244,7 +243,7 @@ const resolveMcpTools = async (): Promise<ResolvedTool[]> => {
         throw new Error(
           `${exportName} declares invalid MCP tool group ${JSON.stringify(tool)}`,
         );
-      if (!ACTION_NAME.test(name))
+      if (!IDENTIFIER.test(name))
         throw new Error(
           `MCP action ${operation} has an invalid generated name ${JSON.stringify(name)}`,
         );
@@ -305,6 +304,39 @@ const resolveMcpTools = async (): Promise<ResolvedTool[]> => {
   }
   const resolved: ResolvedTool[] = [];
   const missingDescriptions: string[] = [];
+  const resolveKernelAction = (
+    toolName: string,
+    actionName: string,
+    spec: NonNullable<(typeof kernelTools)[string]>["actions"][string],
+  ): ResolvedAction => {
+    const kernel = kernelRef.safeParse(spec.op);
+    if (!kernel.success)
+      throw new Error(
+        `MCP_TOOLS.${toolName}.${actionName} must declare a kernel action`,
+      );
+    return {
+      name: actionName,
+      kind: kernel.data.kind,
+      kernel: kernel.data.kernel,
+      destructive: spec.destructive,
+      openWorld: spec.openWorld,
+    };
+  };
+  const assembleTool = (
+    toolName: string,
+    description: string,
+    actions: ResolvedAction[],
+    tool: (typeof kernelTools)[string] | undefined,
+    readOnly = toolKind(toolName, actions) === "query",
+  ): ResolvedTool => ({
+    name: toolName,
+    description,
+    actions,
+    readOnly,
+    destructive: actions.some((action) => action.destructive === true),
+    openWorld: actions.some((action) => action.openWorld === true),
+    ...kernelUiResource(tool),
+  });
   for (const [name, groupedActions] of split) {
     const actions: ResolvedAction[] = [];
     for (const action of groupedActions) {
@@ -314,41 +346,33 @@ const resolveMcpTools = async (): Promise<ResolvedTool[]> => {
         );
       actions.push(action);
     }
+
     for (const [actionName, spec] of Object.entries(
       kernelTools[name]?.actions ?? {},
     )) {
-      const kernel = kernelRef.safeParse(spec.op);
-      if (!kernel.success)
-        throw new Error(
-          `MCP_TOOLS.${name}.${actionName} must declare a kernel action`,
-        );
+      const resolvedAction = resolveKernelAction(name, actionName, spec);
       if (actions.some((action) => action.name === actionName))
         throw new Error(`MCP tool ${name} has duplicate action ${actionName}`);
-      actions.push({
-        name: actionName,
-        kind: kernel.data.kind,
-        kernel: kernel.data.kernel,
-        destructive: spec.destructive,
-        openWorld: spec.openWorld,
-      });
+      actions.push(resolvedAction);
     }
     const origin = splitFrom.get(name);
     const own = descriptions[name]?.description?.trim();
+    const readOnly = toolKind(name, actions) === "query";
     const inherited = origin && descriptions[origin.group]?.description?.trim();
     const description =
       own ??
       (inherited &&
-        `${inherited} ${toolKind(name, actions) === "query" ? "Reads" : "Writes"} only; the ${toolKind(name, actions) === "query" ? "writes" : "reads"} are on \`${origin.sibling}\`.`);
+        `${inherited} ${readOnly ? "Reads" : "Writes"} only; the ${readOnly ? "writes" : "reads"} are on \`${origin.sibling}\`.`);
     if (!description) missingDescriptions.push(name);
-    resolved.push({
-      name,
-      description: description ?? "",
-      actions: actions.sort((a, b) => a.name.localeCompare(b.name)),
-      readOnly: toolKind(name, actions) === "query",
-      destructive: actions.some((action) => action.destructive === true),
-      openWorld: actions.some((action) => action.openWorld === true),
-      ...kernelUiResource(kernelTools[name]),
-    });
+    resolved.push(
+      assembleTool(
+        name,
+        description ?? "",
+        actions.sort((a, b) => a.name.localeCompare(b.name)),
+        kernelTools[name],
+        readOnly,
+      ),
+    );
   }
 
   if (missingDescriptions.length > 0)
@@ -359,36 +383,15 @@ const resolveMcpTools = async (): Promise<ResolvedTool[]> => {
     if (split.has(name)) continue;
     if (!IDENTIFIER.test(name))
       throw new Error(`MCP tool name ${name} must be snake_case`);
-    const actions = Object.entries(tool.actions).map(
-      ([actionName, spec]): ResolvedAction => {
-        const kernel = kernelRef.safeParse(spec.op);
-        if (!kernel.success)
-          throw new Error(
-            `MCP_TOOLS.${name}.${actionName} must declare a kernel action`,
-          );
-        return {
-          name: actionName,
-          kind: kernel.data.kind,
-          kernel: kernel.data.kernel,
-          destructive: spec.destructive,
-          openWorld: spec.openWorld,
-        };
-      },
+    const actions = Object.entries(tool.actions).map(([actionName, spec]) =>
+      resolveKernelAction(name, actionName, spec),
     );
     const description = descriptions[name]?.description?.trim();
     if (!description)
       throw new Error(
         `MCP tool ${name} has no description in MCP_TOOL_DESCRIPTIONS`,
       );
-    resolved.push({
-      name,
-      description,
-      actions,
-      readOnly: toolKind(name, actions) === "query",
-      destructive: actions.some((action) => action.destructive === true),
-      openWorld: actions.some((action) => action.openWorld === true),
-      ...kernelUiResource(tool),
-    });
+    resolved.push(assembleTool(name, description, actions, tool));
   }
   return resolved.sort((a, b) => a.name.localeCompare(b.name));
 };

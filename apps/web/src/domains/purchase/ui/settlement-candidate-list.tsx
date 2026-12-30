@@ -42,7 +42,7 @@ export function SettlementCandidateList({
     [ranked],
   );
   const ordered = useMemo(() => {
-    if (!ranked) return [...candidates];
+    if (!ranked) return candidates;
     const position = new Map(
       ranked.displayOrder.map((id, index) => [id, index]),
     );

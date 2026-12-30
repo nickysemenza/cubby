@@ -23,10 +23,6 @@ const VIEWS = [
   { value: "map", label: "Map" },
 ] as const satisfies readonly { value: PipelinesView; label: string }[];
 
-/**
- * Pipelines: the pulse, every scheduled job and stuck work; and open
- * background queue work by state.
- */
 export function PipelinesPage({
   search,
   renderedAt,

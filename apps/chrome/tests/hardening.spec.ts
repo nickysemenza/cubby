@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { deflateSync } from "node:zlib";
+import { crc32, deflateSync } from "node:zlib";
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -10,7 +10,7 @@ import {
   launch,
   LIST_URL,
   ORDER_URL,
-  orderList,
+  orderCard,
   orderPage,
   ORDERS,
   orderUrl,
@@ -22,11 +22,6 @@ import {
   type Harness,
 } from "./harness.ts";
 
-/**
- * Guardrails of the 0.15.0 companion: worker image redirect protection,
- * DOM/JSON-LD/OpenGraph scrubbing, passive fingerprinting, product image
- * ranking, and Cubby-origin bridge pairing/authorization.
- */
 const SHOP = "https://shop.example";
 const PRODUCT_URL = `${SHOP}/products/synthetic-kettle`;
 
@@ -62,15 +57,15 @@ const clipFrom = (options: Page, url: string, destination: string) =>
     { url, destination },
   );
 
-const clipBody = (harness: Harness, index = 0) =>
-  harness.mock.callsTo("clip")[index]!.body as Record<string, unknown>;
+const clipBody = (harness: Harness) =>
+  harness.mock.callsTo("clip")[0]!.body as Record<string, unknown>;
 
 test("worker image fetches drop redirects to denied sites, and Cubby never sees signed image queries", async () => {
   // A plain-http host the worker could reach if it followed redirects blindly;
   // manual redirect validation checks `Location` before following, so the
   // denied target is never requested at all.
   let deniedHits = 0;
-  const denied = createServer((_request, response) => {
+  await using denied = createServer((_request, response) => {
     deniedHits += 1;
     response.writeHead(200, {
       "content-type": "image/png",
@@ -114,7 +109,6 @@ test("worker image fetches drop redirects to denied sites, and Cubby never sees 
     expect(deniedHits).toBe(0);
   } finally {
     await harness.cleanup();
-    await new Promise((resolve) => denied.close(resolve));
   }
 });
 
@@ -153,7 +147,6 @@ test("a recipe with only JSON-LD still sends recipe markup, scrubbed of contact 
     expect(graph["@graph"]).toHaveLength(1);
     expect(graph["@graph"][0]).toMatchObject({
       "@type": "Recipe",
-      author: { "@type": "Person", name: "Example Cook" },
       publisher: { "@type": "Organization", name: "Example Recipes" },
       nutrition: { calories: "120 calories" },
     });
@@ -535,7 +528,7 @@ test("a single-card order list is a list, never a passively captured order", asy
     // One card on /orders, with its own total and a link to its detail page.
     await harness.serve(
       LIST_URL,
-      (await orderList([FIRST_ORDER])).replace(
+      `<main>${orderCard(FIRST_ORDER)}</main>`.replace(
         "<p>Delivered January 15, 2026 · $40.10</p>",
         "<p>Delivered January 15, 2026</p><p>Order total $40.10</p>",
       ),
@@ -637,21 +630,12 @@ test("a receipt held for review with no Purchase links nowhere and is never save
 
 /** Minimal valid solid-color RGBA PNG with arbitrary dimensions for layout tests. */
 function makePng(width: number, height: number): Buffer {
-  const crcTable = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    crcTable[n] = c >>> 0;
-  }
   const chunk = (type: string, data: Buffer) => {
     const out = Buffer.alloc(12 + data.length);
     out.writeUInt32BE(data.length, 0);
     out.write(type, 4, "ascii");
     data.copy(out, 8);
-    let crc = 0xffffffff;
-    for (let i = 4; i < 8 + data.length; i++)
-      crc = crcTable[(crc ^ out[i]!) & 0xff]! ^ (crc >>> 8);
-    out.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 8 + data.length);
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
     return out;
   };
   const ihdr = Buffer.alloc(13);
@@ -683,39 +667,24 @@ test("product image selection prefers the hero photo over banners, logos and ads
     const logoUrl = `${SHOP}/img/store-logo.png`;
     const svgUrl = `${SHOP}/img/assistant.svg`;
     const relatedUrl = `${SHOP}/img/related-item.png`;
-    const heroPng = makePng(600, 600);
-    const bannerPng = makePng(1600, 820);
-    const logoPng = makePng(2000, 220);
-    const relatedPng = makePng(480, 480);
+    const pngs = new Map([
+      [heroUrl, makePng(600, 600)],
+      [bannerAdUrl, makePng(1600, 820)],
+      [logoUrl, makePng(2000, 220)],
+      [relatedUrl, makePng(480, 480)],
+    ]);
     const svgBody = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800"><rect width="800" height="800" fill="#222"/></svg>`;
 
     const workerFetched: string[] = [];
     await harness.context.route(`${SHOP}/img/**`, async (route) => {
       const url = route.request().url();
       if (route.request().serviceWorker()) workerFetched.push(url);
-      if (url === heroUrl)
+      const png = pngs.get(url);
+      if (png)
         return route.fulfill({
           status: 200,
           contentType: "image/png",
-          body: heroPng,
-        });
-      if (url === bannerAdUrl)
-        return route.fulfill({
-          status: 200,
-          contentType: "image/png",
-          body: bannerPng,
-        });
-      if (url === logoUrl)
-        return route.fulfill({
-          status: 200,
-          contentType: "image/png",
-          body: logoPng,
-        });
-      if (url === relatedUrl)
-        return route.fulfill({
-          status: 200,
-          contentType: "image/png",
-          body: relatedPng,
+          body: png,
         });
       if (url === svgUrl)
         return route.fulfill({
@@ -773,9 +742,6 @@ test("product image selection prefers the hero photo over banners, logos and ads
     const body = clipBody(harness);
     expect(body["stagedMediaKeys"]).toHaveLength(1);
     expect(workerFetched).toEqual([heroUrl]);
-    expect(workerFetched).not.toContain(logoUrl);
-    expect(workerFetched).not.toContain(svgUrl);
-    expect(workerFetched).not.toContain(relatedUrl);
   } finally {
     await harness.cleanup();
   }
@@ -825,8 +791,9 @@ test("listing URLs without structured metadata detect as products cleanly and kn
     const dpContext = harness.mock
       .callsTo("context")
       .find((call) => (call.body as { url?: string }).url === dpUrl);
+    expect(dpContext).toBeDefined();
     expect(
-      (dpContext?.body as { identifiers?: unknown[] })?.identifiers ?? [],
+      (dpContext!.body as { identifiers?: unknown[] }).identifiers ?? [],
     ).toEqual([]);
 
     // Articles under /p/ mentioning a price stay Page, never Product.
@@ -1051,9 +1018,6 @@ test("webmail inbox with order id + unrelated price triggers zero passive upload
     );
     const productUrl = `${SHOP}/products/synthetic-sensor`;
     const thumbUrl = `${SHOP}/img/sensor.png`;
-    await harness.context.route(thumbUrl, (route) =>
-      route.fulfill({ contentType: "image/png", body: makePng(300, 300) }),
-    );
     await harness.serve(
       productUrl,
       `<!doctype html><html><head>

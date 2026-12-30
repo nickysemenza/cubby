@@ -84,6 +84,9 @@ describe("entity graph path search", () => {
       ]),
     );
     expect(result.paths).toHaveLength(3);
+    expect(new Set(result.edges.map((edge) => edge.id))).toEqual(
+      new Set(result.paths.flatMap((path) => path.edgeIds)),
+    );
     expect(result.paths.every((path) => path.edgeIds.length === 3)).toBe(true);
     expect(result.completion).toBe("budget-limit");
     expect(result.shortestPathCertain).toBe(true);

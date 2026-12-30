@@ -1,3 +1,4 @@
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { BarChart, LineChart, ScatterChart } from "echarts/charts";
 import {
   AriaComponent,
@@ -23,12 +24,13 @@ import {
   useId,
   useRef,
   useState,
-  useSyncExternalStore,
   type ChangeEvent,
   type KeyboardEvent,
 } from "react";
 
 import { useChartTokens, type ChartTokens } from "~/lib/chart-theme";
+import { useDocumentHidden } from "~/lib/hooks/use-document-hidden";
+import { useMediaQuery } from "~/lib/hooks/use-media-query";
 
 import { ChartRange } from "./chart-range";
 import {
@@ -181,40 +183,6 @@ const BRUSH_CURSOR = {
   brushOption: { brushType: "lineX", brushMode: "single" },
 } as const;
 
-const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
-
-function subscribeReducedMotion(onChange: () => void) {
-  if (typeof window === "undefined") return () => {};
-  const media = window.matchMedia?.(REDUCED_MOTION_QUERY);
-  media?.addEventListener?.("change", onChange);
-  return () => media?.removeEventListener?.("change", onChange);
-}
-
-function usePrefersReducedMotion() {
-  return useSyncExternalStore(
-    subscribeReducedMotion,
-    () =>
-      typeof window !== "undefined" &&
-      (window.matchMedia?.(REDUCED_MOTION_QUERY).matches ?? false),
-    () => false,
-  );
-}
-
-function subscribeDocumentHidden(onChange: () => void) {
-  if (typeof document === "undefined") return () => {};
-  document.addEventListener("visibilitychange", onChange);
-  return () => document.removeEventListener("visibilitychange", onChange);
-}
-
-function useDocumentHidden() {
-  return useSyncExternalStore(
-    subscribeDocumentHidden,
-    () =>
-      typeof document !== "undefined" && document.visibilityState === "hidden",
-    () => false,
-  );
-}
-
 function withMotionBrushAndAria(
   option: EChartsCoreOption,
   tokens: ChartTokens,
@@ -234,26 +202,25 @@ function withMotionBrushAndAria(
 ): EChartsCoreOption {
   let next = option;
   if (reducedMotion) {
+    const disablePieScale = (series: unknown) => {
+      if (
+        !series ||
+        typeof series !== "object" ||
+        !("type" in series) ||
+        series.type !== "pie"
+      )
+        return series;
+      const pie = series as { emphasis?: Record<string, unknown> };
+      return { ...pie, emphasis: { ...pie.emphasis, scale: false } };
+    };
     next = {
       ...next,
       animation: false,
-      ...(Array.isArray(next.series)
-        ? {
-            series: next.series.map((s) =>
-              s &&
-              typeof s === "object" &&
-              (s as { type?: unknown }).type === "pie"
-                ? {
-                    ...(s as Record<string, unknown>),
-                    emphasis: {
-                      ...(s as { emphasis?: Record<string, unknown> }).emphasis,
-                      scale: false,
-                    },
-                  }
-                : s,
-            ),
-          }
-        : {}),
+      ...(next.series !== undefined && {
+        series: Array.isArray(next.series)
+          ? next.series.map(disablePieScale)
+          : disablePieScale(next.series),
+      }),
     };
   }
   if (brush) {
@@ -358,7 +325,7 @@ export default function EChartClient({
   specialistLoader = defaultEChartSpecialistLoader,
 }: EChartProps) {
   const tokens = useChartTokens();
-  const reducedMotion = usePrefersReducedMotion();
+  const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const documentHidden = useDocumentHidden();
   const descriptionId = useId();
 
@@ -366,7 +333,9 @@ export default function EChartClient({
   const shouldObserve = deferOffscreen && supportsIO;
   const [isIntersecting, setIsIntersecting] = useState(!shouldObserve);
   const [hasEnteredViewport, setHasEnteredViewport] = useState(!shouldObserve);
-  const [specialistError, setSpecialistError] = useState(false);
+  const [specialistError, setSpecialistError] = useState<{
+    error: unknown;
+  } | null>(null);
   const isActive = hasEnteredViewport && isIntersecting && !documentHidden;
 
   const containerRef = useRef<HTMLSpanElement>(null);
@@ -375,14 +344,12 @@ export default function EChartClient({
     new Set(),
   );
   const cleanupChartRef = useRef<(() => void) | null>(null);
-  const previousOption = useRef<EChartsCoreOption | null>(null);
   const appliedInputsRef = useRef<AppliedStructuralInputs | null>(null);
   const appliedCursorLockedRef = useRef<boolean | null>(null);
   const appliedHighlightRef = useRef<readonly EChartHighlightTarget[]>([]);
   const pendingResizeRef = useRef<{ width: number; height: number } | null>(
     null,
   );
-  const optionLoadSeqRef = useRef(0);
   const optionRef = useRef(option);
   optionRef.current = option;
   const cursorLockedRef = useRef(cursorLocked);
@@ -458,7 +425,7 @@ export default function EChartClient({
     const flushResize = (chart: EChartsType, targetEl: HTMLSpanElement) => {
       const pending = pendingResizeRef.current;
       pendingResizeRef.current = null;
-      if (pending && pending.width > 0 && pending.height > 0) {
+      if (pending) {
         chart.resize(pending);
       } else if (
         targetEl.clientWidth > 0 &&
@@ -559,6 +526,7 @@ export default function EChartClient({
                   return;
                 }
                 chart.resize({ width, height });
+                sync.apply(chart, normalizeBucket(activeBucketRef.current));
               });
             })
           : null;
@@ -581,7 +549,6 @@ export default function EChartClient({
         if (instanceRef.current === chart) {
           instanceRef.current = null;
           instanceSpecialistsRef.current = new Set();
-          previousOption.current = null;
           appliedInputsRef.current = null;
           appliedCursorLockedRef.current = null;
           appliedHighlightRef.current = [];
@@ -610,15 +577,13 @@ export default function EChartClient({
     if (!structuralChanged) {
       // Invalidate any superseded specialist load and clear error fallback if
       // we returned to an already-applied option reference.
-      optionLoadSeqRef.current += 1;
-      setSpecialistError(false);
+      setSpecialistError(null);
       // Reactivated with no structural change: flush any deferred resize only.
       flushResize(existingChart, el);
       return;
     }
 
     const requiredSpecialists = detectEChartSpecialists(option, { renderer });
-    const seq = ++optionLoadSeqRef.current;
 
     const applyOption = (): Animation | undefined => {
       const currentEl = containerRef.current;
@@ -633,6 +598,7 @@ export default function EChartClient({
         )
           ? mountChart(currentEl)
           : current;
+      const previous = appliedInputsRef.current?.option ?? null;
 
       const currentCursorLocked = cursorLockedRef.current;
       const next = withMotionBrushAndAria(option, tokens, {
@@ -675,8 +641,6 @@ export default function EChartClient({
       }
       // Fade the new plot as one layer. Historical values are never tweened
       // and pointer events do not schedule a new animation.
-      const previous = previousOption.current;
-      previousOption.current = option;
       if (
         !previous ||
         renderer === "svg" ||
@@ -696,24 +660,24 @@ export default function EChartClient({
       requiredSpecialists.length === 0 ||
       specialistLoader.hasLoaded(requiredSpecialists)
     ) {
-      setSpecialistError(false);
+      setSpecialistError(null);
       const transition = applyOption();
       return transition ? () => transition.cancel() : undefined;
     }
 
     let cancelled = false;
     let activeTransition: Animation | undefined;
-    setSpecialistError(false);
+    setSpecialistError(null);
 
     void specialistLoader.load(requiredSpecialists).then(
       () => {
-        if (cancelled || seq !== optionLoadSeqRef.current) return;
+        if (cancelled) return;
         if (!isActiveRef.current) return;
         activeTransition = applyOption();
       },
-      () => {
-        if (cancelled || seq !== optionLoadSeqRef.current) return;
-        setSpecialistError(true);
+      (error: unknown) => {
+        if (cancelled) return;
+        setSpecialistError({ error });
       },
     );
 
@@ -789,13 +753,8 @@ export default function EChartClient({
 
   const normalizedActive = normalizeBucket(activeBucketIndex);
   const keyboardBucketCount = keyboardNavigation?.bucketCount ?? 0;
-  const keyboardValue =
-    normalizedActive !== null
-      ? Math.min(
-          Math.max(0, normalizedActive),
-          Math.max(0, keyboardBucketCount - 1),
-        )
-      : Math.max(0, keyboardBucketCount - 1);
+  const lastBucket = Math.max(0, keyboardBucketCount - 1);
+  const keyboardValue = Math.min(normalizedActive ?? lastBucket, lastBucket);
   const keyboardValueText =
     keyboardNavigation && keyboardBucketCount > 0
       ? (keyboardNavigation.describeBucket?.(keyboardValue) ??
@@ -856,6 +815,7 @@ export default function EChartClient({
       {specialistError ? (
         <output
           data-echart-fallback="specialist-error"
+          title={getErrorMessage(specialistError.error)}
           className={className}
           style={{
             display: "flex",

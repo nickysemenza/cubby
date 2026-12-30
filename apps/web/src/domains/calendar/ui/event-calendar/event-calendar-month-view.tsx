@@ -6,10 +6,11 @@ import { useRender } from "@base-ui/react/use-render";
 import { fitRows } from "@cubby/schemas/values/calendar-layout/layout";
 import { cn } from "cn";
 // oxlint-disable-next-line cubby/no-inline-display-format -- caller-supplied calendar patterns
-import { addDays, format } from "date-fns";
+import { addDays, differenceInCalendarDays, format } from "date-fns";
 import {
   type CSSProperties,
   type KeyboardEvent,
+  type ReactNode,
   useId,
   useCallback,
   useEffect,
@@ -19,7 +20,10 @@ import {
   useState,
 } from "react";
 
-import { useCalendarDayCell } from "~/domains/calendar/ui/calendar-day-interaction";
+import {
+  useCalendarDayCell,
+  useCalendarDayFocus,
+} from "~/domains/calendar/ui/calendar-day-interaction";
 import {
   useEventCalendar,
   useEventCalendarDay,
@@ -31,19 +35,16 @@ import {
 import { useEventCalendarDrop } from "~/domains/calendar/ui/event-calendar/event-calendar-dnd";
 import {
   EVENT_CALENDAR_GHOST,
+  eventColorStyle,
   EventCalendarDropPlaceholder,
   EventCalendarEvent,
 } from "~/domains/calendar/ui/event-calendar/event-calendar-event";
-import {
-  captureEventCalendarChipFocus,
-  releaseEventCalendarChipFocus,
-  restoreEventCalendarChipFocus,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-focus";
 import {
   compactWeekBars,
   fitAdaptiveWeeks,
   getDayKey,
   getRangeKey,
+  spansCalendarDays,
   toZoned,
   WEEK_ROW,
   weekRowMinHeights,
@@ -65,10 +66,6 @@ import "../calendar-event.css";
 // the server (never runs there) to avoid the SSR useLayoutEffect warning.
 const useIsoLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
-
-const DAY_MS = 86_400_000;
-// A single-day occurrence can still be 25h long across a fall-back day.
-const SINGLE_DAY_MS = 25 * 3_600_000;
 
 interface EventCalendarMonthViewProps extends useRender.ComponentProps<"div"> {
   adaptive?: boolean;
@@ -231,10 +228,7 @@ function EventCalendarMonthView({
     let cursor = zonedStartOfDay(visibleRange.start, settings.timeZone);
     while (cursor < visibleRange.end) {
       days.push(cursor);
-      cursor = zonedStartOfDay(
-        addDays(toZoned(cursor, settings.timeZone), 1),
-        settings.timeZone,
-      );
+      cursor = addDays(cursor, 1);
     }
     const rows: Date[][] = [];
     for (let i = 0; i < days.length; i += 7) rows.push(days.slice(i, i + 7));
@@ -245,13 +239,12 @@ function EventCalendarMonthView({
   const title = settings.i18n.functions.formatTitle(period, {
     date: toZoned(anchorDate, settings.timeZone),
     activeRange,
-    visibleRange,
-    locale: settings.locale,
   });
 
   const instance = useEventCalendar();
   const [previewOpen, setPreviewOpen] = useState(true);
   const previewId = useId();
+  const setFocusDay = useCalendarDayFocus();
   const openPreview = useCallback(() => setPreviewOpen(true), []);
   const slots = useEventCalendarMonthSlots();
   const railed = Boolean(slots.renderWeekRail);
@@ -267,25 +260,63 @@ function EventCalendarMonthView({
   const index = useEventCalendarSelector(() => instance.internals.getIndex(), {
     calendar: instance,
   });
+  const focusScope = `${period}:${getRangeKey(visibleRange)}:${settings.timeZone}`;
+  const focusedChip = useRef<{
+    node: HTMLElement;
+    eventId: string;
+    scope: string;
+  } | null>(null);
+  useIsoLayoutEffect(() => {
+    const pending = focusedChip.current;
+    if (!pending) return;
+    if (pending.scope !== focusScope) {
+      focusedChip.current = null;
+      return;
+    }
+    if (pending.node.isConnected) {
+      if (pending.node.closest("[hidden]")) focusedChip.current = null;
+      return;
+    }
+    // Try once after this grid's DOM commit. A folded chip has no focus target.
+    focusedChip.current = null;
+    const root = measure.frameRef.current;
+    if (!root || root.ownerDocument.activeElement !== root.ownerDocument.body)
+      return;
+    const replacement = Array.from(
+      root.querySelectorAll<HTMLElement>("[data-ec-focus-event]"),
+    ).find(
+      (chip) =>
+        chip.dataset.ecFocusEvent === pending.eventId &&
+        chip.closest("[data-slot=event-calendar-month-view]") === root &&
+        !chip.closest("[hidden]"),
+    );
+    replacement?.focus();
+  });
   const rowPlans = useMemo(
     () =>
       weeks.map((week, rowIndex) => {
         const indexed = index.weekRows.find((row) => row.rowIndex === rowIndex);
         const days = week.map((day) => {
-          const note = Number(slots.renderDayNote?.(day) != null);
-          const slot = Number(
-            adaptive && (loading || slots.renderDaySlot?.(day) != null),
-          );
+          const note = slots.renderDayNote?.(day) ?? null;
+          const slot = slots.renderDaySlot?.(day) ?? null;
+          const noteLines = Number(note !== null);
+          const slotLines = Number(adaptive && (loading || slot !== null));
           const records =
             index.byDay.get(getDayKey(day, settings.timeZone))?.singles
               .length ?? 0;
-          return { records, note, extras: note + slot };
+          return {
+            records,
+            note,
+            slot,
+            noteLines,
+            extras: noteLines + slotLines,
+          };
         });
         return {
           days,
           busiest: Math.max(
             0,
-            ...days.map(({ records, note }) => records + note),
+            ...days.map(({ records, noteLines }) => records + noteLines),
           ),
           lanes: indexed?.lanes ?? 0,
           hiddenSpans: indexed?.hiddenSpans ?? 0,
@@ -362,7 +393,26 @@ function EventCalendarMonthView({
     "data-slot": "event-calendar-month-view",
     "data-view": period,
     "data-adaptive": adaptive || undefined,
-    ref: adaptive ? measure.frameRef : undefined,
+    ref: measure.frameRef,
+    onFocus: (event: React.FocusEvent<HTMLDivElement>) => {
+      const node = event.target;
+      if (!(node instanceof HTMLElement)) return;
+      const eventId = node.dataset.ecFocusEvent;
+      if (
+        eventId !== undefined &&
+        node.closest("[data-slot=event-calendar-month-view]") ===
+          event.currentTarget
+      ) {
+        focusedChip.current = { node, eventId, scope: focusScope };
+      }
+    },
+    onBlur: (event: React.FocusEvent<HTMLDivElement>) => {
+      if (
+        focusedChip.current?.node === event.target &&
+        event.target.isConnected
+      )
+        focusedChip.current = null;
+    },
     style:
       adaptive && measure.frame !== null
         ? {
@@ -397,14 +447,12 @@ function EventCalendarMonthView({
                 {format(
                   toZoned(day, settings.timeZone),
                   settings.i18n.formats.monthDayHeader,
-                  { locale: settings.locale },
                 )}
               </span>
               <span className="hidden @max-[36rem]:inline">
                 {format(
                   toZoned(day, settings.timeZone),
                   settings.i18n.formats.monthDayHeaderNarrow,
-                  { locale: settings.locale },
                 )}
               </span>
             </div>
@@ -438,6 +486,7 @@ function EventCalendarMonthView({
               <EventCalendarMonthWeek
                 key={week[0]!.getTime()}
                 week={week}
+                dayExtras={demand?.days ?? []}
                 rowIndex={rowIndex}
                 gridTemplateColumns={gridTemplateColumns}
                 divider={period === "fortnight" ? "rule" : "hairline"}
@@ -488,17 +537,22 @@ function EventCalendarMonthView({
                       onToggle={(button) => {
                         if (previewOpen) {
                           const body = measure.bodyRef.current;
-                          const tabStop = body?.querySelector(
-                            `[id="${previewId}"] [data-calendar-day][tabindex="0"]`,
-                          );
-                          if (tabStop) {
-                            body
-                              ?.querySelector<HTMLElement>(
-                                "[data-calendar-day]",
-                              )
-                              ?.focus({ preventScroll: true });
-                            button.focus({ preventScroll: true });
+                          const preview =
+                            body?.ownerDocument.getElementById(previewId);
+                          if (
+                            preview?.querySelector(
+                              '[data-calendar-day][tabindex="0"]',
+                            )
+                          ) {
+                            const first = weeks[0]?.[0];
+                            if (first) setFocusDay?.(formatPlainDate(first));
                           }
+                          if (
+                            preview?.contains(
+                              preview.ownerDocument.activeElement,
+                            )
+                          )
+                            button.focus({ preventScroll: true });
                         }
                         setPreviewOpen(!previewOpen);
                       }}
@@ -529,10 +583,7 @@ function formatWeekDates(
   days: Date[],
   settings: ReturnType<typeof useEventCalendarSettings>,
 ) {
-  const label = (day: Date) =>
-    format(toZoned(day, settings.timeZone), "MMM d", {
-      locale: settings.locale,
-    });
+  const label = (day: Date) => format(toZoned(day, settings.timeZone), "MMM d");
   return `${label(days[0]!)} – ${label(days.at(-1)!)}`;
 }
 
@@ -614,6 +665,7 @@ function EventCalendarWeekDisclosure({
 
 function EventCalendarMonthWeek({
   week,
+  dayExtras,
   rowIndex,
   gridTemplateColumns,
   divider,
@@ -627,6 +679,7 @@ function EventCalendarMonthWeek({
   onSelected,
 }: {
   week: Date[];
+  dayExtras: readonly { note: ReactNode; slot: ReactNode }[];
   rowIndex: number;
   gridTemplateColumns: string;
   divider: "hairline" | "rule";
@@ -649,33 +702,13 @@ function EventCalendarMonthWeek({
   const { rowStart } = legacy;
   const adaptive = compactBars !== undefined;
   const bars = compactBars ?? legacy.bars;
-  const rowStartMs = zonedStartOfDay(
-    rowStart ?? firstDay,
-    settings.timeZone,
-  ).getTime();
-  // Day offsets from the TRUE row start (0-6) for each visible column.
-  const offsets = week.map((d) =>
-    Math.round(
-      (zonedStartOfDay(d, settings.timeZone).getTime() - rowStartMs) / DAY_MS,
-    ),
-  );
-  const gridPos = (colStart: number, colSpan: number) => {
-    let start = -1;
-    let end = -1;
-    for (let o = colStart; o < colStart + colSpan; o++) {
-      const col = offsets.indexOf(o);
-      if (col === -1) continue;
-      if (start === -1) start = col;
-      end = col;
-    }
-    return start === -1 ? null : { col: start, span: end - start + 1 };
-  };
+  const weekStart = rowStart ?? firstDay;
 
   // The proposed span of a dragged bar, drawn in its lane as a dashed slot.
   // A single-day move is shown inline in its target cell instead.
   const dragGhost = useEventCalendarSelector<
     unknown,
-    | (Pick<EventCalendarDragState, "kind" | "valid" | "occurrence"> & {
+    | (Pick<EventCalendarDragState, "valid" | "occurrence"> & {
         colStart: number;
         colSpan: number;
         color?: string;
@@ -684,31 +717,31 @@ function EventCalendarMonthWeek({
   >(
     (state) => {
       const drag = state.drag;
-      if (!drag) return null;
       if (
-        drag.proposedEnd.getTime() - drag.proposedStart.getTime() <=
-        SINGLE_DAY_MS
+        !drag ||
+        !spansCalendarDays(
+          { start: drag.proposedStart, end: drag.proposedEnd },
+          settings.timeZone,
+        )
       )
         return null;
-      const rowEndMs = rowStartMs + 7 * DAY_MS;
-      const startDayMs = zonedStartOfDay(
-        drag.proposedStart,
-        settings.timeZone,
-      ).getTime();
-      // exclusive end -> the last covered day
-      const lastDayMs = zonedStartOfDay(
-        new Date(drag.proposedEnd.getTime() - 1),
-        settings.timeZone,
-      ).getTime();
-      if (startDayMs >= rowEndMs || lastDayMs < rowStartMs) return null;
       const startCol = Math.max(
         0,
-        Math.round((startDayMs - rowStartMs) / DAY_MS),
+        differenceInCalendarDays(
+          toZoned(drag.proposedStart, settings.timeZone),
+          weekStart,
+        ),
       );
-      const endCol = Math.min(6, Math.round((lastDayMs - rowStartMs) / DAY_MS));
+      const lastCovered = new Date(drag.proposedEnd.getTime() - 1);
+      const endCol = Math.min(
+        week.length - 1,
+        differenceInCalendarDays(
+          toZoned(lastCovered, settings.timeZone),
+          weekStart,
+        ),
+      );
       if (endCol < startCol) return null;
       return {
-        kind: drag.kind,
         valid: drag.valid,
         occurrence: drag.occurrence,
         colStart: startCol,
@@ -727,9 +760,6 @@ function EventCalendarMonthWeek({
           a.occurrence.key === b.occurrence.key),
     },
   );
-  const ghostPos = dragGhost
-    ? gridPos(dragGhost.colStart, dragGhost.colSpan)
-    : null;
   const ghostLane = dragGhost
     ? (bars.find((b) => b.occurrence.key === dragGhost.occurrence.key)?.lane ??
       0)
@@ -750,7 +780,9 @@ function EventCalendarMonthWeek({
         <EventCalendarMonthCell
           key={day.getTime()}
           day={day}
-          lanes={adaptive && ghostPos ? Math.max(lanes, 1) : lanes}
+          note={dayExtras[col]?.note ?? null}
+          slot={dayExtras[col]?.slot ?? null}
+          lanes={adaptive && dragGhost ? Math.max(lanes, 1) : lanes}
           adaptive={adaptive}
           onSelected={onSelected}
           lines={lines}
@@ -778,7 +810,7 @@ function EventCalendarMonthWeek({
           a cross-day span is a single unbroken block. pointer-events pass
           through the gaps to the cells below. NOT aria-hidden - these are the
           real interactive bars. */}
-      {(bars.length > 0 || (dragGhost && ghostPos)) && (
+      {(bars.length > 0 || dragGhost) && (
         <div
           data-slot="event-calendar-month-bar-overlay"
           className="pointer-events-none absolute inset-x-0 z-10 grid"
@@ -789,15 +821,15 @@ function EventCalendarMonthWeek({
           }}
         >
           {bars.map((bar) => {
-            const pos = gridPos(bar.colStart ?? 0, bar.colSpan ?? 1);
-            if (!pos) return null;
-            const spill = (bar.labelSpan ?? pos.span) / pos.span;
+            const col = bar.colStart ?? 0;
+            const span = bar.colSpan ?? 1;
+            const spill = (bar.labelSpan ?? span) / span;
             return (
               <div
                 key={bar.occurrence.key}
                 className="pointer-events-auto z-10 flex min-w-0 items-center px-1"
                 style={{
-                  gridColumn: `${pos.col + 1} / span ${pos.span}`,
+                  gridColumn: `${col + 1} / span ${span}`,
                   gridRow: (bar.lane ?? 0) + 1,
                 }}
               >
@@ -810,31 +842,24 @@ function EventCalendarMonthWeek({
               </div>
             );
           })}
-          {dragGhost && ghostPos && (
+          {dragGhost && (
             <div
               aria-hidden
               className="z-10 min-w-0 px-1"
               style={{
-                gridColumn: `${ghostPos.col + 1} / span ${ghostPos.span}`,
+                gridColumn: `${dragGhost.colStart + 1} / span ${dragGhost.colSpan}`,
                 gridRow: ghostLane + 1,
               }}
             >
               <div
                 data-slot="event-calendar-drag-ghost"
-                data-kind={dragGhost.kind}
                 data-drop-invalid={!dragGhost.valid || undefined}
                 className={cn(
                   "h-[18px] rounded-sm",
                   EVENT_CALENDAR_GHOST.move,
                   !dragGhost.valid && EVENT_CALENDAR_GHOST.invalid,
                 )}
-                // SAFETY: React CSSProperties omits custom properties; this is a CSS color.
-                style={
-                  {
-                    "--ec-event-color":
-                      dragGhost.color ?? "var(--color-primary)",
-                  } as CSSProperties
-                }
+                style={eventColorStyle(dragGhost.color)}
               />
             </div>
           )}
@@ -847,7 +872,7 @@ function EventCalendarMonthWeek({
   return (
     <div role="presentation">
       {days}
-      {Boolean(collapsedSpans?.length) && collapsedSpans && (
+      {collapsedSpans && collapsedSpans.length > 0 && (
         <EventCalendarWeekDisclosure
           spans={collapsedSpans}
           week={week}
@@ -860,6 +885,8 @@ function EventCalendarMonthWeek({
 
 function EventCalendarMonthCell({
   day,
+  note,
+  slot,
   lanes,
   lines,
   density,
@@ -869,6 +896,8 @@ function EventCalendarMonthCell({
   onSelected,
 }: {
   day: Date;
+  note: ReactNode;
+  slot: ReactNode;
   /** Bar lanes the row draws over every cell before its own events. */
   lanes: number;
   /** Record lines this cell has room for; null grows the row instead. */
@@ -885,10 +914,7 @@ function EventCalendarMonthCell({
   onSelected?: () => void;
 }) {
   const settings = useEventCalendarSettings();
-  const drop = useEventCalendarDrop(day, true);
-  const slots = useEventCalendarMonthSlots();
-  const note = slots.renderDayNote?.(day) ?? null;
-  const slot = slots.renderDaySlot?.(day) ?? null;
+  const drop = useEventCalendarDrop(day);
   const { segments, isToday, isOutside } = useEventCalendarDay(day);
   const period = useEventCalendarSelector((state) => state.period);
   const loading = useEventCalendarSelector((state) => state.loading);
@@ -921,10 +947,12 @@ function EventCalendarMonthCell({
   >(
     (state) => {
       const drag = state.drag;
-      if (!drag || drag.kind !== "move") return null;
       if (
-        drag.proposedEnd.getTime() - drag.proposedStart.getTime() >
-        SINGLE_DAY_MS
+        !drag ||
+        spansCalendarDays(
+          { start: drag.proposedStart, end: drag.proposedEnd },
+          settings.timeZone,
+        )
       )
         return null;
       const dropDayMs = zonedStartOfDay(
@@ -949,22 +977,6 @@ function EventCalendarMonthCell({
     },
   );
 
-  // No dep array: the replacement for a chip that lost focus to a commit can
-  // appear on any re-render of any cell, and a cell with nothing to restore
-  // bails after two comparisons.
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const setDropNode = drop.setNodeRef;
-  const registerCell = useCallback(
-    (node: HTMLDivElement | null) => {
-      rootRef.current = node;
-      setDropNode(node);
-    },
-    [setDropNode],
-  );
-  useIsoLayoutEffect(() => {
-    restoreEventCalendarChipFocus(rootRef.current, segments.singles);
-  });
-
   // What the cell has room for: every record when the row grows; else as
   // many as fit, with the last line given to "+N more" when some do not.
   const singles = segments.singles;
@@ -982,9 +994,13 @@ function EventCalendarMonthCell({
   // Only a month's leading and trailing days are outside its period; Week's
   // next week is a preview of the same plan, not padding.
   const outside = isOutside && period === "month";
-  const dayLabel = format(zonedDay, settings.i18n.formats.monthCellAriaLabel, {
-    locale: settings.locale,
-  });
+  const dayLabel = format(zonedDay, settings.i18n.formats.monthCellAriaLabel);
+
+  const selectDay = (event: React.MouseEvent<HTMLElement>) => {
+    if (event.defaultPrevented) return;
+    if (dayCell) dayCell.onClick(event);
+    else settings.onSlotClick?.({ date: day, allDay: true, period }, event);
+  };
 
   const more = hidden > 0 && !loading && (
     <button
@@ -997,8 +1013,7 @@ function EventCalendarMonthCell({
       )}
       onClick={(event) => {
         event.stopPropagation();
-        if (adaptive && dayCell) dayCell.onClick(event);
-        else settings.onSlotClick?.({ date: day, allDay: true, period }, event);
+        selectDay(event);
       }}
     >
       +{hidden}
@@ -1010,13 +1025,12 @@ function EventCalendarMonthCell({
     // oxlint-disable-next-line jsx-a11y/click-events-have-key-events jsx-a11y/interactive-supports-focus -- Clicking empty cell space is a pointer shortcut; in the calendar shell the focusable cell's Enter is the keyboard path to the same action.
     <div
       {...dayCell}
-      ref={registerCell}
+      ref={drop.setNodeRef}
       role="gridcell"
       data-slot="event-calendar-month-cell"
       data-dnd-distance="4"
       data-today={isToday || undefined}
       data-outside={outside || undefined}
-      data-ec-day={dayStart.getTime()}
       data-drop-target={isDropTarget ?? undefined}
       aria-label={dayLabel}
       className={cn(
@@ -1024,11 +1038,7 @@ function EventCalendarMonthCell({
         !isLast && "border-e border-border",
         outside && "bg-well",
       )}
-      onClick={(e) => {
-        if (e.defaultPrevented) return;
-        if (dayCell) dayCell.onClick(e);
-        else settings.onSlotClick?.({ date: day, allDay: true, period }, e);
-      }}
+      onClick={selectDay}
     >
       <div
         className={cn(
@@ -1056,14 +1066,12 @@ function EventCalendarMonthCell({
                 hidden ? "ec-day-month ec-day-month-with-count" : "ec-day-month"
               }
             >
-              {format(zonedDay, "MMM", { locale: settings.locale })}
+              {format(zonedDay, "MMM")}
             </span>
           )}
           {!adaptive && (zonedDay.getDate() === 1 || isFirst)
-            ? format(zonedDay, "MMM d", { locale: settings.locale })
-            : format(zonedDay, settings.i18n.formats.monthCellDay, {
-                locale: settings.locale,
-              })}
+            ? format(zonedDay, "MMM d")
+            : format(zonedDay, settings.i18n.formats.monthCellDay)}
         </span>
         {adaptive && more}
       </div>
@@ -1083,19 +1091,7 @@ function EventCalendarMonthCell({
             key={segment.occurrence.key}
             segment={segment}
             density={density}
-            // Remember the chip holding focus so a commit that re-keys it can
-            // hand focus back to the remounted one (see restoreChipFocus)
-            onFocus={(e) => {
-              captureEventCalendarChipFocus(
-                e.currentTarget,
-                segment.occurrence.eventId,
-              );
-            }}
-            // A chip still in the tree lost focus on its own, so there is
-            // nothing to restore; only a blur from the remount is kept.
-            onBlur={(e) => {
-              releaseEventCalendarChipFocus(e.currentTarget);
-            }}
+            data-ec-focus-event={segment.occurrence.eventId}
             className={cn(
               "shrink-0",
               adaptive && density === "line" && "ec-adaptive-line",

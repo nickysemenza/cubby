@@ -37,7 +37,7 @@ export function localSecret(
     env = process.env,
     envFile,
     checkoutRoot = repoRoot,
-    mainCheckoutRoot = primaryCheckoutRoot(checkoutRoot),
+    mainCheckoutRoot,
   }: {
     env?: Readonly<Record<string, string | undefined>>;
     envFile?: string;
@@ -45,16 +45,17 @@ export function localSecret(
     mainCheckoutRoot?: string;
   } = {},
 ): string | undefined {
-  const files = [
-    envFile,
-    path.join(checkoutRoot, "apps/web/.env"),
-    mainCheckoutRoot && path.join(mainCheckoutRoot, "apps/web/.env"),
-  ].flatMap((file) => (file && existsSync(file) ? [file] : []));
-  const sources = [
-    env,
-    ...files.map((file) => parseEnv(readFileSync(file, "utf8"))),
-  ];
-  for (const source of sources)
-    for (const name of names) if (source[name]) return source[name];
-  return undefined;
+  const valueFrom = (source: Readonly<Record<string, string | undefined>>) =>
+    names.map((name) => source[name]).find(Boolean);
+  const valueFromFile = (file: string | undefined) =>
+    file && existsSync(file)
+      ? valueFrom(parseEnv(readFileSync(file, "utf8")))
+      : undefined;
+  const value =
+    valueFrom(env) ??
+    valueFromFile(envFile) ??
+    valueFromFile(path.join(checkoutRoot, "apps/web/.env"));
+  if (value) return value;
+  const primary = mainCheckoutRoot ?? primaryCheckoutRoot(checkoutRoot);
+  return valueFromFile(primary && path.join(primary, "apps/web/.env"));
 }

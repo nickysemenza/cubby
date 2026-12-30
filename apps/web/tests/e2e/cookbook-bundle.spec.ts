@@ -1,6 +1,6 @@
 import { syntheticCookbookArchive } from "../../tooling/test/cookbook-bundle-fixture";
 import { BROWSER_OPERATION_PATH } from "~/lib/browser-operation-path";
-import { dispatchesOperation, unbatchFor } from "./support/dispatch-wire";
+import { dispatchesOperation } from "./support/dispatch-wire";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
@@ -19,7 +19,6 @@ test("imports an incomplete cookbook bundle, retries its staged photo, and prese
   // automatic retry so the card surfaces the manual "Retry photo" button.
   let remainingPhotoFailures = 2;
   await page.route(`**${BROWSER_OPERATION_PATH}/*`, async (route) => {
-    if (await unbatchFor(route, ["recipe.attachCookbookRecipePhoto"])) return;
     if (
       remainingPhotoFailures > 0 &&
       dispatchesOperation(route.request(), "recipe.attachCookbookRecipePhoto")
@@ -38,7 +37,10 @@ test("imports an incomplete cookbook bundle, retries its staged photo, and prese
     ),
   ).toBeVisible();
   await page.getByRole("button", { name: "Import 1", exact: true }).click();
-  const imported = page.getByRole("link", { name: "Imported", exact: true });
+  const imported = page.getByRole("link", {
+    name: `Imported: ${name} carrots`,
+    exact: true,
+  });
   await expect(imported).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Retry photo", exact: true }),

@@ -3,7 +3,6 @@ import {
   type VendorCreateInput,
   type VendorUpdateData,
 } from "@cubby/schemas/entities/vendor";
-/** Vendor spend is `SUM(Expense.cost)` of incurred lines through live purchases. */
 import {
   vendorRawOut as rawVendorOut,
   type VendorRawOut as RawVendorOut,
@@ -25,7 +24,10 @@ import {
   type MailSearchState,
 } from "@cubby/schemas/mailbox-research";
 import { vendorSpendingProfile } from "@cubby/schemas/spending-classification";
-import { statementMerchantKey } from "@cubby/schemas/statement-answers";
+import {
+  compactStatementMerchantKey,
+  statementMerchantKey,
+} from "@cubby/schemas/statement-answers";
 import type {
   MergeVendorsInput,
   VendorMergePreviewOut,
@@ -94,9 +96,7 @@ import { foldVendorAccountsInto } from "~/domains/vendor-account/server/repo/ven
 import { vendorPurchaseFolds } from "~/domains/vendor/server/policy/purchase-folds";
 import {
   compactVendorNameCollisions,
-  compactVendorNameKey,
   preferredVendor,
-  vendorDescriptorResolution,
   vendorNameResolution,
 } from "~/domains/vendor/server/policy/vendor-identity";
 import { vendorStatementLabels } from "~/domains/vendor/server/repo/merchant-vendor-inference";
@@ -721,20 +721,25 @@ export const resolveVendorNames = async (
  * spelling similarity: the same registrable website domain (shared platform
  * and mail domains never count) or the same merchant key of a name or alias.
  */
-export async function vendorIdentityMatches(
+type VendorIdentityRosterRow = {
+  id: VendorId;
+  shortcode: string;
+  name: string;
+  aliases: string[];
+  website: string | null;
+  createdAt: Date;
+};
+
+async function loadEligibleVendorRoster(
   db: Database | DrizzleTransaction,
-  input: {
-    names: readonly string[];
-    website: string | null;
+  options: {
     excludeIds?: readonly VendorId[];
     ordinaryOnly?: boolean;
-  },
-) {
-  const site = distinctWebsiteDomain(input.website);
-  const keys = new Set(
-    input.names.map(statementMerchantKey).filter((key) => key.length > 0),
-  );
-  if (!site && !keys.size) return [];
+  } = {},
+): Promise<{
+  rows: VendorIdentityRosterRow[];
+  distinct: ReadonlySet<string>;
+}> {
   const rows = await unwrapDb(db)
     .select({
       id: vendor.id,
@@ -748,20 +753,35 @@ export async function vendorIdentityMatches(
     .where(
       and(
         notDeleted(vendor),
-        input.ordinaryOnly ? isNull(vendor.systemKey) : undefined,
+        options.ordinaryOnly ? isNull(vendor.systemKey) : undefined,
       ),
     );
-  const excluded = new Set(input.excludeIds ?? []);
-  const distinct = excluded.size ? await readDistinctVendorPairs(db) : null;
+  const excluded = new Set(options.excludeIds ?? []);
+  const distinct = excluded.size
+    ? await readDistinctVendorPairs(db)
+    : new Set<string>();
+  const eligible = excluded.size
+    ? rows.filter(
+        (row) =>
+          !excluded.has(row.id) &&
+          ![...excluded].some((id) =>
+            distinct.has(vendorPair(id, row.id).join("|")),
+          ),
+      )
+    : rows;
+  return { rows: eligible, distinct };
+}
+
+function matchVendorIdentityRows(
+  rows: readonly VendorIdentityRosterRow[],
+  input: { names: readonly string[]; website: string | null },
+) {
+  const site = distinctWebsiteDomain(input.website);
+  const keys = new Set(
+    input.names.map(statementMerchantKey).filter((key) => key.length > 0),
+  );
+  if (!site && !keys.size) return [];
   return rows.flatMap((row) => {
-    if (
-      excluded.has(row.id) ||
-      (distinct &&
-        [...excluded].some((id) =>
-          distinct.has(vendorPair(id, row.id).join("|")),
-        ))
-    )
-      return [];
     const sameSite =
       site !== null && distinctWebsiteDomain(row.website) === site;
     const sameKey = [row.name, ...row.aliases].some((value) =>
@@ -778,6 +798,42 @@ export async function vendorIdentityMatches(
   });
 }
 
+function matchVendorCompactRows(
+  rows: readonly VendorIdentityRosterRow[],
+  names: readonly string[],
+  distinct: ReadonlySet<string>,
+) {
+  const trimmedNames = names
+    .map((value) => value.trim())
+    .filter((value) => compactStatementMerchantKey(value).length > 0);
+  if (!trimmedNames.length) return [];
+  const matched = new Map<string, VendorIdentityRosterRow>();
+  for (const name of trimmedNames) {
+    for (const row of compactVendorNameCollisions(rows, name, distinct)) {
+      matched.set(row.id, row);
+    }
+  }
+  return [...matched.values()];
+}
+
+export async function vendorIdentityMatches(
+  db: Database | DrizzleTransaction,
+  input: {
+    names: readonly string[];
+    website: string | null;
+    excludeIds?: readonly VendorId[];
+    ordinaryOnly?: boolean;
+  },
+) {
+  const site = distinctWebsiteDomain(input.website);
+  const hasKey = input.names.some(
+    (name) => statementMerchantKey(name).length > 0,
+  );
+  if (!site && !hasKey) return [];
+  const { rows } = await loadEligibleVendorRoster(db, input);
+  return matchVendorIdentityRows(rows, input);
+}
+
 /**
  * Live Vendors whose name or alias collides with any of `names` after stripping
  * whitespace and punctuation (e.g., "Acme Ofwidgets" vs "Acme of Widgets"),
@@ -791,85 +847,12 @@ export async function findVendorCompactCollisions(
     ordinaryOnly?: boolean;
   },
 ) {
-  const names = input.names
-    .map((value) => value.trim())
-    .filter((value) => compactVendorNameKey(value).length > 0);
-  if (!names.length) return [];
-  const rows = await unwrapDb(db)
-    .select({
-      id: vendor.id,
-      shortcode: vendor.shortcode,
-      name: vendor.name,
-      aliases: vendor.aliases,
-      website: vendor.website,
-      createdAt: vendor.createdAt,
-    })
-    .from(vendor)
-    .where(
-      and(
-        notDeleted(vendor),
-        input.ordinaryOnly ? isNull(vendor.systemKey) : undefined,
-      ),
-    );
-  const excluded = new Set(input.excludeIds ?? []);
-  const distinct = excluded.size
-    ? await readDistinctVendorPairs(db)
-    : new Set<string>();
-  const matched = new Map<string, (typeof rows)[number]>();
-  for (const name of names) {
-    for (const row of compactVendorNameCollisions(rows, name, distinct)) {
-      if (
-        excluded.has(row.id) ||
-        [...excluded].some((id) =>
-          distinct.has(vendorPair(id, row.id).join("|")),
-        )
-      )
-        continue;
-      matched.set(row.id, row);
-    }
-  }
-  return [...matched.values()];
-}
-
-/**
- * Resolve or suggest existing Vendors for a descriptor label without mutating.
- * Returns exact matches first, else probable compact-name spelling collisions.
- */
-export async function suggestVendorDescriptorMatches(
-  db: Database | DrizzleTransaction,
-  name: string,
-  options?: {
-    distinctFrom?: readonly string[];
-    excludeId?: VendorId;
-    ordinaryOnly?: boolean;
-    allowLoose?: boolean;
-  },
-) {
-  const rows = await unwrapDb(db)
-    .select({
-      id: vendor.id,
-      shortcode: vendor.shortcode,
-      name: vendor.name,
-      aliases: vendor.aliases,
-    })
-    .from(vendor)
-    .where(
-      and(
-        notDeleted(vendor),
-        options?.ordinaryOnly ? isNull(vendor.systemKey) : undefined,
-      ),
-    );
-  const distinct = await readDistinctVendorPairs(db);
-  return vendorDescriptorResolution(
-    rows,
-    name,
-    distinct,
-    options?.distinctFrom,
-    {
-      allowLoose: options?.allowLoose,
-      excludeId: options?.excludeId,
-    },
+  const hasUsableName = input.names.some(
+    (value) => compactStatementMerchantKey(value.trim()).length > 0,
   );
+  if (!hasUsableName) return [];
+  const { rows, distinct } = await loadEligibleVendorRoster(db, input);
+  return matchVendorCompactRows(rows, input.names, distinct);
 }
 
 /** Resolve a unique name or alias under the same gate that protects creation. */
@@ -885,8 +868,8 @@ export const findOrCreateVendor = async (
   },
 ): Promise<VendorId> => {
   const trimmed = name.trim();
-  const normalizedName = trimmed.replace(/\s+/g, " ").toLowerCase();
-  const compactLockKey = compactVendorNameKey(trimmed) || normalizedName;
+  const normalizedName = statementMerchantKey(trimmed);
+  const compactLockKey = compactStatementMerchantKey(trimmed) || normalizedName;
   return withTransactionOn(db, async (tx) => {
     await enterVendorNameWrite(tx);
     await advisoryXactLock(tx, "vendor-name", compactLockKey);
@@ -942,18 +925,16 @@ export const findOrCreateVendor = async (
           excludeIds: identity.excludeIds,
         })
       : [];
-    if (identity?.website) {
-      const matches = bySite.filter((row) => !cleared.has(row.shortcode));
-      if (matches.length)
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          `Vendor "${trimmed}" shares a website domain with ${matches
-            .map((row) => row.shortcode)
-            .join(
-              ", ",
-            )}. Name the intended Vendor by id or mark each in vendor.distinctFrom.`,
-        );
-    }
+    const siteMatches = bySite.filter((row) => !cleared.has(row.shortcode));
+    if (siteMatches.length)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Vendor "${trimmed}" shares a website domain with ${siteMatches
+          .map((row) => row.shortcode)
+          .join(
+            ", ",
+          )}. Name the intended Vendor by id or mark each in vendor.distinctFrom.`,
+      );
 
     let row: typeof vendor.$inferSelect;
     try {
@@ -972,9 +953,7 @@ export const findOrCreateVendor = async (
         ordinaryOnly: identity?.brand,
       });
       const winner = raced.find(
-        (candidate) =>
-          candidate.name.trim().replace(/\s+/g, " ").toLowerCase() ===
-          normalizedName,
+        (candidate) => statementMerchantKey(candidate.name) === normalizedName,
       );
       if (winner) return winner.id;
       throw error;
@@ -1020,15 +999,16 @@ export const createVendor = vendorReader.createWriter(
       values.defaultSpendingCategoryId,
     );
     const candidateNames = [values.name, ...(values.aliases ?? [])];
-    const [matches, compactMatches] = await Promise.all([
-      vendorIdentityMatches(tx, {
-        names: candidateNames,
-        website: values.website ?? null,
-      }),
-      findVendorCompactCollisions(tx, {
-        names: candidateNames,
-      }),
-    ]);
+    const { rows: roster, distinct } = await loadEligibleVendorRoster(tx);
+    const matches = matchVendorIdentityRows(roster, {
+      names: candidateNames,
+      website: values.website ?? null,
+    });
+    const compactMatches = matchVendorCompactRows(
+      roster,
+      candidateNames,
+      distinct,
+    );
     const names = new Set(candidateNames.map(statementMerchantKey));
     const unresolved = matches.filter(
       (row) =>
@@ -1219,38 +1199,41 @@ export const updateVendor = defineMutationWriter({
         const [current] = await tx
           .select({
             policies: vendor.orderEmailSenderPolicies,
-            senders: vendor.orderEmailSenders,
           })
           .from(vendor)
           .where(eq(vendor.id, id));
         if (current) {
           const policies = vendorEmailSenderPolicies.parse(current.policies);
           const previousPolicies = JSON.stringify(policies);
-          for (const address of senderBefore?.senders ?? [])
-            if (!data.orderEmailSenders.includes(address.trim().toLowerCase()))
-              policies[address.trim().toLowerCase()] = "excluded";
+          for (const address of senderBefore?.senders ?? []) {
+            const normalized = address.trim().toLowerCase();
+            if (!data.orderEmailSenders.includes(normalized))
+              policies[normalized] = "excluded";
+          }
           for (const address of data.orderEmailSenders)
             policies[address] = "confirmed";
-          await tx
-            .update(vendor)
-            .set({ orderEmailSenderPolicies: policies })
-            .where(eq(vendor.id, id));
-          if (
-            previousPolicies !== JSON.stringify(policies) &&
-            JSON.stringify(senderBefore?.senders) ===
+          const policiesChanged = previousPolicies !== JSON.stringify(policies);
+          if (policiesChanged) {
+            await tx
+              .update(vendor)
+              .set({ orderEmailSenderPolicies: policies })
+              .where(eq(vendor.id, id));
+            if (
+              JSON.stringify(senderBefore?.senders) ===
               JSON.stringify(data.orderEmailSenders)
-          )
-            await logAuditEntry(tx, actor, {
-              entityKind: "vendor",
-              entityId: id,
-              action: "update",
-              changes: {
-                orderEmailSenders: {
-                  from: data.orderEmailSenders,
-                  to: data.orderEmailSenders,
+            )
+              await logAuditEntry(tx, actor, {
+                entityKind: "vendor",
+                entityId: id,
+                action: "update",
+                changes: {
+                  orderEmailSenders: {
+                    from: data.orderEmailSenders,
+                    to: data.orderEmailSenders,
+                  },
                 },
-              },
-            });
+              });
+          }
         }
       }
       // A new profile or default reclassifies this Vendor's lines, so it can
@@ -1259,17 +1242,13 @@ export const updateVendor = defineMutationWriter({
     });
 
     if (data.orderEmailSenders !== undefined)
-      await publishBackgroundTasks(
-        db,
-        [
-          {
-            kind: "maintenance.purchase-discovery",
-            wake: "repair",
-            requestedAt: new Date().toISOString(),
-          },
-        ],
-        { source: "vendor-sender-edit" },
-      );
+      await publishBackgroundTasks(db, [
+        {
+          kind: "maintenance.purchase-discovery",
+          wake: "repair",
+          requestedAt: new Date().toISOString(),
+        },
+      ]);
     return readOutput({ entityId: id });
   },
 });
@@ -1336,10 +1315,16 @@ export const replaceVendorLogo = async (
   });
 };
 
+type PlannedVendorOrderChoice =
+  VendorMergePreviewOut["orderChoices"][number] & {
+    survivorId: PurchaseId;
+    deadId: PurchaseId;
+  };
+
 type VendorMergePlan = {
   deletedIds: VendorShortcode[];
   repointed: Array<{ id: PurchaseId; vendorId: VendorId }>;
-  orderChoices: VendorMergePreviewOut["orderChoices"];
+  orderChoices: PlannedVendorOrderChoice[];
   folded: Array<{
     booking: BookingFold;
     sourceConvergence?: DuplicateSourceOrderPlan;
@@ -1358,10 +1343,6 @@ const planVendorMerge = async (
 ): Promise<VendorMergePlan> => {
   // Carry vendor-level identity the keeper is missing. Same rule as
   // `foldChargeInto`: fill missing identity fields; preserve both records' notes.
-  // Without this, merging the row that HAS the website into the row with more
-  // history silently discards it — which is the common shape, because the
-  // better-populated duplicate is rarely the one with more charges. The real
-  // first case was `B&H` (website, 1 charge) vs `B&H Photo` (none, 4 charges).
   const [keeperRow] = await dbClient
     .select({ website: vendor.website, notes: vendor.notes })
     .from(vendor)
@@ -1446,7 +1427,7 @@ async function planVendorPurchaseFolds(
     );
   const slots = vendorPurchaseFolds(keepId, losers, allPurchases);
   const byId = new Map(allPurchases.map((row) => [row.id, row]));
-  const orderChoices: VendorMergePreviewOut["orderChoices"] = [];
+  const orderChoices: PlannedVendorOrderChoice[] = [];
   const repointed = [...slots.repointed];
   const foldsToPreview = slots.folded.filter((slot) => {
     const survivor = parseShortcodeFor(
@@ -1461,7 +1442,14 @@ async function planVendorPurchaseFolds(
       choices?.find(
         (row) => row.survivor === survivor && row.absorbed === absorbed,
       )?.choice ?? null;
-    orderChoices.push({ survivor, absorbed, orderId: slot.orderId, choice });
+    orderChoices.push({
+      survivorId: slot.survivorId,
+      deadId: slot.deadId,
+      survivor,
+      absorbed,
+      orderId: slot.orderId,
+      choice,
+    });
     if (choice !== "distinct") return true;
     repointed.push({ id: slot.deadId, vendorId: keepId });
     return false;
@@ -1623,6 +1611,36 @@ async function planVendorPurchaseFolds(
   return { allPurchases, bookings, folded, repointed, orderChoices };
 }
 
+const DISTINCT_VENDOR_MERGE_BLOCKER =
+  "These Vendors were marked distinct. A member must answer Same Vendor before merging.";
+const SYSTEM_BRAND_MERGE_BLOCKER =
+  "System Generic / Unbranded Brand cannot be merged.";
+
+async function readVendorMergeIdentityBlockers(
+  db: Database | DrizzleTransaction,
+  targets: readonly VendorId[],
+): Promise<string[]> {
+  const blockers: string[] = [];
+  const distinct = await readDistinctVendorPairs(db);
+  if (
+    targets.some((left, index) =>
+      targets
+        .slice(index + 1)
+        .some((right) => distinct.has(vendorPair(left, right).join("|"))),
+    )
+  ) {
+    blockers.push(DISTINCT_VENDOR_MERGE_BLOCKER);
+  }
+  const designated = await unwrapDb(db)
+    .select({ id: vendor.id })
+    .from(vendor)
+    .where(and(inArray(vendor.id, targets), isNotNull(vendor.systemKey)));
+  if (designated.length) {
+    blockers.push(SYSTEM_BRAND_MERGE_BLOCKER);
+  }
+  return blockers;
+}
+
 export async function previewVendorMerge(
   db: Database,
   input: MergeVendorsInput,
@@ -1634,6 +1652,10 @@ export async function previewVendorMerge(
         entity: "vendor",
         ...input,
       });
+      const identityBlockers = await readVendorMergeIdentityBlockers(snapshot, [
+        keepId,
+        ...loserIds,
+      ]);
       const { allPurchases, bookings, folded, orderChoices } =
         await planVendorPurchaseFolds(
           snapshot,
@@ -1641,8 +1663,18 @@ export async function previewVendorMerge(
           loserIds,
           input.orderChoices,
         );
-      const blockers = bookingFoldBlockers(folded.map((fold) => fold.booking));
-      for (const row of orderChoices)
+      const wireOrderChoices: VendorMergePreviewOut["orderChoices"] =
+        orderChoices.map(({ survivor, absorbed, orderId, choice }) => ({
+          survivor,
+          absorbed,
+          orderId,
+          choice,
+        }));
+      const blockers = [
+        ...identityBlockers,
+        ...bookingFoldBlockers(folded.map((fold) => fold.booking)),
+      ];
+      for (const row of wireOrderChoices)
         if (!row.choice)
           blockers.push(
             `Choose whether ${row.survivor} and ${row.absorbed} are the same order. Use Cubby on the web or supply orderChoices over MCP.`,
@@ -1699,7 +1731,7 @@ export async function previewVendorMerge(
       });
       return {
         keepId: input.keepId,
-        orderChoices,
+        orderChoices: wireOrderChoices,
         notice:
           "Drift proposals can appear or clear between preview and commit. The commit re-checks the merge.",
         folds: folded.map(({ orderId, booking, sourceConvergence }) => ({
@@ -1788,9 +1820,8 @@ export const mergeVendors = async (
     keepId: input.keepId,
     mergeIds: input.mergeIds,
   });
-  let planSummary: Omit<VendorMergeSummaryOut, "keepId"> | undefined;
 
-  await withMoneyLockTransaction(db, async (tx) => {
+  const planSummary = await withMoneyLockTransaction(db, async (tx) => {
     // Acquire the coarse shipment lock before taking row locks on Vendor or
     // Purchase rows so carrier repoints cannot invert lock order with
     // concurrent Shipment writes referencing those Vendors.
@@ -1798,8 +1829,8 @@ export const mergeVendors = async (
       sql`SELECT pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0)),
                  set_config('cubby.ship_lock_mode', 'exclusive', true)`,
     );
-    const distinct = await readDistinctVendorPairs(tx);
     const targets = [keepId, ...losers];
+    const distinct = await readDistinctVendorPairs(tx);
     if (
       targets.some((left, index) =>
         targets
@@ -1809,35 +1840,22 @@ export const mergeVendors = async (
     )
       throw createAppError(
         "CONSTRAINT_VIOLATION",
-        "These Vendors were marked distinct. A member must answer Same Vendor before merging.",
+        DISTINCT_VENDOR_MERGE_BLOCKER,
       );
-    await lockVendorSenderSet(tx, [keepId, ...losers]);
-    await lockAndValidateForDelete(tx, vendor, [keepId, ...losers], "Vendor");
+    await lockVendorSenderSet(tx, targets);
+    await lockAndValidateForDelete(tx, vendor, targets, "Vendor");
     const designated = await tx
       .select({ id: vendor.id })
       .from(vendor)
-      .where(
-        and(
-          inArray(vendor.id, [keepId, ...losers]),
-          isNotNull(vendor.systemKey),
-        ),
-      );
+      .where(and(inArray(vendor.id, targets), isNotNull(vendor.systemKey)));
     if (designated.length)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "System Generic / Unbranded Brand cannot be merged.",
-      );
+      throw createAppError("CONSTRAINT_VIOLATION", SYSTEM_BRAND_MERGE_BLOCKER);
 
     // The fold plan replaces notes; lock their rows before taking that snapshot.
     await tx
       .select({ id: purchase.id })
       .from(purchase)
-      .where(
-        and(
-          inArray(purchase.vendorId, [keepId, ...losers]),
-          notDeleted(purchase),
-        ),
-      )
+      .where(and(inArray(purchase.vendorId, targets), notDeleted(purchase)))
       .orderBy(purchase.id)
       .for("update");
     const plan = await planVendorMerge(tx, keepId, losers, input.orderChoices);
@@ -1851,46 +1869,34 @@ export const mergeVendors = async (
       await recordDecisions(
         databaseForTransaction(tx),
         actor,
-        await Promise.all(
-          plan.orderChoices.map(async ({ survivor, absorbed, choice }) => {
-            if (!choice) throw new Error("Shared order has no reviewed choice");
-            const [a, b] = await Promise.all([
-              resolveOrThrow(tx, "purchase", survivor),
-              resolveOrThrow(tx, "purchase", absorbed),
-            ]);
-            return {
-              channel: "identity" as const,
-              kind: choice,
-              subject: recordSubject("purchase", a),
-              field: recordSubject("purchase", b),
-            };
-          }),
-        ),
+        plan.orderChoices.map(({ survivorId, deadId, choice }) => {
+          if (!choice) throw new Error("Shared order has no reviewed choice");
+          return {
+            channel: "identity" as const,
+            kind: choice,
+            subject: recordSubject("purchase", survivorId),
+            field: recordSubject("purchase", deadId),
+          };
+        }),
       );
     }
-    planSummary = {
-      deletedIds: plan.deletedIds,
-      merged: 0,
-      purchasesRepointed: plan.repointed.length,
-      purchasesFolded: plan.folded.length,
-      vendorAccountsMoved: 0,
-      vendorAccountsFolded: 0,
-      carriedFields: Object.keys(plan.carried),
-    };
 
     const named = await tx
       .select()
       .from(vendor)
-      .where(inArray(vendor.id, [keepId, ...losers]));
+      .where(inArray(vendor.id, targets));
     const keeperNamed = named.find(({ id }) => id === keepId);
+    if (!keeperNamed) {
+      throw new Error("The keeper Vendor disappeared after locking.");
+    }
+    const donorRows = named.filter(({ id }) => id !== keepId);
     const { logoImageId: carriedLogo, ...carried } = plan.carried;
     // A carried `fields` column is the merging member's decision.
     const carriedFields = holdFieldsValues("vendor", carried);
     const carriedColumns = carriedFields.values;
     if (Object.keys(carriedColumns).length > 0) {
-      const keeperBefore = keeperNamed ?? {};
       await tx.update(vendor).set(carriedColumns).where(eq(vendor.id, keepId));
-      await carriedFields.settle(tx, actor, keepId, keeperBefore);
+      await carriedFields.settle(tx, actor, keepId, keeperNamed);
     }
     // The losers' names stay Vendor aliases so imports keep finding the keeper.
     let aliasChange: { from: string[]; to: string[] } | undefined;
@@ -1902,76 +1908,66 @@ export const mergeVendors = async (
         { from: string[]; to: string[] }
       >
     > = {};
-    if (keeperNamed) {
-      const policies = vendorEmailSenderPolicies.parse(
-        keeperNamed.orderEmailSenderPolicies,
+    const policies = vendorEmailSenderPolicies.parse(
+      keeperNamed.orderEmailSenderPolicies,
+    );
+    for (const address of keeperNamed.orderEmailSenders)
+      policies[address] ??= "confirmed";
+    for (const other of donorRows) {
+      const otherPolicies = vendorEmailSenderPolicies.parse(
+        other.orderEmailSenderPolicies,
       );
-      for (const address of keeperNamed.orderEmailSenders)
-        policies[address] ??= "confirmed";
-      for (const other of named.filter((row) => row.id !== keepId)) {
-        const otherPolicies = vendorEmailSenderPolicies.parse(
-          other.orderEmailSenderPolicies,
-        );
-        for (const [address, policy] of Object.entries(otherPolicies))
-          if (
-            policies[address] === undefined ||
-            (policies[address] === "learned" && policy !== "learned")
-          )
-            policies[address] = policy;
-        for (const address of other.orderEmailSenders)
-          if (
-            policies[address] === undefined ||
-            (policies[address] === "learned" &&
-              otherPolicies[address] === undefined)
-          )
-            policies[address] = "confirmed";
-      }
+      for (const [address, policy] of Object.entries(otherPolicies))
+        if (
+          policies[address] === undefined ||
+          (policies[address] === "learned" && policy !== "learned")
+        )
+          policies[address] = policy;
+      for (const address of other.orderEmailSenders)
+        if (
+          policies[address] === undefined ||
+          (policies[address] === "learned" &&
+            otherPolicies[address] === undefined)
+        )
+          policies[address] = "confirmed";
+    }
+    await tx
+      .update(vendor)
+      .set({ orderEmailSenderPolicies: policies })
+      .where(eq(vendor.id, keepId));
+    for (const key of ["orderEmailSenders", "browserDomains"] as const) {
+      const union = uniqBy(
+        [...keeperNamed[key], ...donorRows.flatMap((row) => row[key])],
+        (value) => value.toLowerCase(),
+      ).filter(
+        (value) =>
+          key !== "orderEmailSenders" || policies[value] !== "excluded",
+      );
+      if (JSON.stringify(union) !== JSON.stringify(keeperNamed[key]))
+        unionChanges[key] = { from: keeperNamed[key], to: union };
+    }
+    if (unionChanges.orderEmailSenders || unionChanges.browserDomains)
       await tx
         .update(vendor)
-        .set({ orderEmailSenderPolicies: policies })
+        .set({
+          orderEmailSenders: unionChanges.orderEmailSenders?.to,
+          browserDomains: unionChanges.browserDomains?.to,
+        })
         .where(eq(vendor.id, keepId));
-      for (const key of ["orderEmailSenders", "browserDomains"] as const) {
-        const union = uniqBy(
-          [
-            ...keeperNamed[key],
-            ...named
-              .filter(({ id }) => id !== keepId)
-              .flatMap((row) => row[key]),
-          ],
-          (value) => value.toLowerCase(),
-        ).filter(
-          (value) =>
-            key !== "orderEmailSenders" || policies[value] !== "excluded",
-        );
-        if (JSON.stringify(union) !== JSON.stringify(keeperNamed[key]))
-          unionChanges[key] = { from: keeperNamed[key], to: union };
-      }
-      if (unionChanges.orderEmailSenders || unionChanges.browserDomains)
-        await tx
-          .update(vendor)
-          .set({
-            orderEmailSenders: unionChanges.orderEmailSenders?.to,
-            browserDomains: unionChanges.browserDomains?.to,
-          })
-          .where(eq(vendor.id, keepId));
-    }
-    if (keeperNamed) {
-      const seen = new Set([keeperNamed.name.toLowerCase()]);
-      const aliases = [
-        ...keeperNamed.aliases,
-        ...named
-          .filter(({ id }) => id !== keepId)
-          .flatMap((row) => [row.name, ...row.aliases]),
-      ].filter((alias) => {
-        const key = alias.toLowerCase();
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-      if (JSON.stringify(aliases) !== JSON.stringify(keeperNamed.aliases)) {
-        await tx.update(vendor).set({ aliases }).where(eq(vendor.id, keepId));
-        aliasChange = { from: keeperNamed.aliases, to: aliases };
-      }
+
+    const seen = new Set([keeperNamed.name.toLowerCase()]);
+    const aliases = [
+      ...keeperNamed.aliases,
+      ...donorRows.flatMap((row) => [row.name, ...row.aliases]),
+    ].filter((alias) => {
+      const key = alias.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    if (JSON.stringify(aliases) !== JSON.stringify(keeperNamed.aliases)) {
+      await tx.update(vendor).set({ aliases }).where(eq(vendor.id, keepId));
+      aliasChange = { from: keeperNamed.aliases, to: aliases };
     }
 
     let accountFold = { moved: 0, folded: 0 };
@@ -2022,8 +2018,6 @@ export const mergeVendors = async (
     };
     if (aliasChange) survivorChanges.aliases = aliasChange;
     Object.assign(survivorChanges, unionChanges);
-    planSummary.vendorAccountsMoved = accountFold.moved;
-    planSummary.vendorAccountsFolded = accountFold.folded;
     if (Object.keys(plan.carried).length > 0) {
       survivorChanges.carriedOver = { from: null, to: plan.carried };
     }
@@ -2057,7 +2051,6 @@ export const mergeVendors = async (
       }),
     );
     await rekeyMergedVendorOrders(tx, keepId, losers);
-    planSummary.merged = removed;
     for (const { booking, sourceConvergence } of plan.folded)
       if (sourceConvergence && booking.rule !== "c") {
         await verifyDuplicateSourceOrder(
@@ -2089,12 +2082,23 @@ export const mergeVendors = async (
             "Source convergence changed the planned bank allocations.",
           );
       }
+
+    const summary: Omit<VendorMergeSummaryOut, "keepId"> = {
+      deletedIds: plan.deletedIds,
+      merged: removed,
+      purchasesRepointed: plan.repointed.length,
+      purchasesFolded: plan.folded.length,
+      vendorAccountsMoved: accountFold.moved,
+      vendorAccountsFolded: accountFold.folded,
+      carriedFields: Object.keys(plan.carried),
+    };
+    return summary;
   });
 
   const output = await readVendorById(db, keepId);
   return {
     vendor: output,
-    mergeSummary: { keepId: output.id, ...planSummary! },
+    mergeSummary: { keepId: output.id, ...planSummary },
   };
 };
 

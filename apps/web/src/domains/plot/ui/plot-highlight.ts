@@ -16,22 +16,25 @@ import {
   type ExploreHighlight,
 } from "./explore-state";
 import { formatPlotValue } from "./plot-format";
-import type { EffectivePlotLayout } from "./plot-layout";
+import {
+  partialBucketIndex,
+  positiveShareSeries,
+  type EffectivePlotLayout,
+} from "./plot-layout";
 import type { BreakdownDisplayMode } from "./plot-options";
 
 const OTHER_KEY = "__other__";
 
 interface CanonicalPathStep {
   dimension: string;
-  rawDimension: PlotGroupBy;
   key: string;
-  label: string;
 }
 
 interface PlotHighlightSeriesMatch {
   series: PlotSeriesOut;
   seriesMatched: boolean;
   bucketIndex: number | null;
+  targets: readonly EChartHighlightTarget[];
 }
 
 export interface PlotHighlightResolution {
@@ -41,8 +44,6 @@ export interface PlotHighlightResolution {
   matchedSeriesIds: ReadonlySet<string>;
   /** Matched bucket index when date basis and bucket interval align, else null. */
   matchedBucketIndex: number | null;
-  /** Matched bucket metadata, if any. */
-  matchedBucket: PlotBucket | null;
   /** Per-series match details. */
   matches: readonly PlotHighlightSeriesMatch[];
   /** Declarative ECharts `dispatchAction` targets for the main single-canvas chart. */
@@ -64,9 +65,7 @@ function extractSeriesPath(
   if (!series.path || series.path.length === 0) return [];
   return series.path.map((step) => ({
     dimension: canonicalizePlotDimension(step.dimension),
-    rawDimension: step.dimension,
     key: step.key,
-    label: step.label,
   }));
 }
 
@@ -80,9 +79,7 @@ function extractHighlightPath(
     return [
       {
         dimension: canonicalizePlotDimension(highlight.dimension),
-        rawDimension: highlight.dimension,
         key: highlight.key,
-        label: highlight.label,
       },
     ];
   }
@@ -142,15 +139,19 @@ function matchSeriesDimension(
 
   // Conflicting populations cannot match by date alone, even if only
   // one side has a breakdown.
+  const sameMetric = target.metric === highlight.series.metric;
+  const bothHaveScope = Boolean(highlight.sourceScope && context.targetRequest);
+  const sameMetricFiltersEquivalent =
+    sameMetric && bothHaveScope
+      ? areRequestFiltersEquivalent(
+          highlight.sourceScope!.filters,
+          context.targetRequest!.filters,
+        )
+      : false;
   if (
-    target.metric === highlight.series.metric &&
+    sameMetric &&
     (highlight.sourceScope || context.targetRequest) &&
-    (!highlight.sourceScope ||
-      !context.targetRequest ||
-      !areRequestFiltersEquivalent(
-        highlight.sourceScope.filters,
-        context.targetRequest.filters,
-      ))
+    !sameMetricFiltersEquivalent
   ) {
     return { matched: false, conflicts: true };
   }
@@ -196,16 +197,18 @@ function matchSeriesDimension(
       context.targetRequest !== undefined &&
       context.targetRequest.metric === target.metric &&
       getSeriesDimensions(context.targetRequest).length === 0 &&
-      areRequestFiltersEquivalent(
-        highlight.sourceScope.filters,
-        context.targetRequest.filters,
-      );
+      (sameMetric
+        ? sameMetricFiltersEquivalent
+        : areRequestFiltersEquivalent(
+            highlight.sourceScope.filters,
+            context.targetRequest.filters,
+          ));
 
     if (!hasProvenEquivalentScope) {
       return { matched: false, conflicts: true };
     }
 
-    if (target.metric === highlight.series.metric) {
+    if (sameMetric) {
       return { matched: true, conflicts: false };
     }
     return { matched: false, conflicts: false };
@@ -241,47 +244,54 @@ function lineSeriesIdsForHighlight(
   return [seriesId];
 }
 
+function formatSingleSeriesHighlightSummary(
+  series: PlotSeriesOut,
+  bucket: PlotBucket | null,
+  bucketIndex: number | null,
+): string {
+  const parts = [series.label];
+  if (bucket && bucketIndex !== null) {
+    parts.push(bucket.label);
+    const val = series.values[bucketIndex];
+    if (val !== null && val !== undefined) {
+      parts.push(formatPlotValue(val, series.unit));
+    }
+  } else if (series.total !== null) {
+    parts.push(formatPlotValue(series.total, series.unit));
+  }
+  return `Highlighted: ${parts.join(" · ")}`;
+}
+
 function buildHighlightSummary(opts: {
   highlight: ExploreHighlight;
   matches: readonly PlotHighlightSeriesMatch[];
   matchedBucket: PlotBucket | null;
-}): string | null {
+}): string {
   const { highlight, matches, matchedBucket } = opts;
-  if (matches.length === 0) return null;
-
   const seriesMatches = matches.filter((m) => m.seriesMatched);
-  const parts: string[] = [];
 
   if (seriesMatches.length === 1) {
     const only = seriesMatches[0]!;
-    parts.push(only.series.label);
-    if (matchedBucket && only.bucketIndex !== null) {
-      parts.push(matchedBucket.label);
-      const val = only.series.values[only.bucketIndex];
-      if (val !== null && val !== undefined) {
-        parts.push(formatPlotValue(val, only.series.unit));
-      }
-    } else if (only.series.total !== null) {
-      parts.push(formatPlotValue(only.series.total, only.series.unit));
-    }
-  } else if (seriesMatches.length > 1) {
-    parts.push(highlight.label);
+    return formatSingleSeriesHighlightSummary(
+      only.series,
+      matchedBucket,
+      only.bucketIndex,
+    );
+  }
+  if (seriesMatches.length > 1) {
+    const parts = [highlight.label];
     if (matchedBucket) parts.push(matchedBucket.label);
     parts.push(`${seriesMatches.length} matching series`);
-  } else if (matchedBucket) {
-    parts.push(matchedBucket.label);
-  } else {
-    return null;
+    return `Highlighted: ${parts.join(" · ")}`;
   }
-
-  return `Highlighted: ${parts.join(" · ")}`;
+  // Bucket-only matches always originate from a valid compatible bucket index.
+  return `Highlighted: ${matchedBucket!.label}`;
 }
 
 const EMPTY_RESOLUTION: PlotHighlightResolution = {
   hasMatch: false,
   matchedSeriesIds: new Set(),
   matchedBucketIndex: null,
-  matchedBucket: null,
   matches: [],
   targets: [],
   summary: null,
@@ -318,10 +328,9 @@ export function resolvePlotHighlight(opts: {
   const compatibleBucketIdx = timeAxis
     ? findCompatibleBucketIndex(data.buckets, highlight.bucket)
     : null;
-  const partialIdx = data.buckets.findIndex((b) => b.isPartial);
-  const partialIndex = partialIdx >= 0 ? partialIdx : null;
+  const partialIndex = partialBucketIndex(data);
 
-  const matches: PlotHighlightSeriesMatch[] = [];
+  const rawMatches: Array<Omit<PlotHighlightSeriesMatch, "targets">> = [];
   let anySeriesMatched = false;
 
   for (const s of plotted) {
@@ -337,13 +346,13 @@ export function resolvePlotHighlight(opts: {
 
     if (dim.matched) {
       anySeriesMatched = true;
-      matches.push({
+      rawMatches.push({
         series: s,
         seriesMatched: true,
         bucketIndex: bucketIdx,
       });
     } else if (bucketIdx !== null) {
-      matches.push({
+      rawMatches.push({
         series: s,
         seriesMatched: false,
         bucketIndex: bucketIdx,
@@ -353,35 +362,31 @@ export function resolvePlotHighlight(opts: {
 
   // If any series matched on dimension path, do not also highlight unrelated
   // non-matching series solely by bucket.
-  const effectiveMatches = anySeriesMatched
-    ? matches.filter((m) => m.seriesMatched)
-    : matches;
+  const selectedMatches = anySeriesMatched
+    ? rawMatches.filter((m) => m.seriesMatched)
+    : rawMatches;
 
-  if (effectiveMatches.length === 0) return EMPTY_RESOLUTION;
+  if (selectedMatches.length === 0) return EMPTY_RESOLUTION;
 
-  const matchedSeriesIds = new Set(effectiveMatches.map((m) => m.series.id));
+  const matchedSeriesIds = new Set(selectedMatches.map((m) => m.series.id));
   const firstBucketIdx =
-    effectiveMatches.find((m) => m.bucketIndex !== null)?.bucketIndex ?? null;
+    selectedMatches.find((m) => m.bucketIndex !== null)?.bucketIndex ?? null;
   const matchedBucket =
     firstBucketIdx !== null ? (data.buckets[firstBucketIdx] ?? null) : null;
 
+  const positiveDonut =
+    layout === "donut" ? positiveShareSeries(plotted, opts.negativeKeys) : null;
+  const effectiveMatches: PlotHighlightSeriesMatch[] = [];
   const targets: EChartHighlightTarget[] = [];
 
-  if (layout === "donut") {
-    const negativeKeys = opts.negativeKeys ?? new Set<string>();
-    const positiveDonut = plotted.filter(
-      (s) =>
-        !(s.breakdownKey !== null && negativeKeys.has(s.breakdownKey)) &&
-        (s.total ?? 0) > 0,
-    );
-    for (const m of effectiveMatches) {
+  for (const m of selectedMatches) {
+    const matchTargets: EChartHighlightTarget[] = [];
+    if (positiveDonut) {
       const sliceIndex = positiveDonut.findIndex((s) => s.id === m.series.id);
       if (sliceIndex >= 0) {
-        targets.push({ seriesIndex: 0, dataIndex: sliceIndex });
+        matchTargets.push({ seriesIndex: 0, dataIndex: sliceIndex });
       }
-    }
-  } else if (layout !== "scatter") {
-    for (const m of effectiveMatches) {
+    } else if (layout !== "scatter") {
       const prefersBar = opts.isBarSeries ? opts.isBarSeries(m.series) : false;
       const isPartialLine = usesPartialLineSplit(
         layout,
@@ -393,13 +398,15 @@ export function resolvePlotHighlight(opts: {
         ? lineSeriesIdsForHighlight(m.series.id, partialIndex, m.bucketIndex)
         : [m.series.id];
       for (const seriesId of seriesIds) {
-        if (m.bucketIndex !== null) {
-          targets.push({ seriesId, dataIndex: m.bucketIndex });
-        } else {
-          targets.push({ seriesId });
-        }
+        matchTargets.push(
+          m.bucketIndex !== null
+            ? { seriesId, dataIndex: m.bucketIndex }
+            : { seriesId },
+        );
       }
     }
+    effectiveMatches.push({ ...m, targets: matchTargets });
+    targets.push(...matchTargets);
   }
 
   if (layout === "donut" && targets.length === 0) {
@@ -410,7 +417,6 @@ export function resolvePlotHighlight(opts: {
     hasMatch: true,
     matchedSeriesIds,
     matchedBucketIndex: firstBucketIdx,
-    matchedBucket,
     matches: effectiveMatches,
     targets,
     summary: buildHighlightSummary({
@@ -428,7 +434,6 @@ export function resolveLaneHighlight(opts: {
   resolution: PlotHighlightResolution;
   series: PlotSeriesOut;
   data: PlotQueryOutput;
-  isBarSeries: boolean;
 }): {
   matched: boolean;
   targets: readonly EChartHighlightTarget[];
@@ -441,40 +446,18 @@ export function resolveLaneHighlight(opts: {
     return { matched: false, targets: [], summary: null };
   }
 
-  const partialIdx = opts.data.buckets.findIndex((b) => b.isPartial);
-  const partialIndex = partialIdx >= 0 ? partialIdx : null;
-  const seriesIds = opts.isBarSeries
-    ? [opts.series.id]
-    : lineSeriesIdsForHighlight(
-        opts.series.id,
-        partialIndex,
-        match.bucketIndex,
-      );
-
-  const targets: EChartHighlightTarget[] = seriesIds.map((seriesId) =>
-    match.bucketIndex !== null
-      ? { seriesId, dataIndex: match.bucketIndex }
-      : { seriesId },
-  );
-
   const bucket =
     match.bucketIndex !== null
       ? (opts.data.buckets[match.bucketIndex] ?? null)
       : null;
-  const parts = [opts.series.label];
-  if (bucket && match.bucketIndex !== null) {
-    parts.push(bucket.label);
-    const val = opts.series.values[match.bucketIndex];
-    if (val !== null && val !== undefined) {
-      parts.push(formatPlotValue(val, opts.series.unit));
-    }
-  } else if (opts.series.total !== null) {
-    parts.push(formatPlotValue(opts.series.total, opts.series.unit));
-  }
 
   return {
     matched: true,
-    targets,
-    summary: `Highlighted: ${parts.join(" · ")}`,
+    targets: match.targets,
+    summary: formatSingleSeriesHighlightSummary(
+      opts.series,
+      bucket,
+      match.bucketIndex,
+    ),
   };
 }

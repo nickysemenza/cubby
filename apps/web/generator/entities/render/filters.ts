@@ -6,7 +6,6 @@ import {
   type FilterDescriptor,
   type SourceRef,
 } from "../declarations.ts";
-import { entityProjectionMaps } from "./capabilities.ts";
 
 /**
  * One aliased runtime import per distinct `module#export`, sorted so the
@@ -39,12 +38,6 @@ export const sourceRefImports = (
     }));
   return {
     entries,
-    imports: entries
-      .map(
-        ({ from, names }) =>
-          `import { ${names.join(", ")} } from ${JSON.stringify(from)};`,
-      )
-      .join("\n"),
     // SAFETY: callers only resolve refs they passed in.
     alias: (ref: SourceRef) => aliases.get(refKey(ref))!,
   };
@@ -69,11 +62,7 @@ const presetTable = (
  * date range or any other filter.
  */
 const numberRangeBounds = (descriptor: FilterDescriptor) => {
-  if (
-    descriptor.kind !== "range" ||
-    descriptor.wire.kind !== "range" ||
-    dateRangeBounds(descriptor) !== null
-  )
+  if (descriptor.kind !== "range" || descriptor.wire.kind !== "range")
     return null;
   const { from, to } = descriptor.wire;
   const range = descriptor.range;
@@ -91,9 +80,8 @@ const numberRangeBounds = (descriptor: FilterDescriptor) => {
 export const renderFilterArtifacts = (
   entities: readonly CompiledEntity[],
 ): EntityArtifacts[] => {
-  const { filters: filterEntities } = entityProjectionMaps(entities);
   const coreRefs = sourceRefImports(
-    filterEntities.flatMap(({ filterDescriptors }) =>
+    entities.flatMap(({ filterDescriptors }) =>
       filterDescriptors.flatMap(({ expandRef }) =>
         expandRef ? [expandRef] : [],
       ),
@@ -175,7 +163,7 @@ export const renderFilterArtifacts = (
             name: "filterCodecSpecs",
             exported: false,
             value: Object.fromEntries(
-              filterEntities.map(({ key, filterDescriptors }) => [
+              entities.map(({ key, filterDescriptors }) => [
                 key,
                 filterDescriptors.map(descriptorSpec),
               ]),

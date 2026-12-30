@@ -81,7 +81,7 @@ extension EntityDescriptor {
         nesting: ListNestingRequest? = nil, fields: [String]? = nil,
         foldGroups: Bool = false, foldGroupLeaderId: String? = nil,
         includeTotals: Bool = false
-    ) throws -> JSONValue {
+    ) throws -> [String: JSONValue] {
         var input: [String: JSONValue] = [
             "entity": .string(key.rawValue),
             "filters": .object(try filterBody(filters, includeWindow: false)),
@@ -115,7 +115,7 @@ extension EntityDescriptor {
         } else if foldGroups {
             input["foldGroups"] = .bool(true)
         }
-        return .object(input)
+        return input
     }
 
     /// The values a filter accepts when its catalog `options` are nil (the server supplies
@@ -138,7 +138,7 @@ extension EntityDescriptor {
             resultMembership: resultMembership, nesting: nesting, fields: fields,
             foldGroups: foldGroups, foldGroupLeaderId: foldGroupLeaderId,
             includeTotals: includeTotals)
-        let response = try await client.native_entity_list(body: body)
+        let response = try await client.native_entity_list(body: .object(body))
         guard let meta = response["meta"] else { throw EntityOperationError.unsupported(key, .list) }
         return try ListPage(items: response["items"]?.arrayValue ?? [], wireMeta: meta)
     }
@@ -147,10 +147,8 @@ extension EntityDescriptor {
     /// have is simply absent.
     func rows(client: CubbyClient, ids: [String], fields: [String]) async throws -> [JSONValue] {
         try require(.list)
-        guard
-            case .object(var body) = try listInput(
-                page: 1, pageSize: ids.count, sort: nil, filters: EntityFilterState(), fields: fields)
-        else { return [] }
+        var body = try listInput(
+            page: 1, pageSize: ids.count, sort: nil, filters: EntityFilterState(), fields: fields)
         body["filters"] = .object(["ids": .array(ids.map(JSONValue.string))])
         return try await client.native_entity_list(body: .object(body))["items"]?.arrayValue ?? []
     }
@@ -179,8 +177,8 @@ extension EntityDescriptor {
     /// entity's create schema, so an unknown key is its 400.
     func create(_ body: JSONValue, client: CubbyClient) async throws -> String {
         try require(.create)
-        let result = try await mutate(
-            ["action": "create", "entity": .string(key.rawValue), "data": body], client)
+        let result = try await client.native_entity_mutate(
+            body: ["action": "create", "entity": .string(key.rawValue), "data": body])
         guard let id = result["item"]?["id"]?.stringValue else {
             throw EntityOperationError.missingCreatedID(key)
         }
@@ -190,8 +188,8 @@ extension EntityDescriptor {
     /// `entity.mutate` update with a partial body; `null` clears a field.
     func update(_ body: JSONValue, id: String, client: CubbyClient) async throws {
         try require(.update)
-        _ = try await mutate(
-            ["action": "update", "entity": .string(key.rawValue), "id": .string(id), "data": body], client)
+        _ = try await client.native_entity_mutate(
+            body: ["action": "update", "entity": .string(key.rawValue), "id": .string(id), "data": body])
     }
 
     /// One server transaction for the selection, including normal entity invariants and side effects.
@@ -199,11 +197,11 @@ extension EntityDescriptor {
         try require(.bulkUpdate)
         var seen = Set<String>()
         let uniqueIDs = ids.filter { seen.insert($0).inserted }
-        let result = try await mutate(
-            [
+        let result = try await client.native_entity_mutate(
+            body: [
                 "action": "bulkUpdate", "entity": .string(key.rawValue),
                 "ids": .array(uniqueIDs.map { .string($0) }), "data": body,
-            ], client)
+            ])
         guard result["action"]?.stringValue == "bulkUpdate",
             result["entity"]?.stringValue == key.rawValue,
             let updated = result["updatedReferences"]?.arrayValue
@@ -224,7 +222,7 @@ extension EntityDescriptor {
             "data": ["keepId": .string(keepID), "mergeIds": .array(mergeIDs.map { .string($0) })],
         ]
         if !survivorValues.isEmpty { command["survivorValues"] = .object(survivorValues) }
-        _ = try await mutate(.object(command), client)
+        _ = try await client.native_entity_mutate(body: .object(command))
     }
 
     /// `entity.mutate` delete. Destructive: only the hero-action runner calls it, behind an
@@ -236,9 +234,10 @@ extension EntityDescriptor {
     /// One kernel delete for a list selection; the server removes all of them or none.
     func delete(ids: [String], client: CubbyClient) async throws {
         try require(.delete)
-        _ = try await mutate(
-            ["action": "delete", "entity": .string(key.rawValue), "ids": .array(ids.map { .string($0) })],
-            client)
+        _ = try await client.native_entity_mutate(
+            body: [
+                "action": "delete", "entity": .string(key.rawValue), "ids": .array(ids.map { .string($0) }),
+            ])
     }
 
     /// An update carrying only `pendingImageIds`, for entities whose update declares it.
@@ -259,17 +258,12 @@ extension EntityDescriptor {
         guard key.httpActions.contains(action) else { throw EntityOperationError.unsupported(key, action) }
     }
 
-    private func mutate(_ command: JSONValue, _ client: CubbyClient) async throws -> JSONValue {
-        try await client.native_entity_mutate(body: command)
-    }
-
     /// Flat filter names as the kernel's nested, typed `filters` object. A timeline's window
     /// names land under `window`.
     func filterBody(_ filters: EntityFilterState, includeWindow: Bool) throws -> [String: JSONValue] {
         let parameters = key.kernel?.parameters ?? [:]
         var result: [String: JSONValue] = [:]
-        for name in filters.names {
-            guard let value = filters[name] else { continue }
+        for (name, value) in filters.values.sorted(by: { $0.key < $1.key }) {
             guard let parameter = parameters[name] else {
                 throw EntityFilterError.unknownParameter(key, name)
             }

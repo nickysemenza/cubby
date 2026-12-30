@@ -697,7 +697,6 @@ public final class PendingPhotoCommitQueue {
                 record.expiredImageIDs = nil
             } catch {
                 guard !suspended, !Task.isCancelled else { return }
-                records[id] = record
                 fail(id, record: &record, message: Self.message(for: error))
                 return
             }
@@ -718,7 +717,6 @@ public final class PendingPhotoCommitQueue {
                 // Never demote an already-ambiguous commit to `.failed`, which would allow Discard
                 // to forget a commit the server may have applied.
                 tasks.removeValue(forKey: id)
-                record.phase = .sent
                 record.failureMessage = message
                 records[id] = record
                 setPhase(.needsReconciliation(message), for: id)
@@ -734,7 +732,6 @@ public final class PendingPhotoCommitQueue {
         let onJournal: @Sendable (PhotoImportCommitTransaction.Journal) throws -> Void = { journal in
             var updated = snapshot
             updated.journal = journal
-            updated.phase = .sent
             do {
                 try store?.save(updated)
             } catch {

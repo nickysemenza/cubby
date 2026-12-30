@@ -4,7 +4,7 @@ import { type TaskOut } from "@cubby/schemas/entities/task";
 // (the `project.schedule` report both clients draw) and the web portfolio list.
 import type { ReportScheduleRow } from "@cubby/schemas/entity-report";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { fieldMissingLabel } from "@cubby/schemas/field-envelope-presentation";
+import { FIELD_WAITING_LABEL } from "@cubby/schemas/field-envelope-presentation";
 
 export type ProjectScheduleRow = ReportScheduleRow;
 
@@ -12,6 +12,24 @@ export type ProjectForSchedule = Pick<
   ProjectOut,
   "id" | "name" | "status" | "blockedByIds" | "blockingIds"
 > & { fields: Pick<ProjectOut["fields"], "dateWindow"> };
+
+function buildDateSegments(
+  id: string,
+  label: string,
+  start: string | null | undefined,
+  end: string | null | undefined,
+): ProjectScheduleRow["segments"] {
+  const dated = start ?? end;
+  if (!dated) return [];
+  const segment: ProjectScheduleRow["segments"][number] = {
+    id,
+    label,
+    startDate: dated,
+    variant: start && end && end > start ? "range" : "milestone",
+  };
+  if (start && end && end >= start) segment.endDate = end;
+  return [segment];
+}
 
 export function projectScheduleRow(
   project: ProjectForSchedule,
@@ -27,17 +45,12 @@ export function projectScheduleRow(
     window?.startSource === "derived" || window?.endSource === "derived"
       ? " · Derived dates"
       : "";
-  const segments: ProjectScheduleRow["segments"] = [];
-  if (dated) {
-    const segment: ProjectScheduleRow["segments"][number] = {
-      id: `${project.id}:window`,
-      label: project.name,
-      startDate: dated,
-      variant: start && end && end > start ? "range" : "milestone",
-    };
-    if (start && end && end >= start) segment.endDate = end;
-    segments.push(segment);
-  }
+  const segments = buildDateSegments(
+    `${project.id}:window`,
+    project.name,
+    start,
+    end,
+  );
   const row: ProjectScheduleRow = {
     id: project.id,
     name: project.name,
@@ -54,10 +67,10 @@ export function projectScheduleRow(
     envelope.result.kind === "cached" &&
     envelope.result.freshness === "stale"
   )
-    row.meta += ` · ${fieldMissingLabel()}`;
+    row.meta += ` · ${FIELD_WAITING_LABEL}`;
   if (!dated)
     row.noDateLabel =
-      envelope.result.kind === "missing" ? fieldMissingLabel() : "No dates";
+      envelope.result.kind === "missing" ? FIELD_WAITING_LABEL : "No dates";
   return row;
 }
 
@@ -83,17 +96,12 @@ function taskScheduleRow(
   const start = task.due?.start ?? null;
   const end = task.due?.end ?? null;
   const dated = start ?? end;
-  const segments: ProjectScheduleRow["segments"] = [];
-  if (dated) {
-    const segment: ProjectScheduleRow["segments"][number] = {
-      id: `${task.id}:due`,
-      label: start ? task.name : `${task.name} due end`,
-      startDate: dated,
-      variant: start && end && end > start ? "range" : "milestone",
-    };
-    if (start && end && end >= start) segment.endDate = end;
-    segments.push(segment);
-  }
+  const segments = buildDateSegments(
+    `${task.id}:due`,
+    start ? task.name : `${task.name} due end`,
+    start,
+    end,
+  );
   const row: ProjectScheduleRow = {
     id: task.id,
     name: task.name,

@@ -312,7 +312,6 @@ function ScheduleSummary({
   );
 }
 
-/** One aligned, groupable RTable for every scheduled and recurring job. */
 function JobHistory({ job }: { job: ScheduledJob }) {
   const history = job.history;
   if (!history) return <span className="text-muted-foreground">—</span>;
@@ -355,7 +354,7 @@ function ScheduledJobsTable({
 }: {
   data: ScheduledJobs;
   now: number | undefined;
-  onRun: (jobKey: string) => void;
+  onRun: (input: { jobKey: string }) => void;
   pendingJobKey: string | null;
 }) {
   const orderedJobs = useMemo(
@@ -510,7 +509,7 @@ function ScheduledJobsTable({
                       pendingJobKey !== null || job.outcome === "running"
                     }
                     aria-label={`Run ${job.label} now`}
-                    onClick={() => onRun(job.key)}
+                    onClick={() => onRun({ jobKey: job.key })}
                   >
                     {pendingJobKey === job.key ? "Starting…" : "Run now"}
                   </Button>
@@ -613,7 +612,7 @@ export function ScheduledJobsSection() {
           data={data}
           now={now}
           pendingJobKey={pendingJobKey}
-          onRun={(jobKey) => run.mutate({ jobKey })}
+          onRun={run.mutate}
         />
       ) : null}
     </Section>

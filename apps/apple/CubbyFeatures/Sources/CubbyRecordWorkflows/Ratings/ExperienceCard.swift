@@ -151,7 +151,6 @@ private struct ExperienceCard: View {
     let experience: ProductExperience
 
     @Environment(AppModel.self) private var appModel
-    @Environment(\.recordStack) private var recordStack
     @State private var form: FormRequest?
 
     private struct FormRequest: Identifiable {

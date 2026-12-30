@@ -265,8 +265,6 @@ describe("readDecisionCoverage", () => {
       makeCategory("Synthetic merged old"),
       makeCategory("Synthetic merged new"),
     ]);
-    if (!catA || !catB || !catC || !catMergedOld || !catMergedNew)
-      throw new Error("Missing synthetic categories");
 
     // Simulate a completed category merge: catMergedOld -> catMergedNew.
     const mergedAt = t(90);

@@ -38,10 +38,6 @@ const subscribe = (listener: () => void) => {
 };
 const snapshot = () => version;
 
-/** The registered glyph for a name, else null. */
-const attributeIconFor = (name: CrossPlatformIconName): Icon | null =>
-  registry.get(name) ?? null;
-
 /**
  * A field's muted, decorative attribute glyph. An unregistered name draws
  * the text glyph rather than nothing, so labels stay aligned.
@@ -55,7 +51,7 @@ export function AttributeIcon({
   className?: string;
 }) {
   useSyncExternalStore(subscribe, snapshot, snapshot);
-  const Glyph = attributeIconFor(name) ?? TextIcon;
+  const Glyph = registry.get(name) ?? TextIcon;
   return (
     // oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry
     <Glyph

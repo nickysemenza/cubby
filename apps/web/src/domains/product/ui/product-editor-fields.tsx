@@ -1,7 +1,11 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { partitionEntityFiles } from "@cubby/schemas/image";
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
-import { type NutrientKey, TIER1_NUTRIENTS } from "@cubby/schemas/usda-food";
+import {
+  type NutrientKey,
+  TIER1_NUTRIENT_KEYS,
+  TIER1_NUTRIENTS,
+} from "@cubby/schemas/usda-food";
 import { useId, useMemo, useRef, useState } from "react";
 import {
   type FieldValues,
@@ -10,7 +14,10 @@ import {
 } from "react-hook-form";
 import { z } from "zod";
 
-import { IdentifyProductButton } from "~/domains/product/ui/identify-product-with-ai";
+import {
+  IdentifyProductButton,
+  type ProductIdentityFormPort,
+} from "~/domains/product/ui/identify-product-with-ai";
 import { collectionEditSchema } from "~/entity/editing/collection-edit";
 import { useDisplaysFieldError } from "~/entity/editing/displayed-errors";
 import type { SpecializedIntentRendererProps } from "~/entity/editing/entity-primitive-fields";
@@ -91,8 +98,7 @@ export function ProductTagsField({
     [categories, categoryId],
   );
   const raw = useWatch({ control: form.control, name: field.key });
-  const value = z.array(z.string()).catch([]).parse(raw);
-  const tags = value;
+  const tags = useMemo(() => z.array(z.string()).catch([]).parse(raw), [raw]);
   const redundant = useMemo(
     () =>
       new Map(
@@ -174,31 +180,57 @@ export function ProductBarcodeField(props: SpecializedIntentRendererProps) {
 /** Provider lookup fills identity and price, resolving its Brand claim to a Vendor reference. */
 function ScalarBarcodeField({ form, field }: SpecializedIntentRendererProps) {
   const brands = useProductBrandIngress();
-  const [lookupImageUrl, setLookupImageUrl] = useState<string | null>(null);
+  const [lookupPreview, setLookupPreview] = useState<{
+    barcode: string;
+    imageUrl: string;
+  } | null>(null);
   const [isLookingUp, setIsLookingUp] = useState(false);
+  const lookupSeqRef = useRef(0);
   const upcValue = z
     .string()
     .nullable()
     .catch(null)
     .parse(useWatch({ control: form.control, name: field.key }));
+  const visibleImageUrl =
+    lookupPreview && lookupPreview.barcode === upcValue
+      ? lookupPreview.imageUrl
+      : null;
 
   const handleLookup = async () => {
     if (!upcValue) return;
+    const queriedBarcode = upcValue;
+    const seq = ++lookupSeqRef.current;
+    setLookupPreview(null);
     setIsLookingUp(true);
     try {
       const answer = await applyBarcodeLookup({
         form,
         brands,
-        barcode: upcValue,
+        barcode: queriedBarcode,
         keepExisting: false,
       });
-      if (answer?.result.imageUrl) setLookupImageUrl(answer.result.imageUrl);
+      if (lookupSeqRef.current !== seq) return;
+      const currentBarcode = z
+        .string()
+        .nullable()
+        .catch(null)
+        .parse(form.getValues(field.key));
+      if (answer?.result.imageUrl && currentBarcode === queriedBarcode) {
+        setLookupPreview({
+          barcode: queriedBarcode,
+          imageUrl: answer.result.imageUrl,
+        });
+      }
       if (answer?.brandError)
         showErrorToast(new Error(answer.brandError), "Brand was not filled");
     } catch (err) {
-      showErrorToast(err, "UPC lookup failed");
+      if (lookupSeqRef.current === seq) {
+        showErrorToast(err, "UPC lookup failed");
+      }
     } finally {
-      setIsLookingUp(false);
+      if (lookupSeqRef.current === seq) {
+        setIsLookingUp(false);
+      }
     }
   };
 
@@ -228,26 +260,24 @@ function ScalarBarcodeField({ form, field }: SpecializedIntentRendererProps) {
           <span className="ml-1">Lookup</span>
         </Button>
       </Row>
-      {lookupImageUrl && (
+      {visibleImageUrl && (
         <Row align="center" gap="sm" className="text-sm text-muted-foreground">
           <Image
-            src={lookupImageUrl}
+            src={visibleImageUrl}
             alt="Product from UPC lookup"
             width={64}
             height={64}
             displayWidth={64}
             className="rounded border object-contain"
           />
-          <span>Image will be imported on save</span>
+          <span>Preview from UPC lookup</span>
         </Row>
       )}
     </Stack>
   );
 }
 
-/** `product.fdc_id`: a USDA name search (sets `fdc_id` and, when the name is
- * still blank, `name`) plus the raw FDC id field — ported from the retired
- * `UsdaFoodSearchField` wiring in `ProductCommerceFields`. */
+/** `product.fdc_id`: USDA name search plus the raw FDC id field. */
 export function ProductUsdaFoodField({
   form,
   field,
@@ -287,10 +317,10 @@ export function ProductUsdaFoodField({
   );
 }
 
-// FDA Nutrition Facts label order: the macro block, then `TIER1_NUTRIENTS`'
-// own grouping — matches `NutritionLabel`'s `ROW_ORDER` so the read and edit
-// surfaces agree on nutrient ordering.
-const LABEL_NUTRIENT_ORDER: readonly NutrientKey[] = [
+// FDA Nutrition Facts label order: `kcal`, the macro block, then the rest of
+// `TIER1_NUTRIENTS` in declaration order — matches `NutritionLabel`'s
+// `ROW_ORDER` so the read and edit surfaces stay aligned when the catalog grows.
+const LABEL_MACRO_ORDER: readonly NutrientKey[] = [
   "kcal",
   "fat",
   "saturated_fat",
@@ -299,27 +329,16 @@ const LABEL_NUTRIENT_ORDER: readonly NutrientKey[] = [
   "carbs",
   "fiber",
   "protein",
-  "calcium",
-  "iron",
-  "potassium",
-  "vitamin_d",
-  "magnesium",
-  "zinc",
-  "selenium",
-  "vitamin_a",
-  "vitamin_e",
-  "vitamin_k",
-  "vitamin_c",
-  "vitamin_b6",
-  "vitamin_b12",
-  "folate",
+];
+const LABEL_NUTRIENT_ORDER: readonly NutrientKey[] = [
+  ...LABEL_MACRO_ORDER,
+  ...TIER1_NUTRIENT_KEYS.filter((key) => !LABEL_MACRO_ORDER.includes(key)),
 ];
 
 /**
  * `product.labelNutrition`: a package-label nutrition override, collapsed by
  * default — serving grams gates the rest (see the draft/stored split in
- * `definitions.ts`). Ported from the retired `LabelNutritionFields`, at
- * `field.key`-rooted paths instead of a caller-supplied `paths` prop.
+ * `definitions.ts`).
  */
 export function ProductLabelNutritionField({
   form,
@@ -490,17 +509,9 @@ export function ProductLabelNutritionField({
   );
 }
 
-/** The form port `IdentifyProductButton` accepts — see its own `form` prop. */
-interface ProductIdentityFormPort {
-  setValue(update: {
-    field: "name" | "brandId" | "model" | "packageForm";
-    value: string;
-  }): void;
-}
-
 /**
- * `IdentifyProductButton` writes name/brandId/model into the form through
- * a small port, the same shape the retired `product-form-fields.tsx` used.
+ * `IdentifyProductButton` writes name/brandId/model/packageForm into the form
+ * through its port.
  */
 function productIdentityFormPort(
   form: UseFormReturn<FieldValues>,
@@ -540,8 +551,8 @@ export function ProductIdentifyAction({
       {creating && <PrefillFromUrl form={form} />}
       <IdentifyProductButton
         form={productIdentityFormPort(form)}
-        existingImages={[...identifiable]}
-        pendingImages={[...pendingImages]}
+        existingImages={identifiable}
+        pendingImages={pendingImages}
       />
     </Stack>
   );

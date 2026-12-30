@@ -16,7 +16,7 @@ import type {
   SetProductOwnerInput,
 } from "@cubby/schemas/inventory-ownership";
 import { nullableMinorToMoney } from "@cubby/schemas/values/money";
-import { and, asc, eq, isNull, lt, or } from "drizzle-orm";
+import { and, asc, eq, lt, or } from "drizzle-orm";
 
 import { updateExpenses } from "~/domains/expense/server/repo/crud";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -285,38 +285,16 @@ async function markEntry(
   ownership: InventoryRawOwnership,
   actor: ActorContext,
 ) {
-  const [source] = await tx
-    .select()
-    .from(inventoryEntry)
-    .where(and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)));
-  if (!source)
-    throw createAppError("INVENTORY_NOT_FOUND", "Inventory entry not found");
-  const [occupied] = await tx
-    .select({ id: inventoryEntry.id })
-    .from(inventoryEntry)
-    .where(
-      and(
-        eq(inventoryEntry.productId, source.productId),
-        eq(inventoryEntry.locationId, source.locationId),
-        eq(inventoryEntry.placement, source.placement),
-        eq(inventoryEntry.ownershipMode, ownership.ownershipMode),
-        ownership.ownerLedgerPartyId
-          ? eq(inventoryEntry.ownerLedgerPartyId, ownership.ownerLedgerPartyId)
-          : isNull(inventoryEntry.ownerLedgerPartyId),
-        notDeleted(inventoryEntry),
-      ),
-    );
-  if (occupied && occupied.id !== id)
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "That owner already has some of this in the same place. Combine the two stock entries first.",
-    );
   await applyInventoryOwnershipInTransaction(
     tx,
     id,
     ownership,
     undefined,
     actor,
+    {
+      refuseFold:
+        "That owner already has some of this in the same place. Combine the two stock entries first.",
+    },
   );
 }
 
@@ -518,7 +496,9 @@ export async function undoProductOwner(
       }
       await recordChange(tx, {
         kind: "source",
-        categories: ["expense", "inventory", "product"],
+        categories: undo.purchaseLine
+          ? ["expense", "inventory", "product"]
+          : ["inventory", "product"],
       });
       return { message: "Owner restored" };
     },

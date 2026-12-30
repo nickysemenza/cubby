@@ -1,8 +1,8 @@
 // Pure number formatters, kept free of UI dependencies so chart theme modules
 // can import them. Currency, count, and currency-range text mirror recipebridge
 // `display_format.rs` (shared with native) in plain TypeScript so the shell
-// never loads the recipebridge WASM just to print a dollar amount;
-// `number-format.unit.test.ts` pins each against the real WASM.
+// never loads recipebridge WASM to format a value. The cross-platform
+// vectors in `display-format.json` are checked by `display-format.unit.test.ts`.
 
 // `Intl.NumberFormat` is expensive to construct — one shared instance per
 // distinct option set (record counts, usage tallies, token counts, currency,
@@ -254,12 +254,9 @@ export function formatCompactCount(
   );
 }
 
-/** `$1.23`, or `<$0.01` for a nonzero amount too small to show at cent precision. */
-export function formatSmallCurrency(value: number): string {
-  return value !== 0 && Math.abs(value) < 0.01
-    ? `${value < 0 ? MINUS : ""}<$0.01`
-    : formatCurrency(value);
-}
+/** Unary currency formatter for callers that pass extra callback arguments. */
+export const formatSmallCurrency = (value: number): string =>
+  formatCurrency(value);
 
 /**
  * Format a ratio (0.1234) as a percentage ("12.3%"). `signDisplay` defaults

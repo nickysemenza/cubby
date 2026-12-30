@@ -94,14 +94,7 @@ export async function readRecipeWaterfall(
     })),
     (i) => i.id,
   );
-  const result = {
-    totalLines: 0,
-    linkedIngredient: 0,
-    linkedProduct: 0,
-    hasNutrition: 0,
-    hasUnitConversion: 0,
-    hasUsablePrice: 0,
-  };
+  const result = emptyRecipeCoverageCounts();
 
   for (const costing of costWaterfallRecipes(
     recipes,
@@ -122,6 +115,16 @@ export async function readRecipeWaterfall(
     }
   return { counts: result, nextAfter };
 }
+
+/** Fresh mutable counter bag for recipe coverage accumulation and skipped pages. */
+export const emptyRecipeCoverageCounts = () => ({
+  totalLines: 0,
+  linkedIngredient: 0,
+  linkedProduct: 0,
+  hasNutrition: 0,
+  hasUnitConversion: 0,
+  hasUsablePrice: 0,
+});
 
 // Keep the catalog out of a single WASM allocation. Include dependencies in
 // each calculation, but count their lines only when they are roots.

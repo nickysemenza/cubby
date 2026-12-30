@@ -30,14 +30,14 @@ export async function loadSelectionRecords<
     });
     const page = await plan.execute(signal, "strong");
     const byId = new Map(page.items.map((row) => [row.id, row]));
-    if (byId.size !== batch.length || batch.some((id) => !byId.has(id))) {
-      throw new Error(
-        "The selected records no longer match the list. Select them again before running this action.",
-      );
+    const mismatchMessage =
+      "The selected records no longer match the list. Select them again before running this action.";
+    if (byId.size !== batch.length) {
+      throw new Error(mismatchMessage);
     }
     for (const id of batch) {
       const row = byId.get(id);
-      if (!row) throw new Error(`Selected record ${id} was not returned`);
+      if (!row) throw new Error(mismatchMessage);
       records.push(row);
     }
   }

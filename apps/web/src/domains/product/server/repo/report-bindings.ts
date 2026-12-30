@@ -2,7 +2,7 @@ import { and, count, eq } from "drizzle-orm";
 
 import { kitValueReport } from "~/domains/product/server/repo/kit-value";
 import { productOperatorReport } from "~/domains/product/server/repo/report-product-operator";
-import { listProductRuns } from "~/domains/run/server/repo/run-target";
+import { listRuns } from "~/domains/run/server/repo/run-target";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { product, productFit, productUse } from "~/server/db/schema";
@@ -57,7 +57,7 @@ export const reportBindings = {
       blocks: await recordRunsReport(
         db,
         { entity: "product", id },
-        await listProductRuns(db, party.id, id),
+        await listRuns(db, party.id, { entity: "product", id }),
         { fallbackTitle: "Product enrichment", summaryLines: 1 },
       ),
     };

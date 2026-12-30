@@ -6,7 +6,7 @@ import SwiftUI
 /// device always says why it is quiet.
 extension CompanionImageWorkerActivity {
     var statusTitle: String {
-        if remotePaused, phase == .idle || phase == .pulling { return "Paused from the web" }
+        if isRemotelyPausedWhileWaiting { return "Paused from the web" }
         switch phase {
         case .stopped: return "Not running"
         case .automaticWorkOff: return "Automatic work is off"
@@ -21,8 +21,12 @@ extension CompanionImageWorkerActivity {
         }
     }
 
+    private var isRemotelyPausedWhileWaiting: Bool {
+        remotePaused && (phase == .idle || phase == .pulling)
+    }
+
     var statusSymbol: CubbyIcon {
-        if remotePaused, phase == .idle || phase == .pulling { return .paused }
+        if isRemotelyPausedWhileWaiting { return .paused }
         switch phase {
         case .stopped: return .stop
         case .automaticWorkOff: return .blocked

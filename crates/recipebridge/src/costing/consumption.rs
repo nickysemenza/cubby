@@ -59,6 +59,15 @@ pub struct PlanTrio {
 }
 
 impl PlanTrio {
+    /// Full cost from the row's own amount, with weight and nutrients sharing `eaten`.
+    pub const fn full_cost_eaten(eaten: ComponentSource) -> Self {
+        Self {
+            cost: ComponentSource::OwnFull,
+            weight: eaten,
+            nutrients: eaten,
+        }
+    }
+
     pub fn sources(&self) -> [ComponentSource; 3] {
         [self.cost, self.weight, self.nutrients]
     }
@@ -114,15 +123,9 @@ pub fn plan_for(usage: IngredientUsage, measured: bool) -> PlanTrio {
         (IngredientUsage::Normal, true) => all(OwnFull),
         (IngredientUsage::Normal, false) => all(Missing),
 
-        (IngredientUsage::FryingMedium, true) => PlanTrio {
-            cost: OwnFull,
-            weight: BasisFraction {
-                fraction: FRY_OIL_ABSORPTION_FRACTION,
-            },
-            nutrients: BasisFraction {
-                fraction: FRY_OIL_ABSORPTION_FRACTION,
-            },
-        },
+        (IngredientUsage::FryingMedium, true) => PlanTrio::full_cost_eaten(BasisFraction {
+            fraction: FRY_OIL_ABSORPTION_FRACTION,
+        }),
         (IngredientUsage::FryingMedium, false) => all(BasisFraction {
             fraction: FRY_OIL_ABSORPTION_FRACTION,
         }),
@@ -142,28 +145,16 @@ pub fn plan_for(usage: IngredientUsage, measured: bool) -> PlanTrio {
             grams: GARNISH_GRAMS,
         }),
 
-        (IngredientUsage::Dredging, true) => PlanTrio {
-            cost: OwnFull,
-            weight: OwnFraction {
-                fraction: DREDGE_RETAINED_FRACTION,
-            },
-            nutrients: OwnFraction {
-                fraction: DREDGE_RETAINED_FRACTION,
-            },
-        },
+        (IngredientUsage::Dredging, true) => PlanTrio::full_cost_eaten(OwnFraction {
+            fraction: DREDGE_RETAINED_FRACTION,
+        }),
         (IngredientUsage::Dredging, false) => all(BasisFraction {
             fraction: DREDGE_BASIS_FRACTION,
         }),
 
-        (IngredientUsage::Marinade, true) => PlanTrio {
-            cost: OwnFull,
-            weight: OwnFraction {
-                fraction: MARINADE_RETAINED_FRACTION,
-            },
-            nutrients: OwnFraction {
-                fraction: MARINADE_RETAINED_FRACTION,
-            },
-        },
+        (IngredientUsage::Marinade, true) => PlanTrio::full_cost_eaten(OwnFraction {
+            fraction: MARINADE_RETAINED_FRACTION,
+        }),
         // An unmeasured marinade line has no estimable basis — leave it missing.
         (IngredientUsage::Marinade, false) => all(Missing),
     }

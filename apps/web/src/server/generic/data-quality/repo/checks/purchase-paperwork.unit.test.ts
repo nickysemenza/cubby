@@ -19,14 +19,9 @@ const refunded: PurchasePaperworkTotals = {
 
 describe("paperworkReconciles", () => {
   it("matches lines within tolerance of the stated total", () => {
-    expect(
-      paperworkReconciles({
-        ...refunded,
-        vendorCount: 2,
-        vendorTotal: 42.5,
-        vendorRefundCount: 0,
-      }),
-    ).toBe(true);
+    const order = { ...refunded, vendorCount: 2, vendorRefundCount: 0 };
+    expect(paperworkReconciles({ ...order, vendorTotal: 42.49 })).toBe(true);
+    expect(paperworkReconciles({ ...order, vendorTotal: 42.48 })).toBe(false);
   });
 
   it("accepts a fully refunded order whose charge and refund never posted", () => {

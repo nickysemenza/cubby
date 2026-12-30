@@ -12,7 +12,7 @@ struct QualityTableCell: View {
     private var isDefect: Bool { quality.status == "defect" }
     private var isExemptCapped: Bool { quality.status == "complete_with_exceptions" }
     private var isComplete: Bool { quality.status == "complete" }
-    private var waits: Bool { quality.status == "needs_data" || isDefect }
+    private var waits: Bool { quality.status == "needs_data" }
 
     private var figureColor: Color {
         if isDefect { return CubbyTokens.destructive }

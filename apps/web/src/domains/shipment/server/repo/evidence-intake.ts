@@ -49,7 +49,7 @@ import {
 
 export { assertMemberShipmentAssociation, assertPurchaseSourceOwner };
 import { closePacketReview } from "~/domains/run/server/repo/import-review-gaps";
-import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy";
+import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy-rules";
 import {
   carrierNotificationSql,
   shopTrackingOnlySql,
@@ -955,13 +955,12 @@ export async function retainSourceCapture(
     for (const observation of packet.observations)
       if (
         observation.timeBasis === "notification_received" &&
-        (source.kind === "tracking_page" ||
-          notificationDate === null ||
+        (notificationDate === null ||
           observation.time.kind !== "date" ||
           observation.time.value !== notificationDate)
       )
         constraintViolation(
-          source.kind === "tracking_page" || notificationDate === null
+          notificationDate === null
             ? "This source has no notification date; use timeBasis stated_event with the event's printed date."
             : `Notification fallback must use the source notification's Los Angeles calendar date: time {"kind":"date","value":"${notificationDate}"}.`,
         );
@@ -1431,7 +1430,6 @@ function evaluateCarrierCorrection(input: {
     return {
       carrierIssue: bindingIssue,
       correctingCarrier: false,
-      carrierConflict: false,
     };
   let carrierIssue: string | null =
     bindingIssue ??
@@ -1471,7 +1469,6 @@ function evaluateCarrierCorrection(input: {
   return {
     carrierIssue,
     correctingCarrier,
-    carrierConflict: carrierIssue !== null && carrierIssue !== bindingIssue,
   };
 }
 
@@ -1486,14 +1483,6 @@ async function carrierRuled(db: Database, shipmentId: string) {
     ),
   );
   return !!newest && newest.kind !== "release";
-}
-
-/**
- * Retired under ADR 0036: `ScopeState` / `WorkItem` shipment packet gaps are
- * no longer projected.
- */
-async function retireCarrierConflicts(_db: Database, _shipmentId: string) {
-  return;
 }
 
 function evaluatePacketAdmission(input: {
@@ -1872,8 +1861,7 @@ async function prepareShipmentPacket(
   const primaryIntermediary = packet.carrierClaims?.some(
     (claim) =>
       claim.role === "intermediary" &&
-      normalizeTrackingNumber(claim.trackingNumber) ===
-        normalizeTrackingNumber(packet.trackingNumber ?? ""),
+      normalizeTrackingNumber(claim.trackingNumber) === (number ?? ""),
   );
   let carrier = suggestion.primary.carrier
     ? await carrierReference(tdb, suggestion.primary.carrier.code, null)
@@ -2207,18 +2195,12 @@ async function admitAndWriteShipment(
     : null;
   let projectedCollision = false;
   if (row && projection && correctingCarrier) {
-    const [primaryCarrier] = projection.carrierId
-      ? await database
-          .select({ code: vendor.shortcode })
-          .from(vendor)
-          .where(eq(vendor.id, projection.carrierId))
-      : [];
     const completeReferences = [
       ...(projection.trackingNumber
         ? [
             {
               number: normalizeTrackingNumber(projection.trackingNumber),
-              carrier: primaryCarrier?.code ?? null,
+              carrier: carrier.code,
             },
           ]
         : []),
@@ -2339,9 +2321,6 @@ async function admitAndWriteShipment(
     row && (row.purchaseAssociationReviewed || row.purchaseId)
       ? row.purchaseId
       : purchaseId;
-  // This pass checked the Shipment's whole carrier history (or a ruling
-  // settles it), so carrier conflicts other sources raised on it are stale.
-  if (row) await retireCarrierConflicts(tdb, row.id);
   if (ownerId)
     await closePacketReview(
       tdb,
@@ -2494,7 +2473,6 @@ async function writePacketObservations(
       observedAt,
       revisesFromSameCapture,
     });
-    const isRepeat = Boolean(prior && !restored);
     let retainedId: string;
     if (prior && !restored) {
       await touchShipmentObservationSeenAt(tdb, prior.id, {
@@ -2506,6 +2484,7 @@ async function writePacketObservations(
         ),
       });
       retainedId = prior.id;
+      state.repeatedObservations++;
     } else {
       const created = await insertShipmentObservationWithIdentity(tdb, {
         shipmentId: row.id,
@@ -2531,24 +2510,22 @@ async function writePacketObservations(
       const refs = state.insertedEvidence.get(row.id) ?? [];
       refs.push(await shipmentEvidenceRef(created.id));
       state.insertedEvidence.set(row.id, refs);
+      state.insertedObservations++;
     }
     await retainObservationCaptures(
       tdb,
       [{ observationId: retainedId, captureId: capture.id }],
       observedAt,
     );
-    if (isRepeat) state.repeatedObservations++;
-    else state.insertedObservations++;
   }
 }
 
 async function isCarrierNotification(
   db: Database,
   emailId: EmailId,
-  number: string | null,
+  number: string,
   checksum: string,
 ) {
-  if (!number) return false;
   const [message] = await getDb(db)
     .select({
       verified: carrierNotificationSql(sql`"Email"`, sql`${number}::text`),

@@ -5,7 +5,8 @@ import CubbyKit
 struct CubbyCLI: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "cubby",
-        abstract: "Cubby native test harness (CLI, not a shipped product).",
+        abstract:
+            "Cubby CLI for authentication, catalog and API operations, standalone image companion, and fixture tools.",
         subcommands: [
             Version.self, Auth.self, Call.self, Entity.self, Scan.self, Search.self, Parse.self,
             Photo.self, HeadlessProductEdit.self, HeadlessPhotoImport.self,

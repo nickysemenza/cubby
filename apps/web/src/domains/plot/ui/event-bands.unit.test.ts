@@ -1,11 +1,10 @@
-import type { OutingShortcode } from "@cubby/schemas/identifiers";
 import type { PlotBucket, PlotEventsOutput } from "@cubby/schemas/plot";
+import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildEventBandsLayout } from "./event-bands";
 
-const outId = (code: string) =>
-  `OUT-2${code.replaceAll("0", "A").replaceAll("1", "B")}` as OutingShortcode;
+const outId = (code: string) => testShortcode("outing", code);
 
 function dailyBuckets(startDay: number, count: number): PlotBucket[] {
   return Array.from({ length: count }, (_, i) => {
@@ -44,7 +43,6 @@ describe("buildEventBandsLayout", () => {
     ];
 
     const layout = buildEventBandsLayout(events, buckets);
-    expect(layout.outOfRangeCount).toBe(0);
     expect(layout.clusters).toHaveLength(2);
 
     const [concert, festival] = layout.clusters;
@@ -151,7 +149,6 @@ describe("buildEventBandsLayout", () => {
     ];
 
     const layout = buildEventBandsLayout(events, buckets);
-    expect(layout.outOfRangeCount).toBe(1);
     expect(layout.visibleEvents).toHaveLength(2);
     expect(layout.visibleEvents[0]).toMatchObject({
       clippedStart: true,
@@ -171,7 +168,6 @@ describe("buildEventBandsLayout", () => {
     expect(buildEventBandsLayout([], dailyBuckets(1, 5))).toEqual({
       clusters: [],
       visibleEvents: [],
-      outOfRangeCount: 0,
     });
     const layout = buildEventBandsLayout(
       [
@@ -187,6 +183,6 @@ describe("buildEventBandsLayout", () => {
       [],
     );
     expect(layout.clusters).toEqual([]);
-    expect(layout.outOfRangeCount).toBe(1);
+    expect(layout.visibleEvents).toEqual([]);
   });
 });

@@ -14,10 +14,7 @@ import {
   type StoredIngredientQuantity,
   storedIngredientQuantitySchema,
 } from "@cubby/schemas/recipe-shared";
-import {
-  type SupportedDecisionModel,
-  VISION_DECISION_MODEL,
-} from "@cubby/schemas/values/ai/models";
+import { VISION_DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import {
@@ -64,7 +61,6 @@ const log = createLogger("ingredient-resolver");
 const AUTO_LINK_THRESHOLD = 0.9;
 const ESCALATE_MIN_THRESHOLD = 0.4;
 const SUB_RECIPE_AUTO_LINK_THRESHOLD = 0.9;
-const DEFAULT_ESCALATION_MODEL: SupportedDecisionModel = VISION_DECISION_MODEL;
 const MAX_MERGE_CANDIDATES = INGREDIENT_MERGE_FEATURE.selection.maxCandidates;
 const MAX_SUB_RECIPE_CANDIDATES = 10;
 
@@ -164,29 +160,10 @@ const extractItemQuantityAndAmounts = (
   };
 };
 
-export type ResolvedIngredientLine =
-  | {
-      kind: "recipe";
-      recipeId: RecipeShortcode;
-      matchStage:
-        | "cookbook_ref"
-        | "sub_recipe_hint"
-        | "household_exact"
-        | "household_ai";
-      options: ResolvedIngredientOption[];
-    }
-  | {
-      kind: "ingredient";
-      ingredientId: IngredientShortcode;
-      matchStage:
-        | "cache"
-        | "exact"
-        | "ai_merge"
-        | "ai_merge_escalated"
-        | "created";
-      createdName?: string;
-      options: ResolvedIngredientOption[];
-    };
+export type ResolvedIngredientLine = (
+  | ({ kind: "recipe" } & RecipeStageMatch)
+  | ({ kind: "ingredient" } & ResolvedIngredientAtom)
+) & { options: ResolvedIngredientOption[] };
 
 export interface IngredientResolverPorts {
   canonicalize?: (input: string) => string;
@@ -232,8 +209,6 @@ export interface ResolveIngredientLinesOptions {
   owner?: AiCallOwner;
   /** Explicitly toggle AI gates (defaults to true whenever `owner` is supplied). */
   enableAi?: boolean;
-  /** Override Stage 2 escalation model (defaults to `VISION_DECISION_MODEL`). */
-  escalationModel?: SupportedDecisionModel;
   /** Optional cookbook cross-reference context (prefer same-book matches first). */
   cookbookContext?: ResolverCookbookContext;
   /** Never self-link a recipe to itself. */
@@ -264,12 +239,10 @@ type RecipeStageMatch = {
 type AmbiguousRecipeCandidate = {
   query: string;
   seedCandidates: HouseholdRecipeMatch[];
-  hasHint: boolean;
 };
 
 interface ItemSpec {
   surfaceName: string;
-  canonicalName: string;
   creationName: string;
   lookupKeys: string[];
   dedupeKey: string;
@@ -321,22 +294,33 @@ export function buildCanonicalCreationName(
   canonicalize: (input: string) => string = (s) =>
     wasm.canonicalize_ingredient_name(s),
 ): string {
-  const rawCanonical = cleanItemName(item.canonical_name);
-  const name = cleanItemName(item.name);
-  const base =
-    rawCanonical.length > 0 ? rawCanonical : canonicalize(name).trim() || name;
-  return appendFormIfMissing(base, item.form);
+  return canonicalItemNames(item, canonicalize).creationName;
+}
+
+function canonicalItemNames(
+  item: ResolvableItemLike,
+  canonicalize: (input: string) => string,
+) {
+  const surfaceName = cleanItemName(item.name);
+  const canonicalName =
+    cleanItemName(item.canonical_name) ||
+    canonicalize(surfaceName).trim() ||
+    surfaceName;
+  return {
+    surfaceName,
+    canonicalName,
+    creationName: appendFormIfMissing(canonicalName, item.form),
+  };
 }
 
 const buildItemSpec = (
   item: ResolvableItemLike,
   canonicalize: (input: string) => string,
 ): ItemSpec => {
-  const surfaceName = cleanItemName(item.name);
-  const cleanedCanonical = cleanItemName(item.canonical_name);
-  const canonicalName =
-    cleanedCanonical || canonicalize(surfaceName).trim() || surfaceName;
-  const creationName = appendFormIfMissing(canonicalName, item.form);
+  const { surfaceName, canonicalName, creationName } = canonicalItemNames(
+    item,
+    canonicalize,
+  );
   const lookupKeys = [
     ...new Set(
       [creationName, canonicalName, surfaceName]
@@ -344,13 +328,10 @@ const buildItemSpec = (
         .filter((value) => value.length > 0),
     ),
   ];
-  const dedupeKey = (creationName || canonicalName || surfaceName)
-    .trim()
-    .toLowerCase();
+  const dedupeKey = creationName.trim().toLowerCase();
   return {
     surfaceName,
-    canonicalName,
-    creationName: creationName || surfaceName,
+    creationName,
     lookupKeys,
     dedupeKey,
   };
@@ -599,7 +580,6 @@ async function resolveStage0ExactRecipes(
 
   const ambiguousRecipeLines = new Map<number, AmbiguousRecipeCandidate>();
   for (const [lineIdx, titles] of lineExactRecipeQueries) {
-    if (recipeMatchByLine.has(lineIdx)) continue;
     const line = lines[lineIdx]!;
     const hasHint = Boolean(
       line.parsed.sub_recipe_hint?.referenced_title.trim(),
@@ -630,7 +610,6 @@ async function resolveStage0ExactRecipes(
       ambiguousRecipeLines.set(lineIdx, {
         query: titles[0] ?? line.raw,
         seedCandidates: matched,
-        hasHint,
       });
     }
   }
@@ -720,7 +699,6 @@ async function resolveStage0AmbiguousRecipes(
       ambiguousRecipeLines.set(i, {
         query: spec.surfaceName,
         seedCandidates: [],
-        hasHint: false,
       });
     }
   }
@@ -813,7 +791,6 @@ async function resolveStage2HybridMerge(
   options: ResolveIngredientLinesOptions,
   ports: FullPorts,
 ): Promise<void> {
-  const escalationModel = options.escalationModel ?? DEFAULT_ESCALATION_MODEL;
   const sharedCache = options.sharedIngredientCache;
   const lexicalQueries = stage2Misses.map((spec) => spec.creationName);
 
@@ -855,8 +832,14 @@ async function resolveStage2HybridMerge(
     const spec = stage2Misses[idx]!;
     const merged: IngredientMergeCandidate[] = [];
     const seen = new Set<string>();
-    for (const candidate of lexicalByQuery.get(spec.creationName) ?? []) {
-      if (seen.has(candidate.id)) continue;
+    const candidates = [
+      ...(lexicalByQuery.get(spec.creationName) ?? []),
+      ...(semanticIdsPerMiss[idx] ?? []).map(
+        (id) => lexicalCandidates.get(id) ?? hydratedSemantic.get(id),
+      ),
+    ];
+    for (const candidate of candidates) {
+      if (!candidate || seen.has(candidate.id)) continue;
       if (
         areIncompatibleIngredientForms(spec.surfaceName, candidate.name) ||
         areIncompatibleIngredientForms(spec.creationName, candidate.name)
@@ -866,20 +849,6 @@ async function resolveStage2HybridMerge(
       seen.add(candidate.id);
       merged.push(candidate);
       if (merged.length >= MAX_MERGE_CANDIDATES) break;
-    }
-    for (const id of semanticIdsPerMiss[idx] ?? []) {
-      if (merged.length >= MAX_MERGE_CANDIDATES) break;
-      if (seen.has(id)) continue;
-      const candidate = lexicalCandidates.get(id) ?? hydratedSemantic.get(id);
-      if (!candidate) continue;
-      if (
-        areIncompatibleIngredientForms(spec.surfaceName, candidate.name) ||
-        areIncompatibleIngredientForms(spec.creationName, candidate.name)
-      ) {
-        continue;
-      }
-      seen.add(id);
-      merged.push(candidate);
     }
     if (merged.length === 0) continue;
 
@@ -957,7 +926,7 @@ async function resolveStage2HybridMerge(
         ...question,
         args: {
           ...question.args,
-          decisionModel: escalationModel,
+          decisionModel: VISION_DECISION_MODEL,
           usage: {
             ...question.args.usage,
             operation: "ingredientResolver.mergeGateEscalate",
@@ -1099,7 +1068,7 @@ export async function resolveIngredientLinesBatch(
       }
     }
     for (const alt of alternateSpecsByLine.get(i) ?? []) {
-      if (alt.spec.dedupeKey && !resolvedAtoms.has(alt.spec.dedupeKey)) {
+      if (!resolvedAtoms.has(alt.spec.dedupeKey)) {
         activeMissKeys.add(alt.spec.dedupeKey);
       }
     }
@@ -1116,8 +1085,7 @@ export async function resolveIngredientLinesBatch(
   // Stage 2b: Create clean canonical Ingredients for remaining misses.
   for (const spec of stage2Misses) {
     if (resolvedAtoms.has(spec.dedupeKey)) continue;
-    const creationName = spec.creationName || spec.surfaceName;
-    if (!creationName) continue;
+    const { creationName } = spec;
     const extraAliases =
       spec.surfaceName.length > 0 &&
       spec.surfaceName.toLowerCase() !== creationName.toLowerCase() &&
@@ -1138,9 +1106,9 @@ export async function resolveIngredientLinesBatch(
 
   return lines.map((line, i): ResolvedIngredientLine => {
     const buildExplicitOptions = (
-      excludeIds: ReadonlySet<IngredientShortcode>,
+      excludeId?: IngredientShortcode,
     ): ResolvedIngredientOption[] => {
-      const seen = new Set<IngredientShortcode>(excludeIds);
+      const seen = new Set<IngredientShortcode>(excludeId ? [excludeId] : []);
       const out: ResolvedIngredientOption[] = [];
       for (const { spec, item } of alternateSpecsByLine.get(i) ?? []) {
         const ingredientId = resolvedAtoms.get(spec.dedupeKey)?.ingredientId;
@@ -1165,9 +1133,7 @@ export async function resolveIngredientLinesBatch(
       const autoPaired: ResolvedIngredientOption[] = pantryCode
         ? [{ type: "ingredient", ingredientId: pantryCode }]
         : [];
-      const explicitOptions = buildExplicitOptions(
-        new Set(pantryCode ? [pantryCode] : []),
-      );
+      const explicitOptions = buildExplicitOptions(pantryCode);
       return {
         kind: "recipe",
         recipeId: recipeMatch.recipeId,
@@ -1187,7 +1153,7 @@ export async function resolveIngredientLinesBatch(
       ingredientId: atom.ingredientId,
       matchStage: atom.matchStage,
       ...(atom.createdName ? { createdName: atom.createdName } : {}),
-      options: buildExplicitOptions(new Set([atom.ingredientId])),
+      options: buildExplicitOptions(atom.ingredientId),
     };
   });
 }

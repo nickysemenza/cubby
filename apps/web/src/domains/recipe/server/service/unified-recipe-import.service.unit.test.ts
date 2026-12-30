@@ -1,6 +1,7 @@
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import type { RecipeExtractModelOutput } from "~/server/ai/policy/prompts/recipe-import";
 import type { AiRunContext } from "~/server/ai/usage";
 
@@ -97,7 +98,7 @@ describe("unified-recipe-import.service", () => {
               finalUrl: "https://recipes.example.test/blocked",
               directFailureReason: "no schema",
             })),
-            classifyPage: vi.fn(async () => ({ choice, probability: 0.96 })),
+            classifyPage: vi.fn(async () => choice),
             extractStructured,
           },
         ),
@@ -127,10 +128,7 @@ describe("unified-recipe-import.service", () => {
           finalUrl: "https://blog.example.test/flatbread",
           directFailureReason: "no json-ld",
         })),
-        classifyPage: vi.fn(async () => ({
-          choice: "usable_recipe" as const,
-          probability: 0.98,
-        })),
+        classifyPage: vi.fn(async () => "usable_recipe" as const),
         extractStructured,
         extractEscalation,
       },
@@ -193,7 +191,9 @@ describe("unified-recipe-import.service", () => {
   });
 
   it("extracts recipes from 1 to 4 base64/URL photos and rejects >4 images", async () => {
-    const extractStructured = vi.fn(async () => SYNTHETIC_EXTRACTED);
+    const extractStructured = vi.fn(
+      async (_request: AiChatRequest) => SYNTHETIC_EXTRACTED,
+    );
     const tinyPngDataUrl =
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+8X8AAAAASUVORK5CYII=";
 
@@ -210,6 +210,25 @@ describe("unified-recipe-import.service", () => {
     );
 
     expect(extractStructured).toHaveBeenCalledTimes(1);
+    expect(extractStructured.mock.calls[0]?.[0].messages[0]?.content).toEqual([
+      {
+        type: "image",
+        source: {
+          type: "inline",
+          value: tinyPngDataUrl.split(",")[1],
+          mimeType: "image/png",
+        },
+      },
+      {
+        type: "image",
+        source: { type: "url", value: "https://images.example.test/page2.jpg" },
+      },
+      {
+        type: "text",
+        content: expect.stringContaining("Page 1 and 2 of recipe card"),
+      },
+    ]);
+
     expect(result.meta.title).toBe("Synthetic Garlic Flatbread");
 
     await expect(
@@ -237,7 +256,15 @@ describe("unified-recipe-import.service", () => {
       markdown: "# Synthetic Garlic Flatbread\n- 2 cups all-purpose flour",
       tokens: 42,
     }));
-    const extractStructured = vi.fn(async () => SYNTHETIC_EXTRACTED);
+    const extractStructured = vi.fn(
+      async (_request: AiChatRequest): Promise<RecipeExtractModelOutput> => ({
+        title: "Synthetic PDF",
+        sections: [],
+      }),
+    );
+    const extractEscalation = vi.fn(
+      async (_request: AiChatRequest) => SYNTHETIC_EXTRACTED,
+    );
 
     const result = await importSingleRecipe(
       {
@@ -249,11 +276,33 @@ describe("unified-recipe-import.service", () => {
         ai: mockAiCtx(),
         convertPdf,
         extractStructured,
+        extractEscalation,
       },
     );
 
     expect(convertPdf).toHaveBeenCalledTimes(1);
     expect(extractStructured).toHaveBeenCalledTimes(1);
+    expect(extractStructured.mock.calls[0]?.[0].messages[0]?.content).toEqual([
+      {
+        type: "text",
+        content: expect.stringContaining("2 cups all-purpose flour"),
+      },
+      {
+        type: "text",
+        content: expect.stringContaining("Extract the complete recipe"),
+      },
+    ]);
+    expect(
+      extractEscalation.mock.calls[0]?.[0].messages[0]?.content,
+    ).toContainEqual({
+      type: "document",
+      source: {
+        type: "inline",
+        value: fakePdfBase64,
+        mimeType: "application/pdf",
+      },
+    });
+
     expect(result.meta.title).toBe("Synthetic Garlic Flatbread");
     expect(result.sections).toHaveLength(2);
   });

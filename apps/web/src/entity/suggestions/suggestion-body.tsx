@@ -223,12 +223,10 @@ export function SuggestionBody({
           <span className="suggestion-confidence">
             Confidence: {formatConfidence(probability, confidence)}
           </span>
-          {compact ? accept : null}
+          {accept}
         </div>
       ) : null}
       {compact ? (
-        // Parts, not `Disclosure`: the trigger sits on the proposal line and the
-        // evidence wraps to a full-width line beneath it (ledger.css).
         <Popover>
           <PopoverTrigger render={<Button variant="link" size="xs" />}>
             Review

@@ -11,7 +11,7 @@ import {
 import { ReconciliationStatus } from "./purchase-reconciliation";
 
 describe("purchase reconciliation statuses", () => {
-  it("renders a posted-refund-explained difference neutrally", () => {
+  it("renders the standard done treatment for a posted-refund-explained difference", () => {
     render(
       <ReconciliationStatus
         status="refund_adjusted"

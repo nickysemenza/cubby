@@ -1,6 +1,7 @@
 import { aiUsageStatus } from "@cubby/schemas/ai";
 import { mailReclassificationCheckpoint } from "@cubby/schemas/email-actions";
 import { runShortcode } from "@cubby/schemas/identifiers";
+import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import {
   runTargetDeviceWorkState,
   storedPhotoRunInput,
@@ -18,7 +19,6 @@ import {
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
 import {
-  mailDiscoveryRunProgress,
   runStatus,
   productResearchRunInput,
   purchaseValidationResearchRunInput,
@@ -41,7 +41,7 @@ import { z } from "zod";
 import { readPhotoRunProgress } from "~/domains/photo-import/server/repo/run/photo-run-progress";
 import { runPauseHold, runWaitSql } from "~/domains/run/server/repo/run-health";
 import { runPageStartedAt } from "~/domains/run/server/repo/run-page";
-import { readRunProgressTargets } from "~/domains/run/server/repo/run-targets";
+import { runTargets } from "~/domains/run/server/repo/run-targets";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -111,7 +111,7 @@ export function sampleRunWork(
   const processed =
     items.processed - (baseline?.processed ?? input.baselineProcessed ?? 0);
   const intervals = [
-    ...(!input.reset && baseline ? (baseline.intervals ?? []) : []),
+    ...(baseline?.intervals ?? []),
     ...(processed > 0 && elapsed > 0
       ? [
           {
@@ -186,9 +186,7 @@ const processedTargetStates = Object.entries(RUN_TARGET_BUCKET).flatMap(
 /** Every purpose declares a useful fallback count source (`RUN_KINDS[*].progress`); unknown populations stay unknown. */
 const countSourceOf = (purpose: RunPurpose) => RUN_KINDS[purpose].progress;
 
-function targetWorkCounts(
-  rows: Awaited<ReturnType<typeof readRunProgressTargets>>,
-) {
+function targetWorkCounts(rows: Awaited<ReturnType<typeof runTargets>>) {
   const latest = [
     ...new Map(
       [...rows]
@@ -243,7 +241,7 @@ function checkpointWorkItems(
 ): RunWorkItems {
   const mail =
     purpose === "mail_discovery"
-      ? mailDiscoveryRunProgress.safeParse(owner.progress).data
+      ? mailboxDiscoveryProgress.safeParse(owner.progress).data
       : undefined;
   const reclassification =
     purpose === "mail_reclassify"
@@ -264,7 +262,6 @@ function checkpointWorkItems(
           ? mail.pagesDone
           : mail.saved + mail.deleted + mail.excluded + mail.unrelated,
       total: null,
-      failures: items.failures,
     };
   }
   if (reclassification)
@@ -450,6 +447,21 @@ export function readRunStepWorkProgress(
   return null;
 }
 
+/** Renders stored work samples into current and completed phases. */
+export function readRunWorkProgressFromSamples(
+  samples: RunWorkSamples,
+  status: string,
+  now: Date,
+  hold: RunWaitingOn | null = null,
+): RunWorkProgress {
+  return {
+    current: readRunWorkPhase(samples.current, status, now, hold),
+    completed: samples.completed.map((sample) =>
+      readRunWorkPhase(sample, "completed", now),
+    ),
+  };
+}
+
 export const usesStepWorkProgress = (purpose: RunPurpose) =>
   countSourceOf(purpose) === "steps";
 
@@ -470,7 +482,6 @@ export async function getRunWorkProgress(
       startedAt: run.startedAt,
       endedAt: run.endedAt,
       updatedAt: run.updatedAt,
-      heartbeatAt: run.heartbeatAt,
       failureCode: run.failureCode,
       waitingOn: sql<RunWaitingOn | null>`(SELECT row_to_json(w) FROM (${runWaitSql(runOwnerId)}) w)`,
       ordersSeen: run.ordersSeen,
@@ -490,7 +501,7 @@ export async function getRunWorkProgress(
   if (!owner) return null;
   const status = runStatus.parse(owner.status);
   const purpose = runPurpose.parse(owner.purpose);
-  const hold = owner.waitingOn ?? runPauseHold(owner);
+  const hold = runPauseHold(owner) ?? owner.waitingOn;
   const previous = runWorkSamples.safeParse(owner.work).data;
   const steps =
     countSourceOf(purpose) === "steps" ? await readRunSteps(db, owner.id) : [];
@@ -526,7 +537,7 @@ export async function getRunWorkProgress(
   const missingMailRoster = purpose === "mail_import" && owner.input === null;
   const targetRows =
     source === "targets" && purpose !== "photo_inventory" && !missingMailRoster
-      ? await readRunProgressTargets(db, { id: owner.id, purpose })
+      ? await runTargets(getDb(db), { id: owner.id, purpose })
       : [];
   const targets =
     purpose === "photo_inventory" ? photos : targetWorkCounts(targetRows);
@@ -567,12 +578,7 @@ export async function getRunWorkProgress(
     owner.ordersSeen === 0 &&
     owner.imported + owner.updated + owner.skipped === 0
   ) {
-    return {
-      current: readRunWorkPhase(previous.current, status, now, hold),
-      completed: previous.completed.map((sample) =>
-        readRunWorkPhase(sample, "completed", now),
-      ),
-    };
+    return readRunWorkProgressFromSamples(previous, status, now, hold);
   }
   if (source === "records")
     items = {
@@ -613,12 +619,7 @@ export async function getRunWorkProgress(
     sampledAt,
     finished: runStatusEnded(status) && !hold,
   });
-  return {
-    current: readRunWorkPhase(samples.current, status, now, hold),
-    completed: samples.completed.map((sample) =>
-      readRunWorkPhase(sample, "completed", now),
-    ),
-  };
+  return readRunWorkProgressFromSamples(samples, status, now, hold);
 }
 
 /** Call beside a checkpoint write; read-only status calls never mutate samples. */

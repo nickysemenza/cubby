@@ -75,10 +75,6 @@ struct UnknownCodePanel: View {
                         Text(
                             [catalog.manufacturerOrBrand, "From the barcode catalog"].compactMap { $0 }
                                 .joined(separator: " · "))
-                    } rail: {
-                        EmptyView()
-                    } supplement: {
-                        EmptyView()
                     }
                     .accessibilityElement(children: .combine)
                 } else {

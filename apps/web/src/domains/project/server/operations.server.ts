@@ -177,8 +177,9 @@ export const projectHandlers = implementOperationDomain(projectContract, {
 });
 
 /**
- * Budget rows sorted worst overrun first; unbudgeted rows sink to the bottom
- * ordered by projected spend (they're the missing-budget attention items).
+ * Budget rows sorted worst overrun first; rows with a null remaining balance
+ * (unbudgeted, incomplete estimate coverage, or unpriced expenses) sink to the
+ * bottom ordered by descending projected spend.
  */
 function projectBudget(
   analytics: Awaited<ReturnType<typeof projectPortfolioAnalytics>>,

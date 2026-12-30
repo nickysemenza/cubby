@@ -1,8 +1,11 @@
-/** Shared URL vocabulary for bounded Expense date presets. */
-const expenseDateRangeValues = ["30d", "90d", "ytd", "1y"] as const;
-export type ExpenseDateRangePreset = (typeof expenseDateRangeValues)[number];
+import { historicalDateRangePresets } from "@cubby/schemas/date-range";
 
-const expenseDateRangeSet = new Set<string>(expenseDateRangeValues);
+type ExpenseDateRangePreset =
+  (typeof historicalDateRangePresets)[number]["value"];
+
+const expenseDateRangeSet = new Set<string>(
+  historicalDateRangePresets.map(({ value }) => value),
+);
 
 export const isExpenseDateRangePreset = (
   value: string | undefined,

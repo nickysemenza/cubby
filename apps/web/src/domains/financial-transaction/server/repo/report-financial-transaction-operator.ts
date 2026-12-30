@@ -1,6 +1,5 @@
 import type {
   EntityReportOut,
-  OperatorHealth,
   ReportBlock,
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
@@ -30,7 +29,7 @@ const transactionRow = z.object({
   allocatedMinor: z.number().nullable(),
 });
 
-const claimRow = z.object({
+export const claimSchema = z.object({
   shortcode: z.string(),
   source: z.string(),
   providerTransactionId: z.string().nullable(),
@@ -54,6 +53,7 @@ const allocationRow = z.object({
   purchase: z.string(),
   orderId: z.string().nullable(),
   amountMinor: z.number(),
+  purchaseCount: z.number(),
 });
 
 const candidateRow = z.object({
@@ -68,7 +68,9 @@ const money = (minor: number | null) =>
   minor === null ? "—" : formatCurrency(minor / 100);
 
 /** One provider record's claim on a transaction, shared with `sourceTransactionRecord.operator`. */
-export function claimRecordRow(row: z.infer<typeof claimRow>): ReportRecordRow {
+export function claimRecordRow(
+  row: z.infer<typeof claimSchema>,
+): ReportRecordRow {
   return {
     entity: "sourceTransactionRecord",
     id: row.shortcode,
@@ -110,7 +112,6 @@ export function claimRecordRow(row: z.infer<typeof claimRow>): ReportRecordRow {
   };
 }
 
-export const claimSchema = claimRow;
 export const claimColumns = sql`r.shortcode, r.source, r."providerTransactionId", r."providerAccountId", r."accountDescriptor",
   r."identityKind", r.disposition, r."reviewState", i.shortcode AS batch, a.name AS "mappedAccount"`;
 export const claimJoins = sql`LEFT JOIN "TransactionImport" i ON i.id = r."batchId" LEFT JOIN "FinancialAccount" a ON a.id = r."accountId"`;
@@ -127,7 +128,7 @@ export async function financialTransactionOperatorReport(
   const [transaction] = await operatorRows(
     db,
     transactionRow,
-    sql`SELECT f.id::text AS id, f.shortcode, f.kind, f.status, f."amountMinor"::float8 AS "amountMinor", f."transactionDate"::text AS date,
+    sql`SELECT f.id::text AS id, f.shortcode, f.kind, f.status, f."amountMinor"::float8 AS "amountMinor", coalesce(f."transactionDate", f."postedDate")::text AS date,
       f.merchant, a.shortcode AS account, a.name AS "accountName", t.shortcode AS transfer,
       (SELECT sum(fa."amountMinor")::float8 FROM "FinancialTransactionAllocation" fa WHERE fa."transactionId" = f.id AND ${notDeleted("fa")}) AS "allocatedMinor"
     FROM "FinancialTransaction" f LEFT JOIN "FinancialAccount" a ON a.id = f."accountId" LEFT JOIN "LedgerTransfer" t ON t.id = f."ledgerTransferId"
@@ -142,7 +143,7 @@ export async function financialTransactionOperatorReport(
   const [claims, legs, allocations, candidates] = await Promise.all([
     operatorRows(
       db,
-      claimRow,
+      claimSchema,
       sql`SELECT ${claimColumns} FROM "SourceTransactionRecord" r ${claimJoins}
       WHERE r."acceptedTransactionId" = ${transaction.id}::uuid AND ${notDeleted("r")} ORDER BY r."createdAt" LIMIT 10`,
     ),
@@ -150,7 +151,7 @@ export async function financialTransactionOperatorReport(
       ? operatorRows(
           db,
           legRow,
-          sql`SELECT f.shortcode, f."amountMinor"::float8 AS "amountMinor", a.name AS account, f."transactionDate"::text AS date
+          sql`SELECT f.shortcode, f."amountMinor"::float8 AS "amountMinor", a.name AS account, coalesce(f."transactionDate", f."postedDate")::text AS date
           FROM "FinancialTransaction" f JOIN "LedgerTransfer" t ON t.id = f."ledgerTransferId" LEFT JOIN "FinancialAccount" a ON a.id = f."accountId"
           WHERE t.shortcode = ${transaction.transfer} AND f.id <> ${transaction.id}::uuid AND ${notDeleted("f")} LIMIT 4`,
         )
@@ -158,7 +159,7 @@ export async function financialTransactionOperatorReport(
     operatorRows(
       db,
       allocationRow,
-      sql`SELECT p.shortcode AS purchase, p."orderId", fa."amountMinor"::float8 AS "amountMinor"
+      sql`SELECT p.shortcode AS purchase, p."orderId", fa."amountMinor"::float8 AS "amountMinor", count(*) OVER ()::int4 AS "purchaseCount"
       FROM "FinancialTransactionAllocation" fa JOIN "Purchase" p ON p.id = fa."purchaseId"
       WHERE fa."transactionId" = ${transaction.id}::uuid AND ${notDeleted("fa")} ORDER BY p.shortcode LIMIT 20`,
     ),
@@ -184,31 +185,21 @@ export async function financialTransactionOperatorReport(
     (row) => row.reviewState && row.reviewState !== "ready",
   );
 
-  let health: OperatorHealth = "ok";
+  const allocationSummary =
+    allocated === null
+      ? undefined
+      : `Allocated ${money(Math.abs(allocated))} of ${money(Math.abs(transaction.amountMinor))}`;
   const notes: string[] = [];
-  if (overAllocated) {
-    health = "warning";
-    notes.push(
-      `Allocated ${money(Math.abs(allocated))} of ${money(Math.abs(transaction.amountMinor))}`,
-    );
-  }
-  if (unmapped.length) {
-    health = "warning";
-    notes.push("Provider account unmapped");
-  }
-  if (!claims.length && transaction.status !== "expected") {
-    if (health === "ok") health = "warning";
+  if (overAllocated && allocationSummary) notes.push(allocationSummary);
+  if (unmapped.length) notes.push("Provider account unmapped");
+  if (!claims.length && transaction.status !== "expected")
     notes.push("No provider record claims it");
-  }
-  if (reviewing.length) {
-    if (health === "ok") health = "warning";
+  if (reviewing.length)
     notes.push(`${countLabel(reviewing.length, "source record")} in review`);
-  }
+  const purchaseCount = allocations[0]?.purchaseCount;
   const summary = [
     `${transaction.kind.replaceAll("_", " ")} · ${transaction.status} · ${money(transaction.amountMinor)}`,
-    allocations.length
-      ? `settles ${countLabel(allocations.length, "Purchase")}`
-      : null,
+    purchaseCount ? `settles ${countLabel(purchaseCount, "Purchase")}` : null,
     ...notes,
   ]
     .filter(Boolean)
@@ -246,7 +237,11 @@ export async function financialTransactionOperatorReport(
             kind: "records" as const,
             key: "operator:transfer",
             title: "Transfer pair",
-            empty: "The other leg is not imported yet.",
+            empty: "",
+            footer:
+              legs.length === 0
+                ? "The other leg is not imported yet."
+                : undefined,
             rows: [
               {
                 entity: "ledgerTransfer",
@@ -278,10 +273,7 @@ export async function financialTransactionOperatorReport(
         title: row.orderId ? `Order ${row.orderId}` : row.purchase,
         trailing: money(row.amountMinor),
       })),
-      footer:
-        allocated === null
-          ? undefined
-          : `Allocated ${money(Math.abs(allocated))} of ${money(Math.abs(transaction.amountMinor))}`,
+      footer: allocationSummary,
     },
     ...(allocations.length === 0 && candidates.length
       ? [
@@ -305,7 +297,7 @@ export async function financialTransactionOperatorReport(
   return {
     blocks,
     operator: {
-      health,
+      health: notes.length ? "warning" : "ok",
       summary,
       sentryUrl: null,
       cloudflareUrl: null,

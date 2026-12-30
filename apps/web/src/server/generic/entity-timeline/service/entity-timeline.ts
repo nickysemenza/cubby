@@ -9,7 +9,7 @@ import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { ENTITY_TIMELINE_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 
-import { defaultTimeline } from "../repo/default-timeline";
+import { defaultTimelinePage } from "../repo/default-timeline";
 import type { EntityTimelineImplementation } from "./contracts";
 
 const customTimelineFor = <E extends TimelineEntity>(
@@ -35,5 +35,5 @@ export async function runEntityTimeline<E extends TimelineEntity>(
       throw new Error(`${entity} declares a custom timeline without a binding`);
     return custom(context, input, executeEntityAs);
   }
-  return defaultTimeline(context, input, executeEntityAs);
+  return (await defaultTimelinePage(context, input, executeEntityAs)).out;
 }

@@ -1,5 +1,8 @@
 import { productShortcode } from "@cubby/schemas/values/shortcode";
-import { UNRESOLVABLE_ENTITY_FILTER } from "@cubby/schemas/values/filter";
+import {
+  resolveRelativeDate,
+  UNRESOLVABLE_ENTITY_FILTER,
+} from "@cubby/schemas/values/filter";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 import {
@@ -14,8 +17,10 @@ import {
   entityFilterList,
   MAX_SORTS,
   normalizeSorts,
-  sortPaginationCombo,
+  sortPaginationFields,
 } from "./pagination";
+
+const sortPaginationCombo = z.object(sortPaginationFields);
 
 it("preserves unresolved membership separately from the known-match count", () => {
   const schema = createPaginatedResponseSchema(z.object({ name: z.string() }));
@@ -59,41 +64,42 @@ it("withholds incomplete numeric totals while retaining their declared status", 
 });
 
 it("carries ordered full-filter group counts in list metadata", () => {
+  const groups = [
+    {
+      key: JSON.stringify(["category-one"]),
+      path: ["category-one"],
+      label: "Category one",
+      count: 2,
+      parentCount: 3,
+      fraction: 2 / 3,
+      overlapping: false,
+    },
+    {
+      key: JSON.stringify(["category-two"]),
+      path: ["category-two"],
+      label: "Category two",
+      count: 1,
+      parentCount: 3,
+      fraction: 1 / 3,
+      overlapping: false,
+    },
+  ];
   const response = buildPaginatedResponse(
     { pageIndex: 0, pageSize: 1 },
     [{ name: "one" }],
     3,
     {
-      groups: [
-        {
-          key: JSON.stringify(["category-one"]),
-          path: ["category-one"],
-          label: "Category one",
-          count: 2,
-          parentCount: 3,
-          fraction: 2 / 3,
-          overlapping: false,
-        },
-        {
-          key: JSON.stringify(["category-two"]),
-          path: ["category-two"],
-          label: "Category two",
-          count: 1,
-          parentCount: 3,
-          fraction: 1 / 3,
-          overlapping: false,
-        },
-      ],
+      groups,
     },
   );
   const schema = createPaginatedResponseSchema(z.object({ name: z.string() }));
-  expect(schema.parse(response).meta.groups).toEqual(response.meta.groups);
+  expect(schema.parse(response).meta.groups).toEqual(groups);
   expect(
     schema.safeParse({
       ...response,
       meta: {
         ...response.meta,
-        groups: [{ key: "", label: "Empty", count: 0 }],
+        groups: groups.map((group) => ({ ...group, count: -1 })),
       },
     }).success,
   ).toBe(false);
@@ -282,4 +288,13 @@ it("validates ordered dimensions with per-dimension buckets and ancestor levels"
     dimensions: [0, 1, 3],
     dimensionKeys: ["carrierId", "shipmentStatus", "activityDate"],
   });
+});
+
+it("resolves relative filters by civil day across early calendar years", () => {
+  expect(resolveRelativeDate("@today+1d", "0099-12-31")).toBe("0100-01-01");
+  expect(resolveRelativeDate("@today-1d", "2024-03-01")).toBe("2024-02-29");
+  expect(() => resolveRelativeDate("@today", "invalid")).toThrow(
+    "Invalid plain date",
+  );
+  expect(resolveRelativeDate("2024-03-01", "invalid")).toBe("2024-03-01");
 });

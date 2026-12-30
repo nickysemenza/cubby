@@ -23,14 +23,19 @@ import { useAddToInventoryAction } from "./add-to-inventory-action";
 
 const SERVICE = shortcode("PRD-4K7M");
 const GOOD = shortcode("PRD-8H2N");
+const OTHER = shortcode("PRD-5V7Q");
 const productRecord = (id: string) => ({
   ...entityReadFixture(entityFieldEnvelopeSchemas.product.detail, {
     id,
-    name: "Synthetic product",
+    name: id === OTHER ? "Synthetic second product" : "Synthetic product",
     fields: {
       categoryFeature: fieldValueFixture(
         productDetailOut.shape.fields.shape.categoryFeature,
         id === SERVICE ? "services" : "tools",
+      ),
+      brandName: fieldValueFixture(
+        productDetailOut.shape.fields.shape.brandName,
+        id === OTHER ? "Synthetic brand" : null,
       ),
     },
   }),
@@ -61,7 +66,10 @@ beforeEach(() => {
   restoreDispatch = overrideOperationDispatch(async (operation, input) => ({
     ok: true,
     data: (operation === "entity.detail"
-      ? productRecord(JSON.stringify(input).includes(SERVICE) ? SERVICE : GOOD)
+      ? productRecord(
+          [SERVICE, OTHER].find((id) => JSON.stringify(input).includes(id)) ??
+            GOOD,
+        )
       : {}) as never,
   }));
 });
@@ -100,6 +108,27 @@ describe("Add to inventory for a service product", () => {
     };
     expect(await stage(GOOD, SERVICE)).toEqual([{ success: false }, false]);
     expect(await stage(GOOD)).toEqual([{ success: true }, true]);
+  });
+
+  it("stages fetched names and brands for two rows supplied as shortcodes", async () => {
+    render(<Surfaces row={{ id: GOOD }} />, { wrapper: harness.wrapper });
+    await act(async () => {
+      expect(await handles.run?.([{ id: GOOD }, { id: OTHER }])).toEqual({
+        success: true,
+      });
+    });
+    expect(handles.dialog).toMatchObject({
+      props: {
+        staged: [
+          { id: GOOD, name: "Synthetic product", brandName: null },
+          {
+            id: OTHER,
+            name: "Synthetic second product",
+            brandName: "Synthetic brand",
+          },
+        ],
+      },
+    });
   });
 
   it("is left out of the palette once the record is read", () => {

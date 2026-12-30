@@ -13,10 +13,7 @@ import { createPurchaseEventRecord } from "~/domains/financial-transaction/serve
 import { reviewEmailEvidence } from "~/domains/purchase-import/server/repo/mail-decision-review";
 import { startImportRunFixture } from "~/domains/purchase-import/server/service/import-run.fixtures";
 import { replacementAttributions } from "~/domains/purchase-money/server/policy/replacement-attributions";
-import {
-  listRuns,
-  resolvePurchaseImportTarget,
-} from "~/domains/run/server/repo/run-target";
+import { listRuns } from "~/domains/run/server/repo/run-target";
 import { kernelCtx } from "~/domains/run/server/service/suggestion-sweep.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { withConnection } from "~/server/db";
@@ -35,6 +32,7 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
   mailSource,
@@ -239,9 +237,10 @@ describe("purchase import run target resolution", () => {
       vendorAccountId: untouchedAccount.id,
     });
 
-    const targetId = await resolvePurchaseImportTarget(
+    const targetId = await resolveLiveShortcode(
       ctx.db,
       purchaseRecord.shortcode,
+      "purchase",
     );
     const [mutation] = await getDb(ctx.db)
       .select({ runId: auditLog.runId })
@@ -257,7 +256,10 @@ describe("purchase import run target resolution", () => {
     expect(targetId).toBe(purchaseRecord.id);
     expect(mutation?.runId).toBe(run.id);
 
-    const runs = await listRuns(ctx.db, party.id, targetId!);
+    const runs = await listRuns(ctx.db, party.id, {
+      entity: "purchase",
+      id: targetId!,
+    });
     expect(runs.map((row) => row.id)).toEqual([run.id]);
   });
 });

@@ -171,26 +171,25 @@ export const validateEdgeStorageCoverage = (
     ),
   );
   const byTable = new Map([...byEntity].map(([key, table]) => [table, key]));
-  const physical = edges.filter((edge) => edge.storage.kind === "foreign-key");
-  for (const edge of physical) {
-    const storage = edge.storage;
-    if (storage.kind !== "foreign-key") continue;
+  const physical = edges.flatMap(({ key, to, storage }) =>
+    storage.kind === "foreign-key" ? [{ key, to, storage }] : [],
+  );
+  for (const { key, to, storage } of physical) {
     const [name, column] = storage.column.split(".");
     const table = name ? byName.get(name) : undefined;
+    const config = table && getTableConfig(table);
     if (
-      !table ||
-      !getTableConfig(table).columns.some(
-        (candidate) => candidate.name === column,
-      )
+      !config ||
+      !config.columns.some((candidate) => candidate.name === column)
     )
       throw new EntityDeclarationError(
-        `${edge.key}: unknown storage column ${storage.column}.`,
+        `${key}: unknown storage column ${storage.column}.`,
       );
     if (!storage.constrained) continue;
-    const target = storage.partition ? "Entity" : byEntity.get(edge.to);
+    const target = storage.partition ? "Entity" : byEntity.get(to);
     if (
-      !getTableConfig(table).foreignKeys.some((key) => {
-        const ref = key.reference();
+      !config.foreignKeys.some((fk) => {
+        const ref = fk.reference();
         return (
           getTableName(ref.foreignTable) === target &&
           ref.columns.some(
@@ -202,7 +201,7 @@ export const validateEdgeStorageCoverage = (
       })
     )
       throw new EntityDeclarationError(
-        `${edge.key}: declared constraint does not target ${target}.`,
+        `${key}: declared constraint does not target ${target}.`,
       );
   }
   for (const table of tables) {
@@ -216,10 +215,7 @@ export const validateEdgeStorageCoverage = (
         const name = `${config.name}.${column.name}`;
         if (
           !physical.some(
-            (edge) =>
-              edge.to === target &&
-              edge.storage.kind === "foreign-key" &&
-              edge.storage.column === name,
+            ({ to, storage }) => to === target && storage.column === name,
           )
         )
           throw new EntityDeclarationError(

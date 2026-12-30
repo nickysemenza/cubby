@@ -7,7 +7,11 @@ import type { purchaseLinkProductCandidate } from "@cubby/schemas/purchase";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import type { RowSelectionState, Updater } from "@tanstack/react-table";
+import {
+  functionalUpdate,
+  type RowSelectionState,
+  type Updater,
+} from "@tanstack/react-table";
 import { useMemo, useState } from "react";
 import type { z } from "zod";
 
@@ -41,12 +45,6 @@ import { NoneValue } from "~/ui/primitives/none-value";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 
-const isRowSelectionUpdater = (
-  value: Updater<RowSelectionState>,
-): value is (previous: RowSelectionState) => RowSelectionState =>
-  typeof value === "function";
-
-const SEARCH_PAGE_SIZE = 50;
 type PickerRow = z.output<typeof purchaseLinkProductCandidate> & {
   images: Array<{ id: string; url: string; filename: string }>;
 };
@@ -111,9 +109,7 @@ export function LinkProductsDialog({
     [selected],
   );
   const onRowSelectionChange = (updater: Updater<RowSelectionState>) => {
-    const next = isRowSelectionUpdater(updater)
-      ? updater(rowSelection)
-      : updater;
+    const next = functionalUpdate(updater, rowSelection);
     setSelected(
       new Set(
         Object.entries(next)
@@ -175,11 +171,11 @@ export function LinkProductsDialog({
     isLoading: searchQuery.isPending,
     getRowId: (row) => row.id,
     enableRowSelection: true,
-    state: { rowSelection },
-    onRowSelectionChange,
-    initialState: {
-      pagination: { pageIndex: 0, pageSize: SEARCH_PAGE_SIZE },
+    state: {
+      rowSelection,
+      pagination: { pageIndex: 0, pageSize: Math.max(1, rows.length) },
     },
+    onRowSelectionChange,
   });
 
   return (

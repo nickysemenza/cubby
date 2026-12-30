@@ -35,6 +35,8 @@ const importBans: Record<string, (options: Options) => boolean> = {
   web: (o) => !!o.patterns?.some((p) => p.regex?.startsWith("^d3")),
   picker: (o) => !!o.paths?.some((p) => p.importNames?.includes("Select")),
   seed: (o) => !!o.paths?.some((p) => p.name === "drizzle-seed"),
+  generateShortcode: (o) =>
+    !!o.paths?.some((p) => p.importNames?.includes("generateShortcode")),
   listScaffold: (o) =>
     !!o.patterns?.some((p) => p.regex?.includes("db/helpers/query")),
   agentAllowlist: (o) => !!o.patterns?.some((p) => p.group?.includes("!zod")),
@@ -66,8 +68,8 @@ const bans = <T>(checks: Record<string, (value: T) => boolean>, value: T) =>
   Object.keys(checks).filter((name) => checks[name]!(value));
 const always = ["deepRelative", "icon", "dialog"];
 const source = [...always, "testOnly", "testHelper", "pgPool"];
-const web = [...source, "web", "picker"];
-const server = [...web, "listScaffold"];
+const web = [...source, "web", "picker", "seed"];
+const server = [...web, "generateShortcode", "listScaffold"];
 
 const importCases: Record<string, string[]> = {
   "tools/oxlint/cubby/index.ts": source,
@@ -75,12 +77,15 @@ const importCases: Record<string, string[]> = {
   "apps/web/src/routes/index.tsx": web,
   "apps/web/src/server/http/request-context.ts": server,
   "apps/web/src/domains/run/server/repo/purpose-policy.ts": server,
-  "apps/web/src/server/generic/list/repo/read.ts": web,
+  "apps/web/src/server/generic/list/repo/read.ts": [
+    ...web,
+    "generateShortcode",
+  ],
   "apps/web/src/domains/purchase-agent/server/agent.ts": [
     ...server,
     "agentAllowlist",
   ],
-  "apps/web/src/ui/primitives/button.tsx": [...source, "web"],
+  "apps/web/src/ui/primitives/button.tsx": [...source, "web", "seed"],
   "apps/web/src/ui/primitives/dialog.tsx": [
     "deepRelative",
     "icon",
@@ -88,6 +93,7 @@ const importCases: Record<string, string[]> = {
     "testHelper",
     "pgPool",
     "web",
+    "seed",
   ],
   "apps/web/src/ui/surfaces/overlay.tsx": [
     "deepRelative",
@@ -97,6 +103,7 @@ const importCases: Record<string, string[]> = {
     "pgPool",
     "web",
     "picker",
+    "seed",
   ],
   "apps/web/generator/icons.ts": [
     "deepRelative",

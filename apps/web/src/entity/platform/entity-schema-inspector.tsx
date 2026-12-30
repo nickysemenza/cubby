@@ -63,15 +63,13 @@ const pageTarget: EntityTarget = (entity) => (
   </Link>
 );
 
-function Heading({ title, count }: { title: string; count?: number }) {
+function Heading({ title, count }: { title: string; count: number }) {
   return (
     <h3 className="flex items-baseline gap-2 text-sm font-semibold">
       {title}
-      {count !== undefined && (
-        <span className="font-mono font-normal text-muted-foreground tabular-nums">
-          {count}
-        </span>
-      )}
+      <span className="font-mono font-normal text-muted-foreground tabular-nums">
+        {count}
+      </span>
     </h3>
   );
 }

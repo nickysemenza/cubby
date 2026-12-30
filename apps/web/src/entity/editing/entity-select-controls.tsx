@@ -172,26 +172,22 @@ export function ForeignMinorAmountFormField({
           invalid={fieldState.invalid}
           error={fieldState.error}
         >
-          <ForeignAmountInput
-            id={controlId}
-            name={rhfField.name}
-            currency={currency}
-            minorValue={
-              typeof rhfField.value === "number" ? rhfField.value : null
-            }
-            onBlur={rhfField.onBlur}
-            placeholder={placeholder}
-            onMinorChange={(nextMinor) => rhfField.onChange(nextMinor)}
-            ariaInvalid={fieldState.invalid}
-            ariaDescribedBy={
-              [
-                description ? descriptionId : null,
-                fieldState.error ? errorId : null,
-              ]
-                .filter(Boolean)
-                .join(" ") || undefined
-            }
-          />
+          {(ids) => (
+            <ForeignAmountInput
+              id={ids.controlId}
+              name={rhfField.name}
+              ref={rhfField.ref}
+              currency={currency}
+              minorValue={
+                typeof rhfField.value === "number" ? rhfField.value : null
+              }
+              onBlur={rhfField.onBlur}
+              placeholder={placeholder}
+              onMinorChange={(nextMinor) => rhfField.onChange(nextMinor)}
+              aria-invalid={ids.invalid}
+              aria-describedby={ids.describedBy}
+            />
+          )}
         </FormFieldGroup>
       )}
     />

@@ -1,11 +1,9 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { allEntities } from "@cubby/schemas/entity-roster";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { type ReactNode, useMemo } from "react";
 
 import { EntityIcon } from "~/entity/entities";
-import type { EntityInspectorHealth } from "~/entity/entity-inspector-health";
 import RTable from "~/entity/table/table";
 import { entityInspectorHealth } from "~/integrations/tanstack-query/generated/domains/entityInspectorHealth.gen";
 import { authClient } from "~/lib/auth-client";
@@ -500,7 +498,7 @@ function RelationsMatrix({
                   {abbreviation}
                 </button>
               </TableHead>
-              {allEntities.map((target) => {
+              {graph.map(({ entity: target }) => {
                 const details = relationships.filter(
                   (relation) => relation.target === target,
                 );
@@ -638,23 +636,21 @@ function SummaryBar({ totals }: { totals: SchemaOverview["totals"] }) {
 function ManifestGrid({
   selected,
   onSelect,
-  sheet = "entities",
+  sheet,
   onSheetChange,
-  active = true,
 }: {
   selected: Entity | null;
   onSelect: (entity: Entity | null) => void;
-  sheet?: SchemaSheet;
+  sheet: SchemaSheet;
   onSheetChange: (sheet: SchemaSheet) => void;
-  active?: boolean;
 }) {
   const { data: overview } = useSuspenseQuery(schemaOverviewQueryOptions());
   const session = authClient.useSession();
   const { data: health } = useQuery({
     ...entityInspectorHealth.inspectorHealth.queryOptions(null),
-    enabled: active && !!session.data?.user,
+    enabled: !!session.data?.user,
   });
-  const counts: EntityInspectorHealth["counts"] | undefined = health?.counts;
+  const counts = health?.counts;
   const rows = useMemo(
     () =>
       overview.rows.map((row) => ({
@@ -688,7 +684,6 @@ function ManifestGrid({
 }
 
 export function EntityManifestGrid(props: Parameters<typeof ManifestGrid>[0]) {
-  if (props.active === false) return null;
   return (
     <QuerySection title="Entity schema" fallback={null}>
       <ManifestGrid {...props} />

@@ -13,7 +13,7 @@ import {
 import type { WorkSource } from "~/server/generic/work-queue/repo/work-source";
 
 const gaps = gapDeclaration("vendor", "external");
-const gapSource: WorkSource = {
+export const vendorGapWorkSource: WorkSource = {
   ...gaps,
   preserveReason: true,
   candidates: async (db, scope) => {
@@ -38,4 +38,3 @@ const gapSource: WorkSource = {
     });
   },
 };
-export const vendorWorkSources = (): WorkSource[] => [gapSource];

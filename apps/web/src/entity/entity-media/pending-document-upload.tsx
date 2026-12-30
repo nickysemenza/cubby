@@ -44,14 +44,6 @@ interface PendingDocumentUploadProps {
   onPendingChange?: (pending: boolean) => void;
   existingDocuments?: PendingDocument[];
   onExistingDocumentsRemove?: (removedDocumentIds: string[]) => void;
-  /**
-   * Field label and the compact file-picker button's own text. Defaults to a
-   * product's manuals, which is where this started — a charge's documents
-   * are invoices and receipts, and calling them "Manuals" on a purchase page
-   * is just wrong vocabulary.
-   */
-  label?: string;
-  dropLabel?: string;
 }
 
 function DocumentRow({
@@ -98,8 +90,6 @@ export function PendingDocumentUpload({
   onPendingChange,
   existingDocuments = EMPTY_DOCUMENTS,
   onExistingDocumentsRemove,
-  label,
-  dropLabel,
 }: PendingDocumentUploadProps) {
   const [uploading, setUploading] = useState(false);
   const [failedFile, setFailedFile] = useState<File | null>(null);
@@ -219,10 +209,10 @@ export function PendingDocumentUpload({
 
   return (
     <Stack gap="sm">
-      <Label>{label ?? "Manuals (PDF)"}</Label>
+      <Label>Manuals (PDF)</Label>
       <FileDropField
         accept={PDF_CONTENT_TYPE}
-        label={dropLabel ?? "Choose file"}
+        label="Choose file"
         mode="compact"
         onFilesAdded={handleFilesAdded}
         disabled={pending}

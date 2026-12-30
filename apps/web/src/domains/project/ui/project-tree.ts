@@ -25,11 +25,8 @@ type ProjectTreeRow<T extends ForestNode> = T & {
 /**
  * Builds a nested WBS tree from a flat, possibly-filtered project list.
  *
- * Cyclic nodes are walked too (`cyclicRoots`), so a corrupt parent loop still
- * renders as rows rather than silently vanishing — the opposite of the Gantt's
- * choice, and the reason `buildForest` keeps the two sets apart. A node merely
- * *past* the depth cap has a perfectly acyclic path to a root, so it is
- * truncated rather than promoted.
+ * The table and schedule both include cyclic projects using `cyclicRoots`.
+ * Deep acyclic branches stop at the depth cap.
  */
 export function buildProjectTree<T extends ForestNode>(
   projects: T[],

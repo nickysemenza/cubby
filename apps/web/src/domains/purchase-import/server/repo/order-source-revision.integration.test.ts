@@ -12,7 +12,7 @@ import { eq, like } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
@@ -51,7 +51,6 @@ import { previewImportUndo, undoImport } from "./undo-import";
 // ordinary member import in either arrival order and on replay.
 describe("order source retraction and revision", () => {
   const ctx = withTestDb();
-  afterEach(() => vi.restoreAllMocks());
   const confirmation: ExtractedOrderCandidate = {
     orderId: "SYNTHETIC-REVISION-1",
     orderedAt: "2026-09-01T18:00:00Z",
@@ -154,9 +153,7 @@ describe("order source retraction and revision", () => {
       key: string,
       proposed: ExtractedOrderCandidate,
       message = key,
-      resolutions?: Parameters<
-        typeof memberImport
-      >[2]["orders"][number]["resolutions"],
+      resolutions?: ImportedOrder["resolutions"],
       openTotal?: {
         bodyText?: string;
         targetPurchaseId?: ImportedOrder["targetPurchaseId"];
@@ -175,7 +172,6 @@ describe("order source retraction and revision", () => {
           bodyText: openTotal?.bodyText,
           receivedAt: new Date(receivedAt),
         }));
-      if (!retained) throw new Error("Synthetic retained Email missing");
       retainedMail.set(message, retained);
       const { committed } = await memberImport(ctx.db, ctx.actor, {
         key,
@@ -615,9 +611,12 @@ describe("order source retraction and revision", () => {
       (row) => row.productId === linkedProduct.id,
     );
     expect(productLines).toHaveLength(2);
+    const confirmedUnit = confirmed.expenses.find(
+      (row) => row.productId === linkedProduct.id,
+    )?.productQuantityUnit;
     expect(productLines.map((line) => line.productQuantityUnit)).toEqual([
-      productLines[0]!.productQuantityUnit,
-      productLines[0]!.productQuantityUnit,
+      confirmedUnit,
+      confirmedUnit,
     ]);
     expect(productLines.reduce((sum, row) => sum + (row.cost ?? 0n), 0n)).toBe(
       0n,
@@ -932,7 +931,7 @@ describe("order source retraction and revision", () => {
     expect(await w.state()).toEqual(settled);
   });
 
-  it("applies a bank-proven revision in either arrival order, keeping record identity", async () => {
+  it("applies a bank-proven revision after confirmation, keeping record identity", async () => {
     const forward = await world(35);
     await forward.mail("confirm", confirmation);
     const original = await forward.state();
@@ -1290,6 +1289,7 @@ describe("order source retraction and revision", () => {
       const w = await world(null);
       await open(w);
       const first = await w.state();
+      expect(booked(first)).toEqual(total([]));
       await open(w);
       await w.converge();
       expect(await w.state()).toEqual(first);

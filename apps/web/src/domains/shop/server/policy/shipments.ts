@@ -129,8 +129,9 @@ export function shopFulfillmentEstimate(raw: ShopRecord) {
           description:
             cappedDisplayText(fields.delivery_window_description, 4000) ??
             cappedDisplayText(fields.description, 4000) ??
-            cappedDisplayText(`Estimated delivery ${trimmedCandidate}`, 4000) ??
-            "Estimated delivery",
+            wellFormedShopText(
+              `Estimated delivery ${trimmedCandidate}`.slice(0, 4000),
+            ).trimEnd(),
         };
     }
   }

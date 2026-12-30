@@ -77,6 +77,10 @@ extension DeliveryActivityAttributes.ContentState {
     var visibleCount: Int {
         min(items.count, 3)
     }
+
+    var hiddenCount: Int {
+        max(0, totalCount - visibleCount)
+    }
 }
 
 struct DeliveryHeading: View {
@@ -98,7 +102,7 @@ struct DeliveryHeading: View {
 struct DeliveryOverflow: View {
     let state: DeliveryActivityAttributes.ContentState
     var body: some View {
-        let extra = state.totalCount - state.visibleCount
+        let extra = state.hiddenCount
         if extra > 0 {
             Text("+\(extra) more").font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }
@@ -114,7 +118,7 @@ struct DeliveryLockScreenView: View {
             HStack {
                 DeliveryHeading(state: state)
                 Spacer(minLength: 4)
-                if state.totalCount > state.visibleCount {
+                if state.hiddenCount > 0 {
                     DeliveryOverflow(state: state).fixedSize()
                 } else {
                     Text("Cubby").font(.caption).foregroundStyle(.secondary)
@@ -136,8 +140,8 @@ struct DeliveryDetails: View {
                 && visible.allSatisfy({ $0.trackingSuffix == nil || state.sharedPackageTitle != nil })
             {
                 HStack(spacing: 10) {
-                    ForEach(visible) { item in
-                        if item.id != visible.first?.id {
+                    ForEach(Array(visible.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 {
                             Divider().frame(height: 14)
                         }
                         link(item) {
@@ -146,9 +150,7 @@ struct DeliveryDetails: View {
                                 if let suffix = item.trackingSuffix {
                                     Text("Tracking •• \(suffix)").monospacedDigit()
                                         .accessibilityLabel("\(item.title) ending in \(suffix)")
-                                } else if state.sharedPackageTitle != nil,
-                                    let index = visible.firstIndex(of: item)
-                                {
+                                } else if state.sharedPackageTitle != nil {
                                     Text("Package \(index + 1)")
                                 } else {
                                     Text(item.title)

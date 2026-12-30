@@ -15,13 +15,11 @@ export interface UseAiProposalResult<T> {
   proposal: AiProposal<T> | null;
   isLoading: boolean;
   request: () => Promise<void>;
-  /** Returns the pending result and clears the proposal; null if there is none. */
-  accept: () => T | null;
   dismiss: () => void;
 }
 
 /**
- * The canonical "request → loading → proposal → accept/dismiss" state
+ * The canonical "request → loading → proposal → dismiss" state
  * machine behind every AI-suggestion surface.
  *
  * A proposal is tied to the `basisKey` it was requested against: a response
@@ -78,15 +76,9 @@ export function useAiProposal<T>({
     }
   }, [run, onError]);
 
-  const accept = useCallback((): T | null => {
-    if (!proposal) return null;
-    setProposal(null);
-    return proposal.result;
-  }, [proposal]);
-
   const dismiss = useCallback(() => {
     setProposal(null);
   }, []);
 
-  return { proposal, isLoading, request, accept, dismiss };
+  return { proposal, isLoading, request, dismiss };
 }

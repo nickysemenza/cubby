@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { plainDate } from "./base-entity";
+import { plotInputPlainDate, validatePlotDateOrder } from "./plot-primitives";
 import {
   ledgerPartyShortcode,
   outingShortcode,
@@ -36,8 +37,8 @@ export type PlotForgottenBucket = z.infer<typeof plotForgottenBucketSchema>;
 
 export const plotRankingsInputSchema = z
   .object({
-    dateFrom: plainDate,
-    dateTo: plainDate,
+    dateFrom: plotInputPlainDate,
+    dateTo: plotInputPlainDate,
     /** Household member whose personal ranking is read; defaults to the signed-in member. */
     member: ledgerPartyShortcode.optional(),
     /** Ranking scope for evolution and method comparison; food reports always use `recipes`. */
@@ -55,13 +56,7 @@ export const plotRankingsInputSchema = z
     minComparisonsPerMember: z.number().int().min(1).max(20).default(2),
   })
   .superRefine((input, ctx) => {
-    if (input.dateFrom > input.dateTo) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["dateTo"],
-        message: "dateTo must be on or after dateFrom",
-      });
-    }
+    validatePlotDateOrder(input, ctx);
   });
 export type PlotRankingsInput = z.infer<typeof plotRankingsInputSchema>;
 

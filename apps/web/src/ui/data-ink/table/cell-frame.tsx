@@ -210,7 +210,8 @@ const FloatingRail = createContext<HTMLElement | null | undefined>(undefined);
 
 /**
  * Icon-only rail control: 16px square with a 10px glyph, always visible,
- * quiet until hovered. Coarse pointers keep the 44px touch floor.
+ * quiet until hovered. Callers/surfaces (Button mobileSize or record-page.css)
+ * supply the coarse-pointer 44px touch target.
  */
 export const CELL_RAIL_BUTTON_CLASS =
   "size-4 shrink-0 [&_svg]:size-2.5 rounded-sm text-muted-foreground/70 hover:bg-muted hover:text-foreground focus-visible:text-foreground";

@@ -114,19 +114,18 @@ export async function stageRelease(
   db.pragma("synchronous = OFF");
   db.pragma("cache_size = -262144");
   db.exec(SCHEMA);
-  const csv = (name: string) => path.join(csvDir, name);
-  const step = async (name: string, run: () => Promise<number>) => {
+  const step = async (name: string, run: (file: string) => Promise<number>) => {
     const started = Date.now();
-    const count = await run();
+    const count = await run(path.join(csvDir, name));
     log(
       `${name}: ${count} rows in ${((Date.now() - started) / 1000).toFixed(1)}s`,
     );
   };
 
-  await step("nutrient.csv", () =>
+  await step("nutrient.csv", (file) =>
     load(
       db,
-      csv("nutrient.csv"),
+      file,
       ["id", "name", "unit_name", "nutrient_nbr"],
       "INSERT OR IGNORE INTO nutrient VALUES (?, ?, ?, ?)",
       (row) => {
@@ -138,10 +137,10 @@ export async function stageRelease(
     ),
   );
 
-  await step("food.csv", () =>
+  await step("food.csv", (file) =>
     load(
       db,
-      csv("food.csv"),
+      file,
       ["fdc_id", "data_type", "description", "publication_date"],
       "INSERT OR IGNORE INTO food VALUES (?, ?, ?, ?)",
       (row) => {
@@ -157,10 +156,10 @@ export async function stageRelease(
     ),
   );
 
-  await step("branded_food.csv", () =>
+  await step("branded_food.csv", (file) =>
     load(
       db,
-      csv("branded_food.csv"),
+      file,
       [
         "fdc_id",
         "gtin_upc",
@@ -193,10 +192,10 @@ export async function stageRelease(
     ),
   );
 
-  await step("sr_legacy_food.csv", () =>
+  await step("sr_legacy_food.csv", (file) =>
     load(
       db,
-      csv("sr_legacy_food.csv"),
+      file,
       ["fdc_id", "NDB_number"],
       "INSERT OR IGNORE INTO legacy VALUES (?, ?)",
       (row) => {
@@ -228,10 +227,10 @@ export async function stageRelease(
   );
   log(`superseded branded revisions: ${superseded.size}`);
 
-  await step("food_nutrient.csv", () =>
+  await step("food_nutrient.csv", (file) =>
     load(
       db,
-      csv("food_nutrient.csv"),
+      file,
       ["id", "fdc_id", "nutrient_id", "amount"],
       "INSERT OR IGNORE INTO food_nutrient VALUES (?, ?, ?, ?)",
       (row) => {
@@ -246,10 +245,10 @@ export async function stageRelease(
     ),
   );
 
-  await step("food_portion.csv", () =>
+  await step("food_portion.csv", (file) =>
     load(
       db,
-      csv("food_portion.csv"),
+      file,
       ["id", "fdc_id", "amount", "modifier", "gram_weight"],
       "INSERT OR IGNORE INTO food_portion VALUES (?, ?, ?, ?, ?)",
       (row) => {

@@ -15,6 +15,7 @@ import {
   manifestKey,
   releaseShardLine,
   shardKey,
+  usdaReleaseObjectName,
   type ReleaseManifest,
   type ReleaseShardLine,
 } from "../../release";
@@ -23,7 +24,6 @@ import {
   MAX_SHARD_ATTEMPTS,
   UsdaReleaseStore,
 } from "../repo/store";
-import { usdaReleaseObjectName } from "../service/client";
 import type { UsdaReleaseRpc } from "./rpc";
 
 // Synthetic foods only. Each test seeds its own release id so the shared R2

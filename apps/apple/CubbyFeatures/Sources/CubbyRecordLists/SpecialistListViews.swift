@@ -100,7 +100,11 @@ package struct ProductCatalogListSlotView: View {
     private var hasOtherFilters: Bool {
         for (key, values) in filters.values where !values.isEmpty {
             if key == "categoryFilter" {
-                if values.contains(where: { Self.categorySentinels.contains($0) }) { return true }
+                if filterSingleCategoryID == nil
+                    || values.contains(where: { Self.categorySentinels.contains($0) })
+                {
+                    return true
+                }
                 continue
             }
             if key == "includeSubProductCategories" { continue }
@@ -296,15 +300,17 @@ struct LocationGalleryListView: View {
     }
 
     private func list(_ lines: [Line]) -> some View {
-        List {
+        let types = Array(Set(lines.compactMap { locationType($0.node) })).sorted()
+        let selected = types.contains(type) ? type : "all"
+        return List {
             Picker("Type", selection: $type) {
                 Text("All").tag("all")
-                ForEach(Array(Set(lines.compactMap { locationType($0.node) })).sorted(), id: \.self) {
+                ForEach(types, id: \.self) {
                     Text($0.capitalized).tag($0)
                 }
             }
             ForEach(
-                lines.filter { type == "all" || locationType($0.node) == type }, id: \.node.id
+                lines.filter { selected == "all" || locationType($0.node) == selected }, id: \.node.id
             ) { line in
                 let node = line.node
                 NavigationLink(value: Route.entityDetail(.location, id: node.id.rawValue)) {
@@ -317,7 +323,7 @@ struct LocationGalleryListView: View {
                             // The fact reads only `dataQuality`; encoding the whole node would re-encode its
                             // subtree and inventory once per row.
                             EntityQualityFact(
-                                key: .location, id: node.id.rawValue,
+                                key: .location,
                                 raw: .object([
                                     "fields": .object(["dataQuality": wire(node.fields.dataQuality)])
                                 ]))
@@ -325,12 +331,15 @@ struct LocationGalleryListView: View {
                         }
                     }
                     .padding(
-                        .leading, type == "all" && filters.isEmpty ? CGFloat(line.depth) * indent : 0)
+                        .leading, selected == "all" && filters.isEmpty ? CGFloat(line.depth) * indent : 0)
                 }
                 .navigationLinkIndicatorVisibility(.hidden)
                 .recordListRowInsets()
             }
         }
         .recordListStyle()
+        .onChange(of: types, initial: true) {
+            if !types.contains(type) { type = "all" }
+        }
     }
 }

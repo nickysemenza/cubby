@@ -42,7 +42,7 @@ function PhoneActionBar({
   cancelLabel,
   busy,
   submitLabel,
-  hasForm,
+  destructive,
   submitProps,
 }: {
   title: ReactNode;
@@ -50,7 +50,7 @@ function PhoneActionBar({
   cancelLabel?: string;
   busy: boolean;
   submitLabel?: string;
-  hasForm: boolean;
+  destructive: boolean;
   submitProps: {
     form: string | undefined;
     onClick: (() => void) | undefined;
@@ -71,9 +71,12 @@ function PhoneActionBar({
         {title}
       </DialogTitle>
       <button
-        type={hasForm ? "submit" : "button"}
+        type={submitProps.form ? "submit" : "button"}
         {...submitProps}
-        className="min-h-11 max-w-[35%] min-w-11 text-sm font-semibold break-words text-primary disabled:opacity-50"
+        className={cn(
+          "min-h-11 max-w-[35%] min-w-11 text-sm font-semibold break-words disabled:opacity-50",
+          destructive ? "text-destructive" : "text-primary",
+        )}
       >
         {submitLabel}
       </button>
@@ -207,7 +210,7 @@ export function Overlay({
             cancelLabel={cancelLabel}
             busy={busy}
             submitLabel={submitLabel}
-            hasForm={Boolean(primary.form)}
+            destructive={primary.variant === "destructive"}
             submitProps={submitProps}
           />
         ) : (

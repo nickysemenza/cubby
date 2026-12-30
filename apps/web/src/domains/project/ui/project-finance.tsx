@@ -6,12 +6,10 @@ import { ExpenseTimeline } from "~/domains/expense/ui/expense-timeline";
 export function ProjectFinance({
   data,
   id,
-  linked = false,
   residence = false,
 }: {
   data: ExpenseAnalyticsOut;
   id: ProjectShortcode;
-  linked?: boolean;
   residence?: boolean;
 }) {
   return (
@@ -26,7 +24,7 @@ export function ProjectFinance({
             data.summary.unpricedCount +
             "."}
       </p>
-      <ExpenseTimeline data={data} projectId={id} linked={linked} />
+      <ExpenseTimeline data={data} projectId={id} linked />
     </div>
   );
 }

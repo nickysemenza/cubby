@@ -32,8 +32,6 @@ type CarriedField = (typeof CARRIED_FIELDS)[number];
 const titleOf = (line: Line) =>
   line.title.trim().replace(/\s+/gu, " ").toLowerCase();
 
-const centsOf = (line: Line) => line.amountMinor;
-
 type Pair = {
   from: Line;
   to: Line;
@@ -136,7 +134,7 @@ export function pairLines(duplicate: Line[], survivor: Line[]) {
     return { error: "The two Purchases hold different numbers of lines." };
   const groups = new Map<string, { from: Line[]; to: Line[] }>();
   const group = (line: Line) => {
-    const key = String(centsOf(line));
+    const key = String(line.amountMinor);
     const found = groups.get(key) ?? { from: [], to: [] };
     groups.set(key, found);
     return found;
@@ -180,11 +178,8 @@ export function pairLines(duplicate: Line[], survivor: Line[]) {
     };
     search(0, 0);
     const found = state.best;
-    if (!found)
-      return {
-        error:
-          state.firstError ?? "The duplicate lines do not match the survivor.",
-      };
+    // Equal-size groups can lack a complete assignment only after a rejected pair.
+    if (!found) return { error: state.firstError! };
     if (state.tied)
       return {
         error: `Lines of one amount ("${from[0]!.title}") pair equally well more than one way; converge them by review.`,

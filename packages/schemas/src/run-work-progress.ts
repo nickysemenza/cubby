@@ -22,7 +22,7 @@ export type RunWorkItems = z.infer<typeof runWorkItems>;
 
 export const runWorkSample = runWorkItems.extend({
   sampledAt: z.iso.datetime(),
-  ratePerSecond: z.number().finite().positive().nullable(),
+  ratePerSecond: z.number().positive().nullable(),
   finished: z.boolean(),
   /** Consecutive progress intervals include time queued between pages. */
   intervals: z
@@ -71,7 +71,13 @@ export function activeWorkIntervals(sample: Pick<RunWorkSample, "intervals">) {
 
 /** An observed range, not a statistical confidence interval or completion promise. */
 export function runWorkEstimate(sample: RunWorkSample) {
-  const intervals = activeWorkIntervals(sample);
+  return estimateFromIntervals(sample, activeWorkIntervals(sample));
+}
+
+function estimateFromIntervals(
+  sample: RunWorkSample,
+  intervals: ReturnType<typeof activeWorkIntervals>,
+) {
   if (
     intervals.length < 3 ||
     sample.total === null ||
@@ -84,7 +90,7 @@ export function runWorkEstimate(sample: RunWorkSample) {
   );
   const fastest = Math.min(...secondsPerItem);
   const slowest = Math.max(...secondsPerItem);
-  const left = Math.max(0, sample.total - sample.processed);
+  const left = sample.total - sample.processed;
   return {
     lowerSeconds: left * fastest * 0.8,
     upperSeconds: left * slowest * 1.25,
@@ -179,7 +185,7 @@ export function readRunWorkPhase(
   const state =
     status === "failed" || status === "dispatch_failed"
       ? "failed"
-      : sample.finished || status === "completed"
+      : sample.finished
         ? sample.failures
           ? "failed"
           : "completed"
@@ -190,16 +196,20 @@ export function readRunWorkPhase(
               sample.activity === "retry"
             ? "waiting"
             : "running";
-  const estimate = runWorkEstimate(sample);
   const intervals = activeWorkIntervals(sample);
-  const items = intervals.reduce((sum, i) => sum + i.processed, 0);
-  const ms = intervals.reduce((sum, i) => sum + i.elapsedMs, 0);
-  const etaSeconds =
+  const estimate = estimateFromIntervals(sample, intervals);
+  let etaSeconds = null;
+  if (
     estimate &&
     sample.total !== null &&
     (hold || (!stale && state === "running"))
-      ? Math.ceil(((sample.total - sample.processed) * ms) / (1000 * items))
-      : null;
+  ) {
+    const items = intervals.reduce((sum, i) => sum + i.processed, 0);
+    const ms = intervals.reduce((sum, i) => sum + i.elapsedMs, 0);
+    etaSeconds = Math.ceil(
+      ((sample.total - sample.processed) * ms) / (1000 * items),
+    );
+  }
   return {
     ...sample,
     state,

@@ -8,7 +8,6 @@ import {
 import {
   rawIngredientDetail,
   rawIngredientWithRecipesAndProduct,
-  type RawIngredientWithRecipesAndProduct as IngredientWithRecipesAndProductOut,
 } from "@cubby/schemas/ingredient-raw-read";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -149,11 +148,7 @@ const ingredientCrud = createEntityCrud({
   toUpdate: (data: IngredientPreparedUpdate) => data,
 });
 
-export const readIngredientById = (
-  db: Database | DrizzleTransaction,
-  id: IngredientId,
-): Promise<IngredientWithRecipesAndProductOut> =>
-  ingredientCrud.getByID(db, id);
+export const readIngredientById = ingredientCrud.getByID;
 
 /** One live Ingredient's record read, with its products' USDA foods. */
 export const readIngredientDetail = createEntityReader({
@@ -292,7 +287,7 @@ export const findOrCreateIngredient = async (
   const run = async (tx: Database) => {
     const findOrCreate = (lookupAliases: string[]) =>
       findOrCreateWithShortcode(tx, "ingredient", {
-        where: buildIngredientWhere(true, name, lookupAliases),
+        where: buildIngredientWhere(name, lookupAliases),
         lock: true,
         values: () => ({ name, aliases }),
       });
@@ -370,7 +365,7 @@ const appendIngredientAliasInTransaction = async (
     .for("update");
 
   if (!target) return false;
-  if (!isSafeIngredientAlias(trimmed, target.name)) return false;
+  if (areIncompatibleIngredientForms(trimmed, target.name)) return false;
   if (
     target.name.trim().toLowerCase() === trimmedLower ||
     target.aliases.some(
@@ -383,9 +378,7 @@ const appendIngredientAliasInTransaction = async (
   const [collision] = await unwrapDb(db)
     .select({ id: ingredient.id })
     .from(ingredient)
-    .where(
-      and(buildIngredientWhere(true, trimmed), ne(ingredient.id, ingredientId)),
-    )
+    .where(and(buildIngredientWhere(trimmed), ne(ingredient.id, ingredientId)))
     .limit(1);
 
   if (collision) return false;

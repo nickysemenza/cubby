@@ -62,16 +62,26 @@ export const RunTraceSection: DetailSlotComponent<"run"> = ({
     return <LoadingLine label="Loading agent trace…" />;
   }
 
+  const runLoadError = !data.run ? data.runQuery.error : null;
+  const traceError = data.agentSnapshot.error ?? data.history.error;
+  const loadError = runLoadError ?? traceError;
   const hasTranscript = data.messages.length > 0 || data.settlements.length > 0;
 
   return (
     <RunAnchorPrefix value={prefix}>
       <Stack gap="sm">
-        {data.agentSnapshot.error || data.history.error ? (
+        {loadError ? (
           <ActionFailureNotice
-            title="Couldn't load the agent trace"
-            error={data.agentSnapshot.error ?? data.history.error!}
-            onRetry={() => data.refreshConversation()}
+            title={
+              runLoadError
+                ? "Couldn't load the run"
+                : "Couldn't load the agent trace"
+            }
+            error={loadError}
+            onRetry={() => {
+              if (runLoadError) void data.runQuery.refetch();
+              if (traceError) data.refreshConversation();
+            }}
           />
         ) : null}
 
@@ -113,7 +123,7 @@ export const RunTraceSection: DetailSlotComponent<"run"> = ({
               filter={filter}
             />
           </>
-        ) : data.agentSnapshot.error || data.history.error ? null : (
+        ) : loadError ? null : (
           <p className="text-sm text-muted-foreground">
             No agent activity was recorded for this run.
           </p>

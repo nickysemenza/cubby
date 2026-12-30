@@ -11,9 +11,11 @@ import {
   it,
   vi,
 } from "vite-plus/test";
+import { z } from "zod";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 
 import {
   emptyFinancialTransactionForm,
@@ -42,20 +44,18 @@ const OLD_VENDOR = testShortcode("vendor", "old-suggestion");
 const NEW_VENDOR = testShortcode("vendor", "new-suggestion");
 
 let harness: ReturnType<typeof createBrowserTestHarness>;
+let restoreDispatch: (() => void) | undefined;
 
 beforeEach(() => {
   harness = createBrowserTestHarness({ clock: { now: 0 } });
 });
 
 afterEach(() => {
+  restoreDispatch?.();
   harness.dispose();
 });
 
-function TestForm({
-  loadVendorInference,
-}: {
-  loadVendorInference: (merchant: string) => Promise<MerchantVendorInference>;
-}) {
+function TestForm() {
   const form = useForm<FinancialTransactionFormValues>({
     defaultValues: {
       ...emptyFinancialTransactionForm,
@@ -70,10 +70,7 @@ function TestForm({
   });
   return (
     <>
-      <FinancialTransactionFormFields
-        form={form}
-        loadVendorInference={loadVendorInference}
-      />
+      <FinancialTransactionFormFields form={form} />
       <output data-testid="selected-purchase">{selectedPurchase}</output>
     </>
   );
@@ -86,7 +83,35 @@ describe("Financial Transaction Vendor suggestions", () => {
         ? suggestion(NEW_VENDOR, "New Supply")
         : suggestion(OLD_VENDOR, "Old Supply"),
     );
-    render(<TestForm loadVendorInference={loadVendorInference} />, {
+    const purchaseRequests: unknown[] = [];
+    restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "financialTransaction.vendorInference") {
+        const { merchant } = z.object({ merchant: z.string() }).parse(input);
+        return { ok: true, data: await loadVendorInference(merchant) };
+      }
+      if (operation === "entity.list") {
+        const request = z
+          .object({ entity: z.string(), filters: z.unknown().optional() })
+          .parse(input);
+        if (request.entity === "purchase")
+          purchaseRequests.push(request.filters);
+        return {
+          ok: true,
+          data: {
+            items: [],
+            selectedFields: [],
+            meta: {
+              hasNextPage: false,
+              totalCount: 0,
+              pageIndex: 0,
+              pageSize: 20,
+            },
+          },
+        };
+      }
+      throw new Error(`Unexpected operation ${operation}`);
+    });
+    render(<TestForm />, {
       wrapper: harness.wrapper,
     });
 
@@ -122,6 +147,15 @@ describe("Financial Transaction Vendor suggestions", () => {
       await harness.clock!.advanceBy(1);
     });
     expect(screen.getByText("New Supply")).toBeInTheDocument();
+    const picker = screen.getByRole("combobox", { name: "Purchase" });
+    fireEvent.focus(picker);
+    fireEvent.keyDown(picker, { key: "ArrowDown" });
+    await act(async () => {
+      await harness.clock!.advanceBy(350);
+    });
+    expect(purchaseRequests).toContainEqual(
+      expect.objectContaining({ vendorId: NEW_VENDOR }),
+    );
     expect(screen.getByTestId("selected-purchase")).toHaveTextContent(
       "PUR-2345",
     );

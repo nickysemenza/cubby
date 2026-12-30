@@ -6,6 +6,7 @@ import {
   ACTIVE_RUN_STATUSES,
   AGENT_OBSERVATION_HEADER,
 } from "@cubby/schemas/values/client-constants";
+import * as Sentry from "@sentry/tanstackstart-react";
 import { z } from "zod";
 
 import {
@@ -49,18 +50,16 @@ async function loadMemberAgentRunScope(input: {
 }) {
   const scope = await findRunScopeByShortcode(input.context.db, input.publicId);
   if (!scope) return null;
-  const ownsHistory =
-    input.readOnly &&
-    scope.public.purpose === "agent_work" &&
+  const ownsRun =
     scope.actorUserId === input.context.auth.userId &&
     scope.ledgerPartyId === input.party.id;
+  const ownsHistory =
+    input.readOnly && scope.public.purpose === "agent_work" && ownsRun;
   // Strict actor + party ownership for `purchase_repair` conversations (UI
   // SSE/history/abort), keeping `delegatedRunHolds` (and MCP delegation)
   // excluded for `purchase_repair`.
   const ownsPurchaseRepair =
-    scope.public.purpose === "purchase_repair" &&
-    scope.actorUserId === input.context.auth.userId &&
-    scope.ledgerPartyId === input.party.id;
+    scope.public.purpose === "purchase_repair" && ownsRun;
   return ownsHistory ||
     ownsPurchaseRepair ||
     delegatedRunHolds(scope, input.context.auth.userId, input.party)
@@ -100,29 +99,6 @@ export async function readPurchaseAgentConversation(input: {
   return parsed;
 }
 
-/**
- * Stop a Run and its live agent, in this order: the caller proved it holds the
- * agent, the Run is cancelled (which records the event), the coordinator is told.
- * An agent that is not loaded keeps the abort for its next page
- * (`agent-host.ts`), so telling it can succeed after the Run has ended.
- */
-async function abortAgent(input: {
-  scope: NonNullable<Awaited<ReturnType<typeof loadMemberAgentRunScope>>>;
-  publicId: string;
-  context: AuthenticatedRequestContext;
-  cancel: () => Promise<unknown>;
-  request: Request;
-}): Promise<Response | null> {
-  await input.cancel();
-  const agents = getPurchaseImportRunAgentNamespace();
-  if (!agents) return null;
-  const response = await runCoordinator(
-    agents,
-    input.scope.public.agentId,
-  ).fetch(input.request);
-  return response;
-}
-
 const AGENT_UNAVAILABLE = "Purchase Agent conversation service is unavailable";
 
 /** `run.command` abort_agent. `cancel` checks the command and ends the Run. */
@@ -134,13 +110,16 @@ export async function abortPurchaseAgent(input: {
 }) {
   const scope = await loadMemberAgentRunScope(input);
   if (!scope) throw createAppError("RUN_CONTROL_REFUSED", FOREIGN_RUN);
-  const response = await abortAgent({
-    ...input,
-    scope,
-    request: new Request("https://purchase-agent.internal/abort", {
-      method: "POST",
-    }),
-  });
+  // Record cancellation first. The coordinator keeps the abort even when its agent is unloaded.
+  await input.cancel();
+  const agents = getPurchaseImportRunAgentNamespace();
+  const response = agents
+    ? await runCoordinator(agents, scope.public.agentId).fetch(
+        new Request("https://purchase-agent.internal/abort", {
+          method: "POST",
+        }),
+      )
+    : null;
   if (!response?.ok)
     throw new Error(
       `The Run was stopped, but its agent did not answer: ${response ? await response.text() : AGENT_UNAVAILABLE}`,
@@ -150,7 +129,6 @@ export async function abortPurchaseAgent(input: {
 export function purchaseAgentRequestIsWritable(input: {
   method: string;
   status: string;
-  suffix: string;
 }) {
   return (
     input.method === "GET" ||
@@ -196,7 +174,6 @@ export async function proxyPurchaseAgentRequest(input: {
     !purchaseAgentRequestIsWritable({
       method: input.request.method,
       status: scope.public.status,
-      suffix,
     })
   ) {
     return Response.json(
@@ -267,10 +244,7 @@ export function createPurchaseAgentRequest(
   return new Request(internal, {
     method: read ? "GET" : request.method,
     headers,
-    body:
-      request.method === "GET" || request.method === "HEAD"
-        ? undefined
-        : request.body,
+    body: read ? undefined : request.body,
     redirect: "manual",
     signal: request.signal,
   });
@@ -315,6 +289,13 @@ async function applyBrowserRepairOverlayToValue(
   };
 }
 
+function redactedResponseHeaders(response: Response) {
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.delete("set-cookie");
+  return headers;
+}
+
 async function redactJsonAgentResponse(
   response: Response,
   overlay?: BrowserRepairOverlayContext,
@@ -324,20 +305,33 @@ async function redactJsonAgentResponse(
     return redactAgentEventStream(response, overlay);
   }
   if (!contentType.includes("application/json")) return response;
-  const body = await response.json().catch(() => null);
-  const parsed = z.json().safeParse(body);
-  if (!parsed.success) return response;
-  const headers = new Headers(response.headers);
-  headers.delete("content-length");
-  headers.delete("set-cookie");
+  if ([204, 205, 304].includes(response.status)) {
+    return new Response(null, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: redactedResponseHeaders(response),
+    });
+  }
+  let value: AgentJsonValue;
+  try {
+    value = z.json().parse(await response.json());
+  } catch {
+    return Response.json(
+      { error: "Purchase Agent returned an invalid JSON response" },
+      {
+        status: response.ok ? 502 : response.status,
+        headers: { "cache-control": "private, no-store" },
+      },
+    );
+  }
   const redactedValue = await applyBrowserRepairOverlayToValue(
-    redactAgentValue(parsed.data),
+    redactAgentValue(value),
     overlay,
   );
   return Response.json(redactedValue, {
     status: response.status,
     statusText: response.statusText,
-    headers,
+    headers: redactedResponseHeaders(response),
   });
 }
 
@@ -345,20 +339,19 @@ async function overlayAgentEventLine(
   line: string,
   overlay: BrowserRepairOverlayContext | undefined,
 ): Promise<string> {
-  const redacted = redactAgentEventLine(line);
-  if (!overlay || !redacted.startsWith("data:")) return redacted;
-  const prefix = redacted.startsWith("data: ") ? "data: " : "data:";
-  const raw = redacted.slice(prefix.length);
-  if (!raw || raw === "[DONE]" || !raw.includes('"browserState"')) {
-    return redacted;
+  const event = readRedactedAgentEvent(line);
+  if (!event) return line;
+  let value = event.value;
+  if (overlay) {
+    try {
+      value = await applyBrowserRepairOverlayToValue(value, overlay);
+    } catch (error) {
+      Sentry.captureException(error, {
+        tags: { operation: "purchase-agent-browser-overlay" },
+      });
+    }
   }
-  try {
-    const parsed = z.json().parse(JSON.parse(raw));
-    const overlaid = await applyBrowserRepairOverlayToValue(parsed, overlay);
-    return `${prefix}${JSON.stringify(overlaid)}`;
-  } catch {
-    return redacted;
-  }
+  return `${event.prefix}${JSON.stringify(value)}`;
 }
 
 function redactAgentEventStream(
@@ -389,26 +382,27 @@ function redactAgentEventStream(
       },
     }),
   );
-  const headers = new Headers(response.headers);
-  headers.delete("content-length");
-  headers.delete("set-cookie");
   return new Response(stream, {
     status: response.status,
     statusText: response.statusText,
-    headers,
+    headers: redactedResponseHeaders(response),
   });
 }
 
-export function redactAgentEventLine(line: string) {
-  if (!line.startsWith("data:")) return line;
+function readRedactedAgentEvent(line: string) {
+  if (!line.startsWith("data:")) return null;
   const prefix = line.startsWith("data: ") ? "data: " : "data:";
   const raw = line.slice(prefix.length);
-  if (!raw || raw === "[DONE]") return line;
+  if (!raw || raw === "[DONE]") return null;
   try {
-    return `${prefix}${JSON.stringify(redactAgentValue(z.json().parse(JSON.parse(raw))))}`;
+    return { prefix, value: redactAgentValue(z.json().parse(JSON.parse(raw))) };
   } catch {
-    // Streaming protocol sentinels and partial/non-JSON event data contain no
-    // structured tool payload to redact. Never rewrite their wire format.
-    return line;
+    // Leave protocol sentinels and non-JSON data in their original wire format.
+    return null;
   }
+}
+
+export function redactAgentEventLine(line: string) {
+  const event = readRedactedAgentEvent(line);
+  return event ? `${event.prefix}${JSON.stringify(event.value)}` : line;
 }

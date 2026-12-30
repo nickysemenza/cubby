@@ -348,7 +348,7 @@ public enum CalendarLayout {
             need.fixed + Double(min(need.lanes, lanes)) * lanePitch
         }
         func total(_ lanes: Int) -> Double { needs.reduce(0) { $0 + heightAt($1, lanes) } }
-        var cap = needs.reduce(0) { max($0, $1.lanes) }
+        var cap = needs.reduce(minLanes) { max($0, $1.lanes) }
         while cap > minLanes && total(cap) > height { cap -= 1 }
         let spare = needs.isEmpty ? 0 : max(0, height - total(cap)) / Double(needs.count)
         return FittedRows(cap: cap, heights: needs.map { heightAt($0, cap) + spare })

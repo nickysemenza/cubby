@@ -56,10 +56,8 @@ export class ParcelTrackingProvider implements TrackingProvider {
       carrierCode: input.carrierCode,
       description: input.description,
       entity: { type: "shipment", id: input.shipmentShortcode },
-      ...(input.connectionGeneration !== undefined && {
-        connectionGeneration: input.connectionGeneration,
-      }),
-      ...(input.rejectIfCapPaused && { rejectIfCapPaused: true }),
+      connectionGeneration: input.connectionGeneration,
+      rejectIfCapPaused: input.rejectIfCapPaused,
     });
   }
 }

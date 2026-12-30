@@ -299,7 +299,6 @@ export type PurchaseDuplicateCandidate = {
   vendorName: string | null;
   purchaserOverrideId: string | null;
   allocationCount: number;
-  expenseCount: number;
   /** True when the Purchase is a single un-edited, un-projected `allocation` bank lump. */
   isReplaceableBankLump: boolean;
   /** True when the Purchase has at least one `item_line` Expense. */
@@ -402,8 +401,6 @@ export function findDuplicatePurchaseCandidates(input: {
         (candidate) =>
           candidate.id !== unallocated.id &&
           candidate.statedTotalMinor === unallocated.statedTotalMinor &&
-          Math.abs(plainDateDaysBetween(candidate.date!, unallocated.date!)) <=
-            PURCHASE_WINDOW_DAYS &&
           arePurchasersCompatible(
             candidate.purchaserOverrideId,
             unallocated.purchaserOverrideId,
@@ -414,10 +411,14 @@ export function findDuplicatePurchaseCandidates(input: {
       )
       .map((candidate) => ({
         candidate,
-        strength: purchaseMatchStrength(candidate, unallocated),
         distance: Math.abs(
           plainDateDaysBetween(candidate.date!, unallocated.date!),
         ),
+      }))
+      .filter(({ distance }) => distance <= PURCHASE_WINDOW_DAYS)
+      .map((match) => ({
+        ...match,
+        strength: purchaseMatchStrength(match.candidate, unallocated),
       }))
       .filter(({ strength }) => strength > 0)
       .sort(
@@ -462,7 +463,6 @@ export function findDuplicatePurchaseCandidates(input: {
         // An id that normalizes to nothing is unreadable, not absent.
         best.candidate.orderId === null &&
         unallocated.hasItemizedLines &&
-        !unallocated.isReplaceableBankLump &&
         unallocated.itemizedVendorSumMinor === best.candidate.statedTotalMinor
       ) {
         // The order's settlement review asks about this charge.
@@ -511,12 +511,8 @@ type RefundChargeDescriptor = {
 export type RefundPurchaseCandidate = {
   purchaseId: string;
   purchaseShortcode: string;
-  /** Accounts that carry posted charge legs on this Purchase (informational). */
-  accountIds: readonly string[];
   /** Distinct posted/transaction dates of eligible positive charge legs on this Purchase. */
   chargeDates: readonly string[];
-  /** Total posted positive charge allocations across all legs/accounts (minor units). */
-  chargeAmountMinor: bigint;
   /** Remaining un-refunded posted charge capacity on this Purchase (minor units). */
   remainingChargeMinor: bigint;
   vendorName: string | null;
@@ -556,7 +552,6 @@ function refundMatchesPurchaseMerchant(
  */
 export function matchRefundToPurchase(
   refund: {
-    accountId?: string;
     /** Negative minor units (inflow). */
     amountMinor: bigint;
     date: string;

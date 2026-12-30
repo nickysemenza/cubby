@@ -100,10 +100,24 @@ export type ExpenseJointAllocationRow = ExpenseProjectAllocationRow & {
   costType: CostType;
 };
 
-type RawAllocationRow<T> = Omit<T, "sourceCents" | "attributedCents"> & {
+type RawCents = {
   sourceCents: string | number | null;
   attributedCents: string | number | null;
 };
+
+export type RawAllocationRow<T> = Omit<T, keyof RawCents> & RawCents;
+
+export function decodeAllocationCents<Row extends RawCents>({
+  sourceCents,
+  attributedCents,
+  ...row
+}: Row) {
+  return {
+    ...row,
+    sourceCents: sourceCents === null ? null : BigInt(sourceCents),
+    attributedCents: attributedCents === null ? null : BigInt(attributedCents),
+  };
+}
 
 /**
  * Round shared adjustments once per principal line, before grouping dimensions.
@@ -346,10 +360,9 @@ export const expenseJointAllocationSql = (
     WHERE ${notDeleted("e")} AND e."lineKind" NOT IN (${expenseLineKindSchema.enum.principal}, ${expenseLineKindSchema.enum.unclassified})
       ${expenseIds ? sql`AND e."id" IN (SELECT "id" FROM selected_expense)` : sql``}
   ), adjustment_floor AS (
-    SELECT *, CASE WHEN source_cents IS NULL THEN NULL ELSE
-      floor(abs(source_cents)::numeric * weight::numeric / total_weight)::bigint END AS base_cents,
-      CASE WHEN source_cents IS NULL THEN NULL ELSE
-        mod(abs(source_cents)::numeric * weight::numeric, total_weight) END AS fractional_rank
+    SELECT *,
+      floor(abs(source_cents)::numeric * weight::numeric / total_weight)::bigint AS base_cents,
+      mod(abs(source_cents)::numeric * weight::numeric, total_weight) AS fractional_rank
     FROM adjustment_seed
   ), adjustment_ranked AS (
     SELECT *, sum(base_cents) OVER (PARTITION BY "expenseId") AS assigned_cents,
@@ -511,10 +524,4 @@ export type ExpenseJointAllocationRawRow =
 /** Rows of `expenseJointAllocationSql`, as selected or as `to_jsonb` of one. */
 export const parseExpenseJointAllocationRows = (
   rows: readonly ExpenseJointAllocationRawRow[],
-): ExpenseJointAllocationRow[] =>
-  rows.map((row) => ({
-    ...row,
-    sourceCents: row.sourceCents === null ? null : BigInt(row.sourceCents),
-    attributedCents:
-      row.attributedCents === null ? null : BigInt(row.attributedCents),
-  }));
+): ExpenseJointAllocationRow[] => rows.map(decodeAllocationCents);

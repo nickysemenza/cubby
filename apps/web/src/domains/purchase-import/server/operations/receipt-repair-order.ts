@@ -135,10 +135,9 @@ export function assertReceiptRepairOrder(
     throw receiptRepairRefused(
       "This repair requires the complete, priced original of its one verified order.",
     );
-  assertReceiptRepairIdentity(repair, extracted.orderId);
+  const number = assertReceiptRepairIdentity(repair, extracted.orderId);
   const text = [mail.subject, body].filter(Boolean).join("\n");
   if (!repair.orderKey) {
-    const number = normalizeOrderKey(extracted.orderId ?? "");
     const keys = extractMailKeys({
       sender: mail.sender,
       subject: mail.subject,
@@ -189,6 +188,7 @@ export function assertReceiptRepairIdentity(
     throw receiptRepairRefused(
       "This receipt was marked distinct from another Purchase, which this repair cannot undo.",
     );
+  return number;
 }
 
 /** Checked at prepare and again at commit: a reversal can arrive in between. */
@@ -447,14 +447,14 @@ export async function numberlessReceiptPurchase(
       key: lineKey(title, amount === null ? null : moneyToMinor(amount)),
       quantity: quantity ?? 1,
     }));
-  const matches = lines.map(({ title, amount, quantity }) =>
-    printed.flatMap((line, index) =>
-      line.key === lineKey(title, amount) &&
-      (quantity === null || quantity === line.quantity)
+  const matches = lines.map(({ title, amount, quantity }) => {
+    const key = lineKey(title, amount);
+    return printed.flatMap((line, index) =>
+      line.key === key && (quantity === null || quantity === line.quantity)
         ? [index]
         : [],
-    ),
-  );
+    );
+  });
   if (lines.length !== printed.length || !completeAssignment(matches))
     throw ambiguous();
   return code;

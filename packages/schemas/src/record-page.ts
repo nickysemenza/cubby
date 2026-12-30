@@ -43,15 +43,6 @@ export type FigureOutputKey =
   | `chart:${string}`
   | `report:${string}`;
 
-export const isFigureOutputKey = (
-  output: OutputKey,
-): output is FigureOutputKey =>
-  output.startsWith("field:") ||
-  output.startsWith("relation:") ||
-  output.startsWith("records:") ||
-  output.startsWith("chart:") ||
-  output.startsWith("report:");
-
 export type OutputKey =
   | FigureOutputKey
   | `view:${string}`

@@ -47,7 +47,6 @@ export function ExternalIdKindSuggestion<TFieldValues extends FieldValues>({
   const source = basisValueOf(watched[1]);
   const identifier = basisValueOf(watched[2]);
   const url = basisValueOf(watched[3]);
-  // `brandName` is undefined while the Brand label is still loading.
   const enabled =
     brandName !== undefined &&
     source != null &&
@@ -61,13 +60,14 @@ export function ExternalIdKindSuggestion<TFieldValues extends FieldValues>({
     brandName: basisValueOf(brandName),
   };
 
-  const { suggestion, isPending, applied, apply } = useRowEnumSuggestion({
-    queryOptions: (b) => ai.suggestExternalIdKind.queryOptions(b),
-    basis,
-    enabled,
-    form,
-    path: kindPath,
-  });
+  const { suggestion, isPending, applied, apply, questionKey } =
+    useRowEnumSuggestion({
+      queryOptions: (b) => ai.suggestExternalIdKind.queryOptions(b),
+      basis,
+      enabled,
+      form,
+      path: kindPath,
+    });
 
   return (
     <FieldSuggestionHint
@@ -76,6 +76,7 @@ export function ExternalIdKindSuggestion<TFieldValues extends FieldValues>({
       onApply={apply}
       pending={isPending}
       currentValue={currentKind}
+      questionKey={questionKey}
     />
   );
 }

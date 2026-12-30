@@ -1,4 +1,3 @@
-import { MEMBER_CANCELLED_AI_WORK } from "@cubby/schemas/ai-evaluation";
 import type { ExecutionWaitReason } from "@cubby/schemas/execution";
 import type { RunId } from "@cubby/schemas/identifiers";
 import {
@@ -18,7 +17,6 @@ import {
 import { measurePage } from "~/domains/run/server/repo/page-work";
 import type { Database } from "~/server/db";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
-import { cancelRunAiWork } from "~/server/workflows/runs/control";
 import {
   currentRunExecution,
   isWorkflowInterrupted,
@@ -527,10 +525,10 @@ async function recordStepPage(
       requireRunning: true,
     });
   } catch (error) {
-    if (isWorkflowInterrupted(error)) return lostAfterPage(db, owner);
+    if (isWorkflowInterrupted(error)) return { kind: "lost" };
     throw error;
   }
-  if (!written) return lostAfterPage(db, owner);
+  if (!written) return { kind: "lost" };
 
   if (hosted) {
     syncHostedStepCursorAfterWrite(hosted, step.key, page, {
@@ -556,24 +554,6 @@ async function recordStepPage(
     kind: "continue",
     ...(page.waitSeconds && { waitSeconds: page.waitSeconds }),
   };
-}
-
-/**
- * A member cancelled the Run while a page ran: cancellation already stopped
- * the AI work it could see, so stop any this page admitted after it.
- */
-async function lostAfterPage(
-  db: Database,
-  owner: RunRow,
-): Promise<StepAdvance> {
-  const now = await readStepRunOwner(db, owner.id);
-  if (
-    now?.status === "cancelled" ||
-    (now?.status === "failed" && now.failureCode === "user_cancelled")
-  ) {
-    await cancelRunAiWork(db, owner.id, MEMBER_CANCELLED_AI_WORK);
-  }
-  return { kind: "lost" };
 }
 
 const failure = (message: string, ref?: string): RunStepError => ({
@@ -614,7 +594,7 @@ async function pauseStep(
   until: Date | null,
   attempt: number,
 ) {
-  const paused = await pauseStepRun(db, owner.id, attempt, reason);
+  const paused = await pauseStepRun(db, owner.id, reason);
   if (!paused) return;
   await recordRunProgress(
     db,
@@ -626,7 +606,7 @@ async function pauseStep(
 }
 
 const finishStepRun = (db: Database, owner: RunRow, attempt: number) =>
-  finishStepRunRow(db, owner.id, attempt, async (tx, steps) => {
+  finishStepRunRow(db, owner.id, async (tx, steps) => {
     // A retired step (removed family) never ran, so it is neither work nor a counted step.
     const live = steps.filter(
       (step) => !runStepMeta.safeParse(step.meta).data?.retired,

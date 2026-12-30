@@ -10,7 +10,6 @@ import {
 } from "~/lib/operation-result";
 import { recordDatabaseWrite } from "~/server/db/freshness/member-marker";
 import { withErrorReporting } from "~/server/errors/report-error";
-import type { Workload } from "~/server/http/workload";
 import {
   type ObservedFailure,
   observeOperation,
@@ -61,7 +60,6 @@ export function workflowStream<InputSchema extends ParseableSchema, Event>(
     operation: OperationIdOfKind<"subscription">;
     inputSchema: InputSchema;
     eventSchema: ParseableSchema<Event>;
-    workload?: Workload;
     run: (
       context: AuthenticatedOperationContext,
       input: z.output<InputSchema>,
@@ -72,10 +70,10 @@ export function workflowStream<InputSchema extends ParseableSchema, Event>(
 ): WorkflowStream {
   const { principal, headers } = options.request;
   const definition = operationDefinition(options.operation);
-  const requestId = getRequestId(headers);
+  const requestId = options.request.requestId ?? getRequestId(headers);
   const cancelled = new AbortController();
   const signal = AbortSignal.any([options.request.signal, cancelled.signal]);
-  const workload = options.workload ?? "import-stream";
+  const workload = "import-stream";
   let stage: OperationStage = "context";
   let mutationStarted = false;
   let failed = false;

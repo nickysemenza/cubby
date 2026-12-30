@@ -67,10 +67,11 @@ describe("independent durable image identification", () => {
       .where(eq(imageProcessingJob.imageId, parseEntityId("image", row.id)));
     const identification = jobs.find((job) => job.kind === "identify_image");
     const cloud = jobs.find(
-      (job) => job.processorRevision === IMAGE_DESCRIPTION_PROCESSOR_REVISION,
+      (job) => job.kind === "describe_image" && job.lane === "cloud",
     );
     if (!identification || !cloud)
       throw new Error("Missing independent baseline jobs");
+    expect(cloud.processorRevision).toBe(IMAGE_DESCRIPTION_PROCESSOR_REVISION);
     return { row, identification, cloud };
   }
 
@@ -333,8 +334,8 @@ describe("independent durable image identification", () => {
           "Synthetic evidence must not be re-encoded by the image edge",
         );
       });
-    try {
-      const prepared = await identifyMedia(
+    const prepareOriginal = () =>
+      identifyMedia(
         {
           systemPrompts: [],
           messages: [
@@ -351,6 +352,8 @@ describe("independent durable image identification", () => {
         },
         ctx.db,
       );
+    try {
+      const prepared = await prepareOriginal();
       expect(prepared.sent.messages[0]?.content).toEqual([
         {
           type: "image",
@@ -370,25 +373,7 @@ describe("independent durable image identification", () => {
               : Buffer.concat([jpeg, Buffer.from("synthetic tampering")]),
           ),
       );
-      await expect(
-        identifyMedia(
-          {
-            systemPrompts: [],
-            messages: [
-              {
-                role: "user",
-                content: [
-                  {
-                    type: "image",
-                    source: { type: "url", value: getR2PublicUrl(row.key) },
-                  },
-                ],
-              },
-            ],
-          },
-          ctx.db,
-        ),
-      ).rejects.toThrow(
+      await expect(prepareOriginal()).rejects.toThrow(
         "Retained AI image bytes do not match their recorded hash",
       );
     } finally {
@@ -426,20 +411,23 @@ describe("independent durable image identification", () => {
     await getDb(ctx.db).execute(
       sql`ALTER TABLE "AiAnalysis" ADD CONSTRAINT test_identification_adoption CHECK (feature <> 'image-identification')`,
     );
-    await expect(completeImageProcessingJob(ctx.db, input)).rejects.toThrow(
-      /check constraint|Failed query/,
-    );
-    const [unadopted] = await getDb(ctx.db)
-      .select()
-      .from(imageProcessingJob)
-      .where(eq(imageProcessingJob.id, identification.id));
-    expect(unadopted).toMatchObject({
-      state: "pending",
-      attemptId: claimed.attemptId,
-    });
-    await getDb(ctx.db).execute(
-      sql`ALTER TABLE "AiAnalysis" DROP CONSTRAINT test_identification_adoption`,
-    );
+    try {
+      await expect(completeImageProcessingJob(ctx.db, input)).rejects.toThrow(
+        /check constraint|Failed query/,
+      );
+      const [unadopted] = await getDb(ctx.db)
+        .select()
+        .from(imageProcessingJob)
+        .where(eq(imageProcessingJob.id, identification.id));
+      expect(unadopted).toMatchObject({
+        state: "pending",
+        attemptId: claimed.attemptId,
+      });
+    } finally {
+      await getDb(ctx.db).execute(
+        sql`ALTER TABLE "AiAnalysis" DROP CONSTRAINT test_identification_adoption`,
+      );
+    }
     expect((await completeImageProcessingJob(ctx.db, input)).adopted).toBe(
       true,
     );

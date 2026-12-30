@@ -3,21 +3,12 @@ import CubbyKit
 import CubbyRecordUI
 import SwiftUI
 
-/// Per-person macros with each entered food underneath. `.panels` (inside a record's Form
-/// section) presents two people side by side when space permits; `.sections` (a List of its own,
-/// the daily screen) gives each person a plain section rather than a card inside a card.
+/// Per-person nutrition panels with each entered food underneath.
 struct MealNutritionPeopleView: View {
-    enum Layout {
-        case panels
-        case sections
-    }
-
     let summary: MealNutritionOut
-    var showMealHeadings = false
-    var layout: Layout = .panels
 
     private var hasPartialEstimate: Bool {
-        summary.people.contains { $0.shownTotals.macros.containsPartialEstimate }
+        summary.people.contains { $0.shownTotals.macros.partial }
     }
 
     private var hasRoughEstimate: Bool {
@@ -39,21 +30,6 @@ struct MealNutritionPeopleView: View {
             Text("No portions entered yet.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-        } else if layout == .sections {
-            ForEach(Array(summary.people.enumerated()), id: \.element.id) { index, person in
-                Section {
-                    personTotals(person)
-                        .padding(.vertical, CubbyTokens.Space.xs)
-                    personFoods(person)
-                } header: {
-                    RecordReferenceLink(
-                        ref: RecordReference(entity: .ledgerParty, id: person.id, title: person.name))
-                } footer: {
-                    if let footerNote, index == summary.people.count - 1 {
-                        Text(footerNote)
-                    }
-                }
-            }
         } else {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 LazyVGrid(columns: peopleColumns, alignment: .leading, spacing: CubbyTokens.Space.md) {
@@ -74,8 +50,6 @@ struct MealNutritionPeopleView: View {
         [GridItem(.adaptive(minimum: 310), alignment: .top)]
     }
 
-    /// Each food with its meal heading where the meal changes. In a section, each food is its own
-    /// row (the List draws separators); in a panel, dividers separate them.
     @ViewBuilder private func personFoods(_ person: MealNutritionPerson) -> some View {
         if person.foods.isEmpty {
             Text("No foods assigned")
@@ -85,15 +59,8 @@ struct MealNutritionPeopleView: View {
             ForEach(
                 person.foods.stableKeyed { "\($0.meal?.id ?? ""):\($0.name)" }
             ) { entry in
-                let index = entry.position
-                let food = entry.value
-                if layout == .panels, index > 0 { Divider() }
-                if showMealHeadings, let meal = food.meal,
-                    index == 0 || person.foods[index - 1].meal?.id != meal.id
-                {
-                    mealHeading(meal, for: person)
-                }
-                foodRow(food)
+                if entry.position > 0 { Divider() }
+                foodRow(entry.value)
             }
         }
     }
@@ -148,7 +115,7 @@ struct MealNutritionPeopleView: View {
                     .foregroundStyle(.secondary)
             }
             if let amount = food.amount, amount.unit != "g", let weight = food.weight {
-                Text("Weight: \(Self.formattedFoodWeight(weight))")
+                Text("Weight: \(MeasuredText.weight(MeasuredAmount(weight)))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -161,10 +128,6 @@ struct MealNutritionPeopleView: View {
             }
         }
         .padding(.vertical, CubbyTokens.Space.xs)
-    }
-
-    private static func formattedFoodWeight(_ weight: MeasureEstimate) -> String {
-        MeasuredText.weight(MeasuredAmount(weight))
     }
 
     @ViewBuilder private func foodLink(_ food: MealNutritionFood) -> some View {
@@ -180,25 +143,6 @@ struct MealNutritionPeopleView: View {
         case .manual, .unrecognized:
             Text(food.name)
         }
-    }
-
-    private func mealLink(_ meal: NutritionMeal) -> some View {
-        RecordReferenceLink(ref: RecordReference(entity: .meal, id: meal.id, title: meal.displayName))
-    }
-
-    private func mealHeading(_ meal: NutritionMeal, for person: MealNutritionPerson) -> some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            mealLink(meal)
-                .font(.cubbyTitle)
-            if let subtotal = person.meals.first(where: { $0.meal.id == meal.id }) {
-                MacroGrid(
-                    totals: person.hasPlannedEntries
-                        ? subtotal.projectedTotals.macros : subtotal.totals.macros,
-                    estimated: person.hasPlannedEntries
-                        ? subtotal.projectedHasEstimates : subtotal.hasEstimates)
-            }
-        }
-        .padding(.top, CubbyTokens.Space.xs)
     }
 }
 

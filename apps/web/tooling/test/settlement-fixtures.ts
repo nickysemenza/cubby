@@ -17,14 +17,16 @@ export async function insertSettlementTransaction(
     amount: number;
   },
 ) {
+  const { amount, purchaseId, ...transactionValues } = values;
+  const amountMinor = moneyToMinor(amount);
   const transaction = await seedBankTransaction(db, {
-    ...values,
-    amount: moneyToMinor(values.amount),
+    ...transactionValues,
+    amount: amountMinor,
   });
   await createPurchaseEventRecord(db, "FinancialTransactionAllocation", {
     transactionId: transaction.id,
-    purchaseId: values.purchaseId,
-    amountMinor: moneyToMinor(values.amount),
+    purchaseId,
+    amountMinor,
   });
   return transactionDollars(transaction);
 }

@@ -44,7 +44,11 @@ const FORBIDDEN_SPECIFIERS: readonly { reason: string; pattern: RegExp }[] = [
 
 function extractSpecifiers(file: string): string[] {
   const source = readFileSync(file, "utf8");
-  const { module } = parseSync(file, source);
+  const { module, errors } = parseSync(file, source);
+  if (errors.length > 0)
+    throw new EntityDeclarationError(
+      `${relative(REPO_ROOT, file)}: ${errors.map(({ message }) => message).join("\n")}`,
+    );
   const specifiers = new Set<string>();
 
   for (const imp of module.staticImports) {

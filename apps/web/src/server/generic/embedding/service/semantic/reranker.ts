@@ -81,7 +81,7 @@ function parseRerankResponse(json: unknown, contextCount: number): RerankHit[] {
       : json;
   const parsed = rerankPayloadSchema.parse(inner);
   return parsed.response
-    .filter((entry) => entry.id >= 0 && entry.id < contextCount)
+    .filter((entry) => entry.id < contextCount)
     .map((entry) => ({ index: entry.id, score: entry.score }))
     .sort((left, right) => right.score - left.score);
 }

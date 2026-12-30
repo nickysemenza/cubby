@@ -7,7 +7,10 @@ import { cn } from "cn";
 import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { comparedRefs } from "~/entity/machinery/needs-you-parts";
+import {
+  comparedRefs,
+  SHOWN_CANDIDATES,
+} from "~/entity/machinery/needs-you-parts";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import {
@@ -17,6 +20,7 @@ import {
 import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Panel } from "~/ui/surfaces/panel";
 
@@ -39,9 +43,6 @@ import {
   sameCompareEntity,
 } from "./duplicate-compare-rows";
 
-/** Compared records shown before an expandable "+N more" control. */
-const INITIAL_COMPARED = 3;
-
 function CompareCell({ value }: { value: CompareCellValue }) {
   switch (value.kind) {
     case "empty":
@@ -60,23 +61,17 @@ function CompareCell({ value }: { value: CompareCellValue }) {
         </span>
       );
     case "date":
-      return (
-        <span className="inline-flex flex-wrap items-baseline gap-x-1.5 font-mono tabular-nums">
-          <span>{formatCalendarDay(value.iso, "dateShort")}</span>
-          {value.note ? (
-            <span className="font-sans text-2xs text-muted-foreground">
-              ({value.note})
-            </span>
-          ) : null}
-        </span>
-      );
     case "currency":
       return (
         <span className="inline-flex flex-wrap items-baseline gap-x-1.5 font-mono tabular-nums">
-          <span>{formatCurrency(value.amount)}</span>
+          <span>
+            {value.kind === "date"
+              ? formatCalendarDay(value.iso, "dateShort")
+              : formatCurrency(value.amount)}
+          </span>
           {value.note ? (
             <span className="font-sans text-2xs text-muted-foreground">
-              {value.note}
+              {value.kind === "date" ? `(${value.note})` : value.note}
             </span>
           ) : null}
         </span>
@@ -107,34 +102,24 @@ function CompareCell({ value }: { value: CompareCellValue }) {
         <ul className="flex min-w-0 flex-col gap-1">
           {value.items.map((entry) => (
             <li
-              key={
-                entry.kind === "ref"
-                  ? `${entry.entity}:${entry.id}:${entry.trailing ?? ""}`
-                  : entry.text
-              }
+              key={`${entry.entity}:${entry.id}:${entry.trailing ?? ""}`}
               className="flex min-w-0 flex-wrap items-center gap-1.5"
             >
-              {entry.kind === "ref" ? (
-                <>
-                  <EntityRefLink
-                    entity={entry.entity}
-                    id={entry.id}
-                    name={entry.label ?? undefined}
-                  />
-                  {entry.trailing ? (
-                    <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                      {entry.trailing}
-                    </span>
-                  ) : null}
-                  {entry.detail ? (
-                    <span className="text-2xs break-words text-muted-foreground">
-                      {entry.detail}
-                    </span>
-                  ) : null}
-                </>
-              ) : (
-                <span className="break-words">{entry.text}</span>
-              )}
+              <EntityRefLink
+                entity={entry.entity}
+                id={entry.id}
+                name={entry.label ?? undefined}
+              />
+              {entry.trailing ? (
+                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                  {entry.trailing}
+                </span>
+              ) : null}
+              {entry.detail ? (
+                <span className="text-2xs break-words text-muted-foreground">
+                  {entry.detail}
+                </span>
+              ) : null}
             </li>
           ))}
           {value.truncated ? (
@@ -203,7 +188,7 @@ function CompareGridBody({
   const [loadLinkedRequested, setLoadLinkedRequested] = useState(false);
 
   const ids = useMemo(() => refs.map((ref) => ref.id), [refs]);
-  const { records, isPending, isError } = useDuplicateCompareRecords(
+  const { records, isPending, error, refetch } = useDuplicateCompareRecords(
     entity,
     ids,
   );
@@ -215,7 +200,7 @@ function CompareGridBody({
   );
 
   const rows = useMemo<CompareRow[]>(() => {
-    if (isPending || isError) return [];
+    if (isPending || error) return [];
     if (records.every((record) => record === null)) return [];
     switch (entity) {
       case "purchase":
@@ -236,7 +221,14 @@ function CompareGridBody({
           records as readonly (VendorCompareRecord | null)[],
         );
     }
-  }, [entity, isError, isPending, linked, linkedEnabled, records]);
+  }, [entity, error, isPending, linked, linkedEnabled, records]);
+
+  const expandCandidates =
+    hiddenCandidates > 0 ? (
+      <Button size="xs" variant="outline" onClick={onShowAllCandidates}>
+        Compare +{formatCount(hiddenCandidates)} more
+      </Button>
+    ) : null;
 
   if (isPending) {
     return (
@@ -247,11 +239,19 @@ function CompareGridBody({
       >
         <Skeleton className="h-6 w-full" />
         <Skeleton className="h-6 w-full" />
+        {expandCandidates}
       </div>
     );
   }
 
-  if (isError || rows.length === 0) return null;
+  if (error)
+    return (
+      <div className="grid gap-2">
+        <QueryError query={{ error, refetch }} title="comparison details" />
+        {expandCandidates}
+      </div>
+    );
+  if (rows.length === 0) return expandCandidates;
 
   const diffRows = rows.filter((row) => row.differs);
   const sameRows = rows.filter((row) => !row.differs);
@@ -343,11 +343,7 @@ function CompareGridBody({
               Matching: {sameRows.map((row) => row.label).join(", ")}
             </span>
           ) : null}
-          {hiddenCandidates > 0 ? (
-            <Button size="xs" variant="outline" onClick={onShowAllCandidates}>
-              Compare +{formatCount(hiddenCandidates)} more
-            </Button>
-          ) : null}
+          {expandCandidates}
           {entity === "purchase" && !linkedEnabled ? (
             <Button
               size="xs"
@@ -361,6 +357,10 @@ function CompareGridBody({
           ) : null}
         </div>
       </div>
+
+      {linkedEnabled && linked.error ? (
+        <QueryError query={linked} title="linked expenses and transactions" />
+      ) : null}
 
       {/* Mobile stacked comparison */}
       <Panel
@@ -482,7 +482,7 @@ export function DuplicateCompareTable({
   const allComparisons = comparedRefs(item);
   const shownComparisons = showAllCandidates
     ? allComparisons
-    : allComparisons.slice(0, INITIAL_COMPARED);
+    : allComparisons.slice(0, SHOWN_CANDIDATES);
   const hiddenCount = allComparisons.length - shownComparisons.length;
   const refs = [item.primaryRef, ...shownComparisons];
 

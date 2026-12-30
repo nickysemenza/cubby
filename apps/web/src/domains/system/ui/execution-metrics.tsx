@@ -41,9 +41,6 @@ import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-export const executionMetricsQueryOptions = () =>
-  ai.executionMetrics.queryOptions(undefined);
-
 const NUM = "font-mono tabular-nums text-right whitespace-nowrap";
 const NUM_HEAD = "text-right";
 
@@ -695,8 +692,6 @@ const RECOMPUTE_TONE = {
   error: "destructive",
 } as const;
 
-const waited = (ms: number) => (ms > 0 ? formatDuration(ms) : "0ms");
-
 /**
  * The derived-value queue: captured writes the drain has not reached, sweep requests waiting
  * for their chain, and how long a write took to reach a recomputed value over the last day.
@@ -734,9 +729,9 @@ function DerivedRecompute({
             {
               id: "derived-lag-p50",
               label: "Typical lag (24h)",
-              value: drains ? waited(drains.lagMsP50) : "—",
+              value: drains ? formatDuration(drains.lagMsP50) : "—",
               context: drains
-                ? `slow end ${waited(drains.lagMsP95)} · max ${waited(drains.lagMsMax)}`
+                ? `slow end ${formatDuration(drains.lagMsP95)} · max ${formatDuration(drains.lagMsMax)}`
                 : "No drain recorded",
             },
             {
@@ -765,7 +760,7 @@ function DerivedRecompute({
                 cellClassName: "font-mono",
               }),
               col.number("Writes", (row) => formatCount(row.rows)),
-              col.number("Oldest", (row) => waited(row.oldestAgeMs)),
+              col.number("Oldest", (row) => formatDuration(row.oldestAgeMs)),
             ]}
           />
           <StaticTable
@@ -778,7 +773,7 @@ function DerivedRecompute({
                 cellClassName: "font-mono",
               }),
               col.number("Requests", (row) => formatCount(row.requests)),
-              col.number("Oldest", (row) => waited(row.oldestAgeMs)),
+              col.number("Oldest", (row) => formatDuration(row.oldestAgeMs)),
               {
                 id: "chain",
                 header: "Chain",
@@ -789,7 +784,7 @@ function DerivedRecompute({
                       row.chain.processed === null
                         ? null
                         : `${formatCount(row.chain.processed)} records`,
-                      waited(row.chain.runningMs),
+                      formatDuration(row.chain.runningMs),
                     ]
                       .filter(Boolean)
                       .join(" · ")
@@ -835,7 +830,7 @@ function FundingPaused({ count }: { count: number }) {
 
 /** Execution telemetry: Neon wakes, quiet-hours sources, queue workloads, and collapsed scheduler internals. */
 export function ExecutionMetricsSection() {
-  const read = useQuery(executionMetricsQueryOptions());
+  const read = useQuery(ai.executionMetrics.queryOptions(undefined));
   const data = read.data;
 
   const summary = useMemo(() => {
@@ -893,10 +888,7 @@ export function ExecutionMetricsSection() {
               {
                 id: "max-acquire",
                 label: "Max acquire",
-                value:
-                  summary.maxAcquireMs > 0
-                    ? formatDuration(summary.maxAcquireMs)
-                    : "0ms",
+                value: formatDuration(summary.maxAcquireMs),
                 context: `${formatCount(summary.gateWaits)} lane gate waits`,
               },
               {

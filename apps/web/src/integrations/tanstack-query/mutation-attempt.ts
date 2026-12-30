@@ -178,14 +178,8 @@ export function sha256HexSync(value: string): string {
 
 function deepFreeze<T>(value: T): T {
   if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      deepFreeze(item);
-    }
-  } else {
-    for (const item of Object.values(value)) {
-      deepFreeze(item);
-    }
+  for (const item of Object.values(value)) {
+    deepFreeze(item);
   }
   return Object.freeze(value);
 }
@@ -435,7 +429,6 @@ interface MutationAttemptStore {
     operation: string,
     input: OperationWireValue,
   ): MutationAttemptRecord | null;
-  clear(operation: string, input: OperationWireValue): void;
   reset(): void;
 }
 
@@ -551,12 +544,15 @@ export function createMutationAttemptStore(
   ): MutationAttemptRecord | null =>
     findRecordWithStorage(storageKey, timestamp)?.record ?? null;
 
-  /** Remove only corrupt or TTL-expired records, preserving all live attempts. */
-  const pruneExpiredEntries = (
+  /** Remove corrupt or TTL-expired records and count live entries in one pass. */
+  const scanStorageEntries = (
     storage: MutationAttemptStorage,
     timestamp: number,
-  ): number => {
+    targetKey?: string,
+  ): { liveOther: number; removed: number; hasTarget: boolean } => {
+    let liveOther = 0;
     let removed = 0;
+    let hasTarget = false;
     for (const key of listPrefixedKeys(storage)) {
       const raw = storage.getItem(key);
       if (raw === null) continue;
@@ -564,22 +560,12 @@ export function createMutationAttemptStore(
       if (!record || isExpired(record, timestamp)) {
         storage.removeItem(key);
         removed += 1;
+        continue;
       }
+      if (key === targetKey) hasTarget = true;
+      else liveOther += 1;
     }
-    return removed;
-  };
-
-  const countLiveOtherEntries = (
-    storage: MutationAttemptStorage,
-    timestamp: number,
-    excludeKey: string,
-  ): number => {
-    let count = 0;
-    for (const key of listPrefixedKeys(storage)) {
-      if (key === excludeKey) continue;
-      if (readRecord(storage, key, timestamp)) count += 1;
-    }
-    return count;
+    return { liveOther, removed, hasTarget };
   };
 
   /**
@@ -604,12 +590,15 @@ export function createMutationAttemptStore(
       : candidates;
     for (const storage of ordered) {
       try {
-        pruneExpiredEntries(storage, timestamp);
-        const isInPlaceUpdate = storage.getItem(storageKey) !== null;
+        const { liveOther, hasTarget } = scanStorageEntries(
+          storage,
+          timestamp,
+          storageKey,
+        );
         if (
           storage !== memoryFallback &&
-          !isInPlaceUpdate &&
-          countLiveOtherEntries(storage, timestamp, storageKey) >= maxEntries
+          !hasTarget &&
+          liveOther >= maxEntries
         ) {
           continue;
         }
@@ -618,8 +607,8 @@ export function createMutationAttemptStore(
           return;
         } catch {
           // SILENT: on QuotaExceededError only reclaim expired/corrupt entries; never delete live attempts of other operations, spill to next tier instead.
-          const freed = pruneExpiredEntries(storage, timestamp);
-          if (freed > 0) {
+          const { removed } = scanStorageEntries(storage, timestamp);
+          if (removed > 0) {
             storage.setItem(storageKey, serialized);
             return;
           }
@@ -675,7 +664,7 @@ export function createMutationAttemptStore(
   const decrementInFlight = (attemptId: string): number => {
     const shared = activeAttempts.get(attemptId);
     if (!shared) return 0;
-    shared.count = Math.max(0, shared.count - 1);
+    shared.count -= 1;
     if (shared.count === 0) {
       activeAttempts.delete(attemptId);
     }
@@ -853,25 +842,19 @@ export function createMutationAttemptStore(
   };
 
   return {
-    begin(operation, input, expectedActorScope) {
-      return beginSynchronized(operation, input, expectedActorScope);
-    },
+    begin: beginSynchronized,
 
     async acquire(operation, input, expectedActorScope) {
       const boundActorScope = expectedActorScope ?? getActorScope();
-      const payloadHash = mutationPayloadHash(operation, input);
-      const storageKey = storageKeyFor(boundActorScope, operation, payloadHash);
       const locks =
         options.locks !== undefined ? options.locks : getNavigatorLocks();
       if (locks) {
-        return await withStorageLock(() => {
-          assertActorScope(boundActorScope);
-          return beginSynchronized(operation, input, boundActorScope);
-        });
+        return await withStorageLock(() =>
+          beginSynchronized(operation, input, boundActorScope),
+        );
       }
       // Lockless fallback: write our record, yield to let a concurrent writer
       // settle, then re-read and adopt the winning attemptId if another tab won.
-      assertActorScope(boundActorScope);
       const handle = beginSynchronized(operation, input, boundActorScope);
       if (!handle.reused) {
         await settleAfterWrite();
@@ -879,10 +862,14 @@ export function createMutationAttemptStore(
           await handle.clear();
           assertActorScope(boundActorScope);
         }
+        const storageKey = storageKeyFor(
+          boundActorScope,
+          operation,
+          handle.payloadHash,
+        );
         const winner = findRecord(storageKey, now());
         if (winner && winner.attemptId !== handle.attemptId) {
           handle.release();
-          assertActorScope(boundActorScope);
           return beginSynchronized(operation, input, boundActorScope);
         }
       }
@@ -894,19 +881,6 @@ export function createMutationAttemptStore(
       const storageKey = storageKeyFor(getActorScope(), operation, payloadHash);
       const timestamp = now();
       return findRecord(storageKey, timestamp);
-    },
-
-    clear(operation, input) {
-      const payloadHash = mutationPayloadHash(operation, input);
-      const storageKey = storageKeyFor(getActorScope(), operation, payloadHash);
-      for (const storage of candidateStorages()) {
-        try {
-          storage.removeItem(storageKey);
-        } catch {
-          // SILENT: inaccessible storage is skipped while clearing fallback tiers.
-          continue;
-        }
-      }
     },
 
     reset() {

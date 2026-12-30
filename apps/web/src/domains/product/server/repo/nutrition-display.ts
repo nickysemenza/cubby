@@ -23,10 +23,10 @@ const nutrientRowLabel = (key: NutrientKey) =>
 
 /**
  * The one Product nutrition source choice, shared by web and native: a
- * package label leads and supersedes a linked USDA food (the precedence costing
- * already uses in `productWasmInputs`); otherwise USDA per 100 g; otherwise
- * nothing. Label amounts are the stated per-serving figures as printed; an
- * inferred zero is flagged, never shown as a measured one.
+ * package label leads and is supplemented from a linked USDA food (per 100 g
+ * or 100 mL); otherwise USDA alone; otherwise nothing. Label amounts are the
+ * stated per-serving figures as printed; an inferred zero is flagged, never
+ * shown as a measured one.
  */
 export function buildNutritionDisplay(input: {
   labelNutrition: ProductLabelNutrition | null;

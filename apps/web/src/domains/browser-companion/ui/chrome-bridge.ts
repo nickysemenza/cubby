@@ -7,7 +7,6 @@ import {
 } from "@cubby/schemas/values/browser-bridge";
 import { useEffect, useState } from "react";
 
-const DEFAULT_TIMEOUT_MS = 10_000;
 const LONG_TIMEOUT_MS = 90_000;
 
 /** Whether the Cubby Capture content script marked this document on load. */
@@ -26,8 +25,8 @@ function detectedBridgeProtocol(): number {
 /** Sends one typed command over the same-origin `cubby-bridge` content script. */
 function sendChromeBridgeCommand<T>(
   command: string,
-  payload: Record<string, unknown> = {},
-  timeoutMs = DEFAULT_TIMEOUT_MS,
+  payload: Record<string, unknown>,
+  timeoutMs: number,
 ): Promise<BridgeReply<T>> {
   if (typeof window === "undefined")
     return Promise.resolve({ ok: false, error: "Not running in a browser." });
@@ -126,35 +125,46 @@ export function wakeChromeAgentCommands() {
 /** React hook reporting live Cubby Capture extension status on this browser. */
 export function useChromeBridgeStatus() {
   const [status, setStatus] = useState<ChromeBridgeStatus | null>(null);
-  const [checked, setChecked] = useState(false);
-
-  const refresh = () => {
-    void pingChromeBridge().then((nextStatus) => {
-      setStatus(nextStatus);
-      setChecked(true);
-    });
-  };
 
   useEffect(() => {
     let active = true;
+    let probing = false;
+    let markerRevision = 0;
     const probe = () => {
+      if (probing) return;
+      if (!detectedExtensionVersion()) {
+        setStatus(null);
+        return;
+      }
+      probing = true;
+      const revision = markerRevision;
       void pingChromeBridge().then((nextStatus) => {
         if (!active) return;
+        probing = false;
+        if (revision !== markerRevision) {
+          probe();
+          return;
+        }
         setStatus(nextStatus);
-        setChecked(true);
       });
     };
-    probe();
-    // Content script runs at document_start, but give hydration one brief retry.
-    const retry = window.setTimeout(() => {
-      if (active && !detectedExtensionVersion()) return;
+    const observer = new MutationObserver(() => {
+      markerRevision++;
+      setStatus(null);
       probe();
-    }, 350);
+    });
+    observer.observe(document.documentElement, {
+      attributeFilter: [
+        "data-cubby-capture-version",
+        "data-cubby-capture-bridge-protocol",
+      ],
+    });
+    probe();
     return () => {
       active = false;
-      window.clearTimeout(retry);
+      observer.disconnect();
     };
   }, []);
 
-  return { status, checked, refresh };
+  return { status };
 }

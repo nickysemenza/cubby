@@ -1,7 +1,6 @@
 import {
   type LedgerPartyId,
   type LedgerPartyShortcode,
-  parseEntityId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import type { EditInventoryShelfInput } from "@cubby/schemas/inventory-shelf";
@@ -123,7 +122,7 @@ describe("a product's owner", () => {
         ),
       );
     }
-    const productId = parseEntityId("product", product.entityId);
+    const productId = product.entityId;
     return {
       productId,
       code: product.id,

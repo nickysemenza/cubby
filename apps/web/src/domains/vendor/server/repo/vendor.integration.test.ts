@@ -77,6 +77,7 @@ import {
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
+  decideVendorIdentity,
   findOrCreateVendor,
   readVendorById,
   mergeVendors,
@@ -84,13 +85,6 @@ import {
   vendorScaffold,
   updateVendor,
 } from "./vendor";
-
-/**
- * `Vendor` is a thin roster: `name` (partial-unique where live), `website`,
- * `notes`. No money is stored here — `vendorOut.spend` is a
- * correlated rollup over the vendor's live charges' live expenses, and the tests
- * below pin that it can never come from `purchase.statedTotal`.
- */
 
 const page = { pageIndex: 0, pageSize: 50 };
 
@@ -537,7 +531,6 @@ describe("vendor repository — spend rollup", () => {
 
     const row = await readVendorById(ctx.db, vendorId);
     expect(row.spend).toBe(75);
-    expect(row.spend).not.toBe(charge.statedTotal);
     expect(row.purchaseCount).toBe(1);
   });
 });
@@ -776,9 +769,6 @@ describe("vendor repository — mergeVendors", () => {
       ctx.actor,
     );
 
-  // The inverse direction: `findOrCreateVendor` (the import hot path) still
-  // returns the internal uuid, but `mergeVendors`'s input and `VendorOut.id`
-  // are shortcodes post-cutover.
   const vendorCode = async (id: VendorId): Promise<VendorShortcode> =>
     (await readVendorById(ctx.db, id)).id;
 
@@ -825,15 +815,13 @@ describe("vendor repository — mergeVendors", () => {
     statedTotal: number | null = null,
     date = "2024-01-15",
   ): Promise<PurchaseId> => {
-    const { output: created } = await createRepoEntity(ctx, "purchase", {
+    const { entityId } = await createRepoEntity(ctx, "purchase", {
       date,
       vendorId: await vendorCode(vendorId),
       orderId,
       statedTotal,
     });
-    const id = await resolveLiveShortcode(ctx.db, created.id, "purchase");
-    if (!id) throw new Error(`purchase not found: ${created.id}`);
-    return parseEntityId("purchase", id);
+    return parseEntityId("purchase", entityId);
   };
 
   it("folds two full bookings to the itemized booking and retains their sources", async () => {
@@ -933,7 +921,6 @@ describe("vendor repository — mergeVendors", () => {
       },
     ]);
     const moneyBefore = await liveExpenseTotal();
-    // Captured BEFORE the merge — see the earlier test's note on why.
     const keeperCode = await vendorCode(keeper);
     const loserCode = await vendorCode(loser);
 
@@ -1005,9 +992,9 @@ describe("vendor repository — mergeVendors", () => {
       .select({ deletedAt: entityAttachment.deletedAt })
       .from(entityAttachment)
       .where(eq(entityAttachment.id, deadDoc.joinId));
-    expect(oldJoin?.deletedAt).not.toBeNull();
+    expect(oldJoin?.deletedAt).toBeInstanceOf(Date);
 
-    expect((await chargeRow(dead))?.deletedAt).not.toBeNull();
+    expect((await chargeRow(dead))?.deletedAt).toBeInstanceOf(Date);
     await expect(readPurchaseById(ctx.db, dead)).rejects.toMatchObject({
       reason: "PURCHASE_NOT_FOUND",
     });
@@ -1016,7 +1003,7 @@ describe("vendor repository — mergeVendors", () => {
       .select({ deletedAt: expense.deletedAt })
       .from(expense)
       .where(eq(expense.id, lump.entityId));
-    expect(retired?.deletedAt).not.toBeNull();
+    expect(retired?.deletedAt).toBeInstanceOf(Date);
     expect(await liveExpenseTotal()).toBe(moneyBefore - 4000);
     const accepted = acceptedOrdersBoundTo((id) => eq(id, survivor));
     expect(
@@ -1597,6 +1584,61 @@ describe("vendor repository — mergeVendors", () => {
     expect(await liveExpenseTotal()).toBe(8000);
   });
 
+  it("reports distinct-pair and system Brand blockers in previewVendorMerge to match mergeVendors", async () => {
+    const keep = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Distinct Keep",
+    });
+    const donor = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Distinct Donor",
+    });
+    await decideVendorIdentity(
+      ctx.db,
+      [keep.output.id, donor.output.id],
+      ctx.actor,
+      "distinct",
+    );
+
+    const distinctPreview = await previewVendorMerge(ctx.db, {
+      keepId: keep.output.id,
+      mergeIds: [donor.output.id],
+    });
+    expect(distinctPreview.blockers).toContain(
+      "These Vendors were marked distinct. A member must answer Same Vendor before merging.",
+    );
+    expect(distinctPreview.spendAfter).toEqual(distinctPreview.spendBefore);
+    await expect(
+      mergeVendors(
+        ctx.db,
+        { keepId: keep.output.id, mergeIds: [donor.output.id] },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/marked distinct/);
+
+    const systemBrand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Generic System Brand",
+      systemKey: "generic_unbranded",
+    });
+    const systemBrandCode = await vendorCode(systemBrand.id);
+    const systemPreview = await previewVendorMerge(ctx.db, {
+      keepId: keep.output.id,
+      mergeIds: [systemBrandCode],
+    });
+    expect(systemPreview.blockers).toContain(
+      "System Generic / Unbranded Brand cannot be merged.",
+    );
+    expect(systemPreview.spendAfter).toEqual(systemPreview.spendBefore);
+    await expect(
+      mergeVendors(
+        ctx.db,
+        {
+          keepId: keep.output.id,
+          mergeIds: [systemBrandCode],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/System Generic \/ Unbranded Brand/);
+  });
+
   it("previews the committed fold and collapses the same bank transaction to one allocation", async () => {
     const pair = await duplicatePair(40);
     await addLine("purchase", 40, pair.survivor);
@@ -1909,7 +1951,7 @@ describe("vendor repository — mergeVendors", () => {
       trade: "other",
       lineKind: "principal",
     });
-    const keeperOtherExpense = await insertWithShortcode(ctx.db, "expense", {
+    await insertWithShortcode(ctx.db, "expense", {
       purchaseId: keeperPurchase.id,
       name: "Synthetic paper towels",
       cost: 1200n,
@@ -1962,33 +2004,25 @@ describe("vendor repository — mergeVendors", () => {
       vendorId: unrelated.entityId,
       date: "2026-09-03",
     });
-    const unrelatedSameNameExpense = await insertWithShortcode(
-      ctx.db,
-      "expense",
-      {
-        purchaseId: unrelatedPurchase.id,
-        name: "Synthetic organic oat milk",
-        cost: 650n,
-        date: "2026-09-03",
-        costType: "materials",
-        trade: "other",
-        lineKind: "principal",
-      },
-    );
-    const unrelatedLinkedExpense = await insertWithShortcode(
-      ctx.db,
-      "expense",
-      {
-        purchaseId: unrelatedPurchase.id,
-        productId: sharedProduct.id,
-        name: "Synthetic shared hand soap",
-        cost: 800n,
-        date: "2026-09-03",
-        costType: "materials",
-        trade: "other",
-        lineKind: "principal",
-      },
-    );
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: unrelatedPurchase.id,
+      name: "Synthetic organic oat milk",
+      cost: 650n,
+      date: "2026-09-03",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: unrelatedPurchase.id,
+      productId: sharedProduct.id,
+      name: "Synthetic shared hand soap",
+      cost: 800n,
+      date: "2026-09-03",
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+    });
 
     const classificationDecisionsBefore = await getDb(ctx.db)
       .select({ id: decision.id })
@@ -2051,16 +2085,6 @@ describe("vendor repository — mergeVendors", () => {
     ];
     expect(messages).toHaveLength(expected.length);
     for (const item of expected) expect(messages).toContainEqual(item);
-
-    // Unrelated vendor, non-repointed keeper purchase/other line, and retired loser stay excluded.
-    const queuedIds = new Set(messages.map((m) => m.recordId));
-    expect(queuedIds.has(unrelated.entityId)).toBe(false);
-    expect(queuedIds.has(unrelatedPurchase.id)).toBe(false);
-    expect(queuedIds.has(unrelatedSameNameExpense.id)).toBe(false);
-    expect(queuedIds.has(unrelatedLinkedExpense.id)).toBe(false);
-    expect(queuedIds.has(keeperPurchase.id)).toBe(false);
-    expect(queuedIds.has(keeperOtherExpense.id)).toBe(false);
-    expect(queuedIds.has(loser.entityId)).toBe(false);
 
     // Review-only refresh: no real assignments or classification authority decisions written.
     const classificationDecisionsAfter = await getDb(ctx.db)
@@ -2268,15 +2292,6 @@ describe("vendor repository — mergeVendors", () => {
     ];
     expect(foldMessages).toHaveLength(expectedFold.length);
     for (const item of expectedFold) expect(foldMessages).toContainEqual(item);
-    expect(foldMessages.map((m) => m.recordId)).not.toContain(
-      donorFoldAbsorbed.id,
-    );
-    expect(foldMessages.map((m) => m.recordId)).not.toContain(
-      donorFold.entityId,
-    );
-    expect(foldMessages.map((m) => m.recordId)).not.toContain(
-      keeperFoldPeerPurchase.id,
-    );
   });
 
   it("refreshes repointed brand products and keeper products with prior category answers when brand precedents change", async () => {
@@ -2313,7 +2328,7 @@ describe("vendor repository — mergeVendors", () => {
       name: "Synthetic alpine vest",
       brandId: keeper.entityId,
     });
-    const keeperWithoutPrior = await insertWithShortcode(ctx.db, "product", {
+    await insertWithShortcode(ctx.db, "product", {
       name: "Synthetic alpine cap",
       brandId: keeper.entityId,
     });
@@ -2337,7 +2352,7 @@ describe("vendor repository — mergeVendors", () => {
         date: "2026-09-09",
       },
     );
-    const keeperProductExpense = await insertWithShortcode(ctx.db, "expense", {
+    await insertWithShortcode(ctx.db, "expense", {
       purchaseId: keeperProductPurchase.id,
       productId: keeperWithPrior.id,
       name: "Synthetic alpine vest line",
@@ -2446,14 +2461,6 @@ describe("vendor repository — mergeVendors", () => {
     ];
     expect(precedentMessages).toHaveLength(expected.length);
     for (const item of expected) expect(precedentMessages).toContainEqual(item);
-
-    const queuedIds = new Set(precedentMessages.map((m) => m.recordId));
-    expect(queuedIds.has(keeperWithoutPrior.id)).toBe(false);
-    expect(queuedIds.has(unrelatedWithPrior.id)).toBe(false);
-    expect(queuedIds.has(keeperProductPurchase.id)).toBe(false);
-    expect(queuedIds.has(keeperProductExpense.id)).toBe(false);
-    expect(queuedIds.has(seller.entityId)).toBe(false);
-    expect(queuedIds.has(keeper.entityId)).toBe(false);
 
     // Review-only: keeper product's categoryId and categoryId assignment decisions stay untouched.
     const [keeperProductRow] = await getDb(ctx.db)

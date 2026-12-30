@@ -26,8 +26,6 @@ export interface MediaCoverProps {
   totalCount?: number;
   placeholder?: "entity" | "none";
   fallback?: ReactNode;
-  to?: string;
-  params?: Record<string, string>;
 }
 
 /**
@@ -46,8 +44,6 @@ export function MediaCover({
   totalCount,
   placeholder = "entity",
   fallback,
-  to,
-  params,
 }: MediaCoverProps) {
   // An empty cover is "no photo yet", not a broken one: a quiet photo glyph.
   const placeholderContent = fallback ?? (
@@ -114,8 +110,6 @@ export function MediaCover({
       <Image
         src={resolvedSrc}
         alt={alt}
-        to={to}
-        params={params}
         preview={preview}
         previewMeta={resolvedPreviewMeta}
         fallback={mediaFallback}

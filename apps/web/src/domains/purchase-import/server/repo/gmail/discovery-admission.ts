@@ -131,7 +131,7 @@ export async function historyDisabledForRun(db: Database, id: RunId) {
 
 type MailboxDiscoveryRun = Pick<
   typeof run.$inferSelect,
-  "id" | "status" | "failureCode" | "createdAt"
+  "id" | "status" | "failureCode"
 > & {
   progress: MailboxDiscoveryProgress | null;
   controlled: boolean;
@@ -200,8 +200,6 @@ async function readMailboxDiscoveryRuns(
   const rows = await getDb(db)
     .select({
       id: run.id,
-      createdAt: run.createdAt,
-      mailboxId: sql<string | null>`${run.input}->>'mailboxId'`,
       historyEnabled: historicalMailImportEnabledSql(),
       historical: historicalMailDiscoverySql(),
       status: run.status,
@@ -226,6 +224,7 @@ async function readMailboxDiscoveryRuns(
       and(
         eq(run.purpose, runPurpose.enum.mail_discovery),
         eq(run.ledgerPartyId, ledgerPartyId.parse(input.ledgerPartyId)),
+        sql`${run.input}->>'mailboxId' = ${input.mailboxId}`,
         or(
           eq(run.status, runStatus.enum.running),
           and(
@@ -252,22 +251,13 @@ async function readMailboxDiscoveryRuns(
                 eq(run.failureCode, MAIL_DISCOVERY_ADMISSION_WAIT),
                 runHasLivePass(execution),
               ),
-              and(
-                eq(run.status, runStatus.enum.failed),
-                eq(run.failureCode, "job_failed"),
-                runHasLivePass({ ...execution, requireAttempt: true }),
-              ),
             ),
           ),
         ),
       ),
     );
-  return rows.flatMap(({ mailboxId, historyEnabled, historical, ...owner }) => {
-    if (
-      mailboxId !== input.mailboxId ||
-      (!historyEnabled && historical && owner.status !== "running")
-    )
-      return [];
+  return rows.flatMap(({ historyEnabled, historical, ...owner }) => {
+    if (!historyEnabled && historical && owner.status !== "running") return [];
     return [
       {
         ...owner,
@@ -382,9 +372,7 @@ export async function mailDiscoveryActiveConflict(
     .filter((owner) => owner.status === "running")
     .sort((left, right) => {
       if (left.live !== right.live) return left.live ? -1 : 1;
-      const order = compareWaiterOrder(waiterOrder(left), waiterOrder(right));
-      if (order !== 0) return order;
-      return left.createdAt.getTime() - right.createdAt.getTime();
+      return compareWaiterOrder(waiterOrder(left), waiterOrder(right));
     });
   if (running.length <= 1 || running[0]?.id === input.runId) return null;
   const winner = running[0]!;

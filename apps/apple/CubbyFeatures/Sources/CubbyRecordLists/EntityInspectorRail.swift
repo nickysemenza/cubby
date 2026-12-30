@@ -46,6 +46,7 @@ struct EntityInspectorRail: View {
             provenance: provenance,
             isLoading: loading,
             error: quality?.error,
+            isComplete: score?.status == "complete" || score?.status == "complete_with_exceptions",
             onExplain: explain,
             onOpenDossier: onOpenDossier
         ) {

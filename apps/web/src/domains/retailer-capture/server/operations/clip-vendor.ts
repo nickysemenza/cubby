@@ -233,11 +233,11 @@ export async function ledgerCorroborates(
     !!row.orderId &&
     normalizeOrderKey(row.orderId) === orderKey;
   const allocationsOf = new Map<string, (typeof allocations)[number][]>();
-  for (const row of allocations)
-    allocationsOf.set(row.transactionId, [
-      ...(allocationsOf.get(row.transactionId) ?? []),
-      row,
-    ]);
+  for (const row of allocations) {
+    const bucket = allocationsOf.get(row.transactionId);
+    if (bucket) bucket.push(row);
+    else allocationsOf.set(row.transactionId, [row]);
+  }
   const namesVendor = (label: string | null) => {
     if (!label?.trim()) return false;
     const resolution = vendorNameResolution(vendors, label, new Set());

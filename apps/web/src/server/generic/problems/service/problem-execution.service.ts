@@ -52,5 +52,11 @@ export const executeProblem = async (
       status: diagnostic.status,
     };
   }
-  return executeEntityProblem(db, key, options);
+  return executeEntityProblem(
+    db,
+    key,
+    definition.source,
+    definition.freshness,
+    options,
+  );
 };

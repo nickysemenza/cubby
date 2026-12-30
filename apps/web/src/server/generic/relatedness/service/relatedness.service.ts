@@ -10,15 +10,22 @@ import { RELATEDNESS_MIN_SCORE } from "~/server/generic/embedding/service/semant
 import { rerankContexts } from "~/server/generic/embedding/service/semantic/reranker";
 import { readScalarOverlaps } from "~/server/generic/relatedness/repo/scalar-overlap";
 import { hydrateSearchHitRefs } from "~/server/generic/search/service/search.service";
-import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  resolveLiveShortcodes,
+  resolveOrThrow,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import { buildRelatednessLedger } from "./relatedness-ledger";
+import {
+  buildRelatednessLedger,
+  compareRelatednessItems,
+} from "./relatedness-ledger";
 
 const productionDependencies = {
   findSemanticNeighbours,
   readScalarOverlaps,
   hydrateSearchHitRefs,
   resolveOrThrow,
+  resolveLiveShortcodes,
   readSearchDocumentContexts,
   rerankContexts,
 };
@@ -59,6 +66,7 @@ export async function getEntityRelatedness(
       semanticLimit = signal.limit;
       const semantic = await dependencies.findSemanticNeighbours(db, {
         ...input,
+        sourceEntityId: sourceId,
         target: input.entity,
         limit: Math.min(Math.max(signal.limit * 2, 16), 30),
       });
@@ -113,27 +121,15 @@ export async function getEntityRelatedness(
   // Rerank the merged semantic + shared-tag candidate pool against the source
   // entity's SearchDocument text when available; falls back to ANN order.
   if (items.length > 1 && status === "ready") {
-    const resolvedIds = await Promise.all(
-      items.map(async (item) => {
-        const known = entityIdByShortcode.get(item.shortcode);
-        if (known) return { shortcode: item.shortcode, entityId: known };
-        try {
-          const entityId = await dependencies.resolveOrThrow(
-            db,
-            input.entity,
-            item.shortcode,
-          );
-          return { shortcode: item.shortcode, entityId };
-        } catch {
-          return null;
-        }
-      }),
+    const unresolved = items
+      .map((item) => item.shortcode)
+      .filter((shortcode) => !entityIdByShortcode.has(shortcode));
+    const resolved = await dependencies.resolveLiveShortcodes(
+      db,
+      unresolved,
+      input.entity,
     );
-    const idByShortcode = new Map(
-      resolvedIds
-        .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
-        .map((entry) => [entry.shortcode, entry.entityId]),
-    );
+    const idByShortcode = new Map([...entityIdByShortcode, ...resolved]);
     const refs = [
       { entityKind: input.entity, entityId: sourceId },
       ...[...idByShortcode.values()].map((entityId) => ({
@@ -157,7 +153,6 @@ export async function getEntityRelatedness(
           rerankable.map((entry) => entry.text),
           {
             db,
-            topK: Math.max(semanticLimit, rerankable.length),
             operation: `relatedness.${input.entity}`,
             interactive: true,
           },
@@ -174,12 +169,7 @@ export async function getEntityRelatedness(
               if (rerankScore === undefined) return item;
               return { ...item, score: rerankScore };
             })
-            .sort(
-              (a, b) =>
-                b.score - a.score ||
-                a.title.localeCompare(b.title) ||
-                a.shortcode.localeCompare(b.shortcode),
-            );
+            .sort(compareRelatednessItems);
         }
       }
     }

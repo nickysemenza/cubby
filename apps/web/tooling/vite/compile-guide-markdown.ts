@@ -22,32 +22,29 @@ function fnv1aHex(input: string): string {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
-let depsPromise:
-  | Promise<{
-      createElement: typeof import("react").createElement;
-      isValidElement: typeof import("react").isValidElement;
-      renderToStaticMarkup: typeof import("react-dom/server").renderToStaticMarkup;
-      Markdown: typeof import("react-markdown").default;
-      remarkGfm: typeof import("remark-gfm").default;
-      resolveDocHref: typeof import("../../src/domains/docs/ui/doc-paths.ts").resolveDocHref;
-    }>
-  | undefined;
-
-function loadDeps() {
-  depsPromise ??= Promise.all([
-    import("react"),
-    import("react-dom/server"),
-    import("react-markdown"),
-    import("remark-gfm"),
-    import("../../src/domains/docs/ui/doc-paths.ts"),
-  ]).then(([react, reactDomServer, reactMarkdown, remarkGfm, docPaths]) => ({
+async function importDeps() {
+  const [react, reactDomServer, reactMarkdown, remarkGfm, docPaths] =
+    await Promise.all([
+      import("react"),
+      import("react-dom/server"),
+      import("react-markdown"),
+      import("remark-gfm"),
+      import("../../src/domains/docs/ui/doc-paths.ts"),
+    ]);
+  return {
     createElement: react.createElement,
     isValidElement: react.isValidElement,
     renderToStaticMarkup: reactDomServer.renderToStaticMarkup,
     Markdown: reactMarkdown.default,
     remarkGfm: remarkGfm.default,
     resolveDocHref: docPaths.resolveDocHref,
-  }));
+  };
+}
+
+let depsPromise: ReturnType<typeof importDeps> | undefined;
+
+function loadDeps() {
+  depsPromise ??= importDeps();
   return depsPromise;
 }
 
@@ -148,6 +145,15 @@ export async function compileGuideMarkdown(
 
   const segments: GuideSegment[] = [];
   let cursor = 0;
+  const appendHtml = (end: number, index: number) => {
+    if (end <= cursor) return;
+    const slice = html.slice(cursor, end);
+    segments.push({
+      key: `html-${index}-${fnv1aHex(slice)}`,
+      type: "html",
+      html: slice,
+    });
+  };
   for (let index = 0; index < diagrams.length; index++) {
     const marker = `<div ${slotAttr}="${index}"></div>`;
     const pos = html.indexOf(marker, cursor);
@@ -156,14 +162,7 @@ export async function compileGuideMarkdown(
         `[docs-prerender] Missing Mermaid placeholder ${index} while compiling ${sourcePath}`,
       );
     }
-    if (pos > cursor) {
-      const slice = html.slice(cursor, pos);
-      segments.push({
-        key: `html-${index}-${fnv1aHex(slice)}`,
-        type: "html",
-        html: slice,
-      });
-    }
+    appendHtml(pos, index);
     const source = diagrams[index]!;
     segments.push({
       key: `mermaid-${index}-${fnv1aHex(source)}`,
@@ -172,13 +171,6 @@ export async function compileGuideMarkdown(
     });
     cursor = pos + marker.length;
   }
-  if (cursor < html.length) {
-    const slice = html.slice(cursor);
-    segments.push({
-      key: `html-${diagrams.length}-${fnv1aHex(slice)}`,
-      type: "html",
-      html: slice,
-    });
-  }
+  appendHtml(html.length, diagrams.length);
   return segments;
 }

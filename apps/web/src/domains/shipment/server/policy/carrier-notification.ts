@@ -19,10 +19,6 @@ const feedSenders = [
   ["dhl_on_demand", "^noreply@od\\.dhl\\.com$"],
 ] as const;
 
-function exactShipmentTrackingSql(number: SQL) {
-  return shipmentTrackingKeySql(number);
-}
-
 const carrierParcelSource =
   emailStructuredSignals.shape.parcels.element.shape.source.enum.carrier_email;
 
@@ -57,7 +53,7 @@ export function carrierNotificationSql(message: SQL, tracking: SQL) {
           THEN ${message}."structuredSignals"->'parcels' ELSE '[]'::jsonb END
       ) parcel
       WHERE parcel->>'source' = ${carrierParcelSource}
-        AND ${exactShipmentTrackingSql(sql`parcel->>'trackingNumber'`)} = ${exactShipmentTrackingSql(tracking)}
+        AND ${shipmentTrackingKeySql(sql`parcel->>'trackingNumber'`)} = ${shipmentTrackingKeySql(tracking)}
     )), false)`;
 }
 

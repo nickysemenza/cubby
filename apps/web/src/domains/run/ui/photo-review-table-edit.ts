@@ -32,7 +32,7 @@ export const receivePhotoEditor: PhotoTableEditor = {
   fields: ["locationId"],
 };
 
-const photoTablePatch = z.strictObject({
+export const photoTablePatch = z.strictObject({
   size: z.string().trim().max(100).nullable().optional(),
   color: z.string().trim().max(200).nullable().optional(),
   brandId: vendorShortcode.nullable().optional(),
@@ -76,6 +76,7 @@ export function editPhotoTableGroup(
 ): PhotoGroupProposalGroup {
   const changed = Object.keys(patch) as PhotoTableField[];
   if (
+    proposal.product.kind !== "create" ||
     !changed.length ||
     changed.some((field) => !canEditPhotoField(proposal, field))
   )
@@ -97,10 +98,8 @@ export function editPhotoTableGroup(
         }
       : {},
   );
-  if (group.product.kind !== "create")
-    throw new Error("Open the item review to edit a matched Product.");
 
-  const create = { ...group.product.create, ...product };
+  const create = { ...proposal.product.create, ...product };
   if ("brandId" in product) delete create.brandCreate;
   return {
     ...group,
@@ -111,9 +110,6 @@ export function editPhotoTableGroup(
         : group.inventory,
   };
 }
-
-export const parsePhotoTableEdit = (patch: unknown) =>
-  photoTablePatch.parse(patch);
 
 export class PartialPhotoSave extends Error {
   constructor(

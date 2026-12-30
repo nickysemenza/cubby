@@ -1,4 +1,4 @@
-import type { UserId } from "@cubby/schemas/identifiers";
+import type { PurchaseId, UserId } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq } from "drizzle-orm";
@@ -39,11 +39,11 @@ import { type Principal, systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { canonicalJson } from "~/server/lib/canonical-json";
 import { jsonWire } from "~/server/lib/json-wire";
-import type { AppSpan } from "~/server/observability/tracing";
+import { NOOP_TRACE_SPAN } from "~/server/observability/span";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { createOperationDispatch } from "./operation-dispatch.server";
-import { createOperationExecutor } from "./operation.server";
+import { createOperationExecutor, executeOperation } from "./operation.server";
 
 describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
   const ctx = withTestDb("web");
@@ -56,7 +56,6 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
   const makeBrowserPrincipal = (
     userId: UserId,
     overrides: Partial<Principal> = {},
-    actorOverrides: Partial<typeof ctx.actor> = {},
   ): Principal => {
     const baseContext = requireActor(
       createTestRequestContext(ctx.db, {
@@ -68,7 +67,6 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
       actorContext: {
         ...baseContext.actorContext,
         channel: "web" as const,
-        ...actorOverrides,
       },
     };
     return {
@@ -143,12 +141,57 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
         ),
       );
 
+  const authenticatedHttp = (userId: UserId = ctx.actor.userId) =>
+    createOperationDispatch({
+      authenticate: async () => makeBrowserPrincipal(userId),
+    }).handleOperationRequest;
+
+  const storedPurchaseNotes = async (purchaseUuid: PurchaseId) => {
+    const [stored] = await getDb(ctx.db)
+      .select({ notes: purchase.notes })
+      .from(purchase)
+      .where(eq(purchase.id, purchaseUuid));
+    return stored?.notes;
+  };
+
+  const postThroughDispatch = async (
+    handler: (request: Request) => Promise<Response>,
+    operation: string,
+    input: unknown,
+    transport: { headers?: HeadersInit },
+    seenKeys: (string | null)[],
+  ) => {
+    const headers = new Headers(transport.headers);
+    headers.set("content-type", "application/json");
+    headers.set("x-cubby-surface", "browser");
+    seenKeys.push(headers.get("idempotency-key"));
+    return handler(
+      new Request(`https://cubby.example/api/operations/${operation}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ operation, input }),
+      }),
+    );
+  };
+
+  const purchaseUpdateCall = operationCall<
+    {
+      action: "update";
+      entity: "purchase";
+      id: string;
+      data: { notes: string };
+    },
+    z.output<typeof entityBrowserMutationResultSchema>
+  >({
+    operation: "entity.mutate",
+    kind: "mutation",
+    parse: (result) => entityBrowserMutationResultSchema.parse(result),
+  });
+
   const receiptRowsFor = (operationId: string) =>
     getDb(ctx.db)
       .select({
         runId: runOperation.runId,
-        operationId: runOperation.operationId,
-        kind: runOperation.kind,
         state: runOperation.state,
         inputFingerprint: runOperation.inputFingerprint,
       })
@@ -158,9 +201,7 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
   it("replays lost-ack purchase.update with one RunOperation, one applied mutation, and identical result", async () => {
     const { shortcode: purchaseId, uuid: purchaseUuid } =
       await createSyntheticPurchase();
-    const http = createOperationDispatch({
-      authenticate: async () => makeBrowserPrincipal(ctx.actor.userId),
-    }).handleOperationRequest;
+    const http = authenticatedHttp();
 
     const attemptId = `e1-http-lost-ack-${crypto.randomUUID()}`;
     const updateInput = {
@@ -217,20 +258,16 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
     const lateReplay = await postEntityMutate(http, updateInput, attemptId);
     expect(lateReplay.response.status).toBe(200);
     expect(lateReplay.json).toEqual(first.json);
-    const [storedPurchase] = await getDb(ctx.db)
-      .select({ notes: purchase.notes })
-      .from(purchase)
-      .where(eq(purchase.id, purchaseUuid));
-    expect(storedPurchase?.notes).toBe("Newer deliberate edit");
+    expect(await storedPurchaseNotes(purchaseUuid)).toBe(
+      "Newer deliberate edit",
+    );
     expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(2);
   });
 
   it("rejects payload mismatch on an existing Idempotency-Key with RUN_OPERATION_REPLAY_CONFLICT", async () => {
     const { shortcode: purchaseId, uuid: purchaseUuid } =
       await createSyntheticPurchase();
-    const http = createOperationDispatch({
-      authenticate: async () => makeBrowserPrincipal(ctx.actor.userId),
-    }).handleOperationRequest;
+    const http = authenticatedHttp();
 
     const attemptId = `e1-http-mismatch-${crypto.randomUUID()}`;
     const original = await postEntityMutate(
@@ -261,11 +298,9 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
       reason: "RUN_OPERATION_REPLAY_CONFLICT",
     });
 
-    const [storedPurchase] = await getDb(ctx.db)
-      .select({ notes: purchase.notes })
-      .from(purchase)
-      .where(eq(purchase.id, purchaseUuid));
-    expect(storedPurchase?.notes).toBe("Original committed note");
+    expect(await storedPurchaseNotes(purchaseUuid)).toBe(
+      "Original committed note",
+    );
     expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(1);
   });
 
@@ -289,17 +324,13 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
       data: { notes: "Committed by user A" },
     };
 
-    const httpUserA = createOperationDispatch({
-      authenticate: async () => makeBrowserPrincipal(ctx.actor.userId),
-    }).handleOperationRequest;
+    const httpUserA = authenticatedHttp();
     const first = await postEntityMutate(httpUserA, userAInput, sharedKey);
     expect(first.response.status).toBe(200);
 
     // 1. Different user reusing the same Idempotency-Key with a different payload
     // operates on their own receipt Run — never collides with or replays user A.
-    const httpUserB = createOperationDispatch({
-      authenticate: async () => makeBrowserPrincipal(otherUserId),
-    }).handleOperationRequest;
+    const httpUserB = authenticatedHttp(otherUserId);
     const userBResult = await postEntityMutate(
       httpUserB,
       {
@@ -362,9 +393,7 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
   it("returns RUN_OPERATION_OUTCOME_UNCERTAIN when prior session receipt is started or failed", async () => {
     const { shortcode: purchaseId, uuid: purchaseUuid } =
       await createSyntheticPurchase();
-    const http = createOperationDispatch({
-      authenticate: async () => makeBrowserPrincipal(ctx.actor.userId),
-    }).handleOperationRequest;
+    const http = authenticatedHttp();
 
     const actor = {
       ...ctx.actor,
@@ -382,50 +411,34 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
       canonicalJson(jsonWire(["entity.mutate", updateInput])),
     );
 
-    // Case A: Prior row stuck in `started` state.
-    const startedKey = `e1-http-prior-started-${crypto.randomUUID()}`;
-    await insertOperation(getDb(ctx.db), {
-      runId,
-      operationId: startedKey,
-      kind: "entity.mutate",
-      inputFingerprint: fingerprint,
-      state: "started",
-    });
+    for (const priorState of ["started", "failed"] as const) {
+      const priorKey = `e1-http-prior-${priorState}-${crypto.randomUUID()}`;
+      await insertOperation(getDb(ctx.db), {
+        runId,
+        operationId: priorKey,
+        kind: "entity.mutate",
+        inputFingerprint: fingerprint,
+        state: "started",
+      });
+      if (priorState === "failed") {
+        await failOperation(
+          getDb(ctx.db),
+          { runId, operationId: priorKey },
+          "synthetic prior crash",
+        );
+      }
 
-    const onStarted = await postEntityMutate(http, updateInput, startedKey);
-    expect(onStarted.response.status).toBe(409);
-    expect(onStarted.json).toMatchObject({
-      code: "CONFLICT",
-      reason: "RUN_OPERATION_OUTCOME_UNCERTAIN",
-    });
+      const outcome = await postEntityMutate(http, updateInput, priorKey);
+      expect(outcome.response.status).toBe(409);
+      expect(outcome.json).toMatchObject({
+        code: "CONFLICT",
+        reason: "RUN_OPERATION_OUTCOME_UNCERTAIN",
+      });
+    }
 
-    // Case B: Prior row in `failed` state.
-    const failedKey = `e1-http-prior-failed-${crypto.randomUUID()}`;
-    await insertOperation(getDb(ctx.db), {
-      runId,
-      operationId: failedKey,
-      kind: "entity.mutate",
-      inputFingerprint: fingerprint,
-      state: "started",
-    });
-    await failOperation(
-      getDb(ctx.db),
-      { runId, operationId: failedKey },
-      "synthetic prior crash",
+    expect(await storedPurchaseNotes(purchaseUuid)).toBe(
+      "Initial synthetic note",
     );
-
-    const onFailed = await postEntityMutate(http, updateInput, failedKey);
-    expect(onFailed.response.status).toBe(409);
-    expect(onFailed.json).toMatchObject({
-      code: "CONFLICT",
-      reason: "RUN_OPERATION_OUTCOME_UNCERTAIN",
-    });
-
-    const [storedPurchase] = await getDb(ctx.db)
-      .select({ notes: purchase.notes })
-      .from(purchase)
-      .where(eq(purchase.id, purchaseUuid));
-    expect(storedPurchase?.notes).toBe("Initial synthetic note");
     expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(0);
   });
 
@@ -435,9 +448,7 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
     const storage = createMemoryStorage();
     vi.stubGlobal("localStorage", storage);
 
-    const http = createOperationDispatch({
-      authenticate: async () => makeBrowserPrincipal(ctx.actor.userId),
-    }).handleOperationRequest;
+    const http = authenticatedHttp();
 
     const seenKeys: (string | null)[] = [];
     let attemptNumber = 0;
@@ -445,17 +456,12 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
     const restore = overrideOperationDispatch(
       async (operation, input, transport) => {
         attemptNumber += 1;
-        const headers = new Headers(transport.headers);
-        headers.set("content-type", "application/json");
-        headers.set("x-cubby-surface", "browser");
-        seenKeys.push(headers.get("idempotency-key"));
-
-        const response = await http(
-          new Request(`https://cubby.example/api/operations/${operation}`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ operation, input }),
-          }),
+        const response = await postThroughDispatch(
+          http,
+          operation,
+          input,
+          transport,
+          seenKeys,
         );
         // First call commits in PG, then simulate a dropped connection before browser reads response.
         if (attemptNumber === 1) {
@@ -477,16 +483,8 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
         id: purchaseId,
         data: { notes: "Recovered transparently after dropped ack" },
       };
-      const mutate = operationCall<
-        typeof updateInput,
-        z.output<typeof entityBrowserMutationResultSchema>
-      >({
-        operation: "entity.mutate",
-        kind: "mutation",
-        parse: (result) => entityBrowserMutationResultSchema.parse(result),
-      });
 
-      const recovered = await mutate.call(updateInput, {
+      const recovered = await purchaseUpdateCall.call(updateInput, {
         uncertainAckRetryDelayMs: 0,
       });
       expect(firstResponseStatus).toBe(200);
@@ -515,15 +513,8 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
       const { shortcode: purchaseId, uuid: purchaseUuid } =
         await createSyntheticPurchase();
       const markCalendarDirty = vi.fn();
-      const noopSpan: AppSpan = {
-        isRecording: false,
-        setAttribute: () => undefined,
-        setAttributes: () => undefined,
-        setError: () => undefined,
-        recordException: () => undefined,
-      };
       const executor = createOperationExecutor({
-        observe: (_def, _obs, run) => run(noopSpan),
+        observe: (_def, _obs, run) => run(NOOP_TRACE_SPAN),
         markCalendarDirty,
         recordDatabaseWrite: async () => undefined,
       });
@@ -583,9 +574,7 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
     const { shortcode: purchaseId, uuid: purchaseUuid } =
       await createSyntheticPurchase();
     const persistentLocalStorage = createMemoryStorage();
-    const http = createOperationDispatch({
-      authenticate: async () => makeBrowserPrincipal(ctx.actor.userId),
-    }).handleOperationRequest;
+    const http = authenticatedHttp();
 
     const updateInput = {
       action: "update" as const,
@@ -641,9 +630,7 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
     vi.stubGlobal("localStorage", persistentLocalStorage);
     setMutationAttemptActorScope(ctx.actor.userId);
 
-    const httpAuthed = createOperationDispatch({
-      authenticate: async () => makeBrowserPrincipal(ctx.actor.userId),
-    }).handleOperationRequest;
+    const httpAuthed = authenticatedHttp();
     const httpExpired = createOperationDispatch({
       authenticate: async () => ({
         kind: "challenge",
@@ -684,16 +671,12 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
     const seenKeys: (string | null)[] = [];
     const restore = overrideOperationDispatch(
       async (operation, input, transport) => {
-        const headers = new Headers(transport.headers);
-        headers.set("content-type", "application/json");
-        headers.set("x-cubby-surface", "browser");
-        seenKeys.push(headers.get("idempotency-key"));
-        const response = await activeHandler(
-          new Request(`https://cubby.example/api/operations/${operation}`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ operation, input }),
-          }),
+        const response = await postThroughDispatch(
+          activeHandler,
+          operation,
+          input,
+          transport,
+          seenKeys,
         );
         const raw: unknown = await response.json();
         if (!response.ok) {
@@ -713,18 +696,9 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
     );
 
     try {
-      const mutate = operationCall<
-        typeof updateInput,
-        z.output<typeof entityBrowserMutationResultSchema>
-      >({
-        operation: "entity.mutate",
-        kind: "mutation",
-        parse: (result) => entityBrowserMutationResultSchema.parse(result),
-      });
-
       // Restart attempt under expired session returns 401 — MUST NOT clear the pending attempt.
       await expect(
-        mutate.call(updateInput, { uncertainAckRetryDelayMs: 0 }),
+        purchaseUpdateCall.call(updateInput, { uncertainAckRetryDelayMs: 0 }),
       ).rejects.toMatchObject({ data: { code: "UNAUTHORIZED" } });
       expect(seenKeys).toEqual([crashedAttempt.attemptId]);
       expect(getMutationAttempt("entity.mutate", updateInput)).toMatchObject({
@@ -734,7 +708,7 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
 
       // Re-authenticate and resubmit -> exact replay with 1 receipt and 1 applied mutation.
       activeHandler = httpAuthed;
-      const replayed = await mutate.call(updateInput, {
+      const replayed = await purchaseUpdateCall.call(updateInput, {
         uncertainAckRetryDelayMs: 0,
       });
       expect(seenKeys).toEqual([
@@ -767,9 +741,7 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
       updatedAt: new Date(),
     });
 
-    const httpUserB = createOperationDispatch({
-      authenticate: async () => makeBrowserPrincipal(otherUserId),
-    }).handleOperationRequest;
+    const httpUserB = authenticatedHttp(otherUserId);
 
     const attemptId = `e1-http-actor-mismatch-${crypto.randomUUID()}`;
     const result = await postEntityMutate(
@@ -790,17 +762,14 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
       reason: "RUN_OPERATION_ACTOR_MISMATCH",
     });
 
-    const [storedPurchase] = await getDb(ctx.db)
-      .select({ notes: purchase.notes })
-      .from(purchase)
-      .where(eq(purchase.id, purchaseUuid));
-    expect(storedPurchase?.notes).toBe("Initial synthetic note");
+    expect(await storedPurchaseNotes(purchaseUuid)).toBe(
+      "Initial synthetic note",
+    );
     expect(await receiptRowsFor(attemptId)).toHaveLength(0);
     expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(0);
   });
 
   it("preserves uncertain attempt identity when an external staged-media write commits before output validation fails", async () => {
-    const { executeOperation } = await import("./operation.server");
     const { shortcode: purchaseId, uuid: purchaseUuid } =
       await createSyntheticPurchase();
     const actor = ctx.actor;
@@ -887,7 +856,6 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
   });
 
   it("preserves uncertain attempt identity when an external staged-media handler throws post-commit during response hydration", async () => {
-    const { executeOperation } = await import("./operation.server");
     const { shortcode: purchaseId, uuid: purchaseUuid } =
       await createSyntheticPurchase();
     const actor = ctx.actor;

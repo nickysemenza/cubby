@@ -1,3 +1,4 @@
+import { MAX_PROJECT_TREE_DEPTH } from "@cubby/schemas/project";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildForest, type ForestNode, foldForest } from "./project-forest";
@@ -83,12 +84,8 @@ describe("foldForest", () => {
   });
 
   it("emits each node exactly once even when every node is passed as a root", () => {
-    const forest = buildForest([node("a"), node("b", "a"), node("c", "b")]);
-    expect(preorder(forest, [...forest.roots, ...forest.cyclicRoots])).toEqual([
-      "a",
-      "b",
-      "c",
-    ]);
+    const items = [node("a"), node("b", "a"), node("c", "b")];
+    expect(preorder(buildForest(items), items)).toEqual(["a", "b", "c"]);
   });
 
   it("folds each node once even when a root is listed before its own parent", () => {
@@ -148,6 +145,27 @@ describe("foldForest", () => {
   it("emits nothing when a cyclic forest is walked from `roots` alone", () => {
     const forest = buildForest([node("a", "b"), node("b", "a")]);
     expect(preorder(forest)).toEqual([]);
+  });
+
+  it("folds a capped node only once when its other parent is visited later", () => {
+    const chain = Array.from({ length: MAX_PROJECT_TREE_DEPTH }, (_, i) =>
+      node(`n${i}`, i === 0 ? null : `n${i - 1}`),
+    );
+    const capped = node("capped", chain.at(-1)?.id);
+    const other = node("other");
+    const forest = buildForest([...chain, capped, other]);
+    // Explicit topology with a shared node, as can occur in a forest supplied
+    // directly to the fold rather than built from single-parent projects.
+    forest.childrenByParent.set(other.id, [capped]);
+    const capDepths: number[] = [];
+    foldForest(
+      forest,
+      (entry, _children, depth) => {
+        if (entry.id === capped.id) capDepths.push(depth);
+      },
+      { roots: [...forest.roots, capped] },
+    );
+    expect(capDepths).toEqual([MAX_PROJECT_TREE_DEPTH]);
   });
 
   it("truncates a chain past the depth cap instead of throwing or promoting", () => {

@@ -117,9 +117,7 @@ export function PurchaseConvergence({
               <Evidence
                 present={row.hasShop}
                 independent={row.shopOriginIndependent}
-                label={
-                  row.shopOriginIndependent ? "Independent" : "Email mirror"
-                }
+                label={row.shopOriginIndependent ? "Independent" : undefined}
               />
             )),
             col.text("Bank", (row) => <Evidence present={row.hasBank} />),
@@ -144,16 +142,13 @@ const KIND = {
 } as const satisfies Record<RecoveryItem["kind"], string>;
 
 const EFFORT = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-} as const satisfies Record<RecoveryItem["effort"], string>;
-
-const EFFORT_RANK: Record<RecoveryItem["effort"], number> = {
-  low: 1,
-  medium: 2,
-  high: 3,
-};
+  low: { label: "Low", rank: 1 },
+  medium: { label: "Medium", rank: 2 },
+  high: { label: "High", rank: 3 },
+} as const satisfies Record<
+  RecoveryItem["effort"],
+  { label: string; rank: number }
+>;
 
 const recoveryHelper = createCubbyColumnHelper<RecoveryItem>();
 
@@ -212,12 +207,12 @@ const recoveryColumns = createCubbyColumnCollection<RecoveryItem>((add) => {
     }),
   );
   add(
-    recoveryHelper.accessor((row) => EFFORT_RANK[row.effort], {
+    recoveryHelper.accessor((row) => EFFORT[row.effort].rank, {
       id: "effort",
       header: "Effort",
       size: 90,
       meta: attachCubbyColumnMeta<RecoveryItem>({ valueKind: "enum" }),
-      cell: ({ row }) => EFFORT[row.original.effort],
+      cell: ({ row }) => EFFORT[row.original.effort].label,
     }),
   );
   add(
@@ -257,7 +252,7 @@ export function OrderRecoveryInbox({
     rows: items,
     columns: recoveryColumns,
     getRowId: (row) =>
-      `${row.kind}-${row.vendorShortcode ?? row.vendorName}-${row.orderCount}-${row.totalCents}`,
+      `${row.kind}-${row.vendorShortcode ?? ""}-${row.vendorName}-${row.targetLink}-${row.orderCount}-${row.totalCents}`,
     initialSorting: [{ id: "value", desc: true }],
     search: recoverySearch,
   });

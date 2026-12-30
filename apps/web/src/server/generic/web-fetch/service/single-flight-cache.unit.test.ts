@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createSingleFlightCache } from "./single-flight-cache";
 
-const deferred = <T>() => Promise.withResolvers<T>();
-
 const setup = (cacheable: (value: string) => boolean = () => true) => {
   let clock = 1_000;
   const cache = createSingleFlightCache<string>({
@@ -23,7 +21,7 @@ const setup = (cacheable: (value: string) => boolean = () => true) => {
 describe("single-flight cache", () => {
   it("runs one load for concurrent callers of the same key", async () => {
     const { cache } = setup();
-    const gate = deferred<string>();
+    const gate = Promise.withResolvers<string>();
     const load = vi.fn(() => gate.promise);
 
     const callers = Array.from({ length: 5 }, () => cache.run("page", load));
@@ -38,7 +36,7 @@ describe("single-flight cache", () => {
 
   it("lets one caller abandon its wait without cancelling the others", async () => {
     const { cache } = setup();
-    const gate = deferred<string>();
+    const gate = Promise.withResolvers<string>();
     let shared: AbortSignal | undefined;
     const load = vi.fn((signal: AbortSignal) => {
       shared = signal;

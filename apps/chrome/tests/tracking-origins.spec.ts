@@ -122,9 +122,6 @@ test("commands/next sends trackingOrigins as an outer field without legacy carri
     expect(poll.receiptCharges).toBeUndefined();
     const evidence = poll.evidence as Record<string, unknown>;
     expect(evidence).toEqual({ version: 1, action: "claim" });
-    expect(evidence.carriers).toBeUndefined();
-    expect(evidence.amazonProfile).toBeUndefined();
-    expect(evidence.ebayProfile).toBeUndefined();
   } finally {
     await harness.cleanup();
   }

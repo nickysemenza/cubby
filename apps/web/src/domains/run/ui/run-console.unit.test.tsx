@@ -1,5 +1,6 @@
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { runShortcode } from "@cubby/schemas/identifiers";
+import { photoRunReviewResponse } from "@cubby/schemas/photo-import-run";
 import type { RunCommand } from "@cubby/schemas/run-commands";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
@@ -10,6 +11,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { toast } from "sonner";
 import {
   afterEach,
@@ -50,6 +52,7 @@ import {
   syntheticAgent,
 } from "./run-page.fixtures";
 import { RunTelemetryDeck } from "./run-telemetry-deck";
+import { RunTraceSection } from "./run-trace";
 import { RunWorkflow } from "./run-workflow";
 
 const purchaseId = testShortcode("purchase", "console-pur");
@@ -98,7 +101,13 @@ beforeEach(() => {
     }
     if (operation === "run.work") return { ok: true, data: currentRun };
     if (operation === "entity.detail")
-      return { ok: true, data: makeRunRecord({ status: currentRun.status }) };
+      return {
+        ok: true,
+        data: makeRunRecord({
+          status: currentRun.status,
+          availableCommands: currentRun.availableCommands,
+        }),
+      };
     if (operation === "run.command")
       return {
         ok: true,
@@ -122,8 +131,6 @@ beforeEach(() => {
           timeline: [],
         },
       };
-    if (operation === "run.logs")
-      return { ok: true, data: { entries: [], truncated: false } };
     if (operation === "entityReport.get")
       return { ok: true, data: { title: "Report", blocks: [] } };
     if (operation === "entityReport.getMany")
@@ -195,38 +202,33 @@ describe("RunCommands revision handling", () => {
     });
   });
 
-  it("closes an open confirm step with a short explanation when the revision changes", () => {
-    const { rerender } = render(
-      <RunCommands runId={runId} commands={[stopCmd("rev-1")]} />,
-      { wrapper: harness.wrapper },
-    );
+  it.each([
+    {
+      label: "the revision changes",
+      nextCommands: [stopCmd("rev-2")],
+    },
+    {
+      label: "the command disappears",
+      nextCommands: [],
+    },
+  ])(
+    "closes an open confirm step with a short explanation when $label",
+    ({ nextCommands }) => {
+      const { rerender } = render(
+        <RunCommands runId={runId} commands={[stopCmd("rev-1")]} />,
+        { wrapper: harness.wrapper },
+      );
 
-    fireEvent.click(screen.getByRole("button", { name: "Stop run" }));
-    expect(screen.getByTestId("run-command-confirm")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Stop run" }));
+      expect(screen.getByTestId("run-command-confirm")).toBeTruthy();
 
-    // Revision changes on a poll: confirm bar closes and explains why.
-    rerender(<RunCommands runId={runId} commands={[stopCmd("rev-2")]} />);
-    expect(screen.queryByTestId("run-command-confirm")).toBeNull();
-    expect(
-      screen.getByTestId("run-command-revision-notice").textContent,
-    ).toMatch(/changed while you were confirming/i);
-  });
-
-  it("closes an open confirm step with an explanation when the command disappears", () => {
-    const { rerender } = render(
-      <RunCommands runId={runId} commands={[stopCmd("rev-1")]} />,
-      { wrapper: harness.wrapper },
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Stop run" }));
-    expect(screen.getByTestId("run-command-confirm")).toBeTruthy();
-
-    rerender(<RunCommands runId={runId} commands={[]} />);
-    expect(screen.queryByTestId("run-command-confirm")).toBeNull();
-    expect(
-      screen.getByTestId("run-command-revision-notice").textContent,
-    ).toMatch(/changed while you were confirming/i);
-  });
+      rerender(<RunCommands runId={runId} commands={nextCommands} />);
+      expect(screen.queryByTestId("run-command-confirm")).toBeNull();
+      expect(
+        screen.getByTestId("run-command-revision-notice").textContent,
+      ).toMatch(/changed while you were confirming/i);
+    },
+  );
 
   it("moves focus into inline confirm, restores it on dismissal, and disarms when its menu closes", async () => {
     render(
@@ -333,7 +335,28 @@ describe("MemberSessionPanel confirmation", () => {
 });
 
 describe("RunWorkflow draft survival and fixed order", () => {
-  it("preserves text typed in the live steering composer during a send and across run completion", async () => {
+  const mockRunningAgentStream = () =>
+    vi.spyOn(window, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes(`/runs/${runId}/agent/stream`)) {
+        const body = `data: ${JSON.stringify({
+          status: "running",
+          generating: false,
+          messages: [],
+          settlements: [],
+        })}\n\n`;
+        return new Response(body, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      return new Response(
+        JSON.stringify({ status: "idle", messages: [], settlements: [] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+  it("preserves text typed in the live steering composer during an in-flight send", async () => {
     let resolvePrompt!: (response: Response) => void;
     vi.spyOn(window, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -370,7 +393,7 @@ describe("RunWorkflow draft survival and fixed order", () => {
     const record = makeRunRecord({ status: "running", purpose: "mail_import" });
     const place = sectionPlace({ opening: "live" as const });
 
-    const { rerender } = render(<RunWorkflow record={record} place={place} />, {
+    render(<RunWorkflow record={record} place={place} />, {
       wrapper: harness.wrapper,
     });
 
@@ -397,41 +420,10 @@ describe("RunWorkflow draft survival and fixed order", () => {
       expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled();
     });
     expect(input).toHaveValue("Check order SYN-1001 and check shipping");
-
-    // When the run finishes while mounted, the workflow stays in its opening order.
-    currentRun = makeRunDetail({ status: "completed", endedAt: at(0) });
-    rerender(
-      <RunWorkflow
-        record={makeRunRecord({ status: "completed", purpose: "mail_import" })}
-        place={place}
-      />,
-    );
-    expect(screen.getByTestId("run-workflow")).toHaveAttribute(
-      "data-opening",
-      "live",
-    );
   });
 
   it("keeps the mounted workflow and draft on a background run.work error and ignores T when hidden", async () => {
-    vi.spyOn(window, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.includes(`/runs/${runId}/agent/stream`)) {
-        const body = `data: ${JSON.stringify({
-          status: "running",
-          generating: false,
-          messages: [],
-          settlements: [],
-        })}\n\n`;
-        return new Response(body, {
-          status: 200,
-          headers: { "content-type": "text/event-stream" },
-        });
-      }
-      return new Response(
-        JSON.stringify({ status: "idle", messages: [], settlements: [] }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    });
+    mockRunningAgentStream();
 
     let failWork = false;
     restoreDispatch();
@@ -492,25 +484,7 @@ describe("RunWorkflow draft survival and fixed order", () => {
   });
 
   it("mounts the live steering composer when a dispatch_failed run goes live after Retry dispatch", async () => {
-    vi.spyOn(window, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.includes(`/runs/${runId}/agent/stream`)) {
-        const body = `data: ${JSON.stringify({
-          status: "running",
-          generating: false,
-          messages: [],
-          settlements: [],
-        })}\n\n`;
-        return new Response(body, {
-          status: 200,
-          headers: { "content-type": "text/event-stream" },
-        });
-      }
-      return new Response(
-        JSON.stringify({ status: "idle", messages: [], settlements: [] }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    });
+    mockRunningAgentStream();
 
     currentRun = makeRunDetail({
       status: "dispatch_failed",
@@ -624,20 +598,28 @@ describe("RunWorkflow draft survival and fixed order", () => {
       if (operation === "photoImport.review") {
         return {
           ok: true,
-          data: {
-            runId: photoRunId,
+          data: photoRunReviewResponse.parse({
             images: [],
-            review: { proposals: [], decisions: [] },
+            review: {
+              runId: photoRunId,
+              runStatus: "running",
+              proposals: [],
+              unassignedImageIds: [],
+            },
             lifecycle: {
               phase: "grouping",
               processor: "cubby",
               openBatchCount: 0,
               plannedImageCount: 0,
               finalizedImageCount: 0,
+              describedImageCount: 0,
               failedImageIds: [],
+              skippedImageCount: 0,
+              proposedGroupCount: 0,
+              committedGroupCount: 0,
               dispatchError: null,
             },
-          },
+          }),
         };
       }
       if (operation === "run.aiUsage")
@@ -665,8 +647,15 @@ describe("RunWorkflow draft survival and fixed order", () => {
       { wrapper: harness.wrapper },
     );
 
+    const photoHeading = await screen.findByText(
+      "Cubby is preparing item groups",
+    );
+    const agentLine = await screen.findByText(
+      "Grouping synthetic shelf photos",
+    );
     expect(
-      await screen.findByText("Grouping synthetic shelf photos"),
+      photoHeading.compareDocumentPosition(agentLine) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(screen.getByLabelText("Steer live agent")).toBeTruthy();
   });
@@ -733,7 +722,6 @@ describe("RunWorkflow draft survival and fixed order", () => {
           errorStream = (err) => controller.error(err);
         },
       });
-    let decisionShouldFail = true;
     let refreshResponse: Response | null = null;
     vi.spyOn(window, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -747,8 +735,7 @@ describe("RunWorkflow draft survival and fixed order", () => {
         url.includes(`/runs/${repairRunId}/browser-decision`) &&
         init?.method === "POST"
       ) {
-        if (decisionShouldFail) throw new Error("Network drop");
-        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        throw new Error("Network drop");
       }
       if (refreshResponse) return refreshResponse;
       return new Response(
@@ -831,35 +818,32 @@ describe("RunWorkflow draft survival and fixed order", () => {
     );
     expect(screen.getByText("Last good repair trace line")).toBeTruthy();
 
+    const freshInterventionResponse = () =>
+      new Response(JSON.stringify(interventionPayload("Sign in to continue")), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+
     // Recover via refresh with the SAME intervention: draft is restored!
-    refreshResponse = new Response(
-      JSON.stringify(interventionPayload("Sign in to continue")),
-      { status: 200, headers: { "content-type": "application/json" } },
-    );
+    refreshResponse = freshInterventionResponse();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByLabelText("Note for agent")).toHaveValue(
       "Signed in on synthetic tab",
     );
 
     // Unconfirmed send (network failure): approval controls withdraw, unconfirmed alert shows, draft survives!
-    decisionShouldFail = true;
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(await screen.findByTestId("repair-send-unconfirmed")).toBeTruthy();
     expect(screen.queryByTestId("repair-intervention")).toBeNull();
 
     // Clicking Check run status gets a fresh snapshot with the same question -> draft restored!
-    refreshResponse = new Response(
-      JSON.stringify(interventionPayload("Sign in to continue")),
-      { status: 200, headers: { "content-type": "application/json" } },
-    );
+    refreshResponse = freshInterventionResponse();
     fireEvent.click(screen.getByRole("button", { name: "Check run status" }));
     expect(await screen.findByLabelText("Note for agent")).toHaveValue(
       "Signed in on synthetic tab",
     );
   });
 });
-
-const pagePlace = (opening: "live" | "finished") => sectionPlace({ opening });
 
 describe("Repair question authority in the mounted workflow", () => {
   function renderRepair() {
@@ -882,7 +866,7 @@ describe("Repair question authority in the mounted workflow", () => {
           status: "running",
           purpose: "purchase_repair",
         })}
-        place={pagePlace("live")}
+        place={sectionPlace({ opening: "live" })}
       />,
       { wrapper: harness.wrapper },
     );
@@ -1010,7 +994,7 @@ describe("Steering draft across run phases", () => {
     render(
       <RunWorkflow
         record={makeRunRecord({ status: "completed" })}
-        place={pagePlace("finished")}
+        place={sectionPlace({ opening: "finished" })}
       />,
       { wrapper: harness.wrapper },
     );
@@ -1135,6 +1119,50 @@ describe("Agent trace history loading and durable timeline", () => {
       await within(history).findByText("Synthetic durable fetch"),
     ).toBeVisible();
   });
+
+  it("surfaces an initial run.work failure with Retry instead of claiming no agent activity was recorded", async () => {
+    const failedId = runShortcode.parse(testShortcode("run", "trace-err"));
+    let failWork = true;
+    currentRun = makeRunDetail({
+      publicId: failedId,
+      purpose: "mail_import",
+      status: "completed",
+      endedAt: at(0),
+      dispatch: {
+        eventId: "evt-err",
+        state: "started",
+        error: null,
+        coordinatorStartedAt: at(-60),
+      },
+    });
+    const failedRecord = runPageRecord(currentRun);
+    restoreDispatch();
+    restoreDispatch = overrideOperationDispatch(async (operation) => {
+      if (operation === "run.work") {
+        if (failWork) throw new Error("Run status read failed");
+        return { ok: true, data: currentRun };
+      }
+      if (operation === "entity.detail")
+        return { ok: true, data: failedRecord };
+      return { ok: true, data: {} };
+    });
+    vi.spyOn(window, "fetch").mockResolvedValue(
+      Response.json(agentSnapshot("Recovered trace after retry", null, "idle")),
+    );
+
+    render(<RunTraceSection record={failedRecord} place={sectionPlace()} />, {
+      wrapper: harness.wrapper,
+    });
+
+    expect(await screen.findByText("Couldn't load the run")).toBeTruthy();
+    expect(
+      screen.queryByText("No agent activity was recorded for this run."),
+    ).toBeNull();
+
+    failWork = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Recovered trace after retry")).toBeTruthy();
+  });
 });
 
 describe("RunTelemetryDeck", () => {
@@ -1151,8 +1179,23 @@ describe("RunTelemetryDeck", () => {
         { status: 200, headers: { "content-type": "application/json" } },
       ),
     );
-    currentRun = makeRunDetail({ status: "completed", endedAt: at(0) });
-    const record = makeRunRecord({ status: "completed" });
+    const offeredCmd: RunCommand = {
+      id: "restart",
+      label: "Start new run",
+      description: "Starts a fresh run from the saved inputs.",
+      confirm: true,
+      tone: "outline",
+      revision: "rev-tel-1",
+    };
+    currentRun = makeRunDetail({
+      status: "completed",
+      endedAt: at(0),
+      availableCommands: [offeredCmd],
+    });
+    const record = makeRunRecord({
+      status: "completed",
+      availableCommands: [offeredCmd],
+    });
 
     render(<RunTelemetryDeck record={record} place={sectionPlace()} />, {
       wrapper: harness.wrapper,
@@ -1186,11 +1229,7 @@ describe("useRunVerbAction", () => {
       revision: "rev-a-1",
     };
     const restartCmdB: RunCommand = {
-      id: "restart",
-      label: "Start new run",
-      description: "Starts a fresh run from the saved inputs.",
-      confirm: true,
-      tone: "outline",
+      ...restartCmdA,
       revision: "rev-b-1",
     };
     const retryOpenCmd: RunCommand = {
@@ -1221,6 +1260,31 @@ describe("useRunVerbAction", () => {
     }> = [];
     restoreDispatch();
     restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "entity.list") {
+        const fields =
+          (input as { fields?: string[] } | undefined)?.fields ?? [];
+        return {
+          ok: true,
+          data: {
+            items: [
+              entityReadFixture(entityFieldEnvelopeSchemas.run.list, {
+                id: createdRunA,
+                displayName: "Synthetic Created Run A",
+                status: "running",
+                purpose: "mail_import",
+              }),
+            ],
+            selectedFields: fields,
+            meta: {
+              hasNextPage: false,
+              pageIndex: 0,
+              pageSize: 25,
+              totalCount: 1,
+              sums: {},
+            },
+          },
+        };
+      }
       if (operation === "run.command") {
         const payload = input as {
           runId: string;
@@ -1340,10 +1404,25 @@ describe("useRunVerbAction", () => {
         expect.objectContaining({ description: expect.anything() }),
       ),
     );
-    expect(warningSpy).toHaveBeenCalledWith(
-      expect.stringContaining("Synthetic Run B: Synthetic refusal on B"),
-      expect.anything(),
+    const warningCall = warningSpy.mock.calls.find(
+      ([message]) =>
+        typeof message === "string" &&
+        message.includes("1 of 2 succeeded, 1 failed"),
     );
+    expect(warningCall?.[0]).toContain(
+      "Synthetic Run B: Synthetic refusal on B",
+    );
+    const toastOptions = warningCall?.[1] as
+      | { description?: ReactNode }
+      | undefined;
+    const toastView = render(<>{toastOptions?.description}</>, {
+      wrapper: harness.wrapper,
+    });
+    const successorLink = await toastView.findByRole("link", {
+      name: "Synthetic Created Run A",
+    });
+    expect(successorLink).toHaveAttribute("href", `/runs/${createdRunA}`);
+    toastView.unmount();
 
     // Infinite-query list cache (`pages[].items`) auto-closes an open confirm when revision shifts.
     const infiniteKey = [

@@ -1,4 +1,3 @@
-import type { Amount } from "@cubby/schemas/codec";
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
@@ -8,24 +7,19 @@ import {
   buildImportRecipeParseReport,
   buildParseReport,
   buildRecipeParseReport,
+  type ParseReportInput,
 } from "./parse-report";
 import type { ParsedLineRow } from "./parsed-ingredient-table";
 
 /**
  * Copy one ingredient's raw line + cubby's parse (for an ingredient-parser
- * session). `label` defaults to "copy parse"; pass `undefined` for an icon-only
+ * session). `label` defaults to "copy parse"; pass an empty string for an icon-only
  * button (e.g. on each row of a dense table).
  */
 export function CopyCorpusButton({
   label = "copy parse",
   ...props
-}: {
-  rawLine: string;
-  name: string;
-  amounts: readonly Amount[];
-  modifier?: string | null;
-  label?: string;
-}) {
+}: ParseReportInput & { label?: string }) {
   return (
     <CopyDebugButton
       getText={() => buildParseReport(props)}

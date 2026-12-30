@@ -17,8 +17,7 @@ import { MCP_TOOL_PREFIX } from "./tool-protocol";
 const IMAGE_CHAR_WEIGHT = 4_000;
 /** MCP tools reach the model as `mcp__<server>__<tool>`. */
 const UNKNOWN_TOOL = "unknown";
-const MAX_CALLS_PER_SCOPE = 256;
-const MAX_SCOPES = 64;
+const MAX_CALLS = 256;
 const CHARS_PER_ESTIMATED_TOKEN = 4;
 
 export type ReportedUsage = { inputTokens: number; cachedTokens: number };
@@ -165,7 +164,10 @@ function measureResponses(body: ResponsesRequest) {
   for (const item of body.input) {
     // The ChatGPT plan transport sends tool schemas as one developer item in
     // `input` rather than `tools`.
-    if (item.type === "additional_tools") {
+    if (
+      item.type === "additional_tools" ||
+      item.type === "tool_search_output"
+    ) {
       measureTools(sections, item.tools);
     } else if (item.role === "system" || item.role === "developer") {
       sections.instructions += size(item);
@@ -382,30 +384,14 @@ function finishCall(pending: PendingCall): ContextCall {
 
 export type ContextRecorder = ReturnType<typeof createContextRecorder>;
 
-/**
- * In-isolate buffer of measured calls, keyed by scope (the Durable Object id)
- * because several agent instances can share one isolate. Bounded so an
- * instance that never drains cannot grow memory without limit.
- */
+/** Each agent instance owns its bounded buffer of measured calls. */
 export function createContextRecorder() {
-  const scopes = new Map<string, PendingCall[]>();
+  const calls: PendingCall[] = [];
   const inflight = new Set<Promise<void>>();
   return {
-    record(
-      scope: string,
-      call: PendingCall,
-      usage: Promise<ReportedUsage | undefined>,
-    ) {
-      const calls = scopes.get(scope) ?? [];
-      scopes.delete(scope);
-      scopes.set(scope, calls);
+    record(call: PendingCall, usage: Promise<ReportedUsage | undefined>) {
       calls.push(call);
-      if (calls.length > MAX_CALLS_PER_SCOPE) calls.shift();
-      while (scopes.size > MAX_SCOPES) {
-        const oldest = scopes.keys().next().value;
-        if (oldest === undefined) break;
-        scopes.delete(oldest);
-      }
+      if (calls.length > MAX_CALLS) calls.shift();
       const settle: Promise<void> = usage
         .then((reported) => {
           call.usage = reported;
@@ -418,12 +404,10 @@ export function createContextRecorder() {
     async settled() {
       await Promise.all(inflight);
     },
-    /** Drains the scope's calls, in request order. */
-    take(scope: string): ContextBreakdown | undefined {
-      const calls = scopes.get(scope);
-      scopes.delete(scope);
-      if (!calls?.length) return undefined;
-      return { v: 1, calls: calls.map(finishCall) };
+    /** Drains calls in request order. */
+    take(): ContextBreakdown | undefined {
+      if (!calls.length) return undefined;
+      return { v: 1, calls: calls.splice(0).map(finishCall) };
     },
   };
 }
@@ -453,24 +437,18 @@ function measureRequest(body: RequestInit["body"]): PendingCall | undefined {
  */
 export function withContextCapture(
   fetchFn: typeof fetch,
-  options: { recorder: ContextRecorder; scope: () => string },
+  recorder: ContextRecorder,
 ): typeof fetch {
   return async (input, init) => {
     const call = measureRequest(init?.body);
     const response = await fetchFn(input, init);
     if (!response.ok || !call) return response;
-    let scope: string;
-    try {
-      scope = options.scope();
-    } catch {
-      return response;
-    }
     if (!response.body) {
-      options.recorder.record(scope, call, Promise.resolve(undefined));
+      recorder.record(call, Promise.resolve(undefined));
       return response;
     }
     const [forCaller, forUsage] = response.body.tee();
-    options.recorder.record(scope, call, readReportedUsage(forUsage));
+    recorder.record(call, readReportedUsage(forUsage));
     return new Response(forCaller, {
       status: response.status,
       statusText: response.statusText,

@@ -84,14 +84,21 @@ package struct PurchaseReceivingSlot: View {
 
     private func load() async {
         do {
-            let page = try await appModel.client.list(
-                EntityCatalog[.expense], pageSize: 100,
-                filters: EntityFilterState([
-                    EntityKey.expense.filterParameter("purchaseIdFilter"): [purchaseID]
-                ]))
-            lines = page.items
+            let client = appModel.client
+            let descriptor = EntityCatalog[.expense]
+            let filters = EntityFilterState([
+                EntityKey.expense.filterParameter("purchaseIdFilter"): [purchaseID]
+            ])
+            let rows = try await ListPage<EntityRow>.collectAll(pageSize: 100) { page, size in
+                try Task.checkCancellation()
+                return try await client.list(descriptor, page: page, pageSize: size, filters: filters)
+            }
+            try Task.checkCancellation()
+            var seen = Set<String>()
+            lines = rows.filter { seen.insert($0.id).inserted }
             error = nil
         } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
             self.error = error.userMessage
             Diagnostics.report(error, context: "receive.lines")
         }
@@ -123,15 +130,23 @@ struct ReceiveExpenseSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Receive") { Task { await model.receive() } }
+                    Button("Receive") { Task { await receive() } }
                         .disabled(!model.canReceive)
                         .accessibilityIdentifier("receive.confirm")
                 }
             }
             .task { await model.load() }
-            .onChange(of: model.didReceive) { _, received in if received { dismiss() } }
         }
         .nativeSheet(.editor)
+    }
+
+    private func receive() async {
+        guard model.canReceive else { return }
+        let session = appModel.sessionGeneration
+        await model.receive()
+        guard model.didReceive, session == appModel.sessionGeneration else { return }
+        appModel.recordEntityMutation(keys: [.expense, .product, .inventory, .location])
+        dismiss()
     }
 
     /// Reading order: the product and its current stock, the arrival decision, then the place and
@@ -149,8 +164,6 @@ struct ReceiveExpenseSheet: View {
                     Text(refusal).foregroundStyle(CubbyTokens.destructive).textSelection(.enabled)
                         .accessibilityIdentifier("receive.refusal")
                 }
-            }
-            if model.alreadyCounted {
             }
         }
         .formStyle(.grouped)

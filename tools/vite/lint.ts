@@ -14,6 +14,12 @@ const TEST_FILES = [
   "**/*.spec.tsx",
 ];
 
+const DISPLAY_EXCLUSIONS = [
+  ...TEST_FILES,
+  "apps/web/src/**/*.gen.*",
+  "apps/web/src/**/*.stories.*",
+];
+
 type ImportOptions = Extract<
   Extract<DummyRuleMap["no-restricted-imports"], unknown[]>[1],
   { patterns?: unknown }
@@ -85,6 +91,8 @@ const TEST_HELPER_IMPORTS: ImportBans = {
     },
   ],
 };
+const MODULE_MOCK_MESSAGE =
+  "Replace module mocking with dependency injection through a real interface, service layer, or faithful test implementation.";
 const PG_POOL_MESSAGE =
   "Use the shared PostgreSQL pool/lease helpers (`tooling/db/postgres-pool.ts`, `tooling/test/test-database-lease.ts`, or `server/db.ts`) instead of a raw pg Pool.";
 const PG_POOL_IMPORTS: ImportBans = {
@@ -109,7 +117,6 @@ const WEB_IMPORTS: ImportBans = {
       message:
         "Use Nivo charts or shared UI visualizations instead of importing d3 directly.",
     },
-    { regex: "^drizzle-seed$", message: SEED_MESSAGE },
   ],
 };
 const PICKER_MESSAGE =
@@ -135,7 +142,25 @@ const SOURCE_IMPORTS = [
   TEST_HELPER_IMPORTS,
   PG_POOL_IMPORTS,
 ];
-const WEB_SOURCE_IMPORTS = [...SOURCE_IMPORTS, WEB_IMPORTS, PICKER_IMPORTS];
+const WEB_SOURCE_IMPORTS = [
+  ...SOURCE_IMPORTS,
+  WEB_IMPORTS,
+  PICKER_IMPORTS,
+  SEED_IMPORTS,
+];
+const LIST_QUERY_IMPORTS: ImportBans = {
+  patterns: [
+    {
+      regex: "(^|/)db/helpers/query(\\.ts)?$",
+      importNames: [
+        "executeListQueryWithCount",
+        "executeListQueryWithoutCount",
+      ],
+      message:
+        "Use listScaffold instead of executeListQueryWithCount / executeListQueryWithoutCount.",
+    },
+  ],
+};
 const SERVER_IMPORTS = [
   ...WEB_SOURCE_IMPORTS,
   {
@@ -147,18 +172,8 @@ const SERVER_IMPORTS = [
           "Omit `shortcode` on insert: entity-identity-writer draws it, and draws again when it is taken.",
       },
     ],
-    patterns: [
-      {
-        regex: "(^|/)db/helpers/query(\\.ts)?$",
-        importNames: [
-          "executeListQueryWithCount",
-          "executeListQueryWithoutCount",
-        ],
-        message:
-          "Use listScaffold instead of executeListQueryWithCount / executeListQueryWithoutCount.",
-      },
-    ],
   },
+  LIST_QUERY_IMPORTS,
 ];
 
 /**
@@ -431,9 +446,8 @@ export const lint: NonNullable<UserConfig["lint"]> = {
     "vitest/no-restricted-vi-methods": [
       "error",
       {
-        mock: "Replace module mocking with dependency injection through a real interface, service layer, or faithful test implementation.",
-        doMock:
-          "Replace module mocking with dependency injection through a real interface, service layer, or faithful test implementation.",
+        mock: MODULE_MOCK_MESSAGE,
+        doMock: MODULE_MOCK_MESSAGE,
       },
     ],
     "vite-plus/prefer-vite-plus-imports": "error",
@@ -540,12 +554,7 @@ export const lint: NonNullable<UserConfig["lint"]> = {
     },
     {
       files: ["apps/web/src/**/*.{js,jsx,ts,tsx}"],
-      excludeFiles: [
-        ...TEST_FILES,
-        "apps/web/src/lib/**",
-        "apps/web/src/**/*.gen.*",
-        "apps/web/src/**/*.stories.*",
-      ],
+      excludeFiles: [...DISPLAY_EXCLUSIONS, "apps/web/src/lib/**"],
       rules: {
         "cubby/no-inline-display-format": "error",
       },
@@ -553,10 +562,8 @@ export const lint: NonNullable<UserConfig["lint"]> = {
     {
       files: ["apps/web/src/**/*.{js,jsx,ts,tsx}"],
       excludeFiles: [
-        ...TEST_FILES,
+        ...DISPLAY_EXCLUSIONS,
         "apps/web/src/lib/number-format.ts",
-        "apps/web/src/**/*.gen.*",
-        "apps/web/src/**/*.stories.*",
       ],
       rules: {
         "cubby/no-raw-to-fixed": "error",
@@ -564,11 +571,7 @@ export const lint: NonNullable<UserConfig["lint"]> = {
     },
     {
       files: ["apps/web/src/**/*.{js,jsx,ts,tsx}"],
-      excludeFiles: [
-        ...TEST_FILES,
-        "apps/web/src/**/*.gen.*",
-        "apps/web/src/**/*.stories.*",
-      ],
+      excludeFiles: DISPLAY_EXCLUSIONS,
       rules: {
         "cubby/no-dual-y-axis": "error",
         "cubby/no-pie-chart": "error",
@@ -682,10 +685,10 @@ export const lint: NonNullable<UserConfig["lint"]> = {
         "apps/web/src/ui/forms/picker.tsx",
       ],
       rules: {
-        "no-restricted-imports": restrictImports([
-          ...SOURCE_IMPORTS,
-          WEB_IMPORTS,
-        ]),
+        "no-restricted-imports": restrictImports(
+          WEB_SOURCE_IMPORTS,
+          PICKER_IMPORTS,
+        ),
       },
     },
     {
@@ -713,7 +716,7 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       ],
       rules: {
         "no-restricted-imports": restrictImports(
-          [...SOURCE_IMPORTS, WEB_IMPORTS],
+          [...SOURCE_IMPORTS, WEB_IMPORTS, SEED_IMPORTS],
           DIALOG_IMPORTS,
         ),
       },
@@ -778,6 +781,16 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       excludeFiles: [...TEST_FILES, "apps/web/src/server/generic/list/repo/**"],
       rules: {
         "no-restricted-imports": restrictImports(SERVER_IMPORTS),
+      },
+    },
+    {
+      files: ["apps/web/src/server/generic/list/repo/**"],
+      excludeFiles: TEST_FILES,
+      rules: {
+        "no-restricted-imports": restrictImports(
+          SERVER_IMPORTS,
+          LIST_QUERY_IMPORTS,
+        ),
       },
     },
     {

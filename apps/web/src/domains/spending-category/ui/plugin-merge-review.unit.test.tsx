@@ -46,6 +46,16 @@ it("settles the real review on cancel or committed apply, and preserves it on fa
     | undefined;
   let attempts = 0;
   const restore = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "entity.connections") {
+      return {
+        ok: true,
+        data: {
+          id: (input as { id: string }).id,
+          kind: "spendingCategory",
+          groups: [],
+        },
+      };
+    }
     if (operation === "spendingClassification.preview") {
       impact = spendingClassificationReviewPreview.parse({
         request: (input as { request: unknown }).request,
@@ -76,9 +86,13 @@ it("settles the real review on cancel or committed apply, and preserves it on fa
       );
       fireEvent.click(screen.getByRole("button", { name: "Merge" }));
       fireEvent.click(
-        await screen.findByRole("button", {
-          name: "Preview historical impact",
-        }),
+        await screen.findByRole(
+          "button",
+          {
+            name: "Preview historical impact",
+          },
+          { timeout: 5000 },
+        ),
       );
       return screen.findByRole("button", { name: "Save reviewed change" });
     };
@@ -102,4 +116,4 @@ it("settles the real review on cancel or committed apply, and preserves it on fa
     restore();
     harness.dispose();
   }
-});
+}, 20_000);

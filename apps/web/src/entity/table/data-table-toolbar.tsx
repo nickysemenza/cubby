@@ -6,8 +6,11 @@ import { type ReactNode, useContext } from "react";
 import { createPortal } from "react-dom";
 
 import { viewsForEntity } from "~/entity/model/view-manifest";
-import { usePageIdentity, usePageWorkbenchTarget } from "~/entity/page/page";
-import { defaultSortFor } from "~/entity/sortable-fields";
+import { usePageWorkbench, usePageWorkbenchTarget } from "~/entity/page/page";
+import {
+  defaultSortDirectionFor,
+  defaultSortFor,
+} from "~/entity/sortable-fields";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import {
@@ -96,7 +99,6 @@ function SavedViewsSubmenu<TData extends RowData>({
   table: Table<TData>;
   entity?: Entity;
 }) {
-  if (viewsForEntity(useQueryClient(), entity).length === 0) return null;
   return (
     <DropdownMenuSubmenu>
       <DropdownMenuSubmenuTrigger>
@@ -184,9 +186,13 @@ function CopyViewLink() {
  * "Order". Writes the same `sorting` state the column headers do; a cleared
  * sort falls back to the entity's declared default order.
  */
-function SortMenu<TData extends RowData>({ table }: { table: Table<TData> }) {
-  const columns = sortableFields(table);
-  if (columns.length === 0) return null;
+function SortMenu<TData extends RowData>({
+  table,
+  columns,
+}: {
+  table: Table<TData>;
+  columns: ReturnType<typeof sortableFields>;
+}) {
   const [active] = table.state.sorting;
   const activeColumn = columns.find((column) => column.id === active?.id);
   const label = activeColumn?.label ?? "Default";
@@ -347,9 +353,7 @@ function GroupMenu<TData extends RowData>({
  * The query tier: bulk slot plus the rest (problem status, filters,
  * `Actions ▾`, page actions) as ONE node — so `styles.css`'s
  * `:has([data-bulk-action-bar])` rule keeps swapping the whole tier for the
- * bulk bar regardless of whether this renders in place or portaled. Split out
- * of `DataTableToolbar` to keep that function's branching under the
- * complexity ceiling; behaviour is unchanged.
+ * bulk bar regardless of whether this renders in place or portaled.
  */
 function QueryTierFieldset<TData extends RowData>({
   actionsTarget,
@@ -388,11 +392,16 @@ function QueryTierFieldset<TData extends RowData>({
   const queryClient = useQueryClient();
   const ownSections = useContext(ListDisplaySectionsContext);
   const defaultSort = entity ? defaultSortFor(queryClient, entity) : undefined;
+  const defaultDesc = entity
+    ? defaultSortDirectionFor(queryClient, entity) !== "asc"
+    : undefined;
   const customized =
     isLiveTableLayoutCustomized(table) ||
-    table.state.sorting.some((sort) => sort.id !== defaultSort) ||
+    table.state.sorting.some(
+      (sort) => sort.id !== defaultSort || sort.desc !== defaultDesc,
+    ) ||
     Boolean(table.options.meta?.grouping?.active);
-  const hasSort = sortableFields(table).length > 0;
+  const sortColumns = sortableFields(table);
   const displaySections = listQuery?.displaySections ?? ownSections;
   const display =
     !isPage && !showViewOptions ? null : (
@@ -413,9 +422,9 @@ function QueryTierFieldset<TData extends RowData>({
         }
       >
         {displaySections}
-        {hasSort && (
+        {sortColumns.length > 0 && (
           <DisplayRow label="Sort">
-            <SortMenu table={table} />
+            <SortMenu table={table} columns={sortColumns} />
           </DisplayRow>
         )}
         {densityControl && (
@@ -508,7 +517,7 @@ export function DataTableToolbar<TData extends RowData>({
   actionsMenuExtra,
 }: DataTableToolbarProps<TData>) {
   const workbenchTarget = usePageWorkbenchTarget();
-  const pageIdentity = usePageIdentity();
+  const isWorkbenchPage = usePageWorkbench();
   const hydrated = useHydrated();
   const isPage = variant === "page";
   // Discover all three slots together so the saved views and actions are
@@ -549,7 +558,8 @@ export function DataTableToolbar<TData extends RowData>({
   if (portalWorkbenchUtilities && !hydrated) return null;
   // Client navigation is already hydrated, but the header ref is still
   // pending on the first commit. A workbench always supplies its own slot.
-  if (portalWorkbenchUtilities && pageIdentity && !workbenchTarget) return null;
+  if (portalWorkbenchUtilities && isWorkbenchPage && !workbenchTarget)
+    return null;
 
   if (shouldPortal) {
     return createPortal(

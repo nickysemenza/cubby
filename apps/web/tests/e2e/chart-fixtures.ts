@@ -29,23 +29,18 @@ export interface SeededChartDataset {
   dateFrom: string;
   dateTo: string;
   categories: {
-    groceries: { id: string; name: string };
-    tools: { id: string; name: string };
+    groceries: { name: string };
+    tools: { name: string };
   };
   vendors: {
-    merchantAlpha: { id: string; name: string };
-    merchantBeta: { id: string; name: string };
-    carrierAlpha: { id: string; shortcode: string; name: string };
-    carrierBeta: { id: string; shortcode: string; name: string };
+    carrierAlpha: { shortcode: string; name: string };
+    carrierBeta: { name: string };
   };
   expenses: {
-    janGroceries: { id: string; name: string };
-    febGroceries: { id: string; name: string };
-    marTools: { id: string; name: string };
+    janGroceries: { name: string };
+    febGroceries: { name: string };
   };
   shipments: {
-    eligibleFastShortcode: string;
-    eligibleSlowShortcode: string;
     excludedMissingPurchaseShortcode: string;
   };
 }
@@ -97,7 +92,7 @@ export async function seedChartJourneyDataset(
       date: "2024-02-08",
     });
 
-    const janGroceries = await create("expense", {
+    await create("expense", {
       name: janExpenseName,
       cost: 84,
       date: "2024-01-12",
@@ -106,7 +101,7 @@ export async function seedChartJourneyDataset(
       purchaseId: purchaseJan.id,
       spendingCategoryId: groceries.id,
     });
-    const febGroceries = await create("expense", {
+    await create("expense", {
       name: febExpenseName,
       cost: 116,
       date: "2024-02-14",
@@ -115,7 +110,7 @@ export async function seedChartJourneyDataset(
       purchaseId: purchaseFeb.id,
       spendingCategoryId: groceries.id,
     });
-    const marTools = await create("expense", {
+    await create("expense", {
       name: marExpenseName,
       cost: 65,
       date: "2024-03-11",
@@ -124,17 +119,7 @@ export async function seedChartJourneyDataset(
       spendingCategoryId: tools.id,
     });
 
-    return {
-      groceries,
-      tools,
-      merchantAlpha,
-      merchantBeta,
-      purchaseJan,
-      purchaseFeb,
-      janGroceries,
-      febGroceries,
-      marTools,
-    };
+    return { purchaseJan, purchaseFeb };
   });
 
   const db = getFixtureDb();
@@ -321,43 +306,21 @@ export async function seedChartJourneyDataset(
     dateFrom: CHART_WINDOW_FROM,
     dateTo: CHART_WINDOW_TO,
     categories: {
-      groceries: {
-        id: graph.groceries.id,
-        name: groceriesName,
-      },
-      tools: {
-        id: graph.tools.id,
-        name: toolsName,
-      },
+      groceries: { name: groceriesName },
+      tools: { name: toolsName },
     },
     vendors: {
-      merchantAlpha: {
-        id: graph.merchantAlpha.id,
-        name: merchantAlphaName,
-      },
-      merchantBeta: {
-        id: graph.merchantBeta.id,
-        name: merchantBetaName,
-      },
       carrierAlpha: {
-        id: carrierAlpha.id,
         shortcode: carrierAlpha.shortcode,
         name: carrierAlphaName,
       },
-      carrierBeta: {
-        id: carrierBeta.id,
-        shortcode: carrierBeta.shortcode,
-        name: carrierBetaName,
-      },
+      carrierBeta: { name: carrierBetaName },
     },
     expenses: {
-      janGroceries: { id: graph.janGroceries.id, name: janExpenseName },
-      febGroceries: { id: graph.febGroceries.id, name: febExpenseName },
-      marTools: { id: graph.marTools.id, name: marExpenseName },
+      janGroceries: { name: janExpenseName },
+      febGroceries: { name: febExpenseName },
     },
     shipments: {
-      eligibleFastShortcode,
-      eligibleSlowShortcode,
       excludedMissingPurchaseShortcode,
     },
   };
@@ -369,10 +332,12 @@ export async function seedChartJourneyDataset(
  * navigation so `<head>`'s `appearanceScript` applies `data-theme` pre-paint.
  */
 export async function applyChartTheme(page: Page, theme: ChartTheme) {
-  await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+  await page.emulateMedia({
+    colorScheme: theme === "light" ? "dark" : "light",
+    reducedMotion: "reduce",
+  });
   await page.addInitScript((scheme) => {
     window.localStorage.setItem("cubby.appearance", JSON.stringify(scheme));
-    document.documentElement.dataset.theme = scheme;
   }, theme);
 }
 
@@ -384,26 +349,11 @@ export async function expectThemeAndNoHorizontalOverflow(
   page: Page,
   theme: ChartTheme,
 ) {
-  await expect
-    .poll(() =>
-      page.evaluate(() => ({
-        theme: document.documentElement.dataset.theme ?? null,
-        scrollWidth: document.documentElement.scrollWidth,
-        clientWidth: document.documentElement.clientWidth,
-      })),
-    )
-    .toEqual({
-      theme,
-      scrollWidth: expect.any(Number),
-      clientWidth: expect.any(Number),
-    });
-
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   const metrics = await page.evaluate(() => ({
-    theme: document.documentElement.dataset.theme ?? null,
     scrollWidth: document.documentElement.scrollWidth,
     clientWidth: document.documentElement.clientWidth,
   }));
-  expect(metrics.theme).toBe(theme);
   expect(
     metrics.scrollWidth,
     `Horizontal overflow detected (${metrics.scrollWidth}px > ${metrics.clientWidth}px) in ${theme} theme`,

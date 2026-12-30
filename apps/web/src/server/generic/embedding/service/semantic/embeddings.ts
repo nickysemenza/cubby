@@ -57,12 +57,9 @@ class AiUpstreamError extends Error {
   }
 }
 
-const unparsedAiErrorSchema = z.unknown();
-export function optionalAiUnavailable(
-  error: z.input<typeof unparsedAiErrorSchema>,
-): OptionalAiUnavailable {
+export function optionalAiUnavailable(error: unknown): OptionalAiUnavailable {
   const pgError = findPgError(error);
-  const rawDetail =
+  const detail =
     error instanceof AiUpstreamError
       ? error.detail
       : pgError
@@ -76,7 +73,6 @@ export function optionalAiUnavailable(
         : error instanceof Error
           ? error.message
           : String(error);
-  const detail = rawDetail;
   return {
     status: "unavailable",
     reason:
@@ -317,7 +313,7 @@ export async function embedQueryWithMeta(
   if (!query.trim()) return null;
   const input = queryEmbeddingSpec.input.parse({
     text: query,
-    interactive: opts?.interactive ?? false,
+    interactive: opts?.interactive,
   });
   const normalized = input.text;
   // Preparation may consume a stored vector, but cannot claim or produce it.
@@ -330,7 +326,7 @@ export async function embedQueryWithMeta(
     return vector ? { vector, cacheStatus: "ask" } : null;
   }
   if (!semanticEmbeddingsConfigured()) return null;
-  const { model, dimensions } = getSemanticEmbeddingConfig();
+  const { model, dimensions } = queryEmbeddingConfig;
   const key = JSON.stringify([model, dimensions, normalized]);
   const cached = queryEmbeddingCache.get(key);
   if (cached) return { vector: cached, cacheStatus: "memory" };
@@ -425,7 +421,6 @@ export async function embedImages(
     db?: Database;
     runId?: RunId;
     operation?: string;
-    interactive?: boolean;
     config?: ReturnType<typeof getSemanticEmbeddingConfig>;
     entity?: { entityKind: "image"; entityId: string };
   },
@@ -451,6 +446,25 @@ export async function embedImages(
     let transport: AiUsageTransport = "unknown";
     let gateway: GatewayResponseInfo | undefined;
     const metadata: GatewayMetadata = { feature, operation };
+
+    const recordUsage = async (
+      usage: { inputTokens: number | null } | { status: "failed" },
+    ) => {
+      if (!opts?.db) return;
+      await recordFeatureUsage(
+        PHOTO_EMBEDDING_FEATURE,
+        { db: opts.db, runId: opts.runId, operation, entity: opts.entity },
+        {
+          ...usage,
+          transport,
+          durationMs: Math.round(performance.now() - startedAt),
+          cacheStatus: "none",
+          gatewayLogId: gateway?.gatewayLogId,
+          gatewayCacheStatus: gateway?.gatewayCacheStatus,
+          applicationCacheStatus: "none",
+        },
+      );
+    };
 
     try {
       const response = await ports.fetchFor(metadata, {
@@ -490,51 +504,15 @@ export async function embedImages(
         parsed.embeddings,
         images.length,
       ).map((vector) => vectorSchema.parse(vector));
-      if (opts?.db) {
-        await recordFeatureUsage(
-          PHOTO_EMBEDDING_FEATURE,
-          {
-            db: opts.db,
-            runId: opts.runId,
-            operation,
-            entity: opts.entity,
-          },
-          {
-            transport,
-            inputTokens:
-              parsed.usage.promptTokens ?? parsed.usage.totalTokens ?? null,
-            durationMs: Math.round(performance.now() - startedAt),
-            cacheStatus: "none",
-            gatewayLogId: gateway?.gatewayLogId,
-            gatewayCacheStatus: gateway?.gatewayCacheStatus,
-            applicationCacheStatus: "none",
-          },
-        );
-      }
+      await recordUsage({
+        inputTokens:
+          parsed.usage.promptTokens ?? parsed.usage.totalTokens ?? null,
+      });
       return ordered;
     } catch (error) {
-      if (opts?.db) {
-        await recordFeatureUsage(
-          PHOTO_EMBEDDING_FEATURE,
-          {
-            db: opts.db,
-            runId: opts.runId,
-            operation,
-            entity: opts.entity,
-          },
-          {
-            transport,
-            durationMs: Math.round(performance.now() - startedAt),
-            status: "failed",
-            cacheStatus: "none",
-            gatewayLogId: gateway?.gatewayLogId,
-            gatewayCacheStatus: gateway?.gatewayCacheStatus,
-            applicationCacheStatus: "none",
-          },
-        ).catch(() => {
-          // SILENT: failed-usage telemetry must not mask the embedding error.
-        });
-      }
+      await recordUsage({ status: "failed" }).catch(() => {
+        // SILENT: failed-usage telemetry must not mask the embedding error.
+      });
       throw error;
     }
   });

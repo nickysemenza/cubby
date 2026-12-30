@@ -1,5 +1,3 @@
-import { HOUSEHOLD_TIMEZONE } from "~/lib/household-date";
-
 import { resolveSleepByWakeDate, type SleepStageKey } from "./sleep-stages";
 
 export type { SleepStageKey };
@@ -23,20 +21,13 @@ export interface SleepNightSummary {
  * Aggregate HealthKit `HKCategoryTypeIdentifierSleepAnalysis` intervals by
  * wake date (`[D-1 18:00, D 18:00)` in `HOUSEHOLD_TIMEZONE`).
  *
- * Guarantees:
- * - Intervals crossing a local 18:00 boundary are clipped cleanly into each night.
- * - Overlapping intervals from multiple sources (Watch + iPhone) are unioned via
- *   an exact sweep-line so total asleep duration is never double-counted.
- * - Conflicting overlapping stages resolve deterministically by stage specificity
- *   (`REM > Deep > Core > Unspecified > Awake`), so
- *   `REM + Deep + Core + Unspecified === totalAsleepHours`.
- * - `inBed` samples are ignored for sleep duration and stages.
- * - Nights with no asleep intervals are omitted (caller keeps them `null`).
+ * Uses the canonical conflict rules in `resolveSleepByWakeDate` and omits
+ * nights without asleep intervals. Each stage and the total round to
+ * hundredths of an hour independently.
  */
 export function aggregateSleepByWakeDate(
   samples: readonly RawSleepSample[],
   range: { dateFrom: string; dateTo: string },
-  _timeZone = HOUSEHOLD_TIMEZONE,
 ): Map<string, SleepNightSummary> {
   const resolved = resolveSleepByWakeDate(samples, range);
   const results = new Map<string, SleepNightSummary>();

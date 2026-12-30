@@ -9,17 +9,6 @@ public struct PeeledProvenanceFact: Sendable, Hashable {
     public let changedByPeel: Bool
 }
 
-/// Normalized ring geometry for Option A Concentric Influence Rings (0...1 circle trim fractions).
-public struct ProvenanceRingSegment: Sendable, Hashable, Identifiable {
-    public var id: String { "\(tier.rawValue)-\(ringIndex)" }
-    public let tier: ProvenanceLayerTier
-    public let label: String
-    public let startFraction: Double
-    public let endFraction: Double
-    public let ringIndex: Int
-    public let ring: ProvenanceTierRing
-}
-
 /// Lazy state and pure transforms for the entity-level fact provenance inspector
 /// (Option A Concentric Influence Rings + Option C Layer-Peel X-Ray).
 @MainActor
@@ -203,60 +192,5 @@ public final class EntityProvenanceModel {
                 target: target
             )
         }
-    }
-
-    /// Build normalized concentric ring arc segments across non-empty tiers for Option A.
-    public nonisolated static func ringSegments(
-        for tiers: [ProvenanceTierRing]
-    ) -> [ProvenanceRingSegment] {
-        let active = tiers.filter {
-            $0.winningCount > 0 || $0.fallbackCount > 0 || $0.sourceCount > 0
-        }
-        guard !active.isEmpty else { return [] }
-        let totalWeight = active.reduce(0.0) { $0 + max(0.08, $1.weight) }
-        let gap = active.count > 1 ? 0.012 : 0.0
-        let usable = max(0.1, 1.0 - gap * Double(active.count))
-
-        var segments: [ProvenanceRingSegment] = []
-        var cursor = 0.0
-
-        for ring in active {
-            let sweep = max(0.04, (max(0.08, ring.weight) / totalWeight) * usable)
-            let start = cursor
-            let end = min(1.0, cursor + sweep)
-            segments.append(
-                ProvenanceRingSegment(
-                    tier: ring.tier,
-                    label: ring.label,
-                    startFraction: start,
-                    endFraction: end,
-                    ringIndex: 0,
-                    ring: ring
-                ))
-            if ring.winningCount > 0 {
-                segments.append(
-                    ProvenanceRingSegment(
-                        tier: ring.tier,
-                        label: ring.label,
-                        startFraction: start,
-                        endFraction: end,
-                        ringIndex: 1,
-                        ring: ring
-                    ))
-            }
-            if ring.fallbackCount > 0 || ring.tier == .memberOverride {
-                segments.append(
-                    ProvenanceRingSegment(
-                        tier: ring.tier,
-                        label: ring.label,
-                        startFraction: start,
-                        endFraction: end,
-                        ringIndex: 2,
-                        ring: ring
-                    ))
-            }
-            cursor = end + gap
-        }
-        return segments
     }
 }

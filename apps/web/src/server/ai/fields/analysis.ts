@@ -37,13 +37,7 @@ export function summarizesRun(row: RunRow): row is RunRow & { endedAt: Date } {
       "needs_review",
     ].includes(row.status) ||
     !VISIBLE_RUN_PURPOSES.some((purpose) => purpose === row.purpose) ||
-    [
-      "ai_suggest",
-      "background",
-      "ai_refresh",
-      "connection_discovery",
-      "derived_refresh",
-    ].includes(row.purpose) ||
+    ["ai_suggest", "background", "ai_refresh"].includes(row.purpose) ||
     (row.purpose === "mail_discovery" && row.status === "completed")
   );
 }

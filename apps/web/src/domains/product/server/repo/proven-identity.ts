@@ -252,9 +252,7 @@ export function normalizeExactColor(
   return parts.length > 0 ? parts.join("/") : null;
 }
 
-function explicitColorModifiers(raw: string | null | undefined): Set<string> {
-  const exact = normalizeExactColor(raw);
-  if (!exact) return new Set();
+function explicitColorModifiers(exact: string): Set<string> {
   return new Set(
     exact.split(/[\s/]+/).filter((word) => COLOR_MODIFIERS.has(word)),
   );
@@ -500,11 +498,12 @@ export function compareNormalizedSize(
 ): VariantRelation {
   if (!a.size || !b.size) return "unknown";
   // Consumable sizes (`16 oz` vs `1 lb`) compare by normalized quantity, not spelling.
-  if (isNetQuantityText(a.size) && isNetQuantityText(b.size)) {
-    return compareNetQuantities(
-      extractNetQuantities([a.size]),
-      extractNetQuantities([b.size]),
-    );
+  const aQuantities = extractNetQuantities([a.size]);
+  if (aQuantities.size > 0) {
+    const bQuantities = extractNetQuantities([b.size]);
+    if (bQuantities.size > 0) {
+      return compareNetQuantities(aQuantities, bQuantities);
+    }
   }
   if (a.size === b.size) {
     // Same value: if both specify different non-alpha numeric systems (e.g. US 8 vs UK 8), they disagree.
@@ -981,16 +980,16 @@ const firstShared = <T>(
 function sharedIdentifier(
   a: ProvenIdentityFields,
   b: ProvenIdentityFields,
+  sharedGtin: string | null,
 ): {
   basis: Exclude<ProductIdentityProvenBasis, "brand_model_color_size">;
   matchedIdentifier: string;
   barcode: boolean;
 } | null {
-  const gtin = firstShared(canonicalGtins(a.gtins), canonicalGtins(b.gtins));
-  if (gtin) {
+  if (sharedGtin) {
     return {
       basis: "gtin",
-      matchedIdentifier: `${GTIN_KIND}:${gtin}`,
+      matchedIdentifier: `${GTIN_KIND}:${sharedGtin}`,
       barcode: true,
     };
   }
@@ -1046,9 +1045,6 @@ function structuredMatch(
   if (!aSize.size || compareNormalizedSize(aSize, bSize) !== "same") {
     return null;
   }
-  const aFit = normalizeFit(a.fit);
-  const bFit = normalizeFit(b.fit);
-  if (aFit && bFit && aFit !== bFit) return null;
   return `${a.model?.trim()} / ${a.color?.trim()} / ${a.size?.trim()}`;
 }
 
@@ -1060,12 +1056,12 @@ function explicitShadeOrCompoundColorConflict(
   const bExact = normalizeExactColor(bRaw);
   if (!aExact || !bExact || aExact === bExact) return false;
   // Reversed or different explicit compound colorways ("black/white" vs "white/black").
-  if (aExact.includes("/") && bExact.includes("/") && aExact !== bExact) {
+  if (aExact.includes("/") && bExact.includes("/")) {
     return true;
   }
   // Both explicitly specify shade modifiers that disagree ("light blue" vs "dark blue").
-  const aMods = explicitColorModifiers(aRaw);
-  const bMods = explicitColorModifiers(bRaw);
+  const aMods = explicitColorModifiers(aExact);
+  const bMods = explicitColorModifiers(bExact);
   if (aMods.size > 0 && bMods.size > 0) {
     const sameMods =
       aMods.size === bMods.size && [...aMods].every((mod) => bMods.has(mod));
@@ -1078,11 +1074,10 @@ function identityConflicts(
   a: ProvenIdentityFields,
   b: ProvenIdentityFields,
   barcodeMatch: boolean,
+  gtinConflict: boolean,
 ): string[] {
   const conflicts: string[] = [];
-  const aGtins = canonicalGtins(a.gtins);
-  const bGtins = canonicalGtins(b.gtins);
-  if (aGtins.size && bGtins.size && !firstShared(aGtins, bGtins)) {
+  if (gtinConflict) {
     conflicts.push("GTIN");
   }
   if (a.brandId && b.brandId && a.brandId !== b.brandId) {
@@ -1154,11 +1149,17 @@ export function evaluateProvenIdentityMatch(
   incoming: ProvenIdentityFields,
   candidate: ProvenIdentityFields,
 ): ProvenIdentityMatch {
-  const identifier = sharedIdentifier(incoming, candidate);
+  const aGtins = canonicalGtins(incoming.gtins);
+  const bGtins = canonicalGtins(candidate.gtins);
+  const sharedGtin = firstShared(aGtins, bGtins);
+  const gtinConflict =
+    aGtins.size > 0 && bGtins.size > 0 && sharedGtin === null;
+  const identifier = sharedIdentifier(incoming, candidate, sharedGtin);
   const conflicts = identityConflicts(
     incoming,
     candidate,
     identifier?.barcode ?? false,
+    gtinConflict,
   );
   const variantConflict = conflicts.length > 0;
   if (variantConflict) {
@@ -1239,7 +1240,7 @@ export type ProvenProductMatch = {
 
 export type ProvenProductLookup = {
   status: "unique" | "ambiguous" | "none";
-  /** Non-null only when exactly one Product is proven at the strongest basis. */
+  /** Non-null when one Product is proven and there is no unstated variant. */
   winner: ProvenProductMatch | null;
   matches: ProvenProductMatch[];
 };
@@ -1251,7 +1252,11 @@ const PROVEN_IDENTIFIER_KINDS = [
   "retailer_sku",
 ] as const;
 
-/** Strongest first: a unique match at an earlier basis wins over later ones. */
+const PROVEN_IDENTIFIER_KIND_SET: ReadonlySet<string> = new Set(
+  PROVEN_IDENTIFIER_KINDS,
+);
+
+/** Sort proven matches by basis strength for display. */
 const BASIS_PRECEDENCE: readonly ProductIdentityProvenBasis[] = [
   "gtin",
   "exact_variant_id",
@@ -1317,9 +1322,8 @@ function identifierLookupConditions(query: ProvenProductQuery): SQL[] {
  * Every live Product proven to be `query`, over the whole household catalog
  * (no truncation): exact identifier rows first, then same-Brand Products
  * with a recorded model, color and size. `winner` is set only when exactly
- * one Product is proven at the strongest basis any Product reaches. A Product
- * held back only because `query` never says which variant it is makes the
- * verdict ambiguous, so a caller asks instead of creating another.
+ * one Product is proven across all bases and the query names the variant.
+ * Competing proof or an unstated variant makes the verdict ambiguous.
  */
 export async function findProvenProducts(
   db: Database,
@@ -1466,13 +1470,7 @@ export function groupVerifiedIdentifiers(
     }
   >();
   for (const row of rows) {
-    if (
-      row.kind !== GTIN_KIND &&
-      row.kind !== "asin" &&
-      row.kind !== "manufacturer_part" &&
-      row.kind !== "retailer_sku"
-    )
-      continue;
+    if (!PROVEN_IDENTIFIER_KIND_SET.has(row.kind)) continue;
     let entry = out.get(row.entityId);
     if (!entry) {
       entry = { gtins: [], asins: [], manufacturerParts: [], issuerSkus: [] };

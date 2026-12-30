@@ -272,6 +272,7 @@ export function FieldCrossChecks({
           const hasStructuredValue =
             (check.field === "size" && Boolean(structuredApparel?.size)) ||
             (check.field === "color" && Boolean(structuredApparel?.color));
+          const storedValue = stored(check);
           return (
             <div
               key={check.field}
@@ -299,12 +300,13 @@ export function FieldCrossChecks({
                   Current product
                 </span>
                 <span>
-                  {stored(check) || (
+                  {storedValue || (
                     <span className="text-muted-foreground">Not recorded</span>
                   )}
                 </span>
                 {(check.field === "size" || check.field === "color") &&
-                !hasStructuredValue ? (
+                !hasStructuredValue &&
+                Boolean(storedValue) ? (
                   <span className="block text-muted-foreground">
                     From product name
                   </span>
@@ -487,7 +489,7 @@ export function SelectedProductEvidence({
       {product.ownPhotos?.length ? (
         <Row gap="sm" wrap>
           <span className="text-muted-foreground">Your photos</span>
-          {product.ownPhotos?.map((photo) => (
+          {product.ownPhotos.map((photo) => (
             <div key={photo.id}>
               <Image
                 src={publicImageUrl(photo)}

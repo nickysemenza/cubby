@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import type { Queue } from "@cloudflare/workers-types";
@@ -157,6 +157,7 @@ describe("photo coordinator model eval", () => {
             const run = await startPhotoInventoryRun(ctx.db, {
               actorUserId: ctx.actor.userId,
             });
+            const runId = runEntityId.parse(run.id);
             const photoKeys = new Map<string, string>();
             for (const [position, photo] of evalCase.photos.entries()) {
               const fixture = await createImageFixture(
@@ -186,20 +187,26 @@ describe("photo coordinator model eval", () => {
               await getDb(ctx.db)
                 .insert(photoRunImage)
                 .values({
-                  runId: runEntityId.parse(run.id),
+                  runId,
                   imageId: parseEntityId("image", fixture.id),
                   position,
                   state: "pending",
                   targetFingerprint: `eval-${crypto.randomUUID()}`,
                 });
             }
-            await model.fetch("https://model.test/configure", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(choice),
-            });
+            const configured = await model.fetch(
+              "https://model.test/configure",
+              {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(choice),
+              },
+            );
+            if (!configured.ok)
+              throw new Error(
+                `Model configuration failed with HTTP ${configured.status}: ${await configured.text()}`,
+              );
             const startedAt = Date.now();
-            const runId = runEntityId.parse(run.id);
             const queue = captureBackgroundQueue();
             try {
               await startPhotoInventoryCoordinator(ctx.db, {
@@ -216,15 +223,17 @@ describe("photo coordinator model eval", () => {
             }
             const settled = await poll(async () => {
               const [row] = await getDb(ctx.db)
-                .select({ status: runTable.status })
+                .select({
+                  status: runTable.status,
+                  live: runTable.liveProgress,
+                })
                 .from(runTable)
                 .where(eq(runTable.id, runId));
-              if (row && row.status !== "running") return true;
-              const [waiting] = await getDb(ctx.db)
-                .select({ live: runTable.liveProgress })
-                .from(runTable)
-                .where(eq(runTable.id, runId));
-              return waiting?.live?.phase === "awaiting_approval";
+              return Boolean(
+                row &&
+                (row.status !== "running" ||
+                  row.live?.phase === "awaiting_approval"),
+              );
             });
             const wallMs = Date.now() - startedAt;
             const usage = evalUsageReport.parse(
@@ -295,12 +304,24 @@ describe("photo coordinator model eval", () => {
                 const result = await runCase(evalCase, choice);
                 results.push(result);
                 // Written per run so a later failure keeps finished results.
-                writeFileSync(
+                const failure = !result.settled
+                  ? "case did not settle before the deadline"
+                  : result.usage.requests === 0
+                    ? "case made no model requests"
+                    : null;
+                appendFileSync(
                   path.join(outDir, "results.jsonl"),
-                  `${results.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
+                  `${JSON.stringify({ ...result, harnessFailure: failure })}\n`,
                 );
+                if (failure)
+                  throw new Error(
+                    `Model eval stopped for ${result.case}: ${failure}. Partial results: ${outDir}`,
+                  );
               }
 
+          expect(results).toHaveLength(
+            candidates.length * cases.length * repeats,
+          );
           const summary = candidates.map((choice) => {
             const mine = results.filter(
               (result) =>
@@ -308,8 +329,7 @@ describe("photo coordinator model eval", () => {
                 result.effort === choice.effort,
             );
             const mean = (values: number[]) =>
-              values.reduce((sum, value) => sum + value, 0) /
-              Math.max(1, values.length);
+              values.reduce((sum, value) => sum + value, 0) / values.length;
             return {
               candidate: `${choice.model}:${choice.effort}`,
               runs: mine.length,
@@ -346,9 +366,6 @@ describe("photo coordinator model eval", () => {
           ].join("\n");
           writeFileSync(path.join(outDir, "report.md"), `${table}\n`);
           console.log(`[agent-eval] report: ${outDir}\n${table}`);
-          expect(results).toHaveLength(
-            candidates.length * cases.length * repeats,
-          );
         },
       );
     },

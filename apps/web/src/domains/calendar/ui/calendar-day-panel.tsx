@@ -22,10 +22,13 @@ import {
 import { useCalendarPeekClose } from "./calendar-day-interaction";
 import { isOngoingItem } from "./calendar-day-list";
 import { KIND_ICONS } from "./calendar-icons";
+import {
+  CALENDAR_CREATABLE_KINDS,
+  type CalendarCreatableKind,
+} from "./calendar-kind-registry";
 import { householdCalendarDate } from "./calendar-period";
 
-const CREATE_KINDS = ["meal", "task", "expense", "project"] as const;
-export type CalendarCreatableKind = (typeof CREATE_KINDS)[number];
+export type { CalendarCreatableKind } from "./calendar-kind-registry";
 
 const CREATE_LABELS: Record<CalendarCreatableKind, string> = {
   meal: "Meal",
@@ -423,7 +426,7 @@ export function CalendarDayPanel({
               className="me-0.5 size-3 text-muted-foreground"
               aria-hidden
             />
-            {CREATE_KINDS.map((kind) => {
+            {CALENDAR_CREATABLE_KINDS.map((kind) => {
               const Icon = KIND_ICONS[kind];
               return (
                 <Button

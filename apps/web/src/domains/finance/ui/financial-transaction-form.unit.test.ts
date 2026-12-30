@@ -22,7 +22,7 @@ describe("financial transaction form", () => {
   });
 
   it("accepts cleared dates for pending transactions", () => {
-    const result = financialTransactionFormSchema.safeParse({
+    const values = financialTransactionFormSchema.parse({
       ...emptyFinancialTransactionForm,
       accountId: "FAC-2222",
       amount: 10,
@@ -30,9 +30,7 @@ describe("financial transaction form", () => {
       postedDate: null,
     });
 
-    expect(result.success).toBe(true);
-    if (!result.success) return;
-    expect(normalizeFinancialTransactionForm(result.data)).toMatchObject({
+    expect(normalizeFinancialTransactionForm(values)).toMatchObject({
       transactionDate: null,
       postedDate: null,
     });

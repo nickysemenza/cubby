@@ -19,14 +19,13 @@ export function sharedDeviceCommand(
   const simulatorCommand = command === "xcrun" && args[0] === "simctl";
   if (!raw || (!deviceCommand && !simulatorCommand)) return { command, args };
   const driver = sharedDriver.parse(JSON.parse(raw));
-  const value = (flag: string) =>
-    driver.targetArgs[driver.targetArgs.indexOf(flag) + 1];
+  const value = (flag: string) => {
+    const index = driver.targetArgs.indexOf(flag);
+    return index === -1 ? undefined : driver.targetArgs[index + 1];
+  };
   for (const flag of ["--platform", "--udid", "--config", "--session"]) {
-    if (
-      !driver.targetArgs.includes(flag) ||
-      !value(flag) ||
-      value(flag)!.startsWith("--")
-    )
+    const flagValue = value(flag);
+    if (!flagValue || flagValue.startsWith("--"))
       throw new Error(`Shared device driver needs ${flag}`);
   }
   if (value("--platform") !== "ios")

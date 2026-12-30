@@ -3,6 +3,8 @@ import {
   parseShortcodeFor,
   userId,
   imageShortcode,
+  type ProductShortcode,
+  type VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import type {
   PhotoGroupProposal,
@@ -130,7 +132,7 @@ describe("photo product candidates", () => {
   });
 
   // A model budget cap or OCR-derived title silently leaves otherwise eligible candidates unchecked.
-  it("checks every retrieved candidate concurrently using stable name and identifier inputs", async () => {
+  it("compares the complete recalled candidate set and caps returned matches", async () => {
     const brand = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic Forge",
     });
@@ -322,6 +324,51 @@ describe("photo product candidates", () => {
     ]);
   });
 
+  const importSyntheticOrder = async (args: {
+    key: string;
+    vendorId: VendorShortcode;
+    externalKey: string;
+    checksum: string;
+    orderId: string;
+    merchant: string;
+    product: { id: ProductShortcode; name: string };
+  }) =>
+    memberImport(ctx.db, ctx.actor, {
+      key: args.key,
+      orders: [
+        {
+          stableOrderId: args.key,
+          vendorId: args.vendorId,
+          source: {
+            kind: "receipt_photo",
+            externalKey: args.externalKey,
+            checksum: args.checksum,
+          },
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId: args.orderId,
+              orderedAt: "2026-09-01T18:00:00Z",
+              merchant: args.merchant,
+              currency: "USD",
+              printedGrandTotal: 40,
+              lines: [
+                {
+                  title: args.product.name,
+                  amount: 40,
+                  quantity: 2,
+                  lineKind: "principal",
+                },
+              ],
+              payments: [{ amount: 40 }],
+              allShipmentsDelivered: true,
+            },
+          },
+          resolutions: [{ kind: "existing", productId: args.product.id }],
+        },
+      ],
+    });
+
   it("exposes only known accepted line selectors owned by the reviewing member", async () => {
     await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic candidate reviewer",
@@ -339,40 +386,14 @@ describe("photo product candidates", () => {
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic outfit retailer",
     });
-    await memberImport(ctx.db, ctx.actor, {
+    await importSyntheticOrder({
       key: "synthetic-photo-candidate-source",
-      orders: [
-        {
-          stableOrderId: "synthetic-photo-candidate-source",
-          vendorId: vendor.shortcode,
-          source: {
-            kind: "receipt_photo",
-            externalKey: "synthetic:candidate-source",
-            checksum: "a".repeat(64),
-          },
-          extraction: {
-            status: "ready",
-            candidate: {
-              orderId: "SYNTHETIC-CANDIDATE",
-              orderedAt: "2026-09-01T18:00:00Z",
-              merchant: "Synthetic outfit retailer",
-              currency: "USD",
-              printedGrandTotal: 40,
-              lines: [
-                {
-                  title: item.name,
-                  amount: 40,
-                  quantity: 2,
-                  lineKind: "principal",
-                },
-              ],
-              payments: [{ amount: 40 }],
-              allShipmentsDelivered: true,
-            },
-          },
-          resolutions: [{ kind: "existing", productId: item.id }],
-        },
-      ],
+      vendorId: vendor.shortcode,
+      externalKey: "synthetic:candidate-source",
+      checksum: "a".repeat(64),
+      orderId: "SYNTHETIC-CANDIDATE",
+      merchant: "Synthetic outfit retailer",
+      product: item,
     });
     const [association] = await getDb(ctx.db)
       .select()
@@ -400,6 +421,11 @@ describe("photo product candidates", () => {
       ...ctx.actor,
       userId: otherReviewer,
     });
+    const otherLine = otherMember?.purchaseLines?.find(
+      (row) => row.expenseId === line.shortcode,
+    );
+    expect(otherLine).toBeDefined();
+    expect(otherLine?.acceptedSourceLines ?? []).toEqual([]);
     expect(
       otherMember?.purchaseLines?.every(
         (row) => !row.acceptedSourceLines?.length,
@@ -424,40 +450,14 @@ describe("photo product candidates", () => {
     const originalVendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic original retailer",
     });
-    await memberImport(ctx.db, ctx.actor, {
+    await importSyntheticOrder({
       key: "synthetic-photo-merge-source",
-      orders: [
-        {
-          stableOrderId: "synthetic-photo-merge-source",
-          vendorId: originalVendor.shortcode,
-          source: {
-            kind: "receipt_photo",
-            externalKey: "synthetic:photo-merge-source",
-            checksum: "d".repeat(64),
-          },
-          extraction: {
-            status: "ready",
-            candidate: {
-              orderId: "SYNTHETIC-MERGE",
-              orderedAt: "2026-09-01T18:00:00Z",
-              merchant: "Synthetic original retailer",
-              currency: "USD",
-              printedGrandTotal: 40,
-              lines: [
-                {
-                  title: item.name,
-                  amount: 40,
-                  quantity: 2,
-                  lineKind: "principal",
-                },
-              ],
-              payments: [{ amount: 40 }],
-              allShipmentsDelivered: true,
-            },
-          },
-          resolutions: [{ kind: "existing", productId: item.id }],
-        },
-      ],
+      vendorId: originalVendor.shortcode,
+      externalKey: "synthetic:photo-merge-source",
+      checksum: "d".repeat(64),
+      orderId: "SYNTHETIC-MERGE",
+      merchant: "Synthetic original retailer",
+      product: item,
     });
     const [association] = await getDb(ctx.db)
       .select()

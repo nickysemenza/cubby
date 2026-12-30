@@ -32,13 +32,12 @@ pub struct NormalizedIsbn {
 }
 
 /// Strip whitespace and hyphens, uppercase (for a trailing ISBN-10 `x` check
-/// digit). Mirrors `compactIsbn` in the deleted TS.
+/// digit).
 fn compact_isbn(value: &str) -> String {
     value
-        .trim()
-        .to_uppercase()
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase())
         .collect()
 }
 
@@ -168,7 +167,7 @@ pub fn isbn_from_gtin(value: &str) -> Option<NormalizedIsbn> {
     if value.len() != 14 || !value.starts_with('0') || !value.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    normalize_isbn(&value[1..])
+    normalize_compact_isbn(&value[1..])
 }
 
 /// Pick the ISBN out of an EPUB's raw OPF `<dc:identifier>` values.
@@ -188,21 +187,21 @@ pub fn isbn_from_gtin(value: &str) -> Option<NormalizedIsbn> {
 pub fn isbn_from_epub_identifiers(identifiers: Vec<String>) -> Option<String> {
     identifiers
         .iter()
-        .find_map(|raw| normalize_isbn(&strip_isbn_scheme(raw)).map(|n| n.gtin14))
+        .find_map(|raw| normalize_isbn(strip_isbn_scheme(raw)).map(|n| n.gtin14))
 }
 
 /// Strip a leading `urn:isbn:` or `isbn:` scheme prefix (case-insensitive),
-/// after trimming. `lower`'s ASCII-only case fold keeps it the same byte
-/// length as `trimmed`, so slicing `trimmed` at `rest`'s length is safe.
-fn strip_isbn_scheme(raw: &str) -> String {
+/// after trimming.
+fn strip_isbn_scheme(raw: &str) -> &str {
     let trimmed = raw.trim();
-    let lower = trimmed.to_ascii_lowercase();
     for prefix in ["urn:isbn:", "isbn:"] {
-        if let Some(rest) = lower.strip_prefix(prefix) {
-            return trimmed[trimmed.len() - rest.len()..].to_string();
+        if let Some((start, rest)) = trimmed.split_at_checked(prefix.len())
+            && start.eq_ignore_ascii_case(prefix)
+        {
+            return rest;
         }
     }
-    trimmed.to_string()
+    trimmed
 }
 
 /// Search spellings for a stored book barcode. The canonical GTIN remains

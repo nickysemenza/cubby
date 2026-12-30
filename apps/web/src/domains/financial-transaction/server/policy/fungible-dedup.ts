@@ -97,30 +97,11 @@ export function fungibleMerchantKey(
   );
 }
 
-/**
- * The equivalence class `K = (account, signed amount, merchant)` of a charge.
- * Members of one class are interchangeable: nothing but their dates tells
- * them apart, so they pair by count and date, never by a member's choice.
- * The cleaned merchant name is preferred over the raw descriptor, and both
- * fold through `normalizeRawVsCleanDescriptor` plus the alias table, so
- * `APLPAY NYCT PAYGO` and `Metropolitan Transportation Authority` share a key.
- */
-export function fungibleEquivalenceKey(input: {
-  accountId: string;
-  amountMinor: bigint;
-  merchant: string | null;
-  rawDescription: string | null;
-}): string {
-  return `${input.accountId}:${input.amountMinor.toString()}:${fungibleMerchantKey(input.merchant, input.rawDescription)}`;
-}
-
 /** One statement row of a fungible class, from one snapshot (import). */
 export type FungibleIncomingRow = {
-  id: string;
   date: string;
   /** The import that listed the row (`physicalImportId`, else batch or source). */
   snapshotKey: string;
-  source: string;
 };
 
 /** One ledger transaction of a fungible class and the rows it already books. */
@@ -128,7 +109,6 @@ export type FungibleExistingTx = {
   id: string;
   date: string;
   bookedBySnapshots: readonly string[];
-  bookedBySources: readonly string[];
 };
 
 const byDateThenId = (
@@ -146,115 +126,9 @@ const byDateThenId = (
           : 0;
 
 /**
- * Maximum-cardinality matching of one snapshot's rows to the class's ledger
- * transactions, each pair at most `windowDays` apart. Both sides sorted by
- * `(date, id)`, a two-pointer walk is exact for equal-radius windows on a
- * line: a transaction too early for the current row is too early for every
- * later row, and a row with no transaction in reach can match none, so the
- * greedy earliest pairing is never beaten.
- */
-function twoPointerMatch<
-  R extends { date: string },
-  T extends { date: string },
->(
-  rows: readonly R[],
-  txs: readonly T[],
-  windowDays: number,
-): { pairs: Array<[R, T]>; unmatched: R[] } {
-  const pairs: Array<[R, T]> = [];
-  const unmatched: R[] = [];
-  let txIndex = 0;
-  for (const row of rows) {
-    while (
-      txIndex < txs.length &&
-      plainDateDaysBetween(txs[txIndex]!.date, row.date) > windowDays
-    ) {
-      txIndex += 1;
-    }
-    const tx = txs[txIndex];
-    if (tx && plainDateDaysBetween(row.date, tx.date) <= windowDays) {
-      pairs.push([row, tx]);
-      txIndex += 1;
-    } else {
-      unmatched.push(row);
-    }
-  }
-  return { pairs, unmatched };
-}
-
-/**
- * Folds every snapshot of one fungible class into the ledger. Rows of one
- * snapshot are distinct real charges, so no transaction takes two rows of a
- * snapshot, nor a row of a snapshot it already books. Snapshots fold most
- * authoritative first, then by key; within one, `twoPointerMatch` pairs rows
- * with the transactions not yet carrying that snapshot. An unmatched row is a
- * new charge: it lists in `unmatchedIncomingIds` and joins the ledger for the
- * snapshots folded after it, so a later match's `existingTxId` may be that
- * row's id, naming the transaction the row creates.
- */
-export function matchFungibleClass(input: {
-  incoming: readonly FungibleIncomingRow[];
-  existing: readonly FungibleExistingTx[];
-  windowDays: number;
-}): {
-  matches: Array<{ incomingId: string; existingTxId: string }>;
-  unmatchedIncomingIds: string[];
-} {
-  const ledger = input.existing.map((tx) => ({
-    id: tx.id,
-    date: tx.date,
-    bookedBySnapshots: new Set(tx.bookedBySnapshots),
-    bookedBySources: new Set(tx.bookedBySources),
-  }));
-  const snapshots = new Map<string, FungibleIncomingRow[]>();
-  for (const row of input.incoming) {
-    snapshots.set(row.snapshotKey, [
-      ...(snapshots.get(row.snapshotKey) ?? []),
-      row,
-    ]);
-  }
-  const tierOf = (rows: readonly FungibleIncomingRow[]) =>
-    Math.max(...rows.map((row) => sourceAuthorityTier({ source: row.source })));
-  const order = [...snapshots.entries()].sort(
-    ([leftKey, leftRows], [rightKey, rightRows]) =>
-      tierOf(rightRows) - tierOf(leftRows) ||
-      (leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0),
-  );
-
-  const matches: Array<{ incomingId: string; existingTxId: string }> = [];
-  const unmatchedIncomingIds: string[] = [];
-  for (const [snapshotKey, rows] of order) {
-    const sortedRows = [...rows].sort(byDateThenId);
-    const eligible = ledger
-      .filter((tx) => !tx.bookedBySnapshots.has(snapshotKey))
-      .sort(byDateThenId);
-    const { pairs, unmatched } = twoPointerMatch(
-      sortedRows,
-      eligible,
-      input.windowDays,
-    );
-    for (const [row, tx] of pairs) {
-      matches.push({ incomingId: row.id, existingTxId: tx.id });
-      tx.bookedBySnapshots.add(snapshotKey);
-      tx.bookedBySources.add(row.source);
-    }
-    for (const row of unmatched) {
-      unmatchedIncomingIds.push(row.id);
-      ledger.push({
-        id: row.id,
-        date: row.date,
-        bookedBySnapshots: new Set([snapshotKey]),
-        bookedBySources: new Set([row.source]),
-      });
-    }
-  }
-  return { matches, unmatchedIncomingIds };
-}
-
-/**
  * One row's choice among its class's ledger transactions, for a row that
- * reconciles alone. A transaction already holding the row's snapshot (or,
- * when the snapshot is unknown, its source) holds a different real charge,
+ * reconciles alone. A transaction already holding the row's snapshot holds
+ * a different real charge,
  * so with none left the row is a new charge: Monarch booked two `$2.90` taps
  * and Copilot attached two, so a third Copilot tap is a third ride. Otherwise
  * it attaches to the closest-dated, lowest-id transaction in the window:
@@ -263,7 +137,7 @@ export function matchFungibleClass(input: {
  * `sameSnapshotPeerCount` counts the snapshot's other unreconciled rows of
  * this class. While peers remain and candidates sit on different dates, one
  * row's pick could take the transaction a peer needs, so the result is
- * `ambiguous`: fold the whole class with `matchFungibleClass` instead.
+ * `ambiguous` and the caller continues through duplicate review.
  */
 export function pickFungibleAttachCandidate(input: {
   incoming: FungibleIncomingRow;
@@ -276,11 +150,7 @@ export function pickFungibleAttachCandidate(input: {
   | { kind: "ambiguous" } {
   const { incoming } = input;
   const eligible = input.candidates
-    .filter((tx) =>
-      incoming.snapshotKey
-        ? !tx.bookedBySnapshots.includes(incoming.snapshotKey)
-        : !tx.bookedBySources.includes(incoming.source),
-    )
+    .filter((tx) => !tx.bookedBySnapshots.includes(incoming.snapshotKey))
     .map((tx) => ({
       tx,
       distance: Math.abs(plainDateDaysBetween(incoming.date, tx.date)),

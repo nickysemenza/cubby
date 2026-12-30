@@ -133,7 +133,7 @@ const retailerCaptureOrderInput = z
     orderedAt: extractedOrderDate.default(null),
     merchant: z.string().trim().min(1).max(300).nullable().optional(),
     currency: normalizedCurrencyCode.default("USD"),
-    printedGrandTotal: z.number().finite().nullable().optional(),
+    printedGrandTotal: z.number().nullable().optional(),
     lines: z.array(extractedPurchaseLine).min(1).max(500),
     payments: z.array(extractedPaymentEvidence).max(100).default([]),
     storedValueRefunds: z
@@ -233,8 +233,8 @@ export type IngestRetailerCaptureOut = z.infer<typeof ingestRetailerCaptureOut>;
 const retailerPreviewLineInput = z.strictObject({
   title: z.string().trim().min(1).max(500),
   brandName: z.string().trim().min(1).max(200).optional(),
-  amount: z.number().finite().nullable().optional(),
-  quantity: z.number().finite().positive().nullable().optional(),
+  amount: z.number().nullable().optional(),
+  quantity: z.number().positive().nullable().optional(),
   externalIds: z
     .array(
       z.strictObject({
@@ -253,7 +253,7 @@ const retailerPreviewOrderInput = z.strictObject({
   orderId: z.string().trim().min(1).max(300).nullable().optional(),
   externalKey: z.string().trim().min(1).max(512).optional(),
   orderedAt: plainDate.nullable().optional(),
-  totalAmount: z.number().finite().nullable().optional(),
+  totalAmount: z.number().nullable().optional(),
   targetPurchaseId: purchaseShortcode.nullable().optional(),
   lines: z.array(retailerPreviewLineInput).max(100).optional(),
 });

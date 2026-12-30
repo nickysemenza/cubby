@@ -57,21 +57,25 @@ const gapView = (entity: GapEntity) => {
 export const gapDeclaration = (
   entity: GapEntity,
   executor: "agent" | "external" | "dynamic" = "agent",
-) => ({
-  id: `${gapView(entity).family}:${entity}`,
-  family: gapView(entity).family,
-  executor,
-  entity,
-  link: { kind: "record" as const },
-  carriesGaps: true,
-  inputLabel: `${entitySummary[entity].singular} quality checks`,
-  assessmentChecks: workQueueGapChecks(gapView(entity)),
-  reasons: workQueueGapChecks(gapView(entity)).map((check) => ({
-    key: check,
-    label: dataCheckMessage[check],
-    check,
-  })),
-});
+) => {
+  const view = gapView(entity);
+  const checks = workQueueGapChecks(view);
+  return {
+    id: `${view.family}:${entity}`,
+    family: view.family,
+    executor,
+    entity,
+    link: { kind: "record" as const },
+    carriesGaps: true,
+    inputLabel: `${entitySummary[entity].singular} quality checks`,
+    assessmentChecks: checks,
+    reasons: checks.map((check) => ({
+      key: check,
+      label: dataCheckMessage[check],
+      check,
+    })),
+  };
+};
 
 /** A parked search stays incomplete but cannot be claimed again. */
 export function waitingRecordChecks(scope: WorkScope) {
@@ -202,18 +206,18 @@ export function qualityPublicationRead(
 ) {
   const publication = alias(qualitySnapshot, `work_${entity}_quality`);
   const table = storedEntryFor(entity).table;
-  const computed =
-    scope.record && !scope.visiblePurchase
-      ? []
-      : checks.flatMap((check) => {
-          const expression = liveQualityGap(
-            entity,
-            check,
-            table,
-            scope.visiblePurchase,
-          );
-          return expression ? [{ check, expression }] : [];
-        });
+  const useLiveRecord = scope.record && !scope.visiblePurchase;
+  const computed = useLiveRecord
+    ? []
+    : checks.flatMap((check) => {
+        const expression = liveQualityGap(
+          entity,
+          check,
+          table,
+          scope.visiblePurchase,
+        );
+        return expression ? [{ check, expression }] : [];
+      });
   const computedChecks = new Set(computed.map(({ check }) => check));
   const live = computed.length
     ? sql`LATERAL (SELECT ${sql.join(
@@ -227,7 +231,9 @@ export function qualityPublicationRead(
   const ownGap = (check: DataCheck) =>
     computedChecks.has(check)
       ? sql`live_checks.${sql.identifier(check)}`
-      : (liveQualityGap(entity, check, table, scope.visiblePurchase) ??
+      : ((useLiveRecord
+          ? liveQualityGap(entity, check, table, scope.visiblePurchase)
+          : undefined) ??
         sql`coalesce(${publication.checks}->>${check} = ${entityQualityCheckState.enum.gap}, false)`);
   const { failed, ...columns } = gapColumns(
     scope,
@@ -253,7 +259,9 @@ export function qualityPublicationRead(
     missingInputs:
       scope.record?.quality ||
       checks.every((check) =>
-        liveQualityGap(entity, check, table, scope.visiblePurchase),
+        useLiveRecord
+          ? liveQualityGap(entity, check, table, scope.visiblePurchase)
+          : computedChecks.has(check),
       )
         ? sql`false`
         : isNull(publication.checks),

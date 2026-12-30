@@ -2,7 +2,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   computeBipartiteCopyMatches,
-  isZeroAmountStatementRow,
   normalizeRawVsCleanDescriptor,
   type BipartiteCopy,
 } from "./bipartite-dedup";
@@ -19,14 +18,6 @@ const tap = (
   providerAmount: 290n,
   transactionId,
   ...overrides,
-});
-
-describe("isZeroAmountStatementRow", () => {
-  it("is true only for a $0.00 row", () => {
-    expect(isZeroAmountStatementRow(0n)).toBe(true);
-    expect(isZeroAmountStatementRow(1n)).toBe(false);
-    expect(isZeroAmountStatementRow(-1n)).toBe(false);
-  });
 });
 
 describe("normalizeRawVsCleanDescriptor", () => {
@@ -70,10 +61,6 @@ describe("computeBipartiteCopyMatches", () => {
     expect(first).toEqual({
       kind: "matched",
       transactionId: "tx-1",
-      pairs: [
-        { occurrenceId: "occ-a1", transactionId: "tx-1" },
-        { occurrenceId: "occ-a2", transactionId: "tx-2" },
-      ],
     });
     const second = computeBipartiteCopyMatches(tap("occ-a2", "export-a"), [
       tap("occ-a1", "export-a"),

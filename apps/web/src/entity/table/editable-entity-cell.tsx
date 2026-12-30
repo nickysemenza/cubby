@@ -169,15 +169,7 @@ function EditableEntityEditor<TId extends string>({
   suggest,
   onCancel,
   onCommit,
-}: {
-  value: ComboboxItem<TId> | null;
-  onSave: (id: TId | null) => Promise<void>;
-  SearchProvider: (props: SearchProviderProps<TId>) => React.ReactNode;
-  scope?: SearchProviderProps<TId>["scope"];
-  label: PickerEntity;
-  clearable?: boolean;
-  filterItems?: (item: ComboboxItem<TId>) => boolean;
-  suggest?: FieldSuggestionSource;
+}: Omit<EditableEntityCellProps<TId>, "trigger" | "renderValue"> & {
   onCancel: () => void;
   onCommit: (value: ComboboxItem<TId> | null) => void;
 }) {

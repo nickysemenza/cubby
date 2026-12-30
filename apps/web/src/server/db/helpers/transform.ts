@@ -51,7 +51,6 @@ export type MappableImageRecord = {
   } | null;
   capturePlaceName?: string | null;
   captureDeviceLabel?: string | null;
-  capturedByPartyId?: string | null;
   captureAttribution?: "none" | "derived" | "ambiguous" | "confirmed" | null;
   provenanceEvidence?: {
     basis:

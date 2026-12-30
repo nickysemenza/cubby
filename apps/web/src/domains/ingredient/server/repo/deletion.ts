@@ -27,8 +27,6 @@ import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
  * ingredient whose only usages live in soft-deleted recipes doesn't block
  * deletion — this matches `liveRecipeCountForIngredientSql`'s liveness
  * semantics, so the guard and the displayed recipe count never disagree.
- *
- * An orphaned usage row under a deleted recipe therefore never blocks.
  */
 const findLiveRecipeUsagesOfIngredients = (
   db: Database | DrizzleTransaction,

@@ -26,7 +26,6 @@ export type HistoryEvidencePoint = {
 };
 
 export type HistorySuggestionTarget = {
-  expenseId: string;
   purchaseId: string | null;
   /** Signed or unsigned minor units (cents); absolute value, min 1 cent. */
   amountMinor: number | null;
@@ -128,7 +127,7 @@ export function scoreHistorySuggestion(
   const canonicalize = (categoryId: string) =>
     categoryMergeMap?.get(categoryId) ?? categoryId;
 
-  const targetAmount = Math.max(Math.abs(target.amountMinor ?? 0), 1);
+  const targetAmount = target.amountMinor ?? 0;
   const scores = new Map<string, number>();
   let totalWeight = 0;
   let pointCount = 0;
@@ -136,13 +135,13 @@ export function scoreHistorySuggestion(
 
   for (const point of points) {
     if (point.purchaseId === target.purchaseId) continue;
-    const pointAmount = Math.abs(point.amountMinor);
-    if (!Number.isFinite(pointAmount) || pointAmount <= 0) continue;
+    if (!Number.isFinite(point.amountMinor) || point.amountMinor === 0)
+      continue;
     if (!Number.isFinite(point.weight) || point.weight <= 0) continue;
 
     const days = daysBetweenIsoDates(point.date, target.date);
     const k = historyPointKernelWeight(
-      pointAmount,
+      point.amountMinor,
       targetAmount,
       days,
       point.weight,
@@ -181,8 +180,8 @@ export function scoreHistorySuggestion(
   );
 
   const scale = pointCount / (pointCount + PRIOR_PSEUDOCOUNT);
-  const [winner, second] = candidates;
-  if (!winner) return { outcome: "none", evidenceCount: orders.size };
+  const winner = candidates[0]!;
+  const second = candidates[1];
 
   return {
     outcome: "guess",

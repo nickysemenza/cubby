@@ -136,9 +136,10 @@ func runProcess(_ path: String, args: [String]) throws {
     proc.standardOutput = FileHandle.nullDevice
     proc.standardError = errPipe
     try proc.run()
+    let stderr = errPipe.fileHandleForReading.readDataToEndOfFile()
     proc.waitUntilExit()
     if proc.terminationStatus != 0 {
-        let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let err = String(data: stderr, encoding: .utf8) ?? ""
         throw UpdaterError(message: "\(path) failed (\(proc.terminationStatus)): \(err.trimmingCharacters(in: .whitespacesAndNewlines))")
     }
 }
@@ -422,14 +423,24 @@ func installNativeHostManifest(binaryPath: String) throws {
 
 // MARK: - Native Messaging & CLI Entrypoint
 
+func readExactly(_ count: Int, from handle: FileHandle) throws -> Data? {
+    var data = Data()
+    while data.count < count {
+        guard let chunk = try handle.read(upToCount: count - data.count), !chunk.isEmpty else {
+            return nil
+        }
+        data.append(chunk)
+    }
+    return data
+}
+
 func runNativeMessagingHost() {
     let stdin = FileHandle.standardInput
     let stdout = FileHandle.standardOutput
-    guard let lenData = try? stdin.read(upToCount: 4), lenData.count == 4 else { return }
-    let msgLen = lenData.withUnsafeBytes { $0.load(as: UInt32.self).littleEndian }
+    guard let lenData = try? readExactly(4, from: stdin) else { return }
+    let msgLen = lenData.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).littleEndian }
     guard msgLen > 0, msgLen <= 64 * 1024,
-          let payload = try? stdin.read(upToCount: Int(msgLen)),
-          payload.count == Int(msgLen)
+          let payload = try? readExactly(Int(msgLen), from: stdin)
     else { return }
 
     let response: NativeResponse

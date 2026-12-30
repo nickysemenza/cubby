@@ -21,6 +21,7 @@ import {
   shipmentObservation,
 } from "~/server/db/schema";
 
+import { pendingDeliveredOrderMailPage } from "./delivered-mail";
 import {
   convergeShipmentDeliveriesPage,
   convergeShipmentsPage,
@@ -47,10 +48,70 @@ describe("convergeShipmentsPage and convergeShipmentDeliveriesPage keyset pagina
       .update(shipment)
       .set({ deletedAt })
       .where(eq(shipment.id, deleted.id));
-    expect(deleted.id).toBeTruthy();
     expect((await convergeShipmentsPage(ctx.db, null)).after).toBeNull();
     expect(await convergeShipmentDeliveriesPage(ctx.db, null)).toBeNull();
     expect(lockSpy).not.toHaveBeenCalled();
+  });
+
+  it("resumes pending delivered mail past a full unresolved page for one Purchase", async () => {
+    const { party, vendor: seller } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+    );
+    const order = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: seller.id,
+        orderId: "SYN-DELIVERED-MAIL-PAGE",
+        date: "2026-07-01",
+      },
+      ctx.actor,
+    );
+    const ids: string[] = [];
+    for (let index = 0; index < 51; index++) {
+      const message = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        vendorId: seller.id,
+        messageId: `synthetic-delivered-page-${index}`,
+        checksum: index.toString(16).padStart(64, "0"),
+        receivedAt: new Date("2026-07-04T12:00:00Z"),
+      });
+      const [event] = await getDb(ctx.db)
+        .insert(orderMailEvent)
+        .values({
+          orderMailId: message.id,
+          event: "delivered",
+          orderId: "SYN-DELIVERED-MAIL-PAGE",
+          sourceKey: `synthetic-delivered-page-${index}:delivered`,
+        })
+        .returning();
+      await publishEmailLinkDecision(ctx.db, {
+        emailId: message.emailId,
+        eventId: event!.id,
+        purchaseId: order.id,
+        decision: "linked",
+        evidenceChecksum: message.rawChecksum,
+        proposedBy: "agent",
+        decidedByUserId: ctx.actor.userId,
+      });
+      ids.push(message.emailId);
+    }
+
+    const first = await pendingDeliveredOrderMailPage(ctx.db, {
+      purchaseIds: [order.id],
+    });
+    expect(first.items).toHaveLength(50);
+    expect(first.next).not.toBeNull();
+    const next = await pendingDeliveredOrderMailPage(ctx.db, {
+      purchaseIds: [order.id],
+      after: first.next ?? undefined,
+    });
+    expect(next.next).toBeNull();
+    expect(next.items).toHaveLength(1);
+    expect(
+      [...first.items, ...next.items].map((item) => item.email.id),
+    ).toEqual(ids.sort());
   });
 
   it("advances each split phase past a full page of ineligible Shipments without skipping or repeating later eligible rows", async ({
@@ -211,8 +272,6 @@ describe("convergeShipmentsPage and convergeShipmentDeliveriesPage keyset pagina
     const lockSpy = vi.spyOn(moneyLock, "withMoneyLock");
     onTestFinished(() => lockSpy.mockRestore());
 
-    // Linking phase page 1 contains ONLY the 50 non-matching unlinked Shipments:
-    // returns cursor at unlinkedPool[49].id with zero locks.
     const { after: linkCursor1 } = await convergeShipmentsPage(ctx.db, null);
     expect(linkCursor1).toBe(unlinkedPool[49]!.id);
     expect(lockSpy).not.toHaveBeenCalled();
@@ -248,16 +307,18 @@ describe("convergeShipmentsPage and convergeShipmentDeliveriesPage keyset pagina
     let delivCursor = await convergeShipmentDeliveriesPage(ctx.db, null);
     expect(delivCursor).not.toBeNull();
     expect(lockSpy).not.toHaveBeenCalled();
-    const cursors: ShipmentId[] = delivCursor ? [delivCursor] : [];
+    const cursors: ShipmentId[] =
+      typeof delivCursor === "string" ? [delivCursor] : [];
     let delivPages = 1;
     while (delivCursor !== null) {
       const next = await convergeShipmentDeliveriesPage(ctx.db, delivCursor);
-      if (next !== null) cursors.push(next);
+      if (typeof next === "string") cursors.push(next);
       delivCursor = next;
       delivPages += 1;
       expect(delivPages).toBeLessThanOrEqual(4);
     }
     expect(delivPages).toBe(2);
+    expect(cursors).toHaveLength(1);
     expect(
       cursors.every((id, index) => index === 0 || id > cursors[index - 1]!),
     ).toBe(true);

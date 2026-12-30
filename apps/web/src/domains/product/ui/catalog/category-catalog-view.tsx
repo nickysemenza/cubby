@@ -4,7 +4,11 @@ import type {
 } from "@cubby/schemas/catalog-table";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useCallback, useMemo } from "react";
 
@@ -43,6 +47,16 @@ const EMPTY_CATEGORY = (
   <EmptyState size="inline">No products in this category yet.</EmptyState>
 );
 
+type CategoryCatalogQueryResult = UseQueryResult<
+  Awaited<
+    ReturnType<
+      NonNullable<
+        ReturnType<typeof productOperations.catalog.queryOptions>["queryFn"]
+      >
+    >
+  >
+>;
+
 /**
  * Loads one category's catalog tables and, only when subcategories can exist,
  * its non-empty subcategory tiles. Mixed categories show tables immediately
@@ -50,17 +64,14 @@ const EMPTY_CATEGORY = (
  */
 export function CategoryCatalogView({
   categoryId,
-  groupOnly = false,
-  subtreeProductCount,
+  catalogQuery,
   surface,
   headingAs = "h3",
   onSelectSubcategory,
   place,
 }: {
   readonly categoryId: ProductCategoryShortcode;
-  readonly groupOnly?: boolean;
-  /** Subtree count when already known (Category page), so leaf categories skip catalogHome. */
-  readonly subtreeProductCount?: number;
+  readonly catalogQuery: CategoryCatalogQueryResult;
   readonly surface: "detail" | "list";
   readonly headingAs?: "h2" | "h3";
   readonly onSelectSubcategory?: (category: CatalogHomeNode) => void;
@@ -68,9 +79,6 @@ export function CategoryCatalogView({
   readonly place?: CustomSectionPlace;
 }) {
   const queryClient = useQueryClient();
-  const catalogQuery = useQuery(
-    productOperations.catalog.queryOptions({ categoryId }),
-  );
   const cachedHome = queryClient.getQueryData<ProductCatalogHomeOut>(
     productOperations.catalogHome.queryKey(),
   );
@@ -80,12 +88,7 @@ export function CategoryCatalogView({
 
   // The detail page already has the complete children relation.
   const canHaveSubcategories =
-    surface === "list" &&
-    (subtreeProductCount !== undefined
-      ? (groupOnly && subtreeProductCount > 0) ||
-        (catalogQuery.isSuccess &&
-          subtreeProductCount > catalogQuery.data.productCount)
-      : cachedNode === null && (groupOnly || catalogQuery.isSuccess));
+    surface === "list" && cachedNode === null && catalogQuery.isSuccess;
 
   const homeQuery = useQuery({
     ...productOperations.catalogHome.queryOptions(),
@@ -156,6 +159,10 @@ export function CategoryCatalogView({
                 onSelectCategory={onSelectSubcategory}
               />
             </Section>
+          ) : canHaveSubcategories && homeQuery.isPending ? (
+            <LoadingLine label="Loading subcategories…" />
+          ) : canHaveSubcategories && homeQuery.isError ? (
+            <QueryError query={homeQuery} title="subcategories" />
           ) : null}
         </Stack>
       </FloatingInspectorLayout>
@@ -196,17 +203,17 @@ export const ProductCategoryCatalogSlot: DetailSlotComponent<
   "productCategory"
 > = ({ record, place }) => {
   const total = fieldValueOf(record.fields.productCount) ?? undefined;
-  const direct = useQuery(
+  const catalogQuery = useQuery(
     productOperations.catalog.queryOptions({ categoryId: record.id }),
-  ).data?.productCount;
+  );
+  const direct = catalogQuery.data?.productCount;
   const below =
     total === undefined || direct === undefined ? 0 : total - direct;
   return (
     <Stack gap="sm" className="max-w-full min-w-0">
       <CategoryCatalogView
         categoryId={record.id}
-        groupOnly={record.groupOnly}
-        subtreeProductCount={total}
+        catalogQuery={catalogQuery}
         surface="detail"
         headingAs="h3"
         place={place}

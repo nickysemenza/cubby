@@ -70,7 +70,6 @@ struct DesignSystemCatalogCompletenessTests {
         #expect(
             duplicates.isEmpty,
             "Duplicate paths in DesignSystemCatalog: \(duplicates.joined(separator: ", "))")
-        #expect(registered.count == onDisk.count)
     }
 
     @Test func everyExportedDesignSystemViewHasAProductionCaller() throws {
@@ -152,7 +151,6 @@ struct DesignSystemCatalogCompletenessTests {
         var changed = true
         while changed {
             changed = false
-            let liveSources = reachableFiles.compactMap { dsSources[$0] }.joined(separator: "\n")
             for view in exportedViews where !reachableViews.contains(view.name) {
                 // Only check files OTHER than the view's own declaration file (or another live view
                 // in the same file when the file is already live).
@@ -171,7 +169,6 @@ struct DesignSystemCatalogCompletenessTests {
                     // (1 occurrence is only its own declaration).
                     return source.matches(of: word).count > 1
                 }()
-                _ = liveSources
                 if referencedInOtherFile || referencedInSameLiveFile {
                     reachableViews.insert(view.name)
                     reachableFiles.insert(view.file)

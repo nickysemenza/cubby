@@ -13,16 +13,7 @@ interface StackProps extends React.HTMLAttributes<HTMLElement>, StackVariants {
   ref?: React.Ref<HTMLElement>;
 }
 
-/**
- * Vertical stack — the canonical replacement for `space-y-*`. Renders
- * `flex flex-col` + `space-y-*` rather than a plain block `div`: `space-y-*`
- * spaces children with `margin-top`, which inline children (`span`, `a`, …)
- * ignore, so a plain-block stack of two inline elements renders them
- * concatenated on one line with no gap. `flex-col` blockifies every child so
- * the line break actually happens. See `stackVariants` in `~/ui/layout/layouts`
- * for the full trade-off (it stretches an unsized `inline-flex`/`inline-block`
- * child to the container's width, where block layout let it shrink to fit).
- */
+/** Vertical flex stack using the shared stackVariants geometry. */
 export const Stack = ({
   as: Comp = "div",
   className,

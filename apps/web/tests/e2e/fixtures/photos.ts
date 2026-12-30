@@ -1,5 +1,5 @@
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
-import { seedImageExecutionReceipts } from "~/domains/image-processing/server/repo/image-execution.fixtures";
+import { seedImageExecutionReceipts } from "~/domains/image-processing/server/testing/image-execution.fixtures";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";

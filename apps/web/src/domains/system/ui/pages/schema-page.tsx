@@ -1,4 +1,4 @@
-import { getRouteApi, useNavigate } from "@tanstack/react-router";
+import { getRouteApi } from "@tanstack/react-router";
 import { useCallback } from "react";
 
 import {
@@ -30,7 +30,7 @@ const SCHEMA_VIEWS = [
 
 export function SchemaPage() {
   const search = route.useSearch();
-  const navigate = useNavigate({ from: "/system/schema" });
+  const navigate = route.useNavigate();
   const viewTab = useTabParam(
     search.view,
     "entities",
@@ -49,13 +49,15 @@ export function SchemaPage() {
     (patch: Partial<EntityRecordsInput>) => {
       const { direction, ...filters } = patch;
       void navigate({
-        search: (previous) => ({
-          ...schemaSearchSchema.parse(previous),
-          ...filters,
-          recordsDirection:
-            direction ?? schemaSearchSchema.parse(previous).recordsDirection,
-          view: "records",
-        }),
+        search: (previous) => {
+          const current = schemaSearchSchema.parse(previous);
+          return {
+            ...current,
+            ...filters,
+            recordsDirection: direction ?? current.recordsDirection,
+            view: "records",
+          };
+        },
       });
     },
     [navigate],
@@ -82,7 +84,6 @@ export function SchemaPage() {
           <EntityManifestGrid
             selected={search.entity ?? null}
             sheet={activeView}
-            active
             onSelect={(selected) =>
               void navigate({
                 replace: true,
@@ -92,7 +93,7 @@ export function SchemaPage() {
                 }),
               })
             }
-            onSheetChange={(next) => viewTab.onValueChange(next)}
+            onSheetChange={viewTab.onValueChange}
           />
         )}
       </Stack>

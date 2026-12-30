@@ -7,7 +7,6 @@ import {
 import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { asc } from "drizzle-orm";
-import { drizzle, type NodePgClient } from "drizzle-orm/node-postgres";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -25,10 +24,6 @@ import { recordSourceTransactionRecords } from "~/domains/transaction-import/ser
 import { mock } from "~/lib/test/mock-schema";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import type { USDAClient } from "~/server/clients/usda";
-import {
-  createDatabase,
-  resolveDatabaseRuntime,
-} from "~/server/db/database-runtime";
 import { getDb } from "~/server/db/helpers/core";
 import { sourceTransactionRecord } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
@@ -39,6 +34,7 @@ import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { createMcpServer } from "~/server/mcp/server";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
+import { logTestDatabaseQueries } from "~/server/testing/log-database-queries";
 import {
   createProductFixture,
   ingredientRef,
@@ -724,7 +720,6 @@ describe("MCP entity kernel boundary", () => {
 
     const summary = await list(command);
     expect(summary.isError).not.toBe(true);
-    // Summary detail publishes identity only; full reads use stored food facts.
     // Neither interactive read may call the USDA provider.
     expect(findFoodsBatch).not.toHaveBeenCalled();
 
@@ -803,7 +798,7 @@ describe("MCP entity kernel boundary", () => {
     // A raw uuid, never a public shortcode — the declared exception in
     // MCP_SERVER_INSTRUCTIONS (server.ts), same class as mealRecipe `id` and
     // recipe section `lineId`.
-    expect(mappingId).not.toMatch(/^[A-Z]{3}-/);
+    expect(z.uuid().safeParse(mappingId).success).toBe(true);
 
     // Resend the SAME mapping WITH the id `get` just returned, changing only
     // its value. Without the id round-tripping, `syncProductUnitMappings`
@@ -1057,7 +1052,7 @@ describe("MCP entity kernel boundary", () => {
       ),
     });
 
-    it("returns bounded write receipts and loads line coverage through full detail", async () => {
+    it("preserves recipe line coverage across generic MCP create and rename", async () => {
       const entityKernel = entityKernelContextSchema.parse(
         createTestRequestContext(ctx.db, {
           auth: { userId: testUserId("test-user-id") },
@@ -1122,27 +1117,7 @@ describe("MCP entity kernel boundary", () => {
     });
 
     it("omits whole-set totals on default MCP lists, computes them only when requested, and keeps groupBy metrics", async () => {
-      const executedSql: string[] = [];
-      const logger = {
-        logQuery(query: string) {
-          executedSql.push(query);
-        },
-      };
-      const baseRuntime = resolveDatabaseRuntime(ctx.db);
-      const pgClientOf = (client: typeof baseRuntime.client) =>
-        // SAFETY: `withTestDb` backs `DatabaseRuntime` with `drizzle-orm/node-postgres`.
-        (client as unknown as { $client: NodePgClient }).$client;
-      const loggedClient = drizzle({
-        client: pgClientOf(baseRuntime.client),
-        logger,
-      });
-      const loggedDb = createDatabase(() => ({
-        client: loggedClient,
-        withConnection: (fn) =>
-          baseRuntime.withConnection((conn) =>
-            fn(drizzle({ client: pgClientOf(conn), logger })),
-          ),
-      }));
+      const { loggedDb, executedSql } = logTestDatabaseQueries(ctx.db);
       const entityKernel = entityKernelContextSchema.parse(
         createTestRequestContext(loggedDb, {
           auth: { userId: ctx.actor.userId },
@@ -1207,7 +1182,6 @@ describe("MCP entity kernel boundary", () => {
         entityKernel,
       );
       expect(totalsQueries()).toHaveLength(1);
-      expect(totalsQueries()[0]).toContain("total_rollup_0");
       expect(withTotalsRes.isError).not.toBe(true);
       const withTotalsPayload = z
         .object({

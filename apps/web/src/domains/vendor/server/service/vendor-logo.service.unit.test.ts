@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { normalizeVendorWebsite } from "./vendor-logo.service";
+import { htmlIconHrefs, normalizeVendorWebsite } from "./vendor-logo.service";
 
 describe("normalizeVendorWebsite", () => {
   it("normalizes scheme-less websites and ignores paths", () => {
@@ -18,4 +18,22 @@ describe("normalizeVendorWebsite", () => {
       );
     },
   );
+});
+
+describe("htmlIconHrefs", () => {
+  it("reads exact link attributes and ranks Apple icon relations first", () => {
+    const html = `
+      <link data-rel="icon" href="/not-an-icon.png">
+      <link rel="icon" data-href="/not-an-href.png">
+      <link rel="site-icon" href="/not-a-relation.png">
+      <link title="a > b" rel = "shortcut icon" href = "/icon.png?a=1&amp;b=2" sizes = 64x64>
+      <link rel="apple-touch-icon-precomposed" href="/apple.png">
+      <link rel=icon href=/small.png sizes=16x16>
+    `;
+    expect(htmlIconHrefs(html, "https://example.com/page")).toEqual([
+      "https://example.com/apple.png",
+      "https://example.com/icon.png?a=1&b=2",
+      "https://example.com/small.png",
+    ]);
+  });
 });

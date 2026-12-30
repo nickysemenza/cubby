@@ -9,7 +9,6 @@ export function PaletteSearchNotice({
 }: {
   title: string;
   error: unknown;
-  status?: "ready" | "unavailable";
   reason?: string;
   detail?: string;
   onRetry: () => void;

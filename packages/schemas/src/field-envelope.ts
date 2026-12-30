@@ -148,12 +148,14 @@ const fieldResetPreview = shareSchema(<V extends z.ZodType>(value: V) => {
   ]);
 });
 
+const readonlyFieldControls = z.object({
+  kind: z.literal("readonly"),
+  reason: z.enum(["computed", "allocated", "not_allowed"]),
+});
+
 const fieldControls = shareSchema(<V extends z.ZodType>(value: V) =>
   z.discriminatedUnion("kind", [
-    z.object({
-      kind: z.literal("readonly"),
-      reason: z.enum(["computed", "allocated", "not_allowed"]),
-    }),
+    readonlyFieldControls,
     z.object({
       kind: z.literal("editable"),
       canSetNone: z.boolean(),
@@ -335,10 +337,7 @@ export const computedFieldEnvelope = <V extends z.ZodType>(
   z.object({
     current: z.object({
       assignment: z.null(),
-      controls: z.object({
-        kind: z.literal("readonly"),
-        reason: z.enum(["computed", "allocated", "not_allowed"]),
-      }),
+      controls: readonlyFieldControls,
     }),
     result: fieldResult(effective),
   });

@@ -1,3 +1,7 @@
+import {
+  buildFiltersFromManifest,
+  filterGetterFromColumnFilters,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import type { EntityBoardListView } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
@@ -22,10 +26,6 @@ import {
   getEntityFilters,
   manifestFilterFields,
 } from "~/entity/filter-manifest";
-import {
-  buildFiltersFromManifest,
-  filterGetterFromColumnFilters,
-} from "~/entity/filters";
 import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-reference-filter-options";
 import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
 import { useEntityMetadata } from "~/entity/metadata";
@@ -78,6 +78,16 @@ import {
 
 type BoardEntity = ListEntity & BrowserRoutedEntity;
 type Destination = { key: string; before?: string; rows: BoardRow[] };
+type GroupPageOptions = (
+  group: BoardGroup,
+  page: number,
+) => ReturnType<typeof boardQuery>;
+
+const GROUPS_PER_PAGE = 12;
+
+function clampedPage(page: number, count: number, pageSize: number) {
+  return Math.min(page, Math.max(0, Math.ceil(count / pageSize) - 1));
+}
 
 function boardQuery(
   entity: ListEntity,
@@ -123,6 +133,7 @@ export function EntityBoard({
     throw new Error(
       `Board ${entity}.${view.id} has no usable declared grouping`,
     );
+  const groupFilter = choice.filter;
   const specs = getEntityFilters(queryClient, entity);
   const primarySearch = metadata.summary.primarySearch;
   const initialFilter = useMemo(
@@ -191,10 +202,19 @@ export function EntityBoard({
   const roster =
     choice.value && "options" in choice.value ? choice.value.options : null;
   const groups = boardGroups(summaries, roster, {
-    noValue: choice.filter.noValue,
+    noValue: groupFilter.noValue,
     noValueLabel: choice.noValueLabel,
   });
-  const [groupPage, setGroupPage] = useState(0);
+  const [requestedGroupPage, setGroupPage] = useState(0);
+  const groupPage = clampedPage(
+    requestedGroupPage,
+    groups.length,
+    GROUPS_PER_PAGE,
+  );
+  const visibleGroups = groups.slice(
+    groupPage * GROUPS_PER_PAGE,
+    (groupPage + 1) * GROUPS_PER_PAGE,
+  );
   const options = useMemo(
     () =>
       choices.map((choice) => ({
@@ -204,8 +224,8 @@ export function EntityBoard({
       })),
     [choices],
   );
-  const spec = specs.find((spec) => spec.columnId === choice.filter?.columnId);
-  const field = spec?.field ?? choice.filter.columnId;
+  const spec = specs.find((spec) => spec.columnId === groupFilter.columnId);
+  const field = spec?.field ?? groupFilter.columnId;
   // A view without a reorder operation moves a card by writing the grouped field
   // through the entity's ordinary update: no manual order, no second write path.
   const saveField = useEntityFieldSave(entity);
@@ -238,6 +258,25 @@ export function EntityBoard({
       ),
     });
   };
+  const groupPageOptions: GroupPageOptions = (group, page) => {
+    const input = boardGroupPage(
+      view,
+      filters,
+      choice.key,
+      field,
+      group.key,
+      page,
+    );
+    const scopedFilters = { ...input.filters };
+    delete scopedFilters[field];
+    const groupFilters = buildFiltersFromManifest(specs, (column) =>
+      column === groupFilter.columnId ? [group.key] : undefined,
+    );
+    return boardQuery(entity, {
+      ...input,
+      filters: { ...scopedFilters, ...groupFilters },
+    });
+  };
   const moveToGroup = async (id: string, key: string) => {
     const targetGroup = groups.find((group) => group.key === key);
     if (!targetGroup) return;
@@ -246,24 +285,8 @@ export function EntityBoard({
       return;
     }
     try {
-      const scoped = buildFiltersFromManifest(specs, (column) =>
-        column === choice.filter?.columnId ? [key] : undefined,
-      );
-      const input = boardGroupPage(
-        view,
-        queryInput.filters,
-        choice.key,
-        field,
-        targetGroup,
-        0,
-      );
-      const scopedFilters = { ...input.filters };
-      delete scopedFilters[field];
       const target = await queryClient.fetchQuery(
-        boardQuery(entity, {
-          ...input,
-          filters: { ...scopedFilters, ...scoped },
-        }),
+        groupPageOptions(targetGroup, 0),
       );
       move(id, { key, rows: target.items, before: target.items[0]?.id });
     } catch (error) {
@@ -351,9 +374,7 @@ export function EntityBoard({
         <GroupLabelsProvider
           grouping={metadata.listFields.grouping}
           groupBy={[{ key: choice.key }]}
-          groups={groups
-            .slice(groupPage * 12, (groupPage + 1) * 12)
-            .map((group) => ({ path: [group.key] }))}
+          groups={visibleGroups.map((group) => ({ path: [group.key] }))}
         >
           <DndContext
             sensors={sensors}
@@ -361,31 +382,28 @@ export function EntityBoard({
             collisionDetection={rectIntersection}
           >
             <div className="flex max-w-full items-start gap-2 overflow-x-auto pb-2">
-              {groups
-                .slice(groupPage * 12, (groupPage + 1) * 12)
-                .map((group) => (
-                  <BoardGroup
-                    key={`${JSON.stringify(queryInput.filters)}:${choice.key}:${group.key}`}
-                    entity={entity}
-                    view={view}
-                    group={group}
-                    filters={queryInput.filters}
-                    groupBy={choice.key}
-                    filterField={field}
-                    filterColumn={choice.filter?.columnId ?? choice.key}
-                    groups={groups}
-                    move={move}
-                    moveToGroup={moveToGroup}
-                    pending={pending}
-                    canMove={canMove}
-                    acceptsNoValue={choice.filter?.noValue ?? false}
-                  />
-                ))}
+              {visibleGroups.map((group) => (
+                <BoardGroup
+                  key={`${JSON.stringify(queryInput.filters)}:${choice.key}:${group.key}`}
+                  entity={entity}
+                  view={view}
+                  group={group}
+                  groupBy={choice.key}
+                  filterField={field}
+                  groupPageOptions={groupPageOptions}
+                  groups={groups}
+                  move={move}
+                  moveToGroup={moveToGroup}
+                  pending={pending}
+                  canMove={canMove}
+                  acceptsNoValue={groupFilter.noValue}
+                />
+              ))}
             </div>
           </DndContext>
         </GroupLabelsProvider>
       )}
-      {groups.length > 12 && (
+      {groups.length > GROUPS_PER_PAGE && (
         <div className="flex gap-2">
           <Button
             variant="ghost"
@@ -396,7 +414,7 @@ export function EntityBoard({
           </Button>
           <Button
             variant="ghost"
-            disabled={(groupPage + 1) * 12 >= groups.length}
+            disabled={(groupPage + 1) * GROUPS_PER_PAGE >= groups.length}
             onClick={() => setGroupPage(groupPage + 1)}
           >
             Next groups
@@ -411,10 +429,9 @@ function BoardGroup({
   entity,
   view,
   group,
-  filters,
   groupBy,
   filterField,
-  filterColumn,
+  groupPageOptions,
   groups,
   move,
   moveToGroup,
@@ -425,10 +442,9 @@ function BoardGroup({
   entity: BoardEntity;
   view: EntityBoardListView;
   group: BoardGroup;
-  filters: BoardFilters;
   groupBy: string;
   filterField: string;
-  filterColumn: string;
+  groupPageOptions: GroupPageOptions;
   groups: BoardGroup[];
   move: (id: string, destination: Destination) => void;
   moveToGroup: (id: string, key: string) => Promise<void>;
@@ -436,28 +452,11 @@ function BoardGroup({
   canMove: boolean;
   acceptsNoValue: boolean;
 }) {
-  const queryClient = useQueryClient();
   const metadata = useEntityMetadata(entity);
-  const [page, setPage] = useState(0);
-  const input = boardGroupPage(
-    view,
-    filters,
-    groupBy,
-    filterField,
-    group,
-    page,
-  );
-  const groupFilters = buildFiltersFromManifest(
-    getEntityFilters(queryClient, entity),
-    (column) => (column === filterColumn ? [group.key] : undefined),
-  );
-  const scopedFilters = { ...input.filters };
-  delete scopedFilters[filterField];
+  const [requestedPage, setPage] = useState(0);
+  const page = clampedPage(requestedPage, group.count, view.pageSize);
   const query = useQuery({
-    ...boardQuery(entity, {
-      ...input,
-      filters: { ...scopedFilters, ...groupFilters },
-    }),
+    ...groupPageOptions(group, page),
     enabled: group.count > 0,
   });
   const rows: BoardRow[] = query.data?.items ?? [];

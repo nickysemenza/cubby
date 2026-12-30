@@ -109,8 +109,10 @@ export async function readMailRunTargetsForRuns(
                   item.sourceKind === "mail_message" &&
                   item.sourceExternalKey === orderMailId)),
           )
-          .sort((a, b) =>
-            (b.completedAt ?? "").localeCompare(a.completedAt ?? ""),
+          .sort(
+            (a, b) =>
+              (b.completedAt ?? "").localeCompare(a.completedAt ?? "") ||
+              b.id.localeCompare(a.id),
           )[0];
         return {
           id: email.id,
@@ -173,7 +175,7 @@ async function mailRunTargets(
   client: DrizzleClient | DrizzleTransaction,
   runId: RunId,
 ): Promise<RunTargetRow[]> {
-  return (await readMailRunTargetsForRuns(client, [runId])).get(runId) ?? [];
+  return (await readMailRunTargetsForRuns(client, [runId])).get(runId)!;
 }
 
 /**
@@ -257,7 +259,6 @@ async function retryTransientMailImport(tx: DrizzleTransaction, runId: RunId) {
   await scheduleCoordinatorExecution(databaseForTransaction(tx), {
     runId: successorId,
     purpose: locked.purpose,
-    eventId: dispatchEventId,
     trigger: locked.trigger,
     isNewRun: true,
     delaySeconds: transientRetryDelaySeconds(retry),

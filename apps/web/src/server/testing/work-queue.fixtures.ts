@@ -80,7 +80,7 @@ export async function readWorkQueueFixtureWith(
 }
 
 export async function readWorkQueueFixture(db: Database, read: FixtureRead) {
-  return readWorkQueueFixtureWith(db, await workQueueComposition(), read);
+  return readWorkQueueFixtureWith(db, workQueueComposition(), read);
 }
 
 export async function readMemberWorkRecordsFixture(

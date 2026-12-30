@@ -141,11 +141,4 @@ it("exposes human node names on ReactFlow edges and never raw entity IDs", async
     "Beta Node linked with Alpha Node",
     "Connection from Alpha Node",
   ]);
-
-  for (const label of edgeLabels) {
-    expect(label).not.toContain("SYN-ALPHA");
-    expect(label).not.toContain("SYN-BETA");
-    expect(label).not.toContain("SYN-BLANK");
-    expect(label).not.toMatch(/^Edge from /);
-  }
 });

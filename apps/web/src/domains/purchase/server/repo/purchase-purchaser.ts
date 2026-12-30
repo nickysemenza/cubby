@@ -15,7 +15,6 @@ import {
   settlementTransactionSql,
 } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
-import { minorToDollarsSql } from "~/server/db/computed/money";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -41,7 +40,7 @@ export const purchasePurchasersSql = (purchases: SQL) => sql`
   WITH purchase AS MATERIALIZED (${purchases}),
   mail AS MATERIALIZED (${purchaseMailMembersSql(sql`SELECT * FROM purchase`)}),
   settled AS (
-    SELECT allocation."purchaseId", (${minorToDollarsSql(sql`allocation."amountMinor"`, "numeric")}) AS amount, purchase.date,
+    SELECT allocation."purchaseId", allocation."amountMinor", purchase.date,
       ft.kind,
       coalesce(ft."transactionDate", ft."postedDate") AS charge_date,
       account."deletedAt" AS account_deleted_at,
@@ -67,7 +66,7 @@ export const purchasePurchasersSql = (purchases: SQL) => sql`
       ${soleCardAccessSql(sql`settled."authorizedUsers"`, sql`settled.date`)} AND
       ${soleCardAccessSql(sql`settled."authorizedUsers"`, sql`settled.charge_date`)} AS sole
     FROM settled
-    WHERE settled.amount > 0 AND settled.account_deleted_at IS NULL
+    WHERE settled."amountMinor" > 0 AND settled.account_deleted_at IS NULL
       AND settled.kind <> ${financialTransactionKind.enum.income}
   ), cards AS (
     SELECT "purchaseId",

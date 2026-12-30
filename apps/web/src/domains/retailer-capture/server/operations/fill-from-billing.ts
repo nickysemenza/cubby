@@ -330,9 +330,10 @@ async function writeFill(
             notDeleted(product),
           ),
         );
+  const rowPlanName = planName(row.name);
   const [same, ...others] = new Map(
     linked
-      .filter(({ name }) => planName(name) === planName(row.name))
+      .filter(({ name }) => planName(name) === rowPlanName)
       .map((one) => [one.id, one.shortcode]),
   );
   const plan = others.length ? undefined : same;

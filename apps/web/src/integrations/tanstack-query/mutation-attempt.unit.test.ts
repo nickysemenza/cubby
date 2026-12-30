@@ -332,9 +332,6 @@ describe("mutation-attempt", () => {
         idempotencyKey: "attachment-local",
       }),
     ).toBeUndefined();
-    expect(
-      embeddedInputIdempotencyKey("entity.mutate", { idempotencyKey: "x" }),
-    ).toBeUndefined();
   });
 
   it("preserves unresolved attempts of other operations on QuotaExceededError and spills to sessionStorage", async () => {

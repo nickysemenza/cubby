@@ -178,15 +178,6 @@ public actor AuthFlow {
         }
     }
 
-    private static func setCookieHeaders(from response: HTTPURLResponse) -> [String] {
-        response.allHeaderFields.compactMap { key, value -> [String]? in
-            guard String(describing: key).caseInsensitiveCompare("Set-Cookie") == .orderedSame
-            else { return nil }
-            if let values = value as? [String] { return values }
-            return [String(describing: value)]
-        }.flatMap { $0 }
-    }
-
     private func completeSignIn(
         data: Data, response: URLResponse, for authentication: CredentialProvider.RequestState
     ) async throws -> CubbyCredential {
@@ -205,7 +196,7 @@ public actor AuthFlow {
             try await credentials.completeSignIn(
                 credential,
                 for: authentication,
-                setCookieHeaders: Self.setCookieHeaders(from: http),
+                setCookieHeaders: NativeHTTPTransport.setCookieHeaders(http),
                 responseURL: http.url ?? baseURL
             )
         else {

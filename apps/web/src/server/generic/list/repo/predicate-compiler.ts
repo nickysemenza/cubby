@@ -1,9 +1,4 @@
-/**
- * The one list module every repository composes: the declared stored-filter
- * predicates (`declaredFilterPredicates`) and the per-entity list scaffold
- * (`listScaffold`) that binds them with the data-quality filters, audit
- * dates, lexical search, the generated sort roster and paging.
- */
+/** Compile declared stored and derived list filters into SQL predicates. */
 import type { Entity } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
@@ -88,12 +83,10 @@ import {
 export const descriptorsFor = (
   entity: Entity,
 ): readonly DeclaredFilterDescriptor[] =>
-  Object.entries(entityKernelFacts).find(([key]) => key === entity)?.[1]
-    .filterDescriptors ?? [];
+  entityKernelFacts[entity]?.filterDescriptors ?? [];
 export const fieldModelFor = (
   entity: Entity,
-): (typeof entityFieldModels)[Entity] | undefined =>
-  Object.entries(entityFieldModels).find(([key]) => key === entity)?.[1];
+): (typeof entityFieldModels)[Entity] | undefined => entityFieldModels[entity];
 
 export const storedColumn = (
   entity: Entity,
@@ -491,38 +484,46 @@ const derivedRangePredicate = (
       `${entity}.${descriptor.columnId} is a range filter without range wire keys`,
     );
   const { from, to } = descriptor.wire;
-  const bound = fieldType === "date" ? optionalDate : optionalNumber;
-  const [low, high] = [bound.parse(values[from]), bound.parse(values[to])];
-  const timestamp = entityFieldModels[entity]?.fields.some(
-    (model) => model.key === derivedKey && model.kind === "timestamp",
-  );
-  const match =
-    fieldType === "number" && (low !== undefined || high !== undefined)
-      ? derivedValueMatch(entity, derived, derivedKey, context, {
-          min: optionalNumber.parse(low),
-          max: optionalNumber.parse(high),
-        })
-      : undefined;
-  return rangeOrPresence(
-    // Unbounded reads no value, so an unrequested prepare stays unread.
-    match
-      ? (input?.project?.(match) ?? match)
-      : low === undefined && high === undefined
-        ? undefined
-        : test((column) =>
-            timestamp && fieldType === "date"
-              ? and(
-                  ...householdDayRangeConditions(
-                    column,
-                    optionalDate.parse(low),
-                    optionalDate.parse(high),
-                  ),
-                )
-              : and(
-                  low === undefined ? undefined : sql`${column} >= ${low}`,
-                  high === undefined ? undefined : sql`${column} <= ${high}`,
-                ),
+  const compare = (
+    low: string | number | undefined,
+    high: string | number | undefined,
+  ) =>
+    low === undefined && high === undefined
+      ? undefined
+      : test((column) =>
+          and(
+            low === undefined ? undefined : sql`${column} >= ${low}`,
+            high === undefined ? undefined : sql`${column} <= ${high}`,
           ),
+        );
+  let range: SQL | undefined;
+  if (fieldType === "date") {
+    const low = optionalDate.parse(values[from]);
+    const high = optionalDate.parse(values[to]);
+    const timestamp = entityFieldModels[entity]?.fields.some(
+      (model) => model.key === derivedKey && model.kind === "timestamp",
+    );
+    // Unbounded reads no value, so an unrequested prepare stays unread.
+    if (low !== undefined || high !== undefined)
+      range = timestamp
+        ? test((column) =>
+            and(...householdDayRangeConditions(column, low, high)),
+          )
+        : compare(low, high);
+  } else {
+    const low = optionalNumber.parse(values[from]);
+    const high = optionalNumber.parse(values[to]);
+    const match =
+      fieldType === "number" && (low !== undefined || high !== undefined)
+        ? derivedValueMatch(entity, derived, derivedKey, context, {
+            min: low,
+            max: high,
+          })
+        : undefined;
+    range = match ? (input?.project?.(match) ?? match) : compare(low, high);
+  }
+  return rangeOrPresence(
+    range,
     descriptor.wire.presence === undefined
       ? undefined
       : presenceFilter.parse(values[descriptor.wire.presence]),
@@ -573,15 +574,19 @@ const derivedFilterPredicates = (
     );
     return [predicate && input?.project ? input.project(predicate) : predicate];
   }
+  if (field.shape === "rows")
+    throw new Error(
+      `${entity}.${descriptor.columnId} goes through row set ${field.rows}, which compiles as one group`,
+    );
+  if (descriptor.kind === "text") {
+    const term = optionalText.parse(value)?.trim();
+    return term
+      ? [derivedTextMatch(entity, table, derivedKey, term, input)]
+      : [];
+  }
   if (field.shape === "value") {
     const test = derivedValueTest(entity, table, derivedKey, input);
     switch (descriptor.kind) {
-      case "text": {
-        const term = optionalText.parse(value)?.trim();
-        return term
-          ? [derivedTextMatch(entity, table, derivedKey, term, input)]
-          : [];
-      }
       case "boolean": {
         const flag = optionalBoolean.parse(value);
         if (flag === undefined) return [];
@@ -626,10 +631,6 @@ const derivedFilterPredicates = (
       }
     }
   }
-  if (field.shape === "rows")
-    throw new Error(
-      `${entity}.${descriptor.columnId} goes through row set ${field.rows}, which compiles as one group`,
-    );
   /** Whether a related row (with a value, for a field terminal) exists. */
   const relatedPresence = (presence: PresenceFilter): SQL | undefined => {
     if (presence === undefined) return undefined;
@@ -668,9 +669,7 @@ const derivedFilterPredicates = (
   switch (descriptor.kind) {
     case "idMulti": {
       const codes = optionalTextList.parse(value);
-      const target = Object.keys(SHORTCODE_TABLE).find(
-        (entry): entry is ShortcodeEntity => entry === field.target,
-      );
+      const target = referenceTarget(field.target);
       if (!target)
         throw new Error(
           `${entity}.${key} targets ${field.target}, which has no shortcode`,
@@ -702,12 +701,6 @@ const derivedFilterPredicates = (
     }
     case "presence":
       return [relatedPresence(presenceFilter.parse(value))];
-    case "text": {
-      const term = optionalText.parse(value)?.trim();
-      return term
-        ? [derivedTextMatch(entity, table, derivedKey, term, input)]
-        : [];
-    }
     case "boolean": {
       const flag = optionalBoolean.parse(value);
       if (flag === undefined) return [];
@@ -792,11 +785,7 @@ const rowSetPredicates = (
     const column = set.column(field);
     const terminal = field.terminal;
     const target =
-      terminal.kind === "record"
-        ? Object.keys(SHORTCODE_TABLE).find(
-            (entry): entry is ShortcodeEntity => entry === terminal.target,
-          )
-        : undefined;
+      terminal.kind === "record" ? referenceTarget(terminal.target) : undefined;
     if (terminal.kind === "record" && target === undefined)
       throw new Error(
         `${entity}.${field.path} targets an entity without shortcodes`,
@@ -806,26 +795,26 @@ const rowSetPredicates = (
       target === undefined
         ? sql`${column} IS NOT NULL`
         : sql`${column} IN ${shortcodeIdsSql(target, () => sql`true`)}`;
-    const presenceSql = (presence: PresenceFilter) =>
-      presence === undefined
-        ? undefined
-        : presence === "has"
-          ? live
-          : sql`NOT COALESCE((${live}), false)`;
     const presence =
       descriptor.kind === "presence"
         ? presenceFilter.parse(value)
         : descriptor.nullable
           ? presenceFilter.parse(values[descriptor.nullable.field])
           : undefined;
+    const presenceSql =
+      presence === undefined
+        ? undefined
+        : presence === "has"
+          ? live
+          : sql`NOT COALESCE((${live}), false)`;
     const condition = (any: SQL | undefined): RowCondition[] =>
       any === undefined && presence === undefined
         ? []
         : [
             {
-              any: or(any, presenceSql(presence)),
+              any: or(any, presenceSql),
               all: null,
-              presence: presenceSql(presence),
+              presence: presenceSql,
               absent: presence === "none",
             },
           ];
@@ -884,9 +873,9 @@ const rowSetPredicates = (
           return condition(picked === undefined ? undefined : matches(picked));
         return [
           {
-            any: or(matches(picked), presenceSql(presence)),
+            any: or(matches(picked), presenceSql),
             all: picked.map((item) => matches([item])),
-            presence: presenceSql(presence),
+            presence: presenceSql,
             absent: presence === "none",
           },
         ];
@@ -897,7 +886,10 @@ const rowSetPredicates = (
   // No row at all also matches when every condition asks for No value.
   const matches = (condition: SQL | undefined, absent: boolean) =>
     absent ? set.matchesOrEmpty(condition) : set.matches(condition);
-  const everyValue = conditions.filter(({ all }) => all !== null);
+  const everyValue = conditions.filter(
+    (condition): condition is RowCondition & { all: readonly SQL[] } =>
+      condition.all !== null,
+  );
   const predicate =
     everyValue.length === 0
       ? matches(
@@ -912,7 +904,7 @@ const rowSetPredicates = (
             const siblings = and(...others.map(({ any }) => any));
             return or(
               and(
-                ...(condition.all ?? []).map((each) =>
+                ...condition.all.map((each) =>
                   set.matches(and(each, siblings)),
                 ),
               ),
@@ -1018,7 +1010,9 @@ const intervalPredicate = (
   if (low === undefined && high === undefined) return undefined;
   const { start, end } = derivedIntervalSql(entity, derived, key, context);
   return and(
-    high === undefined ? undefined : sql`(${start}) <= ${high}::date`,
+    high === undefined
+      ? sql`(${start}) IS NOT NULL`
+      : sql`(${start}) <= ${high}::date`,
     low === undefined
       ? undefined
       : sql`((${end}) IS NULL OR (${end}) >= ${low}::date)`,

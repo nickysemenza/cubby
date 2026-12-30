@@ -1,4 +1,5 @@
 import type { BrowserCompanionGrantSummary } from "@cubby/schemas/browser-companion";
+import type { ChromeBridgeStatus } from "@cubby/schemas/values/browser-bridge";
 import { useState } from "react";
 
 import { copyText } from "~/lib/clipboard";
@@ -38,22 +39,32 @@ function useWhen() {
  * automatic via your Cubby Chrome session — no pairing or connection codes.
  */
 export function BrowserInstallHint({ compact = false }: { compact?: boolean }) {
-  const bridge = useChromeBridgeStatus();
+  const { status } = useChromeBridgeStatus();
+  return <BrowserInstallDetails compact={compact} status={status} />;
+}
+
+export function BrowserInstallDetails({
+  compact = false,
+  status,
+}: {
+  compact?: boolean;
+  status: ChromeBridgeStatus | null;
+}) {
   const [copied, setCopied] = useState(false);
 
-  if (bridge.status?.installed) {
+  if (status?.installed) {
     return (
       <Description size="xs">
-        {bridge.status.connected ? (
+        {status.connected ? (
           <>
             This Chrome is syncing automatically as{" "}
-            <strong>{bridge.status.deviceLabel ?? DEFAULT_DEVICE_LABEL}</strong>{" "}
-            (v{bridge.status.version}).
+            <strong>{status.deviceLabel ?? DEFAULT_DEVICE_LABEL}</strong> (v
+            {status.version}).
           </>
         ) : (
           <>
-            Cubby Capture v{bridge.status.version} detected — sign in to Cubby
-            in this Chrome profile to sync automatically.
+            Cubby Capture v{status.version} detected — sign in to Cubby in this
+            Chrome profile to sync automatically.
           </>
         )}
       </Description>
@@ -217,14 +228,14 @@ function GrantRow({
 /** This Chrome first, then recently active browsers; never-synced/inactive/disabled fold into history. */
 export function ConnectedBrowserList({
   grants,
+  nowMs,
+  currentGrantId,
 }: {
   grants: readonly BrowserCompanionGrantSummary[];
+  nowMs: number;
+  currentGrantId: string | null;
 }) {
   const revoke = useRevokeBrowserGrant();
-  const bridge = useChromeBridgeStatus();
-  const [mountedAt] = useState(Date.now);
-  const nowMs = useDisplayNow() ?? mountedAt;
-  const currentGrantId = bridge.status?.grantId ?? null;
 
   const sortRecent = (
     a: BrowserCompanionGrantSummary,

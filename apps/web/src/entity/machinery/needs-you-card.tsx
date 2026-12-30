@@ -12,7 +12,6 @@ import {
   entityIdentity,
   isBrowserRoutedEntity,
 } from "~/entity/entity-identity";
-import { sameCompareEntity } from "~/entity/machinery/duplicate-compare-rows";
 import { DuplicateCompareTable } from "~/entity/machinery/duplicate-compare-table";
 import { useActionLabels } from "~/entity/machinery/needs-you-action-label";
 import {
@@ -31,18 +30,7 @@ import { Button } from "~/ui/primitives/button";
 import { domainForEntity } from "~/ui/surfaces/domain-wayfinding";
 import { Panel } from "~/ui/surfaces/panel";
 
-/**
- * Renders one strict-contract `NeedsYouQuestion` (ADR 0036):
- * - Always renders `primaryRef` as an `<EntityRefLink />` pill.
- * - For `duplicate_or_conflict`, renders the compared record (`secondaryRef`)
- *   or, on a multi-candidate card, up to three `candidateRefs` so every
- *   compared record is inspectable before deciding.
- * - Shows an `aiSuggestion` as a confidence badge and rationale, and offers
- *   its recommended action first as the filled button.
- * - Marks its band: a loud `Alert` with the anomaly (Acknowledge leads as the
- *   filled button), or a quiet `Missing fact` with the fact it needs.
- * - Keys every candidate action by its unique `action.id`.
- */
+/** Renders a `NeedsYouQuestion` (ADR 0036). */
 export function NeedsYouCard({
   item,
   domain: scopeDomain,
@@ -79,8 +67,6 @@ export function NeedsYouCard({
     : null;
 
   const [showAllCandidates, setShowAllCandidates] = useState(false);
-  const showInlineCompare =
-    !showClusterReview && sameCompareEntity(item) !== null;
 
   return (
     <Panel
@@ -187,7 +173,7 @@ export function NeedsYouCard({
           ) : null}
         </div>
       </div>
-      {showInlineCompare ? (
+      {!showClusterReview ? (
         <DuplicateCompareTable
           item={item}
           showHeaders={false}

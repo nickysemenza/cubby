@@ -1,3 +1,4 @@
+import { buildFiltersFromManifest } from "@cubby/schemas/entity-definitions/list-filters";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useQueryClient } from "@tanstack/react-query";
 import { useQuery } from "@tanstack/react-query";
@@ -5,7 +6,6 @@ import { createContext, type ReactNode, useContext, useMemo } from "react";
 
 import type { ListFacet } from "~/contracts/entity-list.contract";
 import { getEntityFilters } from "~/entity/filter-manifest";
-import { buildFiltersFromManifest } from "~/entity/filters";
 import type { ListEntity } from "~/entity/model/list-contracts";
 import { viewsForEntity } from "~/entity/model/view-manifest";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
@@ -60,7 +60,7 @@ export function useFilterFacets(
   query: ListQueryState | null,
   facetIds: readonly string[],
 ): ReadonlyMap<string, ListFacet> {
-  const ids = [...new Set(facetIds)].sort().slice(0, 12);
+  const ids = [...new Set(facetIds)].slice(0, 12).sort();
   const result = useQuery({
     ...entityList.facetCounts.queryOptions({
       entity: query?.entity ?? "product",
@@ -113,7 +113,10 @@ export function withFacets(
 }
 
 /** Each declared saved view's count and the unfiltered total ("All"). */
-export function useViewCounts(entity: ListEntity | undefined, enabled = false) {
+export function useViewCounts(
+  entity: ListEntity | undefined,
+  enabled: boolean,
+) {
   const queryClient = useQueryClient();
   const views = useMemo(() => {
     if (!entity) return [];

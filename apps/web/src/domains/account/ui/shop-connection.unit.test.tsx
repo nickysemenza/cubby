@@ -168,7 +168,9 @@ describe("ShopConnection", () => {
   });
 
   it("shows live progress and oldest order seen while running, refreshes, and handles disconnect", async () => {
-    harness = createBrowserTestHarness();
+    harness = createBrowserTestHarness({
+      clock: { now: Date.parse("2026-12-26T20:00:00.000Z") },
+    });
     let statusReads = 0;
     let connected = true;
     const ops: string[] = [];
@@ -268,7 +270,8 @@ describe("ShopConnection", () => {
     });
 
     render(<ShopConnection />, { wrapper: harness.wrapper });
-    expect(await screen.findByText("Backfilling history")).toBeVisible();
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(screen.getByText("Backfilling history")).toBeVisible();
     expect(screen.getByText("History backfill")).toBeVisible();
     expect(
       screen.getByText("26 orders · 1 shipment · 3 pages · 1 unresolved"),
@@ -280,22 +283,18 @@ describe("ShopConnection", () => {
     ).toBeVisible();
     expect(screen.queryByText("Latest backfill window")).toBeNull();
 
-    // Live polling refreshes progress automatically while running (5s interval).
-    await waitFor(
-      () => {
-        expect(screen.getByText("Nov 4, 2023")).toBeVisible();
-        expect(
-          screen.getByText("33 orders · 1 shipment · 4 pages · 1 unresolved"),
-        ).toBeVisible();
-      },
-      { timeout: 7_000 },
-    );
-    expect(statusReads).toBeGreaterThanOrEqual(2);
+    await act(() => vi.advanceTimersByTimeAsync(5_010));
+    expect(screen.getByText("Nov 4, 2023")).toBeVisible();
+    expect(
+      screen.getByText("33 orders · 1 shipment · 4 pages · 1 unresolved"),
+    ).toBeVisible();
+    expect(statusReads).toBe(2);
 
     // Disconnecting preserves paused backfill progress + oldest date with year
     // while removing sync actions and stopping live polling.
     fireEvent.click(screen.getByRole("button", { name: "Disconnect Shop" }));
-    expect(await screen.findByText("Not connected.")).toBeVisible();
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(screen.getByText("Not connected.")).toBeVisible();
     expect(screen.getAllByText("Reconnect required")[0]).toBeVisible();
     expect(screen.getByText("Nov 4, 2023")).toBeVisible();
     expect(
@@ -310,7 +309,10 @@ describe("ShopConnection", () => {
     expect(
       ops.filter((op) => op !== "shop.status" && op !== "shop.disconnect"),
     ).toEqual([]);
-  }, 12_000);
+    const disconnectedReads = statusReads;
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(statusReads).toBe(disconnectedReads);
+  });
 
   it("keeps never-connected state simple with no backfill strip", async () => {
     harness = createBrowserTestHarness();

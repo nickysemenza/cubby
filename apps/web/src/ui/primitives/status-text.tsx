@@ -31,14 +31,9 @@ export const StatusText = ({
   as: Comp = "span",
   tone,
   className,
-  ref,
   ...props
 }: StatusTextProps) => (
-  <Comp
-    className={cn(statusTextVariants({ tone }), className)}
-    ref={ref}
-    {...props}
-  />
+  <Comp className={cn(statusTextVariants({ tone }), className)} {...props} />
 );
 
 StatusText.displayName = "StatusText";

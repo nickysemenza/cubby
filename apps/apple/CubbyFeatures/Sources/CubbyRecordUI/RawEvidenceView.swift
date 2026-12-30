@@ -21,7 +21,13 @@ package enum RawEvidence {
             switch value {
             case .object(let fields) where !fields.isEmpty:
                 for key in fields.keys.sorted() {
-                    walk(fields[key] ?? .null, path.isEmpty ? key : "\(path).\(key)")
+                    let component: String
+                    if key.isEmpty || key.contains(where: { ".[\"".contains($0) || $0.isNewline }) {
+                        component = "[\(String(reflecting: key))]"
+                    } else {
+                        component = path.isEmpty ? key : ".\(key)"
+                    }
+                    walk(fields[key] ?? .null, path + component)
                 }
             case .array(let items) where !items.isEmpty:
                 for (index, item) in items.enumerated() { walk(item, "\(path)[\(index)]") }

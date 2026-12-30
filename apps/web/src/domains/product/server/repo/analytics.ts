@@ -4,10 +4,6 @@ import {
   type ProductId,
   type ProductShortcode,
 } from "@cubby/schemas/identifiers";
-/**
- * Product analytics operations.
- * Category distribution, duplicate detection, and backfill operations.
- */
 import type { RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
 import {
   and,
@@ -30,10 +26,7 @@ import {
   productHasAnyGtin,
 } from "~/domains/product/server/repo/gtin";
 import type { Database } from "~/server/db";
-import {
-  productBrandNameSql,
-  productBrandCodeSql,
-} from "~/server/db/computed/product-brand-sql";
+import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -59,16 +52,6 @@ export const findDuplicateUniqueProducts = async (
         relationalSql(
           table,
           productBrandNameSql(product.brandId).as("brandName"),
-        ),
-      brandCode: (table: PgTable) =>
-        relationalSql(
-          table,
-          productBrandCodeSql(product.brandId).as("brandCode"),
-        ),
-      category: (table: PgTable) =>
-        relationalSql(
-          table,
-          categorySummarySql(sql`${product.categoryId}`).as("category"),
         ),
     },
     with: {
@@ -199,29 +182,14 @@ export const getCategoryDistribution = async (
     locations: Array<{ id: string; name: string; count: number }>;
   }>
 > => {
-  const dbClient = getDb(db);
-
   const productsWithInventory = await getRelationalDb(
-    dbClient,
+    db,
   ).query.product.findMany({
     where: {
       RAW: (table: PgTable) => relationalSql(table, notDeleted(product)),
     },
-    columns: {
-      id: true,
-      categoryId: true,
-    },
+    columns: {},
     extras: {
-      brandName: (table: PgTable) =>
-        relationalSql(
-          table,
-          productBrandNameSql(product.brandId).as("brandName"),
-        ),
-      brandCode: (table: PgTable) =>
-        relationalSql(
-          table,
-          productBrandCodeSql(product.brandId).as("brandCode"),
-        ),
       category: (table: PgTable) =>
         relationalSql(
           table,

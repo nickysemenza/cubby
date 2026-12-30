@@ -7,19 +7,21 @@ import type {
 } from "@cubby/schemas/ranking";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 import type { z } from "zod";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import type { OperationWireValue } from "~/lib/operation-result";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
+import { RankingArena } from "./ranking-arena";
 import { RankingsView } from "./rankings-page";
 import type { RankingsSearch } from "./rankings-search";
 
@@ -218,6 +220,7 @@ function renderRankings(
   handlers: Partial<
     Record<string, (input: Record<string, unknown>) => unknown>
   > = {},
+  focusTargetIds?: string[],
 ) {
   const calls: { operation: string; input: Record<string, unknown> }[] = [];
   const harness = createBrowserTestHarness();
@@ -247,11 +250,18 @@ function renderRankings(
     throw new Error(`${operation} is not stubbed in this test`);
   });
   cleanups.push(harness.dispose, restore);
-  const onSearchChange = vi.fn();
-  render(<RankingsView search={search} onSearchChange={onSearchChange} />, {
-    wrapper: harness.wrapper,
-  });
-  return { calls, onSearchChange };
+  render(
+    focusTargetIds ? (
+      <RankingArena
+        input={{ scope: "recipes" }}
+        focusTargetIds={focusTargetIds}
+      />
+    ) : (
+      <RankingsView search={search} onSearchChange={() => {}} />
+    ),
+    { wrapper: harness.wrapper },
+  );
+  return { calls, queryClient: harness.queryClient };
 }
 
 const recordCalls = (calls: { operation: string; input: unknown }[]) =>
@@ -330,6 +340,82 @@ describe("Rankings page", () => {
     expect(second?.idempotencyKey).toBe(first?.idempotencyKey);
   });
 
+  it("disables judgment and keeps undo when a cached match fails to refresh", async () => {
+    let failRefresh = false;
+    const { calls, queryClient } = renderRankings(
+      { scope: "recipes" },
+      {
+        "ranking.nextMatch": () =>
+          failRefresh
+            ? new Error("Synthetic matchup refresh failed")
+            : recipeMatch,
+        "ranking.undoComparison": () => new Error("Synthetic undo response"),
+      },
+    );
+    await screen.findByRole("article", { name: "Option A: Synthetic Soup" });
+    failRefresh = true;
+    await act(() => queryClient.refetchQueries());
+    await screen.findByText("Couldn't load the next matchup.");
+    expect(screen.queryByRole("article", { name: /^Option A/ })).toBeNull();
+    fireEvent.keyDown(document.body, { key: "1" });
+    fireEvent.keyDown(document.body, { key: "z" });
+    await waitFor(() =>
+      expect(
+        calls.some((call) => call.operation === "ranking.undoComparison"),
+      ).toBe(true),
+    );
+    expect(recordCalls(calls)).toHaveLength(0);
+  });
+
+  it("uses the stored result and undo ID after a lost focused judgment response", async () => {
+    const comparisonId = "00000000-0000-4000-8000-000000000002";
+    let attempts = 0;
+    const { calls } = renderRankings(
+      { scope: "recipes" },
+      {
+        "ranking.recordComparison": (input) => {
+          attempts += 1;
+          if (attempts === 1) return new Error("Synthetic transport failure");
+          return {
+            id: comparisonId,
+            scope: "recipes",
+            ledgerPartyId: me,
+            targetAId: recipeB,
+            targetBId: recipeA,
+            outcome: "b",
+            isRecheck: true,
+            idempotencyKey: input.idempotencyKey,
+            createdAt: "2026-12-18T12:00:00.000Z",
+            voidedAt: null,
+          };
+        },
+        "ranking.undoComparison": () => new Error("Synthetic undo response"),
+      },
+      [recipeA],
+    );
+    await screen.findByRole("article", { name: "Option A: Synthetic Soup" });
+    fireEvent.keyDown(document.body, { key: "1" });
+    await waitFor(() => expect(attempts).toBe(1));
+    const skip = screen.getByRole("button", { name: /^Skip/ });
+    await waitFor(() => expect(skip).toBeEnabled());
+    fireEvent.click(skip);
+    await screen.findByText("Comparison saved.");
+    expect(recordCalls(calls)).toMatchObject([
+      { outcome: "a", idempotencyKey: expect.any(String) },
+      {
+        outcome: "skip",
+        idempotencyKey: recordCalls(calls)[0]?.idempotencyKey,
+      },
+    ]);
+    fireEvent.keyDown(document.body, { key: "z" });
+    await waitFor(() =>
+      expect(
+        calls.find((call) => call.operation === "ranking.undoComparison")
+          ?.input,
+      ).toEqual({ comparisonId }),
+    );
+  });
+
   it("undoes the latest comparison in scope with Z", async () => {
     const { calls } = renderRankings(
       { scope: "recipes" },
@@ -378,6 +464,30 @@ describe("Rankings page", () => {
     ).toHaveAttribute("aria-sort", "descending");
   });
 
+  it("labels the tried pool for another member", async () => {
+    renderRankings({ scope: "recipes", view: "member", member: partner });
+    await screen.findByRole("table", { name: "Leaderboard" });
+    expect(screen.getByText("Tried")).toBeVisible();
+  });
+
+  it("explains exhausted pairs after persisted skips outside products", async () => {
+    renderRankings(
+      { scope: "recipes" },
+      {
+        "ranking.nextMatch": () => ({
+          ...recipeMatch,
+          stats: { ...stats, totalItems: 2, activeComparisons: 0, skips: 1 },
+          match: null,
+        }),
+      },
+    );
+    expect(
+      await screen.findByText(
+        "No matches are available. Skipped pairs are excluded.",
+      ),
+    ).toBeVisible();
+  });
+
   it("omits stars from recipe standings", async () => {
     renderRankings({ scope: "recipes", member: partner });
     const table = await screen.findByRole("table", { name: "Leaderboard" });
@@ -399,10 +509,13 @@ describe("Rankings page", () => {
     expect(
       within(table).getAllByTitle("Member Two: 2 comparisons"),
     ).toHaveLength(1);
-    expect(
-      within(
-        screen.getByRole("region", { name: "Consensus coverage" }),
-      ).getAllByText("2").length,
-    ).toBeGreaterThan(0);
+    const coverage = within(
+      screen.getByRole("region", { name: "Consensus coverage" }),
+    );
+    for (const label of ["Participating members", "Shared items"]) {
+      expect(
+        coverage.getByTitle(label).nextElementSibling?.textContent?.trim(),
+      ).toBe("2");
+    }
   });
 });

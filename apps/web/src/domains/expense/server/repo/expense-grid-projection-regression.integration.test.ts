@@ -47,7 +47,6 @@ describe("Expense allocation projections", () => {
     const single = await loadExpenseAnalysisPeriod(
       ctx.db,
       where,
-      where,
       "month",
       null,
     );
@@ -56,7 +55,6 @@ describe("Expense allocation projections", () => {
 
     const grid = await loadExpenseAnalysisPeriod(
       ctx.db,
-      where,
       where,
       "project",
       "month",

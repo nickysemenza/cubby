@@ -31,8 +31,8 @@ describe("calendar period", () => {
     expect(formatPlainDate(quarter.activeEnd)).toBe("2026-12-01");
     expect(formatPlainDate(half.activeStart)).toBe("2026-06-01");
     expect(formatPlainDate(half.activeEnd)).toBe("2026-12-01");
-    expect(quarter.visibleStart).toBe(quarter.activeStart);
-    expect(quarter.visibleEnd).toBe(quarter.activeEnd);
+    expect(quarter.visibleStart).toEqual(quarter.activeStart);
+    expect(quarter.visibleEnd).toEqual(quarter.activeEnd);
     expect(formatPlainDate(shiftCalendarPeriod(anchor, "quarter", 1))).toBe(
       "2027-02-01",
     );
@@ -66,8 +66,8 @@ describe("calendar period", () => {
 
     expect(formatPlainDate(range.activeStart)).toBe("2026-12-20");
     expect(formatPlainDate(range.activeEnd)).toBe("2027-01-17");
-    expect(range.visibleStart).toBe(range.activeStart);
-    expect(range.visibleEnd).toBe(range.activeEnd);
+    expect(range.visibleStart).toEqual(range.activeStart);
+    expect(range.visibleEnd).toEqual(range.activeEnd);
     expect(
       formatCalendarPeriodTitle(range.activeStart, "4-weeks", range.activeEnd),
     ).toBe("Dec 20, 2026–Jan 16, 2027");
@@ -81,8 +81,8 @@ describe("calendar period", () => {
 
     expect(formatPlainDate(range.activeStart)).toBe("2026-03-08");
     expect(formatPlainDate(range.activeEnd)).toBe("2026-03-15");
-    expect(range.visibleStart).toBe(range.activeStart);
-    expect(range.visibleEnd).toBe(range.activeEnd);
+    expect(range.visibleStart).toEqual(range.activeStart);
+    expect(formatPlainDate(range.visibleEnd)).toBe("2026-03-22");
     expect(range.activeEnd.getTime() - range.activeStart.getTime()).toBe(
       167 * 60 * 60_000,
     );
@@ -106,8 +106,8 @@ describe("calendar period", () => {
 
     expect(formatPlainDate(range.activeStart)).toBe("2026-07-01");
     expect(formatPlainDate(range.activeEnd)).toBe("2026-08-01");
-    expect(range.visibleStart).toBe(range.activeStart);
-    expect(range.visibleEnd).toBe(range.activeEnd);
+    expect(range.visibleStart).toEqual(range.activeStart);
+    expect(range.visibleEnd).toEqual(range.activeEnd);
     expect(formatPlainDate(shiftCalendarPeriod(anchor, "schedule", 1))).toBe(
       "2026-08-14",
     );
@@ -122,8 +122,8 @@ describe("calendar period", () => {
     expect(formatPlainDate(range.activeStart)).toBe("2026-08-16");
     expect(formatPlainDate(range.activeEnd)).toBe("2026-08-30");
     // The 2x7 grid queries exactly what it paints - no six-week padding.
-    expect(range.visibleStart).toBe(range.activeStart);
-    expect(range.visibleEnd).toBe(range.activeEnd);
+    expect(range.visibleStart).toEqual(range.activeStart);
+    expect(range.visibleEnd).toEqual(range.activeEnd);
   });
 
   it("steps by the selected period across a year boundary", () => {

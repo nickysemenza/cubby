@@ -109,7 +109,7 @@ export async function loadCalendarOutingItems(
     placeId: row.placeShortcode
       ? parseShortcodeFor("place", row.placeShortcode)
       : null,
-    placeName: row.placeName ?? null,
+    placeName: row.placeName,
     setCount: setCountByOuting.get(row.id) ?? 0,
     memberIds: membersByOuting.get(row.id) ?? [],
     startDate: row.startDate,

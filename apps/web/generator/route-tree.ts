@@ -70,79 +70,76 @@ function collectRoutePageImports(
   domainPages: Map<string, Set<string>>,
   generatedPages: Map<string, Set<string>>,
 ) {
-  const domainPrefix = "#web/route-page/";
-  const generatedPrefix = "#web/generated-route-page/";
+  const routes = [
+    {
+      prefix: "#web/route-page/",
+      pattern: /^[\w-]+\/ui\/(?:[\w-]+\/)*[\w-]+$/u,
+      targetError: `Expected a named page import from a domain UI module in ${file}`,
+      pages: domainPages,
+    },
+    {
+      prefix: "#web/generated-route-page/",
+      pattern: /^[\w.-]+$/u,
+      targetError: `Expected a named page import from a generated route page in ${file}`,
+      pages: generatedPages,
+    },
+  ] as const;
   const source = readFileSync(file, "utf8");
-  if (!source.includes(domainPrefix) && !source.includes(generatedPrefix))
-    return;
+  if (!routes.some(({ prefix }) => source.includes(prefix))) return;
   for (const { moduleRequest, entries } of parseSync(file, source).module
     .staticImports) {
-    if (moduleRequest.value.startsWith(domainPrefix)) {
-      const target = moduleRequest.value.slice(domainPrefix.length);
-      if (!/^[\w-]+\/ui\/(?:[\w-]+\/)*[\w-]+$/u.test(target) || !entries.length)
-        throw new Error(
-          `Expected a named page import from a domain UI module in ${file}`,
-        );
-      const names = domainPages.get(target) ?? new Set<string>();
-      for (const { importName, isType } of entries) {
-        if (isType || !importName.name || !/^[A-Z]\w*$/u.test(importName.name))
-          throw new Error(`Expected a named page component in ${file}`);
-        names.add(importName.name);
-      }
-      domainPages.set(target, names);
-    } else if (moduleRequest.value.startsWith(generatedPrefix)) {
-      const target = moduleRequest.value.slice(generatedPrefix.length);
-      if (!/^[\w.-]+$/u.test(target) || !entries.length)
-        throw new Error(
-          `Expected a named page import from a generated route page in ${file}`,
-        );
-      const names = generatedPages.get(target) ?? new Set<string>();
-      for (const { importName, isType } of entries) {
-        if (isType || !importName.name || !/^[A-Z]\w*$/u.test(importName.name))
-          throw new Error(`Expected a named page component in ${file}`);
-        names.add(importName.name);
-      }
-      generatedPages.set(target, names);
+    const matched = routes.find(({ prefix }) =>
+      moduleRequest.value.startsWith(prefix),
+    );
+    if (!matched) continue;
+    const target = moduleRequest.value.slice(matched.prefix.length);
+    if (!matched.pattern.test(target) || !entries.length)
+      throw new Error(matched.targetError);
+    const names = matched.pages.get(target) ?? new Set<string>();
+    for (const { importName, isType } of entries) {
+      if (isType || !importName.name || !/^[A-Z]\w*$/u.test(importName.name))
+        throw new Error(`Expected a named page component in ${file}`);
+      names.add(importName.name);
     }
+    matched.pages.set(target, names);
   }
 }
+
+const renderRoutePageDeclarations = (
+  pages: Map<string, Set<string>>,
+  baseDir: string,
+) =>
+  [...pages.keys()].sort().map((target) => ({
+    relativePath: `${baseDir}/${target}.gen.ts`,
+    source:
+      generatedHeader +
+      [...pages.get(target)!]
+        .sort()
+        .map(
+          (name) =>
+            `export declare const ${name}: () => import("react").ReactNode;\n`,
+        )
+        .join(""),
+  }));
 
 function routePageArtifacts(
   domainPages: Map<string, Set<string>>,
   generatedPages: Map<string, Set<string>>,
   serverRoutes: readonly ServerRouteEntry[],
 ) {
-  const domainTargets = [...domainPages.keys()].sort();
-  const generatedTargets = [...generatedPages.keys()].sort();
   const stubTableEntries = serverRoutes.map(
     ({ routeId, stubImportPath }) =>
       `  ${JSON.stringify(routeId)}: import(${JSON.stringify(stubImportPath)}).ServerRoute;`,
   );
   return [
-    ...domainTargets.map((target) => ({
-      relativePath: `apps/web/src/lib/generated/route-pages/${target}.gen.ts`,
-      source:
-        generatedHeader +
-        [...domainPages.get(target)!]
-          .sort()
-          .map(
-            (name) =>
-              `export declare const ${name}: () => import("react").ReactNode;\n`,
-          )
-          .join(""),
-    })),
-    ...generatedTargets.map((target) => ({
-      relativePath: `apps/web/src/lib/generated/route-pages/generated/${target}.gen.ts`,
-      source:
-        generatedHeader +
-        [...generatedPages.get(target)!]
-          .sort()
-          .map(
-            (name) =>
-              `export declare const ${name}: () => import("react").ReactNode;\n`,
-          )
-          .join(""),
-    })),
+    ...renderRoutePageDeclarations(
+      domainPages,
+      "apps/web/src/lib/generated/route-pages",
+    ),
+    ...renderRoutePageDeclarations(
+      generatedPages,
+      "apps/web/src/lib/generated/route-pages/generated",
+    ),
     {
       relativePath: "apps/web/src/lib/generated/route-page-checks.gen.ts",
       source:
@@ -191,22 +188,26 @@ function routePageArtifacts(
           "export type VerifiedRoutePageModules = {",
           '  "#web/route-chrome": Check<typeof import("#web/route-chrome"), typeof import("~/entity/routing/route-chrome")>;',
           '  "#web/route-registry": Check<typeof import("#web/route-registry"), typeof import("~/domains/registry")>;',
-          ...domainTargets.flatMap((target) =>
-            [...domainPages.get(target)!]
-              .sort()
-              .map(
-                (name) =>
-                  `  "${target}.${name}": Check<typeof import("#web/route-page/${target}").${name}, typeof import("~/domains/${target}.tsx").${name}>;`,
-              ),
-          ),
-          ...generatedTargets.flatMap((target) =>
-            [...generatedPages.get(target)!]
-              .sort()
-              .map(
-                (name) =>
-                  `  "generated/${target}.${name}": Check<typeof import("#web/generated-route-page/${target}").${name}, typeof import("~/lib/generated/route-page-impls/${target}.gen.tsx").${name}>;`,
-              ),
-          ),
+          ...[...domainPages.keys()]
+            .sort()
+            .flatMap((target) =>
+              [...domainPages.get(target)!]
+                .sort()
+                .map(
+                  (name) =>
+                    `  "${target}.${name}": Check<typeof import("#web/route-page/${target}").${name}, typeof import("~/domains/${target}.tsx").${name}>;`,
+                ),
+            ),
+          ...[...generatedPages.keys()]
+            .sort()
+            .flatMap((target) =>
+              [...generatedPages.get(target)!]
+                .sort()
+                .map(
+                  (name) =>
+                    `  "generated/${target}.${name}": Check<typeof import("#web/generated-route-page/${target}").${name}, typeof import("~/lib/generated/route-page-impls/${target}.gen.tsx").${name}>;`,
+                ),
+            ),
           "};",
           "",
         ].join("\n"),

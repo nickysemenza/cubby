@@ -149,6 +149,45 @@ test("only a rendered, settled empty history ends the wait", async ({
     expect.soft((await read(html)).readiness?.ready, html).toBe(false);
 });
 
+test("a rejected tab navigation reports an open failure", async () => {
+  const harness = await launch("consented");
+  const { mock, worker } = harness;
+  const host = "shop.example.com";
+  const url = `https://${host}/order/details`;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(url, "<main>Synthetic order</main>");
+    await worker.evaluate((destination) => {
+      const update = chrome.tabs.update.bind(chrome.tabs);
+      Object.defineProperty(chrome.tabs, "update", {
+        value: (
+          id: number,
+          changes: Parameters<typeof chrome.tabs.update>[1],
+        ) => {
+          if ("url" in changes && changes.url === destination)
+            return Promise.reject(
+              new Error("Synthetic tab navigation failure"),
+            );
+          return update(id, changes);
+        },
+      });
+    }, url);
+    queueRead(mock, url, host);
+    await connect(harness);
+    await expect
+      .poll(() => mock.results[0])
+      .toMatchObject({
+        outcome: "failed",
+        errorCode: "other",
+        errorMessage: "Could not open background tab.",
+      });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("a Run rereads the loaded document and opens its next pages in the same tab", async () => {
   test.setTimeout(90_000);
   const harness = await launch("consented");
@@ -180,15 +219,9 @@ test("a Run rereads the loaded document and opens its next pages in the same tab
       address: string,
       run: string,
     ) =>
-      mock.commands.push({
-        id: crypto.randomUUID(),
-        claimToken: crypto.randomUUID(),
-        runShortcode: run as MockCubby["commands"][number]["runShortcode"],
+      queueRead(mock, address, "shop.example.com", {
         kind,
-        url: address,
-        expectedHost: "shop.example.com",
-        sectionHint: null,
-        claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+        runShortcode: run as MockCubby["commands"][number]["runShortcode"],
       });
     function status(run: string, state: "running" | "cancelled") {
       mock.runStatuses.set(run, {
@@ -279,7 +312,6 @@ test("a Run rereads the loaded document and opens its next pages in the same tab
     expect(context.pages().filter((tab) => tab.url() === detail)).toEqual([
       owned,
     ]);
-    expect(owned.isClosed()).toBe(false);
     await page.close();
   } finally {
     await harness.cleanup();
@@ -320,17 +352,7 @@ test("a next page that never shows is not answered with the open one", async () 
       ["read", list],
       ["follow", empty],
     ] as const)
-      mock.commands.push({
-        id: crypto.randomUUID(),
-        claimToken: crypto.randomUUID(),
-        runShortcode:
-          "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-        kind,
-        url,
-        expectedHost: "shop.example.com",
-        sectionHint: null,
-        claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
-      });
+      queueRead(mock, url, "shop.example.com", { kind });
     await connect(harness);
     await expect.poll(() => mock.results.length, { timeout: 60000 }).toBe(2);
     expect(mock.results).toMatchObject([
@@ -382,17 +404,7 @@ for (const scenario of [
         });
       });
       const queue = (kind: "read" | "reread") =>
-        mock.commands.push({
-          id: crypto.randomUUID(),
-          claimToken: crypto.randomUUID(),
-          runShortcode:
-            "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-          kind,
-          url,
-          expectedHost: "shop.example.com",
-          sectionHint: null,
-          claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
-        });
+        queueRead(mock, url, "shop.example.com", { kind });
       queue("read");
       const page = await connect(harness);
       const runner = () =>
@@ -882,15 +894,7 @@ test("Pi picks up sequential listing reads promptly after each report", async ()
       // A grouped read parks until the preceding report wakes the next child.
       // Every claim therefore reports zero siblings pending.
       const ready = Date.now();
-      mock.commands.push({
-        id: crypto.randomUUID(),
-        claimToken: crypto.randomUUID(),
-        runShortcode:
-          "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-        kind: "read",
-        url,
-        expectedHost: "shop.example.com",
-        sectionHint: null,
+      queueRead(mock, url, "shop.example.com", {
         claimExpiresAt: new Date(ready + 90000).toISOString(),
       });
       if (!index) await connect(harness);
@@ -1044,7 +1048,6 @@ test("tables made of ARIA roles are read behind the page's own tables", async ({
 for (const [name, title, table] of [
   ["HTML", "Billing", htmlTable],
   ["ARIA", "Account activity", ariaTable("table")],
-  ["grid", "Billing", ariaTable("grid")],
 ] as const)
   test(`a billing page of ${name} rows gets one button, which sends them even when the popup closes`, async () => {
     const harness = await launch("consented");
@@ -1273,30 +1276,36 @@ for (const [name, html, asks, sent, presses, stopped] of [
       );
       expect(mock.runStatuses.size).toBe(1);
       await expect(options.locator("#progress")).toBeHidden();
-      // Every request has the rows of all pages so far, and what Cubby gave.
-      const pages = sent.map((page) => `Page ${page}`);
-      const calls = mock.callsTo("quick-action");
-      if (stopped)
-        expect(calls.pop()!.body).toEqual({
-          ...(calls.at(-1)!.body as object),
-          after: { page: 2 },
-          stopped,
-        });
-      expect(
-        calls.map(({ body }) => {
-          const { tables, after, hasNext } = body as {
-            tables: { rows: string[][] }[];
-            after?: { page: number };
-            hasNext: boolean;
-          };
-          return [tables.map(({ rows }) => rows[1]![0]), after?.page, hasNext];
-        }),
-      ).toEqual(
-        pages.map((_, at) => [
-          pages.slice(0, at + 1),
-          at ? at + 1 : undefined,
-          at < 2 && (presses > 0 || sent.length > 1),
-        ]),
+      // Every request has the exact fixture rows of all pages so far and known cursors.
+      const pageTable = (page: number) => ({
+        rows: [
+          BILLING_HEADER,
+          [`Page ${page}`, "Kiln AI Pro Plan", "$12.00 USD", "Paid"],
+        ],
+      });
+      const expectedCalls = [
+        ...sent.map((_, at) => ({
+          action: "fill_charges",
+          url,
+          tables: sent.slice(0, at + 1).map(pageTable),
+          ...(at ? { after: { page: at + 1 } } : {}),
+          hasNext: at < 2 && (presses > 0 || sent.length > 1),
+        })),
+        ...(stopped
+          ? [
+              {
+                action: "fill_charges",
+                url,
+                tables: sent.map(pageTable),
+                after: { page: 2 },
+                hasNext: true,
+                stopped,
+              },
+            ]
+          : []),
+      ];
+      expect(mock.callsTo("quick-action").map((call) => call.body)).toEqual(
+        expectedCalls,
       );
       expect(await tab.evaluate("window.presses")).toBe(presses);
     } finally {
@@ -1331,17 +1340,8 @@ test("a commanded read follows its store to another host of the approved domain 
         `${start}/${index}`,
         `<script>location.replace(${JSON.stringify(landing)})</script>`,
       );
-      mock.commands.push({
-        id: crypto.randomUUID(),
-        claimToken: crypto.randomUUID(),
-        runShortcode:
-          "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-        kind: "read",
-        url: `${start}/${index}`,
-        expectedHost: "www.store.example",
+      queueRead(mock, `${start}/${index}`, "www.store.example", {
         ...(storeDomain && { storeDomain }),
-        sectionHint: null,
-        claimExpiresAt: new Date(Date.now() + 90_000).toISOString(),
       });
       if (!index) await connect(harness);
       await expect
@@ -1489,7 +1489,12 @@ test("a cosmetic change cannot end a reread before receipt hydration", async ({
     maxWaitMs: 2500,
     waitForMutation: true,
   });
-  expect(result).toMatchObject({ settled: true, ready: true, mutated: true });
+  expect(result).toMatchObject({
+    settled: true,
+    ready: true,
+    mutated: true,
+    primaryChars: "Receipt details ".repeat(30).trim().length,
+  });
   expect(
     await page.evaluate(() => Reflect.get(window, "primaryReads")),
   ).toBeLessThan(6);
@@ -1896,10 +1901,12 @@ test("deep order cards require one visible printed number before the list bounda
     orderLinkDomain: "store.example",
     jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
   });
-  expect(result.orderRows.map((row) => row.orderId)).toEqual(["SYN-1001"]);
-  expect(result.links.map((link) => link.href)).toEqual([
-    result.orderRows[0]?.detailUrl,
+  const expectedDetailUrl =
+    "https://orders.store.example/ord/show?orderId=SYN-1001&purchaseOrderId=123-456";
+  expect(result.orderRows).toEqual([
+    { orderId: "SYN-1001", detailUrl: expectedDetailUrl },
   ]);
+  expect(result.links.map((link) => link.href)).toEqual([expectedDetailUrl]);
 });
 
 test("order card spacing distinguishes layout cells from inline number fragments", async ({
@@ -2054,15 +2061,9 @@ async function setupRetainedRunWithExpiredBurst(harness: Harness, url: string) {
     address: string,
     run: string,
   ) =>
-    mock.commands.push({
-      id: crypto.randomUUID(),
-      claimToken: crypto.randomUUID(),
-      runShortcode: run as MockCubby["commands"][number]["runShortcode"],
+    queueRead(mock, address, "shop.example.com", {
       kind,
-      url: address,
-      expectedHost: "shop.example.com",
-      sectionHint: null,
-      claimExpiresAt: new Date(Date.now() + 90_000).toISOString(),
+      runShortcode: run as MockCubby["commands"][number]["runShortcode"],
     });
   const setRunStatus = (
     run: string,
@@ -2666,6 +2667,7 @@ test("shared account entry and numeric pagination survive crowded histories", as
     .toContain(history + "/page/2");
   const index = "https://platform.example/123456/account/orders";
   const detail = index + "/" + "a".repeat(32) + "/";
+  const eligibleHtml = `<main><h1>Order history</h1><article><a href="${detail}?region_country=CA">Order #65001</a></article></main>`;
   for (const [url, requested] of [
     [index + "/page/2", index + "/page/2"],
     [index + "?page=2", index + "?page=2"],
@@ -2673,9 +2675,7 @@ test("shared account entry and numeric pagination survive crowded histories", as
     [index + "/page/1", index],
   ] as const) {
     await page.goto(url);
-    await page.setContent(
-      `<main><h1>Order history</h1><article><a href="${detail}?region_country=CA">Order #65001</a></article></main>`,
-    );
+    await page.setContent(eligibleHtml);
     expect
       .soft((await read(requested)).links.map((l) => l.href))
       .toEqual([detail]);
@@ -2684,11 +2684,14 @@ test("shared account entry and numeric pagination survive crowded histories", as
     );
     expect.soft((await read(requested)).orderRows).toEqual([]);
   }
+  await page.setContent(eligibleHtml);
+  expect((await read(index)).links.map((l) => l.href)).toEqual([detail]);
   expect((await read(index + "?page=2")).links).toEqual([]);
   await page.goto(index + "?page=2");
-  await page.setContent(
-    `<main><a href="${index}/987654321">View order</a></main>`,
-  );
+  await page.setContent(eligibleHtml);
+  expect((await read(index + "?page=2")).links.map((l) => l.href)).toEqual([
+    detail,
+  ]);
   for (const otherPage of [index, index + "/page/1", index + "?page=3"]) {
     expect((await read(otherPage)).links).toEqual([]);
   }
@@ -2749,7 +2752,6 @@ test("Pi reads printed rows without building a second receipt", async ({
 
   await page.evaluate(() => {
     document.title = "Cup";
-    document.querySelector("h1")!.textContent = "Cup";
   });
   const heading = page.locator("h1");
   await heading.evaluate(
@@ -3493,8 +3495,6 @@ test("repair keeps linked gallery labels past the preview without staging the wh
     const lid = images.find((image) => image.alt === "Lid")!;
     const leading = positions.find((item) => item.ref === lid.ref)!;
     expect(text.slice(leading.offset)).toMatch(/^Order #71005/);
-    const shared = images.find((image) => image.alt === "Refill")!;
-    expect(positions.filter((item) => item.ref === shared.ref)).toHaveLength(2);
     expect(
       result.observation.links
         .filter((l) => /\/listing\/\d+$/u.test(l.href))
@@ -3556,7 +3556,7 @@ test("repair keeps linked gallery labels past the preview without staging the wh
   }
 });
 
-test("investigations keep prominent narrow 2x photos without title-token filtering", async ({
+test("evidence and investigation reads keep prominent narrow 2x photos without title-token filtering", async ({
   page,
 }) => {
   const png = await page.evaluate(() => {
@@ -3592,7 +3592,7 @@ test("investigations keep prominent narrow 2x photos without title-token filteri
     Promise.all([...document.images].map((image) => image.decode())),
   );
 
-  const bundle = await page.evaluate(compactPageBundle, {
+  const evidence = await page.evaluate(compactPageBundle, {
     text: 2_000,
     recipeHtml: 0,
     mode: "evidence" as const,
@@ -3600,11 +3600,11 @@ test("investigations keep prominent narrow 2x photos without title-token filteri
     jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
   });
 
-  expect(bundle.candidateImageUrls).toEqual([
+  expect(evidence.candidateImageUrls).toEqual([
     "https://fixture.test/img/cedar-lamp-2x.png",
     "https://fixture.test/img/other-2x.png",
   ]);
-  expect(bundle.candidateImageMetadata).toEqual([
+  expect(evidence.candidateImageMetadata).toEqual([
     {
       alt: "Cedar Standing Lamp front view",
       width: 99,
@@ -3618,6 +3618,23 @@ test("investigations keep prominent narrow 2x photos without title-token filteri
       source: "dom",
     },
   ]);
+
+  const investigation = await page.evaluate(compactPageBundle, {
+    text: 2_000,
+    recipeHtml: 0,
+    mode: "investigation" as const,
+    imageLimit: 40,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(investigation.candidateImageUrls).toEqual([
+    "https://fixture.test/img/cedar-lamp-2x.png",
+    "https://fixture.test/img/other-2x.png",
+    "https://fixture.test/img/unlabelled-2x.png",
+    "https://fixture.test/img/tiny-2x.png",
+  ]);
+  expect(investigation.candidateImageMetadata?.slice(0, 2)).toEqual(
+    evidence.candidateImageMetadata,
+  );
 });
 
 test("investigation reads structural disclosures and order-detail proximity on unfamiliar layouts and currencies", async () => {
@@ -3815,13 +3832,10 @@ test("investigation reads structural disclosures and order-detail proximity on u
       ["https://cdn.shop.example/assets/tray.png", "Wooden Tray"],
     ]);
     expect(obs.images.every((img) => Boolean(img.stagedMediaKey))).toBe(true);
-    // Duplicate shared photo is uploaded once, while both query variants stay distinct.
-    expect(
-      obs.images.filter((img) => img.src.endsWith("/shared.png")),
-    ).toHaveLength(1);
-    expect(
-      obs.images.filter((img) => img.src.endsWith("/cup.png")),
-    ).toHaveLength(2);
+    // Separate ranked candidates get separate staged uploads.
+    expect(new Set(obs.images.map((image) => image.stagedMediaKey)).size).toBe(
+      obs.images.length,
+    );
     // Order-detail positions retain visible DOM photo/link proximity in monotonic text order.
     const positions = obs.positions ?? [];
     expect(positions.length).toBeGreaterThan(0);
@@ -4143,7 +4157,13 @@ test("investigation order detail carries exact leaf listitem end boundaries with
     expect(mug.end).toBeGreaterThan(mug.offset);
     expect(obs.text.slice(mug.offset, mug.end)).toBe("Ceramic Mug\n$14.00");
 
-    // Links never carry end.
+    // Links carry positions where visible and never carry end.
+    const mugLink = obs.links.find((l) => l.href.endsWith("/catalog/mug-1"));
+    expect(mugLink).toBeDefined();
+    const mugLinkPos = positions.find((item) => item.ref === mugLink!.ref);
+    expect(mugLinkPos).toBeDefined();
+    expect(mugLinkPos!.offset).toBeGreaterThanOrEqual(0);
+    expect(mugLinkPos!.end).toBeUndefined();
     for (const link of obs.links) {
       for (const p of positions.filter((item) => item.ref === link.ref)) {
         expect(p.end).toBeUndefined();
@@ -4184,9 +4204,18 @@ test("investigation order detail carries exact leaf listitem end boundaries with
       jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
     });
     expect(truncatedBundle.textCut).toBe(true);
-    expect(
-      (truncatedBundle.positions ?? []).every((point) => !("end" in point)),
-    ).toBe(true);
+    const kettleIndex = truncatedBundle.candidateImageUrls.findIndex((src) =>
+      src.endsWith("/kettle.png"),
+    );
+    expect(kettleIndex).toBeGreaterThanOrEqual(0);
+    const truncatedPositions = truncatedBundle.positions ?? [];
+    const survivingKettle = truncatedPositions.find(
+      (point) => "image" in point && point.image === kettleIndex,
+    );
+    expect(survivingKettle).toBeDefined();
+    expect(survivingKettle!.offset).toBeGreaterThanOrEqual(0);
+    expect(survivingKettle).not.toHaveProperty("end");
+    expect(truncatedPositions.every((point) => !("end" in point))).toBe(true);
   } finally {
     await harness.cleanup();
   }

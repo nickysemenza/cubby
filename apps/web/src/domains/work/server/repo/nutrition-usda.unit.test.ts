@@ -43,6 +43,15 @@ describe("nutrition repair USDA evidence", () => {
     });
     expect(servingText(food)).toBe("1/8 tsp · 0.6 g");
     expect(food.brandedFoodInfo?.serving.serving_size).toBe(Math.fround(0.6));
+    const label = {
+      servingGrams: 0.6,
+      nutrients: { kcal: 2.4, protein: 0.06, sodium: 0.75 },
+      source: "Example package",
+    };
+    expect(matchesBrandedLabel(food, label)).toBe(true);
+    expect(matchesBrandedLabel(food, { ...label, servingGrams: 0.61 })).toBe(
+      false,
+    );
   });
 
   it("requires the same brand and complete variant", () => {

@@ -108,7 +108,7 @@ describe("plot time spine", () => {
       dateFrom: "2026-06-18",
       dateTo: "2026-09-16",
     });
-    // Non-aligned weekly window shifts by exact inclusive days
+    // The comparison shift uses whole weeks to preserve weekday alignment.
     expect(
       computeCompareRange(
         "2026-03-04",
@@ -156,8 +156,9 @@ describe("plot time spine", () => {
     );
     expect(spine.truncated).toBe(true);
     expect(spine.buckets.length).toBe(1826);
+    expect(spine.buckets[0]?.start).toBe("2022-01-01");
     expect(spine.buckets.at(-1)?.key).toBe("2026-12-31");
-    expect(spine.effectiveDateFrom).toBe(spine.buckets[0]!.start);
+    expect(spine.effectiveDateFrom).toBe("2022-01-01");
     expect(spine.effectiveDateTo).toBe("2026-12-31");
   });
 });
@@ -235,6 +236,4 @@ it("emits compact 31-bit dayMasks only at week and month grains", () => {
     "avg",
   );
   expect(monthOut.dayMasks).toEqual([(1 << 0) | (1 << 30)]);
-  expect(monthOut.dayMasks![0]).toBeGreaterThan(0);
-  expect(monthOut.dayMasks![0]).toBeLessThanOrEqual(0x7fffffff);
 });

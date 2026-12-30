@@ -19,11 +19,6 @@ struct PhotoDestinationOptionTests {
 
         #expect(create.id != existing.id)
         #expect(create.menuTitle == "New Meal from Recipe")
-        #expect(
-            create.menuTitle(
-                for: EntityRow(
-                    id: "RCP-ABCD", title: "Soup", subtitle: nil, imageURL: nil,
-                    raw: .object([:]))) == "Create Meal for RCP-ABCD")
         #expect(existing.title == "Meals")
     }
 
@@ -72,7 +67,7 @@ struct PhotoAttachMatchTests {
 
     @Test func macUploadUsesTheLiveAttachmentAndExactBytes() throws {
         let hash = try PerceptualHash64(hex: "cafecafecafecafe")
-        let index = try HashIndex(entries: [
+        let index = HashIndex(entries: [
             ImageHashEntry(id: macUpload, perceptualHash: hash, width: 1000, height: 500)
         ])
         let candidates = index.candidates(for: HashQuery(perceptualHash: hash, aspectRatio: 2))

@@ -46,10 +46,6 @@ const EMPTY_AGENT_SNAPSHOT: AgentConversationObservationSnapshot = {
 const emptyAgentSnapshot = () => EMPTY_AGENT_SNAPSHOT;
 const noopAgentSubscribe = () => () => {};
 
-function isActiveRunStatus(status: string): boolean {
-  return ACTIVE_STATUSES.has(status);
-}
-
 /** Collects every recorded failure string for one-click issue/chat copy. */
 export function formatRunErrorReport(run: RunDetail): string | null {
   const lines = [
@@ -308,7 +304,7 @@ export function useRunConsoleData(
       coordinatorStarted ||
       (isAgentPurpose && record.purpose !== "photo_inventory")),
   );
-  const active = Boolean(run && isActiveRunStatus(run.status));
+  const active = Boolean(run && ACTIVE_STATUSES.has(run.status));
   const observing = Boolean(
     !paused && run && runPollInterval(run, 2_500) && runHasAgent(run),
   );
@@ -472,7 +468,6 @@ export function useRunConsoleData(
     history: observing ? { ...history, error: null, isError: false } : history,
     aiUsage,
     usageSettled,
-    stepRun,
     steps,
     stepOverview,
     now,

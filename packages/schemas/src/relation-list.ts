@@ -9,8 +9,7 @@ import type { ShortcodeEntity } from "./entity-manifest";
 import type { CrossPlatformIconName } from "./values/icons";
 import type { AttributeSection } from "./entity-projection-types";
 import type { GeneratedGroupChoice } from "./generated/entity-list-fields.gen";
-import { shortcodeSchema } from "./identifier-fields";
-import { nonEmptyTuple } from "./identifier-fields";
+import { nonEmptyTuple, shortcodeSchema } from "./identifier-fields";
 import {
   entityFilter,
   partyFilter,
@@ -295,7 +294,11 @@ type UnionToIntersection<U> = (
 
 /** The input keys one filter adds, typed by its kind. */
 type FilterInputFields<F extends RelationFilter> = F["kind"] extends "text"
-  ? { [K in F["columnId"]]: Optional<string> }
+  ? {
+      [K in F["columnId"]]: Optional<
+        F extends { readonly array: true } ? string | string[] : string
+      >;
+    }
   : F["kind"] extends "boolean"
     ? { [K in F["columnId"]]: Optional<boolean> }
     : F["kind"] extends "range"
@@ -342,13 +345,13 @@ export function defineRelationList<
         `Group by ${choice.key} filters by undeclared column ${columnId}`,
       );
   }
+  const runtimeFilterFields = Object.assign(
+    {},
+    ...list.filters.map(inputFieldsOf),
+  );
   for (const view of list.views)
     for (const key of Object.keys(view.filters))
-      if (
-        !list.filters.some((filter) =>
-          Object.keys(inputFieldsOf(filter)).includes(key),
-        )
-      )
+      if (!Object.hasOwn(runtimeFilterFields, key))
         throw new Error(`View ${view.key} sets undeclared filter ${key}`);
   for (const view of list.views)
     if (
@@ -359,27 +362,21 @@ export function defineRelationList<
         `View ${view.key} sorts by undeclared ${view.sort.orderBy}`,
       );
   const groupKeys = list.grouping
-    .filter((choice): choice is Extract<C, { reason: null }> => !choice.reason)
+    .filter(
+      (choice): choice is Extract<C, { reason: null }> =>
+        choice.reason === null,
+    )
     .map((choice) => choice.key);
   const sortKeys = nonEmptyTuple(list.sorts.map((sort) => sort.key));
   const viewKeys = list.views.map((view) => view.key);
   // SAFETY: each filter's fields are built by `inputFieldsOf` from the same
   // kind, options and nullability the mapped type reads.
-  const filterFields = Object.assign(
-    {},
-    ...list.filters.map(inputFieldsOf),
-  ) as FiltersInputFields<Fs>;
+  const filterFields = runtimeFilterFields as FiltersInputFields<Fs>;
   // Surfaces that compose declared filters at runtime (Suggestions) extend
   // this object with their own scope and paging. Its keys are not known
   // statically, so it types none of them: an index signature would erase the
   // extending fields' own types.
-  const runtimeFilterFields: Record<never, z.ZodType> = Object.assign(
-    {},
-    ...list.filters.map(inputFieldsOf),
-  );
-  const groupInput = z
-    .enum(nonEmptyTuple(groupKeys.length ? groupKeys : ["none"]))
-    .optional();
+  const filterInputFields: Record<never, z.ZodType> = runtimeFilterFields;
   const input = z.strictObject(
     Object.assign(
       {
@@ -417,8 +414,7 @@ export function defineRelationList<
   return {
     ...list,
     /** Filter-only schema for surfaces with their own scope and paging. */
-    filterInput: z.strictObject(runtimeFilterFields),
-    groupInput,
+    filterInput: z.strictObject(filterInputFields),
     specs: list.filters.map(specOf),
     descriptors: list.filters.map(descriptorOf),
     input,

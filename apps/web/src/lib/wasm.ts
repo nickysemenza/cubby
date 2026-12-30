@@ -10,7 +10,7 @@ export function unitKindOrNull(unit: string): string | null {
   return wasm.unit_kind(unit) ?? null;
 }
 
-/** Cheap formatters bypass tracing and JSON-keyed memoization. */
+/** Cheap formatters bypass tracing. */
 export const wasmFormat = {
   format_compact_estimate: instance.format_compact_estimate,
   format_estimate: instance.format_estimate,

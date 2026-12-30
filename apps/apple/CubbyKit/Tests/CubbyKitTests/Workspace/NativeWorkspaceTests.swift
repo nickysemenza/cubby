@@ -145,6 +145,28 @@ struct NativeWorkspaceTests {
         #expect(!NativeWorkspaceError.isOfflineError(NativeWorkspaceError.bootstrap(500, "boom")))
     }
 
+    @Test func nativeWorkspaceRequiresOneMatchingMarkerOnTheSelectedOrigin() throws {
+        let policy = NativeWorkspacePolicy(baseURL: base)
+        let surfaces: [NativeWorkspaceSurface] = [
+            .work(cluster: nil), .connections(entity: nil, id: nil), .explore(),
+            .records(.list(.product)),
+        ]
+        for surface in surfaces {
+            let entry = policy.workspaceURL(surface)
+            let marker = try #require(
+                URLComponents(url: entry, resolvingAgainstBaseURL: false)?.queryItems?.first)
+            #expect(policy.isWorkspaceDocument(entry, surface: surface))
+            #expect(!policy.isWorkspaceDocument(entry.appending(queryItems: [marker]), surface: surface))
+
+            var other = try #require(URLComponents(url: entry, resolvingAgainstBaseURL: false))
+            other.queryItems = [URLQueryItem(name: "nativeWorkspace", value: "wrong")]
+            #expect(!policy.isWorkspaceDocument(try #require(other.url), surface: surface))
+            other.queryItems = [marker]
+            other.host = "other.example.invalid"
+            #expect(!policy.isWorkspaceDocument(try #require(other.url), surface: surface))
+        }
+    }
+
     @Test func workWorkspacePreservesTheClusterAndRestrictsTheDocument() {
         let policy = NativeWorkspacePolicy(baseURL: base)
         let cluster = "00000000000000000000000000000001"

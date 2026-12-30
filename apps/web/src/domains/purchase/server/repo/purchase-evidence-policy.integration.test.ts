@@ -122,6 +122,7 @@ describe("purchase evidence policy", () => {
     const quality = (
       await loadDataQualities(ctx.db, "purchase", [purchase.id])
     ).get(purchase.id);
+    expect(quality).toBeDefined();
     for (const check of ["order_id", "stated_total", "purchase_itemization"])
       expect(quality?.gaps.map((gap) => gap.check)).not.toContain(check);
   });
@@ -191,16 +192,18 @@ describe("purchase evidence policy", () => {
       sql`UPDATE "Expense" SET "deletedAt" = now() WHERE id = ${deleted.id}`,
     );
     await line({ name: "Synthetic planned goods", future: true });
-    expect(await state()).toMatchObject({
+    const itemized = await state();
+    expect(itemized).toMatchObject({
       coverage: { itemization: "present", document: "not_expected" },
     });
-    expect((await state()).gaps).not.toContain("purchase_itemization");
+    expect(itemized.gaps).not.toContain("purchase_itemization");
 
     const lump = await line({ name: "Fixture unitemized goods" });
-    expect(await state()).toMatchObject({
+    const unitemized = await state();
+    expect(unitemized).toMatchObject({
       coverage: { itemization: "missing", products: "partial" },
     });
-    expect((await state()).gaps).toContain("purchase_itemization");
+    expect(unitemized.gaps).toContain("purchase_itemization");
 
     await updatePurchaseEventRecords(
       ctx.db,
@@ -263,7 +266,6 @@ describe("purchase evidence policy", () => {
       amountMinor: moneyToMinor(1000),
     });
     const itemization = async () => {
-      await publishQualityFixtures(ctx.db, "purchase");
       const result = await unwrapDb(ctx.db).execute(
         sql`
         SELECT ${purchaseCoverageSql("p")}->>'itemization' AS itemization,
@@ -609,15 +611,12 @@ describe("purchase evidence policy", () => {
             }
           : { status: "needs_data" },
       );
+      const itemizationGaps = expect.arrayContaining([
+        "financial_transaction_itemization",
+        "financial_transaction_products",
+      ]);
       expect(quality?.gaps.map((gap) => gap.check)).toEqual(
-        expect.arrayContaining(
-          role === "reimbursement"
-            ? []
-            : [
-                "financial_transaction_itemization",
-                "financial_transaction_products",
-              ],
-        ),
+        role === "reimbursement" ? [] : itemizationGaps,
       );
     },
   );
@@ -669,66 +668,63 @@ describe("purchase evidence policy", () => {
     );
   });
 
-  it.each(["unavailable"] as const)(
-    "reopens %s itemization when a new receipt arrives",
-    async (reason) => {
-      const { purchase } = await fixture();
-      await updatePurchaseEventRecords(
-        ctx.db,
-        "purchase",
-        [{ id: purchase.id, values: { itemizationExpectation: "required" } }],
-        ctx.actor,
-      );
-      await createPurchaseEventRecord(ctx.db, "expense", {
-        lineKind: "principal",
-        purchaseId: purchase.id,
-        name: "Historical reviewed aggregate",
-        cost: 2500n,
-        date: "2026-09-01",
-        costType: "materials",
-        trade: "other",
-        lineBasis: "allocation",
-      });
-      const accepted = await setDataException(
-        ctx.db,
-        {
-          entityId: purchase.shortcode,
-          check: "purchase_itemization",
-          reason,
-          note: "Synthetic historical vendor details are unavailable.",
-        },
-        ctx.actor,
-      );
-      expect(accepted.gaps.map((gap) => gap.check)).toContain(
-        "purchase_itemization",
-      );
-      expect(accepted.exceptions).toContainEqual(
-        expect.objectContaining({
-          check: "purchase_itemization",
-          state: "active",
-        }),
-      );
-      const image = await createImageFixture(ctx.db, `itemization-${reason}`);
-      await insertEntityAttachments(ctx.db, {
-        entityId: purchase.id,
-        imageId: image.id,
-        role: "attachment",
-        documentKind: "receipt",
-      });
-      const retained = (
-        await loadDataQualities(ctx.db, "purchase", [purchase.id])
-      ).get(purchase.id);
-      expect(retained?.gaps.map((gap) => gap.check)).toContain(
-        "purchase_itemization",
-      );
-      expect(retained?.exceptions).toContainEqual(
-        expect.objectContaining({
-          check: "purchase_itemization",
-          state: "stale",
-        }),
-      );
-    },
-  );
+  it("reopens unavailable itemization when a new receipt arrives", async () => {
+    const { purchase } = await fixture();
+    await updatePurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [{ id: purchase.id, values: { itemizationExpectation: "required" } }],
+      ctx.actor,
+    );
+    await createPurchaseEventRecord(ctx.db, "expense", {
+      lineKind: "principal",
+      purchaseId: purchase.id,
+      name: "Historical reviewed aggregate",
+      cost: 2500n,
+      date: "2026-09-01",
+      costType: "materials",
+      trade: "other",
+      lineBasis: "allocation",
+    });
+    const accepted = await setDataException(
+      ctx.db,
+      {
+        entityId: purchase.shortcode,
+        check: "purchase_itemization",
+        reason: "unavailable",
+        note: "Synthetic historical vendor details are unavailable.",
+      },
+      ctx.actor,
+    );
+    expect(accepted.gaps.map((gap) => gap.check)).toContain(
+      "purchase_itemization",
+    );
+    expect(accepted.exceptions).toContainEqual(
+      expect.objectContaining({
+        check: "purchase_itemization",
+        state: "active",
+      }),
+    );
+    const image = await createImageFixture(ctx.db, "itemization-unavailable");
+    await insertEntityAttachments(ctx.db, {
+      entityId: purchase.id,
+      imageId: image.id,
+      role: "attachment",
+      documentKind: "receipt",
+    });
+    const retained = (
+      await loadDataQualities(ctx.db, "purchase", [purchase.id])
+    ).get(purchase.id);
+    expect(retained?.gaps.map((gap) => gap.check)).toContain(
+      "purchase_itemization",
+    );
+    expect(retained?.exceptions).toContainEqual(
+      expect.objectContaining({
+        check: "purchase_itemization",
+        state: "stale",
+      }),
+    );
+  });
 });
 
 // A Vendor's order evidence supplies its itemization default: an online
@@ -862,9 +858,10 @@ describe("vendor itemization default from order evidence", () => {
     expect(matchingRead.fieldResolutions?.itemizationExpectation).toMatchObject(
       { mode: "explicit", fallbackValue: "required", matchesFallback: true },
     );
-    const before = await matchingPolicy();
+    const required = { purchase: "required", transaction: "required" };
+    expect(await matchingPolicy()).toEqual(required);
     await clear(matchingOverride.id);
-    expect(await matchingPolicy()).toEqual(before);
+    expect(await matchingPolicy()).toEqual(required);
   });
 
   it("feeds the derived Vendor value to Purchase and transaction policy", async () => {
@@ -934,6 +931,7 @@ describe("vendor itemization default from order evidence", () => {
       derived.id,
       conflicting.id,
     ]);
+    expect(qualities.get(derived.id)).toBeDefined();
     const checks = (id: typeof derived.id) =>
       qualities.get(id)?.gaps.map((gap) => gap.check);
     expect(checks(derived.id)).not.toContain("vendor_order_evidence_conflict");

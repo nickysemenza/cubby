@@ -77,7 +77,7 @@ export function getSeriesDisplayEntry(
   return display?.[requestId];
 }
 
-export function hasSeriesDisplayOverrides(
+function hasSeriesDisplayOverrides(
   entry: SeriesDisplayEntry | undefined,
 ): boolean {
   if (!entry) return false;
@@ -133,15 +133,12 @@ export function resetSeriesDisplayEntry(
   display: SeriesDisplay | undefined,
   requestId: string,
 ): SeriesDisplay {
-  if (!display || !(requestId in display)) {
-    return display ? { ...display } : {};
-  }
   const next: SeriesDisplay = { ...display };
   delete next[requestId];
   return next;
 }
 
-function seriesHasCompareBaseline(
+export function seriesHasCompareBaseline(
   series: Pick<PlotSeriesOut, "compareValues">,
 ): boolean {
   return Boolean(
@@ -149,6 +146,86 @@ function seriesHasCompareBaseline(
       (v) => v !== null && v !== undefined && Number.isFinite(v),
     ),
   );
+}
+
+export interface SeriesDisplayNotes {
+  scaleNote: string | null;
+  compareNote: string | null;
+  gapNote: string | null;
+  trendlineNote: string | null;
+}
+
+/**
+ * Compute per-control compatibility and unavailability reasons from the same
+ * layout, baseline, and series rules used by `resolveSeriesDisplay`.
+ */
+export function resolveSeriesDisplayNotes(opts: {
+  entry: SeriesDisplayEntry | undefined;
+  layout?: EffectivePlotLayout | "auto";
+  sharedOverlayAxis?: boolean;
+  compareMode?: PlotQueryOutput["compare"];
+  hasCompareBaseline?: boolean;
+  useBar?: boolean;
+  isModeledTrend?: boolean;
+  gapBridgeEligible?: boolean;
+}): SeriesDisplayNotes {
+  const {
+    entry,
+    layout,
+    sharedOverlayAxis,
+    compareMode,
+    hasCompareBaseline,
+    useBar,
+    isModeledTrend,
+    gapBridgeEligible,
+  } = opts;
+
+  const isOverlayShared =
+    sharedOverlayAxis === true ||
+    (layout === "overlay" && sharedOverlayAxis !== false);
+  const isNonLaneLayout =
+    layout === "normalized" ||
+    layout === "breakdown" ||
+    layout === "donut" ||
+    layout === "scatter";
+
+  const scaleNote = isOverlayShared
+    ? "Per-series scale applies in synced lanes; overlay shares one Y-axis"
+    : isNonLaneLayout
+      ? "Per-series scale applies in synced lanes only"
+      : null;
+
+  const compareNote =
+    compareMode === "none"
+      ? "Comparison baseline unavailable: enable Compare on the panel"
+      : hasCompareBaseline === false
+        ? "Comparison baseline unavailable for this series in this window"
+        : null;
+
+  let trendlineNote: string | null = null;
+  if (entry?.trendline !== undefined && entry.trendline !== "none") {
+    if (isNonLaneLayout) {
+      trendlineNote =
+        "Smoothing and fit overrides apply in synced lanes or overlay";
+    } else if (isModeledTrend && entry.trendline === "rolling") {
+      trendlineNote =
+        "Rolling average skipped: series is already a modeled trend";
+    }
+  }
+
+  let gapNote: string | null = null;
+  if (entry?.gapMode === "bridge_all" || entry?.gapMode === "bridge_single") {
+    if (isNonLaneLayout) {
+      gapNote = "Gap bridging applies in synced lanes or overlay";
+    } else if (useBar) {
+      gapNote = "Gap bridging is unavailable on bar series";
+    } else if (gapBridgeEligible === false) {
+      gapNote =
+        "Gap bridging only applies to continuous series with missing gaps";
+    }
+  }
+
+  return { scaleNote, compareNote, gapNote, trendlineNote };
 }
 
 /**
@@ -175,6 +252,19 @@ export function resolveSeriesDisplay(opts: {
 }): ResolvedSeriesDisplay {
   const { series, display, panel, layout, useBar, sharedOverlayAxis } = opts;
   const entry = getSeriesDisplayEntry(display, series.requestId);
+  const hasCompareBaseline = seriesHasCompareBaseline(series);
+  const isModeledTrend = isModeledTrendMetric(series.metric);
+  const gapBridgeEligible = isGapBridgeEligible(series, useBar);
+  const controlNotes = resolveSeriesDisplayNotes({
+    entry,
+    layout,
+    sharedOverlayAxis,
+    compareMode: panel.compareMode,
+    hasCompareBaseline,
+    useBar,
+    isModeledTrend,
+    gapBridgeEligible,
+  });
   const notices: string[] = [];
 
   // 1. Smoothing / fit (trendline)
@@ -183,20 +273,15 @@ export function resolveSeriesDisplay(opts: {
   let trendlineIncompatibleReason: string | null = null;
 
   if (layout !== "lanes" && layout !== "overlay") {
-    if (entry?.trendline !== undefined && entry.trendline !== "none") {
+    if (controlNotes.trendlineNote) {
       trendline = "none";
-      trendlineIncompatibleReason =
-        "Smoothing and fit overrides apply in synced lanes or overlay";
+      trendlineIncompatibleReason = controlNotes.trendlineNote;
       notices.push(trendlineIncompatibleReason);
     }
-  } else if (
-    requestedTrendline === "rolling" &&
-    isModeledTrendMetric(series.metric)
-  ) {
+  } else if (requestedTrendline === "rolling" && isModeledTrend) {
     trendline = "none";
-    if (entry?.trendline === "rolling") {
-      trendlineIncompatibleReason =
-        "Rolling average skipped: series is already a modeled trend";
+    if (controlNotes.trendlineNote) {
+      trendlineIncompatibleReason = controlNotes.trendlineNote;
       notices.push(trendlineIncompatibleReason);
     }
   }
@@ -204,42 +289,23 @@ export function resolveSeriesDisplay(opts: {
   // 2. Gap mode
   const requestedGapMode = entry?.gapMode ?? panel.gapMode;
   let gapMode: PlotGapMode = requestedGapMode;
-  let gapIncompatibleReason: string | null = null;
-
-  if (entry?.gapMode === "bridge_all" || entry?.gapMode === "bridge_single") {
-    if (layout !== "lanes" && layout !== "overlay") {
-      gapMode = "open";
-      gapIncompatibleReason = "Gap bridging applies in synced lanes or overlay";
-      notices.push(gapIncompatibleReason);
-    } else if (!isGapBridgeEligible(series, useBar)) {
-      gapMode = "open";
-      gapIncompatibleReason = useBar
-        ? "Gap bridging is unavailable on bar series"
-        : "Gap bridging only applies to continuous series with missing gaps";
-      notices.push(gapIncompatibleReason);
-    }
+  const gapIncompatibleReason = controlNotes.gapNote;
+  if (gapIncompatibleReason) {
+    gapMode = "open";
+    notices.push(gapIncompatibleReason);
   }
 
   // 3. Y-axis scale mode
   const requestedScaleMode = entry?.scaleMode ?? panel.scaleMode;
   let effectiveScaleMode: PlotScaleMode = requestedScaleMode;
-  let scaleIncompatibleReason: string | null = null;
-
-  if (entry?.scaleMode !== undefined) {
-    if (layout === "overlay" && sharedOverlayAxis) {
-      effectiveScaleMode = panel.scaleMode;
-      scaleIncompatibleReason =
-        "Per-series scale applies in synced lanes; overlay shares one Y-axis";
-      notices.push(scaleIncompatibleReason);
-    } else if (layout !== "lanes" && layout !== "overlay") {
-      effectiveScaleMode = panel.scaleMode;
-      scaleIncompatibleReason = "Per-series scale applies in synced lanes only";
-      notices.push(scaleIncompatibleReason);
-    }
+  const scaleIncompatibleReason =
+    entry?.scaleMode !== undefined ? controlNotes.scaleNote : null;
+  if (scaleIncompatibleReason) {
+    effectiveScaleMode = panel.scaleMode;
+    notices.push(scaleIncompatibleReason);
   }
 
   // 4. Comparison baseline visibility
-  const hasCompareBaseline = seriesHasCompareBaseline(series);
   const requestedShowCompare = entry?.showCompare;
   let showCompare: boolean;
   let compareUnavailableReason: string | null = null;
@@ -247,15 +313,9 @@ export function resolveSeriesDisplay(opts: {
   if (requestedShowCompare === false) {
     showCompare = false;
   } else if (requestedShowCompare === true) {
-    if (panel.compareMode === "none") {
+    if (controlNotes.compareNote) {
       showCompare = false;
-      compareUnavailableReason =
-        "Comparison baseline unavailable: enable Compare on the panel";
-      notices.push(compareUnavailableReason);
-    } else if (!hasCompareBaseline) {
-      showCompare = false;
-      compareUnavailableReason =
-        "Comparison baseline unavailable for this series in this window";
+      compareUnavailableReason = controlNotes.compareNote;
       notices.push(compareUnavailableReason);
     } else {
       showCompare = true;

@@ -144,7 +144,6 @@ async function convertToStoredRecipeOut(
       name: section.name ?? null,
       ingredients: (section.ingredients ?? []).map((ing) => ({
         rawLine: ing.rawLine ?? null,
-        options: ing.options ?? [],
       })),
       instructions: (section.instructions ?? []).map((inst) => ({
         instruction: inst.instruction,
@@ -217,9 +216,40 @@ describe("recipe-signature", () => {
           recipeYield: "Makes 2 cups",
           sections: [
             {
-              name: "Base Sauce",
-              ingredients: ["2 teaspoons toasted spice blend"],
+              name: "  Base Sauce  ",
+              ingredients: [
+                "2 teaspoons toasted spice blend",
+                "4 medium cloves garlic, roughly chopped",
+              ],
               steps: ["Simmer gently for 15 minutes.", "Season to taste."],
+            },
+            {
+              name: "A",
+              ingredients: ["1 cup broth"],
+              steps: ["Combine and serve."],
+            },
+          ],
+        }),
+        "Sauces",
+      ),
+    ).not.toBe(storedSig);
+    expect(
+      cookbookRecipeSignature(
+        syntheticCookbookRecipe({
+          recipeYield: "Makes 2 cups",
+          sections: [
+            {
+              name: "  Base Sauce  ",
+              ingredients: [
+                "1 1/2 teaspoons (6g) toasted spice blend, divided",
+                "4 medium cloves garlic, roughly chopped",
+              ],
+              steps: ["Simmer gently for 20 minutes.", "Season to taste."],
+            },
+            {
+              name: "A",
+              ingredients: ["1 cup broth"],
+              steps: ["Combine and serve."],
             },
           ],
         }),

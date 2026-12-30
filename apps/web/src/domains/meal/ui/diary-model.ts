@@ -14,11 +14,13 @@ import type {
   MealEntryEvidenceOut,
 } from "@cubby/schemas/meal-fields";
 import {
+  estimateCoverage,
   hasKnownEstimate,
   type MeasureEstimate,
   type NutritionTotals,
 } from "@cubby/schemas/nutrition";
 
+import { countsAsActualIntake } from "~/lib/meal-intake";
 import {
   aggregateEstimates,
   aggregateTotals,
@@ -26,7 +28,6 @@ import {
 } from "~/lib/nutrition-estimates";
 
 import {
-  alternativeCoverage,
   assessMealGoal,
   EMPTY_INTAKE,
   hasMissingAlternatives,
@@ -63,14 +64,6 @@ export function resolveFoodStatus(
   food: Pick<MealNutritionFood, "intakeState">,
 ): DiaryFoodStatus {
   return food.intakeState === "assumed_eaten" ? "assumed" : food.intakeState;
-}
-
-function statusCountsAsActual(status: DiaryFoodStatus): boolean {
-  return status === "logged" || status === "assumed";
-}
-
-function statusCountsAsProjected(status: DiaryFoodStatus): boolean {
-  return status === "logged" || status === "assumed" || status === "planned";
 }
 
 export const DIARY_STATUS_LABELS: Record<DiaryFoodStatus, string> = {
@@ -140,20 +133,13 @@ function intakeEvidence(
       !!estimate.coverage.supplementFdcIds?.length;
     incompleteAlternatives ||= incomplete;
     rough ||= entry.rough;
-    if (
-      hasKnownEstimate(estimate) &&
-      !entry.rough &&
-      !entry.stale &&
-      !supplemented &&
-      !incomplete
-    ) {
+    const supportsGoals =
+      !entry.rough && !entry.stale && !supplemented && !incomplete;
+    if (supportsGoals && hasKnownEstimate(estimate)) {
       supportedLower = (supportedLower ?? 0) + estimate.lower;
     }
     fullySupported &&=
-      !entry.rough &&
-      !entry.stale &&
-      !supplemented &&
-      !incomplete &&
+      supportsGoals &&
       (estimate.status === "complete" ||
         (estimate.status === "unavailable" &&
           estimate.reason === "not_applicable"));
@@ -188,12 +174,8 @@ export function computeDiaryPersonBudget(
     if (!hasKnownEstimate(kcal) || kcal.status === "partial") {
       missingNutrientFoods += 1;
     }
-    if (statusCountsAsActual(status)) {
-      actualFoods.push(food);
-    }
-    if (statusCountsAsProjected(status)) {
-      projectedFoods.push(food);
-    }
+    if (countsAsActualIntake(food.intakeState)) actualFoods.push(food);
+    projectedFoods.push(food);
   }
 
   const actualTotals = aggregateTotals(actualFoods.map((food) => food.totals));
@@ -240,7 +222,7 @@ export function computeDiaryPersonBudget(
   let completeness: DiaryDayCompleteness;
   if (projectedCount === 0) {
     completeness = "empty";
-  } else if (actualCount === 0 && counts.planned > 0) {
+  } else if (actualCount === 0) {
     completeness = "planned_only";
   } else if (missingNutrientFoods > 0) {
     completeness = "partial_nutrients";
@@ -250,13 +232,9 @@ export function computeDiaryPersonBudget(
     completeness = "complete";
   }
 
-  const hasAnyTarget =
-    targets != null &&
-    (targets.kcal != null ||
-      targets.protein != null ||
-      targets.carbs != null ||
-      targets.fat != null ||
-      targets.fiber != null);
+  const hasAnyTarget = DIARY_MACRO_META.some(
+    ({ key }) => targets?.[key] != null,
+  );
 
   return {
     eater,
@@ -319,7 +297,8 @@ export function mealSlotDisplayName(meal: {
   name: string | null;
   fields: { mealType: MealTypeFieldEnvelope };
 }): string {
-  if (meal.name?.trim()) return meal.name.trim();
+  const name = meal.name?.trim();
+  if (name) return name;
   const mealType = fieldValueOf(meal.fields.mealType);
   return mealType ? MEAL_TYPE_LABELS[mealType] : "Meal";
 }
@@ -413,8 +392,7 @@ const KNOWN_UNITS = new Set([
   "eggs",
 ]);
 
-function normalizeUnit(raw: string): string {
-  const lower = raw.toLowerCase();
+function normalizeUnit(lower: string): string {
   if (lower === "gram" || lower === "grams") return "g";
   if (lower === "ounce" || lower === "ounces") return "oz";
   if (lower === "lbs") return "lb";
@@ -518,8 +496,9 @@ export function parseVoiceOrTextFoodEstimate(
       const value = parseNumberToken(qtyUnitMatch[1]!);
       const rawUnit = qtyUnitMatch[2]!;
       const rest = (qtyUnitMatch[3] ?? "").trim();
-      if (value != null && KNOWN_UNITS.has(rawUnit.toLowerCase())) {
-        const unit = normalizeUnit(rawUnit);
+      const lowerUnit = rawUnit.toLowerCase();
+      if (value != null && KNOWN_UNITS.has(lowerUnit)) {
+        const unit = normalizeUnit(lowerUnit);
         if (unit === "egg" || unit === "eggs") {
           amount = { value, unit: "each" };
           working = rest ? `Eggs ${rest}` : "Eggs";
@@ -527,13 +506,10 @@ export function parseVoiceOrTextFoodEstimate(
           amount = { value, unit };
           working = rest || segment;
         }
-      } else if (value != null && rest) {
+      } else if (value != null) {
         // Countable food like "2 bananas"
         amount = { value, unit: "each" };
-        working = `${rawUnit} ${rest}`.trim();
-      } else if (value != null) {
-        amount = { value, unit: "each" };
-        working = rawUnit;
+        working = rest ? `${rawUnit} ${rest}` : rawUnit;
       }
     }
 
@@ -620,7 +596,7 @@ export function computeBudgetImpact(
     }));
     const source = added[key];
     const scaled = scale === 1 ? source : scaleEstimate(source, scale);
-    const originalCoverage = alternativeCoverage(source);
+    const originalCoverage = estimateCoverage(source);
     const estimate =
       scale !== 1 && hasKnownEstimate(scaled) && originalCoverage
         ? {

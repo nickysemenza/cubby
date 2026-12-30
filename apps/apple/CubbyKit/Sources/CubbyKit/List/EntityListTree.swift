@@ -154,7 +154,7 @@ extension GenericEntityListModel {
     }
 
     /// The scope a node's children read: a batch's members, else a record's children.
-    private func nesting(for id: String) -> ListNestingRequest? {
+    private func nesting(for id: String) -> ListNestingRequest {
         let batch =
             rootBatches.first { EntityTreeNode.batchID($0) == id }
             ?? branches.values.lazy.flatMap(\.batches).first { EntityTreeNode.batchID($0) == id }
@@ -163,9 +163,8 @@ extension GenericEntityListModel {
     }
 
     func loadBranch(_ id: String) async {
-        guard let nesting = nesting(for: id) else { return }
+        let nesting = nesting(for: id)
         var branch = branches[id] ?? EntityTreeBranch()
-        if branch.error != nil, branch.page == 0 { branch.rows = [] }
         branch.loading = true
         branch.error = nil
         branches[id] = branch
@@ -232,7 +231,7 @@ extension GenericEntityListModel {
             branches[id] = nil
             return await loadBranch(id)
         }
-        guard let nesting = nesting(for: id) else { return }
+        let nesting = nesting(for: id)
         branches[id]?.loading = false
         branches[id]?.rereading = true
         let generation = treeGeneration

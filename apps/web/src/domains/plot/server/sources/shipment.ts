@@ -9,7 +9,6 @@ import { SHIPMENT_MULTIPLE_MERCHANTS_KEY } from "~/domains/shipment/server/repo/
 
 import { OTHER_BUCKET } from "../fold";
 import { queryShipmentTimingFacts } from "../shipment-rows";
-import type { TimeSpine } from "../spine";
 import {
   memoizePlotQuery,
   type PlotSourceContext,
@@ -25,47 +24,33 @@ const shipmentCountOptions: EntityPlotSourceOptions = {
   resolveSegmentFilter: ({ segment, siblingKeys, maxDrillOtherKeys }) => {
     if (segment.dimension.filterId !== "merchantGroupId") return undefined;
 
-    if (segment.key === SHIPMENT_MULTIPLE_MERCHANTS_KEY) {
-      const singleMerchantKeys = siblingKeys
-        .filter(
-          (key) =>
-            key !== FILTER_NONE && key !== SHIPMENT_MULTIPLE_MERCHANTS_KEY,
-        )
-        .sort((a, b) => a.localeCompare(b));
-      if (singleMerchantKeys.length > maxDrillOtherKeys) return null;
-      return {
-        id: "merchantGroupId",
-        value: [
-          FILTER_ANY,
-          ...singleMerchantKeys.map((key) => `${FILTER_NOT_PREFIX}${key}`),
-        ],
-      };
-    }
-
-    if (
+    const isMultipleMerchants = segment.key === SHIPMENT_MULTIPLE_MERCHANTS_KEY;
+    const isFoldedOtherWithMultiple =
       segment.key === OTHER_BUCKET &&
-      segment.otherKeys?.includes(SHIPMENT_MULTIPLE_MERCHANTS_KEY)
-    ) {
-      const foldedSet = new Set(segment.otherKeys);
-      const keptSingleMerchantKeys = siblingKeys
-        .filter(
-          (key) =>
-            key !== FILTER_NONE &&
-            key !== SHIPMENT_MULTIPLE_MERCHANTS_KEY &&
-            !foldedSet.has(key),
-        )
-        .sort((a, b) => a.localeCompare(b));
-      if (keptSingleMerchantKeys.length > maxDrillOtherKeys) return null;
-      return {
-        id: "merchantGroupId",
-        value: [
-          FILTER_ANY,
-          ...keptSingleMerchantKeys.map((key) => `${FILTER_NOT_PREFIX}${key}`),
-        ],
-      };
-    }
+      segment.otherKeys?.includes(SHIPMENT_MULTIPLE_MERCHANTS_KEY);
+    if (!isMultipleMerchants && !isFoldedOtherWithMultiple) return undefined;
 
-    return undefined;
+    const foldedSet = isFoldedOtherWithMultiple
+      ? new Set(segment.otherKeys)
+      : null;
+    const excludedSingleMerchantKeys = siblingKeys
+      .filter(
+        (key) =>
+          key !== FILTER_NONE &&
+          key !== SHIPMENT_MULTIPLE_MERCHANTS_KEY &&
+          !foldedSet?.has(key),
+      )
+      .sort((a, b) => a.localeCompare(b));
+    if (excludedSingleMerchantKeys.length > maxDrillOtherKeys) return null;
+    return {
+      id: "merchantGroupId",
+      value: [
+        FILTER_ANY,
+        ...excludedSingleMerchantKeys.map(
+          (key) => `${FILTER_NOT_PREFIX}${key}`,
+        ),
+      ],
+    };
   },
 };
 
@@ -84,23 +69,19 @@ export async function runShipmentPlotSource(
     };
   }
 
-  const load = (spine: TimeSpine) => {
-    const carrier = ctx.request.filters?.carrier ?? null;
-    const { effectiveDateFrom: from, effectiveDateTo: to } = spine;
-    return memoizePlotQuery(
-      ctx,
-      JSON.stringify(["shipment.timing", from, to, carrier]),
-      () =>
-        queryShipmentTimingFacts(
-          ctx.operationContext.db,
-          from,
-          to,
-          carrier ?? undefined,
-        ),
-    );
-  };
-
-  const facts = await load(ctx.spine);
+  const carrier = ctx.request.filters?.carrier ?? null;
+  const { effectiveDateFrom: from, effectiveDateTo: to } = ctx.spine;
+  const facts = await memoizePlotQuery(
+    ctx,
+    JSON.stringify(["shipment.timing", from, to, carrier]),
+    () =>
+      queryShipmentTimingFacts(
+        ctx.operationContext.db,
+        from,
+        to,
+        carrier ?? undefined,
+      ),
+  );
   return {
     series: buildShipmentTimingSeries(
       ctx,

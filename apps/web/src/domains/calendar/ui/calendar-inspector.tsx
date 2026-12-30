@@ -35,7 +35,6 @@ import type { CalendarDayRange } from "./calendar-day-interaction";
 import {
   CalendarDayPanel,
   CalendarDayPeekBody,
-  type CalendarCreatableKind,
   type CalendarPanelStatus,
   CalendarRangePanel,
 } from "./calendar-day-panel";
@@ -44,6 +43,7 @@ import {
   eventTime,
   googleEventUrl,
 } from "./calendar-event-style";
+import type { CalendarCreatableKind } from "./calendar-kind-registry";
 import { householdCalendarDate } from "./calendar-period";
 import {
   calendarRangeDays,
@@ -223,6 +223,36 @@ export function CalendarRecordInspector({
 const recordDrillKey = (record: CalendarRecordRef) =>
   `record:${formatCalendarRecord(record)}`;
 
+function recordDrillEntry({
+  record,
+  seedName,
+  event,
+  status,
+  close,
+}: {
+  record: CalendarRecordRef;
+  seedName?: string;
+  event?: CalendarEventItem;
+  status?: CalendarPanelStatus;
+  close?: () => void;
+}): PanelDrillEntry {
+  return {
+    key: recordDrillKey(record),
+    title:
+      seedName ??
+      (record.kind === "event" ? "Event" : entities[record.kind].label),
+    content: (
+      <CalendarRecordInspector
+        record={record}
+        seedName={seedName}
+        event={event}
+        status={status}
+        onClose={close}
+      />
+    ),
+  };
+}
+
 /**
  * Keeps the URL's record and the inspector's first drilled level in step:
  * a record named in the URL (a click, a reload) opens as the next level, and
@@ -231,17 +261,17 @@ const recordDrillKey = (record: CalendarRecordRef) =>
  */
 function useCalendarRecordDrill({
   record,
-  seedName,
-  event,
+  items,
   status,
   onRecordChange,
 }: {
   record?: CalendarRecordRef;
-  seedName: string | undefined;
-  event?: CalendarEventItem;
+  items?: readonly CalendarItem[];
   status?: CalendarPanelStatus;
   onRecordChange: (record: CalendarRecordRef | undefined) => void;
 }) {
+  const seedName = record ? calendarRecordSeedName(record, items) : undefined;
+  const event = findCalendarEvent(record, items);
   const level = useInspectorLevel();
   const drill = level?.drill;
   const close = level?.close;
@@ -265,32 +295,14 @@ function useCalendarRecordDrill({
     if (!drill) return;
     const was = previousFirst.current;
     previousFirst.current = firstKey;
-    const {
-      record: target,
-      seedName: name,
-      event: selectedEvent,
-      close: closeAll,
-    } = latest.current;
+    const latestState = latest.current;
+    const target = latestState.record;
     if (wanted !== applied.current) {
       // The URL moved: the stack follows.
       applied.current = wanted;
       if (target && firstKey !== wanted) {
         drill.clear();
-        drill.push({
-          key: recordDrillKey(target),
-          title:
-            name ??
-            (target.kind === "event" ? "Event" : entities[target.kind].label),
-          content: (
-            <CalendarRecordInspector
-              record={target}
-              seedName={name}
-              event={selectedEvent}
-              status={latest.current.status}
-              onClose={closeAll}
-            />
-          ),
-        } satisfies PanelDrillEntry);
+        drill.push(recordDrillEntry({ ...latestState, record: target }));
         // The opener hid with its level; focus lands on the stack.
         const stack = anchor.current?.closest<HTMLElement>(
           "[data-inspector-stack]",
@@ -315,37 +327,25 @@ function useCalendarRecordDrill({
   const appliedStatus = useRef(status?.kind);
   const depth = drill?.stack.length ?? 0;
   useLayoutEffect(() => {
+    const latestState = latest.current;
     const {
       record: target,
       seedName: name,
       event: selectedEvent,
-      close: closeAll,
-    } = latest.current;
-    if (!drill || !target || depth !== 1) return;
-    const title = name ?? (target.kind === "event" ? "Event" : undefined);
-    if (!title) return;
+    } = latestState;
+    if (!drill || !target || depth !== 1 || (!name && target.kind !== "event"))
+      return;
+    const entry = recordDrillEntry({ ...latestState, record: target });
     if (
       firstKey !== wanted ||
-      (firstTitle === title &&
+      (firstTitle === entry.title &&
         appliedEvent.current === selectedEvent &&
         appliedStatus.current === status?.kind)
     )
       return;
     appliedStatus.current = status?.kind;
     appliedEvent.current = selectedEvent;
-    drill.push({
-      key: recordDrillKey(target),
-      title,
-      content: (
-        <CalendarRecordInspector
-          record={target}
-          seedName={name}
-          event={selectedEvent}
-          status={latest.current.status}
-          onClose={closeAll}
-        />
-      ),
-    });
+    drill.push(entry);
   }, [
     depth,
     drill,
@@ -393,22 +393,17 @@ function usePanelRead(
   }, [endExclusive, input, inside, start, today]);
   // Validate only the operation we use. A day reached by stepping beyond
   // the parent is a valid standalone read but an invalid detail window.
-  const [range] = useQueries({
-    queries: (scoped ? [] : [rangeInput]).map((value) =>
-      calendar.range.queryOptions(value),
-    ),
+  const [query] = useQueries({
+    queries: [
+      scoped
+        ? calendar.detail.queryOptions({
+            parent: input,
+            startDate: start,
+            endDateExclusive: endExclusive,
+          })
+        : calendar.range.queryOptions(rangeInput),
+    ],
   });
-  const [detail] = useQueries({
-    queries: (scoped ? [input] : []).map((parent) =>
-      calendar.detail.queryOptions({
-        parent,
-        startDate: start,
-        endDateExclusive: endExclusive,
-      }),
-    ),
-  });
-  const query = detail ?? range;
-  if (!query) throw new Error("Missing calendar panel query");
   const status: CalendarPanelStatus =
     query.isError && !query.data
       ? { kind: "error", onRetry: () => void query.refetch() }
@@ -471,9 +466,8 @@ export function CalendarDayInspector({
   );
   const drill = useCalendarRecordDrill({
     record,
-    seedName: record ? calendarRecordSeedName(record, data?.items) : undefined,
+    items: data?.items,
     status,
-    event: findCalendarEvent(record, data?.items),
     onRecordChange,
   });
   return (
@@ -541,9 +535,8 @@ export function CalendarRangeInspector({
   );
   const drill = useCalendarRecordDrill({
     record,
-    seedName: record ? calendarRecordSeedName(record, data?.items) : undefined,
+    items: data?.items,
     status,
-    event: findCalendarEvent(record, data?.items),
     onRecordChange,
   });
   return (

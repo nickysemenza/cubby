@@ -329,11 +329,9 @@ const LocationOverview = memo(function LocationOverview({
       )
     : null;
   const term = query.trim().toLocaleLowerCase();
-  const matchingItems = term
-    ? items.filter((item) =>
-        item.productName.toLocaleLowerCase().includes(term),
-      )
-    : items;
+  // `filterLocationTree` already narrowed `location.inventoryItems` to query matches
+  // while preserving the unfiltered count in `directItemCount` (`here`).
+  const matchingItems = items;
   const matched = Boolean(term) && matchingItems.length > 0;
   const open = showContents || matched;
   const preview = matchingItems
@@ -375,7 +373,7 @@ const LocationOverview = memo(function LocationOverview({
             />
           </h2>
         </div>
-        {items.length > 0 || photos.length > 0 ? (
+        {here > 0 || photos.length > 0 ? (
           <Button
             variant="ghost"
             size="sm"
@@ -390,8 +388,11 @@ const LocationOverview = memo(function LocationOverview({
               className={cn("size-3 shrink-0", open && "rotate-90")}
             />
             <span className="truncate">
-              {matched && `${matchingItems.length} of ${items.length} · `}
-              {preview || `${photos.length} photos`}
+              {matched && `${matchingItems.length} of ${here} · `}
+              {preview ||
+                (photos.length > 0
+                  ? `${photos.length} photos`
+                  : "No matching contents")}
             </span>
           </Button>
         ) : (
@@ -443,7 +444,7 @@ const LocationOverview = memo(function LocationOverview({
           )}
           {matchingItems.length > 0 ? (
             <InventoryContents items={matchingItems} />
-          ) : term && items.length > 0 ? (
+          ) : term && here > 0 ? (
             <p className="py-1 text-xs text-muted-foreground">
               No matching contents here.
             </p>
@@ -455,14 +456,16 @@ const LocationOverview = memo(function LocationOverview({
 });
 
 function InventoryContents({ items }: { items: InventoryItemForTree[] }) {
-  const productIds = useMemo(
-    () => items.map((item) => item.productId),
+  const refs = useMemo(
+    () =>
+      items.map((item) => ({
+        entityKind: "product" as const,
+        entityId: item.productId,
+      })),
     [items],
   );
   return (
-    <EntityDisplayImagesProvider
-      refs={productIds.map((entityId) => ({ entityKind: "product", entityId }))}
-    >
+    <EntityDisplayImagesProvider refs={refs}>
       <ul className="grid grid-cols-1 gap-x-4 sm:grid-cols-2 xl:grid-cols-3">
         {items.map((item) => (
           <InventoryContentsRow key={item.id} item={item} />
@@ -478,12 +481,11 @@ function InventoryContentsRow({ item }: { item: InventoryItemForTree }) {
     entityKind: "product",
     entityId: item.productId,
   });
-  const images = image ? [image] : [];
   return (
     <li className="flex min-w-0 items-center gap-2">
-      {images[0] ? (
+      {image ? (
         <Image
-          src={images[0].url}
+          src={image.url}
           alt={item.productName}
           to="/products/$shortcode"
           params={{ shortcode: item.productId }}

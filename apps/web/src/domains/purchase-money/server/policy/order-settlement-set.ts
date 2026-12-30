@@ -463,7 +463,6 @@ type SettlementChargeEvidence = ChargeMatchRead & {
   kind: string;
   providerIdentityKeys: readonly string[];
   sourceOccurrences?: readonly SourceTransactionIdentityRecord[];
-  existing: boolean;
 };
 
 function isLumpEligibleForOrder(
@@ -847,19 +846,18 @@ export function planOrderSettlementSet(
   }
 
   if (order.payments.length === 0) {
-    const plausibleCount = candidates.filter(
+    const hasPlausibleCharge = candidates.some(
       (c) =>
         c.allocation.kind !== "other_purchase" &&
         !c.isDistinctFromOrder &&
         !c.hasRemovedSettlement &&
         c.amountMinor > 0n,
-    ).length;
+    );
     return {
       kind: "incomplete",
-      reason:
-        plausibleCount > 0
-          ? "sum_only_without_leg_proof"
-          : "missing_payment_proof",
+      reason: hasPlausibleCharge
+        ? "sum_only_without_leg_proof"
+        : "missing_payment_proof",
     };
   }
   if (order.payments.some((leg) => !leg.explicit)) {
@@ -931,7 +929,6 @@ export function planOrderSettlementSet(
       kind: alloc.kind,
       providerIdentityKeys: alloc.providerIdentityKeys,
       sourceOccurrences: alloc.sourceOccurrences,
-      existing: true,
     };
     existingById.set(ev.id, ev);
     existingPool.push(ev);
@@ -956,7 +953,7 @@ export function planOrderSettlementSet(
 
   const combinedPool: SettlementChargeEvidence[] = [
     ...existingPool,
-    ...ownershipCompatiblePool.map((c) => ({ ...c, existing: false })),
+    ...ownershipCompatiblePool,
   ];
 
   const { legsToMatch, unbackedStoredValueLegs, competingStoredValueIds } =
@@ -1050,7 +1047,7 @@ export function planOrderSettlementSet(
       allMatchedCharges.push({ leg, charge: existingCharge });
     } else {
       const cand = candidateById.get(item.transactionId)!;
-      allMatchedCharges.push({ leg, charge: { ...cand, existing: false } });
+      allMatchedCharges.push({ leg, charge: cand });
       newlyMatchedCharges.push({ leg, charge: cand });
     }
   }

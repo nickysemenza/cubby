@@ -31,9 +31,7 @@ function loadBinding(entity: EntityKernelEntity): Promise<LoadedKernelBinding> {
 }
 
 /** Lazily load one entity's list scaffold without loading sibling repositories. */
-export async function loadEntityScaffold<E extends EntityKernelEntity>(
-  entity: E,
-) {
+export async function loadEntityScaffold(entity: EntityKernelEntity) {
   return (await loadBinding(entity)).repository.scaffold;
 }
 
@@ -438,9 +436,7 @@ export async function loadDataQualityExceptionHooks() {
   };
 }
 
-export async function loadProvenanceAdapter(
-  entity: "product" | "purchase" | "expense" | "inventory",
-) {
+export async function loadProvenanceAdapter(entity: string) {
   switch (entity) {
     case "product":
       return (await import("~/domains/product/server/repo/provenance"))
@@ -454,6 +450,8 @@ export async function loadProvenanceAdapter(
     case "inventory":
       return (await import("~/domains/inventory/server/repo/provenance"))
         .loadInventoryProvenance;
+    default:
+      return null;
   }
 }
 
@@ -722,13 +720,13 @@ export async function loadPurchaseQualityCheckHooks() {
 }
 
 export async function loadShipmentQualityCheckHooks() {
-  const { parcelItemProblems } =
-    await import("~/domains/shipment/server/repo/item-integrity");
-  const {
-    reconcileShipmentTimeline,
-    shipmentEventSummary,
-    shipmentMilestones,
-  } = await import("~/domains/shipment/server/repo/timeline");
+  const [
+    { parcelItemProblems },
+    { reconcileShipmentTimeline, shipmentEventSummary, shipmentMilestones },
+  ] = await Promise.all([
+    import("~/domains/shipment/server/repo/item-integrity"),
+    import("~/domains/shipment/server/repo/timeline"),
+  ]);
   return {
     parcelItemProblems,
     reconcileShipmentTimeline,

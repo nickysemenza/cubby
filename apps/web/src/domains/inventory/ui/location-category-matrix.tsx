@@ -139,49 +139,58 @@ function LocationCategorySliceTable({
   categorySubtreeIds: readonly ProductCategoryShortcode[] | null;
   isUncategorized: boolean;
 }) {
-  const filters = useMemo(() => {
-    const next: Record<string, unknown> = { placement: ["stock"] };
-    if (locationId) {
-      next.locationIdFilter = [locationId];
-    }
-    if (categorySubtreeIds && categorySubtreeIds.length > 0) {
-      next.categoryFilter = [...categorySubtreeIds];
-    }
-    return next;
-  }, [locationId, categorySubtreeIds]);
+  const filters = {
+    placementFilter: ["stock" as const],
+    ...(locationId ? { locationIdFilter: [locationId] } : {}),
+    ...(categorySubtreeIds?.length
+      ? { categoryFilter: [...categorySubtreeIds] }
+      : {}),
+  };
 
   const query = useQuery({
     ...entityListFor("inventory").queryOptions({
-      filters: filters as never,
+      filters,
       pagination: {
         pageIndex: 0,
-        pageSize: isUncategorized ? 100 : SLICE_PAGE_SIZE,
+        pageSize: SLICE_PAGE_SIZE,
       },
       sort: [{ orderBy: "updatedAt", direction: "desc" }],
     }),
+    enabled: !isUncategorized,
   });
 
-  const rows = useMemo(() => {
-    const items = query.data?.items;
-    if (!items) return undefined;
-    if (isUncategorized) {
-      return items
-        .filter((row) => !row.product.category)
-        .slice(0, SLICE_PAGE_SIZE);
-    }
-    return items;
-  }, [query.data?.items, isUncategorized]);
+  const inventory = useAllEntityRecords(
+    "inventory",
+    {
+      filters,
+      pagination: { pageIndex: 0, pageSize: 100 },
+      sort: [{ orderBy: "updatedAt", direction: "desc" }],
+    },
+    { enabled: isUncategorized },
+  );
+  const uncategorized = useMemo(
+    () =>
+      isUncategorized && !inventory.isLoading && !inventory.error
+        ? inventory.records.filter((row) => !row.product.category)
+        : undefined,
+    [inventory.error, inventory.isLoading, inventory.records, isUncategorized],
+  );
+  const rows = isUncategorized
+    ? uncategorized?.slice(0, SLICE_PAGE_SIZE)
+    : query.data?.items;
 
   const totalCount = isUncategorized
-    ? rows?.length
+    ? uncategorized?.length
     : query.data?.meta.totalCount;
 
   const inventorySearch = useMemo(() => {
-    const search: Record<string, string> = {};
+    const search: Record<string, string> = { placement: "stock" };
     if (locationId) search.locationId = locationId;
     if (categoryRootId) search.category = categoryRootId;
     return search;
   }, [locationId, categoryRootId]);
+  const isLoading = isUncategorized ? inventory.isLoading : query.isPending;
+  const result = isUncategorized ? inventory : query;
 
   return (
     <Stack gap="sm">
@@ -193,18 +202,20 @@ function LocationCategorySliceTable({
               : `${formatCount(totalCount)} stock ${totalCount === 1 ? "entry" : "entries"}`
             : "Loading stock entries…"}
         </Description>
-        <Link
-          to="/inventory"
-          search={inventorySearch}
-          className="inline-flex items-center gap-1 text-link hover:underline"
-        >
-          Open Inventory
-          <ExternalLinkIcon aria-hidden="true" className="size-3" />
-        </Link>
+        {!isUncategorized && (
+          <Link
+            to="/inventory"
+            search={inventorySearch}
+            className="inline-flex items-center gap-1 text-link hover:underline"
+          >
+            Open Inventory
+            <ExternalLinkIcon aria-hidden="true" className="size-3" />
+          </Link>
+        )}
       </div>
 
-      {query.isError && <QueryError query={query} />}
-      {query.isPending && <LoadingLine label="Loading stock entries…" />}
+      {result.error && <QueryError query={result} />}
+      {isLoading && <LoadingLine label="Loading stock entries…" />}
       {rows && (
         <StaticTable
           rows={rows}

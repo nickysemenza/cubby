@@ -206,8 +206,9 @@ function Tasks({ scheme }: { scheme: Scheme }) {
   const [selected, setSelected] = useState(examples[0]);
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
+  const selectedIndex = tasks.indexOf(selected);
   function step(direction: number) {
-    const next = tasks[tasks.indexOf(selected) + direction];
+    const next = tasks[selectedIndex + direction];
     if (next) setSelected(next);
   }
   return (
@@ -226,8 +227,12 @@ function Tasks({ scheme }: { scheme: Scheme }) {
               eyebrow={selected.project}
               title={selected.name}
               onClose={close}
-              onPrev={() => step(-1)}
-              onNext={() => step(1)}
+              onPrev={selectedIndex > 0 ? () => step(-1) : undefined}
+              onNext={
+                selectedIndex >= 0 && selectedIndex < tasks.length - 1
+                  ? () => step(1)
+                  : undefined
+              }
             >
               <div className="grid min-w-0 gap-3 p-3">
                 <div className="flex items-center justify-between">
@@ -806,32 +811,40 @@ function agentSampleMessages(
                 startedAt: "2026-04-06T18:05:05.000Z",
               },
             ]
-          : [
-              {
-                type: "tool" as const,
-                toolName: "entity.update",
-                toolCallId: "sink-tc-3",
-                input: {
-                  entity: "purchase",
-                  id: "PUR-4K7M",
-                  data: { statedTotal: 24.5 },
+          : mode === "held"
+            ? [
+                {
+                  type: "reasoning" as const,
+                  text: "Waiting for the provider rate-limit window before applying the receipt update.",
+                  startedAt: "2026-04-06T18:05:05.000Z",
                 },
-                state: "output-available" as const,
-                output: { ok: true },
-                durationMs: 145,
-                refs: [
-                  {
+              ]
+            : [
+                {
+                  type: "tool" as const,
+                  toolName: "entity.update",
+                  toolCallId: "sink-tc-3",
+                  input: {
                     entity: "purchase",
                     id: "PUR-4K7M",
-                    label: "Corner Market receipt",
+                    data: { statedTotal: 24.5 },
                   },
-                ],
-              },
-              {
-                type: "text" as const,
-                text: "Updated the Corner Market receipt total and matched its posted expense.",
-              },
-            ]),
+                  state: "output-available" as const,
+                  output: { ok: true },
+                  durationMs: 145,
+                  refs: [
+                    {
+                      entity: "purchase",
+                      id: "PUR-4K7M",
+                      label: "Corner Market receipt",
+                    },
+                  ],
+                },
+                {
+                  type: "text" as const,
+                  text: "Updated the Corner Market receipt total and matched its posted expense.",
+                },
+              ]),
       ],
     },
   ];

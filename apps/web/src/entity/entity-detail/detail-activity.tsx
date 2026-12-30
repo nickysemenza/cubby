@@ -1,6 +1,7 @@
 import type { Entity } from "@cubby/schemas/entity";
 import type { DetailActivityEvent } from "@cubby/schemas/entity-detail-data";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { Fragment, useMemo } from "react";
 
 import { EntityAuditLink } from "~/entity/components/entity-ref-link";
@@ -9,6 +10,8 @@ import {
   entityDisplayImageKey,
   type EntityDisplayImageMap,
 } from "~/entity/entity-media/entity-display-images";
+import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
+import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { formatInstant } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdDateTime, householdLocalDate } from "~/lib/household-date";
@@ -22,7 +25,6 @@ import {
 } from "~/ui/domain/record-list";
 
 import { AuditLogList } from "../audit-log/audit-log-list";
-import { useDetailActivity } from "./use-detail-data";
 
 type ActivityDate = Pick<DetailActivityEvent, "date" | "allDay">;
 
@@ -107,10 +109,13 @@ const EMPTY_IMAGE_REFS = [] as const;
 
 export function DetailActivity({ entity, id }: { entity: Entity; id: string }) {
   const hydrated = useHydrated();
-  const activity = useDetailActivity(
-    { source: { entityKind: entity, entityId: id }, limit: 50 },
-    hydrated,
-  );
+  const activity = useInfiniteQuery({
+    ...cursorQueryOptions(entityGraph.detailActivity, {
+      source: { entityKind: entity, entityId: id },
+      limit: 50,
+    }),
+    enabled: hydrated,
+  });
   const records = useMemo(
     () =>
       (activity.data?.pages.flatMap((page) => page.items) ?? []).filter(
@@ -168,7 +173,7 @@ export function DetailActivity({ entity, id }: { entity: Entity; id: string }) {
               at: activityInstant(event),
               node: <ActivityRecordRow event={event} />,
             })),
-            pending: activity.isPending && !activity.isError,
+            pending: activity.isPending,
           }}
         />
         {more}

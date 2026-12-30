@@ -213,11 +213,15 @@ describe("ContributionTermEvidenceTable", () => {
 
     expect(screen.getByText("Alex · Initial funding")).toBeVisible();
     expect(screen.getByText("Reconciles")).toBeVisible();
-    expect(screen.getByText("Flight paid for Blair")).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Flight paid for Blair" }),
+    ).toHaveAttribute("href", "/finance/expenses/EXP-2A3B");
     expect(screen.getByText("Shared groceries")).toBeVisible();
     expect(screen.getByText("Split")).toBeVisible();
     expect(screen.getByText("$60.00")).toBeVisible();
-    expect(screen.getAllByText("$160.00").length).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getByText(/Authoritative total/).closest("tr"),
+    ).toHaveTextContent("$160.00");
 
     fireEvent.click(screen.getByRole("button", { name: "Show more" }));
     expect(onLoadMore).toHaveBeenCalledTimes(1);
@@ -235,10 +239,17 @@ describe("ContributionTermEvidenceTable", () => {
     );
 
     expect(screen.getByText("Alex · Transfers received")).toBeVisible();
-    expect(screen.getByText("Trip reimbursement")).toBeVisible();
-    expect(screen.getByText("Blair")).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Trip reimbursement" }),
+    ).toHaveAttribute("href", "/ledger-transfers/LTR-4C5D");
+    expect(screen.getByRole("link", { name: "Blair" })).toHaveAttribute(
+      "href",
+      "/ledger-parties/LPY-B234",
+    );
     expect(screen.getByText("1 leg")).toBeVisible();
-    expect(screen.getAllByText("$45.75").length).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getByText("Authoritative total").closest("tr"),
+    ).toHaveTextContent("$45.75");
   });
 });
 
@@ -263,13 +274,11 @@ describe("PartyEquationBreakdown role-scoped term drills", () => {
       { wrapper: harness.wrapper },
     );
 
-    // 1. Open Funded evidence: shows funded expenses, NOT consumed expenses.
     fireEvent.click(screen.getByRole("button", { name: "Funded evidence ›" }));
     expect(screen.getByText("Alex · Initial funding")).toBeVisible();
     expect(screen.getByText("Flight paid for Blair")).toBeVisible();
     expect(screen.queryByText("Dinner paid by Blair")).toBeNull();
 
-    // 2. Switch to Consumed evidence: shows consumed expenses, NOT funded expenses.
     fireEvent.click(
       screen.getByRole("button", { name: "Consumed evidence ›" }),
     );
@@ -278,19 +287,16 @@ describe("PartyEquationBreakdown role-scoped term drills", () => {
     expect(screen.getByText("Credit adjustment")).toBeVisible();
     expect(screen.queryByText("Flight paid for Blair")).toBeNull();
 
-    // 3. Switch to Sent transfers.
     fireEvent.click(screen.getByRole("button", { name: "Sent transfers ›" }));
     expect(screen.getByText("Alex · Transfers sent")).toBeVisible();
     expect(screen.getByText("Utilities split")).toBeVisible();
 
-    // 4. Switch to Received transfers.
     fireEvent.click(
       screen.getByRole("button", { name: "Received transfers ›" }),
     );
     expect(screen.getByText("Alex · Transfers received")).toBeVisible();
     expect(screen.getByText("Trip reimbursement")).toBeVisible();
 
-    // 5. Hide closes the evidence panel.
     fireEvent.click(screen.getByRole("button", { name: "Hide" }));
     expect(screen.queryByText("Alex · Transfers received")).toBeNull();
   });

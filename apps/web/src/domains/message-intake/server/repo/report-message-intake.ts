@@ -36,7 +36,7 @@ export async function messageIntakeOperatorBlock(
   db: Database,
   ref: MessageIntakeEntityRef,
 ): Promise<{ block: ReportBlock; health: OperatorHealth } | null> {
-  const receipts = await receiptsReferencing(db, ref, 10);
+  const receipts = await receiptsReferencing(db, ref);
   if (!receipts.length) return null;
   const latest = receipts[0]!;
   const health: OperatorHealth =
@@ -60,7 +60,7 @@ export async function messageIntakeOperatorBlock(
         at: receipt.receivedAt.toISOString(),
         state: {
           kind: STATE[receipt.status],
-          label: receipt.status.replaceAll("_", " "),
+          label: receipt.status,
         },
         lines: [
           { text: `SMS from ${receipt.sender}`, tone: "muted" },

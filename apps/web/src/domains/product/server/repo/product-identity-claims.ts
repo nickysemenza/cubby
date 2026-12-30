@@ -29,18 +29,9 @@ const retainedProductIdentifierClaim = z.object({
   bindingId: z.uuid(),
   lineIndex: z.number().int().nonnegative(),
   originalChecksum: z.string(),
-  acceptedChecksum: z.string(),
   originalExternalKey: z.string(),
   productUrl: z.string().nullable(),
-  exactVariant: z.boolean().default(false),
-  variant: z
-    .object({
-      color: z.string().nullable(),
-      size: z.string().nullable(),
-      pack: z.string().nullable(),
-    })
-    .nullable()
-    .default(null),
+  exactVariant: z.boolean(),
 });
 const receiptBindings = retainedProductIdentifierClaim
   .pick({ bindingId: true, productId: true, lineIndex: true })
@@ -74,7 +65,7 @@ export async function loadProductIdentifierClaims(
     )
     SELECT accepted.id AS "sourceOrderId", coalesce(accepted."sourceClaimId",accepted.id) AS "sourceClaimId",
       jsonb_build_object('checksum',accepted.checksum,'extraction',accepted.extraction) AS original,
-      accepted.checksum AS "acceptedChecksum", accepted."sourceExternalKey" AS "originalExternalKey", accepted."vendorId",
+      accepted."sourceExternalKey" AS "originalExternalKey", accepted."vendorId",
       -- Derived association identities retain the UUID version and variant contract.
       jsonb_agg(jsonb_build_object('bindingId',overlay(overlay(md5(accepted.id::text || ':' || binding."lineIndex"::text) placing '8' from 13 for 1) placing '8' from 17 for 1)::uuid,
         'productId',catalog.id,'lineIndex',binding."lineIndex")) AS bindings
@@ -98,7 +89,6 @@ export async function loadProductIdentifierClaims(
           sourceOrderId: z.string(),
           sourceClaimId: z.string(),
           original: z.json(),
-          acceptedChecksum: z.string(),
           originalExternalKey: z.string(),
           vendorId: z.string(),
           bindings: z.json(),
@@ -179,7 +169,6 @@ export async function loadProductIdentifierClaims(
           originalChecksum: checksum,
           productUrl: line.productUrl ?? null,
           exactVariant: identifier.exactVariant,
-          variant: null,
         }),
       );
   }

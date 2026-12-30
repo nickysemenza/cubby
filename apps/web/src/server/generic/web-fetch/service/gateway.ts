@@ -467,7 +467,10 @@ async function finish(
   result.outcome = outcome;
   result.errorDetail = errorDetail;
   result.durationMs = Date.now() - run.started;
-  result.httpStatus = result.document?.status ?? result.direct.status;
+  result.httpStatus =
+    result.document?.status ??
+    result.tiers.findLast((tier) => tier.status !== null)?.status ??
+    result.direct.status;
   if (result.document) result.finalUrl = result.document.finalUrl;
   const input: WebFetchAttemptInput = {
     caller: request.caller,
@@ -929,9 +932,7 @@ async function nextHop(response: Response, current: URL): Promise<URL | null> {
     return null;
   }
   const body = new TextDecoder().decode(
-    await readResponseWithLimit(response, META_REFRESH_BYTES).catch(
-      () => new Uint8Array(),
-    ),
+    await readResponseWithLimit(response, META_REFRESH_BYTES),
   );
   const refresh = META_REFRESH.exec(body)?.[1]?.replaceAll("&amp;", "&");
   return refresh ? new URL(refresh, current) : null;
@@ -1050,7 +1051,7 @@ export async function traceRedirects(
       if (next) next = validateExternalHttpUrl(next);
     } catch (error) {
       return done({
-        outcome: error instanceof ExternalFetchError ? "refused" : "failed",
+        outcome: isBlockedUrl(error) ? "refused" : "failed",
         target: null,
         failedStatus: response.status,
         failure: getErrorMessage(error),

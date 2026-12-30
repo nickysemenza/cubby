@@ -148,7 +148,7 @@ export function useRecipeWorkflow(recipe: RecipeOut) {
     }
     void navigate({
       to: ".",
-      search: (previous) => ({ ...previous, ...patch }),
+      search: (previous: RecipeWorkflowSearch) => ({ ...previous, ...patch }),
       // The hash holds the open tab.
       hash: true,
       replace,

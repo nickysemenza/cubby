@@ -178,7 +178,7 @@ describe("r2-grants", () => {
     ).toEqual({ ok: false, reason: "invalid" });
   });
 
-  it("streams PUT uploads into MEDIA_BUCKET, enforces Content-Type and maxBytes, and serves signed downloads", async () => {
+  it("stores PUT uploads, enforces the grant limits, and serves signed downloads", async () => {
     const { bucket, store } = memoryBucket();
     const env = {
       MEDIA_BUCKET: bucket,
@@ -222,6 +222,18 @@ describe("r2-grants", () => {
     expect(tooLarge.status).toBe(413);
     expect(store.size).toBe(0);
 
+    const mismatchedLength = await handleR2UploadRequest(
+      new Request(uploadUrl, {
+        method: "PUT",
+        headers: { "Content-Type": "image/jpeg", "Content-Length": "0" },
+        body: new Uint8Array([1]),
+      }),
+      env,
+      1_700_000_010,
+    );
+    expect(mismatchedLength.status).toBe(400);
+    expect(store.size).toBe(0);
+
     // Valid PUT succeeds with immutable Cache-Control on image keys.
     const bytes = new Uint8Array([1, 2, 3, 4, 5]);
     const okPut = await handleR2UploadRequest(
@@ -259,5 +271,15 @@ describe("r2-grants", () => {
     expect(okGet.status).toBe(200);
     expect(okGet.headers.get("cache-control")).toBe("private, no-store");
     expect(new Uint8Array(await okGet.arrayBuffer())).toEqual(bytes);
+
+    const head = await handleR2DownloadRequest(
+      new Request(downloadUrl, { method: "HEAD" }),
+      env,
+      1_700_000_020,
+    );
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-length")).toBe(String(bytes.byteLength));
+    expect(head.headers.get("content-type")).toBe("image/jpeg");
+    expect(await head.text()).toBe("");
   });
 });

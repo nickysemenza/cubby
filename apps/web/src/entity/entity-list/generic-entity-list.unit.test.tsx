@@ -48,6 +48,22 @@ installFeatures();
 await ensureAllEntityWebPlugins();
 const queryClient = createEditorTestQueryClient();
 
+function ledgerPartyFixture(name: string) {
+  return mock(ledgerPartyListItem, {
+    overrides: {
+      id: testShortcode("ledgerParty", "LPY-4K7M"),
+      name,
+      fields: {
+        displayImages: fieldValueFixture(
+          entityFieldEnvelopeSchemas.ledgerParty.list.shape.fields.shape
+            .displayImages,
+          [],
+        ),
+      },
+    },
+  });
+}
+
 let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
 
 beforeEach(() => {
@@ -103,7 +119,7 @@ async function renderListPage(
   });
   onHarness?.();
   await harness.loadRouter();
-  const wrapper = harness.routerWrapper;
+  const wrapper = harness.wrapper;
   return act(async () => render(<div />, { wrapper }));
 }
 
@@ -165,19 +181,7 @@ describe("listPage", () => {
     ).not.toBeChecked();
   });
   it("discloses incomplete counts and switches between known and unresolved records", async () => {
-    const party = mock(ledgerPartyListItem, {
-      overrides: {
-        id: testShortcode("ledgerParty", "LPY-4K7M"),
-        name: "Synthetic unresolved party",
-        fields: {
-          displayImages: fieldValueFixture(
-            entityFieldEnvelopeSchemas.ledgerParty.list.shape.fields.shape
-              .displayImages,
-            [],
-          ),
-        },
-      },
-    });
+    const party = ledgerPartyFixture("Synthetic unresolved party");
     const operation: ListQueryOptionsFn<object, typeof party> = (params) => ({
       queryKey: ["browser-test", "membership", params],
       execute: async () => ({
@@ -210,7 +214,9 @@ describe("listPage", () => {
 
   it("renders declared header links and groups recipes by Tags", async () => {
     await renderListPage("recipe", "/recipes", []);
-    for (const link of entitySummary.recipe.list.links) {
+    const links = entitySummary.recipe.list.links;
+    expect(links.length).toBeGreaterThan(0);
+    for (const link of links) {
       expect(screen.getByRole("button", { name: link.label })).toHaveAttribute(
         "href",
         link.path,
@@ -266,19 +272,7 @@ describe("listPage", () => {
 
   it("clears table selection and bulk actions after browsing Cards and returning to List", async () => {
     // A plain roster isolates shared selection from Product's kit/media reads.
-    const party = mock(ledgerPartyListItem, {
-      overrides: {
-        fields: {
-          displayImages: fieldValueFixture(
-            entityFieldEnvelopeSchemas.ledgerParty.list.shape.fields.shape
-              .displayImages,
-            [],
-          ),
-        },
-        id: testShortcode("ledgerParty", "LPY-4K7M"),
-        name: "Example party",
-      },
-    });
+    const party = ledgerPartyFixture("Example party");
     await renderListPage("ledgerParty", "/ledger-parties?view=table", [party]);
 
     const rowSelection = await screen.findByRole("checkbox", {
@@ -336,8 +330,8 @@ describe("GenericEntityList", () => {
     {
       label: "custom source rows",
       entity: "vendor" as const,
-      generatedCrud: true,
-      flatRows: false,
+      generatedCrud: false,
+      flatRows: true,
       titleField: "name",
       canAutoEdit: false,
     },

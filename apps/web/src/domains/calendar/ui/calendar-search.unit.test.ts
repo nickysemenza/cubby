@@ -130,17 +130,28 @@ describe("calendar view scope", () => {
   });
 
   it("reads a leap-year timeline without any Google filters", () => {
-    expect(
-      calendarRead({
-        ...date,
-        period: "schedule",
-        scheduleZoom: "month",
-        filters: { includeTimed: true },
-      }),
-    ).toMatchObject({
+    const read = calendarRead({
+      ...date,
+      period: "schedule",
+      scheduleZoom: "month",
+      filters: {
+        includeTimed: true,
+        includeRecurring: false,
+        calendars: ["work"],
+        calendarsExclude: ["holidays"],
+      },
+    });
+    expect(read).toMatchObject({
       kind: "timeline",
       input: { startDate: "2027-09-01", endDateExclusive: "2028-09-01" },
     });
+    for (const key of [
+      "includeTimed",
+      "includeRecurring",
+      "calendars",
+      "calendarsExclude",
+    ])
+      expect(read.input).not.toHaveProperty(key);
   });
 });
 
@@ -271,4 +282,13 @@ it("keeps a late response from replacing the selected event mask", async () => {
     stop();
     client.clear();
   }
+});
+
+it("discards impossible URL dates while retaining valid leap days", () => {
+  expect(
+    calendarSearchSchema.parse({ date: "2026-02-31", day: "2026-02-29" }),
+  ).toMatchObject({ date: undefined, day: undefined });
+  expect(calendarSearchSchema.parse({ day: "2028-02-29" }).day).toBe(
+    "2028-02-29",
+  );
 });

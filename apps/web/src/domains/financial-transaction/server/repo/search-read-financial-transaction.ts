@@ -10,10 +10,6 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
-  financialAccount as searchTablefinancialAccount,
-  financialTransaction as searchTablefinancialTransaction,
-} from "~/server/db/schema";
-import {
   financialAccount,
   financialTransaction,
   purchase,
@@ -53,12 +49,7 @@ async function loadEmbeddingText(
         notDeleted(financialAccount),
       ),
     )
-    // Resolved through the allocation table, so a split transaction still gets a
-    // vendor and order in its embedded text instead of the NULL its mirror now
-    // holds. The correlated pick keeps exactly one row per transaction: a split
-    // contributes its first purchase by id rather than all of them, which is a
-    // deliberate narrowing — aggregating several vendors into one subtitle is
-    // not worth it for the handful of rows that will ever be split.
+    // Choose one purchase deterministically so a split keeps one embedding row.
     .leftJoin(
       purchase,
       and(eq(purchase.id, solePurchaseForTransaction), notDeleted(purchase)),
@@ -98,8 +89,8 @@ async function loadEmbeddingText(
 export const financialTransactionSearch = {
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.financialTransaction}, ft."id"::text, ft."shortcode", COALESCE(NULLIF(ft."merchant", ''), NULLIF(ft."rawDescription", ''), ft."kind"), fa."name", ft."status", ARRAY[]::text[], ARRAY[ft."sourceCategory", ft."transactionDate"::text, ft."postedDate"::text]::text[]
-      FROM "FinancialTransaction" ft JOIN "FinancialAccount" fa ON fa."id" = ft."accountId" AND ${notDeleted(alias(searchTablefinancialAccount, "fa"))}
-      WHERE ${notDeleted(alias(searchTablefinancialTransaction, "ft"))} AND ${entitySchema.enum.financialTransaction} IN (${types}) AND ${requested?.match({ entity: "financialTransaction", id: sql`ft."id"` }) ?? sql`TRUE`} AND ${bounded(sql`ft."createdAt"`)}`,
+      FROM "FinancialTransaction" ft JOIN "FinancialAccount" fa ON fa."id" = ft."accountId" AND ${notDeleted(alias(financialAccount, "fa"))}
+      WHERE ${notDeleted(alias(financialTransaction, "ft"))} AND ${entitySchema.enum.financialTransaction} IN (${types}) AND ${requested?.match({ entity: "financialTransaction", id: sql`ft."id"` }) ?? sql`TRUE`} AND ${bounded(sql`ft."createdAt"`)}`,
   embedding: loadEmbeddingText,
   // Matches the inner join to a live FinancialAccount in both `document` and `embedding`.
   liveIds: async (db, ids) => {

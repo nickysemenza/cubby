@@ -153,11 +153,19 @@ export async function updateColumns<
           ),
         )
     ).map((row) => z.record(z.string(), z.unknown()).parse(row));
+    const peersByIdentity = new Map<string, (typeof projected)[number][]>();
+    for (const peer of [...projected, ...existing]) {
+      const key = identity(peer);
+      const peers = peersByIdentity.get(key);
+      if (peers) peers.push(peer);
+      else peersByIdentity.set(key, [peer]);
+    }
     const conflicting = new Set<string>();
     for (const row of projected) {
-      const peers = [...projected, ...existing].filter(
-        (peer) => peer.id !== row.id && identity(peer) === identity(row),
-      );
+      const peers =
+        peersByIdentity
+          .get(identity(row))
+          ?.filter((peer) => peer.id !== row.id) ?? [];
       if (peers.length) {
         conflicting.add(z.string().parse(row.shortcode));
         for (const peer of peers)

@@ -3,7 +3,6 @@ import type { UnitMapping, UnitMappingInput } from "@cubby/schemas/unitmapping";
 import { lazy, Suspense, useId, useMemo, useState } from "react";
 
 import type { BaseKind } from "~/lib/conversion-coverage";
-import { unitKindOrNull } from "~/lib/wasm";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Label } from "~/ui/primitives/label";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -13,6 +12,7 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { ConversionCapabilities } from "./conversion-capabilities";
 import { ServingAliasField } from "./serving-alias-field";
+import { isNutrientUnitMapping } from "./unit-mapping-nutrients";
 import { UnitPriceLine } from "./unit-price-line";
 import { UnitMappingsTable } from "./unitmappingstable";
 
@@ -24,13 +24,6 @@ const UnitMappingGraph = lazy(() =>
     default: m.UnitMappingGraph,
   })),
 );
-
-// A mapping is a nutrient edge when either endpoint classifies as `nutrient:*`.
-// Detected by unit (the graph's own filter is unit-based), NOT source string, so
-// the toggle matches exactly what the graph hides — and stays lazy (no import of
-// the d3 module just to count). `amount_kind` is a cheap, cached WASM probe.
-const isNutrientUnit = (unit: string): boolean =>
-  unitKindOrNull(unit)?.startsWith("nutrient:") ?? false;
 
 /**
  * The one rich unit-mapping surface: coverage chips (big-4 + macros) over a
@@ -76,10 +69,7 @@ export function UnitCoveragePanel({
   // hidden from the graph by default — they explode the node count and aren't
   // about convertibility — so offer a toggle when there are any to reveal.
   const nutrientCount = useMemo(
-    () =>
-      mappings.filter(
-        (m) => isNutrientUnit(m.a.unit) || isNutrientUnit(m.b.unit),
-      ).length,
+    () => mappings.filter(isNutrientUnitMapping).length,
     [mappings],
   );
 

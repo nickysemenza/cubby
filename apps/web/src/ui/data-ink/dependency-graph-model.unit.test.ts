@@ -4,11 +4,8 @@ import {
   buildGroupAssignments,
   placeDependencyGraph,
 } from "./dependency-graph-layout";
-import {
-  neighborhoodGraph,
-  prepareGraph,
-  type GraphData,
-} from "./dependency-graph-model";
+import { prepareGraph, type GraphData } from "./dependency-graph-model";
+import { resolveRectCollisions } from "./graph-layout-geometry";
 
 const graph = (overrides: Partial<GraphData> = {}): GraphData => ({
   nodes: [
@@ -50,10 +47,11 @@ describe("prepareGraph", () => {
 
   it("treats both directions as two traversals instead of zig-zagging through the focus", () => {
     const data = graph({
+      nodes: [...graph().nodes, { id: "side", name: "Offshoot" }],
       edges: [
         { source: "a", target: "b", kind: "dependency" },
         { source: "b", target: "c", kind: "dependency" },
-        { source: "a", target: "project", kind: "dependency" },
+        { source: "a", target: "side", kind: "dependency" },
       ],
     });
     const prepared = prepareGraph(data, {
@@ -242,27 +240,77 @@ describe("prepareGraph", () => {
     ).toEqual(["project", "c"]);
   });
 
-  it("keeps a selected neighborhood local while preserving the explored graph", () => {
-    const prepared = prepareGraph(
-      {
-        nodes: [
-          { id: "a", name: "A" },
-          { id: "b", name: "B" },
-          { id: "c", name: "C" },
-        ],
-        edges: [
-          { source: "a", target: "b", kind: "relationship" },
-          { source: "b", target: "c", kind: "relationship" },
-        ],
-      },
-      defaults,
+  it("keeps parallel dependency links when there is no alternate path through a third record", () => {
+    const edges = [
+      { id: "first", source: "a", target: "b", kind: "dependency" },
+      { id: "second", source: "a", target: "b", kind: "dependency" },
+    ] satisfies GraphData["edges"];
+    const prepared = prepareGraph(graph({ edges }), {
+      ...defaults,
+      reduceEdges: true,
+    });
+    expect(prepared.edges).toEqual(edges);
+    expect(prepared.removedEdgeCount).toBe(0);
+  });
+
+  it("marks only dependency edges within a cyclic component", () => {
+    const edges = [
+      { id: "ab", source: "a", target: "b", kind: "dependency" },
+      { id: "ba", source: "b", target: "a", kind: "dependency" },
+      { id: "loop", source: "c", target: "c", kind: "dependency" },
+      { id: "bridge", source: "b", target: "c", kind: "dependency" },
+      { id: "relationship", source: "a", target: "b", kind: "relationship" },
+    ] satisfies GraphData["edges"];
+    expect(prepareGraph(graph({ edges }), defaults).cycleEdgeIds).toEqual(
+      new Set(["ab", "ba", "loop"]),
     );
-    const local = neighborhoodGraph(prepared, "a");
-    expect(local.nodes.map((node) => node.id)).toEqual(["a", "b"]);
-    expect(local.edges).toHaveLength(1);
-    expect(neighborhoodGraph(prepared, "b").nodes).toHaveLength(3);
-    expect(prepared.nodes).toHaveLength(3);
-    expect(prepared.edges).toHaveLength(2);
+  });
+
+  it("keeps completed context subject to work-kind and location filters", () => {
+    const data = graph({
+      nodes: [
+        {
+          id: "project",
+          name: "Project",
+          kind: "project",
+          completed: true,
+          locations: ["elsewhere"],
+        },
+        {
+          id: "a",
+          name: "A",
+          kind: "task",
+          parentId: "project",
+          locations: ["here"],
+        },
+        { id: "b", name: "B", kind: "task", locations: ["here"] },
+      ],
+      edges: [
+        { source: "project", target: "a", kind: "hierarchy" },
+        { source: "a", target: "b", kind: "dependency" },
+      ],
+    });
+    const base = { ...defaults, hideCompleted: true, hideUnconnected: true };
+    expect(
+      prepareGraph(data, { ...base, workKind: "task" }).nodes.map(
+        (node) => node.id,
+      ),
+    ).toEqual(["a", "b"]);
+    expect(
+      prepareGraph(data, { ...base, location: "here" }).nodes.map(
+        (node) => node.id,
+      ),
+    ).toEqual(["a", "b"]);
+  });
+
+  it("separates a card fully contained in a locked layout obstacle", () => {
+    const card = { x: 40, y: 40, width: 20, height: 20 };
+    const obstacle = { x: 0, y: 0, width: 100, height: 100 };
+    resolveRectCollisions(["card"], { card }, 10, 1, undefined, {
+      obstacles: [obstacle],
+    });
+    expect(card).toMatchObject({ x: 110.5, y: 40 });
+    expect(obstacle).toEqual({ x: 0, y: 0, width: 100, height: 100 });
   });
 
   it("packs large parent groups into compact multi-column blocks rather than tall single-column ribbons", () => {

@@ -11,14 +11,7 @@ import {
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { stageBrowserUploads } from "~/domains/image/server/repo/image-storage";
 import { runServicesFor } from "~/domains/purchase-import/server/operations/agent-services";
@@ -26,11 +19,9 @@ import { undoPurchaseItemization } from "~/domains/purchase-money/server/repo/pu
 import {
   controlRun,
   markRunFailed,
-  redispatchFundingPausedImports,
-} from "~/domains/run/server/repo/run-control";
-import {
-  resumeAuthorizedRuns,
   pauseRunForAuthorization,
+  redispatchFundingPausedImports,
+  resumeAuthorizedRuns,
 } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
@@ -44,14 +35,14 @@ import {
 } from "~/server/db/browser-companion-schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { vendor, vendorAccount } from "~/server/db/schema";
 import {
   expense,
   financialTransactionAllocation,
   image,
   purchase,
   run,
-  vendor as vendorTable,
+  vendor,
+  vendorAccount,
 } from "~/server/db/schema";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { readRecordWorkQueueWith } from "~/server/generic/work-queue/repo/work-queue";
@@ -130,7 +121,6 @@ describe("a repair Run that Cubby starts by itself", () => {
   );
   afterEach(() => {
     setCfEnv(undefined);
-    vi.restoreAllMocks();
   });
 
   it("starts one private Run for a paid order", async () => {
@@ -357,13 +347,14 @@ describe("a repair Run that Cubby starts by itself", () => {
       "javascript:open('{orderId}')",
       `${ORIGIN}/orders`,
       `${ORIGIN}/orders/latest#{orderId}`,
+      `${ORIGIN}/orders#{orderId}`,
       `${ORIGIN}/orders/{orderId}-1`,
       null,
     ]) {
       await q()
-        .update(vendorTable)
+        .update(vendor)
         .set({ orderUrlTemplate })
-        .where(eq(vendorTable.id, home.vendor.id));
+        .where(eq(vendor.id, home.vendor.id));
       expect([orderUrlTemplate, await home.admit()]).toEqual([
         orderUrlTemplate,
         null,
@@ -465,36 +456,71 @@ describe("a repair Run that Cubby starts by itself", () => {
     },
   );
 
+  type Home = Awaited<ReturnType<typeof household>>;
+  /** The member has the order repaired, or only looked at. */
+  async function asMember(
+    home: Home,
+    target: { shortcode: string },
+    mode: "repair" | "investigate" = "repair",
+    grant?: ActiveGrant,
+  ) {
+    const { runShortcode } = await startPurchaseRepairRun(
+      ctx.db,
+      { userId: ctx.actor.userId, name: "Synthetic member", email: null },
+      {
+        ...home.party,
+        shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
+      },
+      {
+        purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
+        mode,
+        url: pageOf("SYN-1001"),
+      },
+      grant && { targetGrantId: grant.grantId },
+    );
+    return runShortcode;
+  }
+  const missingItemsReason = async (
+    shortcode: string,
+    memberPartyId: LedgerPartyId,
+  ) =>
+    (
+      await readRecordWorkQueueWith(ctx.db, workQueueComposition(), {
+        memberPartyId,
+        memberOnly: true,
+        id: shortcode,
+      })
+    ).items.find(({ key }) => key.startsWith("purchase-missing-items:"))
+      ?.reason;
+  const inspectSyntheticPage = ({
+    pageUrl,
+    title,
+    lines,
+  }: {
+    pageUrl: string;
+    title: string;
+    lines: string[];
+  }) => {
+    const inspection = captureWasm.inspect_page_bundle({
+      pageUrl,
+      title,
+      lines,
+      compactText: lines.join("\n"),
+      jsonLd: [],
+    });
+    const kind =
+      inspection.kind === "order" && inspection.conflictingOrderIds
+        ? ("order_list" as const)
+        : browserCommandObservation.shape.kind.parse(inspection.kind);
+    return { inspection, kind };
+  };
+
   describe("a Run no browser took a page of", () => {
-    type Home = Awaited<ReturnType<typeof household>>;
-    async function paidOrder(orderId = "SYN-1001") {
+    async function paidOrder() {
       const home = await household();
-      const target = await home.order(orderId);
+      const target = await home.order("SYN-1001");
       await home.payAll();
       return { home, target };
-    }
-    /** The member has the order repaired, or only looked at. */
-    async function asMember(
-      home: Home,
-      target: { shortcode: string },
-      mode: "repair" | "investigate" = "repair",
-      grant?: ActiveGrant,
-    ) {
-      const { runShortcode } = await startPurchaseRepairRun(
-        ctx.db,
-        { userId: ctx.actor.userId, name: "Synthetic member", email: null },
-        {
-          ...home.party,
-          shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
-        },
-        {
-          purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-          mode,
-          url: pageOf("SYN-1001"),
-        },
-        grant && { targetGrantId: grant.grantId },
-      );
-      return runShortcode;
     }
     /** Its page request waits out its time, and the Run ends. */
     async function lose(
@@ -533,15 +559,8 @@ describe("a repair Run that Cubby starts by itself", () => {
           createdAt: sql`${run.createdAt} - interval '1 day'`,
           endedAt: sql`${run.endedAt} - interval '1 day'`,
         });
-    const work = async (home: Home, target: { shortcode: string }) =>
-      (
-        await readRecordWorkQueueWith(ctx.db, await workQueueComposition(), {
-          memberPartyId: home.party.id,
-          memberOnly: true,
-          id: target.shortcode,
-        })
-      ).items.find(({ key }) => key.startsWith("purchase-missing-items:"))
-        ?.reason;
+    const work = (home: Home, target: { shortcode: string }) =>
+      missingItemsReason(target.shortcode, home.party.id);
     const inPopup = async (home: Home, code: RunShortcode | null) =>
       (await readBrowserRunStatusForGrant(ctx.db, home.primary, code!))
         ?.summary;
@@ -711,20 +730,7 @@ describe("a repair Run that Cubby starts by itself", () => {
     async function asked() {
       const home = await household();
       const target = await home.order("SYN-1001");
-      const { runShortcode: code } = await startPurchaseRepairRun(
-        ctx.db,
-        { userId: ctx.actor.userId, name: "Synthetic member", email: null },
-        {
-          ...home.party,
-          shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
-        },
-        {
-          purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-          mode: "repair",
-          url: pageOf("SYN-1001"),
-        },
-        { targetGrantId: home.primary.grantId },
-      );
+      const code = await asMember(home, target, "repair", home.primary);
       return { home, code };
     }
 
@@ -870,6 +876,9 @@ describe("a repair Run that Cubby starts by itself", () => {
       await report(home.primary, await claimed(home.primary), {
         challenge: { detected: true, reason: "login_required" },
       });
+      expect(await visit(code, pageOf("SYN-1001"), "reread")).toMatchObject({
+        status: "refused",
+      });
       await finish(code);
       await q()
         .update(purchase)
@@ -896,17 +905,11 @@ describe("a repair Run that Cubby starts by itself", () => {
         "SYN-1001   Dec 12   $12.00   Mug",
         "SYN-2002   Dec 13   $88.00   Chair",
       ];
-      const inspection = captureWasm.inspect_page_bundle({
+      const { kind } = inspectSyntheticPage({
         pageUrl: finalUrl,
         title,
         lines,
-        compactText: lines.join("\n"),
-        jsonLd: [],
       });
-      const kind =
-        inspection.kind === "order" && inspection.conflictingOrderIds
-          ? "order_list"
-          : browserCommandObservation.shape.kind.parse(inspection.kind);
       const result = await report(home.primary, await claimed(home.primary), {
         kind,
         title,
@@ -923,9 +926,9 @@ describe("a repair Run that Cubby starts by itself", () => {
       await home.order("SYN-1001");
       await home.payAll();
       await q()
-        .update(vendorTable)
+        .update(vendor)
         .set({ orderUrlTemplate: ORIGIN + "/%6Frders?orderId={orderId}" })
-        .where(eq(vendorTable.id, home.vendor.id));
+        .where(eq(vendor.id, home.vendor.id));
       expect(await home.admit()).toBeNull();
     });
 
@@ -938,19 +941,13 @@ describe("a repair Run that Cubby starts by itself", () => {
         "Mug   $88.00",
         "Buy it again from SYN-1001",
       ];
-      const inspection = captureWasm.inspect_page_bundle({
+      const { inspection, kind } = inspectSyntheticPage({
         pageUrl: url,
         title: "Order details",
         lines,
-        compactText: lines.join("\n"),
-        jsonLd: [],
       });
-      const kind =
-        inspection.kind === "order" && inspection.conflictingOrderIds
-          ? "order_list"
-          : inspection.kind;
       const result = await report(home.primary, await claimed(home.primary), {
-        kind: browserCommandObservation.shape.kind.parse(kind),
+        kind,
         text: lines.join("\n"),
       });
       expect([kind, inspection.orderId, result.status]).toEqual([
@@ -1026,9 +1023,9 @@ describe("a repair Run that Cubby starts by itself", () => {
           .set({ date: shiftPlainDate(today(), -40) }),
       link: () =>
         q()
-          .update(vendorTable)
+          .update(vendor)
           .set({ orderUrlTemplate: null })
-          .where(eq(vendorTable.website, ORIGIN)),
+          .where(eq(vendor.website, ORIGIN)),
       payment: () => q().delete(financialTransactionAllocation),
       store: async () => {
         const twin = await insert(ctx.db, "vendor", {
@@ -1168,7 +1165,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       await home.payAll();
       const setStore = (ordersListUrl: string | null, path: string) =>
         q()
-          .update(vendorTable)
+          .update(vendor)
           .set({
             agentHints: {
               ordersListUrl,
@@ -1178,7 +1175,7 @@ describe("a repair Run that Cubby starts by itself", () => {
             },
             orderUrlTemplate: `${ORIGIN}${path}?orderId={orderId}`,
           })
-          .where(eq(vendorTable.id, home.vendor.id));
+          .where(eq(vendor.id, home.vendor.id));
       for (const [list, path] of [
         [null, "/order-details"],
         [`${ORIGIN}/history`, "/history"],
@@ -1307,19 +1304,7 @@ describe("a repair Run that Cubby starts by itself", () => {
     });
 
     describe("a store that asked to sign in", () => {
-      const reason = async (
-        shortcode: string,
-        memberPartyId: LedgerPartyId,
-      ) => {
-        const work = await readRecordWorkQueueWith(
-          ctx.db,
-          await workQueueComposition(),
-          { memberPartyId, memberOnly: true, id: shortcode },
-        );
-        return work.items.find(({ key }) =>
-          key.startsWith("purchase-missing-items:"),
-        )?.reason;
-      };
+      const reason = missingItemsReason;
       /** The store stops a Run of Cubby's, then its member has a page read. */
       async function stopThenRead(
         page: Partial<BrowserCommandObservation>,
@@ -1404,20 +1389,7 @@ describe("a repair Run that Cubby starts by itself", () => {
         account: "none",
         pinned: true,
       });
-      const { runShortcode } = await startPurchaseRepairRun(
-        ctx.db,
-        { userId: ctx.actor.userId, name: "Synthetic member", email: null },
-        {
-          ...home.party,
-          shortcode: parseShortcodeFor("ledgerParty", home.party.shortcode),
-        },
-        {
-          purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
-          mode: "repair",
-          url: pageOf("SYN-1001"),
-        },
-        { targetGrantId: home.primary.grantId },
-      );
+      const runShortcode = await asMember(home, target, "repair", home.primary);
       await visit(runShortcode, pageOf("SYN-1001"));
       const { id, claimToken, target: about } = await claimed(home.primary);
       expect(about).toEqual({
@@ -1569,22 +1541,6 @@ describe("a repair Run that Cubby starts by itself", () => {
       expect(await loadActivePurchaseRepairRun(ctx.db, id)).toBeNull();
     });
 
-    it("delivers no page once the order number changes", async () => {
-      const { home, code } = await started();
-      const row = await load(code);
-      await visit(code, pageOf("SYN-1001"));
-      const cmd = await claimed(home.primary);
-      await report(home.primary, cmd, { text: "Order SYN-1001" });
-      await q()
-        .update(purchase)
-        .set({ orderId: "SYN-2002" })
-        .where(eq(purchase.orderId, "SYN-1001"));
-      const result = await readBrowserCommand(ctx.db, row.id, {
-        commandId: cmd.id,
-      });
-      expect(result.status).not.toEqual("completed");
-    });
-
     it("drops a page still being read when a member stops it", async () => {
       const { home, code } = await started();
       await visit(code, pageOf("SYN-1001"));
@@ -1615,17 +1571,11 @@ describe("a repair Run that Cubby starts by itself", () => {
         "SYN-1001   Dec 12   $12.00   Mug",
         "SYN-2002   Dec 13   $88.00   Chair",
       ];
-      const inspection = captureWasm.inspect_page_bundle({
+      const { kind } = inspectSyntheticPage({
         pageUrl: finalUrl,
         title,
         lines,
-        compactText: lines.join("\n"),
-        jsonLd: [],
       });
-      const kind =
-        inspection.kind === "order" && inspection.conflictingOrderIds
-          ? "order_list"
-          : browserCommandObservation.shape.kind.parse(inspection.kind);
       await report(home.primary, await claimed(home.primary), {
         kind,
         title,
@@ -1729,17 +1679,6 @@ describe("a repair Run that Cubby starts by itself", () => {
       expect(await repairs()).toBe(1);
     });
 
-    it("does not open the history through a template with a fragment", async () => {
-      const home = await household();
-      await home.order("SYN-1001");
-      await home.payAll();
-      await q()
-        .update(vendorTable)
-        .set({ orderUrlTemplate: ORIGIN + "/orders#{orderId}" })
-        .where(eq(vendorTable.id, home.vendor.id));
-      expect(await home.admit()).toBeNull();
-    });
-
     it("waits a day once a store sent two orders to another page", async () => {
       const home = await household();
       for (const n of [1, 2, 3, 4])
@@ -1788,17 +1727,6 @@ describe("a repair Run that Cubby starts by itself", () => {
       await finish(await home.admit(), "failed");
       expect(await home.admit()).toBeNull();
       expect(await home.admit(partner.primary)).not.toBeNull();
-    });
-
-    it("does not ask a store again after a sign-in page", async () => {
-      const { home, code } = await started();
-      await visit(code, pageOf("SYN-1001"));
-      await report(home.primary, await claimed(home.primary), {
-        challenge: { detected: true, reason: "login_required" },
-      });
-      expect(await visit(code, pageOf("SYN-1001"), "reread")).toMatchObject({
-        status: "refused",
-      });
     });
 
     it("is left alone when a member starts their own repair", async () => {

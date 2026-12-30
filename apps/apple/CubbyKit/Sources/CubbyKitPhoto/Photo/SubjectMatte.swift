@@ -221,10 +221,12 @@ enum SubjectMatte {
                 claimed / (claimed + max(0, surroundings.values[i]) + visionWeight - prior)
                 * min(1, nearSubject.values[i] * 4)
         }
+        let nearItem = item.boxMaximum(radius: 3)
         dropUnvouchedShadow(
-            &share, pixels: pixels, vision: vision, item: item, surroundings: surroundings)
+            &share, pixels: pixels, vision: vision, item: item, nearItem: nearItem,
+            surroundings: surroundings)
         restoreOtherMaterial(
-            &share, pixels: pixels, vision: vision, item: item, surroundings: surroundings)
+            &share, pixels: pixels, vision: vision, nearItem: nearItem, surroundings: surroundings)
         settleUndecided(&share, pixels: pixels)
         var alpha = share
         for i in alpha.values.indices {
@@ -276,7 +278,7 @@ enum SubjectMatte {
     /// sheer panel that the segmentations miss is enclosed by the item instead, and stays.
     private static func dropUnvouchedShadow(
         _ share: inout MattePlane, pixels: [UInt8], vision: MattePlane, item: MattePlane,
-        surroundings: MattePlane
+        nearItem: MattePlane, surroundings: MattePlane
     ) {
         let width = share.width
         var unvouched = share
@@ -288,7 +290,6 @@ enum SubjectMatte {
         // Opening drops the thin transition along every edge.
         let patches = unvouched.boxMinimum(radius: 2).boxMaximum(radius: 2)
         let nearSurface = surface.boxMaximum(radius: 3)
-        let nearItem = item.boxMaximum(radius: 3)
         var dropped = MattePlane(width: width, height: share.height)
         forEachRegion(in: patches, above: 0.5) { region in
             var claim: Float = 0
@@ -329,7 +330,7 @@ enum SubjectMatte {
     /// such as the shaded underside of a brim, and one that holds something brighter than the
     /// surface holds part of the item, such as a hanger loop.
     private static func restoreOtherMaterial(
-        _ share: inout MattePlane, pixels: [UInt8], vision: MattePlane, item: MattePlane,
+        _ share: inout MattePlane, pixels: [UInt8], vision: MattePlane, nearItem: MattePlane,
         surroundings: MattePlane
     ) {
         var removed = share
@@ -337,7 +338,6 @@ enum SubjectMatte {
             removed.values[i] = share.values[i] < 0.42 && vision.values[i] > 0.8 ? 1 : 0
         }
         let patches = removed.boxMinimum(radius: 2).boxMaximum(radius: 2)
-        let nearItem = item.boxMaximum(radius: 3)
         var restored = MattePlane(width: share.width, height: share.height)
         forEachRegion(in: patches, above: 0.5) { region in
             guard region.count > share.values.count / 8000,
@@ -508,9 +508,7 @@ enum SubjectMatte {
         // A cord too thin to have an interior keeps its own color rather than a distant one.
         let nearInterior = interior.boxMaximum(radius: 5)
         let softened = alpha.boxMean(radius: 2)
-        var weight = MattePlane(width: width, height: height)
-        for i in weight.values.indices { weight.values[i] = interior.values[i] > 0.97 ? 1 : 0 }
-        let item = FilledColor(pixels: pixels, weight: weight)
+        let item = FilledColor(pixels: pixels, interior: interior)
         var result = pixels
         for y in 0..<height {
             for x in 0..<width {
@@ -536,15 +534,14 @@ enum SubjectMatte {
         private let width: Int
         private let colors: [SIMD4<Float>]
 
-        init(pixels: [UInt8], weight: MattePlane) {
-            var base = [SIMD4<Float>](repeating: .zero, count: weight.values.count)
-            for i in base.indices where weight.values[i] > 0 {
-                base[i] =
-                    SIMD4(
-                        Float(pixels[i * 4]) / 255, Float(pixels[i * 4 + 1]) / 255,
-                        Float(pixels[i * 4 + 2]) / 255, 1) * weight.values[i]
+        init(pixels: [UInt8], interior: MattePlane) {
+            var base = [SIMD4<Float>](repeating: .zero, count: interior.values.count)
+            for i in base.indices where interior.values[i] > 0.97 {
+                base[i] = SIMD4(
+                    Float(pixels[i * 4]) / 255, Float(pixels[i * 4 + 1]) / 255,
+                    Float(pixels[i * 4 + 2]) / 255, 1)
             }
-            var layers = [(width: weight.width, height: weight.height, sums: base)]
+            var layers = [(width: interior.width, height: interior.height, sums: base)]
             while let last = layers.last, last.width > 1 || last.height > 1 {
                 let w = (last.width + 1) / 2
                 let h = (last.height + 1) / 2

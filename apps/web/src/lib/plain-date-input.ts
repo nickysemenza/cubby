@@ -42,11 +42,8 @@ const WEEKDAYS = new Map<string, Day>([
   ["saturday", 6],
 ]);
 
-const FROM_WEEKDAY_PATTERN =
-  /^(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(days?|weeks?|months?|years?)\s+from\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i;
-
-const RELATIVE_DURATION_PATTERN =
-  /^(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(days?|weeks?|months?|years?)\s+(ago|from now)$/i;
+const DURATION_PATTERN =
+  /^(\d+|[a-z]+)\s+(days?|weeks?|months?|years?)\s+(ago|from now|from ([a-z]+))$/i;
 
 const TIME_COMPONENTS: readonly Component[] = [
   "hour",
@@ -70,46 +67,29 @@ function shiftCalendarDate(base: Date, amount: number, unit: string): Date {
   return addYears(base, amount);
 }
 
-/** Relative durations are calendar dates, not Chrono's time-of-day results. */
-function parseRelativeDuration(
+/** Resolve calendar durations explicitly so Chrono cannot drop a duration before a weekday. */
+function parseCalendarDuration(
   input: string,
   referenceDate: Date,
 ): Date | null {
-  const match = RELATIVE_DURATION_PATTERN.exec(input);
-  const amount = match?.[1] ? parseNumber(match[1]) : null;
-  const unit = match?.[2]?.toLowerCase();
-  if (amount === null || !unit) return null;
-  return shiftCalendarDate(
-    referenceDate,
-    match?.[3]?.toLowerCase() === "ago" ? -amount : amount,
-    unit,
-  );
-}
-
-/**
- * Chrono treats "two weeks from Thursday" as a bare Thursday and leaves the
- * leading duration unmatched. Resolve that common shape explicitly so the
- * complete-input guard below can stay strict instead of silently ignoring
- * unparsed words.
- */
-function parseDurationFromWeekday(
-  input: string,
-  referenceDate: Date,
-): Date | null {
-  const match = FROM_WEEKDAY_PATTERN.exec(input);
+  const match = DURATION_PATTERN.exec(input);
   if (!match) return null;
 
-  const amountText = match[1];
-  const unit = match[2]?.toLowerCase();
-  const weekdayText = match[3]?.toLowerCase();
-  if (!amountText || !unit || !weekdayText) return null;
+  const [, amountText, unitText, direction, weekdayText] = match;
+  const amount = amountText ? parseNumber(amountText) : null;
+  if (amount === null || !unitText) return null;
+  const unit = unitText.toLowerCase();
 
-  const amount = parseNumber(amountText);
-  const weekday = WEEKDAYS.get(weekdayText);
-  if (amount === null || weekday === undefined) return null;
-
-  const base = nextDay(referenceDate, weekday);
-  return shiftCalendarDate(base, amount, unit);
+  if (weekdayText) {
+    const weekday = WEEKDAYS.get(weekdayText.toLowerCase());
+    if (weekday === undefined) return null;
+    return shiftCalendarDate(nextDay(referenceDate, weekday), amount, unit);
+  }
+  return shiftCalendarDate(
+    referenceDate,
+    direction?.toLowerCase() === "ago" ? -amount : amount,
+    unit,
+  );
 }
 
 /**
@@ -124,9 +104,7 @@ export function parsePlainDateInput(
   const input = rawInput.trim().replace(/\s+/g, " ");
   if (input === "") return { ok: true, value: null };
 
-  const duration =
-    parseRelativeDuration(input, referenceDate) ??
-    parseDurationFromWeekday(input, referenceDate);
+  const duration = parseCalendarDuration(input, referenceDate);
   if (duration && !Number.isNaN(duration.getTime())) {
     return { ok: true, value: formatPlainDate(duration) };
   }

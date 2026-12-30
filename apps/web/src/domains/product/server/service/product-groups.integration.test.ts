@@ -363,7 +363,7 @@ describe("product groups", () => {
   });
 
   it("undoes one Run, skipping entries written since", async () => {
-    const { brandId, small, medium, large } = await three();
+    const { small, medium, large } = await three();
     const batch = await apply();
     expect(batch).toMatchObject({ changed: 3, remaining: 0 });
     const runId: RunId = await resolveOrThrow(ctx.db, "run", batch.runId!);
@@ -389,7 +389,6 @@ describe("product groups", () => {
     // Undone placements are not repeated until the Product changes.
     expect(await placeProduct(ctx.db, small.id, byItemName)).toBe(false);
     expect((await undo(false)).restored).toEqual([]);
-    expect(brandId).toBeTruthy();
   });
 
   it("refuses an automatic merge inside a group but not a requested one", async () => {
@@ -449,7 +448,7 @@ describe("product groups", () => {
       .select({ deletedAt: product.deletedAt })
       .from(product)
       .where(eq(product.id, seen.id));
-    expect(merged?.deletedAt).not.toBeNull();
+    expect(merged).toEqual({ deletedAt: expect.any(Date) });
     expect(await members(bought.id)).toEqual([]);
   });
 

@@ -63,6 +63,90 @@ describe("provenance kit", () => {
     ).toBe("unset");
   });
 
+  it("derives winner and blocked state even past the displayed candidate cap", () => {
+    const lateWinner = candidate("late-win", "won");
+    const wonRow = makeFactRow({
+      id: "late-winner",
+      label: "Late winner",
+      effectiveValue: "late-win",
+      candidates: [
+        ...Array.from({ length: MAX_CANDIDATES_PER_FACT }, (_, i) =>
+          candidate(`f${i}`, "fallback"),
+        ),
+        lateWinner,
+      ],
+    });
+    expect(wonRow).toMatchObject({
+      state: "resolved",
+      winningLayer: "order",
+      winningTier: "primary_evidence",
+    });
+    expect(wonRow.candidates).toHaveLength(MAX_CANDIDATES_PER_FACT);
+    expect(wonRow.candidates.at(-1)?.id).toBe(lateWinner.id);
+
+    const lateBlocked = candidate("late-blocked", "blocked");
+    const blockedRow = makeFactRow({
+      id: "late-blocked",
+      label: "Late blocked",
+      effectiveValue: null,
+      candidates: [
+        ...Array.from({ length: MAX_CANDIDATES_PER_FACT }, (_, i) =>
+          candidate(`b${i}`, "fallback"),
+        ),
+        lateBlocked,
+      ],
+    });
+    expect(blockedRow.state).toBe("blocked");
+    expect(blockedRow.candidates).toHaveLength(MAX_CANDIDATES_PER_FACT);
+    expect(blockedRow.candidates.at(-1)?.id).toBe(lateBlocked.id);
+  });
+
+  it.each([1n, -1n])(
+    "conserves a %s cent split across equal weights",
+    (costMinor) => {
+      const rows = [
+        {
+          partyShortcode: "LPT-B",
+          partyName: "Synthetic B",
+          weight: 1,
+          costMinor,
+        },
+        {
+          partyShortcode: "LPT-A",
+          partyName: "Synthetic A",
+          weight: 1,
+          costMinor,
+        },
+      ];
+      const shares = buildPartyShares(rows);
+      expect(shares).toEqual(buildPartyShares([...rows].reverse()));
+      expect(shares.map((share) => share.sharePercent)).toEqual([50, 50]);
+      expect(
+        shares.reduce((sum, share) => sum + (share.amountMinor ?? 0), 0),
+      ).toBe(Number(costMinor));
+    },
+  );
+
+  it("keeps a partly unpriced party total unknown", () => {
+    const rows = [
+      {
+        expenseId: "one",
+        partyShortcode: "LPT-A",
+        partyName: "Synthetic A",
+        weight: 1,
+        costMinor: 100n,
+      },
+      {
+        expenseId: "two",
+        partyShortcode: "LPT-A",
+        partyName: "Synthetic A",
+        weight: 1,
+        costMinor: null,
+      },
+    ];
+    expect(buildPartyShares(rows)).toMatchObject([{ amountMinor: null }]);
+  });
+
   it("weighs party shares within each expense before summing amounts", () => {
     const shares = buildPartyShares([
       {

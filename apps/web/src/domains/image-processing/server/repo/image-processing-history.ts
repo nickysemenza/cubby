@@ -5,7 +5,7 @@ import {
 } from "@cubby/schemas/execution";
 import type { ImageId, ImageJobId, DeviceId } from "@cubby/schemas/identifiers";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
-import { and, count, eq, inArray, or, sql } from "drizzle-orm";
+import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { getDeviceParticipation } from "~/domains/device/server/repo/device-participation";
@@ -35,6 +35,7 @@ import {
 } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
+import { imageJobReference } from "./image-job-state";
 import {
   ringDeviceWorkAt,
   ringImageProcessingCompanionsAfterCommit,
@@ -150,12 +151,7 @@ export async function appendInitialImageReceipt(
   const [job] = await dbc
     .update(imageProcessingJob)
     .set({ attempts: sql`${imageProcessingJob.attempts}+1` })
-    .where(
-      or(
-        eq(imageProcessingJob.id, input.jobId),
-        eq(imageProcessingJob.askId, input.jobId),
-      ),
-    )
+    .where(imageJobReference(input.jobId))
     .returning();
   if (!job) return null;
   const [source] = await dbc
@@ -190,6 +186,18 @@ export async function appendInitialImageReceipt(
   return job.attempts;
 }
 
+// Wall time keeps a hand-off in its claiming transaction from adopting an expired lease.
+const liveImageProcessingLease = (input: {
+  jobId: ImageJobId;
+  attemptId: string;
+}) =>
+  and(
+    imageJobReference(input.jobId),
+    eq(imageProcessingJob.attemptId, input.attemptId),
+    eq(imageProcessingJob.state, "pending"),
+    sql`${imageProcessingJob.leaseUntil} > clock_timestamp()`,
+  );
+
 export async function assignImageProcessingExecutor(
   db: Database,
   input: {
@@ -209,25 +217,11 @@ export async function assignImageProcessingExecutor(
       const [job] = await tx
         .select({ id: imageProcessingJob.id })
         .from(imageProcessingJob)
-        .where(
-          and(
-            or(
-              eq(imageProcessingJob.id, input.jobId),
-              eq(imageProcessingJob.askId, input.jobId),
-            ),
-            eq(imageProcessingJob.attemptId, input.attemptId),
-            eq(imageProcessingJob.state, "pending"),
-            // Wall time, not now(): a device hand-off assigns inside the
-            // transaction that claimed, and now() stays at its start.
-            sql`${imageProcessingJob.leaseUntil} > clock_timestamp()`,
-          ),
-        )
+        .where(liveImageProcessingLease(input))
         .for("update");
       if (!job) return false;
-      // Authoritative re-check: `dispatch()`'s socket-attachment cache can be up
-      // to `PARTICIPATION_TTL_MS` stale, so a device that flipped `remotePaused`
-      // or `automaticWork` off between hello and this assignment must still be
-      // refused here, inside the transaction that grants the assignment.
+      // Participation can change after hello. Recheck it in the transaction
+      // that grants the assignment.
       let executor = input.executor;
       if (executor.kind === "device" && executor.deviceId) {
         const participation = await getDeviceParticipation(
@@ -447,17 +441,7 @@ export async function deferImageProcessingJob(
           lane: imageProcessingJob.lane,
         })
         .from(imageProcessingJob)
-        .where(
-          and(
-            or(
-              eq(imageProcessingJob.id, input.jobId),
-              eq(imageProcessingJob.askId, input.jobId),
-            ),
-            eq(imageProcessingJob.attemptId, input.attemptId),
-            eq(imageProcessingJob.state, "pending"),
-            sql`${imageProcessingJob.leaseUntil} > clock_timestamp()`,
-          ),
-        )
+        .where(liveImageProcessingLease(input))
         .for("update");
       if (!row) return false;
       await tx
@@ -472,7 +456,7 @@ export async function deferImageProcessingJob(
           waitReason: input.waitReason,
         })
         .where(eq(imageProcessingJob.id, row.id));
-      // Parked device work waits out the deferral; the ring covers its end.
+      // Configuration or rendition waits resume on a writer wake. Ring timed device waits when due.
       if (!parked && row.lane === "device")
         await ringDeviceWorkAt(tx, input.until);
       const currentReceipt = latestImageExecutionReceipt(

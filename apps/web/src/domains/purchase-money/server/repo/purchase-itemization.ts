@@ -681,17 +681,16 @@ const restorableDigest = (
   retired: ReadonlySet<string>,
   suggestedEmailId?: string,
 ) => {
+  const suggestedLink = suggestedEmailId
+    ? z.object({
+        emailId: z.literal(suggestedEmailId),
+        kind: z.literal("suggested"),
+      })
+    : null;
   const restorable = (part: ItemizationGraph): ItemizationGraph => ({
     ...part,
     emailLinks: part.emailLinks.filter(
-      (link) =>
-        !suggestedEmailId ||
-        !z
-          .object({
-            emailId: z.literal(suggestedEmailId),
-            kind: z.literal("suggested"),
-          })
-          .safeParse(link).success,
+      (link) => !suggestedLink?.safeParse(link).success,
     ),
     decisions: part.decisions.filter(
       (state) =>

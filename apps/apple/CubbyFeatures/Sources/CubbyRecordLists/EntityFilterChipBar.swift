@@ -15,7 +15,7 @@ struct EntityFilterChipBar: View {
     let filters: EntityFilterState
     let query: String?
     let empty: Bool
-    var onEdit: (() -> Void)? = nil
+    let onEdit: () -> Void
     let apply: (EntityFilterState) -> Void
 
     @Environment(AppModel.self) private var appModel
@@ -33,19 +33,16 @@ struct EntityFilterChipBar: View {
                             ForEach(chips) { chip in chipButton(chip) }
                         }
                         .padding(.leading, CubbyTokens.Space.md)
-                        .padding(.trailing, onEdit == nil ? CubbyTokens.Space.md : 0)
                     }
                     .scrollIndicators(.hidden)
-                    if let onEdit {
-                        Button("Edit", systemImage: CubbyIcon.filter.systemName, action: onEdit)
-                            .font(.footnote)
-                            .buttonStyle(.borderless)
-                            .fixedSize()
-                            .frame(minHeight: CubbyTokens.hitTarget)
-                            .padding(.trailing, CubbyTokens.Space.md)
-                            .accessibilityLabel("Edit filters")
-                            .accessibilityIdentifier("browse.\(descriptor.key.rawValue).chip.edit")
-                    }
+                    Button("Edit", systemImage: CubbyIcon.filter.systemName, action: onEdit)
+                        .font(.footnote)
+                        .buttonStyle(.borderless)
+                        .fixedSize()
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .padding(.trailing, CubbyTokens.Space.md)
+                        .accessibilityLabel("Edit filters")
+                        .accessibilityIdentifier("browse.\(descriptor.key.rawValue).chip.edit")
                 }
                 recovery(chips)
             }
@@ -57,7 +54,8 @@ struct EntityFilterChipBar: View {
             .task(id: countKey(chips)) {
                 // With one filter, its own chip and the list's Clear filters are the recovery.
                 guard empty, chips.count > 1 else { return }
-                await counts.load(filters, of: descriptor, query: query, client: appModel.client)
+                await counts.load(
+                    filters, of: descriptor, query: query, revision: countRevision, client: appModel.client)
             }
         }
     }
@@ -69,17 +67,20 @@ struct EntityFilterChipBar: View {
         let revision: Int
     }
 
+    private var countRevision: Int { appModel.entityRevision(of: [descriptor.key]) }
+
     /// Recounts when the filters change or a record of this entity was written.
     private func countKey(_ chips: [EntityFilterDraft.Chip]) -> CountKey {
         CountKey(
             filters: filters, query: query, counted: empty && chips.count > 1,
-            revision: appModel.entityRevision(of: [descriptor.key]))
+            revision: countRevision)
     }
 
     @ViewBuilder
     private func recovery(_ chips: [EntityFilterDraft.Chip]) -> some View {
         // Records still waiting on a derived result might match, so they are not claimed as none.
-        if empty, chips.count > 1, let total = counts.total(for: filters), total.known == 0,
+        if empty, chips.count > 1,
+            let total = counts.total(for: filters, query: query, revision: countRevision), total.known == 0,
             total.unresolved == 0, !counts.recoveries.isEmpty
         {
             VStack(alignment: .leading, spacing: 0) {

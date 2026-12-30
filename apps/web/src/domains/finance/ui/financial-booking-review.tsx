@@ -199,6 +199,11 @@ export function FinancialBookingReview({
   const identifiedVendor =
     inference?.status === "suggested" ? inference.candidates[0] : null;
   const busy = preview.isPending || commit.isPending;
+  const resetReview = () => {
+    setReview(null);
+    preview.reset();
+    commit.reset();
+  };
   return (
     <Stack gap="sm">
       <Description>
@@ -210,7 +215,7 @@ export function FinancialBookingReview({
         value={category}
         setValue={(item) => {
           setCategory(item);
-          setReview(null);
+          resetReview();
         }}
         placeholder="Choose spending category"
         disabled={busy}
@@ -221,7 +226,7 @@ export function FinancialBookingReview({
         value={purchase}
         setValue={(item) => {
           setPurchase(item);
-          setReview(null);
+          resetReview();
         }}
         placeholder="Link an existing purchase (optional)"
         clearable
@@ -238,7 +243,7 @@ export function FinancialBookingReview({
                 value={vendor}
                 setValue={(item) => {
                   setVendor(item);
-                  setReview(null);
+                  resetReview();
                 }}
                 placeholder="Choose vendor for a new purchase"
                 disabled={busy}
@@ -275,7 +280,7 @@ export function FinancialBookingReview({
           onValueChange={(next) => {
             const parsed = tradeSchema.safeParse(next);
             if (parsed.success) setTrade(parsed.data);
-            setReview(null);
+            resetReview();
           }}
           disabled={busy}
         />
@@ -287,7 +292,7 @@ export function FinancialBookingReview({
           onValueChange={(next) => {
             const match = costTypeValues.find((value) => value === next);
             if (match) setCostType(match);
-            setReview(null);
+            resetReview();
           }}
           disabled={busy}
         />
@@ -297,7 +302,7 @@ export function FinancialBookingReview({
         disabled={busy}
         onChange={(rows) => {
           setBeneficiaries(rows);
-          setReview(null);
+          resetReview();
         }}
       />
       {transaction.amount < 0 ? (
@@ -308,7 +313,7 @@ export function FinancialBookingReview({
           value={role}
           onValueChange={(next) => {
             setRole(next === "reimbursement" ? "reimbursement" : "vendor");
-            setReview(null);
+            resetReview();
           }}
           disabled={busy}
         />
@@ -365,11 +370,7 @@ export function FinancialBookingReview({
                     ? "Link settlement"
                     : "Record Expense"}
             </Button>
-            <Button
-              variant="outline"
-              onClick={() => setReview(null)}
-              disabled={busy}
-            >
+            <Button variant="outline" onClick={resetReview} disabled={busy}>
               Back
             </Button>
           </Row>
@@ -383,21 +384,20 @@ export function FinancialBookingReview({
             (!purchase && !vendor && !identifiedVendor)
           }
           onClick={() => {
-            if (categoryId || purchase)
-              preview.mutate(
-                {
-                  transactionId: transaction.id,
-                  purchaseId: purchase?.id ?? null,
-                  vendorId: purchase ? null : (vendor?.id ?? null),
-                  spendingCategoryId: categoryId ?? null,
-                  purchaserId: null,
-                  economicRole: role,
-                  trade,
-                  costType,
-                  ...(beneficiaries === undefined ? {} : { beneficiaries }),
-                },
-                { onSuccess: setReview },
-              );
+            preview.mutate(
+              {
+                transactionId: transaction.id,
+                purchaseId: purchase?.id ?? null,
+                vendorId: purchase ? null : (vendor?.id ?? null),
+                spendingCategoryId: categoryId,
+                purchaserId: null,
+                economicRole: role,
+                trade,
+                costType,
+                ...(beneficiaries === undefined ? {} : { beneficiaries }),
+              },
+              { onSuccess: setReview },
+            );
           }}
         >
           {preview.isPending ? "Preparing…" : "Review Expense"}

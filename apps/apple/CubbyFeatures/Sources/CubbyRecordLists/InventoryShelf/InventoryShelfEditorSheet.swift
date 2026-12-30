@@ -648,11 +648,10 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
         }
 
         private func change(confirmedShared: Bool = false) -> EditInventoryShelfInputChange? {
-            if section.isCorrection {
+            switch section {
+            case .identity, .maker, .color, .size:
                 return correction(confirmedShared: confirmedShared).map(
                     EditInventoryShelfInputChange.correction)
-            }
-            switch section {
             case .notes:
                 guard cleanNotes.utf16.count <= 4000, cleanNotes != (current.care.notes ?? ""), dirty
                 else { return nil }
@@ -672,8 +671,6 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
             case .discard:
                 guard current.isPieceStock, draft.quantity > 0, draft.quantity <= quantity else { return nil }
                 return .discard(.init(quantity: draft.quantity))
-            case .identity, .maker, .color, .size:
-                return nil
             }
         }
 
@@ -730,14 +727,8 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
             guard section.canOpenEditor(for: current), !requiresReopen, !needsRefresh, !isSaving,
                 let change = change(confirmedShared: confirmedShared)
             else { return }
-            let previous = pending
-            let retryID = previous.flatMap {
-                $0.change == change && $0.version == current.version ? $0.requestId : nil
-            }
-            let input = EditInventoryShelfInput(
-                inventoryId: current.id, version: current.version,
-                requestId: retryID ?? UUID().uuidString, change: change
-            )
+            let input = EditInventoryShelfInput.retryable(
+                inventoryID: current.id, version: current.version, change: change, previous: pending)
             pending = input
             failure = nil
             do {
@@ -801,6 +792,21 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
                     appModel.handleInlineError(error, context: "Refresh inventory item")
                     ?? .from(message: error.userMessage)
             }
+        }
+    }
+
+    extension EditInventoryShelfInput {
+        static func retryable(
+            inventoryID: InventoryEntryCode, version: String, change: EditInventoryShelfInputChange,
+            previous: EditInventoryShelfInput?
+        ) -> EditInventoryShelfInput {
+            let retryID = previous.flatMap {
+                $0.inventoryId == inventoryID && $0.version == version && $0.change == change
+                    ? $0.requestId : nil
+            }
+            return EditInventoryShelfInput(
+                inventoryId: inventoryID, version: version,
+                requestId: retryID ?? UUID().uuidString, change: change)
         }
     }
 #endif

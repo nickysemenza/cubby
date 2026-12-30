@@ -100,11 +100,12 @@ async function readSyntheticRetailerEvidence() {
       order.price !== product.offers.price
     )
       throw new Error("Synthetic retailer pages disagree about the order");
+    const orderBytes = readFileSync(orderPage);
     const sourceChecksum = createHash("sha256")
-      .update(readFileSync(orderPage))
+      .update(orderBytes)
       .digest("hex");
     const evidenceChecksum = createHash("sha256")
-      .update(readFileSync(orderPage))
+      .update(orderBytes)
       .update(readFileSync(productPage))
       .digest("hex");
     return { order, product, orderUrl, sourceChecksum, evidenceChecksum };
@@ -121,7 +122,8 @@ async function readConvergenceFacts(
   const [products, inventory, expenses, attachments, purchases, settlements] =
     await Promise.all([
       pool.query<{ id: string; shortcode: string; deletedAt: Date | null }>(
-        `SELECT id, shortcode, "deletedAt" FROM "Product" WHERE shortcode = ANY($1::text[])`,
+        `SELECT id, shortcode, "deletedAt" FROM "Product" WHERE shortcode = ANY($1::text[])
+         ORDER BY shortcode, id`,
         [[photoProductId, purchaseProductId]],
       ),
       pool.query<{
@@ -130,13 +132,15 @@ async function readConvergenceFacts(
       }>(
         `SELECT "productId", jsonb_build_object('value', "amountValue", 'unit', "amountUnit") AS amount FROM "InventoryEntry"
        WHERE "productId" IN (SELECT id FROM "Product" WHERE shortcode = ANY($1::text[]))
-         AND "deletedAt" IS NULL`,
+         AND "deletedAt" IS NULL
+       ORDER BY "productId", "amountUnit", "amountValue", id`,
         [[photoProductId, purchaseProductId]],
       ),
       pool.query<{ productId: string; cost: string; purchaseId: string }>(
         `SELECT e."productId", (e."costMinor"::float8 / 100)::text AS cost, p.shortcode AS "purchaseId"
        FROM "Expense" e JOIN "Purchase" p ON p.id = e."purchaseId"
-       WHERE p."orderId" = $1 AND e."deletedAt" IS NULL`,
+       WHERE p."orderId" = $1 AND e."deletedAt" IS NULL
+       ORDER BY p.shortcode, e."productId", e."costMinor", e.id`,
         [orderId],
       ),
       pool.query<{
@@ -147,12 +151,14 @@ async function readConvergenceFacts(
         `SELECT i.shortcode AS "imageId", a."entityId", a.purpose
        FROM "EntityAttachment" a JOIN "Image" i ON i.id = a."imageId"
        WHERE a."entityId" IN (SELECT id FROM "Product" WHERE shortcode = ANY($1::text[]))
-         AND a."deletedAt" IS NULL`,
+         AND a."deletedAt" IS NULL
+       ORDER BY a."entityId", i.shortcode, a.purpose, a.id`,
         [[photoProductId, purchaseProductId]],
       ),
       pool.query<{ id: string; shortcode: string; statedTotal: string }>(
         `SELECT id, shortcode, "statedTotal"::text AS "statedTotal" FROM "Purchase"
-       WHERE "orderId" = $1 AND "deletedAt" IS NULL`,
+       WHERE "orderId" = $1 AND "deletedAt" IS NULL
+       ORDER BY shortcode, id`,
         [orderId],
       ),
       pool.query<{
@@ -176,7 +182,8 @@ async function readConvergenceFacts(
        FROM "FinancialTransaction" t
        JOIN "FinancialTransactionAllocation" a ON a."transactionId" = t.id
        JOIN "Purchase" p ON p.id = a."purchaseId"
-       WHERE p."orderId" = $1 AND t."deletedAt" IS NULL AND a."deletedAt" IS NULL`,
+       WHERE p."orderId" = $1 AND t."deletedAt" IS NULL AND a."deletedAt" IS NULL
+       ORDER BY t.shortcode, a."purchaseId", a.id`,
         [orderId],
       ),
     ]);
@@ -393,18 +400,12 @@ async function recordSyntheticStatement(
   pool: Pool,
   db: Database,
   kernel: KernelContext,
+  memberShortcode: string,
   userId: string,
 ): Promise<string> {
-  const member = await pool.query<{ shortcode: string }>(
-    `SELECT shortcode FROM "LedgerParty" WHERE "userId" = $1 AND kind = 'member' AND "deletedAt" IS NULL`,
-    [userId],
-  );
-  const memberId = member.rows[0]?.shortcode;
-  if (member.rows.length !== 1 || !memberId)
-    throw new Error("Synthetic member is unavailable for statement import");
   const account = await createFixtureWithContext(kernel, "financialAccount", {
     name: "Fixture Visa",
-    ledgerPartyId: memberId,
+    ledgerPartyId: memberShortcode,
     identity: { kind: "credit_card", network: "visa" },
     cardNumbers: [
       {
@@ -522,17 +523,9 @@ async function recordSyntheticStatement(
 async function importSyntheticPurchase(
   pool: Pool,
   kernel: KernelContext,
-  userId: string,
   photoProduct: { id: string; shortcode: string },
 ): Promise<{ id: string; shortcode: string }> {
   const evidence = await readSyntheticRetailerEvidence();
-  const member = await pool.query<{ id: string }>(
-    `SELECT id FROM "LedgerParty" WHERE "userId" = $1 AND kind = 'member' AND "deletedAt" IS NULL`,
-    [userId],
-  );
-  const memberId = member.rows[0]?.id;
-  if (member.rows.length !== 1 || !memberId)
-    throw new Error("Synthetic member is unavailable for purchase import");
   const callPurchase = makeMcpCaller(kernel);
   const prepareOperationId = "prepare:synthetic-wardrobe-order";
   const prepared = preparePurchaseImportOut.parse(
@@ -745,6 +738,8 @@ async function reimportInNewRunAndAssertNoOp(
   if (
     after.purchases.length !== 1 ||
     after.expenses.length !== 1 ||
+    JSON.stringify(before.products) !== JSON.stringify(after.products) ||
+    JSON.stringify(before.attachments) !== JSON.stringify(after.attachments) ||
     JSON.stringify(before.purchases) !== JSON.stringify(after.purchases) ||
     JSON.stringify(before.expenses) !== JSON.stringify(after.expenses) ||
     JSON.stringify(before.inventory) !== JSON.stringify(after.inventory) ||
@@ -1090,10 +1085,18 @@ export async function runWardrobeConvergenceScenario({
         amount: { value: 1, unit: "each" },
       }),
     );
+    const member = await pool.query<{ shortcode: string }>(
+      `SELECT shortcode FROM "LedgerParty" WHERE "userId" = $1 AND kind = 'member' AND "deletedAt" IS NULL`,
+      [userId],
+    );
+    const memberShortcode = member.rows[0]?.shortcode;
+    if (member.rows.length !== 1 || !memberShortcode)
+      throw new Error(
+        "Synthetic member is unavailable for wardrobe convergence",
+      );
     const purchaseProduct = await importSyntheticPurchase(
       pool,
       kernel,
-      userId,
       photoProduct,
     );
     const beforeStatement = await readConvergenceFacts(
@@ -1109,6 +1112,7 @@ export async function runWardrobeConvergenceScenario({
       pool,
       db,
       kernel,
+      memberShortcode,
       userId,
     );
     const afterStatement = await readConvergenceFacts(

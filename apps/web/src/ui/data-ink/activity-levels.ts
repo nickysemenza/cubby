@@ -23,7 +23,13 @@ export function activityLevels(
     from,
     to,
     maxLevel = 5,
-  }: { from?: string; to?: string; maxLevel?: number } = {},
+    fixedLevels = false,
+  }: {
+    from?: string;
+    to?: string;
+    maxLevel?: number;
+    fixedLevels?: boolean;
+  } = {},
 ): LeveledActivity[] {
   const byDate = new Map<string, number>();
   for (const day of days) {
@@ -33,11 +39,12 @@ export function activityLevels(
   }
   if (from && !byDate.has(from)) byDate.set(from, 0);
   if (to && !byDate.has(to)) byDate.set(to, 0);
-  const positives = [...byDate.values()]
-    .filter((count) => count > 0)
-    .sort((a, b) => a - b);
+  const positives = fixedLevels
+    ? []
+    : [...byDate.values()].filter((count) => count > 0).sort((a, b) => a - b);
   const levelOf = (count: number) => {
-    if (count <= 0 || positives.length === 0) return 0;
+    if (count <= 0) return 0;
+    if (fixedLevels) return Math.min(maxLevel, Math.round(count));
     // Lower bound: equal counts share a level.
     let lo = 0;
     let hi = positives.length;

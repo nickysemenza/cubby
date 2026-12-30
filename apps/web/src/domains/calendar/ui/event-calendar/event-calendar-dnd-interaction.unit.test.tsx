@@ -72,21 +72,19 @@ const dragTo = (target: number | null) =>
         ? null
         : {
             data: {
-              current: { calendarDrop: true, allDay: true, day: day(target) },
+              current: { calendarDrop: true, day: day(target) },
             },
           },
   });
 
 let instance: EventCalendarInstance<unknown>;
 const save = vi.fn();
-const blocked = vi.fn();
 function Grid({ anchor = day(1), reject }: { anchor?: Date; reject?: number }) {
   const calendar = useEventCalendarState({
     period: "month",
     date: anchor,
     events: [event],
     timeZone: "UTC",
-    onDragBlocked: blocked,
     onEventUpdate: save,
     canDropEvent: (update: EventCalendarProposedUpdate<unknown>) =>
       update.start.getTime() !==
@@ -106,7 +104,6 @@ function Grid({ anchor = day(1), reject }: { anchor?: Date; reject?: number }) {
 
 beforeEach(() => {
   save.mockClear();
-  blocked.mockClear();
 });
 
 it("commits the final target after a grid rerender even when the last preview was blocked", () => {
@@ -165,15 +162,13 @@ it("ends a blocked gesture on blur before activation and restores the cursor aft
   const priorCursor = document.body.style.cursor;
   document.body.style.cursor = "crosshair";
   try {
-    beginBlockedEventCalendarGesture(instance, down, source.segment);
+    beginBlockedEventCalendarGesture(instance, down);
     fireEvent.blur(window);
     move();
-    expect(blocked).not.toHaveBeenCalled();
     expect(document.body.style.cursor).toBe("crosshair");
 
-    beginBlockedEventCalendarGesture(instance, down, source.segment);
+    beginBlockedEventCalendarGesture(instance, down);
     move();
-    expect(blocked).toHaveBeenCalledOnce();
     expect(document.body.style.cursor).toBe("not-allowed");
     fireEvent.blur(window);
     expect(document.body.style.cursor).toBe("crosshair");

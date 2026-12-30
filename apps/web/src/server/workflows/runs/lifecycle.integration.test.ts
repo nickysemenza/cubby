@@ -21,7 +21,10 @@ import { account, user } from "~/server/db/auth.schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { run, runControlEvent, runStep } from "~/server/db/schema";
 import { WorkDeferredError } from "~/server/errors/work-errors";
-import { withTestRunExecution } from "~/server/testing/background-queue";
+import {
+  captureBackgroundQueue,
+  withTestRunExecution,
+} from "~/server/testing/background-queue";
 
 import { controlWorkflowRun, promoteMailDiscovery } from "./control";
 import {
@@ -220,6 +223,7 @@ describe("Run admission and lifecycle", () => {
       trigger: "manual",
       status: "running",
     });
+    const queue = captureBackgroundQueue();
     const launches = await Promise.all([
       launchWorkflowRun(ctx.db, {
         runId: id,
@@ -232,12 +236,25 @@ describe("Run admission and lifecycle", () => {
         automatic: true,
       }),
     ]);
-    expect(launches[0]?.instanceId).toBe(launches[1]?.instanceId);
+    expect(launches).toEqual([
+      { attempt: 1, instanceId: `run:${id}` },
+      { attempt: 1, instanceId: `run:${id}` },
+    ]);
+    expect(queue.messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "run_step",
+          runId: id,
+          purpose: "maintenance",
+        }),
+      ]),
+    );
     const [owner] = await getDb(ctx.db)
       .select()
       .from(run)
       .where(eq(run.id, id));
     if (!owner) throw new Error("Missing Run");
+    expect(owner.progress).toMatchObject({ attempt: 1 });
     await getDb(ctx.db)
       .insert(runStep)
       .values({

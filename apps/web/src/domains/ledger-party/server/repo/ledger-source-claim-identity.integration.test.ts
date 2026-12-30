@@ -102,6 +102,10 @@ describe("source claim identity round trip", () => {
   it("lets a provider-keyed claim change its reconciliation and its evidence", async () => {
     const { id, read } = await expenseWithProviderClaim();
 
+    const reviewedReconciliation = {
+      decision: "accept_target_amount" as const,
+      note: "Reviewed against the synthetic receipt",
+    };
     const reviewed = await updateExpense(
       ctx.db,
       id,
@@ -109,12 +113,7 @@ describe("source claim identity round trip", () => {
         cost: 12,
         sourceClaims: [
           ledgerSourceClaimInput.parse(
-            resend(read, {
-              reconciliation: {
-                decision: "accept_target_amount",
-                note: "Reviewed against the synthetic receipt",
-              },
-            }),
+            resend(read, { reconciliation: reviewedReconciliation }),
           ),
         ],
       },
@@ -137,10 +136,7 @@ describe("source claim identity round trip", () => {
           ledgerSourceClaimInput.parse(
             resend(read, {
               normalizedEvidence: { ...evidence, description: "Edited" },
-              reconciliation: {
-                decision: "accept_target_amount",
-                note: "Reviewed against the synthetic receipt",
-              },
+              reconciliation: reviewedReconciliation,
             }),
           ),
         ],
@@ -160,10 +156,7 @@ describe("source claim identity round trip", () => {
         sourceClaims: [
           claimOf({
             normalizedEvidence: { ...evidence, description: "Edited" },
-            reconciliation: {
-              decision: "accept_target_amount",
-              note: "Reviewed against the synthetic receipt",
-            },
+            reconciliation: reviewedReconciliation,
           }),
         ],
       },

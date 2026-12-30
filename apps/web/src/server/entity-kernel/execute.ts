@@ -29,7 +29,7 @@ import {
   findSearchHits,
 } from "~/server/generic/search/service/search.service";
 
-import type { EntityKernelContext } from "./adapter";
+import { bindEntityKernelContext, type EntityKernelContext } from "./adapter";
 import {
   type EntityCommand,
   type EntityMutationCommand,
@@ -109,46 +109,37 @@ const executeMerge = async (
       `entity.merge takes data: { keepId, mergeIds: [...] }. ${z.prettifyError(plan.error)}`,
     );
   const merged = await withMoneyLock(context.db, async (db) => {
-    const writeContext = {
-      ...context,
-      db,
-      services: {
-        ...context.services,
-        recipeCosting: context.services.recipeCosting.bindTo(db),
-      },
-    };
-    const survivor =
-      input.survivorValues && Object.keys(input.survivorValues).length > 0
-        ? plan.data
-        : null;
-    // Checked against the live candidates before the merge removes them.
+    const writeContext = bindEntityKernelContext(context, db);
+    const submitted = input.survivorValues;
     const survivorValues =
-      survivor && input.survivorValues
-        ? await checkSurvivorValues(
-            db,
-            {
-              entity: input.entity,
-              keepId: survivor.keepId,
-              mergeIds: survivor.mergeIds,
-              survivorValues: input.survivorValues,
-            },
-            async (entity, code) =>
-              (
-                await executeEntityAs(writeContext, "get", {
-                  entity,
-                  id: code,
-                  missing: "null",
-                })
-              ).item,
-          )
-        : null;
+      submitted && Object.keys(submitted).length > 0 ? submitted : null;
+    // Checked against the live candidates before the merge removes them.
+    if (survivorValues) {
+      await checkSurvivorValues(
+        db,
+        {
+          entity: input.entity,
+          keepId: plan.data.keepId,
+          mergeIds: plan.data.mergeIds,
+          survivorValues,
+        },
+        async (entity, code) =>
+          (
+            await executeEntityAs(writeContext, "get", {
+              entity,
+              id: code,
+              missing: "null",
+            })
+          ).item,
+      );
+    }
     const result = await operation.execute(writeContext, input.data);
     // After the merge, so a value taken from a merged-away candidate no
     // longer collides with that candidate's live unique key (Vendor names).
-    if (survivor && survivorValues) {
+    if (survivorValues) {
       // The kernel update parses `data` with the entity's update schema.
       await ENTITY_KERNEL_OPERATIONS[input.entity].update(writeContext, {
-        id: survivor.keepId,
+        id: plan.data.keepId,
         data: survivorValues,
       });
     }
@@ -156,11 +147,11 @@ const executeMerge = async (
       kind: "source",
       categories: [binding.entity],
     });
-    return survivor && survivorValues
+    return survivorValues
       ? {
           ...result,
           item:
-            (await operation.readKeeper(writeContext, survivor.keepId)) ??
+            (await operation.readKeeper(writeContext, plan.data.keepId)) ??
             result.item,
         }
       : result;

@@ -3,7 +3,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { recordEmojiInput } from "@cubby/schemas/emoji";
 import type { Entity } from "@cubby/schemas/entity";
 import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
-import { and, eq, getTableColumns, inArray, sql } from "drizzle-orm";
+import { and, getTableColumns, inArray, sql } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
@@ -37,6 +37,7 @@ export function repositoryRecordInput(entity: Entity, input: unknown) {
 /**
  * Write a record's emoji. Where Cubby may also fill it, the write is recorded
  * as the actor's Decision too, so the async fill job leaves it alone.
+ * Returns the parsed change so update callers can reuse it for auditing.
  */
 export async function writeRecordEmoji(
   db: Database,
@@ -45,11 +46,11 @@ export async function writeRecordEmoji(
   id: string,
   input: unknown,
   previous: string | null = null,
-) {
+): Promise<{ field: string; value: string | null } | null> {
   const field = entityKernelFacts[entity].recordEmojiField;
-  if (!field) return;
+  if (!field) return null;
   const data = z.record(z.string(), z.unknown()).parse(input);
-  if (!Object.hasOwn(data, field)) return;
+  if (!Object.hasOwn(data, field)) return null;
   const value = recordEmojiInput.parse(data[field]);
   const table = SHORTCODE_TABLE[entity];
   await unwrapDb(db).execute(
@@ -60,6 +61,7 @@ export async function writeRecordEmoji(
     await settleFieldEdits(db, actor, plan, id, {
       [field]: { from: previous, to: value },
     });
+  return { field, value };
 }
 
 /**
@@ -98,13 +100,10 @@ export async function withRecordEmoji<Row>(
   // it by shortcode cost every such page a round trip.
   const carried = z.object({ [field]: z.string().nullable() });
   if (rows.every((row) => carried.safeParse(row).success)) return [...rows];
-  const byCode = await recordEmojiByCode(
-    db,
-    entity,
-    rows.map((row) => identity.parse(row).id),
-  );
-  return rows.map((row) => {
-    const emoji = byCode.get(identity.parse(row).id) ?? null;
+  const codes = rows.map((row) => identity.parse(row).id);
+  const byCode = await recordEmojiByCode(db, entity, codes);
+  return rows.map((row, index) => {
+    const emoji = byCode.get(codes[index]!) ?? null;
     return Object.assign({}, row, {
       [field]: emoji,
     });
@@ -123,15 +122,7 @@ export async function recordEmojiBeforeUpdate(
     !Object.hasOwn(z.record(z.string(), z.unknown()).parse(input), field)
   )
     return undefined;
-  const table = SHORTCODE_TABLE[entity];
-  const columns: Record<string, PgColumn> = getTableColumns(table);
-  const column = columns[field];
-  if (!column) throw new Error(`Missing declared emoji column for ${entity}`);
-  const rows = await unwrapDb(db)
-    .select({ value: sql<string | null>`${column}` })
-    .from(table)
-    .where(and(eq(table.shortcode, code), notDeleted(table)));
-  return rows[0]?.value;
+  return (await recordEmojiByCode(db, entity, [code])).get(code);
 }
 export async function auditRecordEmoji(
   db: Database,
@@ -139,19 +130,15 @@ export async function auditRecordEmoji(
   entity: keyof typeof SHORTCODE_TABLE,
   id: string,
   previous: string | null | undefined,
-  input: unknown,
+  written: { field: string; value: string | null } | null,
 ) {
-  const field = entityKernelFacts[entity].recordEmojiField;
-  if (!field || previous === undefined) return;
-  const value = recordEmojiInput.parse(
-    z.record(z.string(), z.unknown()).parse(input)[field],
-  );
-  if (value !== previous)
+  if (!written || previous === undefined) return;
+  if (written.value !== previous)
     await logAuditEntry(db, actor, {
       entityKind: auditEntitySchema.parse(entity),
       entityId: id,
       action: "update",
-      changes: { [field]: { from: previous, to: value } },
+      changes: { [written.field]: { from: previous, to: written.value } },
     });
 }
 
@@ -163,22 +150,18 @@ export async function normalizeSavedRecordEmoji(
   input: unknown,
 ) {
   const data = z.record(z.string(), z.unknown()).parse(input);
-  const presentation = entityKernelFacts[entity];
-  const field = presentation.recordEmojiField;
-  if (!field) return normalizeRecordEmoji(entity, data);
-  if (
-    Object.hasOwn(data, field) &&
-    !recordEmojiInput.safeParse(data[field]).success
-  ) {
-    const previous = await recordEmojiBeforeUpdate(db, entity, code, {
-      [field]: data[field],
-    });
-    if (previous === data[field])
-      return Object.fromEntries(
-        Object.entries(data).filter(([key]) => key !== field),
-      );
+  const field = entityKernelFacts[entity].recordEmojiField;
+  if (!field || !Object.hasOwn(data, field)) return data;
+  const value = recordEmojiInput.safeParse(data[field]);
+  if (value.success) return { ...data, [field]: value.data };
+  const previous = await recordEmojiBeforeUpdate(db, entity, code, {
+    [field]: data[field],
+  });
+  if (previous === data[field]) {
+    delete data[field];
+    return data;
   }
-  return normalizeRecordEmoji(entity, data);
+  throw value.error;
 }
 
 /** Batched internal references also carry their record mark on search surfaces. */
@@ -189,9 +172,14 @@ export async function loadRecordEmojiReferences(
     entityId: string;
   }[],
 ): Promise<Map<string, string | null>> {
-  const kinds = [...new Set(refs.map((ref) => ref.entityKind))];
+  const idsByKind = new Map<keyof typeof SHORTCODE_TABLE, string[]>();
+  for (const { entityKind, entityId } of refs) {
+    const ids = idsByKind.get(entityKind);
+    if (ids) ids.push(entityId);
+    else idsByKind.set(entityKind, [entityId]);
+  }
   const values = await Promise.all(
-    kinds.map(async (entity) => {
+    [...idsByKind].map(async ([entity, ids]) => {
       const field = entityKernelFacts[entity].recordEmojiField;
       if (!field) return [];
       const table = SHORTCODE_TABLE[entity];
@@ -199,9 +187,6 @@ export async function loadRecordEmojiReferences(
       const column = columns[field];
       if (!column)
         throw new Error(`Missing declared emoji column for ${entity}`);
-      const ids = refs
-        .filter((ref) => ref.entityKind === entity)
-        .map((ref) => ref.entityId);
       const rows = await unwrapDb(db)
         .select({
           id: sql<string>`${table.id}::text`,

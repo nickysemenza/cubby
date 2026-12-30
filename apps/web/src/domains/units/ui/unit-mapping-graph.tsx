@@ -10,6 +10,8 @@ import {
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 
+import { isNutrientUnitMapping } from "./unit-mapping-nutrients";
+
 const KIND_COLOR = {
   weight: "var(--chart-1)",
   volume: "var(--chart-2)",
@@ -37,24 +39,6 @@ const unitLabel = (unit: string): string => {
   return short || unit;
 };
 
-// USDA nutrition synthesis emits a per-nutrient edge (100 g = N g protein, mg
-// zinc, ug folate…). Those explode the node count and aren't relevant to
-// convertibility, so drop them. They always take the shape "<mass-prefix>
-// <nutrient name>", which clean cooking units (g, cup, each, large, $, kcal)
-// never do — so a mass prefix followed by a descriptor word is the tell.
-const NUTRIENT_UNIT_RE = /^(g|mg|ug|µg|mcg|iu|kj)\s+\S/i;
-const isDisplayUnit = (unit: string): boolean => !NUTRIENT_UNIT_RE.test(unit);
-
-/**
- * A mapping worth showing to the user: both endpoints are real units, not USDA
- * per-nutrient edges. Unlike a core-4 filter this keeps bridge conversions
- * between two count/other units (e.g. `1 each = 1 large`) — which matter, since
- * they connect an islanded unit into the rest of the graph. Shared by the
- * graph and the workbench's "Current conversions" table so they never disagree.
- */
-const isDisplayMapping = (m: UnitMapping): boolean =>
-  isDisplayUnit(m.a.unit) && isDisplayUnit(m.b.unit);
-
 const amountKind = (unit: string): string => unitKindOrNull(unit) ?? "other";
 
 export function UnitMappingGraph({
@@ -80,7 +64,7 @@ export function UnitMappingGraph({
       }
     };
     for (const m of mappings) {
-      if (!includeNutrients && !isDisplayMapping(m)) continue;
+      if (!includeNutrients && isNutrientUnitMapping(m)) continue;
       ensure(m.a.unit);
       ensure(m.b.unit);
       linkArr.push({ source: m.a.unit, target: m.b.unit });

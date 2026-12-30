@@ -117,7 +117,6 @@ function dedupeEvents(rawEvents: TraceEvent[]): TraceEvent[] {
     if (event.source === "audit" && event.kind !== "creation") {
       const keys = Object.keys(event.changes);
       const isMarker =
-        keys.length > 0 &&
         keys.every((key) => RECEIPT_MARKERS.has(key)) &&
         keys.some(
           (key) =>

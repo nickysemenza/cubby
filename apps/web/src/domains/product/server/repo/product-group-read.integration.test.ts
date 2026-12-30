@@ -37,12 +37,10 @@ import { readProductCatalog } from "./catalog-tables";
 import { inputsHashSql } from "./product-groups";
 
 function measureQueries<T>(fn: () => Promise<T>) {
-  let queryCount = 0;
   return withDatabaseOperationMetrics(async (metrics) => {
     const value = await fn();
-    queryCount = metrics.queryCount;
-    return value;
-  }).then((value) => ({ value, queryCount }));
+    return { value, queryCount: metrics.queryCount };
+  });
 }
 
 function collectPlanNodes(
@@ -594,9 +592,7 @@ describe("product.group multi-id read and Vendor key lookup", () => {
     // 3) Verify EXPLAIN plan looks up Vendor by primary key (never Seq Scan on "Vendor").
     const explainRes = await getDb(ctx.db).execute<Record<string, unknown>>(sql`
       EXPLAIN (FORMAT JSON)
-      SELECT own.id, own.shortcode, own.name, own.size, own.color,
-        own."brandId",
-        coalesce(held.facts, '{}'::jsonb) AS facts,
+      SELECT own.id, own.shortcode, own."brandId",
         CASE WHEN brand.id IS NOT NULL THEN held."groupKey" ELSE NULL END AS "groupKey"
       FROM "Product" own
       LEFT JOIN "ProductCatalogEntry" held ON held."productId" = own.id

@@ -114,8 +114,43 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHROME_INPUTS: &chrome-inputs >-
+            .github/workflows/deploy.yaml
+            .github/scripts/chrome-release-checkpoints.sh
+            apps/chrome/manifest.json
+            apps/chrome/package.json
+            apps/chrome/scripts/
+            apps/chrome/src/
+            crates/cubby-capture/
+            packages/wasm/package.json
+            packages/schemas/src/browser-evidence.ts
+            packages/schemas/src/identifier-fields.ts
+            packages/design-tokens/orchard.css
+            packages/schemas/src/values/browser-domains.ts
+            packages/schemas/src/values/browser-capture.ts
+            packages/schemas/src/values/browser-order.ts
+            packages/schemas/src/values/repository.ts
+            packages/schemas/src/values/safe-page-url.ts
+            packages/schemas/src/values/sha256.ts
+            packages/schemas/src/values/apple-client-version.ts
+            packages/design-tokens/brand.css
+            Cargo.lock
+            Cargo.toml
+            crates/cubby-media/
+            packages/schemas/src/values/browser-bridge.ts
+            packages/schemas/src/values/receipt-digest.ts
+            pnpm-lock.yaml
+            rust-toolchain.toml
+            tools/wasm.ts
+            tools/rust-fingerprint.ts
+            tools/lib/tree-digest.ts
+          UPDATER_INPUTS: &updater-inputs >-
+            apps/chrome/updater/CubbyCaptureUpdater.swift
+            apps/chrome/updater/build.sh
         run: |
           set -euo pipefail
+          read -r -a chrome_inputs <<< "$CHROME_INPUTS"
+          read -r -a updater_inputs <<< "$UPDATER_INPUTS"
           current="$(git ls-remote origin refs/heads/main | cut -f1)"
           if [[ "$current" != "$GITHUB_SHA" ]]; then
             echo "build_updater=false" >> "$GITHUB_OUTPUT"
@@ -124,67 +159,28 @@ jobs:
             exit 0
           fi
 
-          http_code="$(curl -sS -o /tmp/release-meta.json -w '%{http_code}' \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/chrome-latest")"
-          if [[ "$http_code" == "404" ]]; then
-            echo "build_updater=true" >> "$GITHUB_OUTPUT"
-            echo "check_chrome=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          elif [[ "$http_code" != "200" ]]; then
-            echo "::error::Failed to query chrome-latest release (HTTP ${http_code})"
-            exit 1
+          source .github/scripts/chrome-release-checkpoints.sh
+          release="$(read_chrome_release)"
+          has_bin=false
+          if chrome_release_has_asset "$release" cubby-capture-updater; then
+            has_bin=true
           fi
+          prev_updater_commit="$(chrome_updater_checkpoint "$release")"
 
-          has_bin="$(jq '[.assets[] | select(.name == "cubby-capture-updater")] | length' /tmp/release-meta.json)"
-          prev_updater_commit=""
-          if [[ "$has_bin" != "0" ]]; then
-            has_commit="$(jq '[.assets[] | select(.name == "updater-commit.txt")] | length' /tmp/release-meta.json)"
-            if [[ "$has_commit" != "0" ]]; then
-              gh release download chrome-latest --pattern updater-commit.txt --output /tmp/updater-commit.txt
-              prev_updater_commit="$(tr -d '[:space:]' < /tmp/updater-commit.txt)"
-            fi
-          fi
-
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" || "$has_bin" == "0" || -z "$prev_updater_commit" ]]; then
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" || "$has_bin" == false || -z "$prev_updater_commit" ]]; then
             build_updater="true"
-          elif git cat-file -e "${prev_updater_commit}^{commit}" 2>/dev/null && git diff --quiet "$prev_updater_commit" "$GITHUB_SHA" -- \
-            apps/chrome/updater/CubbyCaptureUpdater.swift \
-            apps/chrome/updater/build.sh; then
+          elif git cat-file -e "${prev_updater_commit}^{commit}" 2>/dev/null && git diff --quiet "$prev_updater_commit" "$GITHUB_SHA" -- "${updater_inputs[@]}"; then
             build_updater="false"
           else
             build_updater="true"
           fi
 
-          prev_commit=""
-          has_latest="$(jq '[.assets[] | select(.name == "latest.json")] | length' /tmp/release-meta.json)"
-          if [[ "$has_latest" != "0" ]]; then
-            gh release download chrome-latest --pattern latest.json --output /tmp/prev-latest.json
-            prev_commit="$(jq -r '.commit // ""' /tmp/prev-latest.json)"
-          fi
+          checkpoint="$(chrome_extension_checkpoint "$release")"
+          prev_commit="$(jq -r '.commit // ""' <<< "$checkpoint")"
 
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" || "$has_bin" == "0" || -z "$prev_commit" ]]; then
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" || "$has_bin" == false || -z "$prev_commit" ]]; then
             check_chrome="true"
-          elif git cat-file -e "${prev_commit}^{commit}" 2>/dev/null && git diff --quiet "$prev_commit" "$GITHUB_SHA" -- \
-            .github/workflows/deploy.yaml \
-            apps/chrome/manifest.json \
-            apps/chrome/package.json \
-            apps/chrome/scripts/ \
-            apps/chrome/src/ \
-            crates/cubby-capture/ \
-            packages/wasm/package.json \
-            packages/schemas/src/browser-evidence.ts \
-            packages/schemas/src/identifier-fields.ts \
-            packages/design-tokens/orchard.css \
-            packages/schemas/src/values/browser-domains.ts \
-            packages/schemas/src/values/browser-capture.ts \
-            packages/schemas/src/values/browser-order.ts \
-            packages/schemas/src/values/repository.ts \
-            packages/schemas/src/values/safe-page-url.ts \
-            packages/schemas/src/values/sha256.ts \
-            packages/schemas/src/values/apple-client-version.ts \
-            packages/design-tokens/brand.css; then
+          elif git cat-file -e "${prev_commit}^{commit}" 2>/dev/null && git diff --quiet "$prev_commit" "$GITHUB_SHA" -- "${chrome_inputs[@]}"; then
             check_chrome="false"
           else
             check_chrome="true"
@@ -215,37 +211,25 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPDATER_INPUTS: *updater-inputs
         run: |
+          set -euo pipefail
+          read -r -a updater_inputs <<< "$UPDATER_INPUTS"
           current="$(git ls-remote origin refs/heads/main | cut -f1)"
           if [[ "$current" != "$GITHUB_SHA" ]]; then
             echo "build=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          http_code="$(curl -sS -o /tmp/release-meta.json -w '%{http_code}' \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/chrome-latest")"
-          prev_updater_commit=""
-          if [[ "$http_code" == "200" ]]; then
-            has_bin="$(jq '[.assets[] | select(.name == "cubby-capture-updater")] | length' /tmp/release-meta.json)"
-            if [[ "$has_bin" != "0" ]]; then
-              has_commit="$(jq '[.assets[] | select(.name == "updater-commit.txt")] | length' /tmp/release-meta.json)"
-              if [[ "$has_commit" != "0" ]]; then
-                gh release download chrome-latest --pattern updater-commit.txt --output /tmp/updater-commit.txt
-                prev_updater_commit="$(tr -d '[:space:]' < /tmp/updater-commit.txt)"
-              fi
-            fi
-          elif [[ "$http_code" != "404" ]]; then
-            echo "::error::Failed to query chrome-latest release (HTTP ${http_code})"
-            exit 1
-          fi
+          source .github/scripts/chrome-release-checkpoints.sh
+          release="$(read_chrome_release)"
+          prev_updater_commit="$(chrome_updater_checkpoint "$release")"
 
           if [[ "${{ github.event_name }}" == "workflow_dispatch" || -z "$prev_updater_commit" ]]; then
             echo "build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git cat-file -e "${prev_updater_commit}^{commit}" 2>/dev/null && git diff --quiet "$prev_updater_commit" "$GITHUB_SHA" -- apps/chrome/updater/CubbyCaptureUpdater.swift apps/chrome/updater/build.sh; then
+          if git cat-file -e "${prev_updater_commit}^{commit}" 2>/dev/null && git diff --quiet "$prev_updater_commit" "$GITHUB_SHA" -- "${updater_inputs[@]}"; then
             echo "build=false" >> "$GITHUB_OUTPUT"
           else
             echo "build=true" >> "$GITHUB_OUTPUT"
@@ -313,7 +297,10 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHROME_INPUTS: *chrome-inputs
         run: |
+          set -euo pipefail
+          read -r -a chrome_inputs <<< "$CHROME_INPUTS"
           current="$(git ls-remote origin refs/heads/main | cut -f1)"
           if [[ "$current" != "$GITHUB_SHA" ]]; then
             echo "publish=false" >> "$GITHUB_OUTPUT"
@@ -321,21 +308,9 @@ jobs:
             exit 0
           fi
 
-          http_code="$(curl -sS -o /tmp/release-meta.json -w '%{http_code}' \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/chrome-latest")"
-          if [[ "$http_code" == "404" ]]; then
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::chrome-latest release does not have cubby-capture-updater yet; skipping extension publish."
-            exit 0
-          elif [[ "$http_code" != "200" ]]; then
-            echo "::error::Failed to query chrome-latest release (HTTP ${http_code})"
-            exit 1
-          fi
-
-          has_bin="$(jq '[.assets[] | select(.name == "cubby-capture-updater")] | length' /tmp/release-meta.json)"
-          if [[ "$has_bin" == "0" ]]; then
+          source .github/scripts/chrome-release-checkpoints.sh
+          release="$(read_chrome_release)"
+          if ! chrome_release_has_asset "$release" cubby-capture-updater; then
             echo "publish=false" >> "$GITHUB_OUTPUT"
             echo "::notice::No cubby-capture-updater binary on chrome-latest yet; skipping extension publish."
             exit 0
@@ -343,11 +318,10 @@ jobs:
 
           prev_commit=""
           prev_build=0
-          has_latest="$(jq '[.assets[] | select(.name == "latest.json")] | length' /tmp/release-meta.json)"
-          if [[ "$has_latest" != "0" ]]; then
-            gh release download chrome-latest --pattern latest.json --output /tmp/prev-latest.json
-            prev_commit="$(jq -r '.commit // ""' /tmp/prev-latest.json)"
-            prev_ver="$(jq -r '.version // ""' /tmp/prev-latest.json)"
+          if chrome_release_has_asset "$release" latest.json; then
+            checkpoint="$(chrome_extension_checkpoint "$release")"
+            prev_commit="$(jq -r '.commit // ""' <<< "$checkpoint")"
+            prev_ver="$(jq -r '.version // ""' <<< "$checkpoint")"
             if [[ ! "$prev_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.([0-9]+)$ ]]; then
               echo "::error::Invalid previous release version: $prev_ver"
               exit 1
@@ -357,25 +331,7 @@ jobs:
 
           changed="true"
           if [[ "${{ github.event_name }}" != "workflow_dispatch" && -n "$prev_commit" ]] && git cat-file -e "${prev_commit}^{commit}" 2>/dev/null; then
-            if git diff --quiet "$prev_commit" "$GITHUB_SHA" -- \
-              .github/workflows/deploy.yaml \
-              apps/chrome/manifest.json \
-              apps/chrome/package.json \
-              apps/chrome/scripts/ \
-              apps/chrome/src/ \
-              crates/cubby-capture/ \
-              packages/wasm/package.json \
-              packages/schemas/src/browser-evidence.ts \
-              packages/schemas/src/identifier-fields.ts \
-              packages/design-tokens/orchard.css \
-              packages/schemas/src/values/browser-domains.ts \
-              packages/schemas/src/values/browser-capture.ts \
-              packages/schemas/src/values/browser-order.ts \
-              packages/schemas/src/values/repository.ts \
-              packages/schemas/src/values/safe-page-url.ts \
-              packages/schemas/src/values/sha256.ts \
-              packages/schemas/src/values/apple-client-version.ts \
-              packages/design-tokens/brand.css; then
+            if git diff --quiet "$prev_commit" "$GITHUB_SHA" -- "${chrome_inputs[@]}"; then
               changed="false"
             fi
           fi
@@ -386,12 +342,9 @@ jobs:
             exit 0
           fi
 
-          base_ver="$(node -e '
-            const fs = require("node:fs");
-            const src = fs.readFileSync("packages/schemas/src/values/apple-client-version.ts", "utf8");
-            const m = /APPLE_MARKETING_VERSION\s*=\s*"([^"]+)"/.exec(src);
-            if (!m) process.exit(1);
-            process.stdout.write(m[1]);
+          base_ver="$(node --input-type=module -e '
+            import { APPLE_MARKETING_VERSION } from "./packages/schemas/src/values/apple-client-version.ts";
+            process.stdout.write(APPLE_MARKETING_VERSION);
           ')"
           # A restored chrome-latest can be older than the release already on disk.
           # Use the Deploy sequence as a floor and keep reruns increasing.

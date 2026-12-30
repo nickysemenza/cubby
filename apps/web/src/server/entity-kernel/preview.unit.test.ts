@@ -278,115 +278,146 @@ describe("previewEntity field suggestions", () => {
     }
   });
 
-  it("autofills only unresolved inherited targets and reviews explicit None in a provided batch", async () => {
-    const fieldResolutions = {
-      projectId: {
-        mode: "none" as const,
-        storedValue: null,
-        value: null,
-        fallbackValue: "PRJ-PARENT",
-        source: "Task override",
-        sourceEntity: null,
-        matchesFallback: false,
-        canReset: true,
-      },
-      trade: {
-        mode: "inherit" as const,
-        storedValue: null,
-        value: null,
-        fallbackValue: null,
-        source: "No trade source",
-        sourceEntity: null,
-        matchesFallback: true,
-        canReset: false,
-      },
-    };
-    mocks.resolveTask.mockImplementation(async (_db, draft) => {
-      return draft.trade
-        ? {
-            ...fieldResolutions,
-            trade: {
-              ...fieldResolutions.trade,
-              mode: "explicit" as const,
-              storedValue: draft.trade,
-              value: draft.trade,
-              source: "Task override",
-            },
-          }
-        : fieldResolutions;
-    });
-    mocks.suggestFields.mockImplementation(async (_db, _runId, input) => {
-      expect(input.basis).toMatchObject({
-        parentTaskId: null,
-        projectId: null,
-        projectMode: "explicit",
-        trade: null,
-      });
-      expect(input.basis.__resolutionContext).toBeUndefined();
-      const suggestions: FieldSuggestionsOut["suggestions"] =
-        input.basisMode === "suggested"
+  it.each([false, true])(
+    "settles the inferred suggestion before returning (provided batch fails: %s)",
+    async (providedFails) => {
+      const suggestedStarted = Promise.withResolvers<void>();
+      const releaseSuggested = Promise.withResolvers<void>();
+      const fieldResolutions = {
+        projectId: {
+          mode: "none" as const,
+          storedValue: null,
+          value: null,
+          fallbackValue: "PRJ-PARENT",
+          source: "Task override",
+          sourceEntity: null,
+          matchesFallback: false,
+          canReset: true,
+        },
+        trade: {
+          mode: "inherit" as const,
+          storedValue: null,
+          value: null,
+          fallbackValue: null,
+          source: "No trade source",
+          sourceEntity: null,
+          matchesFallback: true,
+          canReset: false,
+        },
+      };
+      mocks.resolveTask.mockImplementation(async (_db, draft) => {
+        return draft.trade
           ? {
+              ...fieldResolutions,
               trade: {
-                value: "electrical",
-                label: "Electrical",
-                detail: null,
-                confidence: "high" as const,
-                probability: 0.95,
-                reasoning: "Panel work",
-                alternatives: [],
-                operation: "set" as const,
-                removals: [],
+                ...fieldResolutions.trade,
+                mode: "explicit" as const,
+                storedValue: draft.trade,
+                value: draft.trade,
+                source: "Task override",
               },
             }
-          : {
-              projectId: {
-                value: "PRJ-OTHER",
-                label: "Other project",
-                detail: null,
-                confidence: "high" as const,
-                probability: 0.95,
-                reasoning: "Possible alternative",
-                alternatives: [],
-                operation: "set" as const,
-                removals: [],
-              },
-            };
-      return { suggestions };
-    });
+          : fieldResolutions;
+      });
+      const capturedBases: Record<string, unknown>[] = [];
+      mocks.suggestFields.mockImplementation(async (_db, _runId, input) => {
+        capturedBases.push(input.basis);
+        if (input.basisMode === "suggested") {
+          suggestedStarted.resolve();
+          await releaseSuggested.promise;
+        } else if (providedFails) {
+          throw new Error("synthetic provider failure");
+        }
+        const suggestions: FieldSuggestionsOut["suggestions"] =
+          input.basisMode === "suggested"
+            ? {
+                trade: {
+                  value: "electrical",
+                  label: "Electrical",
+                  detail: null,
+                  confidence: "high" as const,
+                  probability: 0.95,
+                  reasoning: "Panel work",
+                  alternatives: [],
+                  operation: "set" as const,
+                  removals: [],
+                },
+              }
+            : {
+                projectId: {
+                  value: "PRJ-OTHER",
+                  label: "Other project",
+                  detail: null,
+                  confidence: "high" as const,
+                  probability: 0.95,
+                  reasoning: "Possible alternative",
+                  alternatives: [],
+                  operation: "set" as const,
+                  removals: [],
+                },
+              };
+        return { suggestions };
+      });
 
-    const result = await previewEntity(
-      kernelContext,
-      {
-        entity: "task",
-        data: {
-          name: "Replace electrical panel",
+      const pendingResult = previewEntity(
+        kernelContext,
+        {
+          entity: "task",
+          data: {
+            name: "Replace electrical panel",
+            projectId: null,
+            projectMode: "explicit",
+          },
+          context: { targets: ["projectId", "trade"] },
+        },
+        { ...ports, applyPolicy: () => "auto" },
+      );
+      await suggestedStarted.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      releaseSuggested.resolve();
+      const result = await pendingResult;
+
+      expect(mocks.suggestFields).toHaveBeenCalledTimes(2);
+      expect(capturedBases).toHaveLength(2);
+      for (const basis of capturedBases) {
+        expect(basis).toMatchObject({
+          parentTaskId: null,
           projectId: null,
           projectMode: "explicit",
-        },
-        context: { targets: ["projectId", "trade"] },
-      },
-      { ...ports, applyPolicy: () => "auto" },
-    );
-
-    expect(mocks.suggestFields).toHaveBeenCalledTimes(2);
-    expect(mocks.suggestFields.mock.calls.map(([, , input]) => input)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          basisMode: "suggested",
-          targets: ["trade"],
-        }),
-        expect.objectContaining({
-          basisMode: "provided",
-          targets: ["projectId"],
-        }),
-      ]),
-    );
-    expect(result.proposed.trade).toBe("electrical");
-    expect(result.proposed.projectId).toBeNull();
-    expect(result.suggestions.trade?.applied).toBe(true);
-    expect(result.suggestions.projectId?.applied).toBe(false);
-    expect(result.canCommit).toBe(true);
-  });
+          trade: null,
+        });
+        expect(basis.__resolutionContext).toBeUndefined();
+      }
+      expect(
+        mocks.suggestFields.mock.calls.map(([, , input]) => input),
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            basisMode: "suggested",
+            targets: ["trade"],
+          }),
+          expect.objectContaining({
+            basisMode: "provided",
+            targets: ["projectId"],
+          }),
+        ]),
+      );
+      expect(result.proposed.trade).toBe("electrical");
+      expect(result.proposed.projectId).toBeNull();
+      expect(result.suggestions.trade?.applied).toBe(true);
+      expect(
+        providedFails
+          ? result.suggestions.projectId
+          : result.suggestions.projectId?.applied,
+      ).toBe(providedFails ? undefined : false);
+      expect(
+        result.warnings.includes(
+          "Suggestions were unavailable: synthetic provider failure",
+        ),
+      ).toBe(providedFails);
+      expect(result.canCommit).toBe(true);
+    },
+  );
 
   it("cannot commit a task preview with no effective trade", async () => {
     mocks.resolveTask.mockResolvedValue({
@@ -467,5 +498,63 @@ describe("previewEntity field suggestions", () => {
     });
     expect(result.suggestions.tags?.applied).toBe(false);
     expect(result.proposed.tags).not.toBe("jacquemus");
+
+    // Directly exercise preview's `operation !== "remove"` auto-apply guard on
+    // an eligible auto field with paired set/remove suggestions.
+    mocks.resolveTask.mockResolvedValue({
+      trade: {
+        mode: "inherit",
+        storedValue: null,
+        value: null,
+        fallbackValue: null,
+        source: "No trade source",
+        sourceEntity: null,
+        matchesFallback: true,
+        canReset: false,
+      },
+    });
+    const baseTradeSuggestion = {
+      value: "electrical",
+      label: "Electrical",
+      detail: null,
+      confidence: "high" as const,
+      probability: 0.99,
+      reasoning: "Panel work",
+      alternatives: [],
+      removals: [],
+    };
+    mocks.suggestFields.mockResolvedValueOnce({
+      suggestions: {
+        trade: { ...baseTradeSuggestion, operation: "set" as const },
+      },
+    });
+    const autoSet = await previewEntity(
+      kernelContext,
+      {
+        entity: "task",
+        data: { name: "Replace electrical panel" },
+        context: { targets: ["trade"] },
+      },
+      { ...ports, applyPolicy: () => "auto" },
+    );
+    expect(autoSet.suggestions.trade?.applied).toBe(true);
+    expect(autoSet.proposed.trade).toBe("electrical");
+
+    mocks.suggestFields.mockResolvedValueOnce({
+      suggestions: {
+        trade: { ...baseTradeSuggestion, operation: "remove" as const },
+      },
+    });
+    const autoRemove = await previewEntity(
+      kernelContext,
+      {
+        entity: "task",
+        data: { name: "Replace electrical panel" },
+        context: { targets: ["trade"] },
+      },
+      { ...ports, applyPolicy: () => "auto" },
+    );
+    expect(autoRemove.suggestions.trade?.applied).toBe(false);
+    expect(autoRemove.proposed.trade).toBeNull();
   });
 });

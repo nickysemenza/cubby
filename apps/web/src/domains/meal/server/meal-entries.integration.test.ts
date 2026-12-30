@@ -1,4 +1,4 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { mealFoodEntryId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
 import { and, eq, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -146,8 +146,11 @@ describe("diary entries over MCP", () => {
       .from(mealFoodEntry)
       .where(isNull(mealFoodEntry.deletedAt));
   const stored = async (id: string) => {
-    const rows = await getDb(ctx.db).select().from(mealFoodEntry);
-    return rows.find((row) => row.id === id)!;
+    const [row] = await getDb(ctx.db)
+      .select()
+      .from(mealFoodEntry)
+      .where(eq(mealFoodEntry.id, mealFoodEntryId.parse(id)));
+    return row!;
   };
   const day = async (partyId: string, date = DAY) =>
     dailyOut.parse(

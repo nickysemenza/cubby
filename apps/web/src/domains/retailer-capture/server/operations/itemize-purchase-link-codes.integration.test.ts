@@ -1,15 +1,12 @@
 import { type ProductId } from "@cubby/schemas/identifiers";
-import {
-  linkProductsInput,
-  type LinkProductsResult,
-} from "@cubby/schemas/repair-writes";
+import { linkProductsInput } from "@cubby/schemas/repair-writes";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { browserProductEvidence } from "~/server/db/browser-companion-schema";
-import { entityExternalId, product } from "~/server/db/schema";
+import { entityExternalId, expense, product } from "~/server/db/schema";
 
 import {
   HOST,
@@ -32,15 +29,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       itemized,
       stocked,
       reasons,
+      linked,
       newMug,
       mugRow,
       readAgain,
     } = productLinkFixture(ctx);
-
-    const linked = ({ lines: [line] }: LinkProductsResult) => {
-      if (line?.status !== "applied") throw new Error(JSON.stringify(line));
-      return line;
-    };
 
     /** Another saved listing, which shows where the store's addresses have
      * their code. */
@@ -288,32 +281,24 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     );
 
     it.each([
-      ["a variant", "/items/MUG-1?variant=11", "", "", "needs_member"],
-      ["another code", "/items/MUG-1?sku=MUG-2", "", "", "needs_member"],
+      ["a variant", "/items/MUG-1?variant=11", "", ""],
+      ["another code", "/items/MUG-1?sku=MUG-2", "", ""],
       [
         "a region only another Product has",
         "/items/MUG-1?region_country=US",
         "?region_country=US",
         "",
-        "needs_member",
       ],
       [
         "another region",
         "/items/MUG-1?region_country=US",
         "?region_country=CA",
         "",
-        "needs_member",
       ],
-      [
-        "no code, which the page prints",
-        "/items/pine-mug",
-        "",
-        "SKU MUG-1",
-        "needs_member",
-      ],
+      ["no code, which the page prints", "/items/pine-mug", "", "SKU MUG-1"],
     ])(
       "settles a repeat purchase whose address has %s",
-      async (_, path, query, cell, expected) => {
+      async (_, path, query, cell) => {
         const name = "Acme Farm Pine Mug";
         const { home, code, link } = await itemized(
           [name],
@@ -330,7 +315,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const choices = [{ existing }];
         expect(
           reasons(await link([{ expenseShortcode: code, choices }])),
-        ).toEqual([expected]);
+        ).toEqual(["needs_member"]);
       },
     );
 
@@ -819,11 +804,36 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(reasons(result)).toEqual([
           expected === null ? "needs_member" : "applied",
         ]);
-        expect(result.lines).toMatchObject([
-          expected === null || !known.length
-            ? {}
-            : { productShortcode: known[expected] },
-        ]);
+        const persistedProductId =
+          expected !== null && known.length === 0
+            ? (
+                await q()
+                  .select({ productId: expense.productId })
+                  .from(expense)
+                  .where(eq(expense.shortcode, code))
+              )[0]?.productId
+            : null;
+        expect({
+          matched:
+            expected !== null && known.length > 0
+              ? result.lines[0]?.status === "applied"
+                ? result.lines[0].productShortcode
+                : null
+              : null,
+          created:
+            expected !== null && known.length === 0
+              ? linked(result).created
+              : null,
+          persisted:
+            expected !== null && known.length === 0
+              ? Boolean(persistedProductId)
+              : null,
+        }).toEqual({
+          matched:
+            expected !== null && known.length > 0 ? known[expected] : null,
+          created: expected !== null && known.length === 0 ? true : null,
+          persisted: expected !== null && known.length === 0 ? true : null,
+        });
       },
     );
 

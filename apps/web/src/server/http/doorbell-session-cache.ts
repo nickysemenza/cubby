@@ -16,8 +16,8 @@ import { createLogger } from "~/server/observability/log";
  * still slides the session. Deleting the session or its user forgets it at
  * once through Better Auth's database hooks.
  *
- * Doorbell upgrades and dedicated quiet-hours household pulse reads use this
- * cache. Other operations keep Better Auth's own cookie cache.
+ * Doorbell upgrades, dedicated quiet-hours operations and companion pulls
+ * use this cache.
  */
 const DOORBELL_SESSION_CACHE_MS = 12 * 60 * 60_000;
 export const CAPTURE_DOORBELL_TICKET_TTL_MS = 30_000;

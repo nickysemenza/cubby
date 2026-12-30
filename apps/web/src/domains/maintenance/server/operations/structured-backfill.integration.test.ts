@@ -11,6 +11,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { enqueueFieldFillAfterCommit } from "~/server/ai/fields/repo/field-decisions";
 import { withCfEnv } from "~/server/cf-env";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { auditLog, product } from "~/server/db/schema";
@@ -19,7 +20,6 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { writeBackfillPage } from "./converge-product-identity";
 import {
   applyBackfillPage,
-  enqueueFieldFillsAfterCommit,
   loadBackfillGuards,
   resolveExplicitBrands,
   type AgreedStructuredIdentity,
@@ -188,6 +188,7 @@ describe("structured identity backfill page", () => {
         { ...pageRow(unbranded), ...other },
         { ...pageRow(sizeless), ...twin },
       ] as BackfillProductRow[];
+      let attempted = 0;
       const outcome = await writeBackfillPage(
         ctx.db,
         ctx.actor,
@@ -200,6 +201,7 @@ describe("structured identity backfill page", () => {
         path === "set"
           ? undefined
           : async () => {
+              attempted += 1;
               throw Object.assign(new Error("duplicate key value"), {
                 code: "23505",
                 constraint: "Product_name_brandId_key",
@@ -222,47 +224,27 @@ describe("structured identity backfill page", () => {
           [sizeless.id, { brandId, size: null, model: "SV-1" }],
         ]),
       );
+      expect(attempted).toBe(path === "set" ? 0 : 1);
+      const audits = await getDb(ctx.db)
+        .select({ action: auditLog.action, changes: auditLog.changes })
+        .from(auditLog)
+        .where(
+          and(
+            eq(auditLog.entityKind, "product"),
+            eq(auditLog.entityId, sizeless.id),
+            eq(auditLog.action, "update"),
+          ),
+        );
+      expect(audits).toContainEqual({
+        action: "update",
+        changes: expect.objectContaining({
+          model: { from: null, to: "SV-1" },
+        }),
+      });
     },
   );
 
-  it("replays the page per Product when the set write hits a unique violation", async () => {
-    const lamp = await insertFieldsFixture(ctx.db, "product", {
-      name: "Synthetic Desk Lamp",
-    });
-    const rows = [pageRow(lamp)];
-    const identities = new Map([[lamp.id, agreed({ model: "DL-7" })]]);
-    let attempted = 0;
-    const outcome = await writeBackfillPage(
-      ctx.db,
-      ctx.actor,
-      rows,
-      identities,
-      50,
-      async () => {
-        attempted += 1;
-        throw Object.assign(new Error("duplicate key value"), {
-          code: "23505",
-          constraint: "Product_name_brandId_key",
-        });
-      },
-    );
-
-    expect(attempted).toBe(1);
-    expect(outcome).toMatchObject({ scanned: 1, updated: 1 });
-    const [row] = await getDb(ctx.db)
-      .select({ model: product.model })
-      .from(product)
-      .where(eq(product.id, lamp.id));
-    expect(row?.model).toBe("DL-7");
-    const audits = await getDb(ctx.db)
-      .select({ id: auditLog.id })
-      .from(auditLog)
-      .where(
-        and(eq(auditLog.entityKind, "product"), eq(auditLog.entityId, lamp.id)),
-      );
-    expect(audits.length).toBeGreaterThan(0);
-  });
-  it("resolves every explicit brand in one statement, and reads guards without locks for a dry run", async () => {
+  it("resolves every explicit brand in one statement, and returns backfill guards for a dry-run request", async () => {
     const maker = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Canyon Gear",
       aliases: ["Canyon Gear Co"],
@@ -341,7 +323,7 @@ describe("structured identity backfill page", () => {
       // Raw transaction has no withTransaction commit boundary: must reject without publishing.
       await expect(
         getDb(ctx.db).transaction(async (rawTx) => {
-          await enqueueFieldFillsAfterCommit(rawTx, [lamp.id]);
+          await enqueueFieldFillAfterCommit(rawTx, "product", lamp.id);
         }),
       ).rejects.toThrow(
         "After-commit work requires a transaction opened with withTransaction",

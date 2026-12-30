@@ -442,13 +442,14 @@ export async function* repairableOrders(
     ]) {
       const page = URL.parse(verifiedPageUrl(raw ?? "") ?? "");
       if (
-        !start &&
         page &&
         !isForbiddenBrowserHost(page.hostname) &&
         (!own || sameAddress(page.href, own.url)) &&
         (await namesOrder(page, admission, account.historyBookmark))
-      )
+      ) {
         start = page;
+        break;
+      }
     }
     if (!start) continue;
     // The same store and account rule the write will apply to the page.

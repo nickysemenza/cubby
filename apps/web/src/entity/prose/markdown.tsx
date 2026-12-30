@@ -1,9 +1,14 @@
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { cn } from "cn";
-import { Children, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import {
+  Children,
+  type ComponentPropsWithoutRef,
+  createContext,
+  type ReactNode,
+  useContext,
+} from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { z } from "zod";
 
 import { entityDetailLink, isBrowserRoutedEntity } from "~/entity/entities";
 import { selfLinkLabel } from "~/ui/primitives/link-label";
@@ -31,15 +36,36 @@ function clean<T extends keyof React.JSX.IntrinsicElements>({
   return rest;
 }
 
-/** Anchor styling shared with custom `a` overrides (see componentOverrides). */
 const markdownAnchorClass =
   "text-primary underline underline-offset-2 hover:text-primary/80";
 
 const linkifyTextChildren = (children: ReactNode) =>
   Children.map(children, (child) => {
-    const text = z.string().safeParse(child);
-    return text.success ? <ShortcodeProse>{text.data}</ShortcodeProse> : child;
+    return typeof child === "string" ? (
+      <ShortcodeProse>{child}</ShortcodeProse>
+    ) : (
+      child
+    );
   });
+
+const InsideMarkdownLink = createContext(false);
+
+function InlineShortcodes({ children }: { children: ReactNode }) {
+  return useContext(InsideMarkdownLink)
+    ? children
+    : linkifyTextChildren(children);
+}
+
+function markdownHeading(Tag: "h1" | "h2" | "h3", className: string) {
+  return (props: ElementProps<"h1">) => {
+    const { children, ...rest } = clean(props);
+    return (
+      <Tag className={className} {...rest}>
+        {linkifyTextChildren(children)}
+      </Tag>
+    );
+  };
+}
 
 const components = {
   p: (props: ElementProps<"p">) => (
@@ -66,23 +92,25 @@ const components = {
   ),
   strong: (props: ElementProps<"strong">) => (
     <strong className="font-semibold" {...clean(props)}>
-      {linkifyTextChildren(props.children)}
+      <InlineShortcodes>{props.children}</InlineShortcodes>
     </strong>
   ),
   em: (props: ElementProps<"em">) => (
     <em className="italic" {...clean(props)}>
-      {linkifyTextChildren(props.children)}
+      <InlineShortcodes>{props.children}</InlineShortcodes>
     </em>
   ),
   del: (props: ElementProps<"del">) => (
-    <del {...clean(props)}>{linkifyTextChildren(props.children)}</del>
+    <del {...clean(props)}>
+      <InlineShortcodes>{props.children}</InlineShortcodes>
+    </del>
   ),
   a: (props: ElementProps<"a">) => {
     const { href, children } = props;
     // A link whose visible text is just its own URL renders as a wall of raw
     // URL; show a short host+path label instead, keeping the full URL on hover.
-    const text = z.string().safeParse(children);
-    const parsed = text.success ? parseShortcode(text.data) : null;
+    const text = typeof children === "string" ? children : null;
+    const parsed = text === null ? null : parseShortcode(text);
     if (parsed && isBrowserRoutedEntity(parsed.type)) {
       const route = entityDetailLink(parsed.type, parsed.shortcode);
       if (
@@ -91,7 +119,7 @@ const components = {
       )
         return <ShortcodeProse>{parsed.shortcode}</ShortcodeProse>;
     }
-    const label = text.success && href ? selfLinkLabel(href, text.data) : null;
+    const label = text !== null && href ? selfLinkLabel(href, text) : null;
     return (
       <a
         className={markdownAnchorClass}
@@ -100,7 +128,9 @@ const components = {
         title={label ? href : undefined}
         {...clean(props)}
       >
-        {label ?? children}
+        <InsideMarkdownLink value={true}>
+          {label ?? children}
+        </InsideMarkdownLink>
       </a>
     );
   },
@@ -129,30 +159,9 @@ const components = {
       {...clean(props)}
     />
   ),
-  h1: (props: ElementProps<"h1">) => {
-    const { children, ...rest } = clean(props);
-    return (
-      <h1 className="mb-1 font-heading text-base font-semibold" {...rest}>
-        {linkifyTextChildren(children)}
-      </h1>
-    );
-  },
-  h2: (props: ElementProps<"h2">) => {
-    const { children, ...rest } = clean(props);
-    return (
-      <h2 className="mb-1 font-heading text-base font-semibold" {...rest}>
-        {linkifyTextChildren(children)}
-      </h2>
-    );
-  },
-  h3: (props: ElementProps<"h3">) => {
-    const { children, ...rest } = clean(props);
-    return (
-      <h3 className="mb-1 font-heading text-sm font-semibold" {...rest}>
-        {linkifyTextChildren(children)}
-      </h3>
-    );
-  },
+  h1: markdownHeading("h1", "mb-1 font-heading text-base font-semibold"),
+  h2: markdownHeading("h2", "mb-1 font-heading text-base font-semibold"),
+  h3: markdownHeading("h3", "mb-1 font-heading text-sm font-semibold"),
   table: (props: ElementProps<"table">) => (
     <div className="mb-2 overflow-x-auto last:mb-0">
       {/* oxlint-disable-next-line react/forbid-elements -- Markdown tables render authored prose, not records. */}
@@ -185,23 +194,13 @@ const components = {
 export function MarkdownText({
   children,
   className,
-  componentOverrides,
 }: {
   children: string;
   className?: string;
-  /** Per-element overrides merged over the defaults (e.g. a custom `a`). */
-  componentOverrides?: Partial<typeof components>;
 }) {
   return (
     <div className={cn("text-sm", className)}>
-      <Markdown
-        remarkPlugins={[remarkGfm]}
-        components={
-          componentOverrides
-            ? { ...components, ...componentOverrides }
-            : components
-        }
-      >
+      <Markdown remarkPlugins={[remarkGfm]} components={components}>
         {children}
       </Markdown>
     </div>

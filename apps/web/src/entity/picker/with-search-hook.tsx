@@ -30,7 +30,6 @@ import {
   buildSearchHitComboboxItem,
   pickerRecord,
   type PickerRecord,
-  type ProductPickerIntent,
 } from "./combobox-builders";
 import {
   pagination,
@@ -144,7 +143,6 @@ function manifestListSource<E extends ManifestPickerEntity>(entity: E) {
     scope?: EntitySearchScope | null,
   ) {
     const queryClient = useQueryClient();
-    useEntityMetadata(entity);
     const query = useInfiniteQuery({
       ...entityListFor(entity).infiniteQueryOptions(
         // SAFETY: every filter key comes from this entity's manifest filter
@@ -231,7 +229,6 @@ function manifestConfig<E extends ManifestPickerEntity>(
     buildSearchHit: (hit) =>
       buildSearchHitComboboxItem(hit, entity as never) as never,
     useOnCreateNew: create === "dialog" ? useDialogCreateNew : useNoCreateNew,
-    createNew: create,
   };
 }
 
@@ -256,13 +253,12 @@ function useLocationListSource(searchQuery: string, enabled: boolean) {
           ...input,
           pagination: { ...pagination, pageIndex },
         }),
-        getNextPageParam: () => undefined,
+        getNextPageParam: (page, _pages, pageIndex) =>
+          (pageIndex + 1) * pagination.pageSize < page.count
+            ? pageIndex + 1
+            : undefined,
       },
     ),
-    getNextPageParam: (page, _pages, pageIndex) =>
-      (pageIndex + 1) * pagination.pageSize < page.count
-        ? pageIndex + 1
-        : undefined,
     enabled,
   });
   return {
@@ -318,30 +314,23 @@ const locationConfig = (
     buildPickerDetailItem(queryClient, "location", detail),
   buildSearchHit: (hit) => buildSearchHitComboboxItem(hit, "location"),
   useOnCreateNew: useDialogCreateNew,
-  createNew: "dialog",
 });
 
 function productConfig(
   queryClient: QueryClient,
-  intent: ProductPickerIntent,
 ): UseEntitySearchConfig<
   ProductShortcode,
   Parameters<typeof buildProductComboboxItem>[0],
   Parameters<typeof buildProductComboboxItem>[0]
 > {
-  const build = (item: Parameters<typeof buildProductComboboxItem>[0]) =>
-    buildProductComboboxItem(item, intent);
   return {
     detailPlaceholder: detailPlaceholder("product"),
     splitBlankTyped: false,
     useListSource: useProductListSource,
-    build,
+    build: buildProductComboboxItem,
     buildDetail: (detail) =>
-      buildPickerDetailItem(queryClient, "product", detail, intent),
-    // Never queried (`splitBlankTyped: false`), but the config needs a value.
-    buildSearchHit: (hit) => buildSearchHitComboboxItem(hit, "product"),
+      buildPickerDetailItem(queryClient, "product", detail),
     useOnCreateNew: useProductCreateNew,
-    createNew: "dialog",
   };
 }
 
@@ -356,14 +345,13 @@ const dialogCreateEntities = new Set<string>([
 function pickerConfig<E extends EntitySearchEntity>(
   queryClient: QueryClient,
   entity: E,
-  intent: ProductPickerIntent,
 ): UseEntitySearchConfig<ShortcodeFor<E>, never, never> {
   // SAFETY: each config is selected by the same entity key its builders and
   // row sources were declared for, so its item id is `ShortcodeFor<E>`; rows
   // flow only between that config's own source and builders.
   const config =
     entity === "product"
-      ? productConfig(queryClient, intent)
+      ? productConfig(queryClient)
       : entity === "location"
         ? locationConfig(queryClient)
         : manifestConfig(
@@ -371,7 +359,6 @@ function pickerConfig<E extends EntitySearchEntity>(
             entity,
             dialogCreateEntities.has(entity) ? "dialog" : "none",
           );
-  // SAFETY: see above — `config` belongs to `entity`'s own id and rows.
   return config as never;
 }
 
@@ -379,21 +366,17 @@ function pickerConfig<E extends EntitySearchEntity>(
  * The one entity combobox source: search-query state, the deferred-open gate,
  * the exact-shortcode lookup, the blank/typed row queries and, for
  * ingredient/location/product, the create-from-picker dialog (`dialog`,
- * which the caller renders beside its combobox). `intent` only matters for
- * product (reference vs. stock-inventory presentation).
+ * which the caller renders beside its combobox).
  */
 export function useEntityListSource<E extends EntitySearchEntity>(
   entity: E,
-  {
-    intent = "reference",
-    scope,
-  }: { intent?: ProductPickerIntent; scope?: EntitySearchScope | null } = {},
+  { scope }: { scope?: EntitySearchScope | null } = {},
 ): EntitySearchResult<ShortcodeFor<E>> & { dialog: ReactNode } {
   const queryClient = useQueryClient();
   useEntityMetadata(entity);
   const config = useMemo(
-    () => pickerConfig(queryClient, entity, intent),
-    [queryClient, entity, intent],
+    () => pickerConfig(queryClient, entity),
+    [queryClient, entity],
   );
   const {
     items,
@@ -416,8 +399,6 @@ export function useEntityListSource<E extends EntitySearchEntity>(
       <EntityEditDialog
         open
         onOpenChange={setIsDialogOpen}
-        // Gated on `dialogCreateEntities`, the three editable entities
-        // whose configs declare `createNew: "dialog"`.
         request={captureRequest(entity as "ingredient", {
           name: pendingName,
         })}

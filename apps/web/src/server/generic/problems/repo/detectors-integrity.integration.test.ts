@@ -41,6 +41,7 @@ import {
   countReferentialLivenessViolations,
   findDependencyCycles,
   findReferentialLivenessViolations,
+  sampleReferentialLivenessViolations,
 } from "./detectors-integrity";
 
 /**
@@ -187,13 +188,12 @@ const EDGE_CASES: EdgeCase[] = [
     makeSource: async (db, targetId) => {
       const identifier = {
         source: "liveness-test",
-        kind: "asin",
+        kind: "asin" as const,
         externalId: uniq("B0LIVE"),
       };
       await ensureExternalSources(db, [identifier.source]);
       const row = await insertAndReturn(db, entityExternalId, {
         ...identifier,
-        kind: "asin",
         entityId: targetId,
         entityKind: "product",
         isPrimary: true,
@@ -317,6 +317,9 @@ describe("findReferentialLivenessViolations", () => {
     }
     expect(new Set(violations.map((v) => v.sourceId)).size).toBe(50);
     expect(await countReferentialLivenessViolations(ctx.db)).toBe(53);
+    const sample = await sampleReferentialLivenessViolations(ctx.db, 52);
+    expect(sample.count).toBe(53);
+    expect(new Set(sample.items.map((item) => item.sourceId)).size).toBe(52);
   });
 
   it("separates live and deleted sources and link kinds that share one deleted target", async () => {

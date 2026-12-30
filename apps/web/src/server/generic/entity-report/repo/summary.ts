@@ -74,7 +74,8 @@ export async function productSellersReport(
     "objects",
   );
   const sellers = z.array(sellerRow).parse(result);
-  if (sellers.length === 0) return [];
+  const [firstSeller] = sellers;
+  if (!firstSeller) return [];
   const [rows, orders] = await Promise.all([
     withCovers(db, "vendor", sellers),
     withCovers(
@@ -108,29 +109,24 @@ export async function productSellersReport(
           },
         ],
       })),
-      totalCount: rows[0]?.sellerCount ?? 0,
-      listLink: rows[0]
-        ? { entity: "vendor", filters: { ids: rows[0].sellerCodes.join(",") } }
-        : undefined,
-      footer: rows[0]
-        ? `Top ${rows.length} of ${rows[0].sellerCount} sellers by distinct acquisition Purchases`
-        : undefined,
+      totalCount: firstSeller.sellerCount,
+      listLink: {
+        entity: "vendor",
+        filters: { ids: firstSeller.sellerCodes.join(",") },
+      },
+      footer: `Top ${rows.length} of ${firstSeller.sellerCount} sellers by distinct acquisition Purchases`,
       empty: "No acquisition sellers recorded.",
     },
-    ...(orders.length
-      ? [
-          {
-            kind: "records" as const,
-            title: "Latest purchase from each seller",
-            rows: orders.map((order) => ({
-              ...order,
-              entity: "purchase",
-              trailing: null,
-            })),
-            empty: "No purchases recorded.",
-          },
-        ]
-      : []),
+    {
+      kind: "records",
+      title: "Latest purchase from each seller",
+      rows: orders.map((order) => ({
+        ...order,
+        entity: "purchase",
+        trailing: null,
+      })),
+      empty: "No purchases recorded.",
+    },
   ];
 }
 

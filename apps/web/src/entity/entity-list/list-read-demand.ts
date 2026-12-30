@@ -32,7 +32,7 @@ export type ListReadProjection = {
 export const declaredListReadProjection: ListReadProjection = (
   queryClient,
   entity,
-  visibility = DEFAULT_LIST_COLUMN_VISIBILITY,
+  visibility,
 ) =>
   declaredListReadProjectionFromMetadata(
     entityMetadata(queryClient, entity),

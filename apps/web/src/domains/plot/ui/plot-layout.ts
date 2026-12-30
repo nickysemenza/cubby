@@ -59,6 +59,24 @@ export function splitRollupSeries(series: readonly PlotSeriesOut[]): {
   return { plotted, rollups };
 }
 
+/** Index of the first in-progress bucket, or null when every bucket is settled. */
+export function partialBucketIndex(data: PlotQueryOutput): number | null {
+  const index = data.buckets.findIndex((b) => b.isPartial);
+  return index < 0 ? null : index;
+}
+
+/** Plotted series with strictly positive totals, excluding negated keys, in input order. */
+export function positiveShareSeries(
+  plotted: readonly PlotSeriesOut[],
+  negativeKeys?: ReadonlySet<string>,
+): PlotSeriesOut[] {
+  return plotted.filter(
+    (s) =>
+      !(s.breakdownKey !== null && negativeKeys?.has(s.breakdownKey)) &&
+      (s.total ?? 0) > 0,
+  );
+}
+
 /** True when any drawn series contains negative values/totals (or active negated keys). */
 export function hasSignedValues(
   series: readonly PlotSeriesOut[],
@@ -68,26 +86,12 @@ export function hasSignedValues(
     if (s.role === "rollup") return false;
     const isNegated =
       s.breakdownKey !== null && Boolean(negativeKeys?.has(s.breakdownKey));
-    if (isNegated) {
-      return (
-        (s.total !== null &&
-          s.total !== undefined &&
-          Number.isFinite(s.total) &&
-          s.total !== 0) ||
-        s.values.some(
-          (v) => v !== null && v !== undefined && Number.isFinite(v) && v !== 0,
-        )
-      );
-    }
-    return (
-      (s.total !== null &&
-        s.total !== undefined &&
-        Number.isFinite(s.total) &&
-        s.total < 0) ||
-      s.values.some(
-        (v) => v !== null && v !== undefined && Number.isFinite(v) && v < 0,
-      )
-    );
+    const isSigned = (v: number | null | undefined) =>
+      v !== null &&
+      v !== undefined &&
+      Number.isFinite(v) &&
+      (isNegated ? v !== 0 : v < 0);
+    return isSigned(s.total) || s.values.some(isSigned);
   });
 }
 
@@ -100,16 +104,7 @@ export function canUseShareLayout(
   series: readonly PlotSeriesOut[],
   negativeKeys?: ReadonlySet<string>,
 ): boolean {
-  const drawn = series.filter((s) => s.role !== "rollup");
-  if (drawn.length === 0) return false;
-  const units = new Set(drawn.map((s) => s.unit));
-  const requests = new Set(drawn.map((s) => s.requestId));
-  return (
-    units.size === 1 &&
-    requests.size === 1 &&
-    drawn.every((s) => s.additive) &&
-    !hasSignedValues(drawn, negativeKeys)
-  );
+  return shareLayoutUnavailableReason(series, negativeKeys) === null;
 }
 
 /** Why Share / % share is unavailable, phrased for a disabled control. */
@@ -117,7 +112,6 @@ export function shareLayoutUnavailableReason(
   series: readonly PlotSeriesOut[],
   negativeKeys?: ReadonlySet<string>,
 ): string | null {
-  if (canUseShareLayout(series, negativeKeys)) return null;
   const drawn = series.filter((s) => s.role !== "rollup");
   if (drawn.length === 0) return "Nothing to divide into shares";
   if (new Set(drawn.map((s) => s.unit)).size > 1)
@@ -128,7 +122,7 @@ export function shareLayoutUnavailableReason(
     return "These values do not add up to a whole (averages or percentiles)";
   if (hasSignedValues(drawn, negativeKeys))
     return "Shares require nonnegative values. Some values are plotted below zero.";
-  return "Shares are unavailable for these series";
+  return null;
 }
 
 /**
@@ -301,25 +295,17 @@ export function resolveBreakdownTotals(input: {
   return { compareTotal, netTotal };
 }
 
-/** Share bars draw positive totals only; negatives (and `negativeKeys`) are footnoted/excluded. */
+/** Count positive contributing series for donut/share emptiness checks. */
 export function summarizeDonut(
   layout: EffectivePlotLayout,
   plotted: readonly PlotSeriesOut[],
   negativeKeys?: ReadonlySet<string>,
-): { positiveCount: number; omittedNegativeSum: number } {
-  if (layout !== "donut") return { positiveCount: 0, omittedNegativeSum: 0 };
-  let positiveCount = 0;
-  let omittedNegativeSum = 0;
-  for (const s of plotted) {
-    if (s.breakdownKey !== null && negativeKeys?.has(s.breakdownKey)) continue;
-    const total = s.total ?? 0;
-    if (total > 0) positiveCount += 1;
-    else if (total < 0) omittedNegativeSum += total;
-  }
-  return { positiveCount, omittedNegativeSum };
+): { positiveCount: number } {
+  if (layout !== "donut") return { positiveCount: 0 };
+  return { positiveCount: positiveShareSeries(plotted, negativeKeys).length };
 }
 
-/** What an ECharts click hit: a plotted series (with bucket) or a bare bucket. */
+/** What an ECharts click hit: a plotted series (with optional bucket index). */
 export function resolvePlotClick(
   event: {
     seriesId?: string;
@@ -328,28 +314,23 @@ export function resolvePlotClick(
   },
   layout: EffectivePlotLayout,
   seriesById: ReadonlyMap<string, PlotSeriesOut>,
-):
-  | { kind: "series"; series: PlotSeriesOut; bucketIndex: number | null }
-  | { kind: "bucket"; bucketIndex: number }
-  | null {
+): {
+  kind: "series";
+  series: PlotSeriesOut;
+  bucketIndex: number | null;
+} | null {
   if (isAuxSeriesId(event.seriesId)) return null;
-  const datum =
-    typeof event.data === "object" && event.data !== null
-      ? (event.data as { seriesId?: unknown; bucketIndex?: unknown })
-      : null;
   if (layout === "donut") {
+    const datum =
+      typeof event.data === "object" && event.data !== null
+        ? (event.data as { seriesId?: unknown })
+        : null;
     const target =
       typeof datum?.seriesId === "string"
         ? seriesById.get(datum.seriesId)
         : undefined;
     return target
       ? { kind: "series", series: target, bucketIndex: null }
-      : null;
-  }
-  if (layout === "scatter") {
-    const bucketIndex = Number(datum?.bucketIndex);
-    return Number.isInteger(bucketIndex)
-      ? { kind: "bucket", bucketIndex }
       : null;
   }
   const id = baseSeriesId(event.seriesId);

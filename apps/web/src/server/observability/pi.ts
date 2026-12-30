@@ -9,6 +9,7 @@ import type {
 
 import { createLogger } from "./log";
 import { loadWorkerTracing } from "./native-tracing";
+import { enterSpan } from "./span";
 
 const log = createLogger("pi-observability");
 const encoder = new TextEncoder();
@@ -166,10 +167,10 @@ function formatInputMessages(messages: readonly Message[]): GenAiMessage[] {
   return out;
 }
 
-function boundJson(value: unknown, maxBytes = MAX_CONTENT_BYTES): string {
+function boundJson(value: unknown): string {
   const json = JSON.stringify(value);
   const bytes = encoder.encode(json).byteLength;
-  if (bytes <= maxBytes) return json;
+  if (bytes <= MAX_CONTENT_BYTES) return json;
   return `[omitted: ${bytes} bytes exceeded span limit]`;
 }
 
@@ -182,7 +183,8 @@ function formatToolDefinitions(tools: readonly Tool[]) {
       parameters,
     })),
   );
-  if (encoder.encode(full).byteLength <= MAX_CONTENT_BYTES)
+  const fullBytes = encoder.encode(full).byteLength;
+  if (fullBytes <= MAX_CONTENT_BYTES)
     return { definitions: full, namesOnly: false };
   const names = JSON.stringify(
     tools.map(({ name }) => ({ type: "function", name })),
@@ -191,7 +193,7 @@ function formatToolDefinitions(tools: readonly Tool[]) {
     definitions:
       encoder.encode(names).byteLength <= MAX_CONTENT_BYTES
         ? names
-        : `[omitted: ${encoder.encode(full).byteLength} bytes exceeded span limit]`,
+        : `[omitted: ${fullBytes} bytes exceeded span limit]`,
     namesOnly: true,
   };
 }
@@ -284,12 +286,11 @@ export async function tracePiCompletion(
   try {
     response =
       native && canLink
-        ? await native.startActiveSpan(
+        ? await enterSpan(
+            native,
             `invoke_agent ${options.agentName}`,
             (anchor) => {
-              anchor.addLink?.({
-                context: { traceId, spanId: runSpanId, traceFlags: 1 },
-              });
+              anchor.addLink?.({ traceId, spanId: runSpanId, traceFlags: 1 });
               return run();
             },
           )
@@ -348,6 +349,18 @@ export async function tracePiCompletion(
       };
     }
 
+    const commonAttrs = {
+      ...identityAttrs,
+      "gen_ai.provider.name": provider,
+      "gen_ai.request.model": options.model.id,
+      "gen_ai.response.model": response?.model,
+      "gen_ai.response.finish_reasons": finish ? [finish] : undefined,
+      "gen_ai.system_instructions": systemInstructions,
+      "gen_ai.input.messages": inputMessages,
+      "gen_ai.output.messages": outputMessages,
+      ...statusAttrs,
+    };
+
     const payload = {
       resourceSpans: [
         {
@@ -367,17 +380,7 @@ export async function tracePiCompletion(
                   endTimeUnixNano,
                   attributes: encodeAttributes({
                     "gen_ai.operation.name": "invoke_agent",
-                    ...identityAttrs,
-                    "gen_ai.provider.name": provider,
-                    "gen_ai.request.model": options.model.id,
-                    "gen_ai.response.model": response?.model,
-                    "gen_ai.response.finish_reasons": finish
-                      ? [finish]
-                      : undefined,
-                    "gen_ai.system_instructions": systemInstructions,
-                    "gen_ai.input.messages": inputMessages,
-                    "gen_ai.output.messages": outputMessages,
-                    ...statusAttrs,
+                    ...commonAttrs,
                   }),
                   ...(status && { status }),
                 },
@@ -391,14 +394,8 @@ export async function tracePiCompletion(
                   endTimeUnixNano,
                   attributes: encodeAttributes({
                     "gen_ai.operation.name": "chat",
-                    ...identityAttrs,
-                    "gen_ai.provider.name": provider,
-                    "gen_ai.request.model": options.model.id,
-                    "gen_ai.response.model": response?.model,
+                    ...commonAttrs,
                     "gen_ai.response.id": response?.responseId,
-                    "gen_ai.response.finish_reasons": finish
-                      ? [finish]
-                      : undefined,
                     "gen_ai.usage.input_tokens": totalInput,
                     "gen_ai.usage.output_tokens": response?.usage.output,
                     "gen_ai.usage.cache_read.input_tokens":
@@ -407,13 +404,9 @@ export async function tracePiCompletion(
                       response?.usage.cacheWrite || undefined,
                     "cloudflare.agents.usage.cost":
                       response?.usage.cost.total || undefined,
-                    "gen_ai.system_instructions": systemInstructions,
                     "gen_ai.tool.definitions": formattedTools?.definitions,
                     "cloudflare.agents.tool.definitions.names_only":
                       formattedTools?.namesOnly || undefined,
-                    "gen_ai.input.messages": inputMessages,
-                    "gen_ai.output.messages": outputMessages,
-                    ...statusAttrs,
                   }),
                   ...(status && { status }),
                 },
@@ -445,7 +438,16 @@ export async function tracePiCompletion(
       }
     };
 
-    if (options.scheduleFlush) options.scheduleFlush(flush);
-    else await flush();
+    if (options.scheduleFlush) {
+      try {
+        options.scheduleFlush(flush);
+      } catch (error) {
+        log.warn("pi completion OTLP scheduling failed", {
+          error,
+          agentName: options.agentName,
+          traceId,
+        });
+      }
+    } else await flush();
   }
 }

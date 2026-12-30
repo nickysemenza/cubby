@@ -133,11 +133,7 @@ const needIdentity = {
   alternateName: z.string().nullable().optional(),
 };
 
-const ingredientAvailabilityOut = z.object({
-  ...needIdentity,
-  ingredientId: ingredientShortcode.nullable(),
-  name: z.string(),
-  need: amount.nullable(),
+const needAvailabilityFields = {
   basisUnit: z.string().nullable(),
   needValue: z.number().nullable(),
   /** High bound of a ranged need. `status` and `covered` read the low bound, `needValue`. */
@@ -148,6 +144,14 @@ const ingredientAvailabilityOut = z.object({
   covered: z.boolean(),
   availabilitySource: availabilitySource.nullable(),
   quantityIssues: z.array(quantityIssue),
+};
+
+const ingredientAvailabilityOut = z.object({
+  ...needIdentity,
+  ingredientId: ingredientShortcode.nullable(),
+  name: z.string(),
+  need: amount.nullable(),
+  ...needAvailabilityFields,
   via: z.array(needViaOut),
   /** Set only on `subrecipe` rows — why the expansion failed. */
   blockedReason: subRecipeBlockReason.nullable(),
@@ -249,16 +253,7 @@ export const aggregatedNeedOut = z.object({
   name: z.string(),
   /** Category name of the ingredient's primary linked product (for aisle grouping). */
   categoryName: z.string().nullable(),
-  basisUnit: z.string().nullable(),
-  needValue: z.number().nullable(),
-  /** High bound of a ranged need. `status` and `covered` read the low bound, `needValue`. */
-  needUpperValue: z.number().nullable().optional(),
-  haveValue: z.number().nullable(),
-  status: ingredientAvailabilityStatus,
-  usuallyOnHand: z.boolean(),
-  covered: z.boolean(),
-  availabilitySource: availabilitySource.nullable(),
-  quantityIssues: z.array(quantityIssue),
+  ...needAvailabilityFields,
   shortfall: z.number().nullable(),
   /**
    * The most this could be short, when the need is a range stock does not fully
@@ -290,6 +285,7 @@ export const aggregatedNeedOut = z.object({
   sources: z.array(
     z.object({
       lineIndex: z.number().int(),
+      linePath: z.string().optional(),
       /**
        * What this contribution takes on its own. Co-product parts of one
        * source (lime zest and lime juice) overlap, so these can sum past the

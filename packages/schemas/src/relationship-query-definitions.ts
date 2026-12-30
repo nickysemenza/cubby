@@ -3,66 +3,48 @@ const definition = <
   const Key extends string,
   const Source extends string,
   const Target extends string,
-  const Kind extends string,
 >(
   key: Key,
   source: Source,
   target: Target,
-  kind: Kind,
   history = false,
-) => ({ key, source, target, kind, history });
+) => ({ key, source, target, kind: key, history });
 
 const relationshipQueryDefinitions = [
-  definition("imageLeaseDevice", "imageJob", "device", "imageLeaseDevice"),
-  definition("mealSourceMeals", "meal", "meal", "mealSourceMeals"),
-  definition("purchaseEmails", "purchase", "email", "purchaseEmails"),
-  definition("vendorEmails", "vendor", "email", "vendorEmails"),
-  definition(
-    "vendorAccountEmails",
-    "vendorAccount",
-    "email",
-    "vendorAccountEmails",
-  ),
-  definition("memberPurchases", "ledgerParty", "purchase", "memberPurchases"),
-  definition("acquiredInventory", "purchase", "inventory", "acquiredInventory"),
+  definition("imageLeaseDevice", "imageJob", "device"),
+  definition("mealSourceMeals", "meal", "meal"),
+  definition("purchaseEmails", "purchase", "email"),
+  definition("vendorEmails", "vendor", "email"),
+  definition("vendorAccountEmails", "vendorAccount", "email"),
+  definition("memberPurchases", "ledgerParty", "purchase"),
+  definition("acquiredInventory", "purchase", "inventory"),
   definition(
     "sourceObservationAccount",
     "sourceTransactionRecord",
     "financialAccount",
-    "sourceObservationAccount",
   ),
   definition(
     "sourceObservationWithdrawal",
     "sourceTransactionRecord",
     "transactionImport",
-    "sourceObservationWithdrawal",
   ),
   definition(
     "sourceObservationSuccessor",
     "sourceTransactionRecord",
     "sourceTransactionRecord",
-    "sourceObservationSuccessor",
   ),
   definition(
     "transactionSourceRecords",
     "financialTransaction",
     "sourceTransactionRecord",
-    "transactionSourceRecords",
   ),
   definition(
     "reviewedEmailTransactions",
     "email",
     "financialTransaction",
-    "reviewedEmailTransactions",
     true,
   ),
-  definition(
-    "reviewedEmailAccounts",
-    "email",
-    "financialAccount",
-    "reviewedEmailAccounts",
-    true,
-  ),
+  definition("reviewedEmailAccounts", "email", "financialAccount", true),
 ];
 
 /** Endpoints derive from the executable query roster. */

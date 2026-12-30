@@ -19,24 +19,20 @@ export type CookbookImportProjection = {
 
 /** A committed recipe remains part of final batch effects when presentation
  * data cannot be read. */
-export const projectCookbookImportEvent = async (
+export const projectCookbookImportEvent = (
   sourceRecipeId: string,
   imported: UpsertedRecipe,
-  hasImage: Promise<boolean>,
-): Promise<CookbookImportProjection> => {
-  // The read starts before projection is called. Settle it even if shortcode
-  // validation fails, so no rejected read outlives the committed item.
-  const [image] = await Promise.allSettled([hasImage]);
+  hasImage: boolean,
+): CookbookImportProjection => {
   try {
     const id = parseShortcodeFor("recipe", imported.shortcode);
-    if (image.status === "rejected") throw image.reason;
     return {
       recipeId: imported.id,
       event: {
         sourceRecipeId,
         ok: true,
         id,
-        hasImage: image.value,
+        hasImage,
       },
     };
   } catch (error) {

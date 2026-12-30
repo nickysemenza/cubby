@@ -19,7 +19,7 @@ import { outer } from "~/server/db/helpers/related";
 import { vendor } from "~/server/db/retained-tables";
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
-import { displayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
+import { hasDisplayableAttachmentRoleSql } from "~/server/generic/data-quality/repo/builders";
 import {
   type Condition,
   filled,
@@ -83,16 +83,8 @@ const catalogResearchApplies = (
   )
 `;
 
-const hasDisplayableLogo = (t: typeof vendor) => sql`EXISTS (
-        SELECT 1 FROM "EntityAttachment" dq_vendor_attachment
-        JOIN "Image" dq_vendor_image
-          ON dq_vendor_image."id" = dq_vendor_attachment."imageId"
-        WHERE dq_vendor_attachment."entityId" = ${outer(t.id)}
-          AND dq_vendor_attachment."role" = ${logoRole}
-          AND ${notDeleted("dq_vendor_attachment")}
-          AND ${notDeleted("dq_vendor_image")}
-          AND ${displayableImageSql("dq_vendor_image")}
-      )`;
+const hasDisplayableLogo = (t: typeof vendor) =>
+  hasDisplayableAttachmentRoleSql(outer(t.id), logoRole);
 
 const liveChecks = (t: typeof vendor, visible?: PurchaseVisibility) => ({
   vendor_order_evidence: sql<

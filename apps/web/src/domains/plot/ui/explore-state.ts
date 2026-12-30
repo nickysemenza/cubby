@@ -154,8 +154,7 @@ export function findSeriesRequestForOutput(
   requests: readonly PlotSeriesRequest[] | undefined,
   series: Pick<PlotSeriesOut, "requestId">,
 ): PlotSeriesRequest | undefined {
-  if (!requests || requests.length === 0) return undefined;
-  return requests.find(
+  return requests?.find(
     (req, index) => (req.seriesKey ?? `s${index}`) === series.requestId,
   );
 }
@@ -244,29 +243,39 @@ export function defaultGroupByForMetric(
     : undefined;
 }
 
+/** Resolve a direct filter key or compatible alias against a metric's supported filters. */
+function resolveSupportedFilterKey(
+  key: string,
+  supportedFilters: readonly ExploreFilterKey[],
+): ExploreFilterKey | null {
+  if (supportedFilters.includes(key as ExploreFilterKey)) {
+    return key as ExploreFilterKey;
+  }
+  if (key === "vendor" && supportedFilters.includes("vendorId")) {
+    return "vendorId";
+  }
+  if (key === "vendorId" && supportedFilters.includes("vendor")) {
+    return "vendor";
+  }
+  if (key === "ledgerPartyId" && supportedFilters.includes("member")) {
+    return "member";
+  }
+  return null;
+}
+
 /** Map a breakdown dimension to its compatible filter key on a target metric. */
 function groupByToFilterKey(
   groupBy: PlotGroupBy,
   metric: PlotMetricDescriptor,
 ): ExploreFilterKey | null {
   if (groupBy === "catalogSpec") return null;
-  const supported = new Set<ExploreFilterKey>(metric.supportedFilters);
-  if (supported.has(groupBy as ExploreFilterKey)) {
-    return groupBy as ExploreFilterKey;
-  }
-  if (groupBy === "shipmentStatus" && supported.has("status")) {
+  if (
+    groupBy === "shipmentStatus" &&
+    metric.supportedFilters.includes("status")
+  ) {
     return "status";
   }
-  if (groupBy === "vendor" && supported.has("vendorId")) {
-    return "vendorId";
-  }
-  if (groupBy === "vendorId" && supported.has("vendor")) {
-    return "vendor";
-  }
-  if (groupBy === "ledgerPartyId" && supported.has("member")) {
-    return "member";
-  }
-  return null;
+  return resolveSupportedFilterKey(groupBy, metric.supportedFilters);
 }
 
 /** Compute disabled reasons for comparison modes. */
@@ -305,7 +314,6 @@ export interface MeasureAdditionCheck {
   alreadySelected?: boolean;
   reason?: string;
   suggestedGranularity?: PlotGranularity;
-  canOpenSeparatePanel: boolean;
 }
 
 /**
@@ -319,13 +327,12 @@ export function checkMeasureAddition(
   metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
 ): MeasureAdditionCheck {
   if (panel.series.some((s) => s.metric === metric.id)) {
-    return { ok: true, alreadySelected: true, canOpenSeparatePanel: false };
+    return { ok: true, alreadySelected: true };
   }
   if (panel.series.length >= MAX_SERIES) {
     return {
       ok: false,
       reason: `Panels hold up to ${MAX_SERIES} measures`,
-      canOpenSeparatePanel: true,
     };
   }
   if (!metric.supportedGranularities.includes(panelGranularity)) {
@@ -349,10 +356,9 @@ export function checkMeasureAddition(
       )
         ? suggestedGranularity
         : metric.supportedGranularities[0],
-      canOpenSeparatePanel: true,
     };
   }
-  return { ok: true, canOpenSeparatePanel: false };
+  return { ok: true };
 }
 
 interface PanelFilterConflict {
@@ -442,7 +448,7 @@ export function evaluatePanelFilters(
     let appliedSeriesCount = 0;
     let hadDateConflict = false;
     const conflictingSeriesKeys: string[] = [];
-    const conflictReasons: string[] = [];
+    let conflictReason: string | undefined;
 
     if (filter.filterKey && filter.value !== undefined) {
       for (let idx = 0; idx < effectiveSeries.length; idx++) {
@@ -453,19 +459,10 @@ export function evaluatePanelFilters(
           status.unaffectedFilterIds.push(filter.id);
           continue;
         }
-        // Support direct key or mapped alias (e.g. vendor <-> vendorId, ledgerPartyId <-> member).
-        const resolvedKey = desc.supportedFilters.includes(filter.filterKey)
-          ? filter.filterKey
-          : filter.filterKey === "vendor" &&
-              desc.supportedFilters.includes("vendorId")
-            ? "vendorId"
-            : filter.filterKey === "vendorId" &&
-                desc.supportedFilters.includes("vendor")
-              ? "vendor"
-              : filter.filterKey === "ledgerPartyId" &&
-                  desc.supportedFilters.includes("member")
-                ? "member"
-                : null;
+        const resolvedKey = resolveSupportedFilterKey(
+          filter.filterKey,
+          desc.supportedFilters,
+        );
         if (!resolvedKey) {
           status.unaffectedFilterIds.push(filter.id);
           continue;
@@ -482,9 +479,7 @@ export function evaluatePanelFilters(
           } else {
             conflictingSeriesKeys.push(status.seriesKey);
             status.conflictingFilterIds.push(filter.id);
-            conflictReasons.push(
-              `Cannot apply "${filter.label}" to ${desc.shortLabel} because it conflicts with existing ${resolvedKey} scope.`,
-            );
+            conflictReason ??= `Cannot apply "${filter.label}" to ${desc.shortLabel} because it conflicts with existing ${resolvedKey} scope.`;
           }
           continue;
         }
@@ -501,9 +496,7 @@ export function evaluatePanelFilters(
         ) {
           conflictingSeriesKeys.push(status.seriesKey);
           status.conflictingFilterIds.push(filter.id);
-          conflictReasons.push(
-            `Filter "${filter.label}" has an invalid ${resolvedKey} value for ${desc.shortLabel}.`,
-          );
+          conflictReason ??= `Filter "${filter.label}" has an invalid ${resolvedKey} value for ${desc.shortLabel}.`;
           continue;
         }
         req.filters = candidateFilters;
@@ -557,12 +550,10 @@ export function evaluatePanelFilters(
       }
     }
 
-    if (conflictingSeriesKeys.length > 0) {
+    if (conflictReason !== undefined) {
       conflicts.push({
         filter,
-        reason:
-          conflictReasons[0] ??
-          `Filter "${filter.label}" conflicts with existing panel scope.`,
+        reason: conflictReason,
         seriesKeys: conflictingSeriesKeys,
       });
     }

@@ -436,9 +436,7 @@ export async function expenseFlowSankey(
   // `expenseAllocationRelationWithAttribution` so Sankey and Plot pivots agree
   // on every share's cent assignment.
   for (const [expenseId, expenseShares] of sharesByExpense) {
-    const funders = (fundersByExpense.get(expenseId) ?? []).filter(
-      (funder) => funder.weight > 0n,
-    );
+    const funders = fundersByExpense.get(expenseId) ?? [];
     const rawSplit = funders.length > 0 ? funders : [unknownFunder];
     const shareCents = expenseShares.map((share) => BigInt(share.cents));
     const { parties: allocatedParties, parts } =

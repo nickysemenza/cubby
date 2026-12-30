@@ -1,6 +1,5 @@
 import type {
   SearchableEntity,
-  SearchDiagnostics,
   SearchResultGroup,
 } from "@cubby/schemas/search";
 import { useMemo } from "react";
@@ -17,17 +16,16 @@ import {
   useSearchLaneQuery,
   type SearchLaneMetrics,
 } from "~/domains/search/ui/use-search-lane-timing";
+import type { ActionItem } from "~/entity/actions/action-items";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 
-import { type QuickAction, quickActions } from "./quick-actions";
+import { quickActions } from "./quick-actions";
 
 const COMMAND_SEARCH_RESULT_LIMIT = 12;
 const LEXICAL_DEBOUNCE_MS = 120;
 const RELATED_FALLBACK_DEBOUNCE_MS = 350;
 
 interface UseGlobalSearchResult {
-  lexicalDiagnostics: SearchDiagnostics | null;
-  relatedDiagnostics: SearchDiagnostics | null;
   laneMetrics: SearchLaneMetrics[];
   counts: SearchCounts | undefined;
   media: ReturnType<typeof useMediaSearch>;
@@ -37,7 +35,7 @@ interface UseGlobalSearchResult {
   relatedError: unknown;
   relatedStatus: "ready" | "unavailable" | undefined;
   retryRelated: () => void;
-  filteredActions: QuickAction[];
+  filteredActions: ActionItem[];
   /** True only before any results exist for the current non-empty search. */
   isLoading: boolean;
   /** True whenever a newer query is debouncing or fetching in the background. */
@@ -217,10 +215,6 @@ export function useGlobalSearch(
 
   return {
     results,
-    lexicalDiagnostics: currentLexical?.diagnostics ?? null,
-    relatedDiagnostics: shouldSearchRelated
-      ? (related.data?.diagnostics ?? null)
-      : null,
     laneMetrics: [
       lexicalMetrics,
       semanticMetrics,

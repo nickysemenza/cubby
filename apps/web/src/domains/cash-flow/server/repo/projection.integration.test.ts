@@ -431,22 +431,13 @@ describe("cashFlowProjection", () => {
     const { sparse, rare } = await fixture();
     const separate = await project6({ irregular: "separate" });
     const grouped = await project6({ irregular: "grouped" });
-    const comparePair = (
-      [aKey, aVal]: [string, number],
-      [bKey, bVal]: [string, number],
-    ) => (aKey === bKey ? aVal - bVal : aKey.localeCompare(bKey));
-    expect(
-      separate.baseline
-        .filter((row) => row.irregular)
-        .map((row): [string, number] => [row.key, row.monthly])
-        .sort(comparePair),
-    ).toEqual(
-      (
-        [
-          [rare.shortcode, 4.17],
-          [sparse.shortcode, 30],
-        ] satisfies [string, number][]
-      ).sort(comparePair),
+    const irregularRows = separate.baseline.filter((row) => row.irregular);
+    expect(irregularRows).toHaveLength(2);
+    expect(irregularRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: rare.shortcode, monthly: 4.17 }),
+        expect.objectContaining({ key: sparse.shortcode, monthly: 30 }),
+      ]),
     );
     expect(grouped.baseline.filter((row) => row.irregular)).toEqual([
       expect.objectContaining({

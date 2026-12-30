@@ -116,18 +116,15 @@ export async function recordSourceOrderObservation(
     source: z.infer<typeof importSourceIdentity>;
     runId: typeof sourceOrderObservation.$inferSelect.runId;
   },
-  bindings = sourceOrderObservationBindings.parse(
-    (input.extraction.candidate?.lines ?? []).map((_, lineIndex) => {
-      const resolution = input.productResolutions?.find(
-        (row) => row.lineIndex === lineIndex,
-      );
-      return {
-        lineIndex,
-        productId:
-          resolution?.kind === "existing" ? resolution.productId : null,
-      };
-    }),
-  ),
+  bindings = (input.extraction.candidate?.lines ?? []).map((_, lineIndex) => {
+    const resolution = input.productResolutions?.find(
+      (row) => row.lineIndex === lineIndex,
+    );
+    return {
+      lineIndex,
+      productId: resolution?.kind === "existing" ? resolution.productId : null,
+    };
+  }),
 ) {
   if (!identity.sourceClaimId || !identity.purchaseId)
     throw new Error(
@@ -203,7 +200,6 @@ export async function recordSourceOrderObservation(
     );
   const db = databaseForTransaction(tx);
   const [orderScopeKey] = await resolveOrderScopeKeys(db, [values]);
-  const observationId = crypto.randomUUID();
   const [created] = await tx
     .insert(sourceOrderObservation)
     .values({
@@ -212,10 +208,10 @@ export async function recordSourceOrderObservation(
       factKeys: orderObservationFactKeys({
         ...values,
         orderScopeKey,
-        sourceClaimId: values.sourceClaimId ?? null,
+        sourceClaimId: identity.sourceClaimId,
       }),
       route: await recordedEvidenceRoute(tx, values),
-      id: observationId,
+      id: crypto.randomUUID(),
       createdAt: new Date(),
     })
     .onConflictDoNothing()
@@ -545,14 +541,7 @@ export async function recordReviewedSourceMetadata(
         })),
       )
       .onConflictDoNothing();
-  const final = planReconciliationFinal(
-    state,
-    current,
-    plan,
-    head,
-    fix,
-    state.family.root.ledgerPartyId,
-  );
+  const final = planReconciliationFinal(state, current, plan, head, fix);
   await recordImportedShipmentEvidence(
     databaseForTransaction(tx),
     final.shipment,

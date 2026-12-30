@@ -390,28 +390,6 @@ describe("household change invalidation", () => {
       },
       { entity: "product" },
     );
-    const imageList = observeCached(
-      client,
-      "entity.list",
-      { entity: "image" },
-      [["entity", "list"], ["image"]],
-      { data: [{ id: "IMG-A3F2", filename: "a.jpg" }] },
-      { entity: "image" },
-    );
-    const dashboard = observeCached(
-      client,
-      "dashboard.counts",
-      undefined,
-      [["dashboard"]],
-      { product: 1 },
-    );
-    const needsYou = observeCached(
-      client,
-      "machinery.needsYou",
-      { summary: true },
-      [...ENTITY_ROOT_TAGS],
-      { alertCount: 0 },
-    );
     const displayMedia = observeCached(
       client,
       "entityMedia.displayImages",
@@ -471,13 +449,6 @@ describe("household change invalidation", () => {
       [["run"]],
       { images: [{ id: "IMG-A3F2" }] },
     );
-    const photoRunOther = observeCached(
-      client,
-      "photoImport.review",
-      { runId: "RUN-B4G3" },
-      [["run"]],
-      { images: [{ id: "IMG-B4G3" }] },
-    );
     const jobDetailA = observeCached(
       client,
       "entity.detail",
@@ -515,9 +486,6 @@ describe("household change invalidation", () => {
     stop();
     for (const sub of [
       productList,
-      imageList,
-      dashboard,
-      needsYou,
       displayMedia,
       statusA,
       statusB,
@@ -526,7 +494,6 @@ describe("household change invalidation", () => {
       imageDetailB,
       operatorReportA,
       photoRunMatch,
-      photoRunOther,
       jobDetailA,
     ])
       sub.unsubscribe();
@@ -608,13 +575,6 @@ describe("household change invalidation", () => {
     );
     // Unmount observer so the inventory list is cached but inactive.
     inactiveWithImage.unsubscribe();
-    const dashboard = observeCached(
-      client,
-      "dashboard.counts",
-      undefined,
-      [["dashboard"]],
-      { product: 2 },
-    );
 
     const stop = subscribeDatabaseChanges(client);
     Socket.current.greet(initial, {});
@@ -640,7 +600,6 @@ describe("household change invalidation", () => {
     listWithCover.unsubscribe();
     listWithoutImage.unsubscribe();
     productDetailWithImage.unsubscribe();
-    dashboard.unsubscribe();
     client.clear();
   });
 
@@ -958,10 +917,7 @@ describe("household change invalidation", () => {
     Socket.current.ring({ task: ["TSK-A3F2"] });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(invalidate).not.toHaveBeenCalled();
-    vi.stubGlobal(
-      "document",
-      Object.assign(document, { visibilityState: "visible" }),
-    );
+    Object.assign(document, { visibilityState: "visible" });
     document.dispatchEvent(new Event("visibilitychange"));
     await vi.advanceTimersByTimeAsync(0);
     expect(invalidate).toHaveBeenCalledTimes(1);

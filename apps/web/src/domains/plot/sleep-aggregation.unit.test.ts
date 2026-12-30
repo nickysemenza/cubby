@@ -47,7 +47,6 @@ describe("sleep interval aggregation (18:00–18:00 wake-date union)", () => {
     );
 
     const may2 = nights.get("2026-05-02");
-    expect(may2).toBeDefined();
     // Total asleep is exactly 8.0h (never 8 + 7.5 = 15.5h)
     expect(may2?.totalAsleepHours).toBe(8);
     expect(may2?.stages).toEqual({

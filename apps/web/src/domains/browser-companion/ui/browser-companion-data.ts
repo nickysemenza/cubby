@@ -27,8 +27,10 @@ export const isRecentlyActiveGrant = (
   return Number.isFinite(seenMs) && nowMs - seenMs <= ACTIVE_BROWSER_WINDOW_MS;
 };
 
-export const liveGrants = (grants: readonly BrowserCompanionGrantSummary[]) =>
-  grants.filter((grant) => isRecentlyActiveGrant(grant));
+export const liveGrants = (
+  grants: readonly BrowserCompanionGrantSummary[],
+  nowMs: number,
+) => grants.filter((grant) => isRecentlyActiveGrant(grant, nowMs));
 
 /** Whether a synced live browser grant lacks broad HTTPS host permission. */
 export function grantMissingAllSitesAccess(

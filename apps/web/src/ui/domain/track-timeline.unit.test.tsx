@@ -1,12 +1,12 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { TrackTimeline } from "./track-timeline";
 
 describe("TrackTimeline", () => {
-  it("renders lanes, events, timestamps, and click handlers", () => {
+  it("renders lanes, merge connectors, events, timestamps, and click handlers", () => {
     const onSelect = vi.fn();
-    render(
+    const { container } = render(
       <TrackTimeline
         title="Activity"
         lanes={[
@@ -32,8 +32,20 @@ describe("TrackTimeline", () => {
       />,
     );
 
-    expect(screen.getByText("Activity")).toBeTruthy();
-    expect(screen.getByText("12m")).toBeTruthy();
+    expect(screen.getByText("Activity")).toBeInTheDocument();
+    expect(screen.getByText("12m")).toBeInTheDocument();
+    const streams = screen.getByRole("list", { name: "Streams" });
+    expect(
+      within(streams)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["bank", "capture"]);
+
+    const rows = container.querySelectorAll("ol > li");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.querySelectorAll("svg path")).toHaveLength(0);
+    expect(rows[1]?.querySelectorAll("svg path")).toHaveLength(1);
+
     const button = screen.getByRole("button", { name: /Matched receipt/ });
     button.click();
     expect(onSelect).toHaveBeenCalledOnce();

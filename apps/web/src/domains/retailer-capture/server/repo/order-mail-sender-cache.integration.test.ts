@@ -19,7 +19,6 @@ import { purchase, run, vendor } from "~/server/db/schema";
 
 import { admitReceipts } from "../operations/admit-purchase-gap";
 import {
-  type Household,
   itemizePurchaseFixture,
   type MailShape,
   ORDER,
@@ -227,7 +226,7 @@ describe("pass-scoped sender lookup sharing in order-mail and receipt admission"
   });
 
   it("re-reads fresh in the transactional only recheck after a sender's attribution changes", async () => {
-    const home: Household = await household();
+    const home = await household();
     const target = await bankPurchase(home, { date: "2026-02-03" });
     await requireItems(target);
     await receive(

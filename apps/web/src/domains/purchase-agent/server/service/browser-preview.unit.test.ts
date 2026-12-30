@@ -58,6 +58,8 @@ type Preview = {
   truncated: boolean;
   capturedImageCount?: number;
   omittedTextChars?: number;
+  identifiers?: Record<string, string>;
+  omittedIdentifiers?: number;
   otherLinks?: string;
   images?: { ref: string; alt?: string; stagedMediaKey?: string }[];
   tables?: unknown;
@@ -189,6 +191,34 @@ describe("summarizeObservationForModel", () => {
     expect(whole.omittedTextChars).toBeUndefined();
     expect(whole.capturedImageCount).toBe(0);
     expect(whole.text).toContain("[l60] View order");
+  });
+
+  it("retains ordinary opening brackets when clipping page text", () => {
+    const text = "Order [special edition " + "🐦 description ".repeat(1_200);
+    const preview = previewOf({ text, links: [], images: [] }, true);
+    expect(preview.text).toContain("[special edition");
+    expect(preview.omittedTextChars).toBe(
+      Array.from(text).length - Array.from(preview.text).length,
+    );
+    expect(jsonBytes(preview)).toBeLessThanOrEqual(PAGE_PREVIEW_BYTES);
+  });
+
+  it("bounds identifier metadata without losing the text and order link", () => {
+    const identifiers = Object.fromEntries(
+      Array.from({ length: 100 }, (_, index) => [
+        `label${index}`,
+        "🧶".repeat(120),
+      ]),
+    );
+    const preview = previewOf({ identifiers }, true);
+    expect(preview.text).toContain("Status: Delivered");
+    expect(preview.otherLinks).toContain("Print receipt");
+    expect(preview.truncated).toBe(true);
+    expect(preview.omittedIdentifiers).toBe(
+      100 - Object.keys(preview.identifiers ?? {}).length,
+    );
+    expect(preview.omittedIdentifiers).toBeGreaterThan(0);
+    expect(jsonBytes(preview)).toBeLessThanOrEqual(PAGE_PREVIEW_BYTES);
   });
 
   it.each<Partial<BrowserCommandObservation>>([

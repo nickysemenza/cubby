@@ -166,14 +166,9 @@ struct FoodPortionHistoryRequest: Equatable {
                     mealType: slot.wireMealType.map { MealType(rawValue: $0) }))
         else { return nil }
         return response.amounts.reduce(into: [:]) { defaults, item in
-            let returnedSubject: DiaryHistorySubjectInput
-            switch item.subject {
-            case .product(let food): returnedSubject = .product(.init(productId: food.productId))
-            case .ingredient(let food): returnedSubject = .ingredient(.init(ingredientId: food.ingredientId))
-            case .recipe(let food): returnedSubject = .recipe(.init(recipeId: food.recipeId))
-            case .unrecognized: return
-            }
-            guard accepts(subject: returnedSubject, personID: item.ledgerPartyId) else { return }
+            guard let returnedSubject = item.subject.input,
+                accepts(subject: returnedSubject, personID: item.ledgerPartyId)
+            else { return }
             let amount = item.lastConfirmedAmount
             if let amount, amount.value.isFinite, amount.value > 0, !amount.unit.isEmpty {
                 defaults[item.ledgerPartyId] = .init(value: amount.value, unit: amount.unit)

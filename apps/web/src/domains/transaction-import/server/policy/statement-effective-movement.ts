@@ -19,7 +19,6 @@ export type StatementMovementInput = {
   providerAmountMinor: bigint;
   description: string | null;
   merchant: string | null;
-  sourceCategory: string | null;
   /** `proven: false` is a live household loan whose source/account binding did not verify. */
   loan: { providerVendorNames: readonly string[]; proven: boolean } | null;
 };

@@ -172,10 +172,12 @@ function sharedViewKey(
   const views: readonly {
     key: string;
     routes: readonly (readonly string[])[];
-  }[] = [...entityMetadata(queryClient, entity).connections.views];
+  }[] = entityMetadata(queryClient, entity).connections.views;
   return views.find((view) => {
-    const [route, ...others] = view.routes;
-    return others.length === 0 && route?.length === 1 && route[0] === relation;
+    const route = view.routes[0];
+    return (
+      view.routes.length === 1 && route?.length === 1 && route[0] === relation
+    );
   })?.key;
 }
 
@@ -205,8 +207,7 @@ function useGlanceRecords(
     }),
     enabled: enabled && hydrated && shared === undefined,
   });
-  if (shared === undefined)
-    return { isPending: own.isPending, isError: own.isError, data: own.data };
+  if (shared === undefined) return own;
   return {
     isPending: preview.isPending,
     isError: preview.isError,

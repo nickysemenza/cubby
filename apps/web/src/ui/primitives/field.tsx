@@ -10,9 +10,7 @@ const fieldVariants = cva(
       orientation: {
         vertical: "flex-col gap-y-[3px] *:w-full [&>.sr-only]:w-auto",
         horizontal:
-          "flex-row items-center has-[>[data-slot=field-content]]:items-start *:data-[slot=field-label]:flex-auto has-[>[data-slot=field-content]]:[&>[role=checkbox],[role=radio]]:mt-px",
-        responsive:
-          "flex-col *:w-full @md/field-group:flex-row @md/field-group:items-center @md/field-group:*:w-auto @md/field-group:has-[>[data-slot=field-content]]:items-start @md/field-group:*:data-[slot=field-label]:flex-auto [&>.sr-only]:w-auto @md/field-group:has-[>[data-slot=field-content]]:[&>[role=checkbox],[role=radio]]:mt-px",
+          "flex-row items-center *:data-[slot=field-label]:flex-auto",
       },
     },
     defaultVariants: {
@@ -71,20 +69,14 @@ function FieldError({
       return null
     }
 
-    const uniqueErrors = [
-      ...new Map(errors.map((error) => [error?.message, error])).values(),
-    ]
-
-    if (uniqueErrors?.length === 1) {
-      return uniqueErrors[0]?.message
-    }
+    const messages = [...new Set(errors.flatMap((error) =>
+      error?.message ? [error.message] : [],
+    ))]
+    if (messages.length <= 1) return messages[0] ?? null
 
     return (
       <ul className="ml-4 flex list-disc flex-col gap-1">
-        {uniqueErrors.map(
-          (error, index) =>
-            error?.message && <li key={index}>{error.message}</li>
-        )}
+        {messages.map((message) => <li key={message}>{message}</li>)}
       </ul>
     )
   }, [children, errors])

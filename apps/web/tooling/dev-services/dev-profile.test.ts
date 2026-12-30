@@ -37,6 +37,14 @@ test("refuses inherited remote database and object storage targets", () => {
       CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_CACHED:
         "postgresql://user:secret@db.example.com/cubby",
     },
+    {
+      WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_BACKGROUND:
+        "postgresql://user:secret@db.example.com/cubby",
+    },
+    {
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_BACKGROUND:
+        "postgresql://user:secret@db.example.com/cubby",
+    },
   ])
     assert.throws(() => resolveDevProfile("/tmp/cubby", env), /Refusing/u);
 });
@@ -46,6 +54,13 @@ test("explicit database selection stays local and rejects a conflicting override
     CUBBY_DEV_DB_NAME: "cubby_dev_feature",
   });
   assert.equal(profile.name, "cubby_dev_feature");
+  assert.throws(
+    () =>
+      resolveDevProfile("/tmp/cubby", {
+        CUBBY_DEV_DB_NAME: `cubby_dev_${"a".repeat(54)}`,
+      }),
+    /at most 63 characters/u,
+  );
   assert.throws(() =>
     resolveDevProfile("/tmp/cubby", { CUBBY_DEV_DB_NAME: "production" }),
   );
@@ -71,8 +86,9 @@ test("integrations require a checkout-isolated vector index", () => {
       resolveDevProfile("/tmp/cubby", {
         CUBBY_DEV_PROFILE: "integrations",
         CUBBY_DEV_VECTORIZE_INDEX: "cubby-embeddinggemma-2-512",
+        CUBBY_DEV_AI_GATEWAY_API_KEY: "synthetic-key",
       }),
-    /integrations/u,
+    /integrations requires CUBBY_DEV_VECTORIZE_INDEX=cubby-dev-/u,
   );
   const live = resolveDevProfile("/tmp/cubby", {
     CUBBY_DEV_PROFILE: "integrations",

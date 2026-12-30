@@ -34,8 +34,7 @@ enum CLI {
         return CLIContext(
             baseURL: baseURL, host: host, credentials: credentials,
             identity: identity,
-            client: CubbyClient(baseURL: baseURL, credentials: credentials, identity: identity), json: true,
-            compact: false)
+            client: CubbyClient(baseURL: baseURL, credentials: credentials, identity: identity))
     }
 
     /// Runs `body`, translating `CubbyAPIError` into detailed response diagnostics on stderr

@@ -18,6 +18,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import {
+  closeMigrationPoolBounded,
   migrateDatabase,
   pendingLockTargets,
   refreshSearchedSpend,
@@ -107,38 +108,28 @@ function fixture(failure?: { text: string; code: string; times: number }) {
     join(tmpdir(), "cubby-migration-boundary-"),
   );
   roots.push(migrationsFolder);
-  const statements = [
-    "SELECT 'synthetic_base';",
-    "SELECT 'synthetic_expand';",
-    "SELECT 'synthetic_contract';",
-  ];
-  const entries = statements.map((text, idx) => ({
-    idx,
-    tag: [
-      "19700101000001_base",
-      "19700101000002_expand",
-      "19700101000003_contract",
-    ][idx],
-    when: (idx + 1) * 1000,
-    breakpoints: true,
-    hash: createHash("sha256").update(text).digest("hex"),
-  }));
-  const textForEntry = (values: string[], index: number) => {
-    const value = values[index];
-    if (value === undefined)
-      throw new Error("Synthetic migration statement missing");
-    return value;
-  };
-  entries.forEach((entry, index) => {
-    if (!entry.tag) throw new Error("Synthetic migration name missing");
-    const folder = join(migrationsFolder, entry.tag);
+  const migrations = [
+    ["19700101000001_base", "SELECT 'synthetic_base';"],
+    ["19700101000002_expand", "SELECT 'synthetic_expand';"],
+    ["19700101000003_contract", "SELECT 'synthetic_contract';"],
+  ] as const;
+  const statements: string[] = migrations.map(([, text]) => text);
+  const entries = migrations.map(([tag, text], index) => {
+    const folder = join(migrationsFolder, tag);
     mkdirSync(folder);
-    writeFileSync(
-      join(folder, "migration.sql"),
-      textForEntry(statements, index),
-    );
+    writeFileSync(join(folder, "migration.sql"), text);
+    return {
+      tag,
+      when: (index + 1) * 1000,
+      hash: createHash("sha256").update(text).digest("hex"),
+    };
   });
-  const applied = entries.slice(0, 1).map((entry) => ({
+  const applied: Array<{
+    hash: string;
+    created_at: string;
+    name: string | undefined;
+    has_name: boolean;
+  }> = entries.slice(0, 1).map((entry) => ({
     hash: entry.hash,
     created_at: String(entry.when),
     name: entry.tag,
@@ -314,9 +305,7 @@ it.each([
       })),
     );
   const firstApplied = state.applied[0];
-  const secondEntry = state.entries[1];
-  if (!firstApplied || !secondEntry)
-    throw new Error("Synthetic migration fixture incomplete");
+  if (!firstApplied) throw new Error("Synthetic migration fixture incomplete");
   if (change === "prefix") firstApplied.name = "synthetic-missing-migration";
   if (change === "hash") firstApplied.hash = "synthetic-edited-hash";
   if (change === "order") firstApplied.name = undefined;
@@ -371,16 +360,26 @@ it("loads without transitive generated-file imports so db:migrate runs before co
     return null;
   };
 
+  const isGeneratedPath = (filePath: string) =>
+    filePath.includes("/generated/") ||
+    filePath.endsWith(".gen.ts") ||
+    filePath.endsWith(".gen");
+
   const resolveLocal = (fromFile: string, specifier: string): string | null => {
     if (specifier.startsWith("@cubby/schemas/")) {
       return resolveExport(`./${specifier.slice("@cubby/schemas/".length)}`);
     }
     if (!specifier.startsWith(".")) return null;
     const base = resolve(dirname(fromFile), specifier);
-    for (const candidate of [base, `${base}.ts`, join(base, "index.ts")]) {
+    const candidates = [base, `${base}.ts`, join(base, "index.ts")];
+    for (const candidate of candidates) {
       if (existsSync(candidate) && statSync(candidate).isFile()) {
         return candidate;
       }
+    }
+    // Detect ungenerated local targets even on a clean checkout before codegen.
+    if (isGeneratedPath(base)) {
+      return base.endsWith(".ts") ? base : `${base}.ts`;
     }
     return null;
   };
@@ -396,10 +395,7 @@ it("loads without transitive generated-file imports so db:migrate runs before co
     const current = stack.pop();
     if (!current || seen.has(current.file)) continue;
     seen.add(current.file);
-    if (
-      current.file.includes("/generated/") ||
-      current.file.endsWith(".gen.ts")
-    ) {
+    if (isGeneratedPath(current.file)) {
       generatedChains.push(current.chain.join(" -> "));
       continue;
     }
@@ -453,4 +449,45 @@ it("takes a dropped trigger's table lock up front, before any index builds", () 
   ]);
   expect(targets.tables).toEqual([`"Captured"`, "public.plain"]);
   expect(targets.shared).toEqual([`"Indexed"`]);
+});
+
+it("surfaces pool-close errors and bounds shutdown without hiding a primary migration error", async () => {
+  const prevExitCode = process.exitCode;
+  try {
+    const errors: unknown[] = [];
+    const closeFailure = new Error("synthetic pool close failure");
+    await expect(
+      closeMigrationPoolBounded(
+        { end: () => Promise.reject(closeFailure) },
+        { onError: (err) => errors.push(err) },
+      ),
+    ).rejects.toThrow("synthetic pool close failure");
+    expect(errors).toEqual([closeFailure]);
+
+    // When a primary migration error already exists, log closeFailure without replacing it.
+    errors.length = 0;
+    await expect(
+      closeMigrationPoolBounded(
+        { end: () => Promise.reject(closeFailure) },
+        { hasPrimaryError: true, onError: (err) => errors.push(err) },
+      ),
+    ).resolves.toBeUndefined();
+    expect(errors).toEqual([closeFailure]);
+
+    // When pool.end() hangs past timeout, invoke bounded timeout exit.
+    errors.length = 0;
+    const exits: number[] = [];
+    await closeMigrationPoolBounded(
+      { end: () => new Promise<void>(() => {}) },
+      {
+        timeoutMs: 20,
+        onError: (err) => errors.push(err),
+        onTimeoutExit: (code) => exits.push(code),
+      },
+    );
+    expect(errors).toHaveLength(1);
+    expect(exits).toEqual([1]);
+  } finally {
+    process.exitCode = prevExitCode;
+  }
 });

@@ -3,10 +3,6 @@ import {
   type RecipeCreateInput,
   type RecipeUpdateInput,
 } from "@cubby/schemas/entities/recipe";
-/**
- * Recipe update helper functions.
- * Private helpers used by updateRecipe in crud.ts.
- */
 import type {
   CookbookId,
   IngredientId,
@@ -131,8 +127,6 @@ const processIngredient = async (
   tx: DrizzleTransaction,
   ingredientInput: z.infer<typeof recipeIngredientInput>,
 ): Promise<ProcessedIngredient> => {
-  // Provenance (raw import line + parser modifier + v2 AST columns) rides along
-  // on both branches; null when the input came from a manual/UI edit.
   const hasV2Metadata =
     ingredientInput.parserVersion !== undefined ||
     ingredientInput.quantity !== undefined ||
@@ -183,36 +177,22 @@ const processIngredients = async (
  */
 const sectionIngredientValues = (
   recipeSectionId: string,
-  ing: {
-    target: LineTarget;
-    amounts: z.infer<typeof amount>[];
-    rawLine?: string | null;
-    modifier?: string | null;
-    parserVersion?: string | null;
-    optional?: boolean;
-    usage?: IngredientUsage | null;
-    form?: string | null;
-    densityQualifier?: DensityQualifier | null;
-    itemsRelation?: ItemsRelation | null;
-    quantity?: StoredIngredientQuantity | null;
-    parseQuality?: StoredParseQuality | null;
-    retainedFraction?: number | null;
-  },
+  ing: ProcessedIngredient,
   sortOrder: number,
 ) => ({
   recipeSectionId,
   ...ing.target,
   amounts: ing.amounts,
-  rawLine: ing.rawLine ?? null,
-  modifier: ing.modifier ?? null,
-  parserVersion: ing.parserVersion ?? null,
+  rawLine: ing.rawLine,
+  modifier: ing.modifier,
+  parserVersion: ing.parserVersion,
   optional: ing.optional ?? false,
-  usage: ing.usage ?? null,
-  form: ing.form ?? null,
-  densityQualifier: ing.densityQualifier ?? null,
-  itemsRelation: ing.itemsRelation ?? null,
-  quantity: ing.quantity ?? null,
-  parseQuality: ing.parseQuality ?? null,
+  usage: ing.usage,
+  form: ing.form,
+  densityQualifier: ing.densityQualifier,
+  itemsRelation: ing.itemsRelation,
+  quantity: ing.quantity,
+  parseQuality: ing.parseQuality,
   retainedFraction: ing.retainedFraction ?? null,
   sortOrder,
 });
@@ -284,16 +264,6 @@ async function resolveForkedFromRecipeIdUpdate(
   }
   return resolved;
 }
-
-/**
- * Update recipe name and source metadata.
- *
- * Returns the resolved `forkedFromRecipeId` (raw uuid) when this call
- * actually touched it, so `updateRecipe`'s audit diff can compare uuids on
- * both sides without a second query.
- */
-/** `Recipe.tags` is NOT NULL: a cleared tag list is stored empty. */
-const tagsOrEmpty = (tags: string[] | null): string[] => tags ?? [];
 
 /**
  * A `cookbookId` edit re-derives the recipe's provenance the way the importer
@@ -397,6 +367,13 @@ const hasBasicUpdates = (updates: RecipeUpdateInput["data"]): boolean =>
     updates.cookbookId,
   ].some((value) => value !== undefined);
 
+/**
+ * Update recipe name and source metadata.
+ *
+ * Returns the resolved `forkedFromRecipeId` (raw uuid) when this call
+ * actually touched it, so `updateRecipe`'s audit diff can compare uuids on
+ * both sides without a second query.
+ */
 export async function updateRecipeBasicProperties(
   tx: DrizzleTransaction,
   recipeId: RecipeId,
@@ -480,7 +457,7 @@ export async function updateRecipeBasicProperties(
     updateData.servings = updates.servings;
   }
   if (updates.tags !== undefined) {
-    updateData.tags = tagsOrEmpty(updates.tags);
+    updateData.tags = updates.tags ?? [];
   }
   if (updates.notes !== undefined) {
     updateData.notes = updates.notes;
@@ -526,6 +503,35 @@ async function deleteAllSections(
   await tx.delete(recipeSection).where(inArray(recipeSection.id, sectionIds));
 }
 
+type SectionIngredientInsert = {
+  values: ReturnType<typeof sectionIngredientValues>;
+  options: ProcessedOption[] | undefined;
+};
+
+async function insertIngredientsWithOptions(
+  tx: DrizzleTransaction,
+  ingredients: SectionIngredientInsert[],
+): Promise<void> {
+  if (ingredients.length === 0) return;
+  const optionsByOrder = new Map(
+    ingredients.map(({ values, options }) => [values.sortOrder, options]),
+  );
+  const inserted = await tx
+    .insert(recipeSectionIngredient)
+    .values(ingredients.map(({ values }) => values))
+    .returning({
+      id: recipeSectionIngredient.id,
+      sortOrder: recipeSectionIngredient.sortOrder,
+    });
+  const options = inserted.flatMap((line) => {
+    const source =
+      line.sortOrder === null ? undefined : optionsByOrder.get(line.sortOrder);
+    return source ? optionInsertRows(line.id, source) : [];
+  });
+  if (options.length > 0)
+    await tx.insert(recipeSectionIngredientOption).values(options);
+}
+
 export async function createSectionWithIngredients(
   tx: DrizzleTransaction,
   recipeId: RecipeId,
@@ -545,26 +551,13 @@ export async function createSectionWithIngredients(
       : [],
   });
 
-  if (processedIngredients.length > 0) {
-    const insertedLines = await tx
-      .insert(recipeSectionIngredient)
-      .values(
-        processedIngredients.map((ing, i) =>
-          sectionIngredientValues(createdSection.id, ing, i),
-        ),
-      )
-      .returning({ id: recipeSectionIngredient.id });
-
-    const allOptions = insertedLines.flatMap((line, i) => {
-      const options = processedIngredients[i]?.options;
-      return options && options.length > 0
-        ? optionInsertRows(line.id, options)
-        : [];
-    });
-    if (allOptions.length > 0) {
-      await tx.insert(recipeSectionIngredientOption).values(allOptions);
-    }
-  }
+  await insertIngredientsWithOptions(
+    tx,
+    processedIngredients.map((ingredient, i) => ({
+      values: sectionIngredientValues(createdSection.id, ingredient, i),
+      options: ingredient.options,
+    })),
+  );
 }
 
 /**
@@ -615,10 +608,7 @@ async function updateSectionIngredients(
   }
   const processedIngredients = await processIngredients(tx, ingredientUpdates);
 
-  const newIngredients: Array<{
-    values: ReturnType<typeof sectionIngredientValues>;
-    options: ProcessedOption[] | undefined;
-  }> = [];
+  const newIngredients: SectionIngredientInsert[] = [];
   const updatePromises: Promise<unknown>[] = [];
   const optionReplacements: Array<{
     lineId: string;
@@ -629,12 +619,8 @@ async function updateSectionIngredients(
     targetKey: string;
   }> = [];
 
-  for (let i = 0; i < ingredientUpdates.length; i++) {
-    const ingredientUpdate = ingredientUpdates[i];
-    const processedIngredient = processedIngredients[i];
-    // Parallel arrays built from the same source; skip rather than risk a
-    // partial write if they ever fall out of lockstep.
-    if (!ingredientUpdate || !processedIngredient) continue;
+  for (const [i, ingredientUpdate] of ingredientUpdates.entries()) {
+    const processedIngredient = processedIngredients[i]!;
 
     if (!ingredientUpdate.id) {
       newIngredients.push({
@@ -657,7 +643,7 @@ async function updateSectionIngredients(
               : (processedIngredient.modifier ?? undefined),
             parserVersion: processedIngredient.hasV2Metadata
               ? processedIngredient.parserVersion
-              : (processedIngredient.parserVersion ?? undefined),
+              : undefined,
             optional: processedIngredient.optional,
             usage: processedIngredient.hasV2Metadata
               ? processedIngredient.usage
@@ -673,10 +659,10 @@ async function updateSectionIngredients(
               : (processedIngredient.itemsRelation ?? undefined),
             quantity: processedIngredient.hasV2Metadata
               ? processedIngredient.quantity
-              : (processedIngredient.quantity ?? undefined),
+              : undefined,
             parseQuality: processedIngredient.hasV2Metadata
               ? processedIngredient.parseQuality
-              : (processedIngredient.parseQuality ?? undefined),
+              : undefined,
             retainedFraction: processedIngredient.retainedFraction,
             sortOrder: i,
           })
@@ -723,13 +709,14 @@ async function updateSectionIngredients(
       omittedOptionLineTargets.map((item) => [item.lineId, item.targetKey]),
     );
     for (const opt of existingOptions) {
-      const optKey =
+      const target: LineTarget | null =
         opt.subRecipeId !== null
-          ? `r:${opt.subRecipeId}`
+          ? { ingredientId: null, subRecipeId: opt.subRecipeId }
           : opt.ingredientId !== null
-            ? `i:${opt.ingredientId}`
+            ? { ingredientId: opt.ingredientId, subRecipeId: null }
             : null;
-      if (optKey && optKey === targetByLineId.get(opt.lineId)) {
+      if (!target) throw new Error("Recipe option is missing its target");
+      if (lineTargetKey(target) === targetByLineId.get(opt.lineId)) {
         throw createAppError(
           "CONSTRAINT_VIOLATION",
           "Cannot set a recipe line's primary target to one of its existing options; update its options explicitly.",
@@ -738,25 +725,9 @@ async function updateSectionIngredients(
     }
   }
 
-  if (newIngredients.length > 0) {
-    const insertedLines = await tx
-      .insert(recipeSectionIngredient)
-      .values(newIngredients.map((item) => item.values))
-      .returning({ id: recipeSectionIngredient.id });
-    const allOptions = insertedLines.flatMap((line, i) => {
-      const options = newIngredients[i]?.options;
-      return options && options.length > 0
-        ? optionInsertRows(line.id, options)
-        : [];
-    });
-    if (allOptions.length > 0) {
-      await tx.insert(recipeSectionIngredientOption).values(allOptions);
-    }
-  }
+  await insertIngredientsWithOptions(tx, newIngredients);
 
-  if (updatePromises.length > 0) {
-    await Promise.all(updatePromises);
-  }
+  await Promise.all(updatePromises);
 
   for (const { lineId, options } of optionReplacements) {
     await replaceLineOptions(tx, lineId, options);
@@ -780,9 +751,8 @@ async function updateSectionIngredients(
 
 async function updateExistingSection(
   tx: DrizzleTransaction,
-  sectionUpdate: NonNullable<RecipeUpdateInput["data"]["sections"]>[number] & {
-    id: string;
-  },
+  sectionId: string,
+  sectionUpdate: NonNullable<RecipeUpdateInput["data"]["sections"]>[number],
   existingSection: ExistingRecipeWithSections["sections"][number],
   sortOrder: number,
 ): Promise<void> {
@@ -798,12 +768,12 @@ async function updateExistingSection(
   await tx
     .update(recipeSection)
     .set(values)
-    .where(eq(recipeSection.id, sectionUpdate.id));
+    .where(eq(recipeSection.id, sectionId));
 
   if (sectionUpdate.ingredients) {
     await updateSectionIngredients(
       tx,
-      sectionUpdate.id,
+      sectionId,
       sectionUpdate.ingredients,
       existingSection.ingredients,
     );
@@ -845,7 +815,8 @@ export async function handleSectionUpdates(
 
       await updateExistingSection(
         tx,
-        { ...sectionUpdate, id: sectionUpdate.id },
+        sectionUpdate.id,
+        sectionUpdate,
         existingSection,
         i,
       );

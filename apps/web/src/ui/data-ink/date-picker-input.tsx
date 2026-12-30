@@ -158,34 +158,33 @@ export function DatePickerInput({
     if (!parsed.ok) {
       setError(parsed.error);
       inputRef.current?.setCustomValidity(parsed.error);
-      return false;
+      return;
     }
 
     if (required && !parsed.value) {
       const message = "Enter a date.";
       setError(message);
       inputRef.current?.setCustomValidity(message);
-      return false;
+      return;
     }
 
     if (parsed.value && min && parsed.value < min) {
       const message = `Enter a date on or after ${displayValue(min)}.`;
       setError(message);
       inputRef.current?.setCustomValidity(message);
-      return false;
+      return;
     }
 
     if (parsed.value && max && parsed.value > max) {
       const message = `Enter a date on or before ${displayValue(max)}.`;
       setError(message);
       inputRef.current?.setCustomValidity(message);
-      return false;
+      return;
     }
 
     clearError();
     setDraft(displayValue(parsed.value));
     onChange(parsed.value);
-    return true;
   };
 
   const applyValue = (nextValue: string | null) => {
@@ -239,6 +238,7 @@ export function DatePickerInput({
         onBlur={handleCompositeBlur}
       >
         <div
+          data-composite-input=""
           className={cn(
             "flex h-8 w-full min-w-0 items-center rounded-control border border-input-border bg-sheet transition-colors focus-within:border-ring focus-within:ring-[2px] focus-within:ring-ring/30 hover:border-input-border-hover has-[input:disabled]:bg-well has-[input:disabled]:hover:border-input-border max-sm:min-h-11",
             invalid &&

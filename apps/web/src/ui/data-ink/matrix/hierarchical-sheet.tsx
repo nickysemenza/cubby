@@ -148,7 +148,25 @@ export function HierarchicalSheet<T>({
                       leading={treeLeading?.(row)}
                       trailing={treeTrailing?.(row)}
                     >
-                      {renderTreeCell(row)}
+                      {onRowClick ? (
+                        <button
+                          type="button"
+                          aria-expanded={
+                            renderRowDetail
+                              ? expandedDetailRowId === row.id
+                              : undefined
+                          }
+                          className="min-w-0 rounded-chip text-start focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onRowClick(row);
+                          }}
+                        >
+                          {renderTreeCell(row)}
+                        </button>
+                      ) : (
+                        renderTreeCell(row)
+                      )}
                     </TreeNodeCell>
                   </TableCell>
                   {columns.map((column, index) => (

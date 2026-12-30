@@ -74,21 +74,19 @@ const ATTRIBUTION_OPTIONS = [
   { value: "clear", label: "Clear the household attribution" },
 ] as const;
 
-/**
- * A part's project picker, extracted so `useEntityListSource` (a hook) is
- * called once per part's own component instance rather than inside the
- * parts' `.map()`.
- */
-function PartProjectPicker({
-  projectId,
+/** Each part keeps its own project or product picker and search source. */
+function PartReferencePicker({
+  entity,
+  id,
   onChange,
 }: {
-  projectId: string;
-  onChange: (projectId: string) => void;
+  entity: "project" | "product";
+  id: string;
+  onChange: (id: string) => void;
 }) {
   const { dialog, items, onSearchChange, isLoading, onOpenChange, ...paging } =
-    useEntityListSource("project");
-  const selectedId = projectId ? parseShortcodeFor("project", projectId) : null;
+    useEntityListSource(entity);
+  const selectedId = id ? parseShortcodeFor(entity, id) : null;
   const selected = selectedId
     ? (items.find((item) => item.id === selectedId) ?? {
         id: selectedId,
@@ -100,8 +98,8 @@ function PartProjectPicker({
     <>
       {dialog}
       <Picker
-        entity="project"
-        label="project"
+        entity={entity}
+        label={entity}
         items={items}
         value={selected}
         setValue={(item) => onChange(item?.id ?? "")}
@@ -109,48 +107,7 @@ function PartProjectPicker({
         onSearchChange={onSearchChange}
         isLoading={isLoading}
         onOpenChange={onOpenChange}
-        placeholder="No project"
-        clearable
-      />
-    </>
-  );
-}
-
-/**
- * A part's product picker for itemized splits, mirroring `PartProjectPicker` so
- * `useEntityListSource("product")` stays scoped to each part instance.
- */
-function PartProductPicker({
-  productId,
-  onChange,
-}: {
-  productId: string;
-  onChange: (productId: string) => void;
-}) {
-  const { dialog, items, onSearchChange, isLoading, onOpenChange, ...paging } =
-    useEntityListSource("product");
-  const selectedId = productId ? parseShortcodeFor("product", productId) : null;
-  const selected = selectedId
-    ? (items.find((item) => item.id === selectedId) ?? {
-        id: selectedId,
-        shortcode: selectedId,
-        name: selectedId,
-      })
-    : null;
-  return (
-    <>
-      {dialog}
-      <Picker
-        entity="product"
-        label="product"
-        items={items}
-        value={selected}
-        setValue={(item) => onChange(item?.id ?? "")}
-        {...paging}
-        onSearchChange={onSearchChange}
-        isLoading={isLoading}
-        onOpenChange={onOpenChange}
-        placeholder="No product"
+        placeholder={entity === "project" ? "No project" : "No product"}
         clearable
       />
     </>
@@ -280,7 +237,7 @@ function SplitPartCard({
                       : String(sourceMinorToMajor(minor, sourceCurrency)),
                 })
               }
-              ariaDescribedBy={`split-part-${index}-usd`}
+              aria-describedby={`split-part-${index}-usd`}
             />
             <span
               id={`split-part-${index}-usd`}
@@ -353,8 +310,9 @@ function SplitPartCard({
           compact
         />
         <div className="min-w-0">
-          <PartProjectPicker
-            projectId={part.projectId}
+          <PartReferencePicker
+            entity="project"
+            id={part.projectId}
             onChange={(projectId) => onChange({ projectId })}
           />
         </div>
@@ -395,8 +353,9 @@ function SplitPartCard({
         {showProductPicker ? (
           <Row align="center" gap="xs" className="min-w-0 flex-1">
             <div className="min-w-0 flex-1">
-              <PartProductPicker
-                productId={selectedProductId}
+              <PartReferencePicker
+                entity="product"
+                id={selectedProductId}
                 onChange={(productId) =>
                   onChange({
                     productId,
@@ -449,19 +408,13 @@ function SplitPartCard({
 }
 
 const bare = (
-  part: PartDraft,
+  { key: _key, lineKind, sourceCost, productId, ...draft }: PartDraft,
   sourceCurrency: string | null,
 ): SplitPartDraft => ({
-  ...(part.lineKind !== undefined ? { lineKind: part.lineKind } : {}),
-  name: part.name,
-  cost: part.cost,
-  ...(sourceCurrency !== null ? { sourceCost: part.sourceCost ?? "" } : {}),
-  costType: part.costType,
-  trade: part.trade,
-  projectId: part.projectId,
-  keepProduct: part.keepProduct,
-  ...(part.productId ? { productId: part.productId } : {}),
-  productQuantity: part.productQuantity,
+  ...draft,
+  ...(lineKind !== undefined ? { lineKind } : {}),
+  ...(sourceCurrency !== null ? { sourceCost: sourceCost ?? "" } : {}),
+  ...(productId ? { productId } : {}),
 });
 
 /**

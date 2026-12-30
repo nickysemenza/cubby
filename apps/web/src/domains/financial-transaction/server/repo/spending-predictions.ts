@@ -101,7 +101,6 @@ async function publish(db: Database, changes: Change[]) {
     if (change.entity === "expense") {
       if (change.correction) corrections.add(change.id);
       if (change.removed) {
-        lines.delete(change.id);
         removedLines.add(change.id);
       } else {
         removedLines.delete(change.id);
@@ -214,11 +213,7 @@ async function publish(db: Database, changes: Change[]) {
     for (const peer of peers.rows) lines.add(peer.id);
   }
   for (const id of removedLines) lines.delete(id);
-  for (const id of sellers) {
-    vendors.delete(id);
-    explicitVendors.delete(id);
-  }
-  for (const id of coveredVendors) {
+  for (const id of [...sellers, ...coveredVendors]) {
     vendors.delete(id);
     explicitVendors.delete(id);
   }

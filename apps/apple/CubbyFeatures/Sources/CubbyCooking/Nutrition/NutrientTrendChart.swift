@@ -23,10 +23,13 @@ struct NutrientTrendChart: View {
         let possible: Double
         let planned: Double
         let isUnknown: Bool
+        let isProxy: Bool
+        var isPartial: Bool { day.actual.isPartial || (day.hasPlanned && day.projected.isPartial) }
 
         init(_ day: NutrientTrend.Day) {
             self.day = day
-            certain = day.actual.bounds?.lower ?? 0
+            certain = day.actual.factualTotal?.lower ?? 0
+            isProxy = day.actual.bounds != nil && day.actual.factualTotal == nil
             possible = max(certain, day.actual.bounds?.upper ?? 0)
             planned = max(possible, day.projected.bounds?.upper ?? 0)
             isUnknown =
@@ -87,15 +90,15 @@ struct NutrientTrendChart: View {
             }
             ForEach(bars) { bar in
                 segment(bar, from: 0, to: bar.certain, opacity: 1)
-                segment(bar, from: bar.certain, to: bar.possible, opacity: 0.5)
+                segment(bar, from: bar.certain, to: bar.possible, opacity: bar.isProxy ? 0.35 : 0.5)
                 segment(bar, from: bar.possible, to: bar.planned, opacity: 0.2)
                 if bar.isUnknown {
                     PointMark(x: .value("Day", bar.id), y: .value("Amount", 0))
                         .symbol(.circle)
                         .symbolSize(28)
                         .foregroundStyle(CubbyTokens.warning)
-                } else if bar.day.actual.isPartial {
-                    PointMark(x: .value("Day", bar.id), y: .value("Amount", bar.possible))
+                } else if bar.isPartial {
+                    PointMark(x: .value("Day", bar.id), y: .value("Amount", bar.planned))
                         .symbol(.diamond)
                         .symbolSize(28)
                         .foregroundStyle(CubbyTokens.warning)
@@ -193,7 +196,10 @@ struct NutrientTrendChart: View {
     private func legend(_ bars: [Bar]) -> some View {
         WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
             swatch(trend.nutrient.fill, "Eaten")
-            if bars.contains(where: { $0.possible > $0.certain }) {
+            if bars.contains(where: \.isProxy) {
+                swatch(trend.nutrient.fill.opacity(0.35), "Estimated from another source")
+            }
+            if bars.contains(where: { !$0.isProxy && $0.possible > $0.certain }) {
                 swatch(trend.nutrient.fill.opacity(0.5), "Upper end of a range")
             }
             if bars.contains(where: { $0.planned > $0.possible && $0.day.hasPlanned }) {
@@ -204,7 +210,7 @@ struct NutrientTrendChart: View {
                     MeasuredAmount(known: goal.target), style: trend.nutrient.style)
                 swatch(CubbyTokens.positive, "Goal \(target)")
             }
-            if bars.contains(where: { $0.isUnknown || $0.day.actual.isPartial }) {
+            if bars.contains(where: { $0.isUnknown || $0.isPartial }) {
                 swatch(CubbyTokens.warning, "Some values missing")
             }
         }

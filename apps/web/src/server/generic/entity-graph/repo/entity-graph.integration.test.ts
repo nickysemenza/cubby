@@ -11,10 +11,7 @@ import {
   createPlanting,
 } from "~/domains/garden/server/repo/garden";
 import { attachPurchaseProducts } from "~/domains/purchase/server/repo/purchase-products";
-import {
-  createVendor,
-  findOrCreateVendor,
-} from "~/domains/vendor/server/repo/vendor";
+import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { getDb } from "~/server/db/helpers/core";
 import {
   entityLink,
@@ -253,32 +250,9 @@ describe("entity graph repository", () => {
       makeProductInput({ name: "Evidence graph product" }),
       ctx.actor,
     );
-    const vendor = await createVendor(
-      ctx.db,
-      {
-        defaultSpendingCategoryId: null,
-        spendingProfile: "unspecified",
-        kind: "business",
-        aliases: [],
-        name: "Evidence graph vendor",
-        website: null,
-        orderUrlTemplate: null,
-        itemizationExpectation: null,
-        orderEvidence: null,
-        orderEmailSenders: [],
-        browserDomains: [],
-        returnWindowDays: null,
-        agentHints: {
-          ordersListUrl: null,
-          pagination: null,
-          orderLinkPattern: null,
-          trackingUrlTemplate: null,
-          notes: [],
-        },
-        notes: null,
-      },
-      ctx.actor,
-    );
+    const vendor = await createRepoEntity(ctx, "vendor", {
+      name: "Evidence graph vendor",
+    });
     const purchase = await createRepoEntity(ctx, "purchase", {
       vendorId: vendor.output.id,
       orderId: "EVIDENCE-GRAPH-ORDER",
@@ -571,9 +545,6 @@ describe("entity graph repository", () => {
       })),
       relationshipKeys: ["purchases", "inventory"],
     });
-    const responseBytes = new TextEncoder().encode(
-      JSON.stringify(capped),
-    ).byteLength;
     expect(capped).toMatchObject({
       truncated: true,
       nodes: expect.any(Array),
@@ -625,9 +596,7 @@ describe("entity graph repository", () => {
         ].map((item) => item.entityId),
       ),
     ).toHaveLength(20);
-    // Keeps the payload measurement explicit for the audit without turning a
-    // fixture-dependent byte count into a brittle contract threshold.
-    expect(responseBytes).toBeGreaterThan(0);
+    expect(() => JSON.stringify(capped)).not.toThrow();
   });
 
   it("labels a planting root by its plant's stored name (the crop label is static data, not SQL)", async () => {

@@ -74,19 +74,14 @@ const records = (
   { kind: "records", rows, empty, actions: [...actions], thumbnail },
 ];
 
-/**
- * Loaded on demand: the WASM formatter (the one web and native share) is only needed once a
- * report has recipe lines to word.
- */
-export const amountFormatter = async () => {
-  return (amount: Amount) => {
-    const request: Parameters<typeof wasm.format_amount_labeled>[0] = {
-      value: amount.value,
-      unit: amount.unit,
-    };
-    if (amount.upperValue != null) request.upper_value = amount.upperValue;
-    return wasm.format_amount_labeled(request);
+/** Format an ingredient amount using the shared WASM formatter. */
+export const formatAmount = (amount: Amount) => {
+  const request: Parameters<typeof wasm.format_amount_labeled>[0] = {
+    value: amount.value,
+    unit: amount.unit,
   };
+  if (amount.upperValue != null) request.upper_value = amount.upperValue;
+  return wasm.format_amount_labeled(request);
 };
 
 /**
@@ -140,9 +135,9 @@ export const productLabelsReport = async (
   const labels = mapImages(rows.map((entry) => entry.image));
   const reviewable = await reviewableLabels(
     db,
-    rows.map((entry, index) => ({
+    rows.map((entry) => ({
       imageId: parseEntityId("image", entry.image.id),
-      code: labels[index]?.id ?? "",
+      code: parseShortcodeFor("image", entry.image.shortcode),
     })),
     saved?.labelNutrition ?? null,
   );
@@ -169,13 +164,10 @@ export const productCookbooksReport = async (
     columns: { id: true },
     with: {
       cookbooks: {
-        orderBy: (table: PgTable) =>
-          [asc(cookbook.name)]
-            .flat()
-            .map((value) => relationalSql(table, value)),
+        orderBy: (table: PgTable) => [relationalSql(table, asc(cookbook.name))],
         with: {
           recipes: {
-            columns: { deletedAt: true },
+            columns: { id: true },
           },
         },
       },
@@ -198,7 +190,7 @@ export const productCookbooksReport = async (
  * once for the whole report. The command carries only the line's ids: the server re-parses and
  * decides what to write (`reparseRecipeLine`), so no client composes a patch.
  */
-const driftExtras = async (
+const driftExtras = (
   usages: readonly UsageForItems[],
   knownNames: readonly string[],
 ) => {
@@ -261,15 +253,14 @@ const recipeUsagesReport = async (
   ingredient: { id: IngredientId; name: string; aliases: readonly string[] },
 ) => {
   const { getRecipeUsagesForIngredient } = await loadEntityReportDomainHooks();
-  const usages = (await getRecipeUsagesForIngredient(db, ingredient.id))
-    .recipeUsages;
+  const usages = await getRecipeUsagesForIngredient(db, ingredient.id);
   if (usages.length === 0) return records([], "Not used in any recipes yet.");
-  const { badgesOf, commandsOf } = await driftExtras(usages, [
+  const { badgesOf, commandsOf } = driftExtras(usages, [
     ingredient.name,
     ...ingredient.aliases,
   ]);
   return records(
-    recipeUsageItems(usages, await amountFormatter(), badgesOf, commandsOf),
+    recipeUsageItems(usages, formatAmount, badgesOf, commandsOf),
     "Not used in any recipes yet.",
   );
 };
@@ -347,12 +338,6 @@ export const imageIdentificationBlocks = (
             entity: "product",
             id: candidate.productId,
             title: candidate.name,
-            lines: [
-              {
-                text: "Confirm identity before attaching or changing inventory.",
-                tone: "muted",
-              },
-            ],
             trailing: `${Math.round(candidate.probability * 100)}%`,
             badges: [{ label: "Unconfirmed", tone: "warning" }],
           })),
@@ -431,7 +416,6 @@ export type RecordRunHistoryRow = Omit<
   publicId: string;
   purpose: string;
   startedAt: Date;
-  endedAt: Date | null;
 };
 
 /**
@@ -457,7 +441,6 @@ export const recordRunsReport = async (
         ...run,
         purpose: runPurpose.parse(run.purpose),
         startedAt: run.startedAt.toISOString(),
-        endedAt: run.endedAt?.toISOString() ?? null,
       })),
     ).map((row, index) => {
       const scoped = targets.filter(

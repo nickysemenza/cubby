@@ -16,7 +16,6 @@ import {
   type FilterDescriptor,
   type SourceRef,
 } from "../declarations.ts";
-import { entityProjectionMaps } from "./capabilities.ts";
 import { sourceRefImports } from "./filters.ts";
 import { compileRelatedViews } from "./related-views.ts";
 import { resolvedPrimarySearch } from "./shared.ts";
@@ -224,7 +223,6 @@ function internSearchArrays(rawSpecs: Record<string, Record<string, unknown>>) {
 export const renderSearchArtifacts = (
   entities: readonly CompiledEntity[],
 ): EntityArtifacts[] => {
-  const { filters: filterEntities } = entityProjectionMaps(entities);
   const tableKeys = [
     "sort",
     "page",
@@ -244,7 +242,7 @@ export const renderSearchArtifacts = (
     ReturnType<typeof sourceRefImports>["entries"]
   >();
   const rawSpecs = Object.fromEntries(
-    filterEntities.map((entity) => {
+    entities.map((entity) => {
       const refs = sourceRefImports(
         entity.filterDescriptors.flatMap(({ kind, options, schemaRef }) =>
           kind === "multiselect" && options === null && schemaRef !== null
@@ -398,7 +396,7 @@ export const renderSearchArtifacts = (
         consts: sharedPoolConsts,
       }),
     },
-    ...filterEntities.map((entity) => {
+    ...entities.map((entity) => {
       const entry = perEntity[entity.key]!;
       return {
         relativePath: `apps/web/src/entity/generated/entity-search.${entity.key}.gen.ts`,

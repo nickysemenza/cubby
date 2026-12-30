@@ -38,7 +38,7 @@ import {
   type MoneyPatch,
 } from "./money-patches";
 
-export const BANK_TRANSACTION_COLUMNS = [
+const BANK_TRANSACTION_COLUMNS = [
   "accountId",
   "kind",
   "status",

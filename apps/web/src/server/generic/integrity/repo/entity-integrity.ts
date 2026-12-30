@@ -18,16 +18,15 @@ function physicalEdgesFor(
   entity: (typeof allEntities)[number],
 ): PhysicalEdge[] {
   const edges = INCOMING_EDGES[entity];
-  const semantics = ENTITY_EDGE_SEMANTICS[entity];
+  const semantics: Readonly<Record<string, PhysicalEdge["semantics"]>> =
+    ENTITY_EDGE_SEMANTICS[entity];
 
   return Object.entries(edges).map(([edgeKey, edge]) => {
     const column = edge.column;
     if (!is(getColumnTable(column), PgTable)) {
       throw new Error(`Edge "${edgeKey}" is not attached to a PgTable.`);
     }
-    const entry = Object.entries(semantics).find(
-      ([semanticsKey]) => semanticsKey === edgeKey,
-    )?.[1];
+    const entry = semantics[edgeKey];
     if (!entry) {
       throw new Error(`Edge "${edgeKey}" has no ENTITY_EDGE_SEMANTICS entry.`);
     }

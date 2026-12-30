@@ -6,14 +6,10 @@ import {
 } from "@cubby/schemas/entity-manifest";
 import { CUTOUT_ELIGIBLE_ENTITY_KINDS } from "@cubby/schemas/image-summary";
 import { searchableEntities } from "@cubby/schemas/search";
-import { fromPartial } from "@total-typescript/shoehorn";
 import { is } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/node-postgres";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
-import type pg from "pg";
 import { describe, expect, it } from "vite-plus/test";
 
-import { createDatabase } from "~/server/db/database-runtime";
 import { previousKey } from "~/server/db/derived-capture";
 import {
   entityStoredDerivedDeclarations,
@@ -21,6 +17,7 @@ import {
   type EntityStoredDerivedDeclaration,
 } from "~/server/db/derived-declarations";
 import * as schema from "~/server/db/schema";
+import { recordingMockDb } from "~/server/generic/derived/derived-mock-db.fixtures";
 import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
 
 import {
@@ -214,35 +211,6 @@ describe("writtenInputs", () => {
   });
 });
 
-function recordingMockDb(
-  respond: (sqlText: string, params: unknown[]) => { value: string }[],
-) {
-  const queries: { text: string; params: unknown[] }[] = [];
-  const db = createDatabase(() => {
-    const pgClient = fromPartial<pg.Client>({
-      query: async (config: string | pg.QueryConfig, values?: unknown[]) => {
-        const text = typeof config === "string" ? config : config.text;
-        const params =
-          typeof config === "string"
-            ? (values ?? [])
-            : (config.values ?? values ?? []);
-        queries.push({ text, params });
-        const rows = respond(text, params);
-        return {
-          rows,
-          rowCount: rows.length,
-          command: "SELECT",
-          oid: 0,
-          fields: [],
-        };
-      },
-    });
-    const client = drizzle({ client: pgClient });
-    return { client, withConnection: (fn) => fn(client) };
-  });
-  return { db, queries };
-}
-
 describe("resolveInputTargets path + targetWhere scoping", () => {
   const emailProjection = storedDerived("email", "emailProjection")!;
   const purchaseInput = emailProjection.inputs.find(
@@ -321,6 +289,18 @@ describe("resolveInputTargets path + targetWhere scoping", () => {
     expect(ids).toEqual([HOUSEHOLD_PROJECT_ID]);
     expect(queries).toHaveLength(1);
     expect(queries[0]!.text).toContain('FROM "Project"');
+    const targetWhereEntries = Object.entries(targetOnlyInput.targetWhere!);
+    for (const [col] of targetWhereEntries) {
+      expect(queries[0]!.text).toContain(`"target"."${col}"`);
+    }
+    for (const [, val] of targetWhereEntries.filter(([, v]) => v === null)) {
+      expect(val).toBeNull();
+      expect(queries[0]!.text).toContain("IS NULL");
+    }
+    for (const [, val] of targetWhereEntries.filter(([, v]) => v !== null)) {
+      expect(queries[0]!.params).toContain(val);
+    }
+    expect(queries[0]!.params).not.toContain(PURCHASE_ID);
   });
 
   it("ignores previous match values when neither the match column nor any where column changed on a live update", async () => {

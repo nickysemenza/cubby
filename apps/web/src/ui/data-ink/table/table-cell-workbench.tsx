@@ -22,30 +22,9 @@ function stopRowInteraction(event: MouseEvent<HTMLButtonElement>) {
 
 const inspectLabel = (title: string) => `Inspect ${title.toLocaleLowerCase()}`;
 
-/** The whole summary is the control. Only valid when the summary is inert. */
-function SummaryTrigger({
-  title,
-  summary,
-  onClick,
-}: {
-  title: string;
-  summary: ReactNode;
-  onClick?: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={inspectLabel(title)}
-      className="inline-flex min-h-7 max-w-full items-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-primary max-md:min-h-11"
-      onClick={(event) => {
-        stopRowInteraction(event);
-        onClick?.();
-      }}
-    >
-      {summary}
-    </button>
-  );
-}
+/** The whole summary is the control when its content is inert. */
+const summaryTriggerClass =
+  "inline-flex min-h-7 max-w-full items-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-primary";
 
 /**
  * Icon-only rail control beside the summary, sharing the cell rail's size and
@@ -121,6 +100,23 @@ function WorkbenchControl({
   };
 
   const icon = trigger === "icon";
+  const summaryTrigger = (
+    <button
+      type="button"
+      aria-label={inspectLabel(title)}
+      className={
+        isMobile
+          ? `${summaryTriggerClass} max-md:min-h-11`
+          : summaryTriggerClass
+      }
+      onClick={(event) => {
+        stopRowInteraction(event);
+        if (isMobile) setOpen(true);
+      }}
+    >
+      {summary}
+    </button>
+  );
   if (isMobile) {
     return (
       <>
@@ -135,11 +131,7 @@ function WorkbenchControl({
             {iconTriggerGlyph}
           </Button>
         ) : (
-          <SummaryTrigger
-            title={title}
-            summary={summary}
-            onClick={() => setOpen(true)}
-          />
+          summaryTrigger
         )}
         <Overlay
           placement="panel"
@@ -158,18 +150,7 @@ function WorkbenchControl({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
-        render={
-          icon ? (
-            <Button {...iconTriggerProps(title)} />
-          ) : (
-            <button
-              type="button"
-              aria-label={inspectLabel(title)}
-              className="inline-flex min-h-7 max-w-full items-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              onClick={stopRowInteraction}
-            />
-          )
-        }
+        render={icon ? <Button {...iconTriggerProps(title)} /> : summaryTrigger}
       >
         {icon ? iconTriggerGlyph : summary}
       </PopoverTrigger>

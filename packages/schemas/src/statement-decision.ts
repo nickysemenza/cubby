@@ -32,6 +32,9 @@ export const statementDecisionOut = z.object({
 });
 export type StatementDecisionOut = z.infer<typeof statementDecisionOut>;
 
+const orderedDates = ({ from, to }: { from?: string; to?: string }) =>
+  !from || !to || from <= to;
+
 const historyDates = {
   from: z.iso.date().optional(),
   to: z.iso.date().optional(),
@@ -43,10 +46,7 @@ export const statementHistorySelector = z
     z.strictObject({ accountId: financialAccountShortcode, ...historyDates }),
     z.strictObject({ accounts: z.literal("all"), ...historyDates }),
   ])
-  .refine(
-    ({ from, to }) => !from || !to || from <= to,
-    "The start date must precede the end date.",
-  );
+  .refine(orderedDates, "The start date must precede the end date.");
 export const statementHistoryInput = z.strictObject({
   history: statementHistorySelector,
 });
@@ -84,8 +84,6 @@ const drainScope = {
   /** USD micros the drain may spend on AI triage; at most $20. */
   maxCostMicros: z.number().int().nonnegative().max(20_000_000).optional(),
 };
-const orderedDates = ({ from, to }: { from?: string; to?: string }) =>
-  !from || !to || from <= to;
 export const previewDrainInput = z
   .strictObject(drainScope)
   .refine(orderedDates, "The start date must precede the end date.");

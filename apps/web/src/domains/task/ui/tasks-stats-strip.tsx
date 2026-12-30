@@ -3,6 +3,7 @@ import { getRouteApi } from "@tanstack/react-router";
 
 import { task } from "~/integrations/tanstack-query/generated/domains/task.gen";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { QueryError } from "~/ui/primitives/error-display";
 
 const route = getRouteApi("/_authenticated/(generated)/tasks/");
 
@@ -14,9 +15,13 @@ const route = getRouteApi("/_authenticated/(generated)/tasks/");
  */
 export function TasksStatsStrip() {
   const navigate = route.useNavigate();
-  const { data, isLoading } = useQuery(task.summary.queryOptions());
+  const summary = useQuery(task.summary.queryOptions());
+  const { data } = summary;
 
-  if (isLoading || !data)
+  if (!data && summary.isError)
+    return <QueryError query={summary} title="task counts" />;
+
+  if (!data)
     return (
       <KeyNumbers
         layout="strip"

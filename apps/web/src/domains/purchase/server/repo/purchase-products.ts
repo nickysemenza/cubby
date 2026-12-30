@@ -184,7 +184,6 @@ const mergeSources = <T>(
     merged.set(row.key, {
       ...row,
       source: "link",
-      linkAttachedAt: row.linkAttachedAt,
     });
   }
   for (const row of expenseRows) {
@@ -590,7 +589,8 @@ async function preflightAttachPurchaseProducts(
   dbc: DrizzleClient | DrizzleTransaction,
   purchaseId: PurchaseId,
   productIds: readonly ProductId[],
-): Promise<RelationPreflight> {
+  checkExisting = true,
+) {
   const requested = uniq([...productIds]);
   const { rows, codeById } = await loadRelationProducts(dbc, requested);
   const liveIds = new Set(rows.filter((row) => row.live).map((row) => row.id));
@@ -600,13 +600,17 @@ async function preflightAttachPurchaseProducts(
     .from(purchase)
     .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
     .limit(1);
-  const alreadyLive = await livePurchaseProductIds(dbc, purchaseId, requested);
+  const alreadyLive = checkExisting
+    ? await livePurchaseProductIds(dbc, purchaseId, requested)
+    : undefined;
   return {
     ...emptyPreflight(),
     requested,
     parentMissing: !livePurchase,
     missing: requested.filter((id) => !liveIds.has(id)),
-    alreadySatisfied: requested.filter((id) => alreadyLive.has(id)),
+    alreadySatisfied: alreadyLive
+      ? requested.filter((id) => alreadyLive.has(id))
+      : [],
     codeById,
   };
 }
@@ -667,7 +671,6 @@ export async function attachPurchaseProducts(
   productIds: ProductId[],
   actor: ActorContext,
 ): Promise<RelationMutationOut> {
-  const uniqueProductIds = uniq(productIds);
   return withTransaction(db, async (tx) => {
     await acquireMoneyLock(tx);
     // On `tx`, not the pooled client: these checks and the insert below must
@@ -675,7 +678,8 @@ export async function attachPurchaseProducts(
     const pre = await preflightAttachPurchaseProducts(
       tx,
       purchaseId,
-      uniqueProductIds,
+      productIds,
+      false,
     );
     if (pre.parentMissing) {
       throw createAppError(
@@ -705,12 +709,12 @@ export async function attachPurchaseProducts(
     const before = await liveProductShortcodes(tx, purchaseId);
     await assertLiveLinkEndpoints(tx, "purchaseProduct", [
       purchaseId,
-      ...uniqueProductIds,
+      ...pre.requested,
     ]);
     const inserted = await tx
       .insert(entityLink)
       .values(
-        uniqueProductIds.map((productId) =>
+        pre.requested.map((productId) =>
           linkValues("purchaseProduct", purchaseId, productId),
         ),
       )
@@ -726,13 +730,13 @@ export async function attachPurchaseProducts(
         changes: { linkedProductIds: { from: before, to: after } },
       });
     }
-    // Every id in `uniqueProductIds` was already confirmed live above, so the
+    // Every id in `pre.requested` was already confirmed live above, so the
     // only reason one wouldn't land in `inserted` is `onConflictDoNothing`
     // skipping an edge that was already there — the no-op bucket.
     return {
       changed: inserted.length,
       attached: after.length,
-      alreadySatisfied: uniqueProductIds.length - inserted.length,
+      alreadySatisfied: pre.requested.length - inserted.length,
     };
   });
 }

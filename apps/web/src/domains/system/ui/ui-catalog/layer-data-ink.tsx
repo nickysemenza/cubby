@@ -6,13 +6,12 @@ import { useEffect, useId, useMemo, useState } from "react";
 
 import RTable from "~/entity/table/table";
 import {
-  formatCurrencyAxisTick,
   orchardAxisStyle,
   orchardBaseOption,
   useChartTokens,
 } from "~/lib/chart-theme";
 import { formatPlainDate } from "~/lib/date-format";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
 import {
   buildWeightPresentation,
   computeDualCost,
@@ -739,7 +738,7 @@ function ChartCardSpecimen() {
       ...axis,
       axisLabel: {
         ...axis.axisLabel,
-        formatter: (v: number) => formatCurrencyAxisTick(v),
+        formatter: (v: number) => formatCompactCurrency(v),
       },
     },
     series: series.map((each) => ({
@@ -874,7 +873,7 @@ function EChartSpecimen() {
       ...axis,
       axisLabel: {
         ...axis.axisLabel,
-        formatter: (v: number) => formatCurrencyAxisTick(v),
+        formatter: (v: number) => formatCompactCurrency(v),
       },
     },
     series: [
@@ -895,7 +894,7 @@ function EChartSpecimen() {
         option={option}
         ariaLabel="Monthly spend sample"
         periods={periods}
-        describe={(i) => formatCurrencyAxisTick(spend[i]!)}
+        describe={(i) => formatCompactCurrency(spend[i]!)}
       />
     </div>
   );

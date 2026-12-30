@@ -53,9 +53,7 @@ export function ensureEntityWebPlugin(
 }
 
 /** Loads every entity's web plugin in parallel (used by manifest coverage tests). */
-export async function ensureAllEntityWebPlugins(): Promise<void> {
-  await preloadAllEntityWebPlugins();
-}
+export { preloadAllEntityWebPlugins as ensureAllEntityWebPlugins };
 
 // A suspended read must consume the same thenable on retry, even after
 // the loader has populated its synchronous cache. Preloaded routes skip it.

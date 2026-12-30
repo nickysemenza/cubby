@@ -151,13 +151,8 @@ function createFakeSnapshotStore(
   } | null,
 ) {
   let row = initial ?? null;
-  const writes: Array<{
-    key: string;
-    version: number;
-    payload: unknown;
-    computedAt: Date;
-    dirty: boolean;
-  }> = [];
+  type SnapshotWrite = NonNullable<typeof row> & { key: string };
+  const writes: SnapshotWrite[] = [];
   const client = fromPartial<repositoryAccess.RepositoryQueryClient>({
     select: () =>
       fromPartial({
@@ -169,21 +164,10 @@ function createFakeSnapshotStore(
       }),
     insert: () =>
       fromPartial({
-        values: (entry: {
-          key: string;
-          version: number;
-          payload: unknown;
-          computedAt: Date;
-          dirty: boolean;
-        }) => ({
+        values: (entry: SnapshotWrite) => ({
           onConflictDoUpdate: async () => {
             writes.push(entry);
-            row = {
-              version: entry.version,
-              payload: entry.payload,
-              computedAt: entry.computedAt,
-              dirty: entry.dirty,
-            };
+            row = entry;
           },
         }),
       }),
@@ -191,7 +175,6 @@ function createFakeSnapshotStore(
   return {
     client,
     writes,
-    getRow: () => row,
     setRow: (next: typeof row) => {
       row = next;
     },
@@ -296,6 +279,49 @@ it("prefers the fresher DO copy when Postgres holds a stale row, and prefers Pos
   });
   expect(compute).not.toHaveBeenCalled();
 });
+
+it.each([
+  { version: 1, payload: '{"count":"invalid"}' },
+  { version: 2, payload: '{"count":20}' },
+])(
+  "serves the valid older snapshot at night when the newer copy is unusable",
+  async ({ version, payload }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-04T12:10:00Z"));
+    const owner = new DatabaseFreshnessFake();
+    setCfEnv(fromPartial<Env>({ DB_FRESHNESS: owner.namespace }));
+    const olderAt = new Date("2026-12-04T10:06:00Z");
+    const store = createFakeSnapshotStore({
+      version: 1,
+      payload: { count: 10 },
+      computedAt: olderAt,
+      dirty: false,
+    });
+    vi.spyOn(repositoryAccess, "repositoryQueries").mockReturnValue(
+      store.client,
+    );
+    await owner.writeObservabilitySnapshot(
+      "dashboard-counts",
+      version,
+      payload,
+      "2026-12-04T10:08:00Z",
+    );
+    const compute = vi.fn(async () => ({ count: 99 }));
+    const result = await readWithNightSnapshot(
+      "dashboard-counts",
+      z.object({ count: z.int() }),
+      compute,
+      false,
+      false,
+      strongDb,
+    );
+    expect(result).toMatchObject({
+      data: { count: 10 },
+      meta: { computedAt: olderAt.toISOString(), nightMode: true, stale: true },
+    });
+    expect(compute).not.toHaveBeenCalled();
+  },
+);
 
 it("preserves DO dirty invalidations when Postgres and DO share the same computedAt", async () => {
   vi.useFakeTimers();

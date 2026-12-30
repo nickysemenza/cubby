@@ -181,7 +181,7 @@ function ListGroupMenu({ entity }: { entity: BrowserRoutedEntity }) {
   const queryClient = useQueryClient();
   const { search, navigate } = useListSearch();
   const { density } = useEntityListCardDensity();
-  const { view } = resolveListView(useQueryClient(), entity, search);
+  const { view } = resolveListView(queryClient, entity, search);
   const { choices, dimensions: grouping } = useListGrouping(entity, search);
   // A board's columns are its grouping; it declares its own choices.
   const board =

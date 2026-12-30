@@ -18,7 +18,7 @@ import {
 } from "~/domains/shipment/server/repo/work-sources";
 import { overdueTaskWorkSource } from "~/domains/task/server/repo/work-sources";
 import { transactionImportWorkSources } from "~/domains/transaction-import/server/repo/work-sources";
-import { vendorWorkSources } from "~/domains/vendor/server/repo/work-sources";
+import { vendorGapWorkSource } from "~/domains/vendor/server/repo/work-sources";
 import {
   scopeCatalog,
   scopePurchaseEvidence,
@@ -27,11 +27,11 @@ import { qualityWorkSources } from "~/domains/work/server/repo/quality-work";
 import { diagnosticWorkSources } from "~/domains/work/server/service/work-diagnostics";
 import type { WorkQueueComposition } from "~/server/generic/work-queue/repo/work-queue";
 
-export const workQueueComposition = async (): Promise<WorkQueueComposition> => {
+export const workQueueComposition = (): WorkQueueComposition => {
   const diagnostics = diagnosticWorkSources();
   const sources = [
     ...productWorkSources(),
-    ...vendorWorkSources(),
+    vendorGapWorkSource,
     ...moneyProblemWorkSources(),
     ...emailWorkSources,
     ...runWorkSources,

@@ -4,8 +4,8 @@ import type {
   MemberPiUndo,
 } from "@cubby/schemas/member-pi";
 
-import type { PiRiskDeclaration } from "~/contracts/define";
 import { createAppError } from "~/server/errors/app-error";
+import { reportServerError } from "~/server/errors/report-error";
 import type { Principal } from "~/server/http/authenticate";
 import {
   classifyMemberPiCall,
@@ -18,7 +18,6 @@ import {
  * builds one per turn; the adapter never sees the database rows behind it.
  */
 export interface MemberPiBinding {
-  readonly run: string;
   readonly leased: ReadonlySet<string>;
   stillLeased(id: string): Promise<boolean>;
   /** Re-read on every call: an extraction earlier in the turn taints it. */
@@ -82,14 +81,7 @@ const refused = (detail: string) =>
  */
 export async function gateMemberPiCall(
   binding: MemberPiBinding,
-  call: {
-    name: string;
-    kind: "query" | "mutation";
-    declared: PiRiskDeclaration | undefined;
-    openWorld: boolean;
-    destructive: boolean;
-    args: Readonly<Record<string, unknown>>;
-  },
+  call: MemberPiCallFacts,
 ): Promise<MemberPiGateOutcome> {
   const id = call.args.id;
   if (
@@ -98,8 +90,7 @@ export async function gateMemberPiCall(
     !(await binding.stillLeased(id))
   )
     throw refused("This record is no longer open in the session.");
-  const facts: MemberPiCallFacts = call;
-  const decision = classifyMemberPiCall(facts, {
+  const decision = classifyMemberPiCall(call, {
     leased: binding.leased,
     tainted: call.kind === "mutation" ? await binding.tainted() : false,
   });
@@ -142,7 +133,14 @@ export async function gateMemberPiCall(
       try {
         return await write();
       } catch (error) {
-        await binding.failAuto(change, error);
+        try {
+          await binding.failAuto(change, error);
+        } catch (transitionError) {
+          reportServerError(transitionError, {
+            operation: call.name,
+            stage: "member-pi.failAuto",
+          });
+        }
         throw error;
       }
     },

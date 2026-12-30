@@ -157,7 +157,6 @@ const readCode =
     ? importRunAgentManifest.mail_import.readCode
     : process.env.MAIL_REPLAY_READ_CODE === "1";
 const bulkReads = process.env.MAIL_REPLAY_BULK_READS === "1";
-// Shared two-read workload; Code Mode also verifies ordinary recovery after an error.
 async function transcriptTools(harness: TestHarness, runId: string) {
   const transcript = await harness
     .getWorker("cubby-job-wake-producer")
@@ -186,6 +185,7 @@ const serialReads =
   scripted && readCode && process.env.MAIL_REPLAY_SERIAL_READS === "1";
 const lookup =
   'name => tools.mcp__cubby__entity_read({action:"resolve",input:{entity:"product",names:[name]}})';
+// Shared two-read workload; Code Mode also verifies ordinary recovery after an error.
 const scriptedReads: ScriptStep[] = readCode
   ? [
       call("load-code", "tool_search", { query: "codemode", limit: 1 }),
@@ -226,6 +226,15 @@ if (process.env.CI && inputUrl)
   throw new Error("Private replay input is session-only");
 if (scripted && inputUrl)
   throw new Error("Scripted replay accepts synthetic fixtures only");
+const isSemanticDisagreement = (field: string) =>
+  field !== "reason" && field !== "lines";
+
+const syntheticInquiryResponse = {
+  kind: "unresolved",
+  category: "identity_ambiguity",
+  reason: "No order number or receipt distinguishes the two purchases.",
+} as const;
+
 const syntheticInquiry = {
   subject: "Synthetic order inquiry",
   sender: "orders@shop.example",
@@ -537,7 +546,7 @@ async function orderEffectGaps(
     ) ||
     (basketCase &&
       (lines.length !== 7 ||
-        !lines.some((line) => line.kind !== "principal" && line.cost === 360n)))
+        !lines.some((line) => line.kind === "tax" && line.cost === 360n)))
   )
     persistenceGaps.push("line_quantities");
   const receipts = await db
@@ -926,9 +935,7 @@ describe("isolated Mail coordinator replay", () => {
           (report) =>
             report.status === "completed" &&
             !report.failure &&
-            report.fields.every(
-              (field) => field === "reason" || field === "lines",
-            ),
+            !report.fields.some(isSemanticDisagreement),
         ).length,
         unsuccessfulRuns: reports.filter(
           (report) => report.status !== "completed",
@@ -1346,8 +1353,8 @@ describe("isolated Mail coordinator replay", () => {
                       ),
                     };
                   });
-                followingVerified = following.every((source) =>
-                  source.fields.every((field) => field === "reason"),
+                followingVerified = following.every(
+                  (source) => !source.fields.some(isSemanticDisagreement),
                 );
                 followingDisagreements = following.flatMap(
                   (source) => source.fields,
@@ -1558,7 +1565,16 @@ describe("isolated Mail coordinator replay", () => {
                 check: "extract",
                 includes: '"requiresProductResolution":true',
               },
-              ...(refuseFirst ? [decide("incomplete", ["line-1"])] : []),
+              ...(refuseFirst
+                ? [
+                    decide("incomplete", ["line-1"]),
+                    {
+                      check: "incomplete",
+                      includes:
+                        "Supply exactly one decision per required prepared line",
+                    },
+                  ]
+                : []),
               decide("decide", ["line-1", "line-2"]),
               ...(handoff
                 ? []
@@ -1663,7 +1679,7 @@ describe("isolated Mail coordinator replay", () => {
                                     parcelTarget.shortcode,
                                     sourceIndex > 0,
                                   )
-                                : syntheticInquiry.baseline,
+                                : syntheticInquiryResponse,
                             },
                           ),
                           call(`next-${sourceIndex}`, "claim_next_import_work"),
@@ -1837,11 +1853,10 @@ describe("isolated Mail coordinator replay", () => {
                               .object({ action: z.string() })
                               .safeParse(part.input).data?.action,
                             state: part.state,
-                            ...(!inputUrl &&
-                            part.toolName === "mcp__cubby__purchase_import"
+                            ...(part.toolName === "mcp__cubby__purchase_import"
                               ? { commitShape: commitShape(part.input) }
                               : {}),
-                            ...(!inputUrl && part.state === "output-error"
+                            ...(part.state === "output-error"
                               ? {
                                   error: replayError(part.errorText),
                                 }
@@ -1991,6 +2006,7 @@ describe("isolated Mail coordinator replay", () => {
                     const returnedNames: string[] = [];
                     const nestedNames: string[] = [];
                     let successfulNestedReads = 0;
+                    let attemptedNestedReads = 0;
                     const inspect = (value: unknown): void => {
                       if (typeof value === "string") {
                         try {
@@ -2027,10 +2043,12 @@ describe("isolated Mail coordinator replay", () => {
                           })
                           .safeParse(value);
                         if (summary.success) {
-                          const successful = summary.data.calls.filter(
-                            (row) =>
-                              row.name === "mcp__cubby__entity_read" &&
-                              row.status === "ok",
+                          const reads = summary.data.calls.filter(
+                            (row) => row.name === "mcp__cubby__entity_read",
+                          );
+                          attemptedNestedReads += reads.length;
+                          const successful = reads.filter(
+                            (row) => row.status === "ok",
                           );
                           successfulNestedReads += successful.length;
                           for (const call of successful) {
@@ -2057,16 +2075,14 @@ describe("isolated Mail coordinator replay", () => {
                         Object.values(value).forEach(inspect);
                       }
                     };
-                    calls.forEach((part) => {
-                      if (part.type === "tool") inspect(part.output);
-                    });
+                    calls.forEach((part) => inspect(part.output));
+                    let attemptedDirectReads = 0;
+                    let successfulDirectReads = 0;
                     const directNames = toolParts.flatMap((part) => {
-                      if (
-                        part.type !== "tool" ||
-                        part.toolName !== "mcp__cubby__entity_read" ||
-                        part.state !== "output-available"
-                      )
+                      if (part.toolName !== "mcp__cubby__entity_read")
                         return [];
+                      attemptedDirectReads += 1;
+                      if (part.state !== "output-available") return [];
                       const query = z
                         .object({
                           action: z.literal("resolve"),
@@ -2078,21 +2094,27 @@ describe("isolated Mail coordinator replay", () => {
                           }),
                         })
                         .safeParse(part.input);
-                      return query.success ? query.data.input.names : [];
+                      if (!query.success) return [];
+                      successfulDirectReads += 1;
+                      return query.data.input.names;
                     });
-                    const observed = readCode ? returnedNames : directNames;
-                    fanoutVerified =
-                      sample.readFanout.every((name) =>
-                        observed.includes(name),
-                      ) &&
-                      (!readCode ||
-                        (successfulNestedReads ===
-                          (bulkReads ? 1 : sample.readFanout.length) &&
-                          sample.readFanout.every((name) =>
-                            nestedNames.includes(name),
-                          )));
+                    const expectedNames = [...sample.readFanout].sort();
+                    const sameNames = (names: string[]) =>
+                      names.length === expectedNames.length &&
+                      [...names]
+                        .sort()
+                        .every((name, index) => name === expectedNames[index]);
+                    const expectedCalls = bulkReads ? 1 : expectedNames.length;
+                    fanoutVerified = readCode
+                      ? attemptedNestedReads === expectedCalls &&
+                        successfulNestedReads === expectedCalls &&
+                        sameNames(nestedNames) &&
+                        sameNames(returnedNames)
+                      : attemptedDirectReads === expectedCalls &&
+                        successfulDirectReads === expectedCalls &&
+                        sameNames(directNames);
                     fanoutDiagnostics.push(
-                      `read fanout: ${JSON.stringify({ verified: fanoutVerified, directNames, returnedNames, nestedNames, successfulNestedReads })}`,
+                      `read fanout: ${JSON.stringify({ verified: fanoutVerified, directNames, returnedNames, nestedNames, attemptedNestedReads, successfulNestedReads, attemptedDirectReads, successfulDirectReads })}`,
                     );
                     if (!fanoutVerified)
                       fanoutDiagnostics.push(
@@ -2170,44 +2192,28 @@ describe("isolated Mail coordinator replay", () => {
               },
             );
           }
-          const requiresRefusal =
-            scripted && sample.subject === deferredOrder.subject;
-          expect(
-            !requiresRefusal ||
-              reports
-                .find((report) => report.case === index + 1)
-                ?.diagnostics.some((message) =>
-                  message.includes(
-                    "Supply exactly one decision per required prepared line",
-                  ),
-                ),
-            "The incomplete commit must report why Pi needs a second decision",
-          ).toBe(true);
           expect(observedOutcome).not.toBeNull();
           expect(
             persistenceGaps,
             "The writer must preserve identity and evidence waits",
           ).toEqual([]);
           expect(
-            !sample.followingEmails || followingVerified,
-            "Every Email in the Run must retain its disposition and monetary facts",
-          ).toBe(true);
-          expect(
-            !sample.readFanout || fanoutVerified,
+            sample.readFanout ? fanoutVerified : true,
             "The live model must complete the configured independent read workload",
           ).toBe(true);
-          // Private cases retain report-only grading. Synthetic facts must
-          // agree; free-form gap wording is not a different disposition.
-          const requiredDisagreements =
-            inputUrl && !sample.readFanout
-              ? []
-              : mailReplayDisagreement(sample.baseline, observedOutcome).filter(
-                  (field) =>
-                    (scripted &&
-                      sample.subject === syntheticAttemptLimit.subject) ||
-                    (field !== "reason" && field !== "lines"),
-                );
-          expect(requiredDisagreements).toEqual([]);
+          const checkBaseline = !inputUrl || Boolean(sample.readFanout);
+          expect(
+            checkBaseline && sample.followingEmails ? followingVerified : true,
+            "Every Email in the Run must retain its disposition and monetary facts",
+          ).toBe(true);
+          const differences = checkBaseline
+            ? mailReplayDisagreement(sample.baseline, observedOutcome)
+            : [];
+          expect(
+            scripted && sample.subject === syntheticAttemptLimit.subject
+              ? differences
+              : differences.filter(isSemanticDisagreement),
+          ).toEqual([]);
         } catch (error) {
           if (!reports.some((report) => report.case === index + 1))
             reports.push(unavailable(index + 1, String(error)));

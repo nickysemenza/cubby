@@ -10,7 +10,10 @@ import {
 import { mailReclassifyRunInput } from "@cubby/schemas/run-fields";
 import { and, asc, eq, inArray } from "drizzle-orm";
 
-import { readReclassificationReceipts } from "~/domains/purchase-import/server/repo/gmail/reclassification-receipt";
+import {
+  readReclassificationReceiptsByKeys,
+  reclassificationReceiptKey,
+} from "~/domains/purchase-import/server/repo/gmail/reclassification-receipt";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
@@ -93,15 +96,18 @@ export async function loadMailReclassificationRead(
   const codes = new Map(identities.map((item) => [item.id, item.shortcode]));
   const checkpoint = mailReclassificationCheckpoint.safeParse(row.progress);
   const saved = checkpoint.success ? [...checkpoint.data.results] : [];
-  const durable = await readReclassificationReceipts(db, row.id);
-  for (const target of input.emails.slice(saved.length)) {
-    const receipt = durable.find(
-      (item) =>
-        item.emailId === target.emailId &&
-        item.key ===
-          `${row.id}:reclassification:${target.emailId}:${target.checksum}`,
-    );
-    if (!receipt) break;
+  const remaining = input.emails.slice(saved.length).map((target) => ({
+    emailId: target.emailId,
+    key: reclassificationReceiptKey(row.id, target.emailId, target.checksum),
+  }));
+  const durable = await readReclassificationReceiptsByKeys(
+    db,
+    row.id,
+    remaining.map((target) => target.key),
+  );
+  for (const target of remaining) {
+    const receipt = durable.get(target.key);
+    if (receipt?.emailId !== target.emailId) break;
     saved.push(receipt.result);
   }
   const receipts =

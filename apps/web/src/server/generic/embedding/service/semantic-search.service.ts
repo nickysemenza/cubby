@@ -1,4 +1,9 @@
-import type { SearchableEntity, SearchHit } from "@cubby/schemas/search";
+import { entityRefKey } from "@cubby/schemas/entity";
+import type {
+  SearchableEntity,
+  SearchHit,
+  SearchableEntityRef,
+} from "@cubby/schemas/search";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import {
@@ -30,12 +35,9 @@ import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const log = createLogger("semantic-search");
 
-export interface SemanticProductCandidate {
-  item: SearchHit & { entityId: string; name: string };
-  similarity: number;
-  reranked: boolean;
-  reason: string;
-}
+export type SemanticProductCandidate = SemanticCandidate<
+  SearchHit & { entityId: string }
+>;
 
 type SemanticCandidate<Hit> = {
   item: Hit & { name: string };
@@ -118,18 +120,18 @@ async function scanSemanticRefs(
   };
 }
 
-function rankRowsByRef<Row extends { entityKind: string; entityId: string }>(
-  refs: ReadonlyArray<EntityEmbeddingCandidate & { reranked: boolean }>,
-  rows: readonly Row[],
-): { row: Row; similarity: number; reranked: boolean }[] {
+export function rankRowsByRef<
+  Ref extends SearchableEntityRef,
+  Row extends SearchableEntityRef,
+>(refs: readonly Ref[], rows: readonly Row[]): { row: Row; ref: Ref }[] {
   const rowByRef = new Map(
-    rows.map((row) => [`${row.entityKind}:${row.entityId}`, row] as const),
+    rows.map(
+      (row) => [entityRefKey(row.entityKind, row.entityId), row] as const,
+    ),
   );
   return refs.flatMap((ref) => {
-    const row = rowByRef.get(`${ref.entityKind}:${ref.entityId}`);
-    return row
-      ? [{ row, similarity: ref.similarity, reranked: ref.reranked }]
-      : [];
+    const row = rowByRef.get(entityRefKey(ref.entityKind, ref.entityId));
+    return row ? [{ row, ref }] : [];
   });
 }
 
@@ -148,18 +150,19 @@ async function semanticCandidates<Hit extends InternalSearchCandidate>(
 > {
   try {
     const scan = await scanSemanticRefs(db, query, limit, entityKind, options);
+    if (scan.unavailable) {
+      markPreparationIncomplete();
+      return [];
+    }
     const refs = scan.candidates;
     const hits = await readHits(db, refs);
     const { provider, model } = getSemanticEmbeddingConfig();
-    const candidates = rankRowsByRef(refs, hits).map(
-      ({ row: hit, similarity, reranked }) => ({
-        item: { ...hit, name: hit.title },
-        similarity,
-        reranked,
-        reason: `Semantic ${provider}/${model}`,
-      }),
-    );
-    if (scan.unavailable && !candidates.length) markPreparationIncomplete();
+    const candidates = rankRowsByRef(refs, hits).map(({ row: hit, ref }) => ({
+      item: { ...hit, name: hit.title },
+      similarity: ref.similarity,
+      reranked: ref.reranked,
+      reason: `Semantic ${provider}/${model}`,
+    }));
     return candidates;
   } catch (error) {
     markPreparationIncomplete();

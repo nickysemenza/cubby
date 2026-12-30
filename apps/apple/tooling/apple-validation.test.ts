@@ -93,6 +93,7 @@ test("Apple FFI machine cache restores xcframework + shim across checkouts, pres
   const cacheRoot = join(root, "cache");
   const checkoutA = join(root, "checkout-a");
   const checkoutB = join(root, "checkout-b");
+  const targets = "mac";
 
   let buildCalls = 0;
   const fakeBuild = (checkout: string, shimText: string, libText: string) => {
@@ -106,7 +107,17 @@ test("Apple FFI machine cache restores xcframework + shim across checkouts, pres
         checkout,
         "apps/apple/CubbyKit/Sources/CubbyFFI/cubby_ffi.swift",
       );
-      mkdirSync(join(fw, "macos-arm64"), { recursive: true });
+      const headers = join(fw, "macos-arm64/Headers");
+      mkdirSync(headers, { recursive: true });
+      writeFileSync(
+        join(fw, "Info.plist"),
+        '<plist version="1.0"><dict/></plist>',
+      );
+      writeFileSync(
+        join(headers, "module.modulemap"),
+        'module CubbyFFI { header "cubby_ffi.h" export * }',
+      );
+      writeFileSync(join(headers, "cubby_ffi.h"), "void cubby_fixture(void);");
       mkdirSync(join(checkout, "apps/apple/CubbyKit/Sources/CubbyFFI"), {
         recursive: true,
       });
@@ -119,6 +130,7 @@ test("Apple FFI machine cache restores xcframework + shim across checkouts, pres
     prepareAppleFfiWithCache(undefined, {
       root: checkoutA,
       cacheRoot,
+      targets,
       env: {},
       key: "a".repeat(64),
       maxEntries: 2,
@@ -133,6 +145,7 @@ test("Apple FFI machine cache restores xcframework + shim across checkouts, pres
     prepareAppleFfiWithCache(undefined, {
       root: checkoutA,
       cacheRoot,
+      targets,
       env: {},
       key: "a".repeat(64),
       maxEntries: 2,
@@ -158,6 +171,7 @@ test("Apple FFI machine cache restores xcframework + shim across checkouts, pres
     prepareAppleFfiWithCache(undefined, {
       root: checkoutB,
       cacheRoot,
+      targets,
       env: {},
       key: "a".repeat(64),
       maxEntries: 2,
@@ -183,6 +197,7 @@ test("Apple FFI machine cache restores xcframework + shim across checkouts, pres
     prepareAppleFfiWithCache("--build", {
       root: checkoutB,
       cacheRoot,
+      targets,
       env: {},
       key: "a".repeat(64),
       build: fakeBuild(checkoutB, "// shim forced", "lib-forced"),
@@ -193,6 +208,7 @@ test("Apple FFI machine cache restores xcframework + shim across checkouts, pres
     prepareAppleFfiWithCache(undefined, {
       root: checkoutB,
       cacheRoot,
+      targets,
       env: { CI: "true" },
       key: "b".repeat(64),
       build: fakeBuild(checkoutB, "// shim ci", "lib-ci"),
@@ -209,6 +225,7 @@ test("Apple FFI machine cache restores xcframework + shim across checkouts, pres
       prepareAppleFfiWithCache(undefined, {
         root: checkoutB,
         cacheRoot,
+        targets,
         env: {},
         key: ch.repeat(64),
         maxEntries: 2,
@@ -222,4 +239,40 @@ test("Apple FFI machine cache restores xcframework + shim across checkouts, pres
   );
   assert.equal(dirs.length, 2);
   assert.equal(existsSync(entryA), false);
+
+  const entryD = join(cacheRoot, "d".repeat(32));
+  const checkoutFramework = join(
+    checkoutB,
+    "apps/apple/CubbyKit/Frameworks/CubbyFFI.xcframework",
+  );
+  const header = "macos-arm64/Headers/cubby_ffi.h";
+  const options = {
+    root: checkoutB,
+    cacheRoot,
+    targets,
+    env: {},
+    key: "d".repeat(64),
+    maxEntries: 2,
+    build: fakeBuild(checkoutB, "// rebuilt", "lib-rebuilt"),
+  };
+
+  // A matching marker cannot make an incomplete local output current.
+  rmSync(join(checkoutFramework, header));
+  assert.equal(prepareAppleFfiWithCache(undefined, options), "restored");
+  assert.equal(buildCalls, 5);
+  assert.ok(existsSync(join(checkoutFramework, header)));
+
+  // When both copies are incomplete the same key rebuilds and republishes.
+  rmSync(join(checkoutFramework, header));
+  rmSync(join(entryD, "CubbyFFI.xcframework", header));
+  assert.equal(prepareAppleFfiWithCache(undefined, options), "built");
+  assert.equal(buildCalls, 6);
+  assert.ok(existsSync(join(entryD, "CubbyFFI.xcframework", header)));
+
+  // The cache directory uses the prefix, but validation compares the full key.
+  const collidingPrefix = { ...options, key: "d".repeat(32) + "e".repeat(32) };
+  assert.equal(prepareAppleFfiWithCache(undefined, collidingPrefix), "built");
+  assert.equal(buildCalls, 7);
+  assert.equal(prepareAppleFfiWithCache(undefined, collidingPrefix), "current");
+  assert.equal(buildCalls, 7);
 });

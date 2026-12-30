@@ -28,7 +28,6 @@ struct EditableFoodEstimateItem: Identifiable, Hashable, Sendable {
     var carbsText: String
     var fatText: String
     var fiberText: String
-    var note: String?
     var included: Bool
 
     init(
@@ -41,7 +40,6 @@ struct EditableFoodEstimateItem: Identifiable, Hashable, Sendable {
         carbs: Double?,
         fat: Double?,
         fiber: Double? = nil,
-        note: String? = nil,
         included: Bool = true
     ) {
         self.id = id
@@ -53,7 +51,6 @@ struct EditableFoodEstimateItem: Identifiable, Hashable, Sendable {
         self.carbsText = carbs.map { Self.formatNumber($0) } ?? ""
         self.fatText = fat.map { Self.formatNumber($0) } ?? ""
         self.fiberText = fiber.map { Self.formatNumber($0) } ?? ""
-        self.note = note
         self.included = included
     }
 
@@ -111,15 +108,8 @@ struct EditableFoodEstimateItem: Identifiable, Hashable, Sendable {
 }
 
 struct FoodEstimateResult: Sendable {
-    enum Source: String, Sendable {
-        case appleIntelligenceVision
-        case appleIntelligenceText
-        case localParserFallback
-    }
-
     let items: [EditableFoodEstimateItem]
     let summaryNote: String?
-    let source: Source
 }
 
 // MARK: - On-device FoundationModels Structured Generation
@@ -206,7 +196,11 @@ enum FoodEstimateEngine {
             Attachment(image).label("meal photo")
         }
 
-        let mapped = response.content.items.map { item in
+        return mapEstimate(response.content)
+    }
+
+    private static func mapEstimate(_ content: GeneratedMealEstimate) -> FoodEstimateResult {
+        let mapped = content.items.map { item in
             EditableFoodEstimateItem(
                 name: item.name.trimmingCharacters(in: .whitespacesAndNewlines),
                 amountValue: item.amountValue > 0 ? item.amountValue : 1,
@@ -215,13 +209,11 @@ enum FoodEstimateEngine {
                 protein: max(0, item.proteinGrams),
                 carbs: max(0, item.carbsGrams),
                 fat: max(0, item.fatGrams),
-                fiber: max(0, item.fiberGrams),
-                note: "Photo estimate")
+                fiber: max(0, item.fiberGrams))
         }
         return FoodEstimateResult(
             items: mapped,
-            summaryNote: response.content.assumptions.isEmpty ? nil : response.content.assumptions,
-            source: .appleIntelligenceVision)
+            summaryNote: content.assumptions.isEmpty ? nil : content.assumptions)
     }
 
     /// Estimates structured food items from a voice transcript or freeform description.
@@ -229,7 +221,7 @@ enum FoodEstimateEngine {
     static func estimateFromDescription(_ rawText: String) async -> FoodEstimateResult {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return FoodEstimateResult(items: [], summaryNote: nil, source: .localParserFallback)
+            return FoodEstimateResult(items: [], summaryNote: nil)
         }
 
         let model = SystemLanguageModel.default
@@ -249,24 +241,9 @@ enum FoodEstimateEngine {
                 ) {
                     "Parse this meal description into individual food items with macros: \(trimmed)"
                 }
-                let mapped = response.content.items.map { item in
-                    EditableFoodEstimateItem(
-                        name: item.name.trimmingCharacters(in: .whitespacesAndNewlines),
-                        amountValue: item.amountValue > 0 ? item.amountValue : 1,
-                        amountUnit: item.amountUnit.isEmpty ? "serving" : item.amountUnit,
-                        calories: max(0, item.calories),
-                        protein: max(0, item.proteinGrams),
-                        carbs: max(0, item.carbsGrams),
-                        fat: max(0, item.fatGrams),
-                        fiber: max(0, item.fiberGrams),
-                        note: "Voice estimate")
-                }
-                if !mapped.isEmpty {
-                    return FoodEstimateResult(
-                        items: mapped,
-                        summaryNote: response.content.assumptions.isEmpty
-                            ? nil : response.content.assumptions,
-                        source: .appleIntelligenceText)
+                let result = mapEstimate(response.content)
+                if !result.items.isEmpty {
+                    return result
                 }
             } catch {
                 // Fall through to deterministic parser so the user always gets editable items.
@@ -310,15 +287,14 @@ enum FoodEstimateEngine {
                 protein: protein,
                 carbs: carbs,
                 fat: fat,
-                fiber: fiber,
-                note: resolvedKcal == nil ? "Fill in rough macros" : "Parsed from note")
+                fiber: fiber)
         }
 
         let note =
             items.contains(where: { $0.calories == nil })
             ? "Apple Intelligence is unavailable here; fill in or tweak the rough macros below before saving."
             : "Parsed from your description; review and adjust before saving."
-        return FoodEstimateResult(items: items, summaryNote: note, source: .localParserFallback)
+        return FoodEstimateResult(items: items, summaryNote: note)
     }
 
     private static func extractNumber(in text: String, pattern: String) -> Double? {

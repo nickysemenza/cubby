@@ -6,6 +6,9 @@ import type { WorkActionTable } from "~/entity/work-queue/work-actions";
 import { named } from "./plugin-helpers";
 import { registerFeaturePluginLoader } from "./plugin-loader";
 
+// SSR hydration can preload plugins before the authenticated route installs its features.
+registerFeaturePluginLoader();
+
 /*
  * Thin cross-entity composition root. Per-entity detail slots, list slots,
  * field renderers, actions, summaries, and editor extensions live in lazy
@@ -75,13 +78,11 @@ const workActions: WorkActionTable = {
   },
 };
 
-/** Installs cross-entity feature fills and registers the lazy entity plugin loader; idempotent. */
 let featuresInstalled = false;
 
 export function installFeatures(): void {
   if (featuresInstalled) return;
   featuresInstalled = true;
-  registerFeaturePluginLoader();
   installFeatureRegistry({
     workActions,
     EntityPhotosSection,

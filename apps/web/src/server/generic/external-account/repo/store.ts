@@ -477,10 +477,6 @@ export class ExternalAccountStore {
     });
   }
 
-  clearQuotas() {
-    this.db.delete(quotaBucket).run();
-  }
-
   // kv_buffer
 
   getKv(key: string): unknown {
@@ -501,17 +497,14 @@ export class ExternalAccountStore {
       .run();
   }
 
-  deleteKv(...keys: string[]): boolean {
-    let deleted = false;
-    for (const key of keys) {
-      const removed = this.db
+  deleteKv(key: string): boolean {
+    return (
+      this.db
         .delete(kvBuffer)
         .where(eq(kvBuffer.key, key))
         .returning({ key: kvBuffer.key })
-        .all();
-      deleted ||= removed.length > 0;
-    }
-    return deleted;
+        .get() !== undefined
+    );
   }
 
   listKv(prefix: string): { key: string; value: unknown }[] {

@@ -50,8 +50,6 @@ struct DeviceParticipationTests {
         /// `PhotoLibraryStore.scanStatus` reads "Automatic matching is off" once the switch is off,
         /// regardless of what the grid itself is doing.
         case photoLibraryScanStatus
-        /// `PhotoMatchStore.allowsRepair` — the auto-kick repair download after a matches refresh.
-        case photoMatchStoreAllowsRepair
         /// `PhotoClassificationSweep.shouldRun` — the background classification sweep.
         case classificationSweepShouldRun
     }
@@ -65,10 +63,6 @@ struct DeviceParticipationTests {
             library.setParticipating(automaticWork)
             #expect(library.isParticipating == automaticWork)
             #expect((library.scanStatus == "Automatic matching is off") == !automaticWork)
-        case .photoMatchStoreAllowsRepair:
-            let matches = PhotoMatchStore()
-            matches.allowsRepair = automaticWork
-            #expect(matches.allowsRepair == automaticWork)
         case .classificationSweepShouldRun:
             let runs = PhotoClassificationSweep.shouldRun(
                 isTabActive: true, isSceneActive: true, isPaused: false,

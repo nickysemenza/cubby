@@ -25,6 +25,8 @@ import { NoneValue } from "~/ui/primitives/none-value";
 
 type RecipeFilters = EntityListParamsByEntity["recipe"]["filters"];
 
+const list = { deletable: true as const };
+
 const columnHelper = createCubbyColumnHelper<RecipeListItem>();
 
 export const recipeListOverride = defineListOverride<
@@ -53,11 +55,6 @@ export const recipeListOverride = defineListOverride<
         row: RecipeListItem,
         value: number | null,
       ) => {
-        if (row.yield) {
-          throw new Error(
-            "This recipe has a structured yield — edit servings on its detail page.",
-          );
-        }
         await updateRecipeMutation.mutateAsync({
           id: row.id,
           data: { servings: value === null ? null : Math.round(value) },
@@ -153,12 +150,6 @@ export const recipeListOverride = defineListOverride<
       // oxlint-disable-next-line react/exhaustive-deps -- updateRecipeMutation changes every render but is functionally stable
     }, []);
 
-    const list = useMemo(
-      () => ({
-        deletable: true as const,
-      }),
-      [],
-    );
     return { overrides, list };
   },
 });

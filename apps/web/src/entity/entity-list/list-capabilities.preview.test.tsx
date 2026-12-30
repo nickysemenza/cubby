@@ -205,7 +205,7 @@ async function mount(path: string, empty = false, contactSheet = false) {
     };
   });
   await harness.loadRouter();
-  render(<div />, { wrapper: harness.routerWrapper });
+  render(<div />, { wrapper: harness.wrapper });
   return {
     requests,
     optionRequests,
@@ -520,10 +520,7 @@ it.each([1440, 402])(
     await waitFor(() =>
       expect(resetTile).toHaveAttribute("aria-current", "true"),
     );
-    expect(
-      (await screen.findAllByRole("button", { name: "Close inspector" }))
-        .length,
-    ).toBeGreaterThan(0);
+    await screen.findAllByRole("button", { name: "Close inspector" });
   },
 );
 
@@ -550,8 +547,6 @@ it("fits populated declared money, count, date and identifier columns", async ()
     expect(width("expenseCount")).toBeLessThanOrEqual(48);
     // Money keeps its six-figure floor: fit samples only the first rows.
     expect(width("cost")).toBeLessThanOrEqual(104);
-    // One line in either density at the Sunroom type scale across macOS and
-    // Linux font metrics: "Sep 3 · ’25 · 1y ago".
     expect(width("purchaseDate")).toBeLessThanOrEqual(140);
   });
   expect(row?.querySelector('[data-column-id="primaryGtin"]')).toBeNull();
@@ -838,7 +833,7 @@ it("bulk-edits all matching identities including an unloaded record", async () =
       throw new Error(`Unexpected selection operation ${operation}`);
     });
     await harness.loadRouter();
-    render(<div />, { wrapper: harness.routerWrapper });
+    render(<div />, { wrapper: harness.wrapper });
     await screen.findByRole("link", { name: first.name });
     expect(screen.queryByRole("link", { name: unloaded.name })).toBeNull();
     await userEvent.click(screen.getByRole("checkbox", { name: "Select all" }));

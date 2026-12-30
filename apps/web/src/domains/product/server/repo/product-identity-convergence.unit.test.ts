@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   CONVERGENCE_INFERRED_MATCH_REASON,
-  CONVERGENCE_VISUAL_AUTO_THRESHOLD,
+  CONVERGENCE_VISUAL_INFERRED_THRESHOLD,
   decideProductConvergence,
   evaluateProductIdentityConvergence,
   findDuplicatePairsFromCatalog,
@@ -60,7 +60,6 @@ const makeCatalogProduct = (
   hasOwnPhoto: false,
   hasPhotoImport: false,
   hasPurchase: false,
-  hasInventory: false,
   ...overrides,
 });
 
@@ -276,7 +275,7 @@ describe("symmetric ProductIdentity convergence", () => {
     const decision = decideProductConvergence(incomingPhoto, [
       {
         candidate: existing,
-        visualSimilarity: CONVERGENCE_VISUAL_AUTO_THRESHOLD + 0.03,
+        visualSimilarity: CONVERGENCE_VISUAL_INFERRED_THRESHOLD + 0.03,
       },
     ]);
     expect(decision.decision).toBe("review_queue");
@@ -367,12 +366,21 @@ describe("symmetric ProductIdentity convergence", () => {
       brandId: BRAND_RUNNER,
       brandName: "VeloSport",
       categoryId: CAT_JACKETS,
+      verifiedIdentifiers: { gtins: [GTIN_A] },
+    };
+    const sameCategoryJacket = {
+      name: "VeloSport Lunar Shell",
+      brandId: BRAND_RUNNER,
+      brandName: "VeloSport",
+      categoryId: CAT_JACKETS,
+      verifiedIdentifiers: { gtins: [GTIN_A] },
     };
     const shoe = {
       name: "VeloSport Lunar Shell",
       brandId: BRAND_RUNNER,
       brandName: "VeloSport",
       categoryId: CAT_SHOES,
+      verifiedIdentifiers: { gtins: [GTIN_A] },
     };
     const otherBrand = {
       name: "VeloSport Lunar Shell",
@@ -381,8 +389,11 @@ describe("symmetric ProductIdentity convergence", () => {
       categoryId: CAT_JACKETS,
     };
 
-    expect(evaluateProductIdentityConvergence(jacket, shoe).tier).not.toBe(
-      "auto_merge",
+    expect(
+      evaluateProductIdentityConvergence(jacket, sameCategoryJacket).tier,
+    ).toBe("auto_merge");
+    expect(evaluateProductIdentityConvergence(jacket, shoe).tier).toBe(
+      "review_queue",
     );
     expect(evaluateProductIdentityConvergence(jacket, otherBrand).tier).toBe(
       "none",
@@ -796,17 +807,12 @@ describe("non-apparel quantity and flavor convergence guards", () => {
       photoPound,
       purchasePound,
     ]);
-    const pairs = [...result.autoMerge, ...result.reviewQueue].map(
+    expect(result.autoMerge).toHaveLength(0);
+    const reviewPairs = result.reviewQueue.map(
       (pair) =>
         `${pair.photoProduct.shortcode}:${pair.purchaseProduct.shortcode}`,
     );
-    expect(pairs).not.toContain("PRD-GRN1:PRD-GRN2");
-    expect(result.autoMerge).toHaveLength(0);
-    expect(
-      result.reviewQueue.map(
-        (pair) =>
-          `${pair.photoProduct.shortcode}:${pair.purchaseProduct.shortcode}`,
-      ),
-    ).toContain("PRD-PNB1:PRD-PNB2");
+    expect(reviewPairs).not.toContain("PRD-GRN1:PRD-GRN2");
+    expect(reviewPairs).toContain("PRD-PNB1:PRD-PNB2");
   });
 });

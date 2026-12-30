@@ -42,6 +42,14 @@ type GapRow = HouseholdContributionGapOut & {
   record?: EntityRecord;
 };
 
+/** Signed exact currency for party positions (+$X.XX, −$X.XX, $0.00). */
+export function formatSignedPosition(value: number): string {
+  const cents = Math.round(value * 100);
+  if (cents === 0) return formatCurrency(0, 2, { fixedCents: true });
+  const abs = formatCurrency(Math.abs(cents) / 100, 2, { fixedCents: true });
+  return cents > 0 ? `+${abs}` : `−${abs}`;
+}
+
 const money = (value: number) => formatCurrency(value, 2, { fixedCents: true });
 const targetOf = (row: GapRow) => {
   const id = row.targetIds[0];
@@ -113,12 +121,10 @@ const columns = createCubbyColumnCollection<GapRow>((add) => {
       id: "issue",
       header: "Issue",
       meta: attachCubbyColumnMeta<GapRow>({ className: "w-72" }),
-      cell: ({ row: { original } }) => (
+      cell: ({ getValue }) => (
         <Row align="center" gap="xs" className="min-w-0 text-warning-ink">
           <WarningIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span className="truncate">
-            {contributionGapLabels[original.code]}
-          </span>
+          <span className="truncate">{getValue()}</span>
         </Row>
       ),
     }),

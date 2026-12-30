@@ -87,14 +87,14 @@ package nonisolated enum EntityFieldValue {
         }
         guard let minorDouble = number(raw[minorKey]) else { return nil }
         let minor = Int64(minorDouble.rounded())
-        var parts = [SourceMoneyFormat.formatMinor(minor, currency: currency)]
+        var parts = [ValueFormat.sourceMoney(minor: minor, currency: currency)]
         if field.key == "statedTotal" {
             let fxStatus = raw["fxStatus"]?.stringValue
             if fxStatus == "estimated" {
                 parts.append("Est.")
             }
             if includeRate, let fxRate = number(raw["fxRate"]), fxRate > 0 {
-                parts.append(SourceMoneyFormat.formatRate(fxRate, sourceCurrency: currency))
+                parts.append(ValueFormat.fxRate(fxRate, sourceCurrency: currency))
             }
         }
         return parts.joined(separator: " · ")
@@ -183,10 +183,6 @@ package nonisolated enum EntityFieldValue {
 
     package static func enumLabel(_ raw: String, field: FieldDescriptor) -> String {
         (field.controlOptions ?? field.valueOptions)?.first { $0.value == raw }?.label ?? raw
-    }
-
-    package static func optionColor(in raw: JSONValue, field: FieldDescriptor, surface: String) -> String? {
-        option(in: raw, field: field, surface: surface)?.color
     }
 
     /// The declared option the row's value names, with its color, role and glyph.

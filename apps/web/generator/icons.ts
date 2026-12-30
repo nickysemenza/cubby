@@ -121,7 +121,8 @@ const sameGlyphTargets = (spec: IconSpec): readonly string[] =>
       : spec.sameGlyphAs;
 
 /** Fails `pnpm generate` on any registry rule the type system cannot hold. */
-const validateIconRegistry = (): void => {
+const validateIconRegistry = () => {
+  const resolved: [IconName, ReturnType<typeof resolveIconify>][] = [];
   const problems: string[] = [];
   for (const [name, spec] of entries) {
     const words = name.split(/(?=[A-Z])/u).slice(1);
@@ -132,7 +133,7 @@ const validateIconRegistry = (): void => {
       );
     if (spec.iconify !== undefined) {
       try {
-        resolveIconify(spec.iconify);
+        resolved.push([name, resolveIconify(spec.iconify)]);
       } catch (error) {
         problems.push(
           `${name}: ${error instanceof Error ? error.message : String(error)}`,
@@ -175,6 +176,7 @@ const validateIconRegistry = (): void => {
     throw new Error(
       `packages/schemas/src/values/icons.ts:\n${problems.map((problem) => `- ${problem}`).join("\n")}`,
     );
+  return resolved;
 };
 
 /** Fails when a schema glyph is missing from either platform. */
@@ -244,13 +246,11 @@ ${apple.map(([name, spec]) => `        case .${swiftCase(name)}: ${JSON.stringif
 };
 
 export const renderIconArtifacts = (): EntityArtifacts[] => {
-  validateIconRegistry();
+  const glyphs = validateIconRegistry();
   // Emit the registry deterministically. TypeScript checks each import, and
   // only modules the app actually imports reach the browser bundle.
   const web: EntityArtifacts[] = [];
-  for (const [name, spec] of entries) {
-    if (spec.iconify === undefined) continue;
-    const resolved = resolveIconify(spec.iconify);
+  for (const [name, resolved] of glyphs) {
     const body =
       "regular" in resolved
         ? `export const ${iconExportName(name)}: Icon = ({\n` +
@@ -280,7 +280,7 @@ export const renderIconArtifacts = (): EntityArtifacts[] => {
       source:
         generatedHeader +
         `import { iconSvgProps, type Icon } from "~/ui/icon";\n\n` +
-        `/** ${docComment(spec)} */\n` +
+        `/** ${docComment(ICONS[name])} */\n` +
         body,
     });
   }

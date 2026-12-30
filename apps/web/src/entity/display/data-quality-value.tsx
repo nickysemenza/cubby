@@ -284,10 +284,9 @@ export function EntityQualityFact({
   /** Icon only, for a row whose column already names the fact. */
   compact?: boolean;
 }) {
-  const parsed = envelope
+  const quality = envelope
     ? dataQuality.safeParse(fieldValueOf(envelope)).data
     : undefined;
-  const quality = parsed;
   return (
     <div className="flex items-center gap-1.5 text-xs">
       <FieldValueMark envelope={envelope}>

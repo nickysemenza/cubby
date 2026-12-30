@@ -14,7 +14,11 @@ import { ChartCard, type ChartRowsDatum } from "./chart-card";
 import { ChartRange } from "./chart-range";
 import { EChart, type EChartProps, type EChartsCoreOption } from "./echarts";
 import { LiveReadout } from "./live-readout";
-import { SeriesCursorProvider, useSeriesCursor } from "./series-cursor";
+import {
+  cursorIndex,
+  SeriesCursorProvider,
+  useSeriesCursor,
+} from "./series-cursor";
 import type { ValuePolarity } from "./spark-options";
 
 /** One synchronized sub-panel inside a stacked multi-grid `PeriodChart`. */
@@ -195,28 +199,20 @@ export function stackedPeriodOption({
       splitNumber: 2,
       ...panel.yAxis,
     });
-    const horizon =
-      hasHorizon && index === 0
-        ? unretainedHorizonMarkArea({
-            periods,
-            beforeIndex: unretainedBeforeIndex,
-            label: unretainedLabel,
-            tokens,
-          })
-        : hasHorizon
-          ? unretainedHorizonMarkArea({
-              periods,
-              beforeIndex: unretainedBeforeIndex,
-              label: "",
-              tokens,
-            })
-          : {};
+    const horizon = hasHorizon
+      ? unretainedHorizonMarkArea({
+          periods,
+          beforeIndex: unretainedBeforeIndex,
+          label: index === 0 ? unretainedLabel : "",
+          tokens,
+        })
+      : null;
     panel.series.forEach((item, seriesIndex) => {
       series.push({
         ...item,
         xAxisIndex: index,
         yAxisIndex: index,
-        ...(seriesIndex === 0 && hasHorizon ? horizon : {}),
+        ...(seriesIndex === 0 && horizon ? horizon : {}),
       });
     });
     cursorPct += headerPct + heightPct + gapPct;
@@ -243,7 +239,6 @@ export interface PeriodChartProps {
   formatAxisLabel?: (period: string) => string;
   panelLeft?: number;
   panelRight?: number;
-  panelBoundaryGap?: boolean;
   /** Index of the first retained observation; hatches `[0, index)` behind series. */
   unretainedBeforeIndex?: number | null;
   unretainedLabel?: string;
@@ -299,27 +294,31 @@ function PeriodReadout({
   delta?: (index: number, period: string) => string | undefined;
   size?: "compact" | "hero";
 }) {
-  const { cursor, clear } = useSeriesCursor((period) =>
-    periods.includes(period),
-  );
-  const index = cursor ? periods.indexOf(cursor.period) : -1;
+  const selection = useSeriesCursor((period) => periods.includes(period));
+  const { cursor, clear } = selection;
+  const index = cursorIndex(selection, periods);
   const activePeriod = index >= 0 ? periods[index]! : undefined;
+  const formattedPeriod = activePeriod
+    ? formatPeriod
+      ? formatPeriod(activePeriod)
+      : activePeriod
+    : undefined;
   return (
     <LiveReadout
       title={typeof title === "string" ? title : undefined}
       size={size}
       state={index < 0 ? "idle" : cursor?.locked ? "locked" : "scrub"}
       status={
-        size === "hero" && activePeriod
-          ? `${cursor?.locked ? "Locked" : "Scrub"} · ${formatPeriod ? formatPeriod(activePeriod) : activePeriod}`
+        size === "hero" && formattedPeriod
+          ? `${cursor?.locked ? "Locked" : "Scrub"} · ${formattedPeriod}`
           : undefined
       }
       onUnlock={size === "hero" ? clear : undefined}
       value={activePeriod ? describe(index, activePeriod) : summary}
       delta={activePeriod ? delta?.(index, activePeriod) : undefined}
       context={
-        activePeriod
-          ? (formatPeriod ? formatPeriod(activePeriod) : activePeriod) +
+        formattedPeriod
+          ? formattedPeriod +
             (partialIndexes?.includes(index) ? " · partial" : "")
           : undefined
       }
@@ -333,7 +332,6 @@ function PeriodChartBody({
   formatAxisLabel,
   panelLeft,
   panelRight,
-  panelBoundaryGap,
   unretainedBeforeIndex,
   unretainedLabel,
   ariaLabel,
@@ -350,7 +348,6 @@ function PeriodChartBody({
   | "formatAxisLabel"
   | "panelLeft"
   | "panelRight"
-  | "panelBoundaryGap"
   | "unretainedBeforeIndex"
   | "unretainedLabel"
   | "ariaLabel"
@@ -371,7 +368,6 @@ function PeriodChartBody({
         panels,
         left: panelLeft,
         right: panelRight,
-        boundaryGap: panelBoundaryGap,
         unretainedBeforeIndex,
         unretainedLabel,
       });
@@ -386,7 +382,6 @@ function PeriodChartBody({
     formatPeriod,
     panelLeft,
     panelRight,
-    panelBoundaryGap,
     unretainedBeforeIndex,
     unretainedLabel,
   ]);
@@ -396,13 +391,14 @@ function PeriodChartBody({
   );
   const selection = useSeriesCursor((period) => periods.includes(period));
   const [mark, setMark] = useState<{ period: string; series?: string }>();
-  const selected = selection.cursor
-    ? periods.indexOf(selection.cursor.period)
-    : -1;
+  const selected = cursorIndex(selection, periods);
+  const initialIndex = initial === undefined ? -1 : periods.indexOf(initial);
   const index =
     selected >= 0
       ? selected
-      : Math.max(0, initial ? periods.indexOf(initial) : periods.length - 1);
+      : initialIndex >= 0
+        ? initialIndex
+        : periods.length - 1;
   const period = periods[index];
   if (period === undefined) return null;
   const locked = selection.cursor?.locked && selected >= 0;

@@ -20,14 +20,7 @@ it("renders the heatmap before hydration, including days without activity", () =
 });
 
 it("hydrates calendar days and keeps the date drill when tooltip code loads", async () => {
-  vi.stubGlobal("matchMedia", () => ({
-    matches: false,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  }));
-  onTestFinished(() => {
-    vi.unstubAllGlobals();
-  });
+  stubMatchMedia();
   const selected: string[] = [];
   const errors: unknown[] = [];
   const calendar = (
@@ -155,7 +148,7 @@ it("supports roving-tabindex keyboard navigation and Enter/Space selection", () 
     <ActivityCalendarCard
       rowsLabel="Daily runs"
       from="2026-02-01"
-      to="2026-02-04"
+      to="2026-02-10"
       days={[{ date: "2026-02-02", count: 3 }]}
       onSelectDay={(date) => selected.push(date)}
       weekStart={1}
@@ -171,8 +164,11 @@ it("supports roving-tabindex keyboard navigation and Enter/Space selection", () 
   const feb03 = view.container.querySelector<SVGRectElement>(
     '[data-date="2026-02-03"]',
   )!;
-  const feb04 = view.container.querySelector<SVGRectElement>(
-    '[data-date="2026-02-04"]',
+  const feb09 = view.container.querySelector<SVGRectElement>(
+    '[data-date="2026-02-09"]',
+  )!;
+  const feb10 = view.container.querySelector<SVGRectElement>(
+    '[data-date="2026-02-10"]',
   )!;
 
   expect(feb02.getAttribute("tabindex")).toBe("0");
@@ -180,14 +176,18 @@ it("supports roving-tabindex keyboard navigation and Enter/Space selection", () 
 
   feb02.focus();
   fireEvent.keyDown(feb02, { key: "ArrowRight" });
+  expect(document.activeElement).toBe(feb09);
+  fireEvent.keyDown(feb09, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(feb10);
+  fireEvent.keyDown(feb10, { key: "ArrowLeft" });
   expect(document.activeElement).toBe(feb03);
   expect(feb03.getAttribute("tabindex")).toBe("0");
 
   fireEvent.keyDown(feb03, { key: "Enter" });
   fireEvent.keyDown(feb03, { key: "End" });
-  expect(document.activeElement).toBe(feb04);
+  expect(document.activeElement).toBe(feb10);
 
-  fireEvent.keyDown(feb04, { key: "Home" });
+  fireEvent.keyDown(feb10, { key: "Home" });
   expect(document.activeElement).toBe(feb01);
 
   fireEvent.keyDown(feb01, { key: " " });

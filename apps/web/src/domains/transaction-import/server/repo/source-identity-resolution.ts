@@ -4,14 +4,12 @@ import {
   type SourceTransactionRecordId,
 } from "@cubby/schemas/identifiers";
 import type { SourceIdentityResolution } from "@cubby/schemas/source-occurrence-fields";
-import { eq } from "drizzle-orm";
 
 import { planSourceIdentity } from "~/domains/transaction-import/server/policy/source-identity-plan";
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction } from "~/server/db/helpers/core";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { sourceTransactionRecord } from "~/server/db/schema";
 
 import {
   lockAndLoadSourceIdentity,
@@ -34,14 +32,10 @@ export async function resolveSourceIdentity(
   const result = await applySourceIdentity(tx, actor, plan);
   if (input.decision === "accept_existing") {
     const db = databaseForTransaction(tx);
-    const [observation] = await repositoryQueries(db)
-      .select()
-      .from(sourceTransactionRecord)
-      .where(eq(sourceTransactionRecord.id, observationId));
     await decideStatement(db, actor, {
       observationId: parseShortcodeFor(
         "sourceTransactionRecord",
-        observation!.shortcode,
+        loaded.observation.shortcode,
       ),
       application: {
         action: "attach",

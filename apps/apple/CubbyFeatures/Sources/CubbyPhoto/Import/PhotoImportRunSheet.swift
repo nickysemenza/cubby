@@ -71,9 +71,7 @@ struct PhotoImportRunSheet: View {
         case .preparationNeedsAttention:
             preparationFailuresView
         case .running:
-            RunningView(
-                session: flow.session, onRetryUpload: flow.retryFailedUploads,
-                onRetryAnalysis: flow.session.retryFailedAnalysis)
+            RunningView(session: flow.session, onRetryUpload: flow.retryFailedUploads)
         }
     }
 
@@ -82,7 +80,6 @@ struct PhotoImportRunSheet: View {
             Section("Photos need attention") {
                 if let error = flow.prepareError {
                     Text(error).foregroundStyle(CubbyTokens.destructive).textSelection(.enabled)
-                    Button("Retry recovery") { flow.retryRecovery() }
                 }
                 ForEach(flow.failedPreparationItems) { item in
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -97,8 +94,10 @@ struct PhotoImportRunSheet: View {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(item.entry.filename ?? "Unavailable photo")
                         Text(item.error).foregroundStyle(CubbyTokens.destructive).textSelection(.enabled)
-                        Button("Retry recovery") { flow.retryRecovery() }
                     }
+                }
+                if flow.prepareError != nil || !flow.unavailablePreparationItems.isEmpty {
+                    Button("Retry recovery") { flow.retryRecovery() }
                 }
             }
             Section {
@@ -118,7 +117,7 @@ struct PhotoImportRunSheet: View {
     /// The phone's fixed bottom action. Mac uses the toolbar's default action instead.
     private var startNewRunButton: some View {
         Button {
-            flow.startNewRun(items: items, client: appModel.client)
+            flow.startNewRun(items: items)
         } label: {
             Label(importTitle, icon: .share)
                 .frame(maxWidth: .infinity)
@@ -261,7 +260,7 @@ struct PhotoImportRunSheet: View {
         #if os(macOS)
             if case .choosingRun = flow.step {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(importTitle) { flow.startNewRun(items: items, client: appModel.client) }
+                    Button(importTitle) { flow.startNewRun(items: items) }
                         .disabled(items.isEmpty)
                         .keyboardShortcut(.defaultAction)
                         .accessibilityIdentifier("photos.run.startNew")
@@ -282,12 +281,7 @@ struct PhotoImportRunSheet: View {
 private struct RunningView: View {
     @Bindable var session: PhotoImportRunSession
     let onRetryUpload: () -> Void
-    let onRetryAnalysis: () -> Void
     @Environment(AppModel.self) private var appModel
-
-    private func webReviewURL(_ runID: String) -> URL {
-        appModel.webHandoff.url(.record(id: runID, section: RecordSectionKey.Run.work))
-    }
 
     private func runDestination(_ runID: String) -> RouteDestinationView {
         RouteDestinationView(route: .entityDetail(.run, id: runID))
@@ -311,7 +305,9 @@ private struct RunningView: View {
                 NavigationLink("View import") { runDestination(runID) }
             }
             if let runID = session.runID {
-                ShareLink(item: webReviewURL(runID)) {
+                ShareLink(
+                    item: appModel.webHandoff.url(.record(id: runID, section: RecordSectionKey.Run.work))
+                ) {
                     Label("Send to computer", icon: .share)
                 }
                 Text(
@@ -403,7 +399,7 @@ private struct RunningView: View {
                 if session.canRetryAnalysis {
                     Button("Continue without device details") { session.skipFailedAnalysis() }
                         .buttonStyle(.bordered)
-                    Button("Retry photo details") { onRetryAnalysis() }
+                    Button("Retry photo details") { session.retryFailedAnalysis() }
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("photos.run.retryAnalysis")
                 }

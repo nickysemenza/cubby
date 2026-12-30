@@ -113,14 +113,10 @@ public enum PhotoDiagnostics {
                 PhotoDiagnosticsReport.SourceFingerprintInfo(hash: $0.hash.hex, aspectRatio: $0.aspectRatio)
             })
 
-        var featurePrintFields = PhotoDiagnosticsReport.FeaturePrintInfo(
-            revision: analysis.featurePrint.revision, bytes: analysis.featurePrint.data.count,
-            data: nil)
-        if includeFeaturePrintData {
-            featurePrintFields = PhotoDiagnosticsReport.FeaturePrintInfo(
-                revision: featurePrintFields.revision, bytes: featurePrintFields.bytes,
-                data: analysis.featurePrint.data.base64EncodedString())
-        }
+        let featurePrintFields = PhotoDiagnosticsReport.FeaturePrintInfo(
+            revision: analysis.featurePrint.revision,
+            bytes: analysis.featurePrint.data.count,
+            data: includeFeaturePrintData ? analysis.featurePrint.data.base64EncodedString() : nil)
 
         let matches = PhotoEvidenceScorer.policyMatches(analysis)
         let routing = PhotoImportCatalog.routingPolicies
@@ -141,7 +137,8 @@ public enum PhotoDiagnostics {
             }
         // The entity whose classifier match both clears its policy's minimum score and scores
         // highest among those that do — the same verdict the app's "Suggested: …" chip surfaces.
-        let suggestedSource = PhotoEvidenceScorer.suggestedType(for: analysis)?.entity
+        let rankedMatches = PhotoEvidenceScorer.rankedQualifyingMatches(from: matches)
+        let suggestedSource = rankedMatches.first?.entity
 
         let semanticModel = String(
             describing: FoundationModelsPhotoSemanticModel().availability(for: .current))
@@ -150,7 +147,8 @@ public enum PhotoDiagnostics {
         var semanticMs: Double?
         if runSemantic {
             let start = Date()
-            semantic = await Self.runSemantic(analysis)
+            semantic = await Self.runSemantic(
+                analysis, allowedIDs: rankedMatches.map { "type:\($0.entity.rawValue)" })
             semanticMs = Date().timeIntervalSince(start) * 1000
         }
 
@@ -169,9 +167,9 @@ public enum PhotoDiagnostics {
     /// `modelStatus`); this function is deliberately non-throwing (a debug report degrades to "no
     /// semantic result" rather than aborting), so cancellation is swallowed here too — a caller
     /// that cares about cancellation (the app's generation-token check) discards the whole report.
-    private static func runSemantic(_ analysis: PhotoLocalAnalysis) async -> PhotoDiagnosticsReport
-        .Semantic?
-    {
+    private static func runSemantic(
+        _ analysis: PhotoLocalAnalysis, allowedIDs: [String]
+    ) async -> PhotoDiagnosticsReport.Semantic? {
         let candidates = PhotoImportCatalog.routingPolicies.keys
             .sorted { $0.rawValue < $1.rawValue }
             .map { key in
@@ -179,16 +177,6 @@ public enum PhotoDiagnostics {
                     id: "type:\(key.rawValue)", routeID: "\(key.rawValue)-self",
                     description: EntityCatalog[key].plural)
             }
-        let matches = PhotoEvidenceScorer.policyMatches(analysis)
-        let allowedIDs =
-            matches
-            .filter { $0.value.meetsMinimumScore }
-            .sorted { lhs, rhs in
-                let left = lhs.value.classifierConfidence ?? 0
-                let right = rhs.value.classifierConfidence ?? 0
-                return left == right ? lhs.key.rawValue < rhs.key.rawValue : left > right
-            }
-            .map { "type:\($0.key.rawValue)" }
         // A type report has no margin policy: every qualifying type is an allowed alternative and
         // the model (when available) chooses among them.
         let evidence = PhotoRoutingEvidence(

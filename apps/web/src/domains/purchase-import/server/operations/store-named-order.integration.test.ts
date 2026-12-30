@@ -166,9 +166,12 @@ describe("an order number with the store's name", () => {
       },
       ctx.actor,
     );
-    expect(new Set(items.map(({ purchaseId }) => purchaseId)).size).toBe(1);
     const books = await w.books();
     expect(books.purchases).toHaveLength(1);
+    expect(items.map(({ purchaseId }) => purchaseId)).toEqual([
+      books.purchases[0]!.shortcode,
+      books.purchases[0]!.shortcode,
+    ]);
     expect(books.expenses).toHaveLength(2);
   });
 
@@ -230,7 +233,6 @@ describe("an order number with the store's name", () => {
     expect(await w.books()).toEqual(before);
   });
 
-  // A number that a mail prints parts its order from others with its total.
   it("asks about no other order of an equal total", async () => {
     const w = await world();
     const send = async (messageId: string, orderId: string, amount: number) =>

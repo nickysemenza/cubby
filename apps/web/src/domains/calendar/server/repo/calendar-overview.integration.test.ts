@@ -349,19 +349,27 @@ describe("calendar overview, detail and timeline reads", () => {
       getCalendarSchedule(ctx.db, input),
     ]);
     expect(timeline.tasks).toEqual(
-      schedule.tasks.map(({ id, name, due, status, projectName }) => ({
-        id,
-        name,
-        due,
-        status,
-        projectName,
-      })),
+      schedule.tasks.map(
+        ({ id, name, due, status, projectId, projectName }) => ({
+          id,
+          name,
+          due,
+          status,
+          projectId,
+          projectName,
+        }),
+      ),
     );
-    const timelineIds = timeline.plantings.map((row) => row.id);
-    expect(timelineIds).toEqual(
-      expect.arrayContaining([straddles, openSeason, undated, inside]),
+    const scheduleIds = [undated, planned.id, inside, finishedUnknown];
+    expect(schedule.plantings.map((row) => row.id).sort()).toEqual(
+      [...scheduleIds].sort(),
     );
-    expect(timelineIds).not.toContain(finishedBefore);
+    expect(timeline.plantings.map((row) => row.id).sort()).toEqual(
+      [...scheduleIds, straddles, openSeason].sort(),
+    );
+    expect(timeline.plantings.map((row) => row.id)).not.toContain(
+      finishedBefore,
+    );
     for (const rows of [timeline.plantings, schedule.plantings]) {
       expect(rows.find((row) => row.id === planned.id)).toMatchObject({
         plannedTransplantOn: "2026-11-08",
@@ -378,6 +386,7 @@ describe("calendar overview, detail and timeline reads", () => {
         id: rich.id,
         finished: rich.status === "finished",
         displayName: rich.displayName,
+        locationId: rich.locationId,
         locationName: rich.locationName,
         plannedWindow: rich.plannedWindow,
         plannedTransplantOn: rich.plannedTransplantOn,
@@ -454,45 +463,63 @@ describe("calendar overview, detail and timeline reads", () => {
       }),
       ctx.actor,
     );
-    const giftShipmentRes = await recordShipmentEvidence(
-      ctx.db,
-      {
-        source: {
-          kind: "tracking_page",
-          url: "https://tracking.example/synthetic-gift",
-          externalKey: "synthetic-gift-tracking",
-          capturedAt: "2026-11-12T12:00:00.000Z",
-          content: "Delivered",
-        },
-        purchaseId: giftOrder.shortcode,
-        shipments: [
-          {
-            shipmentId: null,
-            sourceShipmentKey: "SYNTH-GIFT-001",
-            distinctPackageEvidence: null,
-            carrierId: null,
-            carrierName: "Synthetic Carrier",
-            trackingNumber: "SYNTH-GIFT-001",
-            extraTrackingNumbers: [],
-            purpose: "incoming",
-            observations: [
-              {
-                sourceEventKey: "gift-delivered",
-                kind: "delivered",
-                timeBasis: "stated_event",
-                time: { kind: "date", value: "2026-11-12" },
-                rawStatus: "Delivered",
-                location: null,
-                carrierId: null,
-                carrierName: "Synthetic Carrier",
-                trackingNumber: "SYNTH-GIFT-001",
-              },
-            ],
+    const recordDeliveredShipment = (input: {
+      purchaseId: typeof giftOrder.shortcode;
+      url: string;
+      externalKey: string;
+      capturedAt: string;
+      trackingNumber: string;
+      sourceEventKey: string;
+      date: string;
+    }) =>
+      recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "tracking_page",
+            url: input.url,
+            externalKey: input.externalKey,
+            capturedAt: input.capturedAt,
+            content: "Delivered",
           },
-        ],
-      },
-      ctx.actor,
-    );
+          purchaseId: input.purchaseId,
+          shipments: [
+            {
+              shipmentId: null,
+              sourceShipmentKey: input.trackingNumber,
+              distinctPackageEvidence: null,
+              carrierId: null,
+              carrierName: "Synthetic Carrier",
+              trackingNumber: input.trackingNumber,
+              extraTrackingNumbers: [],
+              purpose: "incoming",
+              observations: [
+                {
+                  sourceEventKey: input.sourceEventKey,
+                  kind: "delivered",
+                  timeBasis: "stated_event",
+                  time: { kind: "date", value: input.date },
+                  rawStatus: "Delivered",
+                  location: null,
+                  carrierId: null,
+                  carrierName: "Synthetic Carrier",
+                  trackingNumber: input.trackingNumber,
+                },
+              ],
+            },
+          ],
+        },
+        ctx.actor,
+      );
+    const giftShipmentRes = await recordDeliveredShipment({
+      purchaseId: giftOrder.shortcode,
+      url: "https://tracking.example/synthetic-gift",
+      externalKey: "synthetic-gift-tracking",
+      capturedAt: "2026-11-12T12:00:00.000Z",
+      trackingNumber: "SYNTH-GIFT-001",
+      sourceEventKey: "gift-delivered",
+      date: "2026-11-12",
+    });
     const giftShipmentId = `shipment:${giftShipmentRes.shipmentIds[0]}`;
 
     // 2. Household grocery order: bought by Ada for Household.
@@ -542,46 +569,39 @@ describe("calendar overview, detail and timeline reads", () => {
       }),
       ctx.actor,
     );
-    const unknownShipmentRes = await recordShipmentEvidence(
+    const unknownShipmentRes = await recordDeliveredShipment({
+      purchaseId: unknownOrder.shortcode,
+      url: "https://tracking.example/synthetic-unknown",
+      externalKey: "synthetic-unknown-tracking",
+      capturedAt: "2026-11-17T12:00:00.000Z",
+      trackingNumber: "SYNTH-UNK-001",
+      sourceEventKey: "unknown-delivered",
+      date: "2026-11-17",
+    });
+    const unknownShipmentId = `shipment:${unknownShipmentRes.shipmentIds[0]}`;
+
+    const benOrder = await createPurchaseEventRecord(
       ctx.db,
+      "purchase",
       {
-        source: {
-          kind: "tracking_page",
-          url: "https://tracking.example/synthetic-unknown",
-          externalKey: "synthetic-unknown-tracking",
-          capturedAt: "2026-11-17T12:00:00.000Z",
-          content: "Delivered",
-        },
-        purchaseId: unknownOrder.shortcode,
-        shipments: [
-          {
-            shipmentId: null,
-            sourceShipmentKey: "SYNTH-UNK-001",
-            distinctPackageEvidence: null,
-            carrierId: null,
-            carrierName: "Synthetic Carrier",
-            trackingNumber: "SYNTH-UNK-001",
-            extraTrackingNumbers: [],
-            purpose: "incoming",
-            observations: [
-              {
-                sourceEventKey: "unknown-delivered",
-                kind: "delivered",
-                timeBasis: "stated_event",
-                time: { kind: "date", value: "2026-11-17" },
-                rawStatus: "Delivered",
-                location: null,
-                carrierId: null,
-                carrierName: "Synthetic Carrier",
-                trackingNumber: "SYNTH-UNK-001",
-              },
-            ],
-          },
-        ],
+        date: "2026-11-18",
+        vendorId: seller.id,
+        purchaserOverrideId: ben.id,
       },
       ctx.actor,
     );
-    const unknownShipmentId = `shipment:${unknownShipmentRes.shipmentIds[0]}`;
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic order bought by Ben",
+        date: "2026-11-18",
+        future: false,
+        cost: 85,
+        purchaseId: benOrder.shortcode,
+        beneficiaries: [{ partyId: ada.shortcode, weight: 1 }],
+      }),
+      ctx.actor,
+    );
 
     // 4. Standalone expense (no purchase) attributed to Ben.
     const standaloneBen = await createExpense(
@@ -612,6 +632,7 @@ describe("calendar overview, detail and timeline reads", () => {
     const giftPurchaseKey = `purchase:${giftOrder.shortcode}:original:2026-11-10`;
     const groceryPurchaseKey = `purchase:${groceryOrder.shortcode}:original:2026-11-14`;
     const unknownPurchaseKey = `purchase:${unknownOrder.shortcode}:original:2026-11-16`;
+    const benPurchaseKey = `purchase:${benOrder.shortcode}:original:2026-11-18`;
     const giftPlannedKey = `expense:${giftPlanned.output.id}`;
     const giftLatePlannedKey = `expense:${giftLatePlanned.output.id}`;
     const standaloneBenKey = `expense:${standaloneBen.output.id}`;
@@ -643,7 +664,6 @@ describe("calendar overview, detail and timeline reads", () => {
       );
       return {
         range,
-        overview,
         keys: range.items.map(calendarItemKey),
       };
     };
@@ -668,6 +688,7 @@ describe("calendar overview, detail and timeline reads", () => {
         mealKey,
       ]),
     );
+    expect(adaMine.keys).not.toContain(benPurchaseKey);
     expect(adaMine.range.days["2026-11-10"]?.actualSpend).toBe(120);
     expect(adaMine.range.days["2026-11-14"]?.actualSpend).toBe(95);
     expect(adaMine.range.days[TODAY]?.plannedSpend).toBe(30);
@@ -681,6 +702,7 @@ describe("calendar overview, detail and timeline reads", () => {
     );
     expect(benMine.keys).toEqual(
       expect.arrayContaining([
+        benPurchaseKey,
         unknownPurchaseKey,
         unknownShipmentId,
         standaloneBenKey,
@@ -705,14 +727,27 @@ describe("calendar overview, detail and timeline reads", () => {
 
     // Login with no linked member sees everything under orders="mine".
     const noMemberMine = await readAll({ ...november, orders: "mine" }, null);
-    expect(noMemberMine.keys).toEqual(adaMine.keys);
+    const broadKeys = [
+      giftPurchaseKey,
+      giftPlannedKey,
+      giftLatePlannedKey,
+      giftShipmentId,
+      groceryPurchaseKey,
+      unknownPurchaseKey,
+      unknownShipmentId,
+      benPurchaseKey,
+      standaloneBenKey,
+      benTask,
+      mealKey,
+    ];
+    expect(noMemberMine.keys).toEqual(expect.arrayContaining(broadKeys));
 
     // orders="everyone" sees everything for Ben too.
     const benEveryone = await readAll(
       { ...november, orders: "everyone" },
       ben.shortcode,
     );
-    expect(benEveryone.keys).toEqual(adaMine.keys);
+    expect(benEveryone.keys).toEqual(noMemberMine.keys);
 
     // Member filter attribution: purchases, shipments and purchase-backed
     // expenses belong to who BOUGHT them (Ada), never beneficiaries (Ben/Household).
@@ -730,6 +765,7 @@ describe("calendar overview, detail and timeline reads", () => {
       ]),
     );
     for (const excluded of [
+      benPurchaseKey,
       unknownPurchaseKey,
       unknownShipmentId,
       standaloneBenKey,
@@ -739,14 +775,14 @@ describe("calendar overview, detail and timeline reads", () => {
       expect(membersAda.keys).not.toContain(excluded);
     }
 
-    // Member filter for Ben: sees Ben's standalone expense and task, NOT
-    // Ada's gift order (bought by Ada) and NOT unknown order (Shared).
+    // Ben sees his purchase, standalone expense, and task. Ada's purchase
+    // and the unknown-purchaser order have different attribution.
     const membersBen = await readAll(
       { ...november, members: [ben.shortcode] },
       ada.shortcode,
     );
     expect(membersBen.keys).toEqual(
-      expect.arrayContaining([standaloneBenKey, benTask]),
+      expect.arrayContaining([benPurchaseKey, standaloneBenKey, benTask]),
     );
     for (const excluded of [
       giftPurchaseKey,

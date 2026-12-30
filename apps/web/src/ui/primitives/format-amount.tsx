@@ -14,9 +14,6 @@ import { NoneValue } from "~/ui/primitives/none-value";
 
 export { tryFormatAmount };
 
-/**
- * Helper function for displaying amount and price
- */
 export const showAmountAndPrice = (
   amount: Amount,
   mappings: UnitMapping[] | undefined,
@@ -39,7 +36,7 @@ export const showAmountAndPrice = (
   const price = convertAmountToPrice(amount, mappings);
   return (
     <div className="flex flex-col">
-      <div>{renderValueOrError(price, (p) => tryFormatAmount(p))}</div>
+      <div>{renderValueOrError(price, tryFormatAmount)}</div>
       <div>{tryFormatAmount(amount)}</div>
     </div>
   );
@@ -51,9 +48,6 @@ export const formatAmounts = (
   sep = ", ",
 ): string => amounts.map(tryFormatAmount).join(sep);
 
-/**
- * Helper function for rendering a hoverable unit icon with tooltip
- */
 export const getHoverableMeasureUnitIcon = (x: string) => {
   const valid = wasm.is_valid_unit(x, []);
   return (

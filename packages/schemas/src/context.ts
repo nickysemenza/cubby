@@ -10,13 +10,7 @@ import type { DeviceId, DeviceInstallId, RunId, UserId } from "./identifiers";
  * grouped the work. `system` is only for work with no user present
  * (crons, retries); anything a member starts is attributed to that member.
  */
-export const AUDIT_CHANNELS = [
-  "web",
-  "api",
-  "mcp",
-  "caldav",
-  "system",
-] as const;
+const AUDIT_CHANNELS = ["web", "api", "mcp", "caldav", "system"] as const;
 export const auditChannelSchema = z.enum(AUDIT_CHANNELS);
 export type AuditChannel = z.infer<typeof auditChannelSchema>;
 
@@ -83,6 +77,7 @@ export function buildActorContext(
     ...(attribution.writeSource && { writeSource: attribution.writeSource }),
     agentId: attribution.agentId ?? null,
     ...(attribution.generation && { generation: attribution.generation }),
+    ...(attribution.receiptRunId && { receiptRunId: attribution.receiptRunId }),
     oauthClientId: attribution.oauthClientId ?? null,
     ...(attribution.clientName && { clientName: attribution.clientName }),
     deviceId: attribution.deviceId ?? null,

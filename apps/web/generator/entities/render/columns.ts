@@ -1,5 +1,4 @@
 import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
-import { compactLiteral } from "../../artifacts.ts";
 import { z } from "zod";
 import type {
   CompiledEntity,
@@ -13,7 +12,7 @@ const enumColumnExpression = (
 ): string | null => {
   const column = JSON.stringify(field.column);
   if (field.enumValues)
-    return `text(${column},{enum:${compactLiteral(field.enumValues)}})`;
+    return `text(${column},{enum:${JSON.stringify(field.enumValues)}})`;
   // Resolve declaration schemas during generation; emitted tables need no runtime schema imports.
   const validation = entity.fieldModel.fields.find(
     ({ key }) => key === field.key,
@@ -28,7 +27,7 @@ const enumColumnExpression = (
   )
     schema = schema.unwrap();
   return schema instanceof z.ZodEnum
-    ? `text(${column},{enum:${compactLiteral(schema.options)}})`
+    ? `text(${column},{enum:${JSON.stringify(schema.options)}})`
     : null;
 };
 
@@ -42,15 +41,12 @@ const literalDefaultExpression = (value: DeclarationValue): string => {
       return `sql\`${value}\``;
     }
     if (value.startsWith("'") && value.endsWith("'"))
-      return JSON.stringify(value.slice(1, -1));
+      return JSON.stringify(value.slice(1, -1).replaceAll("''", "'"));
   }
-  return compactLiteral(value);
+  return JSON.stringify(value);
 };
 
-/**
- * One model storage column as a Drizzle column builder. `reference` renders
- * the FK target thunk for a referenced entity key.
- */
+/** One model storage column as a Drizzle column builder. */
 export const renderStorageColumn = (
   entity: CompiledEntity,
   field: EntityStorageField,
@@ -86,11 +82,8 @@ export const renderStorageColumn = (
     expression = `text(${column}).notNull()`;
   } else if (field.kind === "identifier") {
     expression = `uuid(${column})`;
-    if (referenceIdType !== undefined && referenceIdType !== null)
-      expression += `.$type<${referenceIdType}>()`;
-  } else if (field.kind === "text-array") {
-    expression = `text(${column})`;
-  } else if (field.kind === "text") {
+    if (referenceIdType !== null) expression += `.$type<${referenceIdType}>()`;
+  } else if (field.kind === "text-array" || field.kind === "text") {
     expression = `text(${column})`;
   } else if (field.kind === "number") {
     expression =

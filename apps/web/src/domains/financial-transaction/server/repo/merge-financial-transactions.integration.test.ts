@@ -252,7 +252,7 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
       .select()
       .from(financialTransaction)
       .where(eq(financialTransaction.id, copy.entityId));
-    expect(copyRow?.deletedAt).not.toBeNull();
+    expect(copyRow?.deletedAt).toBeInstanceOf(Date);
 
     const [identityRow] = await unwrapDb(ctx.db)
       .select()
@@ -399,7 +399,7 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
       .select()
       .from(expense)
       .where(eq(expense.id, lumpExpense.id));
-    expect(retiredLump?.deletedAt).not.toBeNull();
+    expect(retiredLump?.deletedAt).toBeInstanceOf(Date);
 
     // Itemized Purchase is funded ONCE, at $30, by the keeper transaction.
     const liveAllocs = await unwrapDb(ctx.db)
@@ -739,7 +739,7 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
       .select({ deletedAt: expense.deletedAt })
       .from(expense)
       .where(eq(expense.id, copyLump.id));
-    expect(retiredCopyLump[0]?.deletedAt).not.toBeNull();
+    expect(retiredCopyLump[0]?.deletedAt).toBeInstanceOf(Date);
 
     const liveAllocs = await unwrapDb(ctx.db)
       .select()
@@ -807,7 +807,7 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
       .select()
       .from(expense)
       .where(eq(expense.id, lump.id));
-    expect(retired?.deletedAt).not.toBeNull();
+    expect(retired?.deletedAt).toBeInstanceOf(Date);
     const lines = await unwrapDb(ctx.db)
       .select()
       .from(expense)
@@ -992,7 +992,7 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
       .select()
       .from(financialTransaction)
       .where(eq(financialTransaction.id, copyWithTransfer1.id));
-    expect(deletedCopy?.deletedAt).not.toBeNull();
+    expect(deletedCopy?.deletedAt).toBeInstanceOf(Date);
     expect(deletedCopy?.ledgerTransferId).toBeNull();
 
     // Now keeper evidences transfer1; merging another copy evidencing transfer2 must refuse.

@@ -33,6 +33,18 @@ const settlementKindsSql = sql.join(
  * Exact pre-change SQL for `source_merchant_vendors` kept as a reference
  * oracle so row-for-row equality and buffer budgets stay mechanically proven.
  */
+const sourceRecordRefsSql = (
+  rows: readonly { id: string }[],
+) => sql`refs("entityKind", "entityId", "refKey") AS MATERIALIZED (
+      VALUES ${sql.join(
+        rows.map(
+          (r) =>
+            sql`(${entitySchema.enum.sourceTransactionRecord}::text, ${r.id}::uuid, ${`sourceTransactionRecord:${r.id}`}::text)`,
+        ),
+        sql`, `,
+      )}
+    )`;
+
 function legacySourceMerchantVendorsQuery(refsSql: SQL): SQL {
   return sql`
     WITH ${refsSql},
@@ -243,8 +255,7 @@ describe("source_merchant_vendors display-image source scoping", () => {
       },
     ]);
 
-    // 2. Mixed confirmsMerchant: one false + one true to same Vendor -> confirmed;
-    // plus a soft-deleted allocation and soft-deleted purchase that must be ignored.
+    // Mixed confirmations to one Vendor confirm it. Ignore the deleted Purchase.
     const pMixedLive1 = await makePurchase(vendorMixed.id);
     const pMixedLive2 = await makePurchase(vendorMixed.id);
     const pMixedDeleted = await makePurchase(vendorMixed.id, {
@@ -332,7 +343,7 @@ describe("source_merchant_vendors display-image source scoping", () => {
       },
     ]);
 
-    // 4. Void, soft-deleted FT, soft-deleted Vendor, non-settlement transfer, NULL dates.
+    // Void transactions, soft-deleted Vendors, and undated rows are excluded.
     const pDelVendor = await makePurchase(vendorDeleted.id);
     const ftDelVendor = await seedBankTransaction(ctx.db, {
       accountId: bankA.id,
@@ -455,15 +466,7 @@ describe("source_merchant_vendors display-image source scoping", () => {
       recBlankMerchant,
       recSoftDeleted,
     ];
-    const refsSql = sql`refs("entityKind", "entityId", "refKey") AS MATERIALIZED (
-      VALUES ${sql.join(
-        requestedRefs.map(
-          (r) =>
-            sql`(${entitySchema.enum.sourceTransactionRecord}::text, ${r.id}::uuid, ${`sourceTransactionRecord:${r.id}`}::text)`,
-        ),
-        sql`, `,
-      )}
-    )`;
+    const refsSql = sourceRecordRefsSql(requestedRefs);
 
     const [legacy, current] = await Promise.all([
       q.execute<Record<string, unknown>>(
@@ -589,15 +592,7 @@ describe("source_merchant_vendors display-image source scoping", () => {
       sql`ANALYZE "FinancialTransaction", "FinancialTransactionAllocation", "Purchase", "Vendor", "SourceTransactionRecord", "Entity"`,
     );
 
-    const refsSql = sql`refs("entityKind", "entityId", "refKey") AS MATERIALIZED (
-      VALUES ${sql.join(
-        pageRows.map(
-          (r) =>
-            sql`(${entitySchema.enum.sourceTransactionRecord}::text, ${r.id}::uuid, ${`sourceTransactionRecord:${r.id}`}::text)`,
-        ),
-        sql`, `,
-      )}
-    )`;
+    const refsSql = sourceRecordRefsSql(pageRows);
 
     const explainBuffers = async (query: SQL) => {
       const { rows } = await q.execute<{
@@ -622,7 +617,6 @@ describe("source_merchant_vendors display-image source scoping", () => {
 
     const legacyBuffers = await explainBuffers(legacyQuery);
     const currentBuffers = await explainBuffers(currentQuery);
-    expect(currentBuffers).toBeLessThan(legacyBuffers);
     expect(legacyBuffers / currentBuffers).toBeGreaterThanOrEqual(5);
   });
 });

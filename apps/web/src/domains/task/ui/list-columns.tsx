@@ -1,6 +1,6 @@
 import type { TaskFilters } from "@cubby/schemas/project";
 import type { ReactNode } from "react";
-import { lazy, Suspense, useCallback, useMemo } from "react";
+import { lazy, Suspense, useCallback } from "react";
 
 import { SubtaskProgress } from "~/domains/task/ui/subtask-progress";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
@@ -30,15 +30,13 @@ function StripPlaceholder() {
   );
 }
 
+const taskList = {
+  deletable: true,
+  nameSuffix: subtaskCountSuffix,
+} as const;
+
 export const taskListOverride = defineListOverride<TaskOut, TaskFilters>({
   use({ search }) {
-    const list = useMemo(
-      () => ({
-        deletable: true as const,
-        nameSuffix: subtaskCountSuffix,
-      }),
-      [],
-    );
     const above = useCallback(
       ({ inspection }: UseEntityListReturn<TaskOut, TaskFilters>) => (
         <Suspense fallback={<StripPlaceholder />}>
@@ -55,7 +53,7 @@ export const taskListOverride = defineListOverride<TaskOut, TaskFilters>({
       [search],
     );
     return {
-      list,
+      list: taskList,
       above: !search.view || search.view === "table" ? above : undefined,
     };
   },

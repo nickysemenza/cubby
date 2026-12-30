@@ -25,24 +25,16 @@ function productCountLabel(count: number): string {
 }
 
 function tileSubtitle(category: CatalogHomeNode): string | null {
-  if (category.tableTitles.length > 0) {
-    const shown = category.tableTitles.slice(0, 3);
-    const extra = category.tableTitles.length - shown.length;
-    return extra > 0
-      ? `${shown.join(" · ")} +${formatCount(extra)} more`
-      : shown.join(" · ");
-  }
-  const childNames = nonEmptyCatalogCategories(category.children).map(
-    (child) => child.name,
-  );
-  if (childNames.length > 0) {
-    const shown = childNames.slice(0, 3);
-    const extra = childNames.length - shown.length;
-    return extra > 0
-      ? `${shown.join(" · ")} +${formatCount(extra)} more`
-      : shown.join(" · ");
-  }
-  return null;
+  const labels =
+    category.tableTitles.length > 0
+      ? category.tableTitles
+      : nonEmptyCatalogCategories(category.children).map((child) => child.name);
+  if (labels.length === 0) return null;
+  const shown = labels.slice(0, 3);
+  const extra = labels.length - shown.length;
+  return extra > 0
+    ? `${shown.join(" · ")} +${formatCount(extra)} more`
+    : shown.join(" · ");
 }
 
 function TilePhotoPlaceholder({ emoji }: { readonly emoji: string | null }) {
@@ -72,20 +64,23 @@ function TileCover({ category }: { readonly category: CatalogHomeNode }) {
   }
 
   const fallback = <TilePhotoPlaceholder emoji={category.emoji} />;
+  const renderCoverImage = (url: string, width: number) => (
+    <Image
+      src={transformedImageUrl(url, width)}
+      alt=""
+      displayWidth={width}
+      preview={false}
+      fit="contain"
+      fallback={fallback}
+      loadingFallback={fallback}
+      className="h-full w-full outline-none"
+    />
+  );
 
   if (covers.length === 1) {
     return (
       <div className="flex h-28 w-full items-center justify-center border-b border-hairline-soft bg-logo-plate p-2">
-        <Image
-          src={transformedImageUrl(covers[0]!, TILE_IMAGE_WIDTH)}
-          alt=""
-          displayWidth={TILE_IMAGE_WIDTH}
-          preview={false}
-          fit="contain"
-          fallback={fallback}
-          loadingFallback={fallback}
-          className="h-full w-full outline-none"
-        />
+        {renderCoverImage(covers[0]!, TILE_IMAGE_WIDTH)}
       </div>
     );
   }
@@ -105,16 +100,7 @@ function TileCover({ category }: { readonly category: CatalogHomeNode }) {
             covers.length === 3 && index === 0 && "row-span-2",
           )}
         >
-          <Image
-            src={transformedImageUrl(url, 128)}
-            alt=""
-            displayWidth={128}
-            preview={false}
-            fit="contain"
-            fallback={fallback}
-            loadingFallback={fallback}
-            className="h-full w-full outline-none"
-          />
+          {renderCoverImage(url, 128)}
         </div>
       ))}
     </div>
@@ -198,11 +184,9 @@ export function CatalogCategoryTiles({
  */
 export function CatalogHomeSections({
   categories,
-  headingAs = "h2",
   onSelectCategory,
 }: {
   readonly categories: readonly CatalogHomeNode[];
-  readonly headingAs?: "h2" | "h3";
   readonly onSelectCategory?: (category: CatalogHomeNode) => void;
 }) {
   const { sections, standalone } = buildCatalogHomeSections(categories);
@@ -210,8 +194,6 @@ export function CatalogHomeSections({
   if (sections.length === 0 && standalone.length === 0) {
     return <EmptyState size="page">No categorized products yet.</EmptyState>;
   }
-
-  const SubHeading = headingAs === "h2" ? "h3" : "h4";
 
   return (
     <Stack
@@ -240,7 +222,7 @@ export function CatalogHomeSections({
               section.category.name
             )
           }
-          headingAs={headingAs}
+          headingAs="h2"
           count={productCountLabel(section.category.productCount)}
           actions={
             onSelectCategory ? undefined : (
@@ -269,14 +251,14 @@ export function CatalogHomeSections({
                 className="max-w-full min-w-0"
               >
                 <div className="flex flex-wrap items-baseline gap-2">
-                  <SubHeading className="text-sm font-medium text-foreground-secondary">
+                  <h3 className="text-sm font-medium text-foreground-secondary">
                     {subgroup.category.emoji ? (
                       <span aria-hidden className="mr-1.5">
                         {subgroup.category.emoji}
                       </span>
                     ) : null}
                     {subgroup.category.name}
-                  </SubHeading>
+                  </h3>
                   <span className="font-mono text-2xs text-muted-foreground tabular-nums">
                     {productCountLabel(subgroup.category.productCount)}
                   </span>

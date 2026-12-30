@@ -75,13 +75,11 @@ function seedFieldFor(
 
 /** One section's seed, or null unless every dimension of its path seeds. */
 function groupCaptureSeed(
-  entity: BrowserRoutedEntity,
+  fields: readonly string[],
   grouping: readonly GeneratedGroupChoice[],
   groupBy: readonly ListGroupBy[],
   path: readonly string[],
 ): Record<string, string> | null {
-  const fields = captureFields(entity);
-  if (!fields) return null;
   const seed: Record<string, string> = {};
   for (const [depth, raw] of path.entries()) {
     if (raw === FILTER_NONE) return null;
@@ -173,7 +171,7 @@ export function useGroupAddRows({
   const addRow = useMemo(() => {
     if (!fields || !groupBy?.length) return undefined;
     return (group: ListGroupSummary) => {
-      const seed = groupCaptureSeed(entity, grouping, groupBy, group.path);
+      const seed = groupCaptureSeed(fields, grouping, groupBy, group.path);
       if (!seed) return null;
       return (
         <AddRow
@@ -183,7 +181,7 @@ export function useGroupAddRows({
         />
       );
     };
-  }, [entity, fields, grouping, groupBy, nameable, open]);
+  }, [fields, grouping, groupBy, nameable, open]);
   return {
     addRow,
     dialog: request ? (

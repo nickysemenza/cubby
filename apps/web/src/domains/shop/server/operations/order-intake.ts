@@ -37,6 +37,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import { updateExpenses } from "~/domains/expense/server/repo/crud";
@@ -121,18 +122,17 @@ const bookingOutcome =
 /**
  * When a bank/card statement already created a bare 1-line unitemized Purchase
  * for this Vendor, member, and exact total, target it so Shop itemizes in place
- * instead of booking a duplicate Purchase.
+ * instead of booking a duplicate Purchase. Caller already ruled out held order
+ * aliases.
  */
 async function matchingStatementLumpPurchase(
   db: Database,
   row: Pick<MappedShopOrder["row"], "placedAt" | "total" | "currency">,
   vendorId: VendorId,
   member: LedgerPartyId,
-  aliases: NonNullable<MappedShopOrder["candidate"]>["orderAliases"],
 ) {
   if (!row.placedAt || row.total === null || row.currency !== "USD")
     return null;
-  if (await purchaseForOrderAliases(db, aliases)) return null;
   const q = getDb(db);
   const day = householdLocalDate(row.placedAt);
   const liveLines = and(
@@ -236,7 +236,6 @@ async function healUnlinkedShopLines(
   const q = getDb(tx);
   const principalExpenses = await q
     .select({
-      id: expense.id,
       shortcode: expense.shortcode,
       name: expense.name,
       productId: expense.productId,
@@ -267,25 +266,16 @@ async function healUnlinkedShopLines(
   );
   const remainingLines = indexedLines.filter((entry) => entry.amount !== null);
   if (remainingExpenses.length && remainingLines.length) {
-    const expenseGroups = new Map<
-      string,
-      (typeof principalExpenses)[number][]
-    >();
-    for (const row of remainingExpenses) {
-      const key = `${normalizeLineTitle(row.name)}\u0000${row.cost}`;
-      const bucket = expenseGroups.get(key);
-      if (bucket) bucket.push(row);
-      else expenseGroups.set(key, [row]);
-    }
-    const lineGroups = new Map<string, (typeof indexedLines)[number][]>();
-    for (const entry of remainingLines) {
-      const key = `${normalizeLineTitle(entry.title)}\u0000${moneyToMinor(entry.amount!)}`;
-      const bucket = lineGroups.get(key);
-      if (bucket) bucket.push(entry);
-      else lineGroups.set(key, [entry]);
-    }
-    for (const [key, expBucket] of expenseGroups) {
-      const lineBucket = lineGroups.get(key);
+    const lineKey = (title: string, cost: bigint) =>
+      `${normalizeLineTitle(title)}\u0000${cost}`;
+    const expenseGroups = groupBy(remainingExpenses, (row) =>
+      lineKey(row.name, row.cost!),
+    );
+    const lineGroups = groupBy(remainingLines, (entry) =>
+      lineKey(entry.title, moneyToMinor(entry.amount!)),
+    );
+    for (const [key, expBucket] of Object.entries(expenseGroups)) {
+      const lineBucket = lineGroups[key];
       if (
         expBucket.length === 1 &&
         lineBucket?.length === 1 &&
@@ -901,6 +891,23 @@ async function assertResolvedShopIdentity(
     );
 }
 
+async function upsertShopOrder(
+  tx: Database,
+  previous: { id: ShopOrderId } | undefined,
+  values: Omit<typeof shopOrder.$inferInsert, "id" | "shortcode">,
+) {
+  if (previous) {
+    return (
+      await getDb(tx)
+        .update(shopOrder)
+        .set(values)
+        .where(eq(shopOrder.id, previous.id))
+        .returning()
+    )[0]!;
+  }
+  return insertWithShortcode(tx, "shopOrder", values);
+}
+
 export function intakeShopOrder(
   db: Database,
   actor: ActorContext,
@@ -942,15 +949,7 @@ export function intakeShopOrder(
       values.linkedPurchaseId,
       previous?.linkedPurchaseId,
     );
-    const saved = previous
-      ? (
-          await q
-            .update(shopOrder)
-            .set(values)
-            .where(eq(shopOrder.id, previous.id))
-            .returning()
-        )[0]!
-      : await insertWithShortcode(tx, "shopOrder", values);
+    const saved = await upsertShopOrder(tx, previous, values);
     let shipmentPurchaseId = saved.linkedPurchaseId;
     let aliasesRetainedFor: PurchaseId | null = null;
     const checksum = row.financialChecksum;
@@ -1007,14 +1006,13 @@ export function intakeShopOrder(
           candidate.orderId ?? legacyMatch?.orderId ?? null;
         const targetPurchaseId =
           existingTarget ??
-          (matchedOrderId
+          (matchedOrderId || aliasOwner
             ? null
             : await matchingStatementLumpPurchase(
                 tx,
                 row,
                 vendorId,
                 ledgerPartyId,
-                candidate.orderAliases,
               ));
         const effectiveCandidate = matchedOrderId
           ? { ...candidate, orderId: matchedOrderId }
@@ -1269,7 +1267,6 @@ export function retainUnresolvedShopOrder(
   if (actor.runId && actor.runId !== runId)
     throw new Error("The Shop sync Run differs from the calling Run.");
   return withMoneyLock(db, async (tx) => {
-    const q = getDb(tx);
     const { row } = mapped;
     const replay = await prepareShopReplay(
       tx,
@@ -1297,15 +1294,7 @@ export function retainUnresolvedShopOrder(
           : null,
       lastSyncedAt,
     };
-    const saved = previous
-      ? (
-          await q
-            .update(shopOrder)
-            .set(values)
-            .where(eq(shopOrder.id, previous.id))
-            .returning()
-        )[0]!
-      : await insertWithShortcode(tx, "shopOrder", values);
+    const saved = await upsertShopOrder(tx, previous, values);
     const shortcode = await finishUnresolvedShopOrder(
       tx,
       actorInRun(actor, runId),

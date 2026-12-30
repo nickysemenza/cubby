@@ -66,13 +66,16 @@ final class PhotoMatchInspectionModel {
                 registeredQuery: snapshot.registeredQuery, capturedAt: snapshot.capturedAt,
                 localIdentifier: localIdentifier, assetModificationDate: assetModificationDate,
                 assetWidth: assetWidth, assetHeight: assetHeight, coverage: snapshot.coverage,
-                serverError: snapshot.matchError, totalCount: snapshot.totalEntries,
+                serverError: snapshot.serverError, totalCount: snapshot.totalEntries,
                 remainingCount: snapshot.remainingEntries),
             inputs: .init(file: empty, thumbnail: empty, materialized: empty),
             candidates: snapshot.candidates, loadedServerEntries: snapshot.entries,
             expectedOwnerShortcode: owner.isEmpty ? nil : owner)
-        if let error = snapshot.matchError {
+        if let error = snapshot.serverError {
             report?.issues.append(.init(stage: .loadedIndex, message: error))
+        }
+        if let error = snapshot.matchError {
+            report?.issues.append(.init(stage: .hashInput, message: error))
         }
         if !snapshot.gridState.indexIsComplete {
             report?.issues.append(.init(stage: .loadedIndex, message: snapshot.coverage))

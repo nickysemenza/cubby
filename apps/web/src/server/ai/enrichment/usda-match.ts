@@ -22,6 +22,7 @@ import {
   usdaFoodSpec,
   type UsdaIngredientHint,
   type UsdaLookupPort,
+  type UsdaQueryProfile,
 } from "./usda-shortlist";
 
 export type { UsdaIngredientHint, UsdaLookupPort } from "./usda-shortlist";
@@ -40,9 +41,8 @@ const productionUsdaMatchAiPort: UsdaMatchAiPort = { select: runAiSelection };
 
 const formatSubjectDescriptor = (
   ingredientName: string,
-  hint?: UsdaIngredientHint,
+  profile: UsdaQueryProfile,
 ): string => {
-  const profile = buildUsdaQueryProfile(ingredientName, hint);
   const qualifiers = [
     profile.canonicalName.toLowerCase() !== ingredientName.trim().toLowerCase()
       ? `canonical: ${profile.canonicalName}`
@@ -73,11 +73,13 @@ export async function suggestUsdaFood(
   },
   ai: UsdaMatchAiPort = productionUsdaMatchAiPort,
 ): Promise<UsdaFoodSuggestion> {
+  const profile = buildUsdaQueryProfile(ingredientName, opts.hint);
   const shortlist = await buildUsdaShortlist(
     usdaService,
     ingredientName,
     25,
     opts.hint,
+    profile,
   );
   if (shortlist.length === 0) {
     return {
@@ -87,7 +89,7 @@ export async function suggestUsdaFood(
     };
   }
 
-  const descriptor = formatSubjectDescriptor(ingredientName, opts.hint);
+  const descriptor = formatSubjectDescriptor(ingredientName, profile);
   const { selected, confidence, reasoning } = await ai.select(usdaFoodSpec, {
     subject: USDA_FOOD_SUGGEST_FEATURE.subject(descriptor),
     candidates: shortlist,

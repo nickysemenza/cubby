@@ -57,7 +57,6 @@ export function readAvailableCommands(row: unknown): RunCommand[] {
   return parsed.success ? (parsed.data.availableCommands ?? []) : [];
 }
 
-/** Finds one offered command by id on a Run record or list row. */
 function findAvailableCommand(
   row: unknown,
   id: RunCommandId,
@@ -186,16 +185,11 @@ function armedRunsChanged(
  * Shared mutation for `run.command`. Navigates to a returned successor Run
  * and refreshes run-tagged queries.
  */
-function useRunCommandMutation({
-  onSuccess,
-}: {
-  onSuccess?: () => void;
-} = {}) {
+function useRunCommandMutation() {
   const queryClient = useQueryClient();
   return useMutation(
     runOperations.command.mutationOptions({
       onSuccess: ({ successor }) => {
-        onSuccess?.();
         void invalidateOperationTags(queryClient, ripple.runOnly);
         if (successor) window.location.assign(runHref(successor.publicId));
       },
@@ -257,9 +251,7 @@ export function RunCommands({
     : commands;
   const { armed, revisionNotice, arm, clear, dismissNotice } =
     useRunCommandConfirmation(visible);
-  const mutation = useRunCommandMutation({
-    onSuccess: () => clear(),
-  });
+  const mutation = useRunCommandMutation();
   const wasArmedRef = useRef(false);
 
   // Move focus into the inline confirm when it opens, and restore it to the
@@ -394,19 +386,15 @@ export function RunCommands({
                 variant={
                   armed.tone === "destructive" ? "destructive" : "default"
                 }
-                disabled={mutation.isPending}
                 onClick={() => execute(armed)}
               >
-                {mutation.isPending
-                  ? "Working…"
-                  : `Confirm ${armed.label.toLowerCase()}`}
+                Confirm {armed.label.toLowerCase()}
               </Button>
               <Button
                 ref={cancelButtonRef}
                 type="button"
                 size="sm"
                 variant="ghost"
-                disabled={mutation.isPending}
                 onClick={clear}
               >
                 Cancel
@@ -454,12 +442,17 @@ interface PendingRunConfirmation {
   resolve?: (result: BulkActionResult) => void;
 }
 
+const commandInput = ({ row, command }: ArmedRunCommand) => ({
+  runId: runShortcode.parse(row.id),
+  command: command.id,
+  revision: command.revision,
+});
+
 function BulkSuccessorLinks({
   successors,
 }: {
   successors: readonly RunShortcode[];
 }) {
-  if (successors.length === 0) return null;
   const shown = successors.slice(0, 5);
   const extra = successors.length - shown.length;
   return (
@@ -569,18 +562,14 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
     navigateSingle: boolean,
   ): Promise<{ result: BulkActionResult; failure?: Error }> => {
     if (items.length === 1) {
-      const { row, command } = items[0]!;
+      const item = items[0]!;
       try {
-        const result = await mutation.mutateAsync({
-          runId: runShortcode.parse(row.id),
-          command: command.id,
-          revision: command.revision,
-        });
+        const result = await mutation.mutateAsync(commandInput(item));
         void invalidateOperationTags(queryClient, ripple.runOnly);
         if (navigateSingle && result.successor) {
           window.location.assign(runHref(result.successor.publicId));
         }
-        return { result: { success: true, succeededIds: [row.id] } };
+        return { result: { success: true, succeededIds: [item.row.id] } };
       } catch (error) {
         return {
           result: { success: false, succeededIds: [] },
@@ -597,20 +586,16 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
     const failures: Array<{ label: string; reason: string }> = [];
     const commandLabel = items[0]!.command.label;
 
-    for (const { row, command } of items) {
+    for (const item of items) {
       try {
-        const result = await mutation.mutateAsync({
-          runId: runShortcode.parse(row.id),
-          command: command.id,
-          revision: command.revision,
-        });
-        succeededIds.push(row.id);
+        const result = await mutation.mutateAsync(commandInput(item));
+        succeededIds.push(item.row.id);
         if (result.successor) {
           createdSuccessors.push(result.successor.publicId);
         }
       } catch (error) {
         failures.push({
-          label: entityActionRowTitle(row, "run"),
+          label: entityActionRowTitle(item.row, "run"),
           reason: getAppErrorDetails(error).message,
         });
       }
@@ -761,15 +746,25 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
     },
     availability: ({ rows }: EntityActionResolutionContext) => {
       if (rows.length === 0) return { status: "available" };
-      const refused = rows.find(
-        (row) => findAvailableCommand(row, verb) === undefined,
-      );
-      if (!refused) {
-        const first = findAvailableCommand(rows[0]!, verb);
-        return { status: "available", tone: first?.tone };
+      let firstTone: RunCommand["tone"] | undefined;
+      for (let index = 0; index < rows.length; index += 1) {
+        const row = rows[index]!;
+        const parsed = rowCommandFields.safeParse(row);
+        const command = parsed.success
+          ? parsed.data.availableCommands?.find((item) => item.id === verb)
+          : undefined;
+        if (!command) {
+          const reason =
+            (parsed.success
+              ? parsed.data.commandRefusals?.[verb]
+              : undefined) ??
+            serverActionState(row, verb)?.reason ??
+            null;
+          return reason ? { status: "disabled", reason } : { status: "hidden" };
+        }
+        if (index === 0) firstTone = command.tone;
       }
-      const reason = refusalReasonFor(refused, verb);
-      return reason ? { status: "disabled", reason } : { status: "hidden" };
+      return { status: "available", tone: firstTone };
     },
     rowMenuItem: (row) => {
       const command = findAvailableCommand(row, verb);
@@ -803,9 +798,7 @@ export function useRunVerbAction(verb: RunRowCommand): EntityActionHandles {
           title={confirmTitle}
           size="sm"
           primary={{
-            label: isBulkConfirm
-              ? `${primaryCommand.label} ${countLabel(confirmCount, "run")}`
-              : primaryCommand.label,
+            label: isBulkConfirm ? confirmTitle : primaryCommand.label,
             pendingLabel: "Working…",
             variant:
               primaryCommand.tone === "destructive" ? "destructive" : "default",

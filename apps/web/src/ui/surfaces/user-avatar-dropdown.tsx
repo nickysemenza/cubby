@@ -80,17 +80,14 @@ export function UserAvatarMenu({
               </Description>
             </div>
           </DropdownMenuLabel>
-          {onSettings ? (
-            <DropdownMenuItem onClick={onSettings}>
-              <SettingsIcon />
-              <span>Settings</span>
-            </DropdownMenuItem>
-          ) : (
-            <DropdownMenuItem render={<Link to="/settings/account" />}>
-              <SettingsIcon />
-              <span>Settings</span>
-            </DropdownMenuItem>
-          )}
+          <DropdownMenuItem
+            {...(onSettings
+              ? { onClick: onSettings }
+              : { render: <Link to="/settings/account" /> })}
+          >
+            <SettingsIcon />
+            <span>Settings</span>
+          </DropdownMenuItem>
           <DropdownMenuItem render={<Link to="/system/pipelines" />}>
             <SystemIcon />
             <span>System tools</span>

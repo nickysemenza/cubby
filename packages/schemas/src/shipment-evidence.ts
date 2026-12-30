@@ -96,6 +96,9 @@ export const consistentShipmentEstimateBounds = (
 
 const newShipmentObservationInput = shipmentObservationInput
   .extend({
+    time: datedShipmentEventTime.describe(
+      "Every new observation requires a date. Use its stated event time, otherwise the source notification date at date-only precision; estimates remain estimates.",
+    ),
     timeBasis: shipmentTimeBasis.describe(
       "stated_event for a completed event's stated date; notification_received when using the notification's date instead; estimate for forecast wording, which never proves completed delivery.",
     ),
@@ -277,28 +280,32 @@ const carrierApiSource = z.strictObject({
   content: text.max(200000),
 });
 
+const emailEvidenceSource = z.strictObject({
+  kind: z.literal("email"),
+  emailId: shortcodeSchema("email"),
+  checksum: sha256HexSchema,
+});
+
+const trackingPageEvidenceSource = z.strictObject({
+  kind: z.literal("tracking_page"),
+  url: z
+    .url()
+    .refine((value) => /^https?:/.test(value), "Use an HTTP(S) source URL."),
+  externalKey: text.max(500),
+  capturedAt: z.iso.datetime({ offset: true }),
+  content: z
+    .string()
+    .min(1)
+    .max(200000)
+    .refine(
+      (value) => value.trim().length > 0,
+      "Capture content must not be blank.",
+    ),
+});
+
 const shipmentEvidenceSource = z.union([
-  z.strictObject({
-    kind: z.literal("email"),
-    emailId: shortcodeSchema("email"),
-    checksum: sha256HexSchema,
-  }),
-  z.strictObject({
-    kind: z.literal("tracking_page"),
-    url: z
-      .url()
-      .refine((value) => /^https?:/.test(value), "Use an HTTP(S) source URL."),
-    externalKey: text.max(500),
-    capturedAt: z.iso.datetime({ offset: true }),
-    content: z
-      .string()
-      .min(1)
-      .max(200000)
-      .refine(
-        (value) => value.trim().length > 0,
-        "Capture content must not be blank.",
-      ),
-  }),
+  emailEvidenceSource,
+  trackingPageEvidenceSource,
   smsExportSource,
   smsMessageSource,
   shopShipmentSource,
@@ -329,13 +336,6 @@ export const recordShipmentEvidenceInput = z
     }
     for (const [i, packet] of input.shipments.entries()) {
       for (const [j, observation] of packet.observations.entries()) {
-        const result = datedShipmentEventTime.safeParse(observation.time);
-        if (!result.success)
-          ctx.addIssue({
-            code: "custom",
-            path: ["shipments", i, "observations", j, "time"],
-            message: result.error.issues[0]?.message ?? "Event date required.",
-          });
         if (
           observation.timeBasis === "notification_received" &&
           observation.time.kind !== "date"
@@ -434,8 +434,8 @@ export const shipmentTimelineInput = z.strictObject({
   shipmentId: shortcodeSchema("shipment"),
 });
 const shipmentTimelineSource = z.union([
-  shipmentEvidenceSource.options[0],
-  shipmentEvidenceSource.options[1].omit({ content: true }),
+  emailEvidenceSource,
+  trackingPageEvidenceSource.omit({ content: true }),
   shopShipmentSource.omit({ content: true }),
   smsExportSource.omit({ content: true }),
   smsMessageSource.omit({ content: true }),

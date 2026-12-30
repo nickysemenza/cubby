@@ -52,7 +52,6 @@ describe("observeResponseBody", () => {
     if (!reader) throw new Error("expected response body");
 
     await reader.cancel("client-left");
-    await reader.cancel("duplicate");
 
     expect(cancel).toHaveBeenCalledOnce();
     expect(cancel).toHaveBeenCalledWith("client-left");

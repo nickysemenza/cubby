@@ -64,11 +64,10 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
-import { externalAccountStub } from "~/server/generic/external-account/client";
 import type { ExternalAccountState } from "~/server/generic/external-account/rpc";
 import { createLogger } from "~/server/observability/log";
 
-import { withParcelConnectionLock } from "./parcel-account";
+import { parcelAccount, withParcelConnectionLock } from "./parcel-account";
 import {
   cronGateParcelHouseholdDefault,
   type ParcelHouseholdDefault,
@@ -110,7 +109,6 @@ type ConnectedAccount = {
   ledgerPartyId: string;
   userId: string;
   account: ParcelSyncAccount;
-  state: ExternalAccountState;
   meta: ParcelAccountMeta;
   /** The connection this sync runs under; a newer key or disconnect stales it. */
   generation: number;
@@ -135,12 +133,6 @@ function forParcelGeneration<T>(
       return null;
     return { value: await write(tx) };
   });
-}
-
-function defaultAccount(ledgerPartyId: string): ParcelSyncAccount | null {
-  // SAFETY: the stub's RPC methods return the ExternalAccountCoreRpc shapes;
-  // every argument and result is structured-cloneable plain data.
-  return externalAccountStub("parcel", ledgerPartyId);
 }
 
 type AccountDiscovery = {
@@ -186,7 +178,7 @@ async function discoverAccounts(
   };
   for (const member of members) {
     if (!member.userId) continue;
-    const account = (ports.account ?? defaultAccount)(member.id);
+    const account = (ports.account ?? parcelAccount)(member.id);
     if (!account) {
       discovery.unreadable.add(member.id);
       continue;
@@ -239,7 +231,6 @@ async function discoverAccounts(
       ledgerPartyId: member.id,
       userId: member.userId,
       account,
-      state,
       meta,
       generation,
       provider: new ParcelTrackingProvider(client),
@@ -418,11 +409,11 @@ async function pullAccount(
     connected.account,
     connected.generation,
     async () => {
-      connected.state = await patchParcelMeta(connected.account, {
+      const nextState = await patchParcelMeta(connected.account, {
         recentDeliveryCount: count,
         lastSyncedAtMs: now.getTime(),
       });
-      connected.meta = readParcelMeta(connected.state);
+      connected.meta = readParcelMeta(nextState);
     },
   );
   if (!current) {

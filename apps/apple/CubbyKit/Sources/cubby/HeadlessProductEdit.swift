@@ -13,23 +13,7 @@ struct HeadlessProductEdit: AsyncParsableCommand {
 
     func run() async throws {
         try await CLI.run {
-            guard
-                let baseURL = URL(string: baseURLString),
-                baseURL.scheme == "http", baseURL.host() == "127.0.0.1",
-                baseURL.port != nil, baseURL.user() == nil, baseURL.password() == nil,
-                baseURL.path().isEmpty || baseURL.path() == "/"
-            else {
-                throw CLIError.message("Headless product edit requires a loopback HTTP server")
-            }
-
-            let credentials = CredentialProvider(
-                host: CubbyBaseURL.host(of: baseURL), store: InMemorySessionTokenStore())
-            let identity = ClientIdentity.currentApp(product: "cubby-cli", installationID: nil)
-            let auth = AuthFlow(baseURL: baseURL, credentials: credentials, identity: identity)
-            _ = try await auth.signIn(
-                email: "sim@cubby.localhost", password: "cubby-sim-local-only")
-            let client = CubbyClient(
-                baseURL: baseURL, credentials: credentials, identity: identity)
+            let client = try await CLI.fixtureContext(baseURLString: baseURLString).client
             let descriptor = EntityCatalog[.product]
 
             let hits = try await client.search(originalName, kinds: [.product])

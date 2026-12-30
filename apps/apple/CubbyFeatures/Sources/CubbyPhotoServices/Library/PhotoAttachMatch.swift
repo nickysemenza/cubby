@@ -154,7 +154,8 @@ package enum PhotoAttachMatchCheck {
         -> [String: [DedupCandidate]]
     {
         let queries = selections.compactMap { selection in selection.query.map { (selection.item.id, $0) } }
-        guard !queries.isEmpty, let index = try? HashIndex(entries: entries) else { return [:] }
+        guard !queries.isEmpty else { return [:] }
+        let index = HashIndex(entries: entries)
         return Dictionary(
             zip(queries.map(\.0), index.candidatesBatch(for: queries.map(\.1))),
             uniquingKeysWith: { first, _ in first })

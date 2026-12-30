@@ -31,7 +31,7 @@ struct HealthSyncPresentationTests {
         let rows = Self.types.enumerated().map { index, id in
             HealthLiveTypeSnapshot(
                 identifier: id, state: index < 50 ? .syncing : .upToDate, backfillComplete: index < 187,
-                recentPassComplete: true, earliestAuthorizedDate: nil, lastAttemptAt: .now,
+                recentPassComplete: true, earliestAuthorizedDate: nil,
                 lastSuccessAt: .now)
         }
         let live = HealthLiveSyncProgress(

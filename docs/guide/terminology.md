@@ -123,10 +123,9 @@ USDAFood  ←(loose link, fdc_id/barcode)──  Product  ──(optional FK, in
 
 - **Ingredient** (`Ingredient`) — the canonical recipe-line concept, SKU-free.
   "Flour" is one Ingredient no matter which brand of flour is on the shelf.
-  Many Products can point to one Ingredient. An Ingredient whose `recipeId` is
-  set _is_ a recipe (recipe-as-ingredient / sub-recipe composition). Names are
-  case-insensitively unique; `aliases` and `naKinds` (coverage opt-out) hang
-  off it.
+  Many Products can point to one Ingredient. Names are case-insensitively
+  unique. Ingredients carry aliases and `naKinds` (coverage opt-out). Recipe
+  composition uses a sub-recipe line.
 
 - **InventoryEntry** (`InventoryEntry`) — a physical fact: `amount` of one
   Product at one Location. Unique per Product, Location, placement, and
@@ -166,11 +165,12 @@ world (via inventory + price + USDA).
 A single self-referential tree (`Location`, `location.parentId` → `Location`):
 
 ```
-House  →  Room  →  Shelf  →  Bin
+Home  →  Room  →  Shelf  →  Box
 ```
 
-- The shape is a tree, not fixed levels — `location.type` is free text ("house",
-  "room", "shelf", "bin", …); depth is whatever the `parentId` chain produces.
+- The tree has a maximum depth of 10 and no fixed levels.
+  [Location types](../../packages/schemas/src/values/location-type-theme.ts)
+  come from an enum.
 - **Home** is the one root location and has `parentId = null`. Every other live
   location is beneath it; omitted/null parent input means a direct child of
   Home. The repo derives the nested structure read-time; there is no materialized
@@ -366,8 +366,8 @@ FinancialAccount ──< FinancialTransaction >──< Allocation >──< Purch
   an Allocation through a Purchase establishes the transaction relationship.
 
 - **Vendor** (`Vendor`) — a canonical identity used for marketed brands and
-  purchase sellers. Separate Vendors can share a name; a name or alias alone
-  does not establish that they are the same identity. Its `spend` and
+  purchase sellers. The normalized name is unique among live Vendors. An
+  alias may match several Vendors and needs more evidence. Its `spend` and
   `purchaseCount` are rollups through Purchases, not stored money.
 - **Brand** — the Vendor under whose name a Product is marketed. It can differ
   from both the physical manufacturer and the Seller that supplied a Purchase.
@@ -378,9 +378,9 @@ FinancialAccount ──< FinancialTransaction >──< Allocation >──< Purch
   that the Product is a commodity; it cannot be a Seller or have a VendorAccount.
 - **Purchase** (`Purchase`) — one vendor order, receipt, or deliberately separate purchase event.
   `vendorId` is NOT NULL; `orderId` is the vendor's own free-text order/receipt
-  id, unique per vendor via a **partial-unique `(vendorId, orderId)` index where
-  `orderId IS NOT NULL`** — one order is one Purchase, which is why there is no
-  `splitPurchase`. An order id is optional, for example for a contractor progress payment or
+  ID. The writer checks live Purchases for the same vendor and normalized order
+  ID. An active member decision can explicitly keep two records distinct.
+  An order ID is optional, for example for a contractor progress payment or
   farmers-market receipt.
   - `purchase.pointsUsed` counts the points or miles spent, from the program in
     `purchase.pointsAccountId`. It is a number of points, never money: no spending
@@ -414,18 +414,20 @@ FinancialAccount ──< FinancialTransaction >──< Allocation >──< Purch
   - Non-principal rows cannot link `productId` or `productQuantity`. A trade
     typed onto one claims the whole adjustment at its own `costType`;
     otherwise its stored `costType` applies only to shares with no principal.
-  - `productQuantity` is **signed**, and may be **fractional** — the unit is the
-    shelf's unit, so half a conduit coil binned is `-0.5`. Money direction wins,
+  - `productQuantity` is signed and may be fractional. Unitless values count
+    items or packs. A line can name a mass unit through `productQuantityUnit`.
+    Money direction wins,
     and the quantity's own sign is consulted only when there is no money:
 
-    | `cost`           | reads as                                              | example                                                         |
-    | ---------------- | ----------------------------------------------------- | --------------------------------------------------------------- |
-    | `> 0`            | acquisition of `+\|qty\|`                             | bought 8 outlet boxes                                           |
-    | `< 0`            | exit of `−\|qty\|`                                    | returned 8, sold one tool                                       |
-    | `= 0`, `qty > 0` | free acquisition                                      | promo battery, bundled accessory                                |
-    | `= 0`, `qty < 0` | discard / write-off                                   | thrown away, given away                                         |
-    | `< 0`, `qty = 0` | price concession, item KEPT                           | Amazon "Account adjustment", partial refund for shipping damage |
-    | `NULL`           | unknown; contributes nothing, reported as uncertainty | old receipt with no count                                       |
+    | `cost`              | reads as                               | example                                                         |
+    | ------------------- | -------------------------------------- | --------------------------------------------------------------- |
+    | `> 0`               | acquisition of `+\|qty\|`              | bought 8 outlet boxes                                           |
+    | `< 0`               | exit of `−\|qty\|`                     | returned 8, sold one tool                                       |
+    | `= 0`, `qty > 0`    | free acquisition                       | promo battery, bundled accessory                                |
+    | `= 0`, `qty < 0`    | discard / write-off                    | thrown away, given away                                         |
+    | `< 0`, `qty = 0`    | price concession, item KEPT            | Amazon "Account adjustment", partial refund for shipping damage |
+    | `NULL`, `qty > 0`   | historical acquisition at unknown cost | known count from an undated receipt                             |
+    | `NULL`, no quantity | quantity unknown                       | receipt with no count                                           |
 
     Zero is legal **only** on a negative-cost line — the one direction where
     "money without units" is a real event.
@@ -456,11 +458,11 @@ Two different "a recipe inside something" relationships — don't conflate them:
   occasion) groups `MealRecipe` rows — each a recipe planned at a numeric
   `scale`, and optionally one physical preparation with expected and measured
   cooked yields. Repeating a Recipe or cooking it twice means two rows. No
-  inventory is mutated, and planned meal totals are rolled up read-time as
-  `sum(recipe.totals × scale)` (see `domains/meal/server/repo/helpers.ts`).
-- **MealRecipePortion.** A gram amount from one source `MealRecipe`, assigned to
-  one member or guest Ledger Party at a target `Meal`. It may target a later
-  leftovers Meal; confirmation distinguishes projected from consumed calories.
+  inventory is mutated. `effectiveMealRecipeTotals` scales the effective
+  recipe or decision totals at read time and preserves pending calculations.
+- **MealRecipePortion.** A Meal portion from one source `MealRecipe`, assigned
+  to one member or guest Ledger Party at a target `Meal`, including a later
+  leftovers Meal. See the Meal portion entry for quantity, unit and intake.
 
 **Totals.** `Recipe.totals` (cost/calorie rollup) is **persisted** server-side
 with a `totalsComputedAt` staleness stamp; lists read the persisted value
@@ -471,9 +473,8 @@ acknowledgement. Queue delivery is a wake-up, not completion of cache work.
 A persistent publication watermark prevents a delayed invalidation from
 clearing totals already computed from the same or newer inputs. While a
 relevant frontier is unfinished, reads report the totals as pending.
-Meals and portions never persist totals — planned
-Meals scale the Recipe's current totals, while portions project the same live
-totals through their source preparation's yield.
+Meals and portions read live totals. Planned meals scale the effective
+Recipe or decision totals, and portions apply their source preparation's yield.
 
 ---
 
@@ -551,7 +552,7 @@ Any chat model reached through the AI funding ladder, at every tier, including t
 _Avoid_: small model (for a fast-tier frontier model), big model
 
 **Image job**:
-One durable unit of image processing (subject lift, description, or identification) for one Image source and processor revision, identified by `IPR-`. AI Gateway or an Apple device claims it in attempts, each with its own diagnostics and events; a Run that requested it may already include its cost.
+One durable unit of image processing (subject lift, description, or identification) for one Image source and processor revision, identified by `IPR-`. AI Gateway or an Apple device claims it in attempts, each with its own diagnostics and events. A Run that requested it may already include its cost. The stored `ready` state displays as Completed. Skipped jobs retain the reason they were skipped.
 _Avoid_: image processing run, activity row
 
 **Run**:
@@ -575,10 +576,6 @@ _Avoid_: phase (a progress sample), child Run
 **Pass**:
 Resumable non-model work with a kernel claim and durable cursor. A Run's execution is a Pass keyed by that Run. Model, embedding and image calls are Asks with retained Answers.
 _Avoid_: task, workflow instance
-
-**Image processing job**:
-One image operation, identified by `IPR-`, with its own kind, state, attempts, and diagnostics. The stored `ready` state means successfully completed work; clients display it as Completed. A skipped operation retains its reason and does not imply successful processing. It may belong to a Run or stand alone. Its cost is a component of a parent Run total when both are shown, not an additional household expense.
-_Avoid_: Run, merged work record
 
 **Image observation**:
 A machine-produced claim about what is visible in an image, retained as evidence rather than a confirmed fact about the depicted record. It can inform search and suggestions without establishing identity, ownership, or current stock.
@@ -641,13 +638,13 @@ _Avoid_: belongs to, assigned to, buyer
 
 **Mine**:
 The orders and spending a member bought, plus those whose purchaser is unknown. It follows the purchaser. Groceries bought for the household are the buyer's, and a gift is the giver's. An Email is mine by its inbox, a Shop order by its connected account, and a charge by its cardholder. Any member can switch to Everyone, and search and household totals always cover everyone. Inventory's My stuff follows Owner.
+_Avoid_: private, hidden, my purchases
 
 **Shipment member**:
 The linked Purchase's effective member is the buyer for incoming packages and the seller for outgoing packages linked to a recorded sale. Returns, outgoing packages without a recorded sale, and packages whose member is unresolved have no Member. The Shipments list opens on Mine, which includes packages with your name or no known Member. Calendar and notifications continue to use the linked purchaser for package activity.
 
 **Sales ledger**:
 All-time recorded sales, including local pickups, grouped by Purchase. Sold for counts qualifying item proceeds. Fees and shipping use their booked signs, so buyer-paid shipping increases net proceeds, and a fee reversal cancels its charge. Other lines reconcile the balance to the booked vendor total. An order contributes to gain or loss when the cost of all units sold is known and the other booked lines can be attributed to the sale. The total shows how many sales contribute to gain or loss.
-_Avoid_: private, hidden, my purchases
 
 **Inherited**:
 A value a record takes from another record rather than storing itself (a parent task, a category ancestor, purchase evidence). Every client marks it with the same tree icon until someone sets or confirms a value; the three states read Inherited, Set here, and None. "Use inherited" returns a set value to inheriting ("Clear value" when there is nothing to inherit, so the reset only empties it) and "Set to none" (or the field's declared None label, such as "Set to Household") records an explicit None; a client offers only the actions that would change the field.
@@ -769,7 +766,7 @@ One physical cooking of one Recipe occurrence planned into a Meal. A Meal Recipe
 _Avoid_: inventory batch, recipe version
 
 **Meal portion**:
-An entered quantity and unit assigned to one Meal eater from a source Meal preparation at a target Meal. Nutrition is derived from the current preparation and Recipe. Future portions are planned; today and past portions are logged according to the household date.
+An entered quantity and unit assigned to one Meal eater from a source Meal preparation at a target Meal. Nutrition is derived from the current preparation and Recipe. Effective intake is logged, assumed eaten, planned or skipped. Cubby uses the entered intent, household date and any legacy confirmation to resolve that state.
 _Avoid_: serving, inventory decrement
 
 **Meal eater**:
@@ -837,8 +834,7 @@ duplicates.
 A classification, field value or record change Cubby computed. A confident field
 answer for an open or Cubby-held field is saved by its Automatic rule; anything
 else waits: a Guess in the field's picker, a Disagreement, or a member action in
-the queue. One table holds every family. A replaced Suggestion nobody decided on
-is deleted rather than kept as history.
+the queue. Each family retains its evidence in the owning domain.
 _Avoid_: proposal, model suggestion, recommendation
 
 **Cubby-set**:
@@ -855,7 +851,7 @@ _Avoid_: suggested chip, leaning
 
 **Disagreement**:
 A confident answer that differs from a value a person set. It is listed once in
-the Suggestions page; Keep rules the value out for that field for good.
+Work when a member decision is needed. Keep rules the value out for that field for good.
 _Avoid_: correction (the member's own fix)
 
 **Precedent**:
@@ -930,13 +926,10 @@ member's "Find suggestions" starts a field Sweep over the chosen records and fie
 whose families contribute Run steps; its evaluations are not child Runs.
 _Avoid_: backfill (when the work produces Suggestions rather than derived data)
 
-**Suggestions page**:
-The one place to review what needs a member: Disagreements, fields only a member
-applies, and the manual families (statement attach, Product merges, placement).
-Guesses are not listed. A listed Suggestion may have gone stale since it was
-made. Accepting it rechecks current evidence, and a stale one is refused rather
-than applied.
-_Avoid_: inbox, review queue
+**Suggestion review**:
+Open Work to review a pending member decision. Find suggestions opens its
+Sweep under Changes. Before applying a decision, Cubby rechecks the current
+evidence and refuses a stale result.
 
 **Strength**:
 How well a Suggestion's evidence supports it: strong, medium or weak, judged by
@@ -1085,7 +1078,7 @@ One domain's contribution to the Work queue: the reasons it can raise, its Work 
 _Avoid_: work kind, routing rule, lane
 
 **Work family**:
-The kind of work a Work source contributes: research, email, reconciliation, execution, account, finding, problem or suggestion.
+The kind of work a Work source contributes. The [Work family enum](../../packages/schemas/src/work-queue.ts) defines the available families.
 _Avoid_: source (for the family), kind
 
 **Executor**:

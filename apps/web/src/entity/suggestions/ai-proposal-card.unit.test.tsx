@@ -93,7 +93,7 @@ describe("AiProposalCard content", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("shows the current value beside the proposed one", () => {
+  it("renders the supplied diff slot content", () => {
     render(
       <AiProposalCard
         {...base}

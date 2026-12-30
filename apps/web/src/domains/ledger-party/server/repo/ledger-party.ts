@@ -69,11 +69,6 @@ export const ledgerPartyScaffold = listScaffold("ledgerParty", ledgerParty, {
   read: { optionKind: ledgerParty.kind },
 });
 
-/**
- * Locks the row, then refuses the kind transitions the stored state forbids.
- * Runs before the crud reads its before-state so the check and the write see
- * the same row.
- */
 const assertNoAccountHistory = async (
   tx: Database | DrizzleTransaction,
   ids: LedgerPartyId[],
@@ -96,6 +91,11 @@ const assertNoAccountHistory = async (
     );
 };
 
+/**
+ * Locks the row, then refuses the kind transitions the stored state forbids.
+ * Runs before the crud reads its before-state so the check and the write see
+ * the same row.
+ */
 const assertKindTransition = async (
   tx: Database | DrizzleTransaction,
   id: LedgerPartyId,
@@ -121,49 +121,40 @@ const assertKindTransition = async (
       "Only the household ledger party can set activeFrom.",
     );
   }
-  if (
-    data.kind !== undefined &&
-    (before.kind === "household" || data.kind === "household") &&
-    data.kind !== before.kind
-  ) {
+  if (nextKind === before.kind) return;
+  if (before.kind === "household" || nextKind === "household") {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "The singleton household ledger party cannot change kind.",
     );
   }
-  if (data.kind !== undefined && data.kind !== before.kind) {
-    await assertNoAccountHistory(tx, [id]);
-    const [purchaser] = await unwrapDb(tx)
-      .select({ id: purchase.id })
-      .from(purchase)
-      .where(and(eq(purchase.purchaserOverrideId, id), notDeleted(purchase)))
-      .limit(1);
-    if (purchaser)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "An explicit purchaser cannot change kind while referenced by a live Purchase.",
-      );
-    const [card] = await unwrapDb(tx)
-      .select({ id: financialAccount.id })
-      .from(financialAccount)
-      .where(
-        and(
-          eq(financialAccount.primaryCardholderId, id),
-          notDeleted(financialAccount),
-        ),
-      )
-      .limit(1);
-    if (card)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "A primary cardholder cannot change kind while referenced by a live card.",
-      );
-  }
-  if (
-    data.kind !== undefined &&
-    data.kind !== "member" &&
-    before.kind === "member"
-  ) {
+  await assertNoAccountHistory(tx, [id]);
+  const [purchaser] = await unwrapDb(tx)
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(and(eq(purchase.purchaserOverrideId, id), notDeleted(purchase)))
+    .limit(1);
+  if (purchaser)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "An explicit purchaser cannot change kind while referenced by a live Purchase.",
+    );
+  const [card] = await unwrapDb(tx)
+    .select({ id: financialAccount.id })
+    .from(financialAccount)
+    .where(
+      and(
+        eq(financialAccount.primaryCardholderId, id),
+        notDeleted(financialAccount),
+      ),
+    )
+    .limit(1);
+  if (card)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "A primary cardholder cannot change kind while referenced by a live card.",
+    );
+  if (before.kind === "member") {
     const assignments = await unwrapDb(tx)
       .select({ id: task.id })
       .from(task)
@@ -180,7 +171,7 @@ const assertKindTransition = async (
         "A member assigned to live work cannot change kind.",
       );
   }
-  if (before.kind !== "guest" && data.kind === "guest") {
+  if (nextKind === "guest") {
     const [mappedAccount] = await unwrapDb(tx)
       .select({ id: financialAccount.id })
       .from(financialAccount)
@@ -449,6 +440,7 @@ export async function mergeLedgerParties(
   let portionEdgesRepointed = 0;
   let foodEntryEdgesRepointed = 0;
   let deviceEdgesRepointed = 0;
+  let carriedNotes = false;
   await withTransaction(db, async (tx) => {
     await acquireMoneyLock(tx);
     const parties = await tx
@@ -479,6 +471,7 @@ export async function mergeLedgerParties(
       previousNotes,
       ...loserIds.map((id) => parties.find((party) => party.id === id)?.notes),
     );
+    carriedNotes = notes !== previousNotes;
     await tx
       .update(ledgerParty)
       .set({ notes })
@@ -523,7 +516,7 @@ export async function mergeLedgerParties(
         actor,
         survivorChanges: {
           mergedFrom: { from: null, to: loserIds },
-          ...(notes !== previousNotes
+          ...(carriedNotes
             ? { notes: { from: previousNotes, to: notes } }
             : {}),
         },
@@ -541,7 +534,7 @@ export async function mergeLedgerParties(
       portionEdgesRepointed,
       foodEntryEdgesRepointed,
       deviceEdgesRepointed,
-      carriedFields: [],
+      carriedFields: carriedNotes ? ["notes"] : [],
     },
   };
 }

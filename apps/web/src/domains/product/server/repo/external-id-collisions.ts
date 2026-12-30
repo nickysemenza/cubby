@@ -1,3 +1,4 @@
+import type { ExternalIdKind } from "@cubby/schemas/external-id";
 import type { ProductShortcode } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, eq, sql } from "drizzle-orm";
@@ -27,7 +28,11 @@ export const findProductExternalIdCollisions = async (
   input: {
     /** Public shortcode of the product the caller intends to write these onto. */
     productId?: ProductShortcode;
-    identifiers: Array<{ source: string; kind: string; externalId: string }>;
+    identifiers: Array<{
+      source: string;
+      kind: ExternalIdKind;
+      externalId: string;
+    }>;
   },
 ) => {
   const identifiers = input.identifiers.map((identifier) => ({

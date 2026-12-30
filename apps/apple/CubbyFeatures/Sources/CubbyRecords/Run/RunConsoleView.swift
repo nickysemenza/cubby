@@ -48,7 +48,6 @@ package struct RunConsoleView: View {
                 RecordPageContent(
                     descriptor: descriptor,
                     row: row,
-                    requestedID: runID,
                     relationSections: screen.relationSections,
                     connectedRecords: screen.connectedRecords,
                     quality: screen.quality,
@@ -64,10 +63,6 @@ package struct RunConsoleView: View {
                     onChanged: {
                         Task { await refreshRunRowAndSnapshot(session: session) }
                     },
-                    onAction: nil,
-                    actionsBusy: screen.busyCommandID != nil,
-                    onAddPhoto: nil,
-                    onEdit: nil,
                     onOpenConnections: { openConnections() },
                     menu: pageMenu
                 )

@@ -17,10 +17,3 @@ export const effectiveTaskDueDateSql = (alias?: string) => {
     sql`, `,
   )})`;
 };
-
-/**
- * Shape of a `task` row loaded with its (nullable) parent `project` name and
- * (nullable) parent `task` name. `parentTask` is optional — call sites that
- * don't load the relation (e.g. actionable.ts's batch fetch) just get a null
- * `parentTaskName`, which is correct there since subtask rows never surface.
- */

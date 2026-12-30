@@ -339,8 +339,7 @@ package extension Sequence {
     }
 }
 
-/// SwiftUI focus state, not a UIKit `resignFirstResponder` hack: the modifier owns a focus flag
-/// for the field it wraps and clears it from the Done key.
+/// On iOS, Done dismisses the form's keyboard by asking the current responder to resign.
 private struct KeyboardDismissBar: ViewModifier {
     func body(content: Content) -> some View {
         #if os(iOS)

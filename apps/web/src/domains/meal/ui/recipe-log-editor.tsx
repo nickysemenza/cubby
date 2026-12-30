@@ -32,10 +32,7 @@ import {
   calculateFoodAmount,
   type FoodAmountSource,
 } from "~/lib/meal-food-nutrition";
-import {
-  recipeYieldGramRange,
-  recipeYieldGrams,
-} from "~/lib/preparation-yield";
+import { recipeYieldGramRange } from "~/lib/preparation-yield";
 import { safeConvertAmount } from "~/lib/recipe-costing";
 import { recipeServingBoundsForRead } from "~/lib/recipe-servings";
 import { servingYieldWarnings } from "~/lib/serving-yield-warnings";
@@ -48,7 +45,11 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { FoodAmountEditor, formatFoodAmount } from "./food-amount-editor";
+import {
+  FoodAmountEditor,
+  formatFoodAmount,
+  preparationFoodAmountSource,
+} from "./food-amount-editor";
 import { amountRange } from "./meal-measurement";
 import { ServingYieldWarnings } from "./meal-nutrition";
 import { PreparationDecisionImpact } from "./meal-preparation/decision-impact";
@@ -284,15 +285,7 @@ function discoveredPreparationSummary(
   let usedServings = 0;
   let otherLower = 0;
   let otherUpper = 0;
-  const source = {
-    kind: "recipe" as const,
-    batch: batch.totals,
-    yieldBasis: batch.yieldBasis,
-    recipeYield: batch.recipeYield,
-    servings: batch.recipeServings,
-    servingsUpper: batch.recipeServingsUpper,
-    scale: batch.scale,
-  };
+  const source = preparationFoodAmountSource(batch);
   let known = true;
   for (const { amount, intakeState } of batch.portions) {
     if (intakeState === "skipped") continue;
@@ -404,15 +397,14 @@ function RecipePortions({
   const [selectedCookId, setSelectedCookId] = useState(
     cooks[0]?.summary.mealRecipeId,
   );
-  const [preferNewBatch, setPreferNewBatch] = useState(cooks.length === 0);
+  const [newBatch, setNewBatch] = useState(cooks.length === 0);
   const chosen = cooks.find(
     ({ summary }) => summary.mealRecipeId === selectedCookId,
   );
   const leftover = chosen?.summary;
   const batch = chosen?.batch;
-  const newBatch = preferNewBatch;
   const leftoverBecameUnavailable =
-    !preferNewBatch && selectedCookId != null && !leftover;
+    !newBatch && selectedCookId != null && !leftover;
   const [amounts, setAmounts] =
     useState<(MealFoodAmount | null)[]>(initialAmounts);
   const [actualYieldGrams, setActualYieldGrams] = useState<number | null>(null);
@@ -435,8 +427,9 @@ function RecipePortions({
     enabled: newBatch,
   });
   const totals = costing.data?.computed.totals;
-  const expectedYield = recipeYieldGrams(recipeRecord.yield ?? null);
   const yieldRange = recipeYieldGramRange(recipeRecord.yield ?? null);
+  const expectedYield =
+    yieldRange && yieldRange.upper == null ? yieldRange.lower : null;
   const yieldGrams = actualYieldGrams ?? yieldRange?.lower ?? null;
   const weighedPortions = amounts.some(
     (amount) =>
@@ -473,15 +466,7 @@ function RecipePortions({
           scale: 1,
         }
       : !newBatch && batch
-        ? {
-            kind: "recipe",
-            batch: batch.totals,
-            yieldBasis: batch.yieldBasis,
-            recipeYield: batch.recipeYield,
-            servings: batch.recipeServings,
-            servingsUpper: batch.recipeServingsUpper,
-            scale: batch.scale,
-          }
+        ? preparationFoodAmountSource(batch)
         : null;
 
   return (
@@ -495,14 +480,14 @@ function RecipePortions({
                 disabled={cooks.length === 0}
                 variant={newBatch ? "outline" : "default"}
                 aria-pressed={!newBatch}
-                onClick={() => setPreferNewBatch(false)}
+                onClick={() => setNewBatch(false)}
               >
                 Leftovers
               </Button>
               <Button
                 variant={newBatch ? "default" : "outline"}
                 aria-pressed={newBatch}
-                onClick={() => setPreferNewBatch(true)}
+                onClick={() => setNewBatch(true)}
               >
                 New batch
               </Button>

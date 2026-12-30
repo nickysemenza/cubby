@@ -56,9 +56,18 @@ type Walk = {
 };
 
 /** The input of a search for order numbers, and of no other Run. */
-export const searchInput = (input: PurchaseRepairRunInput) =>
+export const searchInput = (
+  input: PurchaseRepairRunInput,
+):
+  | (Extract<PurchaseRepairRunInput, { targetKind: "vendor_account" }> & {
+      search: OrderSearch;
+    })
+  | null =>
   input.targetKind === "vendor_account" && input.search
-    ? { ...input, search: input.search }
+    ? (input as Extract<
+        PurchaseRepairRunInput,
+        { targetKind: "vendor_account" }
+      > & { search: OrderSearch })
     : null;
 
 /** Another member's order ended this search. */
@@ -128,9 +137,10 @@ export async function proveAccountOrderPage(
     );
   if (!target?.orderId || !target.date) return null;
   const { page } = unattendedPage(observed, known.url, target.orderId);
+  if (!page) return null;
   const payments = await recordedPayments(db, target.id);
   const totalMinor = payments.reduce((sum, one) => sum + one.amountMinor, 0n);
-  const card = page && provenCard([page], totalMinor);
+  const card = provenCard([page], totalMinor);
   if (!card) return null;
   const { date: orderedAt } = target;
   try {
@@ -184,13 +194,11 @@ export async function proveAccountHistoryPage(
   observed: BrowserCommandObservation,
 ): Promise<KeptPage> {
   const list = unattendedList(observed, url);
-  const held = await heldNumbers(
-    db,
-    vendorId,
-    (list.page?.visibleOrders ?? []).map(({ orderId }) =>
-      normalizeOrderKey(orderId),
-    ),
+  const keys = (list.page?.visibleOrders ?? []).map(({ orderId }) =>
+    normalizeOrderKey(orderId),
   );
+  if (!keys.length) return list;
+  const held = await heldNumbers(db, vendorId, keys);
   return held.some(({ owner }) => owner && owner !== member.ledgerPartyId)
     ? {
         page: null,
@@ -314,13 +322,16 @@ export async function orderLeads(
           // An order is one however its page is addressed.
           .map((lead) => ({ ...lead, fits: `${accountId} ${lead.orderId}` })),
       });
-  const all = [...found.values()].flatMap(({ orders }) => orders);
+  const fitsCount = new Map<string, number>();
+  for (const { orders } of found.values()) {
+    for (const { fits } of orders) {
+      fitsCount.set(fits, (fitsCount.get(fits) ?? 0) + 1);
+    }
+  }
   return new Map(
     [...found].flatMap(([code, { orders, ...given }]) => {
       const [first] = orders;
-      return first &&
-        orders.length === 1 &&
-        all.filter(({ fits }) => fits === first.fits).length === 1
+      return first && orders.length === 1 && fitsCount.get(first.fits) === 1
         ? [[code, { ...given, ...first }] as const]
         : [];
     }),

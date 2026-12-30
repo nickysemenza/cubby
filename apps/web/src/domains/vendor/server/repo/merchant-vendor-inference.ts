@@ -28,8 +28,6 @@ const voidTransaction = sqlEnumConstant(
   financialTransactionStatus.enum.void,
 );
 
-/** The statement merchant key; its SQL twin is `btrim(regexp_replace(lower(...)))` below. */
-
 const noInference = (): MerchantVendorInference => ({
   status: "none",
   candidates: [],
@@ -69,17 +67,22 @@ type MerchantKeyScope =
   | { kind: "array"; keys: readonly string[] }
   | { kind: "subquery"; query: SQL };
 
-/** Shared history query for advisory labels and batched display-image fallbacks. */
+/**
+ * Shared history query for advisory labels and batched display-image fallbacks.
+ * SQL twin of `statementMerchantKey` (`btrim(regexp_replace(lower(...)))`) so
+ * SQL grouping matches `statementMerchantKey` lookups in TypeScript.
+ */
 function merchantVendorCandidatesSql(scope?: MerchantKeyScope): SQL {
+  const merchantKeySql = sql`btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g'))`;
   const settlementKinds = sql.join(
     purchaseSettlementKinds.map((kind) => sql`${kind}`),
     sql`, `,
   );
   const keyFilter =
     scope?.kind === "array"
-      ? sql`AND btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) = ANY(${textArrayParam(scope.keys)})`
+      ? sql`AND ${merchantKeySql} = ANY(${textArrayParam(scope.keys)})`
       : scope?.kind === "subquery"
-        ? sql`AND btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) = ANY(ARRAY(${scope.query}))`
+        ? sql`AND ${merchantKeySql} = ANY(ARRAY(${scope.query}))`
         : sql``;
   // Scoped reads drive each table via `= ANY(ARRAY(...))` bitmap scans so a
   // hot merchant (or a 200-ref page where `refs` is materialized) never falls
@@ -88,7 +91,7 @@ function merchantVendorCandidatesSql(scope?: MerchantKeyScope): SQL {
     ? sql`matched_ft AS MATERIALIZED (
       SELECT
         ft.id AS "transactionId",
-        btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) AS "merchantKey",
+        ${merchantKeySql} AS "merchantKey",
         COALESCE(ft."postedDate", ft."transactionDate") AS "seenDate"
       FROM "FinancialTransaction" ft
       WHERE ${notDeleted("ft")}
@@ -96,7 +99,7 @@ function merchantVendorCandidatesSql(scope?: MerchantKeyScope): SQL {
         AND ft."ledgerTransferId" IS NULL
         AND ft.kind IN (${settlementKinds})
         AND ft.merchant IS NOT NULL
-        AND btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) <> ''
+        AND ${merchantKeySql} <> ''
         ${keyFilter}
     ),
     matched_allocs AS MATERIALIZED (
@@ -132,7 +135,7 @@ function merchantVendorCandidatesSql(scope?: MerchantKeyScope): SQL {
     : sql`transaction_vendor AS (
       SELECT
         ft.id AS "transactionId",
-        btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) AS "merchantKey",
+        ${merchantKeySql} AS "merchantKey",
         v.id::text AS "vendorId",
         v.shortcode AS "vendorShortcode",
         v.name AS "vendorName",
@@ -149,8 +152,8 @@ function merchantVendorCandidatesSql(scope?: MerchantKeyScope): SQL {
         AND ft."ledgerTransferId" IS NULL
         AND ft.kind IN (${settlementKinds})
         AND ft.merchant IS NOT NULL
-        AND btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) <> ''
-      GROUP BY ft.id, btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')), v.id, v.shortcode, v.name
+        AND ${merchantKeySql} <> ''
+      GROUP BY ft.id, ${merchantKeySql}, v.id, v.shortcode, v.name
       HAVING bool_or(fta."confirmsMerchant")
     )`;
   return sql`
@@ -207,7 +210,6 @@ export async function merchantVendorInferences(
     ...new Set(merchants.map(statementMerchantKey).filter(Boolean)),
   ];
   const result = new Map<string, MerchantVendorInference>();
-  for (const key of merchantKeys) result.set(key, noInference());
   if (merchantKeys.length === 0) return result;
 
   const queried = await unwrapDb(db).execute<CandidateRow>(

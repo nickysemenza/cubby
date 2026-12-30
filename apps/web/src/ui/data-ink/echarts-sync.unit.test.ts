@@ -90,7 +90,7 @@ describe("BucketSync", () => {
     expect(actions).toEqual([]);
   });
 
-  it("falls back to dataIndex showTip when convertToPixel is non-finite and exposes current()", () => {
+  it("falls back to dataIndex showTip when convertToPixel is non-finite", () => {
     const sync = new BucketSync();
     const actions: Record<string, unknown>[] = [];
     const chart = {
@@ -101,9 +101,7 @@ describe("BucketSync", () => {
         actions.push(action);
       },
     };
-    expect(sync.current()).toBeNull();
     sync.apply(chart, 3);
-    expect(sync.current()).toBe(3);
     expect(actions).toEqual([
       { type: "showTip", seriesIndex: 0, dataIndex: 3 },
       { type: "highlight", dataIndex: 3 },

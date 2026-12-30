@@ -33,7 +33,6 @@ struct HostedWorkspaceNavigationTests {
         // Opening a different Explore link must not resurrect the previous report.
         let otherReport = NativeWorkspaceSurface.explore(query: ["report": "carrier-volume"])
         #expect(saved.documentURL(for: otherReport, reloadToken: nil, policy: policy) == nil)
-        #expect(saved.documentURL(for: otherReport, reloadToken: UUID(), policy: policy) == nil)
 
         // Reopening even the same surface with a new link token forces a fresh load.
         #expect(saved.documentURL(for: defaultExplore, reloadToken: UUID(), policy: policy) == nil)

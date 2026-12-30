@@ -28,6 +28,13 @@ export type IngredientNutritionProductOut = z.infer<
   typeof ingredientNutritionProductOut
 >;
 
+const formulationFields = {
+  formulationKey: z.string().optional(),
+  lowerFor: z.array(z.string()).optional(),
+  upperFor: z.array(z.string()).optional(),
+  referenceFdcId: z.number().int().optional(),
+};
+
 export function ingredientReadSchemas<S extends z.ZodRawShape>(
   base: z.ZodObject<S>,
 ) {
@@ -56,10 +63,7 @@ export function ingredientReadSchemas<S extends z.ZodRawShape>(
                 productId: productShortcode,
                 nutrition: nutritionEstimate,
                 weight: measureEstimate,
-                formulationKey: z.string().optional(),
-                lowerFor: z.array(z.string()).optional(),
-                upperFor: z.array(z.string()).optional(),
-                referenceFdcId: z.number().int().optional(),
+                ...formulationFields,
               }),
             ),
           })
@@ -67,10 +71,7 @@ export function ingredientReadSchemas<S extends z.ZodRawShape>(
         products: z.array(
           ingredientNutritionProductOut.extend({
             stocked: z.boolean(),
-            formulationKey: z.string().optional(),
-            lowerFor: z.array(z.string()).optional(),
-            upperFor: z.array(z.string()).optional(),
-            referenceFdcId: z.number().int().optional(),
+            ...formulationFields,
           }),
         ),
       })

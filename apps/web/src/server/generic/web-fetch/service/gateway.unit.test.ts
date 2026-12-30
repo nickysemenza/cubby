@@ -9,11 +9,31 @@ import type { WebFetchEgressClient } from "../repo/egress-client";
 import type { BrowserRunBinding } from "./browser-run";
 import { EphemeralCookieJar } from "./cookie-jar";
 import { fetchWebResource, traceRedirects } from "./gateway";
+import {
+  extractHtmlStructuredMetadata,
+  htmlToReadableMarkdown,
+} from "./readable-markdown";
 import { isUntokenizedUrl, redactPreview, redactWebUrl } from "./redact";
 
 // Synthetic hosts and tokens only.
 const READABLE_HTML = `<!doctype html><html><head><title>Synthetic Kettle</title></head>
 <body><main><h1>Synthetic Kettle</h1><p>A synthetic stovetop kettle with a whistle, a 1.7 litre body and a stay-cool handle for everyday tea.</p></main></body></html>`;
+
+it("keeps readable text around malformed numeric HTML reference values", () => {
+  expect(
+    htmlToReadableMarkdown(
+      "<title>Kettle &#x110000; &#1114112; &#x1f6b2;</title>",
+    ).title,
+  ).toBe("Kettle � � 🚲");
+});
+
+it("preserves the entire canonical URL in structured metadata", () => {
+  const url = `https://example.com/${"a".repeat(550)}?product=blue`;
+  expect(
+    extractHtmlStructuredMetadata(`<link rel="canonical" href="${url}">`)
+      .canonicalUrl,
+  ).toBe(url);
+});
 
 const html = (body: string, init: ResponseInit = {}) => {
   const headers = new Headers(init.headers);
@@ -26,14 +46,14 @@ const html = (body: string, init: ResponseInit = {}) => {
   });
 };
 
-const browserMock = (content: string, finalUrl: string) => {
+const browserMock = (content: string, finalUrl: string, status = 200) => {
   const quickAction = vi.fn(
     async () =>
       new Response(
         JSON.stringify({
           success: true,
           result: content,
-          meta: { status: 200, title: "Rendered", finalUrl },
+          meta: { status, title: "Rendered", finalUrl },
         }),
         { headers: { "content-type": "application/json" } },
       ),
@@ -297,6 +317,20 @@ describe("semantic escalation", () => {
     expect(result.tiers.map((tier) => tier.tier)).toEqual(["browser_run"]);
   });
 
+  it("records the rendered HTTP status for a browser-first refusal", async () => {
+    const url = "https://track.amazon.com/tracking/SYNTHETIC0000000001";
+    const browser = browserMock("Missing package", url, 404);
+    const { egress, recorded } = egressMock();
+
+    const result = await fetchWebResource(
+      { url, caller: "tracking_page" },
+      { browser: browser.binding, egress },
+    );
+
+    expect(result.httpStatus).toBe(404);
+    expect(recorded[0]?.httpStatus).toBe(404);
+  });
+
   it("never sends a refusing carrier site to Browser Run", async () => {
     const fetchResponse = vi.fn(async () =>
       html("Access Denied", { status: 403 }),
@@ -495,6 +529,30 @@ describe("wall-clock budget", () => {
 });
 
 describe("redirect trace", () => {
+  it("reports a body read failure without mistaking it for a missing redirect", async () => {
+    const step = vi.fn(() => ({ kind: "stop" as const }));
+    const trace = await traceRedirects(
+      {
+        url: new URL("https://wrapper.example.test/"),
+        caller: "link_unwrap",
+        maxHops: 1,
+        timeoutMs: 1_000,
+        step,
+      },
+      {
+        egress: null,
+        fetcher: async () =>
+          html("", { headers: { "content-length": "65537" } }),
+      },
+    );
+    expect(trace).toMatchObject({
+      outcome: "failed",
+      failedStatus: 200,
+      failure: "External response exceeds 65536 bytes",
+    });
+    expect(step).not.toHaveBeenCalled();
+  });
+
   it("stops on the first hop that leaves the wrapper and records it", async () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(input instanceof Request ? input.url : input);

@@ -117,7 +117,11 @@ public struct CollectionEdit: Codable, Sendable {
                 }
             }
         }
-        if creating { return initialValue(collection: collection, normalize: normalize) }
+        if creating {
+            var materialized = self
+            materialized.rows = normalized
+            return materialized.initialValue(collection: collection, normalize: { $0 })
+        }
         var patches: [JSONValue] = []
         for row in normalized {
             let before = row.baseline

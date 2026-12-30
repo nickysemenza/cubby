@@ -3,6 +3,8 @@ import {
   cookbookExtractionSchema,
   cookbookRunReportSchema,
   type ArchiveImageRef,
+  type CookbookExtraction,
+  type CookbookRecipe,
 } from "@cubby/schemas/cookbook";
 import {
   cookbookShortcode,
@@ -77,7 +79,7 @@ import {
   shouldPreparePhoto,
 } from "./photo-lifecycle";
 import { heroPhoto, recipePhotos, selectedPhotoItemIds } from "./photos";
-import { prepareImageForTriage } from "./triage-image";
+import { triageImagePayload } from "./triage-image";
 import type {
   Book,
   ExtractLiveState,
@@ -173,6 +175,9 @@ export function CookbookImport({
   const extractionWorkersRef = useRef<Map<string, CookbookExtractionWorker>>(
     new Map(),
   );
+  const pendingExtractionWorkers = useRef(
+    new Map<string, CookbookExtractionWorker>(),
+  );
   // Original File handles by source so cancelled/failed runs can re-open a
   // fresh worker handle without copying 300 MB into main-thread Uint8Array RAM.
   const sourceFilesRef = useRef<
@@ -198,6 +203,8 @@ export function CookbookImport({
   const beginOpen = useCallback((source: string) => {
     const generation = ++openGenerationRef.current;
     currentOpensRef.current.set(source, generation);
+    pendingExtractionWorkers.current.get(source)?.close();
+    pendingExtractionWorkers.current.delete(source);
     return () => currentOpensRef.current.get(source) === generation;
   }, []);
 
@@ -237,6 +244,8 @@ export function CookbookImport({
     bundleUploadsRef.current.delete(source);
     bundleWorkersRef.current.get(source)?.close();
     bundleWorkersRef.current.delete(source);
+    pendingExtractionWorkers.current.get(source)?.close();
+    pendingExtractionWorkers.current.delete(source);
     extractionWorkersRef.current.get(source)?.close();
     extractionWorkersRef.current.delete(source);
     sourceFilesRef.current.delete(source);
@@ -266,6 +275,9 @@ export function CookbookImport({
         worker.close();
       }
       extractionWorkersRef.current.clear();
+      for (const worker of pendingExtractionWorkers.current.values())
+        worker.close();
+      pendingExtractionWorkers.current.clear();
       sourceFilesRef.current.clear();
       preparingPhotosRef.current.clear();
       for (const previews of previewUrlsRef.current.values()) {
@@ -324,9 +336,9 @@ export function CookbookImport({
     }),
   });
   const sourceData = source.data;
-  const [seeded, setSeeded] = useState(false);
+  const [seededId, setSeededId] = useState<string>();
   useEffect(() => {
-    if (!sourceData || seeded) return;
+    if (!sourceData || sourceData.id === seededId) return;
     const { id, name, cookbook, report } = sourceData;
     setBooks((prev) =>
       prev.some((b) => b.cookbookId === id)
@@ -352,8 +364,8 @@ export function CookbookImport({
             },
           ],
     );
-    setSeeded(true);
-  }, [sourceData, seeded]);
+    setSeededId(id);
+  }, [sourceData, seededId]);
 
   const setPhotoResult = useCallback(
     (source: string, id: string, result: PhotoResult) =>
@@ -421,12 +433,10 @@ export function CookbookImport({
       file: File,
       kind: "epub" | "pdf",
       isCurrent = beginOpen(source),
-    ): Promise<{
-      worker: CookbookExtractionWorker;
-      opened: OpenedBookInfo;
-    } | null> => {
+    ): Promise<OpenedBookInfo | null> => {
       if (!isCurrent()) return null;
-      sourceFilesRef.current.set(source, { file, kind });
+      if (!sourceFilesRef.current.has(source))
+        sourceFilesRef.current.set(source, { file, kind });
       let worker: CookbookExtractionWorker | undefined;
       let opened: OpenedBookInfo;
       try {
@@ -435,26 +445,18 @@ export function CookbookImport({
           worker.close();
           return null;
         }
-        extractionWorkersRef.current.get(source)?.close();
-        extractionWorkersRef.current.set(source, worker);
+        pendingExtractionWorkers.current.set(source, worker);
 
         const opts = extractOptions(source);
         opened =
           kind === "pdf"
             ? await worker.openPdf(file, source, opts)
             : await worker.openEpub(file, source, opts);
-        if (!isCurrent()) {
-          worker.close();
-          if (extractionWorkersRef.current.get(source) === worker) {
-            extractionWorkersRef.current.delete(source);
-          }
-          return null;
-        }
+        if (!isCurrent()) return null;
+        extractionWorkersRef.current.get(source)?.close();
+        extractionWorkersRef.current.set(source, worker);
+        sourceFilesRef.current.set(source, { file, kind });
       } catch (error) {
-        worker?.close();
-        if (extractionWorkersRef.current.get(source) === worker) {
-          extractionWorkersRef.current.delete(source);
-        }
         if (!isCurrent()) return null;
         setExtract(source, {
           status: "error",
@@ -462,6 +464,12 @@ export function CookbookImport({
           failedStage: "open",
         });
         return null;
+      } finally {
+        if (worker && pendingExtractionWorkers.current.get(source) === worker) {
+          pendingExtractionWorkers.current.delete(source);
+          if (extractionWorkersRef.current.get(source) !== worker)
+            worker.close();
+        }
       }
 
       const {
@@ -477,10 +485,8 @@ export function CookbookImport({
         cover = { bytes: copy, mime: rawCover.mime };
         const previousUrl = coverUrlsRef.current.get(source);
         if (previousUrl) URL.revokeObjectURL(previousUrl);
-        const buffer = new ArrayBuffer(copy.byteLength);
-        new Uint8Array(buffer).set(copy);
         coverPreviewUrl = URL.createObjectURL(
-          new Blob([buffer], { type: rawCover.mime }),
+          new Blob([copy], { type: rawCover.mime }),
         );
         coverUrlsRef.current.set(source, coverPreviewUrl);
       }
@@ -500,21 +506,13 @@ export function CookbookImport({
           lines: outline.lines,
           spineDocs: outline.source.spine_docs,
         },
-        meta: {
-          author: [...outline.source.authors],
-          subjects: [...outline.source.subjects],
-          // The OPF names one identifier "unique" but that is usually a Calibre
-          // UUID, so scan all of them for a valid ISBN.
-          isbn:
-            wasm.isbn_from_epub_identifiers(outline.source.identifiers) ?? null,
-        },
         cover,
         coverPreviewUrl,
         estimate,
         hasArchiveBytes: true,
         extract: { status: "opened" },
       }));
-      return { worker, opened };
+      return opened;
     },
     [beginOpen, createExtractionWorker, setExtract, updateBook],
   );
@@ -549,11 +547,6 @@ export function CookbookImport({
         openedOverride?.outline.source.spine_docs ??
         currentBook?.outline?.spineDocs ??
         0;
-      const cloneProgressSnapshot = (progress: Progress): Progress => ({
-        ...progress,
-        eta: { ...progress.eta },
-        active_models: [...progress.active_models],
-      });
       const liveState: ExtractLiveState = {
         startingRun: true,
         activeStage: "triage",
@@ -561,13 +554,11 @@ export function CookbookImport({
           done: 0,
           total: sectionCount,
           inFlight: 0,
-          started: false,
         },
         images: {
           done: 0,
           total: 0,
           inFlight: 0,
-          started: false,
         },
         extractProgress: null,
         progress: null,
@@ -577,19 +568,14 @@ export function CookbookImport({
         activeStage: liveState.activeStage,
         triage: { ...liveState.triage },
         images: { ...liveState.images },
-        extractProgress: liveState.extractProgress
-          ? cloneProgressSnapshot(liveState.extractProgress)
-          : null,
-        progress: liveState.progress
-          ? cloneProgressSnapshot(liveState.progress)
-          : null,
+        extractProgress: liveState.extractProgress,
+        progress: liveState.progress,
       });
       const syncLive = () => {
         if (!live || !ownsExtraction()) return;
         const snap = snapshotLive();
         setExtract(source, {
           status: "extracting",
-          progress: snap.progress,
           live: snap,
         });
       };
@@ -612,7 +598,6 @@ export function CookbookImport({
             runId,
             extract: {
               status: "extracting",
-              progress: snap.progress,
               live: snap,
             },
           }));
@@ -728,120 +713,97 @@ export function CookbookImport({
           };
         },
         decide: async (req, image) => {
-          if (req.kind === "triage_section") {
+          const runTriageStep = async <T,>(
+            stage: "triage" | "images",
+            phase: "triage" | "triage_images",
+            label: string,
+            unit: "sections" | "images",
+            nextTotal: (state: typeof liveState.triage) => number,
+            run: () => Promise<T>,
+          ): Promise<T> => {
+            const state = liveState[stage];
             const now = Date.now();
             liveState.startingRun = false;
-            liveState.activeStage = "triage";
-            liveState.triage.started = true;
-            liveState.triage.startedAtMs ??= now;
-            liveState.triage.inFlight += 1;
-            liveState.triage.total = Math.max(
-              liveState.triage.total,
-              sectionCount,
-              req.doc_index + 1,
-            );
+            liveState.activeStage = stage;
+            state.startedAtMs ??= now;
+            state.inFlight += 1;
+            state.total = nextTotal(state);
             syncLive();
             reportExtractRunProgress({
-              phase: "triage",
-              label: "Triaging sections",
-              unit: "sections",
-              processed: liveState.triage.done,
-              total: liveState.triage.total || null,
+              phase,
+              label,
+              unit,
+              processed: state.done,
+              total: state.total || null,
             });
             try {
-              return await cookbookDecide.mutateAsync({
-                kind: "triage_section",
-                runId,
-                doc_index: req.doc_index,
-                doc_path: req.doc_path,
-                first_line: req.first_line,
-                line_count: req.line_count,
-                char_count: req.char_count,
-                quantity_lines: req.quantity_lines,
-                has_yield: req.has_yield,
-                headings: req.headings,
-                preview: req.preview,
-              });
+              return await run();
             } finally {
-              liveState.triage.inFlight = Math.max(
-                0,
-                liveState.triage.inFlight - 1,
-              );
-              liveState.triage.done += 1;
-              liveState.triage.updatedAtMs = Date.now();
-              liveState.triage.total = Math.max(
-                liveState.triage.total,
-                liveState.triage.done,
-              );
+              state.inFlight = Math.max(0, state.inFlight - 1);
+              state.done += 1;
+              state.updatedAtMs = Date.now();
+              state.total = Math.max(state.total, state.done);
               syncLive();
               reportExtractRunProgress({
-                phase: "triage",
-                label: "Triaging sections",
-                unit: "sections",
-                processed: liveState.triage.done,
-                total: liveState.triage.total || null,
+                phase,
+                label,
+                unit,
+                processed: state.done,
+                total: state.total || null,
               });
             }
+          };
+
+          if (req.kind === "triage_section") {
+            return runTriageStep(
+              "triage",
+              "triage",
+              "Triaging sections",
+              "sections",
+              (state) => Math.max(state.total, sectionCount, req.doc_index + 1),
+              () =>
+                cookbookDecide.mutateAsync({
+                  kind: "triage_section",
+                  runId,
+                  doc_index: req.doc_index,
+                  doc_path: req.doc_path,
+                  first_line: req.first_line,
+                  line_count: req.line_count,
+                  char_count: req.char_count,
+                  quantity_lines: req.quantity_lines,
+                  has_yield: req.has_yield,
+                  headings: req.headings,
+                  preview: req.preview,
+                }),
+            );
           }
           if (req.kind === "triage_image") {
-            const now = Date.now();
-            liveState.startingRun = false;
-            liveState.activeStage = "images";
-            liveState.images.started = true;
-            liveState.images.startedAtMs ??= now;
-            liveState.images.inFlight += 1;
-            liveState.images.total = Math.max(
-              liveState.images.total,
-              liveState.images.done + liveState.images.inFlight,
+            return runTriageStep(
+              "images",
+              "triage_images",
+              "Triaging images",
+              "images",
+              (state) => Math.max(state.total, state.done + state.inFlight),
+              () => {
+                const preparedImage =
+                  image && triageImagePayload(image.bytes, image.mime);
+                return cookbookDecide.mutateAsync({
+                  kind: "triage_image",
+                  runId,
+                  path: req.path,
+                  mime: req.mime,
+                  alt: req.alt,
+                  caption: req.caption,
+                  item_title: req.item_title,
+                  ...(preparedImage && preparedImage.bytes.byteLength > 0
+                    ? {
+                        imageBase64: encodeBase64(preparedImage.bytes),
+                        imageMime: preparedImage.mime,
+                      }
+                    : {}),
+                });
+              },
             );
-            syncLive();
-            reportExtractRunProgress({
-              phase: "triage_images",
-              label: "Triaging images",
-              unit: "images",
-              processed: liveState.images.done,
-              total: liveState.images.total || null,
-            });
-            try {
-              const preparedImage =
-                image && image.bytes.byteLength > 350 * 1024
-                  ? await prepareImageForTriage(image.bytes, image.mime)
-                  : image;
-              return await cookbookDecide.mutateAsync({
-                kind: "triage_image",
-                runId,
-                path: req.path,
-                mime: req.mime,
-                alt: req.alt,
-                caption: req.caption,
-                item_title: req.item_title,
-                ...(preparedImage && preparedImage.bytes.byteLength > 0
-                  ? {
-                      imageBase64: encodeBase64(preparedImage.bytes),
-                      imageMime: preparedImage.mime,
-                    }
-                  : {}),
-              });
-            } finally {
-              liveState.images.inFlight = Math.max(
-                0,
-                liveState.images.inFlight - 1,
-              );
-              liveState.images.done += 1;
-              liveState.images.updatedAtMs = Date.now();
-              liveState.images.total = Math.max(
-                liveState.images.total,
-                liveState.images.done,
-              );
-              syncLive();
-              reportExtractRunProgress({
-                phase: "triage_images",
-                label: "Triaging images",
-                unit: "images",
-                processed: liveState.images.done,
-                total: liveState.images.total || null,
-              });
-            }
           }
           return cookbookDecide.mutateAsync({
             kind: "qa_chunk",
@@ -860,21 +822,19 @@ export function CookbookImport({
           });
         },
         onProgress: (progress: Progress) => {
-          const cloned = cloneProgressSnapshot(progress);
           liveState.startingRun = false;
-          liveState.progress = cloned;
-          const phase: string = cloned.phase;
+          liveState.progress = progress;
+          const phase: string = progress.phase;
           if (phase === "triage") {
             liveState.activeStage = "triage";
-            liveState.triage.started = true;
             liveState.triage.startedAtMs ??= Date.now();
             liveState.triage.done = Math.max(
               liveState.triage.done,
-              cloned.done,
+              progress.done,
             );
             liveState.triage.total = Math.max(
               liveState.triage.total,
-              cloned.total,
+              progress.total,
             );
           } else if (
             phase === "extract" ||
@@ -883,15 +843,15 @@ export function CookbookImport({
             phase === "escalation"
           ) {
             liveState.activeStage = "extract";
-            liveState.extractProgress = cloned;
+            liveState.extractProgress = progress;
             reportExtractRunProgress({
               phase: "extract",
               label: "Extracting recipes",
               unit: "chunks",
-              processed: cloned.done,
-              total: cloned.total > 0 ? cloned.total : null,
-              failures: cloned.failed,
-              detail: `${cloned.recipes_so_far} recipes so far`,
+              processed: progress.done,
+              total: progress.total > 0 ? progress.total : null,
+              failures: progress.failed,
+              detail: `${progress.recipes_so_far} recipes so far`,
             });
           } else if (
             phase === "assemble" ||
@@ -904,17 +864,16 @@ export function CookbookImport({
             liveState.activeStage = "images";
             if (
               (phase === "assemble" || phase === "images") &&
-              cloned.total > 0
+              progress.total > 0
             ) {
-              liveState.images.started = true;
               liveState.images.startedAtMs ??= Date.now();
               liveState.images.done = Math.max(
                 liveState.images.done,
-                cloned.done,
+                progress.done,
               );
               liveState.images.total = Math.max(
                 liveState.images.total,
-                cloned.total,
+                progress.total,
               );
             }
           }
@@ -1093,7 +1052,7 @@ export function CookbookImport({
         return;
       }
       const reopened = await openBook(source, saved.file, saved.kind);
-      if (reopened) await extractBook(source, reopened.opened);
+      if (reopened) await extractBook(source, reopened);
     },
     [extractBook, openBook],
   );
@@ -1243,14 +1202,6 @@ export function CookbookImport({
               sourceSha256: cookbook.source.sha256,
               extraction: cookbook,
               report: report ?? null,
-              meta: {
-                author: cookbook.source.authors,
-                subjects: cookbook.source.subjects,
-                isbn:
-                  wasm.isbn_from_epub_identifiers(
-                    cookbook.source.identifiers,
-                  ) ?? null,
-              },
               selected: new Set(recipes.map((entry) => entry.recipe.id)),
               results: new Map<string, ImportResult>(),
               photos: new Map<string, PhotoResult>(),
@@ -1262,9 +1213,19 @@ export function CookbookImport({
     );
   }, []);
 
+  const recipeIndexes = useRef(
+    new WeakMap<CookbookExtraction, ReadonlyMap<string, CookbookRecipe>>(),
+  );
   const recipesOf = useCallback((book: Book) => {
-    const entries = book.extraction ? flattenRecipes(book.extraction) : [];
-    return new Map(entries.map((entry) => [entry.recipe.id, entry.recipe]));
+    const extraction = book.extraction;
+    if (!extraction) return new Map<string, CookbookRecipe>();
+    const cached = recipeIndexes.current.get(extraction);
+    if (cached) return cached;
+    const index = new Map(
+      flattenRecipes(extraction).map(({ recipe }) => [recipe.id, recipe]),
+    );
+    recipeIndexes.current.set(extraction, index);
+    return index;
   }, []);
 
   const readArchiveImage = useCallback(
@@ -1292,7 +1253,10 @@ export function CookbookImport({
     async (book: Book, ids: readonly string[]) => {
       if (book.bundleManifest) return;
       const byId = recipesOf(book);
-      const targetIds = selectedPhotoItemIds(byId, ids);
+      const previews = previewUrlsRef.current.get(book.source);
+      const targetIds = selectedPhotoItemIds(byId, ids).filter(
+        (id) => !previews?.has(id),
+      );
       if (targetIds.length === 0) return;
 
       const worker = extractionWorkersRef.current.get(book.source);
@@ -1576,8 +1540,7 @@ export function CookbookImport({
           stageOne(photo, index === 0),
         );
         const [stagedHero, ...stagedRest] = staged;
-        if (!stagedHero) return true;
-        const heroResult = await attachStaged(stagedHero);
+        const heroResult = await attachStaged(stagedHero!);
         if (heroResult.photoUrl) {
           const heroUrl = heroResult.photoUrl;
           updateBook(book.source, (current) => ({
@@ -1868,6 +1831,14 @@ export function CookbookImport({
                   recipeId,
                 );
                 if (!ok) photoFailed += 1;
+              } catch (error) {
+                if (!controller.signal.aborted) {
+                  photoFailed += 1;
+                  setPhotoResult(source, sourceRecipeId, {
+                    status: "error",
+                    message: getErrorMessage(error),
+                  });
+                }
               } finally {
                 photoActive = Math.max(0, photoActive - 1);
                 photoDone += 1;
@@ -1889,17 +1860,16 @@ export function CookbookImport({
           {
             signal: controller.signal,
             onItem: (item) => {
+              if (
+                (!item.ok || item.hasImage) &&
+                photoCandidateIds.has(item.sourceRecipeId)
+              ) {
+                photoExpectedTotal = Math.max(0, photoExpectedTotal - 1);
+                syncPhotoProgress();
+              }
               if (!item.ok) {
                 importFailed += 1;
-                if (photoCandidateIds.has(item.sourceRecipeId)) {
-                  photoExpectedTotal = Math.max(0, photoExpectedTotal - 1);
-                  syncPhotoProgress();
-                }
               } else if (item.hasImage) {
-                if (photoCandidateIds.has(item.sourceRecipeId)) {
-                  photoExpectedTotal = Math.max(0, photoExpectedTotal - 1);
-                  syncPhotoProgress();
-                }
                 setPhotoResult(source, item.sourceRecipeId, {
                   status: "skipped-existing",
                 });
@@ -1911,7 +1881,7 @@ export function CookbookImport({
                 results: new Map(b.results).set(
                   item.sourceRecipeId,
                   item.ok
-                    ? { status: "done", id: item.id, hasImage: item.hasImage }
+                    ? { status: "done", id: item.id }
                     : { status: "error", message: item.error },
                 ),
               }));
@@ -1988,7 +1958,10 @@ export function CookbookImport({
         // variation of, transitively, so their sub-recipe links resolve on import.
         addWithDependencies(book.extraction, selected, id);
         if (book.hasArchiveBytes) {
-          void prepareSelectedPhotos(book, [...selected]);
+          void prepareSelectedPhotos(
+            book,
+            [...selected].filter((itemId) => !book.selected.has(itemId)),
+          );
         }
       }
       updateBook(source, (current) => ({ ...current, selected }));
@@ -2008,14 +1981,22 @@ export function CookbookImport({
       if (selectingAll && book.hasArchiveBytes) {
         void prepareSelectedPhotos(book, [...selected]);
       }
-      if (!selectingAll) {
-        for (const id of book.photoPreviewUrls.keys()) {
-          discardPhotoPreview(source, id);
+      if (selectingAll) {
+        updateBook(source, (current) => ({ ...current, selected }));
+      } else {
+        const previews = previewUrlsRef.current.get(source);
+        if (previews) {
+          for (const url of previews.values()) URL.revokeObjectURL(url);
+          previewUrlsRef.current.delete(source);
         }
+        updateBook(source, (current) => ({
+          ...current,
+          selected,
+          photoPreviewUrls: new Map(),
+        }));
       }
-      updateBook(source, (current) => ({ ...current, selected }));
     },
-    [books, discardPhotoPreview, prepareSelectedPhotos, updateBook],
+    [books, prepareSelectedPhotos, updateBook],
   );
 
   const handlers = {

@@ -27,6 +27,7 @@ import {
   notExists,
   notInArray,
   sql,
+  type SQL,
 } from "drizzle-orm";
 
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
@@ -111,6 +112,7 @@ export async function archiveMember(
   const { db, actorContext: actor } = context;
   const owner = await currentMemberLedgerParty(db, actor);
   if (!owner) denied();
+  assertHealthReader(actor);
   if (member && member !== owner.shortcode) {
     const [target] = await getDb(db)
       .select({ id: ledgerParty.id })
@@ -123,10 +125,8 @@ export async function archiveMember(
         ),
       );
     if (!target) denied();
-    assertHealthReader(actor);
     return { id: target.id, shortcode: member, owner: false };
   }
-  assertHealthReader(actor);
   return { id: owner.id, shortcode: owner.shortcode, owner: true };
 }
 
@@ -425,7 +425,7 @@ export function disconnectHealth(
     await client
       .update(connection)
       .set({ revokedAt: new Date(), types: [], checks: null, run: null })
-      .where(and(eq(connection.memberId, id), isNull(connection.revokedAt)));
+      .where(activeConnection(id));
     if (!erase) await discardStagedParts(db, id);
     if (erase) {
       await forgetWeightEvidence(db, id);
@@ -434,9 +434,6 @@ export function disconnectHealth(
         .delete(coachingDiaryDay)
         .where(eq(coachingDiaryDay.memberId, id));
       const streams = memberStreams(db, id);
-      await client
-        .delete(healthDay)
-        .where(inArray(healthDay.streamId, streams));
       await client.delete(part).where(inArray(part.streamId, streams));
       await client.delete(reading).where(inArray(reading.streamId, streams));
       await client.delete(origin).where(inArray(origin.streamId, streams));
@@ -464,14 +461,13 @@ const isRollupStreamType = (type: string) =>
 /**
  * Recompute `"HealthDay"` rows for one stream, either for a specific set of
  * affected household dates (upload path), a bounded `[from, to]` date range
- * (chunked background backfill), or the entire stream.
+ * (chunked background backfill).
  */
 async function upsertHealthDays(
   db: Database,
   streamId: number,
   type: string,
-  dates?: readonly string[],
-  dateRange?: { from: string; to: string },
+  window: { dates: ReadonlySet<string> } | { from: string; to: string },
 ) {
   if (!isRollupStreamType(type)) return;
   const client = getDb(db);
@@ -480,27 +476,18 @@ async function upsertHealthDays(
     : type;
   const isCumulative = cumulative.test(name);
   const isBodyMass = type === "HKQuantityTypeIdentifierBodyMass";
-  const uniqueDates = dates ? [...new Set(dates)].sort() : null;
-  if (uniqueDates && uniqueDates.length === 0) return;
+  const dates = "dates" in window ? [...window.dates].sort() : null;
+  const from = "from" in window ? window.from : dates?.[0];
+  const to = "to" in window ? window.to : dates?.at(-1);
+  if (!from || !to) return;
 
-  const rangeFilter = uniqueDates
-    ? sql`AND ${and(
-        ...householdDayRangeConditions(
-          reading.start,
-          uniqueDates[0],
-          uniqueDates[uniqueDates.length - 1],
-        ),
-      )} AND to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD') = ANY(${textArrayParam(uniqueDates)})`
-    : dateRange
-      ? sql`AND ${and(
-          ...householdDayRangeConditions(
-            reading.start,
-            dateRange.from,
-            dateRange.to,
-          ),
-        )} AND to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD') >= ${dateRange.from}
-        AND to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD') <= ${dateRange.to}`
-      : sql``;
+  const day = sql`to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD')`;
+  const requestedDays = dates
+    ? sql`${day} = ANY(${textArrayParam(dates)})`
+    : sql`${day} BETWEEN ${from} AND ${to}`;
+  const rangeFilter = sql`AND ${and(
+    ...householdDayRangeConditions(reading.start, from, to),
+  )} AND ${requestedDays}`;
 
   const upserted = await client.execute<{ date: string }>(sql`
     WITH base AS (
@@ -582,9 +569,9 @@ async function upsertHealthDays(
     RETURNING date
   `);
 
-  if (uniqueDates) {
+  if (dates) {
     const present = new Set(upserted.rows.map((row) => row.date));
-    const empty = uniqueDates.filter((date) => !present.has(date));
+    const empty = dates.filter((date) => !present.has(date));
     if (empty.length > 0) {
       await client
         .delete(healthDay)
@@ -629,30 +616,23 @@ export async function backfillPendingHealthDays(
   const target = pending[0];
   if (!target) return { processedStreams: 0, more: false };
 
-  const [minRow] = await client
-    .select({ start: reading.start })
-    .from(reading)
-    .where(
-      and(
-        eq(reading.streamId, target.id),
-        isNotNull(reading.start),
-        isNotNull(reading.value),
-      ),
-    )
-    .orderBy(asc(reading.start))
-    .limit(1);
-  const [maxRow] = await client
-    .select({ start: reading.start })
-    .from(reading)
-    .where(
-      and(
-        eq(reading.streamId, target.id),
-        isNotNull(reading.start),
-        isNotNull(reading.value),
-      ),
-    )
-    .orderBy(desc(reading.start))
-    .limit(1);
+  const endpoint = (order: typeof asc) =>
+    client
+      .select({ start: reading.start })
+      .from(reading)
+      .where(
+        and(
+          eq(reading.streamId, target.id),
+          isNotNull(reading.start),
+          isNotNull(reading.value),
+        ),
+      )
+      .orderBy(order(reading.start))
+      .limit(1);
+  const [[minRow], [maxRow]] = await Promise.all([
+    endpoint(asc),
+    endpoint(desc),
+  ]);
 
   if (!minRow?.start || !maxRow?.start) {
     const result = await withTransactionDatabase(db, async (tx) => {
@@ -706,7 +686,7 @@ export async function backfillPendingHealthDays(
         .where(eq(stream.id, target.id))
         .limit(1);
       if (!rechecked || rechecked.daysRolledUp) return false;
-      await upsertHealthDays(tx, target.id, target.type, undefined, {
+      await upsertHealthDays(tx, target.id, target.type, {
         from: chunkStart,
         to: chunkEnd,
       });
@@ -785,7 +765,7 @@ export function uploadHealth(
         return;
       }
       const { type } = input;
-      if (!active?.types.includes(type)) denied();
+      if (!active.types.includes(type)) denied();
       // Coverage counts are read-modify-write per type.
       await advisoryXactLock(client, "health-type", `${memberId}/${type}`);
       const streamId = await ensureStream(db, memberId, type);
@@ -852,13 +832,12 @@ export function uploadHealth(
           .delete(part)
           .where(and(parts, inArray(part.uuid, deletedIds)));
       }
-      const rows = [
-        ...new Map(
-          input.samples.map((row) => [row.uuid.toLowerCase(), row]),
-        ).values(),
-      ]
-        .filter((row) => !deleted.has(row.uuid.toLowerCase()))
-        .map(({ detail, start, end, source, unit, label, ...row }) => {
+      const byUuid = new Map(
+        input.samples.map((row) => [row.uuid.toLowerCase(), row]),
+      );
+      const rows = [...byUuid]
+        .filter(([uuid]) => !deleted.has(uuid))
+        .map(([uuid, { detail, start, end, source, unit, label, ...row }]) => {
           const time = { start: new Date(start), end: new Date(end) };
           if (time.end < time.start || row.parts > 0 !== (detail === null))
             throw createAppError(
@@ -875,7 +854,7 @@ export function uploadHealth(
             hash: originHash(from),
             row: {
               ...row,
-              uuid: row.uuid.toLowerCase(),
+              uuid,
               ...time,
               ...stored,
               label,
@@ -914,7 +893,6 @@ export function uploadHealth(
           uuid: string;
           parts: number;
           inserted: boolean;
-          start: string | Date | null;
         }>(sql`
           INSERT INTO "HealthReading" (
             "streamId", uuid, start, "end", value, "originId", parts, flags, label, extra
@@ -953,26 +931,18 @@ export function uploadHealth(
               excluded.value, excluded."originId",
               excluded.start, excluded."end"
             )
-          RETURNING uuid::text AS uuid, parts, (xmax = 0) AS inserted, start
+          RETURNING uuid::text AS uuid, parts, (xmax = 0) AS inserted
         `);
         changedSamples = upserted.rows.length;
+        const startByUuid = new Map(
+          rows.map(({ row }) => [row.uuid, row.start]),
+        );
         for (const row of upserted.rows) {
           if (row.inserted) delta++;
           const priorStart = priorStartByUuid.get(row.uuid);
           if (priorStart) affectedDates.add(householdLocalDate(priorStart));
-          if (row.start) {
-            const d =
-              row.start instanceof Date
-                ? row.start
-                : new Date(
-                    row.start.includes("T")
-                      ? row.start.endsWith("Z")
-                        ? row.start
-                        : `${row.start}Z`
-                      : `${row.start.replace(" ", "T")}Z`,
-                  );
-            affectedDates.add(householdLocalDate(d));
-          }
+          const start = startByUuid.get(row.uuid);
+          if (start) affectedDates.add(householdLocalDate(start));
         }
         const segmented = upserted.rows.filter((row) => row.parts > 0);
         if (segmented.length) {
@@ -989,16 +959,12 @@ export function uploadHealth(
               ),
             )
             .groupBy(part.uuid);
+          const sumsByUuid = new Map(sums.map((sum) => [sum.uuid, sum]));
           if (
-            segmented.some(
-              (row) =>
-                !sums.some(
-                  (sum) =>
-                    sum.uuid === row.uuid &&
-                    sum.n === row.parts &&
-                    sum.last === row.parts - 1,
-                ),
-            )
+            segmented.some((row) => {
+              const sum = sumsByUuid.get(row.uuid);
+              return sum?.n !== row.parts || sum.last !== row.parts - 1;
+            })
           )
             throw createAppError(
               "HEALTH_UPLOAD_INVALID",
@@ -1007,7 +973,7 @@ export function uploadHealth(
         }
       }
       if (affectedDates.size > 0) {
-        await upsertHealthDays(db, streamId, type, [...affectedDates]);
+        await upsertHealthDays(db, streamId, type, { dates: affectedDates });
       }
       if (
         type === "HKQuantityTypeIdentifierBodyMass" &&
@@ -1067,8 +1033,7 @@ export async function healthStatus(
   if (!direct(context.actorContext) || !context.auth.sessionId) denied();
   const target = await archiveMember(context, member);
   const client = getDb(context.db);
-  const me =
-    target.owner && direct(context.actorContext) && !!context.auth.sessionId;
+  const me = target.owner;
   const [active] = await client
     .select()
     .from(connection)
@@ -1134,16 +1099,35 @@ const inStream = (db: Database, memberId: LedgerPartyId, type: string) =>
       .from(stream)
       .where(and(eq(stream.memberId, memberId), eq(stream.type, type))),
   );
-export async function browseHealth(
+interface HealthPageInput {
+  type: string;
+  from?: string;
+  before?: string;
+  limit: number;
+  cursor?: string;
+}
+
+export function browseHealth(
   db: Database,
   id: LedgerPartyId,
-  input: {
-    type: string;
-    from?: string;
-    before?: string;
-    limit: number;
-    cursor?: string;
-  },
+  input: HealthPageInput,
+) {
+  return readHealthPage(
+    db,
+    id,
+    input,
+    and(
+      input.from ? gte(reading.start, new Date(input.from)) : undefined,
+      input.before ? lt(reading.start, new Date(input.before)) : undefined,
+    ),
+  );
+}
+
+async function readHealthPage(
+  db: Database,
+  id: LedgerPartyId,
+  input: HealthPageInput,
+  range: SQL | undefined,
 ) {
   const [date, uuid] = input.cursor?.split("/") ?? [];
   const cursor = date && uuid ? { start: date, uuid } : undefined;
@@ -1164,8 +1148,7 @@ export async function browseHealth(
       and(
         inStream(db, id, input.type),
         isNotNull(reading.start),
-        input.from ? gte(reading.start, new Date(input.from)) : undefined,
-        input.before ? lt(reading.start, new Date(input.before)) : undefined,
+        range,
         cursor ? lte(reading.start, new Date(cursor.start)) : undefined,
         cursor
           ? or(
@@ -1190,7 +1173,6 @@ export async function browseHealth(
       ...row,
       start: row.start!.toISOString(),
       end: row.end!.toISOString(),
-      source: row.source,
     })),
   };
 }
@@ -1204,14 +1186,7 @@ export async function browseHealth(
 export async function browseOverlappingHealth(
   db: Database,
   id: LedgerPartyId,
-  input: {
-    type: string;
-    from?: string;
-    before?: string;
-    labels?: readonly string[];
-    limit: number;
-    cursor?: string;
-  },
+  input: HealthPageInput & { labels?: readonly string[] },
 ) {
   const fromDate = input.from ? new Date(input.from) : undefined;
   const beforeDate = input.before ? new Date(input.before) : undefined;
@@ -1219,67 +1194,29 @@ export async function browseOverlappingHealth(
     return { nextCursor: null, samples: [] };
   }
   const labels = input.labels?.length ? [...new Set(input.labels)] : undefined;
-  const [date, uuid] = input.cursor?.split("/") ?? [];
-  const cursor = date && uuid ? { start: date, uuid } : undefined;
   const useGistRange = Boolean(fromDate && beforeDate && labels);
-  const rows = await getDb(db)
-    .select({
-      uuid: reading.uuid,
-      start: reading.start,
-      end: reading.end,
-      source: origin.source,
-      label: reading.label,
-      value: reading.value,
-      unit: origin.unit,
-      parts: reading.parts,
-    })
-    .from(reading)
-    .innerJoin(origin, eq(origin.id, reading.originId))
-    .where(
-      and(
-        inStream(db, id, input.type),
-        isNotNull(reading.start),
-        isNotNull(reading.end),
-        lt(reading.start, reading.end),
-        fromDate ? gt(reading.end, fromDate) : undefined,
-        beforeDate ? lt(reading.start, beforeDate) : undefined,
-        labels
-          ? and(isNotNull(reading.label), inArray(reading.label, labels))
-          : undefined,
-        useGistRange
-          ? and(
-              lte(reading.start, reading.end),
-              sql`tsrange(${reading.start}, ${reading.end}, '[]') && tsrange((${fromDate!.toISOString()}::timestamptz AT TIME ZONE 'UTC'), (${beforeDate!.toISOString()}::timestamptz AT TIME ZONE 'UTC'), '[)')`,
-            )
-          : undefined,
-        cursor ? lte(reading.start, new Date(cursor.start)) : undefined,
-        cursor
-          ? or(
-              lt(reading.start, new Date(cursor.start)),
-              and(
-                eq(reading.start, new Date(cursor.start)),
-                lt(reading.uuid, cursor.uuid),
-              ),
-            )
-          : undefined,
-      ),
-    )
-    .orderBy(desc(reading.start), desc(reading.uuid))
-    .limit(input.limit + 1);
-  const last = rows[input.limit - 1];
-  return {
-    nextCursor:
-      rows.length > input.limit && last?.start
-        ? `${last.start.toISOString()}/${last.uuid}`
-        : null,
-    samples: rows.slice(0, input.limit).map((row) => ({
-      ...row,
-      start: row.start!.toISOString(),
-      end: row.end!.toISOString(),
-      source: row.source,
-    })),
-  };
+  return readHealthPage(
+    db,
+    id,
+    input,
+    and(
+      isNotNull(reading.end),
+      lt(reading.start, reading.end),
+      fromDate ? gt(reading.end, fromDate) : undefined,
+      beforeDate ? lt(reading.start, beforeDate) : undefined,
+      labels
+        ? and(isNotNull(reading.label), inArray(reading.label, labels))
+        : undefined,
+      useGistRange
+        ? and(
+            lte(reading.start, reading.end),
+            sql`tsrange(${reading.start}, ${reading.end}, '[]') && tsrange((${fromDate!.toISOString()}::timestamptz AT TIME ZONE 'UTC'), (${beforeDate!.toISOString()}::timestamptz AT TIME ZONE 'UTC'), '[)')`,
+          )
+        : undefined,
+    ),
+  );
 }
+
 export async function healthDetail(
   db: Database,
   id: LedgerPartyId,
@@ -1323,6 +1260,25 @@ export async function healthDetail(
   };
 }
 
+function readHealthDayStages(
+  db: Database,
+  streamId: number,
+  from: string,
+  to: string,
+) {
+  return getDb(db)
+    .select({ date: healthDay.date, stages: healthDay.stages })
+    .from(healthDay)
+    .where(
+      and(
+        eq(healthDay.streamId, streamId),
+        gte(healthDay.date, from),
+        lte(healthDay.date, to),
+      ),
+    )
+    .orderBy(asc(healthDay.date));
+}
+
 export async function getHealthWeights(
   db: Database,
   memberId: LedgerPartyId,
@@ -1337,17 +1293,7 @@ export async function getHealthWeights(
   const weights = new Map<string, number>();
   if (!found) return weights;
   if (found.daysRolledUp) {
-    const rows = await getDb(db)
-      .select({ date: healthDay.date, stages: healthDay.stages })
-      .from(healthDay)
-      .where(
-        and(
-          eq(healthDay.streamId, found.id),
-          gte(healthDay.date, from),
-          lte(healthDay.date, to),
-        ),
-      )
-      .orderBy(asc(healthDay.date));
+    const rows = await readHealthDayStages(db, found.id, from, to);
     for (const row of rows) {
       const kg = row.stages?.preferredWeightKg;
       if (kg != null && kg > 0) weights.set(row.date, kg);
@@ -1446,6 +1392,14 @@ function quantityNormalizer(name: string) {
   }
 }
 
+type DailyQuantityRow = {
+  day: string;
+  unit: string | null;
+  source: string;
+  sum: number;
+  count: number;
+};
+
 /** Read household days from the materialized `"HealthDay"` rollup and normalize
  * compatible source units before combining them. Cumulative streams keep the highest source per day. */
 export async function readDailyHealthQuantity(
@@ -1470,48 +1424,22 @@ export async function readDailyHealthQuantity(
   if (!found)
     return { byDay: new Map<string, number>(), unit: null, cumulative: sum };
 
-  let flatRows: Array<{
-    day: string;
-    unit: string | null;
-    source: string;
-    sum: number;
-    count: number;
-  }>;
+  let flatRows: DailyQuantityRow[];
 
   // Older materialized entries omitted source for these metrics. Read the
   // bounded raw range so the preferred-source rule also holds for old data.
   if (found.daysRolledUp && !preferInBody) {
-    const dayRows = await getDb(db)
-      .select({ date: healthDay.date, stages: healthDay.stages })
-      .from(healthDay)
-      .where(
-        and(
-          eq(healthDay.streamId, found.id),
-          gte(healthDay.date, dateFrom),
-          lte(healthDay.date, dateTo),
-        ),
-      )
-      .orderBy(asc(healthDay.date));
-
-    flatRows = dayRows.flatMap((dayRow) =>
-      (dayRow.stages?.bySourceUnit ?? []).map((entry) => ({
-        day: dayRow.date,
-        unit: entry.unit,
-        source: entry.source,
-        sum: entry.sum,
-        count: entry.count,
+    const dayRows = await readHealthDayStages(db, found.id, dateFrom, dateTo);
+    flatRows = dayRows.flatMap((row) =>
+      (row.stages?.bySourceUnit ?? []).map((entry) => ({
+        ...entry,
+        day: row.date,
       })),
     );
   } else {
     // Legacy un-rolled stream fallback: range-scoped direct read off request path.
     const dayExpr = sql`to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD')`;
-    const res = await getDb(db).execute<{
-      day: string;
-      unit: string | null;
-      source: string;
-      sum: number;
-      count: number;
-    }>(sql`
+    const res = await getDb(db).execute<DailyQuantityRow>(sql`
       SELECT
         ${dayExpr} AS day,
         ${origin.unit} AS unit,
@@ -1594,14 +1522,18 @@ export async function readSleepingHeartRate(
 ): Promise<Map<string, number>> {
   if (asleep.length === 0) return new Map();
   const res = await getDb(db).execute<{ day: string; bpm: number }>(sql`
-    SELECT day, avg(bpm)::double precision AS bpm
-    FROM (
-      SELECT asleep."wakeDate" AS day, avg(sample.value) AS bpm
+    WITH source_steps AS (
+      SELECT
+        asleep."wakeDate" AS day,
+        date_bin('5 minutes', sample.start, TIMESTAMP '2000-01-01') AS step,
+        sample.source,
+        avg(sample.value) AS bpm
       FROM jsonb_to_recordset(${JSON.stringify(asleep)}::jsonb)
         AS asleep("wakeDate" text, "start" timestamptz, "end" timestamptz)
       CROSS JOIN LATERAL (
-        SELECT ${reading.start} AS start, ${reading.value} AS value
+        SELECT ${reading.start} AS start, ${reading.value} AS value, ${origin.source} AS source
         FROM ${reading}
+        JOIN ${origin} ON ${origin.id} = ${reading.originId}
         WHERE ${inStream(db, memberId, "HKQuantityTypeIdentifierHeartRate")}
           AND ${reading.start} >= asleep."start" AT TIME ZONE 'UTC'
           AND ${reading.start} < asleep."end" AT TIME ZONE 'UTC'
@@ -1610,8 +1542,14 @@ export async function readSleepingHeartRate(
         -- join is planned as a scan of every reading.
         OFFSET 0
       ) sample
-      GROUP BY 1, date_bin('5 minutes', sample.start, TIMESTAMP '2000-01-01')
-    ) steps
+      GROUP BY 1, 2, 3
+    ), steps AS (
+      SELECT day, step, avg(bpm) AS bpm
+      FROM source_steps
+      GROUP BY day, step
+    )
+    SELECT day, avg(bpm)::double precision AS bpm
+    FROM steps
     GROUP BY day
   `);
   return new Map(res.rows.map((row) => [row.day, Number(row.bpm)]));

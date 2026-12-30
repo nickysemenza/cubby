@@ -80,7 +80,7 @@ export const plugin = defineEntityWebPlugin("financialTransaction")({
     ),
     "spending-category-summary": implemented<
       ListRenderer<"financialTransaction">
-    >((helper) => categorySummaryListRenderer(helper)),
+    >(categorySummaryListRenderer),
   },
   editorFields: FinancialTransactionEditorFields,
 });

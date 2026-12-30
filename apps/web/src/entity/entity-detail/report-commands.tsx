@@ -71,7 +71,6 @@ export function useReportCommands() {
         ? [value]
         : (z.array(z.string()).safeParse(value).data ?? []);
     },
-    result: ordinary.data?.result,
     pending:
       ordinary.isPending ||
       reprocess.isPending ||
@@ -192,7 +191,6 @@ export function CommandButton({
   );
   // The selected command's validator loads at execution, inside the existing
   // pending/error flow, rather than pulling every command schema into the page.
-  const validBody = request.success;
   return (
     <Row gap="sm" wrap align={compact ? "center" : "end"}>
       <Overlay
@@ -207,7 +205,6 @@ export function CommandButton({
           label: command.label,
           disabled:
             !complete ||
-            !validBody ||
             !request.success ||
             JSON.stringify(staged) !== JSON.stringify(request.data),
           onClick: () => {
@@ -215,7 +212,6 @@ export function CommandButton({
               staged &&
               request.success &&
               complete &&
-              validBody &&
               JSON.stringify(staged) === JSON.stringify(request.data)
             ) {
               void commands.run(staged);
@@ -239,9 +235,9 @@ export function CommandButton({
         size="sm"
         variant={quiet ? "ghost" : command.prominent ? "default" : "outline"}
         className={quiet ? "h-6" : undefined}
-        disabled={commands.pending || !complete || !validBody}
+        disabled={commands.pending || !complete || !request.success}
         onClick={() => {
-          if (request.success && complete && validBody) {
+          if (request.success && complete) {
             if (confirmation) setStaged(request.data);
             else void commands.run(request.data);
           }
@@ -302,6 +298,7 @@ function CommandOperand({
         label={input.label}
         options={input.options}
         value={chosen.value}
+        disabled={disabled}
         onValueChange={(next) => onChange(next ?? undefined)}
       />
     );

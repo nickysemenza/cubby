@@ -18,7 +18,6 @@ import type { IngredientWithFoodLeanOut } from "@cubby/schemas/ingredient";
 import {
   type NutritionEstimate,
   type NutritionTotals,
-  withMacros,
 } from "@cubby/schemas/nutrition";
 import type { RawProductWithMappingsAndFood } from "@cubby/schemas/product-raw-read";
 import type {
@@ -42,11 +41,10 @@ import {
 } from "@cubby/schemas/usda-food";
 import { err, ok } from "neverthrow";
 
-import { formulationId } from "~/lib/label-nutrition";
-import { productNutritionSource } from "~/lib/label-nutrition";
+import { formulationId, productNutritionSource } from "~/lib/label-nutrition";
 import {
   fromNamedEstimates,
-  fromWMeasureEstimate,
+  fromWTotals,
   nutrientOptOutCodes,
 } from "~/lib/nutrition-estimates";
 import { toWRecipeDecisions } from "~/lib/recipe-decisions";
@@ -114,7 +112,7 @@ export type RecipeCostingInput = Pick<RawRecipeGraph, "id" | "yield"> &
   };
 
 /** Flatten a recipe's sections into costing rows, attaching each section name. */
-export const flattenSections = (
+const flattenSections = (
   sections: readonly {
     name: string | null;
     ingredients: SectionIngredientOut[];
@@ -392,16 +390,9 @@ const nutrientsToResult = (n: WNutrientsResult): Result<NutrientsPer100> => {
 };
 
 /**
- * Reshape an engine row to the zod `rowDiagnostic` wire shape. serde-wasm-
- * bindgen emits `undefined` for Rust `None`, so the nullable contract fields
- * are normalized to explicit null here.
- */
-/**
  * Union a row's nutrition source across its ingredient's linked products.
- * Null for sub-recipe rows (no products of their own) or an ingredient the
- * costing input's `ingMap` doesn't carry (shouldn't happen — every row's
- * ingredient is in the closure that built `ingMap` — but a stale-data edge
- * case reports "no known nutrition" rather than a source it can't back up).
+ * Returns null for excluded or sub-recipe rows, and `"none"` when the target
+ * ingredient or selected product is absent from `ingMap` (stale-data edge case).
  */
 const rowNutritionSource = (
   r: WRowResult,
@@ -431,6 +422,11 @@ const rowNutritionSource = (
   return "none";
 };
 
+/**
+ * Reshape an engine row to the zod `rowDiagnostic` wire shape. serde-wasm-
+ * bindgen emits `undefined` for Rust `None`, so the nullable contract fields
+ * are normalized to explicit null here.
+ */
 const toRowDiagnostic = (
   r: WRowResult,
   ingMap: Record<string, RecipeCostingIngredient>,
@@ -509,10 +505,7 @@ const projectRecipeCosting = (
     diagnostics: w.rows.map((r) =>
       toRowDiagnostic(r, ingMap, decisions?.[r.id]?.productId),
     ),
-    estimates: withMacros({
-      cost: fromWMeasureEstimate(w.estimates.cost),
-      nutrition: fromNamedEstimates(w.estimates.nutrition),
-    }),
+    estimates: fromWTotals(w.estimates),
   };
   if (w.price_upper != null) totals.priceUpper = w.price_upper;
   if (anyNutrientUpper) totals.nutrientsUpper = nutrientsUpper;

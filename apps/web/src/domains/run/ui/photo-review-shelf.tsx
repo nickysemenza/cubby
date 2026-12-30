@@ -24,7 +24,9 @@ import {
   classifyProposalAttention,
   proposalDisplayName,
   type ImagesById,
+  type ProposalAttentionClassification,
 } from "./photo-review-model";
+import { isProposalAttentionKind } from "./photo-review-scope";
 import { PhotoThumb } from "./photo-run-photos";
 
 export function representativePhoto(
@@ -39,14 +41,17 @@ export function representativePhoto(
   );
 }
 
+export function proposalApparelFields(proposal: PhotoGroupProposal) {
+  return proposal.product.kind === "create"
+    ? proposal.product.create
+    : {
+        ...proposal.review?.observedIdentity,
+        ...proposal.review?.productChanges,
+      };
+}
+
 function cardSubtitle(proposal: PhotoGroupProposal): string {
-  const fields =
-    proposal.product.kind === "create"
-      ? proposal.product.create
-      : {
-          ...proposal.review?.observedIdentity,
-          ...proposal.review?.productChanges,
-        };
+  const fields = proposalApparelFields(proposal);
   const color = fields.color?.trim() || null;
   const size = fields.size?.trim() || null;
   const sizeSystem = fields.sizeSystem?.trim() || null;
@@ -262,50 +267,34 @@ export function PhotoReviewShelf({
     />
   );
 
+  const sections: ReadonlyArray<{
+    title: string;
+    items: readonly PhotoGroupProposal[];
+  }> = [
+    { title: "Needs attention", items: exceptions },
+    { title: "Ready to approve", items: ready },
+    { title: "Settled", items: settled },
+  ];
+
   return (
     <div className="space-y-6" data-photo-shelf>
-      {exceptions.length > 0 ? (
-        <Section
-          headingAs="h3"
-          title="Needs attention"
-          count={exceptions.length}
-          aria-label="Needs attention"
-        >
-          <ShelfGrid
-            compact
-            items={[...exceptions]}
-            renderCard={renderProposalCard}
-          />
-        </Section>
-      ) : null}
-      {ready.length > 0 ? (
-        <Section
-          headingAs="h3"
-          title="Ready to approve"
-          count={ready.length}
-          aria-label="Ready to approve"
-        >
-          <ShelfGrid
-            compact
-            items={[...ready]}
-            renderCard={renderProposalCard}
-          />
-        </Section>
-      ) : null}
-      {settled.length > 0 ? (
-        <Section
-          headingAs="h3"
-          title="Settled"
-          count={settled.length}
-          aria-label="Settled"
-        >
-          <ShelfGrid
-            compact
-            items={[...settled]}
-            renderCard={renderProposalCard}
-          />
-        </Section>
-      ) : null}
+      {sections.map(({ title, items }) =>
+        items.length > 0 ? (
+          <Section
+            key={title}
+            headingAs="h3"
+            title={title}
+            count={items.length}
+            aria-label={title}
+          >
+            <ShelfGrid
+              compact
+              items={[...items]}
+              renderCard={renderProposalCard}
+            />
+          </Section>
+        ) : null,
+      )}
     </div>
   );
 }
@@ -314,14 +303,14 @@ export function PhotoReviewDetailNav({
   items,
   activeGroupKey,
   imagesById,
-  runStatus,
+  classifications,
   onBack,
   onSelect,
 }: {
   items: readonly PhotoGroupProposal[];
   activeGroupKey: string;
   imagesById: ImagesById;
-  runStatus: string;
+  classifications: ReadonlyMap<string, ProposalAttentionClassification>;
   onBack: () => void;
   onSelect: (groupKey: string) => void;
 }) {
@@ -331,10 +320,8 @@ export function PhotoReviewDetailNav({
   );
   const previous = currentIndex > 0 ? items[currentIndex - 1] : null;
   const next = currentIndex < items.length - 1 ? items[currentIndex + 1] : null;
-  const needsAttention = (item: PhotoGroupProposal) => {
-    const state = classifyProposalAttention(item, imagesById, runStatus).kind;
-    return state === "blocked" || state === "failed";
-  };
+  const needsAttention = (item: PhotoGroupProposal) =>
+    isProposalAttentionKind(classifications.get(item.groupKey)?.kind);
   const nextException =
     items.find((item, index) => index > currentIndex && needsAttention(item)) ??
     items.find((item, index) => index < currentIndex && needsAttention(item));
@@ -358,11 +345,7 @@ export function PhotoReviewDetailNav({
           className="flex max-w-full min-w-0 items-center gap-1 overflow-x-auto p-0.5"
         >
           {items.slice(start, start + 5).map((item) => {
-            const classification = classifyProposalAttention(
-              item,
-              imagesById,
-              runStatus,
-            );
+            const classification = classifications.get(item.groupKey);
             const isCurrent = item.groupKey === activeGroupKey;
             const title = proposalDisplayName(item);
             return (
@@ -382,13 +365,12 @@ export function PhotoReviewDetailNav({
                   size={34}
                   dimmed={item.state !== "proposed"}
                 />
-                {classification.kind === "blocked" ||
-                classification.kind === "failed" ? (
+                {isProposalAttentionKind(classification?.kind) ? (
                   <span
                     aria-hidden
                     className={cn(
                       "absolute top-0.5 right-0.5 size-2.5 rounded-full border border-card",
-                      classification.kind === "failed"
+                      classification?.kind === "failed"
                         ? "bg-destructive"
                         : "bg-warning",
                     )}
@@ -396,7 +378,7 @@ export function PhotoReviewDetailNav({
                 ) : null}
                 <span className="sr-only">
                   {title}
-                  {classification.badge ? ` · ${classification.badge}` : ""}
+                  {classification?.badge ? ` · ${classification.badge}` : ""}
                 </span>
               </button>
             );
@@ -562,6 +544,9 @@ export function PhotoReviewActionBar({
   const failedSelectedCount = applyingBatch.filter((group) =>
     Boolean(group.lastError),
   ).length;
+  const moveCount = applyingBatch.filter(
+    (group) => group.inventory?.mode === "move",
+  ).length;
   const summaryCounts = selecting
     ? `${selectedCount} selected · ${applyingBatch.length} eligible to approve`
     : `${readyCount} ready · ${heldCount} held`;
@@ -617,13 +602,8 @@ export function PhotoReviewActionBar({
                 "stock unit",
               )}{" "}
               to add
-              {applyingBatch.some((group) => group.inventory?.mode === "move")
-                ? ` · ${countLabel(
-                    applyingBatch.filter(
-                      (group) => group.inventory?.mode === "move",
-                    ).length,
-                    "staged move",
-                  )}`
+              {moveCount > 0
+                ? ` · ${countLabel(moveCount, "staged move")}`
                 : ""}
               .
             </p>

@@ -12,13 +12,7 @@ import { hasErrorDetails, showErrorToast } from "./error-toast";
 
 export { showErrorToast };
 
-/**
- * The operation/entity/stage line, causes list, View in Sentry / Open Workers
- * Observability links, Copy details button, and Ray ID line — the content
- * shared by the inline disclosure and the technical-details dialog.
- * No border/background/max-height of its own: callers supply that chrome (the
- * inline block keeps its bordered scroll box; the dialog supplies its own).
- */
+/** The inline disclosure and dialog supply their own borders, background, and scrolling. */
 export function ErrorDetailsBody({ error }: { error: unknown }) {
   const [copied, setCopied] = useCopiedFlag(null);
   const detail = getAppErrorDetails(error);

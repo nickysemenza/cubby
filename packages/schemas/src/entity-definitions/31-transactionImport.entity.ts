@@ -465,5 +465,3 @@ export default defineEntity(
   ],
   readSchemas,
 );
-
-export { readSchemas };

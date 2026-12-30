@@ -10,10 +10,6 @@ struct IngredientProductComparisonPicker: View {
 
     @State private var selectedID: String?
 
-    private var selected: IngredientNutritionComparison.Product? {
-        comparison.products.first { $0.id == selectedID }
-    }
-
     var body: some View {
         DisclosureGroup(comparison.products.count == 1 ? "Product and source" : "Compare products") {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
@@ -27,7 +23,7 @@ struct IngredientProductComparisonPicker: View {
                 }
                 ForEach(comparison.products) { product in
                     option(product)
-                    if selected?.id == product.id {
+                    if selectedID == product.id {
                         ProductNutritionFacts(display: product.display)
                         NavigationLink(value: Route.entityDetail(.product, id: product.id)) {
                             Text("Open product")
@@ -42,7 +38,7 @@ struct IngredientProductComparisonPicker: View {
     }
 
     private func option(_ product: IngredientNutritionComparison.Product) -> some View {
-        let isSelected = selected?.id == product.id
+        let isSelected = selectedID == product.id
         return Button {
             selectedID = isSelected ? nil : product.id
         } label: {

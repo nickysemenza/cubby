@@ -98,10 +98,6 @@ export async function getTaskTodayBriefing(
         "id", "name", "status", "dueDate", "dueEndDate", "projectId", "projectName", "projectEmoji",
         ROW_NUMBER() OVER (
           ORDER BY
-            CASE
-              WHEN ${effectiveTaskDueDateSql("briefing_tasks")} < ${today} THEN 0
-              ELSE 1
-            END,
             ${effectiveTaskDueDateSql("briefing_tasks")} ASC NULLS LAST,
             CASE WHEN "status" = ${inProgressTask} THEN 0 ELSE 1 END,
             "name" ASC
@@ -131,6 +127,7 @@ export async function getTaskTodayBriefing(
   `);
 
   const first = result.rows[0];
+  if (!first) throw new Error("Task today briefing summary returned no row");
   return {
     next: result.rows.flatMap((row) => {
       if (!row.id || !row.name || !row.status) return [];
@@ -150,10 +147,10 @@ export async function getTaskTodayBriefing(
         },
       ];
     }),
-    nextCount: Number(first?.nextCount ?? 0),
-    laterCount: Number(first?.laterCount ?? 0),
-    blockedCount: Number(first?.blockedCount ?? 0),
-    overdueCount: Number(first?.overdueCount ?? 0),
-    dueThisWeekCount: Number(first?.dueThisWeekCount ?? 0),
+    nextCount: first.nextCount,
+    laterCount: first.laterCount,
+    blockedCount: first.blockedCount,
+    overdueCount: first.overdueCount,
+    dueThisWeekCount: first.dueThisWeekCount,
   };
 }

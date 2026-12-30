@@ -40,14 +40,6 @@ const RAW_PREVIEW_DEPTH = 4;
 const RAW_PREVIEW_FIELDS = 25;
 
 const evidenceJson = z.json();
-const evidencePrimitive = z.union([
-  z.string(),
-  z.number(),
-  z.boolean(),
-  z.null(),
-]);
-const evidenceArray = z.array(evidenceJson);
-const evidenceRecord = z.record(z.string(), evidenceJson);
 type FieldExplanationEvidenceValue = z.infer<typeof evidenceJson>;
 
 type FieldCountEvidenceSource = {
@@ -289,24 +281,23 @@ function previewStoredJson(
   value: FieldExplanationEvidenceValue,
   depth = 0,
 ): JsonPreview {
-  const primitive = evidencePrimitive.safeParse(value);
-  if (primitive.success) return { value: primitive.data, truncated: false };
+  if (value === null || typeof value !== "object")
+    return { value, truncated: false };
   if (depth >= RAW_PREVIEW_DEPTH)
     return { value: "[stored import preview truncated]", truncated: true };
-  const array = evidenceArray.safeParse(value);
-  if (array.success) {
-    const kept = array.data.slice(0, RAW_PREVIEW_FIELDS);
+  if (Array.isArray(value)) {
+    const kept = value.slice(0, RAW_PREVIEW_FIELDS);
     const previews = kept.map((item) => previewStoredJson(item, depth + 1));
     return {
       value: previews.map((preview) => preview.value),
       truncated:
-        kept.length !== array.data.length ||
+        kept.length !== value.length ||
         previews.some((preview) => preview.truncated),
     };
   }
-  const record = evidenceRecord.parse(value);
-  const entries = Object.entries(record).slice(0, RAW_PREVIEW_FIELDS);
-  let truncated = entries.length !== Object.keys(record).length;
+  const allEntries = Object.entries(value);
+  const entries = allEntries.slice(0, RAW_PREVIEW_FIELDS);
+  let truncated = entries.length !== allEntries.length;
   const preview: Record<string, FieldExplanationEvidenceValue> = {};
   for (const [key, item] of entries) {
     const result = previewStoredJson(item, depth + 1);

@@ -192,6 +192,7 @@ function vendorSuggestionContext(
   categories: SpendingCategoryCandidate[],
 ) {
   const truncated = lines.length > 200;
+  const sample = lines.slice(0, 200);
   const evidenceRule =
     "Explicit line and purchase categories and ProductCategory mappings are independent evidence. The saved vendor default and profile are review targets, never evidence proving themselves. Costs retain their signs; refunds, reimbursements and adjustments are not new purchased goods.";
   // The fingerprint fences apply on the full saved evidence; the prompt names
@@ -201,7 +202,7 @@ function vendorSuggestionContext(
       JSON.stringify({
         subject: JSON.stringify({
           savedVendor: root,
-          principalLines: lines.slice(0, 200),
+          principalLines: sample,
           truncated,
           evidenceRule,
         }),
@@ -215,16 +216,14 @@ function vendorSuggestionContext(
   const subject = JSON.stringify(
     {
       savedVendor: basis,
-      principalLines: lines
-        .slice(0, 200)
-        .map(
-          ({
-            shortcode: _shortcode,
-            product: _product,
-            productCategoryId: _productCategoryId,
-            ...line
-          }) => line,
-        ),
+      principalLines: sample.map(
+        ({
+          shortcode: _shortcode,
+          product: _product,
+          productCategoryId: _productCategoryId,
+          ...line
+        }) => line,
+      ),
       truncated,
       evidenceRule,
     },
@@ -240,7 +239,7 @@ function vendorSuggestionContext(
       purchases: Set<string>;
     }
   >();
-  for (const line of lines.slice(0, 200)) {
+  for (const line of sample) {
     if (!line.productCategoryId) continue;
     const group = groups.get(line.productCategoryId) ?? {
       id: line.productCategoryId,
@@ -259,7 +258,7 @@ function vendorSuggestionContext(
     subject,
     categories,
     fingerprint,
-    lines: lines.slice(0, 200),
+    lines: sample,
     truncated,
     hasSignal: lines.length > 0 || !!root.name,
     basis,
@@ -268,9 +267,7 @@ function vendorSuggestionContext(
       name: `${group.name} · ${group.principalLineCount} lines / ${purchases.size} purchases`,
       distinctPurchaseCount: purchases.size,
     })),
-    unknownLineCount: lines
-      .slice(0, 200)
-      .filter((line) => !line.productCategoryId).length,
+    unknownLineCount: sample.filter((line) => !line.productCategoryId).length,
   };
 }
 

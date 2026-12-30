@@ -240,7 +240,7 @@ export function RecordRow({
         </LedgerCell>
       ) : null}
       {facts?.length ? (
-        <LedgerCell as="div" slot={stacked ? "secondary" : "facts"}>
+        <LedgerCell as="div" slot="facts">
           <Facts
             layout="inline"
             facts={facts}
@@ -383,12 +383,12 @@ export type RecordDotState = ReportRowState | "waiting";
  * failed a square, so no two states differ by colour alone.
  */
 const STATE_DOT = {
-  done: cn(CIRCLE, "bg-positive"),
+  done: TONE_DOT.positive,
   running: cn(CIRCLE, "bg-primary"),
   waiting: cn(RING, "border-primary bg-primary/30"),
-  warning: cn(DIAMOND, "bg-warning"),
-  failed: cn(SQUARE, "bg-destructive"),
-  skipped: cn(RING, "border-muted-foreground/60 bg-sheet"),
+  warning: TONE_DOT.warning,
+  failed: TONE_DOT.destructive,
+  skipped: TONE_DOT.muted,
   not_reached: "size-1.5 rounded-full bg-muted-foreground/35",
 } as const satisfies Record<RecordDotState, string>;
 
@@ -434,7 +434,9 @@ export function RecordDot({
     <span
       className="flex h-5 items-center justify-center"
       title={label}
-      data-record-dot={emphasis ?? state ?? "tone"}
+      data-record-dot={
+        state && state !== "done" ? state : (emphasis ?? state ?? "tone")
+      }
     >
       <span
         aria-hidden
@@ -450,8 +452,6 @@ export function RecordDot({
     </span>
   );
 }
-
-/** A 0–1 score as a short meter and a percentage. */
 
 /** A collapsible evidence block beneath a row. */
 export function RecordDetail({

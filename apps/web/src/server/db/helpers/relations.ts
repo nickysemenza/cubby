@@ -1,4 +1,4 @@
-import { type AnyColumn, and, asc, eq, sql } from "drizzle-orm";
+import { type AnyColumn, asc, eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import {
@@ -10,7 +10,7 @@ import {
  * Reduces verbosity when fetching entities with their related data.
  *
  * Usage: spread into query options
- * Example: db.query.ingredient.findFirst({ where: ..., ...relations.ingredient.full })
+ * Example: db.query.meal.findFirst({ where: ..., ...relations.meal.full })
  *
  * SOFT DELETE: generated to-many relations into soft-deletable tables carry a
  * relation-level `deletedAt IS NULL` filter (see the entity table generator), so
@@ -20,11 +20,6 @@ import {
  */
 // These are top-level const initializations, so an import cycle here is a TDZ
 // crash at startup.
-import {
-  productAcquisitionDateSql,
-  productExpenseCountSql,
-  productExpenseTotalSql,
-} from "~/server/db/computed/expense-aggregate-sql";
 import { stockOnly } from "~/server/db/computed/inventory-placement";
 import { locationAiDescriptionExtras } from "~/server/db/computed/location-ai-description";
 import {
@@ -36,27 +31,13 @@ import {
   categorySummarySql,
 } from "~/server/db/computed/product-category-sql";
 import { productClassificationEvidenceSql } from "~/server/db/computed/product-classification-evidence";
-import { notDeleted } from "~/server/db/helpers/predicates";
-import { outer } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
-  cookbook,
   entityAttachment,
   image,
   inventoryEntry,
   product,
 } from "~/server/db/schema";
-
-/**
- * How many distinct components this product contains — non-zero makes it a kit.
- *
- * Counts EDGES, not units, so a 4-pack recorded as one row with `quantity: 4`
- * reads as 1: the column says "made of N things". The detail hero and the list
- * cell both read it, and `productIdsWithComponents` in product/crud.ts selects
- * on the same live-edge predicate — the filter, the cell, and the hero
- * disagreeing is the #428 failure mode.
- */
-const productComponentCount = sql<number>`(SELECT count(*) FROM "EntityLink" pc WHERE pc."fromEntityId" = ${outer(product.id)} AND ${notDeleted("pc")} AND pc."kind" = 'productComponent')`;
 
 /**
  * An expense's parent `project` plus its optionally-linked `product`, same
@@ -162,10 +143,7 @@ function singularAttachmentImage<
     attachments: {
       where: {
         RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(notDeleted(entityAttachment), eq(entityAttachment.role, role)),
-          ),
+          relationalSql(table, eq(entityAttachment.role, role)),
       },
       limit: 1,
       columns: { id: true },
@@ -173,16 +151,6 @@ function singularAttachmentImage<
     },
   } as const;
 }
-
-/**
- * Insertion order for relations hanging off a plain FK, which have no
- * `sortOrder` column to sort by: oldest link first, id breaking the ties
- * createdAt can't (it's the transaction timestamp, identical across one save).
- */
-const linkOrder = (t: { createdAt: AnyColumn; id: AnyColumn }) => [
-  asc(t.createdAt),
-  asc(t.id),
-];
 
 /**
  * A task's parent `project`, optional subject `product`, and own parent task,
@@ -281,180 +249,9 @@ const recipeSectionsRelation = {
 } as const;
 
 export const relations = {
-  ingredient: {
-    full: {
-      with: {
-        product: {
-          extras: productCategoryProjection,
-          with: {
-            unitMappings: {},
-            externalIds: {},
-            images: {
-              orderBy: sectionOrder,
-              with: {
-                image: true,
-              },
-            },
-          },
-        },
-        recipeSectionIngredient: {
-          with: {
-            recipeSection: {
-              with: {
-                recipe: { with: recipeSourceRelations },
-              },
-            },
-          },
-        },
-      },
-    },
-    list: {
-      with: {
-        product: {
-          extras: productCategoryProjection,
-          // Load-bearing for BOTH the Product column's pill (which shows
-          // `product[0]` of a possible +9) and the leading thumbnail (which
-          // falls back to these images). Unordered, Postgres was free to
-          // return a different brand per request.
-          orderBy: linkOrder,
-          with: {
-            unitMappings: {},
-            externalIds: {},
-            images: {
-              orderBy: sectionOrder,
-              with: {
-                image: true,
-              },
-            },
-          },
-        },
-      },
-    },
-  },
-  product: {
-    full: {
-      with: {
-        ingredient: true,
-        growsPlant: { columns: { shortcode: true } },
-        unitMappings: {},
-        externalIds: {},
-        // Locations that ARE this product — a bin in service, as opposed to
-        // `inventoryEntry`, which is stock held somewhere. Scalar columns only;
-        // the detail table renders a name, a type and a link.
-        locations: {},
-        // Cookbook identities only; recipe counts belong to their owning report.
-        cookbooks: {
-          orderBy: (table: PgTable) =>
-            [asc(cookbook.name)]
-              .flat()
-              .map((value) => relationalSql(table, value)),
-        },
-        inventoryEntry: {
-          with: {
-            location: {
-              with: {
-                images: {
-                  orderBy: sectionOrder,
-                  with: {
-                    image: true,
-                  },
-                },
-              },
-            },
-          },
-        },
-        images: {
-          orderBy: sectionOrder,
-          with: {
-            image: true,
-          },
-        },
-      },
-      // Embedded on the detail read for the same reason `servingAsLocations`
-      // is: the hero reads it, and a hero fed by a second in-flight query
-      // contradicts the Kit Components table beneath it while that query
-      // resolves. Same live-edge predicate as the list's `componentCount` and
-      // as `productIdsWithComponents` in product/crud.ts — the filter, the
-      // cell and the hero must select the same rows.
-      extras: {
-        ...productCategoryProjection,
-        componentCount: (table: PgTable) =>
-          relationalSql(table, productComponentCount.as("componentCount")),
-      },
-    },
-    list: {
-      with: {
-        ingredient: true,
-        growsPlant: { columns: { shortcode: true } },
-        images: {
-          orderBy: sectionOrder,
-          with: {
-            image: true,
-          },
-        },
-        unitMappings: {},
-        externalIds: {},
-        inventoryEntry: {
-          with: {
-            location: true,
-          },
-        },
-      },
-      extras: {
-        ...productCategoryProjection,
-        // Counts every live line, acquisitions and exits alike. Shared with the
-        // ORDER BY and the range filter in product/crud.ts.
-        expenseCount: (table: PgTable) =>
-          relationalSql(table, productExpenseCountSql().as("expenseCount")),
-        componentCount: (table: PgTable) =>
-          relationalSql(table, productComponentCount.as("componentCount")),
-        // Net basis, shared with its ORDER BY and range filter the same way.
-        expenseTotal: (table: PgTable) =>
-          relationalSql(table, productExpenseTotalSql().as("expenseTotal")),
-        // A Product can be present on several Expense lines and Purchases, in
-        // BOTH directions — a sale or disposal is a Purchase too. The column
-        // means the latest ACQUISITION, so it reads the shared fragment that
-        // the sort and both filters in product/crud.ts also read; the three
-        // agreeing by hand is exactly how this shipped showing eBay-sale dates
-        // as "purchase date" on 185 products.
-        purchaseDate: (table: PgTable) =>
-          relationalSql(table, productAcquisitionDateSql().as("purchaseDate")),
-      },
-    },
-    // Product list rows are hydrated from bounded batch reads in product/crud.
-    // Keeping only the scalar/to-one projection here avoids Drizzle building
-    // one nested JSON graph for every page row.
-    listBase: {
-      with: {
-        ingredient: true,
-        growsPlant: { columns: { shortcode: true } },
-      },
-      extras: {
-        ...productCategoryProjection,
-        expenseCount: (table: PgTable) =>
-          relationalSql(table, productExpenseCountSql().as("expenseCount")),
-        componentCount: (table: PgTable) =>
-          relationalSql(table, productComponentCount.as("componentCount")),
-        expenseTotal: (table: PgTable) =>
-          relationalSql(table, productExpenseTotalSql().as("expenseTotal")),
-        purchaseDate: (table: PgTable) =>
-          relationalSql(table, productAcquisitionDateSql().as("purchaseDate")),
-      },
-    },
-  },
   recipe: {
     full: {
       with: {
-        // Shortcode only — the source badge links the book, and Cookbook is a
-        // handful of rows, so this join is far cheaper than resolving the code
-        // per recipe on the client.
-        ...recipeSourceRelations,
-        // Shortcode + name — the lineage pointer's link needs a real label to
-        // show, not just a code (same reasoning as `cookbook` above, plus a name).
-        forkedFrom: { columns: { shortcode: true, name: true } },
-        defaultSubstituteIngredient: {
-          columns: { shortcode: true, name: true },
-        },
         sections: recipeSectionsRelation,
         images: {
           orderBy: sectionOrder,
@@ -503,11 +300,7 @@ export const relations = {
           // the note in `product/crud.ts`. Same column helper, opposite correct
           // answer per direction.
           where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                and(notDeleted(inventoryEntry), stockOnly()),
-              ),
+            RAW: (table: PgTable) => relationalSql(table, stockOnly()),
           },
           // Stored values ride the page's one relational read (ADR 0021).
           extras: {
@@ -659,9 +452,9 @@ export const relations = {
     // A meal with its planned recipes (each joined to its recipe summary, incl.
     // the persisted `totals` used for the cost rollup). Occurrence columns are
     // all selected, so `decisions` / `decisionTotals` / `decisionTotalsComputedAt`
-    // reach `mealRecipeFields`, which prefers decision-adjusted totals. `where: notDeleted(mealRecipe)`
-    // below filters soft-deleted occurrences; the to-one `recipe` join can't be
-    // filtered here, so `mealRecipeFields` keeps `recipe.deletedAt` as a backstop.
+    // reach `mealRecipeFields`, which prefers decision-adjusted totals. The
+    // generated to-many relation filters deleted occurrences. For the to-one
+    // recipe, `mealRecipeFields` still checks `recipe.deletedAt`.
     full: {
       with: {
         recipes: {

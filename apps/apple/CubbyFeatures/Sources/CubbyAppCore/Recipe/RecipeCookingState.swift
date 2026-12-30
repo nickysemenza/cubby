@@ -9,10 +9,12 @@ package final class RecipeCookingState {
         package let id = UUID()
         package let recipeID: String
         package var step: Int?
+        package let factor: Double
 
-        package init(recipeID: String, step: Int? = nil) {
+        package init(recipeID: String, step: Int? = nil, factor: Double = 1) {
             self.recipeID = recipeID
             self.step = step
+            self.factor = factor.isFinite && factor > 0 ? factor : 1
         }
     }
 
@@ -56,15 +58,17 @@ package final class RecipeCookingState {
     }
 }
 
-/// Transfers recipe identity and its zero-based pager index.
+/// Transfers recipe identity, its zero-based pager index, and its scale factor.
 package struct RecipeCookHandoff: Equatable {
     package static let activityType = "com.nickysemenza.cubby.cook"
     package let recipeID: String
     package let step: Int
+    package let factor: Double
 
-    package init(recipeID: String, step: Int) {
+    package init(recipeID: String, step: Int, factor: Double = 1) {
         self.recipeID = recipeID
         self.step = step
+        self.factor = factor.isFinite && factor > 0 ? factor : 1
     }
 
     package init?(activity: NSUserActivity) {
@@ -73,7 +77,8 @@ package struct RecipeCookHandoff: Equatable {
             EntityCatalog.descriptor(forShortcode: recipeID)?.key == .recipe,
             let step = activity.userInfo?["step"] as? Int, step >= 0
         else { return nil }
-        self.init(recipeID: recipeID, step: step)
+        let rawFactor = (activity.userInfo?["factor"] as? NSNumber)?.doubleValue ?? 1
+        self.init(recipeID: recipeID, step: step, factor: rawFactor)
     }
 
     package func update(_ activity: NSUserActivity, title: String) {
@@ -81,7 +86,7 @@ package struct RecipeCookHandoff: Equatable {
         activity.isEligibleForHandoff = true
         activity.isEligibleForSearch = false
         activity.isEligibleForPublicIndexing = false
-        activity.userInfo = ["recipeID": recipeID, "step": step]
-        activity.requiredUserInfoKeys = ["recipeID", "step"]
+        activity.userInfo = ["recipeID": recipeID, "step": step, "factor": factor]
+        activity.requiredUserInfoKeys = ["recipeID", "step", "factor"]
     }
 }

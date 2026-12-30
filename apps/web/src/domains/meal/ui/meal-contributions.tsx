@@ -1,5 +1,6 @@
 import type { MealNutritionFood } from "@cubby/schemas/meal";
 import {
+  estimateCoverage,
   hasKnownEstimate,
   type MeasureEstimate,
 } from "@cubby/schemas/nutrition";
@@ -10,6 +11,7 @@ import { useId, useState, type ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailLink } from "~/entity/entities";
+import { countsAsActualIntake } from "~/lib/meal-intake";
 import { formatCurrency } from "~/lib/number-format";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
@@ -20,7 +22,6 @@ import {
   formatFoodAmount,
 } from "./food-amount-editor";
 import {
-  alternativeCoverage,
   estimateQualification,
   hasMissingAlternatives,
   headroomText,
@@ -92,7 +93,8 @@ export function EstimateEvidence({
 }) {
   const value = (amount: number) =>
     measure === "cost" ? formatCurrency(amount) : `${amount} ${unit}`;
-  const coverage = alternativeCoverage(estimate);
+  const qualification = estimateQualification(estimate);
+  const coverage = estimateCoverage(estimate);
   return (
     <div className="text-xs leading-relaxed text-muted-foreground">
       {hasKnownEstimate(estimate) ? (
@@ -100,12 +102,10 @@ export function EstimateEvidence({
           {estimate.upper != null && estimate.upper !== estimate.lower
             ? `Low ${value(estimate.lower)} · High ${value(estimate.upper)}`
             : value(estimate.lower)}
-          {estimateQualification(estimate)
-            ? ` · ${estimateQualification(estimate)}`
-            : ""}
+          {qualification ? ` · ${qualification}` : ""}
         </div>
       ) : (
-        <div>{estimateQualification(estimate)}</div>
+        <div>{qualification}</div>
       )}
       {coverage ? (
         <div>
@@ -134,7 +134,7 @@ export function EstimateEvidence({
 
 /** Food whose intake counts now: logged, or assumed eaten once its mealtime passed. */
 export const isEatenFood = (food: MealNutritionFood): boolean =>
-  food.intakeState === "logged" || food.intakeState === "assumed_eaten";
+  countsAsActualIntake(food.intakeState);
 
 const productCode = (id: string | undefined) => {
   const parsed = id ? parseShortcode(id) : null;
@@ -150,7 +150,7 @@ function SourceProducts({
   estimate: MeasureEstimate;
 }) {
   if (food.sourceKind === "product") return null;
-  const coverage = alternativeCoverage(estimate);
+  const coverage = estimateCoverage(estimate);
   const low = productCode(coverage?.lowerProductId);
   const high = productCode(coverage?.upperProductId);
   const single = low ?? high;
@@ -326,10 +326,9 @@ export function ContributionDetails({
   const byContribution = known.toSorted(
     (a, b) => b.estimate.lower - a.estimate.lower,
   );
-  const byWidth = known.toSorted((a, b) => b.width - a.width);
   const largest = byContribution.filter(({ estimate }) => estimate.lower > 0);
   const thirdLargest = largest[2]?.estimate.lower ?? 0;
-  const widest = byWidth[0]?.width ?? 0;
+  const widest = known.reduce((max, { width }) => Math.max(max, width), 0);
   const gaps = entries.filter(
     ({ food, estimate }) =>
       estimate.status === "pending" ||
@@ -354,7 +353,7 @@ export function ContributionDetails({
       {widest > 0 ? (
         <ContributionList
           heading="Widest individual ranges"
-          rows={byWidth
+          rows={known
             .filter(({ width }) => width === widest)
             .map(({ food, width }) => ({
               food,
@@ -429,12 +428,12 @@ const INLINE_MEASURES = [
 const measureRows = (
   totals: MealNutritionFood["totals"],
   measures: readonly MealMeasure[],
-  foods?: readonly MealNutritionFood[],
+  foods: readonly MealNutritionFood[],
 ) =>
   measures.map((measure) => ({
     measure,
     estimate: mealMeasureEstimate(totals, measure),
-    incompleteAlternatives: foods?.some((food) =>
+    incompleteAlternatives: foods.some((food) =>
       hasMissingAlternatives(mealMeasureEstimate(food.totals, measure)),
     ),
   }));
@@ -467,13 +466,14 @@ export function MealMacroInline({
   );
   const [shared] = labels;
   const notes = mealMeasureNotes(rows, rough);
+  const sharedLabel = shared === "No data" ? "No nutrition data" : shared;
   const parts =
-    labels.size === 1 && shared
+    labels.size === 1 && sharedLabel
       ? [
           {
             key: "none",
-            text: shared === "No data" ? "No nutrition data" : shared,
-            spoken: shared === "No data" ? "No nutrition data" : shared,
+            text: sharedLabel,
+            spoken: sharedLabel,
           },
         ]
       : rows.map(({ measure, short, estimate }) => {

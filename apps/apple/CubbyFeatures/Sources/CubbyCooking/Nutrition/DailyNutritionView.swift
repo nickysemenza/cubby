@@ -178,9 +178,11 @@ package struct DailyNutritionView: View {
                 }
 
                 if let actionError {
-                    InlineLoadFailure(message: actionError, isRetrying: false) {
-                        self.actionError = nil
-                    }
+                    ActionFailureNotice(
+                        title: "Diary action failed",
+                        diagnostic: .from(message: actionError))
+                    Button("Dismiss error") { self.actionError = nil }
+                        .buttonStyle(.plain)
                 }
 
                 if diary.day == selectedDay {
@@ -498,6 +500,14 @@ package struct DailyNutritionView: View {
                     onSelect: { changeDay(to: $0) },
                     onShiftWeek: { moveDay(by: $0 * 7) }
                 )
+                if let failure = diary.weekError,
+                    diary.weekStart == DiaryWeekMath.weekStart(for: selectedDay),
+                    diary.weekPersonID == diary.activePersonID
+                {
+                    InlineLoadFailure(message: "Couldn’t load this week. " + failure) {
+                        await diary.loadWeek(generation: diary.generation)
+                    }
+                }
             }
         }
         .disabled(!canChangeDay)

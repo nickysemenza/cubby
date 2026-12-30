@@ -72,9 +72,9 @@ const TONE_TEXT = {
 } as const satisfies Record<RecordTone, string>;
 
 /**
- * List facts lay out as `grid` (a label column, reflowing to two columns on a
- * container at least 40rem wide) or `compact` (a fixed label share with every
- * value on one left edge) on narrow surfaces such as the inspector.
+ * List facts lay out as `grid` (responsive multi-column layout controlled by
+ * ledger.css) or `compact` (a fixed label share with every value on one left
+ * edge) on narrow surfaces such as the inspector.
  */
 type FactsDensity = "grid" | "compact";
 const FactsDensityContext = createContext<FactsDensity>("grid");

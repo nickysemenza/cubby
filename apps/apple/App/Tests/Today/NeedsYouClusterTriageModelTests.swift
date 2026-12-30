@@ -253,12 +253,16 @@ struct NeedsYouClusterTriageModelTests {
     }
 
     @Test func answeringMovesToTheNextOpenQuestionAndKeepsTheRestSelected() async throws {
+        let decidedIDs = Mutex<[String]>([])
         defer { TriageStub.handler.withLock { $0 = nil } }
         TriageStub.handler.withLock { handler in
             handler = { request in
-                request.url?.path == "/api/operations/machinery.decide"
-                    ? (200, Data(#"{"questionId":"b","actionId":"dining"}"#.utf8))
-                    : (200, Self.page(["a", "b", "c"].map { Self.question($0) }, open: 3))
+                if request.url?.path == "/api/operations/machinery.decide" {
+                    let id = StubNetworking.operationInput(of: request)?["questionId"]?.stringValue ?? ""
+                    decidedIDs.withLock { $0.append(id) }
+                    return (200, Data(#"{"questionId":"\#(id)","actionId":"dining"}"#.utf8))
+                }
+                return (200, Self.page(["a", "b", "c"].map { Self.question($0) }, open: 3))
             }
         }
         let model = NeedsYouClusterTriageModel(clusterKey: "cluster-a", client: try makeClient())
@@ -274,6 +278,7 @@ struct NeedsYouClusterTriageModelTests {
 
         await model.decide(try #require(model.current), action: dining, label: "Dining")
         #expect(model.currentID == "a")
+        #expect(decidedIDs.withLock { $0 } == ["b", "c"])
     }
 
     /// Answers reads and writes from one live list of open questions, as the server would.

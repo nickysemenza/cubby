@@ -80,6 +80,62 @@ const sourceToleranceMinorSql = (currency: SQL) =>
 
 const PAPERWORK_MISMATCH_CHECK: DataCheckOf<"purchase"> = "paperwork_mismatch";
 
+/** The same paperwork verdict serves stored and live reads. */
+export function purchaseReconciliationVerdictSql({
+  purchaseId,
+  stated,
+  sourceCurrency,
+  sourceStated,
+  waived = null,
+}: {
+  purchaseId: SQL;
+  stated: SQL;
+  sourceCurrency: SQL;
+  sourceStated: SQL;
+  waived?: typeof WAIVED_RECONCILIATION_SENTINEL | null;
+}): SQL {
+  const tolerance = cents(RECONCILIATION_TOLERANCE);
+  const isForeign = sql`${sourceCurrency} IS NOT NULL AND ${sourceStated} IS NOT NULL`;
+  const asCents = (value: SQL) => sql`floor((${value} * 100)::numeric + 0.5)`;
+  const aggregate = vendorExpenseAggregate((id) => sql`${id} = ${purchaseId}`);
+  const postedRefund = postedRefundTotal(purchaseId);
+  const postedSettlement = postedSettlementTotal(purchaseId);
+  const usdNet = asCents(sql`agg."vendorTotal"`);
+  const refundDelta = sql`${usdNet} - ${stated}
+    - CASE WHEN ${isForeign} THEN ${asCents(sql`agg."vendorChargeUsdNativeFeeTotal"`)} ELSE 0 END`;
+  const paperworkWaived = sql`EXISTS (
+    SELECT 1 FROM "DataException" exception
+    WHERE exception."entityId" = ${purchaseId}
+      AND exception."entityKind" = ${entitySchema.enum.purchase}
+      AND exception."check" = ${sql.raw(`'${PAPERWORK_MISMATCH_CHECK}'`)}
+  )`;
+
+  return sql`(SELECT CASE
+    WHEN verdict.stated IS NULL THEN ${purchaseReconciliation.enum.unknown}::text
+    WHEN abs(verdict.net - verdict.stated) <= verdict.tolerance THEN ${purchaseReconciliation.enum.match}::text
+    WHEN verdict."expenseCount" = 0 THEN ${purchaseReconciliation.enum.unknown}::text
+    WHEN verdict."unpricedCount" = 0 AND (
+      (verdict."refundDelta" < ${-tolerance} AND verdict.refund = verdict."refundDelta")
+      OR (verdict."refundCount" > 0 AND abs(verdict.net) <= verdict.tolerance
+        AND abs(verdict.gross - verdict.stated) <= verdict.tolerance
+        AND ${postedSettlement} = 0)
+    ) THEN ${purchaseReconciliation.enum.refund_adjusted}::text
+    WHEN NOT ${paperworkWaived} THEN ${purchaseReconciliation.enum.mismatch}::text
+    ELSE ${waived}::text
+  END FROM (
+    SELECT CASE WHEN ${isForeign} THEN ${sourceStated} ELSE ${stated} END AS stated,
+      CASE WHEN ${isForeign} THEN agg."vendorSourceTotalMinor" ELSE ${usdNet} END AS net,
+      CASE WHEN ${isForeign} THEN agg."vendorSourceGrossTotalMinor" ELSE ${asCents(sql`agg."vendorGrossTotal"`)} END AS gross,
+      CASE WHEN ${isForeign} THEN ${sourceToleranceMinorSql(sourceCurrency)} ELSE ${tolerance} END AS tolerance,
+      CASE WHEN ${isForeign} THEN agg."vendorSourceCount" ELSE agg."vendorCount" END AS "expenseCount",
+      agg."vendorUnpricedCount" + CASE WHEN ${isForeign} THEN agg."vendorSourceUnpricedCount" ELSE 0 END AS "unpricedCount",
+      agg."vendorRefundCount" AS "refundCount",
+      ${refundDelta} AS "refundDelta",
+      ${asCents(postedRefund)} AS refund
+    FROM (${aggregate}) agg
+  ) verdict)`;
+}
+
 /**
  * Set-based computation of `"PurchaseReadSnapshot"` rows for a scoped set of
  * live Purchase IDs (or all live Purchases when `purchaseIdsSql` is omitted).
@@ -91,46 +147,13 @@ export function computePurchaseReadSnapshotRowsSql(purchaseIdsSql?: SQL): SQL {
     expenseEconomicRoleSchema,
     expenseEconomicRoleSchema.enum.vendor,
   );
-  const tolerance = cents(RECONCILIATION_TOLERANCE);
-  const isForeign = sql`p."sourceCurrency" IS NOT NULL AND p."sourceStatedTotalMinor" IS NOT NULL`;
-  const asCents = (value: SQL) => sql`floor((${value} * 100)::numeric + 0.5)`;
-  const aggregate = vendorExpenseAggregate((id) => sql`${id} = p.id`);
-  const postedRefund = postedRefundTotal(sql`p.id`);
-  const postedSettlement = postedSettlementTotal(sql`p.id`);
-  const usdNet = asCents(sql`agg."vendorTotal"`);
-  const refundDelta = sql`${usdNet} - p."statedTotalMinor"
-    - CASE WHEN ${isForeign} THEN ${asCents(sql`agg."vendorChargeUsdNativeFeeTotal"`)} ELSE 0 END`;
-  const paperworkWaived = sql`EXISTS (
-    SELECT 1 FROM "DataException" exception
-    WHERE exception."entityId" = p.id
-      AND exception."entityKind" = ${entitySchema.enum.purchase}
-      AND exception."check" = ${sql.raw(`'${PAPERWORK_MISMATCH_CHECK}'`)}
-  )`;
-
-  const reconciliationExpr = sql`(SELECT CASE
-    WHEN verdict.stated IS NULL THEN ${purchaseReconciliation.enum.unknown}::text
-    WHEN abs(verdict.net - verdict.stated) <= verdict.tolerance THEN ${purchaseReconciliation.enum.match}::text
-    WHEN verdict."expenseCount" = 0 THEN ${purchaseReconciliation.enum.unknown}::text
-    WHEN verdict."unpricedCount" = 0 AND (
-      (verdict."refundDelta" < ${-tolerance} AND verdict.refund = verdict."refundDelta")
-      OR (verdict."refundCount" > 0 AND abs(verdict.net) <= verdict.tolerance
-        AND abs(verdict.gross - verdict.stated) <= verdict.tolerance
-        AND ${postedSettlement} = 0)
-    ) THEN ${purchaseReconciliation.enum.refund_adjusted}::text
-    WHEN NOT ${paperworkWaived} THEN ${purchaseReconciliation.enum.mismatch}::text
-    ELSE ${WAIVED_RECONCILIATION_SENTINEL}::text
-  END FROM (
-    SELECT CASE WHEN ${isForeign} THEN p."sourceStatedTotalMinor" ELSE p."statedTotalMinor" END AS stated,
-      CASE WHEN ${isForeign} THEN agg."vendorSourceTotalMinor" ELSE ${usdNet} END AS net,
-      CASE WHEN ${isForeign} THEN agg."vendorSourceGrossTotalMinor" ELSE ${asCents(sql`agg."vendorGrossTotal"`)} END AS gross,
-      CASE WHEN ${isForeign} THEN ${sourceToleranceMinorSql(sql`p."sourceCurrency"`)} ELSE ${tolerance} END AS tolerance,
-      CASE WHEN ${isForeign} THEN agg."vendorSourceCount" ELSE agg."vendorCount" END AS "expenseCount",
-      agg."vendorUnpricedCount" + CASE WHEN ${isForeign} THEN agg."vendorSourceUnpricedCount" ELSE 0 END AS "unpricedCount",
-      agg."vendorRefundCount" AS "refundCount",
-      ${refundDelta} AS "refundDelta",
-      ${asCents(postedRefund)} AS refund
-    FROM (${aggregate}) agg
-  ) verdict)`;
+  const reconciliationExpr = purchaseReconciliationVerdictSql({
+    purchaseId: sql`p.id`,
+    stated: sql`p."statedTotalMinor"`,
+    sourceCurrency: sql`p."sourceCurrency"`,
+    sourceStated: sql`p."sourceStatedTotalMinor"`,
+    waived: WAIVED_RECONCILIATION_SENTINEL,
+  });
 
   return sql`
     WITH target_purchases AS MATERIALIZED (
@@ -143,7 +166,7 @@ export function computePurchaseReadSnapshotRowsSql(purchaseIdsSql?: SQL): SQL {
     ), expense_rollups AS MATERIALIZED (
       SELECT
         e."purchaseId",
-        coalesce(sum(abs(e."costMinor")) FILTER (WHERE ${sql.raw(actualExpenseSql("e"))} AND e."economicRole" = ${vendorRole}), NULL)::bigint AS "vendorAbsMinor",
+        sum(abs(e."costMinor")) FILTER (WHERE ${sql.raw(actualExpenseSql("e"))} AND e."economicRole" = ${vendorRole})::bigint AS "vendorAbsMinor",
         coalesce(sum(e."costMinor") FILTER (WHERE ${sql.raw(actualExpenseSql("e"))} AND e."economicRole" = ${vendorRole}), 0)::bigint AS "vendorNetMinor",
         coalesce(sum(e."costMinor") FILTER (WHERE ${sql.raw(actualExpenseSql("e"))}), 0)::bigint AS "pricedExpenseTotalCents",
         count(*)::int AS "expenseCount",
@@ -422,9 +445,7 @@ export const purchaseReadSnapshotSink = derivedSink({
   preparationBatchSize: 200,
   peers: purchaseReadSnapshotPeers,
   prepare: async (_db, ids) => ids,
-  publish: async (tx, ids) => {
-    await refreshPurchaseReadSnapshots(tx, ids);
-  },
+  publish: refreshPurchaseReadSnapshots,
 });
 
 const PURCHASE_SNAPSHOT_DIRTY_COMPUTES = sql`

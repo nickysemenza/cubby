@@ -42,6 +42,7 @@ describe("message intake safety filter", () => {
     const text = "Thanks! https://www.toasttab.com/receipts/synthetic-token-1";
     expect(classifyMessage(text)).toEqual({ kind: "receipt" });
     expect(classifyMessage(text, "receipt")).toEqual({ kind: "receipt" });
+    expect(classifyMessage(text, "shipment")).toEqual({ kind: "shipment" });
     expect(classifyMessage("Lunch at noon?", "receipt")).toEqual({
       kind: "none",
     });

@@ -35,10 +35,6 @@ export interface UseAutoFieldSuggestionResult {
   /** Writes the suggestion, dirtying and touching the field — for hint
    * surfaces (edit mode, or once a manual edit has cleared the auto-fill). */
   apply: () => void | Promise<void>;
-  /** The suggestion rendered as a `ComboboxItem`, for a reference-valued
-   * field whose picker needs a label for an id it just silently wrote (the
-   * id alone would otherwise render as a bare shortcode). */
-  seedItem: ComboboxItem | null;
   /** The winner plus every alternative, each carrying a pinned "Cubby's guess"
    * `presentation.group` (order -1, ahead of every other group) and a
    * rounded-percent trailing chip — a picker merges these ahead of its own
@@ -60,7 +56,6 @@ const NO_SUGGESTION: UseAutoFieldSuggestionResult = {
   applied: false,
   isPending: false,
   apply: () => {},
-  seedItem: null,
   seedItems: EMPTY_SEED_ITEMS,
 };
 
@@ -373,7 +368,7 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
           {
             ...suggestion,
             value:
-              saved[suggestion.financeReview?.field ?? "spendingCategoryId"] ??
+              saved[suggestion.financeReview.field ?? "spendingCategoryId"] ??
               null,
           },
           valueKind,
@@ -425,27 +420,22 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
     return NO_SUGGESTION;
   }
 
+  const currentValue = basisValueOf(current);
   return {
     currentLabel:
       (entityMetadata(queryClient, context.entity).fields.fields.find(
         (candidate) => candidate.key === field,
       )?.kind === "enum"
-        ? enumFieldLabel(
-            queryClient,
-            context.entity,
-            field,
-            basisValueOf(current),
-          )
+        ? enumFieldLabel(queryClient, context.entity, field, currentValue)
         : null) ??
       z.object({ name: z.string() }).safeParse(current).data?.name ??
-      basisValueOf(current),
-    currentValue: basisValueOf(current),
+      currentValue,
+    currentValue,
     questionKey: context.questionKey,
     suggestion,
     applied,
     isPending: context.isFetching,
     apply,
-    seedItem: suggestion ? suggestionSeedItem(suggestion) : null,
     seedItems: suggestion ? suggestionSeedItems(suggestion) : EMPTY_SEED_ITEMS,
   };
 }

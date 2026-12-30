@@ -78,6 +78,10 @@ describe("points used on a Purchase", () => {
       /both a program and a number/u,
     );
     await update({ pointsUsed: 40_000 });
+    expect(await readPurchase(ctx.db, row.shortcode)).toMatchObject({
+      pointsAccountId: miles.shortcode,
+      pointsUsed: 40_000,
+    });
     await update({ pointsAccountId: null, pointsUsed: null });
     expect(await readPurchase(ctx.db, row.shortcode)).toMatchObject({
       pointsAccountId: null,
@@ -150,7 +154,7 @@ describe("points used on a Purchase", () => {
     });
   });
 
-  it("hashes a Purchase without points as it did before the columns existed", async () => {
+  it("omits absent points from the Purchase hash projection", async () => {
     const { buy, miles } = await world();
     const digested = async (row: { id: PurchaseId }) =>
       (await loadItemizationGraph(ctx.db, row.id, [])).purchase;

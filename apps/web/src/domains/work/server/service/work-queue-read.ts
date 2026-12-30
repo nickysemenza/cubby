@@ -23,7 +23,7 @@ export const readMemberWorkCauses = async (
   memberPartyId: LedgerPartyId,
   input: WorkCauseQueueInput,
 ) =>
-  readWorkCausesWith(db, await workQueueComposition(), {
+  readWorkCausesWith(db, workQueueComposition(), {
     input,
     memberPartyId,
     memberOnly: true,
@@ -35,7 +35,7 @@ export const readMemberWorkCauses = async (
 export const readRecordWorkQueue = async (
   db: Database,
   read: Parameters<typeof readRecordWorkQueueWith>[2],
-) => readRecordWorkQueueWith(db, await workQueueComposition(), read);
+) => readRecordWorkQueueWith(db, workQueueComposition(), read);
 
 /** Project one record's member-scoped Work rows to canonical keys, counts, coverage and Cubby path. */
 export function projectMemberRecordChecks(

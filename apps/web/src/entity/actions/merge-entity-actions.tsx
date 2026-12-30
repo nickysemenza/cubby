@@ -109,7 +109,6 @@ export const kernelMerge = <TOutput,>(
   type Data = Parameters<MergeMutation<TOutput>["mutateAsync"]>[0];
   return {
     isPending: mutation.isPending,
-    mutate: (data: Data) => mutation.mutate({ action: "merge", entity, data }),
     mutateAsync: (data: Data) =>
       mutation.mutateAsync({ action: "merge", entity, data }),
   };

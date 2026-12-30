@@ -60,7 +60,11 @@ let reports: Reports;
 /** Answers one operation instead of the empty page; `undefined` passes. */
 let read: Read;
 
-beforeAll(loadRunPage);
+beforeAll(async () => {
+  await loadRunPage();
+  // Keep cold chunk evaluation outside the DOM wait for the first Telemetry tab.
+  await import("./run-telemetry-deck");
+});
 
 beforeEach(() => {
   harness = createEditorBrowserTestHarness();
@@ -434,7 +438,9 @@ describe("Durable history for every kind of run", () => {
         within(history).getByText("Synthetic durable fetch"),
       ).toBeVisible();
 
-      fireEvent.click(screen.getByRole("tab", { name: "Telemetry" }));
+      const telemetry = screen.getByRole("tab", { name: "Telemetry" });
+      fireEvent.click(telemetry);
+      expect(telemetry).toHaveAttribute("aria-selected", "true");
       const deck = await screen.findByTestId("run-telemetry-deck");
       fireEvent.click(
         await within(deck).findByRole("button", {

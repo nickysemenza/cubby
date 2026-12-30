@@ -48,18 +48,26 @@ function segments(value: ProgressValue, total: number): Segment[] {
   return out;
 }
 
-function labelText(value: ProgressValue): string {
-  const count =
+function progressLabelParts(value: ProgressValue): {
+  countTail: string;
+  statusSuffix: string;
+  fullText: string;
+} {
+  const countTail =
     value.total === null
-      ? `${value.done} ${value.unit}`
-      : `${value.done} of ${formatCount(value.total)} ${value.unit}`;
-  return [
-    count,
+      ? ` ${value.unit}`
+      : ` of ${formatCount(value.total)} ${value.unit}`;
+  const statusParts = [
     value.failed ? `${value.failed} failed` : null,
     value.stalled ? `${value.stalled} stalled` : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  ].filter(Boolean);
+  const statusSuffix =
+    statusParts.length > 0 ? ` · ${statusParts.join(" · ")}` : "";
+  return {
+    countTail,
+    statusSuffix,
+    fullText: `${value.done}${countTail}${statusSuffix}`,
+  };
 }
 
 const dashes = Array.from({ length: 40 }, (_, n) => `dash-${n}`);
@@ -151,7 +159,8 @@ function Track({
 
 /**
  * A `ProgressValue` for a plain counted operation: `done` of `total` (`null`
- * when unknown) with `failed` among the settled and the rest queued.
+ * when unknown). `done` counts successful work, `failed` counts failures,
+ * and the work that has not started is queued.
  */
 export function countedProgress({
   done,
@@ -202,8 +211,8 @@ export function ProgressMeter({
   paused?: boolean;
   className?: string;
 }) {
-  const text = labelText(value);
-  const title = note ? `${text} · ${note}` : text;
+  const { countTail, statusSuffix, fullText } = progressLabelParts(value);
+  const title = note ? `${fullText} · ${note}` : fullText;
   return (
     <span
       data-progress-meter=""
@@ -229,13 +238,10 @@ export function ProgressMeter({
           {label ?? (
             <>
               <b className="font-medium text-foreground">{value.done}</b>
-              {text.slice(String(value.done).length)}
+              {countTail}
             </>
           )}
-          {label != null && value.failed ? <> · {value.failed} failed</> : null}
-          {label != null && value.stalled ? (
-            <> · {value.stalled} stalled</>
-          ) : null}
+          {statusSuffix}
           {note ? <> · {note}</> : null}
         </span>
       )}

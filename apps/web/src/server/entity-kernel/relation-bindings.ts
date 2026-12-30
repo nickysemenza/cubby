@@ -106,8 +106,6 @@ export function createListGeneratedRelation(
     // SAFETY: `adapter.listPage` returns the row shape correlated with `command.entity:command.relation`.
     return {
       ...command,
-      entity: command.entity,
-      relation: command.relation,
       ...page,
     } as z.input<typeof generatedEntityRelationListResultSchema>;
   };

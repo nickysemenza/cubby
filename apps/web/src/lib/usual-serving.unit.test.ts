@@ -42,14 +42,14 @@ describe("learnUsualServing", () => {
   });
 
   it("breaks ties by date, then by when the entry was made", () => {
-    expect(learnUsualServing([entry(4, 90), entry(1, 150)])).toEqual({
+    expect(learnUsualServing([entry(1, 150), entry(4, 90)])).toEqual({
       value: 90,
       unit: "g",
     });
     expect(
       learnUsualServing([
-        entry(4, 60, { createdAt: new Date("2024-05-04T20:00:00Z") }),
         entry(4, 90, { createdAt: new Date("2024-05-04T08:00:00Z") }),
+        entry(4, 60, { createdAt: new Date("2024-05-04T20:00:00Z") }),
       ]),
     ).toEqual({ value: 60, unit: "g" });
   });

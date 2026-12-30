@@ -325,8 +325,8 @@ export function savedOrderEvidence(
     collapsedRefs = [],
   } = page;
   const parse = (ref: string) => {
-    const [id = ref, groupId] = ref.split(".");
-    return { id, ...(groupId && { groupId }) };
+    const [id, groupId] = ref.split(".");
+    return { id: id!, ...(groupId && { groupId }) };
   };
   const linkRefs = new Set(links.map(({ ref }) => ref));
   const starts = [...new Set(positions.map(({ offset }) => offset))];

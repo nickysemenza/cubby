@@ -100,10 +100,9 @@ async function loadSiblingPriceVerdicts(
   const byIngredient = new Map<string, typeof products>();
   for (const row of products) {
     if (row.ingredientId === null) continue;
-    byIngredient.set(row.ingredientId, [
-      ...(byIngredient.get(row.ingredientId) ?? []),
-      row,
-    ]);
+    const group = byIngredient.get(row.ingredientId);
+    if (group) group.push(row);
+    else byIngredient.set(row.ingredientId, [row]);
   }
   // Only an Ingredient with two or more Products has siblings to compare.
   const candidates = [...byIngredient.values()]
@@ -138,10 +137,9 @@ async function loadSiblingPriceVerdicts(
     const quote = quotes[index];
     const unitPrice = quote && comparableUnitPrice(row.id, quote.unitPrice);
     if (!unitPrice || row.ingredientId === null) return;
-    pricesByIngredient.set(row.ingredientId, [
-      ...(pricesByIngredient.get(row.ingredientId) ?? []),
-      unitPrice,
-    ]);
+    const group = pricesByIngredient.get(row.ingredientId);
+    if (group) group.push(unitPrice);
+    else pricesByIngredient.set(row.ingredientId, [unitPrice]);
   });
   return new Map(
     [...pricesByIngredient].map(([ingredientId, prices]) => [

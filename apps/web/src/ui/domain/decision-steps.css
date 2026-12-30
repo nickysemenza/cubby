@@ -21,11 +21,18 @@
 .decision-steps-media img {
   max-width: 100%;
 }
-.decision-steps-ledger > .ledger-row > [data-ledger-slot="primary"] {
-  column-gap: var(--brand-space-2);
-}
 .decision-steps-ledger.ledger[data-ledger="records"] {
   grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.decision-steps-ledger.ledger[data-ledger="records"][data-record-list]
+  > .ledger-row
+  > [data-ledger-slot="primary"] {
+  grid-column: 2;
+}
+.decision-steps-ledger.ledger[data-ledger="records"][data-record-list]
+  > .ledger-row
+  > [data-ledger-slot="actions"] {
+  grid-column: 3;
 }
 .decision-step-summary {
   min-width: 0;
@@ -67,6 +74,7 @@
   padding-block: 0;
 }
 .decision-steps-ledger > .ledger-row > [data-ledger-slot="primary"] {
+  column-gap: var(--brand-space-2);
   min-height: 1.75rem;
 }
 .decision-steps-ledger > .ledger-row > [data-ledger-slot="leading"] {

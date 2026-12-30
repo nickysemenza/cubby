@@ -9,9 +9,8 @@ import { and, isNull, or, sql } from "drizzle-orm";
 
 import {
   hasExplicitAmazonSubstoreMerchant,
-  hasFreshPageSellerEvidence,
+  inspectPageSellerSignals,
   siblingDomainFromMerchantName,
-  siblingDomainFromPageEvidence,
   siblingRetailerDomains,
 } from "~/domains/purchase-money/server/policy/sibling-retailers";
 import {
@@ -96,12 +95,6 @@ export async function resolveStoreVendor(
         ),
       ),
     )
-    .orderBy(
-      sql`CASE WHEN EXISTS (SELECT 1 FROM unnest(${vendor.browserDomains}) AS d WHERE lower(d) LIKE ${like}) THEN 0 ELSE 1 END`,
-      sql`CASE WHEN ${vendor.website} IS NULL THEN 1 ELSE 0 END`,
-      sql`length(coalesce(${vendor.website}, ''))`,
-      vendor.id,
-    )
     .limit(MAX_CANDIDATES + 1);
   // Fail closed rather than resolving on a truncated candidate set that could
   // hide a tied competitor or the true domain owner.
@@ -119,6 +112,7 @@ export async function resolveStoreVendor(
   );
   if (candidates.length === 0) return { kind: "unknown" };
   let match = candidates.length === 1 ? candidates[0]! : null;
+  let resolvedAccounts: AccountRow[] | null = null;
   if (!match) {
     // Final tie-break: when multiple primary store Vendors still tie (for
     // example, a retailer and private-label brand rows sharing its root URL),
@@ -135,11 +129,15 @@ export async function resolveStoreVendor(
     );
     if (owned.length !== 1) return { kind: "ambiguous" };
     match = owned[0]!;
+    const winnerId = parseEntityId("vendor", match.id);
+    resolvedAccounts = tiedAccounts.filter((row) => row.vendorId === winnerId);
   }
   const vendorId = parseEntityId("vendor", match.id);
   const [siblings, accounts] = await Promise.all([
     loadSiblingVendorIds(db, match),
-    memberAccounts(db, member, { vendorIds: [vendorId] }),
+    resolvedAccounts
+      ? Promise.resolve(resolvedAccounts)
+      : memberAccounts(db, member, { vendorIds: [vendorId] }),
   ]);
   return {
     kind: "resolved",
@@ -198,12 +196,11 @@ export async function orderWithSiblingMerchant(
     return { order: input.order, promotedSiblingDomain: null };
   // Preserve explicit Amazon Fresh page evidence as a conflict marker so a
   // generic extracted merchant on a Fresh page cannot later be promoted by WFM mail.
-  if (
-    hasFreshPageSellerEvidence(
-      { pages: input.pages, orderId: input.order.orderId },
-      vendorDomains,
-    )
-  ) {
+  const { siblingDomain, sawFresh } = inspectPageSellerSignals(
+    { pages: input.pages, orderId: input.order.orderId },
+    vendorDomains,
+  );
+  if (sawFresh) {
     return {
       order: { ...input.order, merchantName: "Amazon Fresh" },
       promotedSiblingDomain: null,
@@ -214,10 +211,6 @@ export async function orderWithSiblingMerchant(
     null
       ? { ...input.order, merchantName: null }
       : input.order;
-  const siblingDomain = siblingDomainFromPageEvidence(
-    { pages: input.pages, orderId: input.order.orderId },
-    vendorDomains,
-  );
   if (!siblingDomain)
     return { order: strippedOrder, promotedSiblingDomain: null };
   const promotedSibling = await resolveMoreSpecificSiblingVendor(

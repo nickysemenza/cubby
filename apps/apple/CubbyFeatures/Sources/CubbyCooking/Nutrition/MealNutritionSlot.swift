@@ -3,7 +3,7 @@ import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
 
-/// `meal.nutrition`: the per-person macro summary from `meal.nutrition` for one meal.
+/// The per-person macro summary for one meal.
 package struct MealNutritionSlot: View {
     let mealID: String
     @Environment(AppModel.self) private var appModel

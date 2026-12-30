@@ -51,10 +51,6 @@ import {
   failedWithoutUsageSql,
 } from "./ai-usage-aggregation";
 
-/**
- * A failed call that reported no tokens had nothing to price: it is counted
- * separately rather than as an unpriced call.
- */
 const failedWithoutUsage = failedWithoutUsageSql(aiUsage);
 
 /**
@@ -120,14 +116,7 @@ export async function listAiUsageFilterOptions(db: Database) {
   ] = await Promise.all([
     database.selectDistinct({ feature: aiUsage.feature }).from(aiUsage),
     database.selectDistinct({ model: aiUsage.model }).from(aiUsage),
-    // Newest provider per model, then the distinct set. (model, createdAt) is indexed.
-    database.execute<{ provider: string }>(sql`
-      SELECT DISTINCT provider FROM (
-        SELECT DISTINCT ON (${aiUsage.model}) ${aiUsage.provider} AS provider
-        FROM ${aiUsage}
-        ORDER BY ${aiUsage.model}, ${aiUsage.createdAt} DESC
-      ) model_provider
-    `),
+    database.selectDistinct({ provider: aiUsage.provider }).from(aiUsage),
     database
       .selectDistinct({ feature: aiUsageDailyRollup.feature })
       .from(aiUsageDailyRollup),
@@ -140,7 +129,7 @@ export async function listAiUsageFilterOptions(db: Database) {
   ]);
   return {
     provider: sorted([
-      ...providers.rows.map((row) => row.provider),
+      ...providers.map((row) => row.provider),
       ...rollupProviders.map((row) => row.provider),
     ]),
     model: sorted([
@@ -440,7 +429,7 @@ export async function summarizeRunUsageBenchmarks(
 
   return rows.flatMap((row) => {
     const parsed = runPurpose.safeParse(row.purpose);
-    if (!parsed.success || row.runs <= 0 || row.calls <= 0) return [];
+    if (!parsed.success) return [];
     return [
       {
         purpose: parsed.data,
@@ -567,7 +556,7 @@ export async function listAiUsageForRun(
     case when count(*) filter (where ${tokens} is null and not ${calls.failedWithoutUsage}) = 0
       then sum(coalesce(${tokens}, 0))::int end`;
   const [totals, rows, coverage, tokensByModel, timeline] = await Promise.all([
-    database.select(aiCostSummarySql()).from(aiUsage).where(and(attributed)),
+    database.select(aiCostSummarySql()).from(aiUsage).where(attributed),
     database
       .select({
         id: aiUsage.id,
@@ -632,7 +621,7 @@ export async function listAiUsageForRun(
         cacheWriteTokens: tokenSum(aiUsage.cacheWriteTokens),
       })
       .from(aiUsage)
-      .where(and(attributed))
+      .where(attributed)
       .groupBy(aiUsage.feature, aiUsage.provider, aiUsage.model)
       .orderBy(aiUsage.feature, aiUsage.provider, aiUsage.model),
     options.includeTimeline

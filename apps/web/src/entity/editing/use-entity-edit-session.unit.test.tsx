@@ -56,16 +56,12 @@ const request = (name = "saved") => ({
 describe("useEntityEditSession", () => {
   it("preserves sibling drafts through a same-record refresh and resets when changing records", () => {
     const harness = createBrowserTestHarness();
-    const { mutationPort } = financialAccountMutationPort();
     const { result, rerender } = renderHook(
       ({ name, id, due }) =>
-        useEntityEditSession(
-          {
-            ...request(name),
-            record: { ...request(name).record, id, due },
-          },
-          { mutationPort },
-        ),
+        useEntityEditSession({
+          ...request(name),
+          record: { ...request(name).record, id, due },
+        }),
       {
         initialProps: {
           name: "saved",

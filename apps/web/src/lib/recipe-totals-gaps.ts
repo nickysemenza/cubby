@@ -19,8 +19,7 @@ type IngredientTotalsGapKind =
   | "link-usda"
   | "set-per-item-price"
   | "add-purchase-mapping"
-  | "add-weight-mapping"
-  | "add-volume-mapping";
+  | "add-weight-mapping";
 
 type RecipeTotalsGapKind =
   | IngredientTotalsGapKind
@@ -85,9 +84,6 @@ const KIND_RANK = {
   "set-per-item-price": 2,
   "add-purchase-mapping": 2,
   "add-weight-mapping": 3,
-  // Volume is never a recipe-totals blocker; it only surfaces in the global
-  // workbench, so its sort rank is nominal.
-  "add-volume-mapping": 4,
 } satisfies Record<RecipeTotalsGapKind, number>;
 
 /**
@@ -200,13 +196,12 @@ const accumulateIngredientGap = (
 const ingredientGapFor = (
   ingredientId: string,
   acc: GapAccumulator,
-): RecipeTotalsGap | null => {
+): RecipeTotalsGap => {
   const kind = classifyKind({
     products: acc.products,
     missing: acc.missing,
     lineKind: acc.priceLine?.lineKind ?? "count",
   });
-  if (kind === "done" || kind === "add-volume-mapping") return null;
   const line =
     kind === "link-usda" || kind === "add-weight-mapping"
       ? acc.weightLine
@@ -225,18 +220,13 @@ const ingredientGapFor = (
   };
 };
 
-/**
- * The shared classifier inputs — just the signals the fix decision needs, so the
- * per-recipe path (deriveRecipeTotalsGaps) and the global workbench path
- * (classifyIngredientFix) share one body.
- */
 interface FixInputs {
   products: RecipeCostingIngredient["product"];
   missing: MissingTotals;
   lineKind: LineKind;
 }
 
-const classifyKind = (acc: FixInputs): IngredientTotalsGapKind | "done" => {
+const classifyKind = (acc: FixInputs): IngredientTotalsGapKind => {
   if (acc.products.length === 0) return "no-product";
 
   // A product is USDA-associated if it carries (or intends to carry) food data:
@@ -265,13 +255,9 @@ const classifyKind = (acc: FixInputs): IngredientTotalsGapKind | "done" => {
     return hasPrice ? "add-purchase-mapping" : "set-per-item-price";
   }
 
-  // Price resolved. Name the actually-missing measure rather than assuming
-  // weight: a direct weight mapping when weight is unreachable, else a volume
-  // mapping when an applicable volume is missing. Nothing measurable left (only
-  // nutrients, or volume that's N/A) -> "done": no user-actionable totals fix.
-  if (acc.missing.weight) return "add-weight-mapping";
-  if (acc.missing.volume) return "add-volume-mapping";
-  return "done";
+  // accumulateIngredientGap only records rows missing price or weight; once
+  // price is resolved, weight is the remaining blocker.
+  return "add-weight-mapping";
 };
 
 /**
@@ -306,11 +292,9 @@ export const deriveRecipeTotalsGaps = (
 
   const gaps: RecipeTotalsGap[] = [...recipeGaps];
   for (const [ingredientId, acc] of byIngredientId) {
-    const gap = ingredientGapFor(ingredientId, acc);
-    if (gap) gaps.push(gap);
+    gaps.push(ingredientGapFor(ingredientId, acc));
   }
 
-  // Highest-leverage fixes first; ties keep input order (stable name grouping).
   return gaps.sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind]);
 };
 
@@ -349,12 +333,6 @@ export const suggestionFor = (
     }))
     .with({ kind: "add-weight-mapping" }, () => ({
       lead: "Add a weight mapping (e.g. 1 cup = 120 g) — or link a USDA food for portions.",
-      cta: "Add mapping",
-    }))
-    .with({ kind: "add-volume-mapping" }, () => ({
-      // The per-recipe path never emits this (volume isn't a costing blocker); the
-      // arm exists only to keep the match exhaustive over the shared totals kind.
-      lead: "Add a volume mapping (e.g. 1 cup = 240 ml) — or link a USDA food for portions.",
       cta: "Add mapping",
     }))
     .with({ kind: "set-subrecipe-amount" }, () => ({

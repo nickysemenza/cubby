@@ -104,13 +104,6 @@ export const loadAllGtins = async (
 };
 
 /**
- * Does this product carry this barcode, in ANY encoding?
- *
- * Correlated against `product.id`, so it composes into an existing product
- * WHERE clause. Returns a never-true predicate for a value that is not a
- * barcode, so a malformed scan finds nothing instead of everything.
- */
-/**
  * Free-text barcode search, against ANY of the product's barcodes — a second
  * barcode exists precisely so the item can be found by it.
  *
@@ -139,6 +132,13 @@ export const productHasAnyGtin = (): SQL => sql`EXISTS (
     AND (pei."source" = ${GTIN_SOURCE} OR pei."kind" = ${GTIN_KIND})
     AND ${notDeleted("pei")})`;
 
+/**
+ * Does this product carry this barcode, in ANY encoding?
+ *
+ * Correlated against `product.id`, so it composes into an existing product
+ * WHERE clause. Returns a never-true predicate for a value that is not a
+ * barcode, so a malformed scan finds nothing instead of everything.
+ */
 export const productHasGtin = (value: string): SQL => {
   const normalized = normalizeGtin(value);
   if (normalized === null) return sql`false`;

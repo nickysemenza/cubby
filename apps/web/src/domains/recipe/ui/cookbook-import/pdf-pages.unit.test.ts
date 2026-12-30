@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -195,7 +197,7 @@ describe("extractPdfPagesFromDocument", () => {
       "a".repeat(64),
     );
 
-    expect(extracted.sha256).toBe("a".repeat(64));
+    expect(extracted.metadata.sha256).toBe("a".repeat(64));
     expect(extracted.metadata).toEqual({
       label: "manual.pdf",
       title: "Synthetic Kitchen Manual",
@@ -259,11 +261,11 @@ describe("extractTextLayerPdf", () => {
       },
     ]);
 
+    const expectedHash = createHash("sha256").update(bytes).digest("hex");
     const result = await extractTextLayerPdf(bytes, "pancakes.pdf");
 
-    expect(result.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(result.metadata.label).toBe("pancakes.pdf");
-    expect(result.metadata.sha256).toBe(result.sha256);
+    expect(result.metadata.sha256).toBe(expectedHash);
     expect(result.pages).toHaveLength(1);
     expect(result.pages[0]?.page_number).toBe(1);
     expect(result.pages[0]?.text).toContain("Lemon Ricotta Pancakes");

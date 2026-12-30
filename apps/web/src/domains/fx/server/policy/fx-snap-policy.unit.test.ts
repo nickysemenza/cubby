@@ -231,7 +231,10 @@ describe("planForeignPurchaseFxSnap", () => {
   it("ignores a domestic purchase", () => {
     expect(
       plan({
-        purchase: purchase({ sourceCurrency: null }),
+        purchase: purchase({
+          sourceCurrency: null,
+          sourceStatedTotalMinor: 65_000,
+        }),
         allocations: [charge(65518n)],
       }),
     ).toBeNull();
@@ -717,18 +720,18 @@ describe("planForeignPurchaseFxSnap", () => {
     const item = foreignLine("item", 10_000, "EUR");
     const refundAdj = foreignLine("refund-adj", -2_000, "EUR", {
       lineKind: "other_adjustment",
+      date: item.date,
       bookingTransactionKind: "refund",
     });
-    const split = partitionExpensesBySide(
-      purchase({ date: "2026-01-15", sourceStatedTotalMinor: 10_000 }),
-      "EUR",
-      [item, refundAdj],
-      [
-        charge(11_000n, "posted", "purchase"),
-        charge(-2_200n, "posted", "refund"),
-      ],
-    );
-    expect(split).toEqual({ charge: [item], refund: [refundAdj] });
+    const order = purchase({ date: item.date, sourceStatedTotalMinor: 8_000 });
+    const allocations = [charge(11_000n, "posted", "purchase")];
+    const unlinked = { ...refundAdj, bookingTransactionKind: null };
+    expect(
+      partitionExpensesBySide(order, "EUR", [item, unlinked], allocations),
+    ).toEqual({ charge: [item, unlinked], refund: [] });
+    expect(
+      partitionExpensesBySide(order, "EUR", [item, refundAdj], allocations),
+    ).toEqual({ charge: [item], refund: [refundAdj] });
   });
 
   it("partitions an exact refund-paired negative adjustment onto the refund side when bookingTransactionCode and allocation transactionCode match", () => {
@@ -764,7 +767,8 @@ describe("planForeignPurchaseFxSnap", () => {
 
 describe("isWithinSanityBand", () => {
   it("allows ±15% with a one-dollar floor", () => {
-    expect(isWithinSanityBand(115n, 100n)).toBe(true);
+    expect(isWithinSanityBand(200n, 100n)).toBe(true);
+    expect(isWithinSanityBand(201n, 100n)).toBe(false);
     expect(isWithinSanityBand(115000n, 100000n)).toBe(true);
     expect(isWithinSanityBand(115001n, 100000n)).toBe(false);
     expect(isWithinSanityBand(1n, 0n)).toBe(false);

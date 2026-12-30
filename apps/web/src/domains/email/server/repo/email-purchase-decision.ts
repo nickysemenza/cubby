@@ -149,14 +149,12 @@ async function mailOutcomeHistory(db: Database, emailId: EmailId) {
           mailOutcomeOfEmailSql(emailId),
           eq(runOperation.state, "completed"),
         ),
-      )
-      .orderBy(desc(runOperation.completedAt), desc(runOperation.id)),
+      ),
     q
       .select({
         id: decision.id,
         value: decision.value,
         field: decision.field,
-        at: decision.at,
         timestampMicros: sql<string>`
           coalesce(floor(extract(epoch from ${decision.at}) * 1000000)::bigint, 0)::text
         `,
@@ -170,8 +168,7 @@ async function mailOutcomeHistory(db: Database, emailId: EmailId) {
           eq(decision.channel, "assignment"),
           sql`${decision.field} LIKE 'outcome:%'`,
         ),
-      )
-      .orderBy(desc(decision.at), desc(decision.id)),
+      ),
   ]);
   const receipts = (
     await Promise.all(
@@ -196,19 +193,15 @@ async function mailOutcomeHistory(db: Database, emailId: EmailId) {
   ).flat();
   const explicit = explicitRows.flatMap((row) => {
     const projection = mailOutcomeProjectionValue.safeParse(row.value);
-    const judgment = mailImportOutcome.safeParse(
-      projection.success
-        ? projection.data.mailOutcomeProjection.judgment
-        : row.value,
-    );
-    const checksum = row.field?.startsWith("outcome:")
-      ? row.field.slice("outcome:".length)
-      : null;
-    return row.kind === "set" && checksum && judgment.success
+    const judgment = projection.success
+      ? projection.data.mailOutcomeProjection.judgment
+      : mailImportOutcome.safeParse(row.value).data;
+    const checksum = row.field?.slice("outcome:".length);
+    return row.kind === "set" && checksum && judgment
       ? [
           {
             checksum,
-            judgment: judgment.data,
+            judgment,
             producer:
               row.actorKind === "member"
                 ? { kind: "member" }
@@ -249,6 +242,17 @@ function hasAmbiguousMailOutcomeOrder(
   return false;
 }
 
+function isPurchaseLinkQuestion(
+  entry: MailOutcomeHistory[number] | undefined,
+  checksum: string,
+) {
+  return (
+    entry?.checksum === checksum &&
+    entry.judgment.kind === "unresolved" &&
+    entry.judgment.question === "purchase_link"
+  );
+}
+
 function purchaseLinkWait(history: MailOutcomeHistory, checksum: string) {
   const [latest, previous, beforeLink, beforeWait] = history;
   if (
@@ -271,9 +275,7 @@ function purchaseLinkWait(history: MailOutcomeHistory, checksum: string) {
     previous.purpose === "member_session";
   const linkAfterQuestion =
     previousSessionLink &&
-    beforeLink?.checksum === checksum &&
-    beforeLink.judgment.kind === "unresolved" &&
-    beforeLink.judgment.question === "purchase_link" &&
+    isPurchaseLinkQuestion(beforeLink, checksum) &&
     isAgentAmbiguity(beforeWait);
   const retracted =
     linkAfterQuestion &&
@@ -282,21 +284,11 @@ function purchaseLinkWait(history: MailOutcomeHistory, checksum: string) {
   if (!question && !retracted) return null;
   return {
     judgment: latest.judgment,
-    timestampMicros: latest.timestampMicros,
     validPrevious:
       isAgentAmbiguity(previous) ||
-      retracted ||
       linkAfterQuestion ||
       (previousSessionLink && isAgentAmbiguity(beforeLink)),
   };
-}
-
-async function currentPurchaseLinkWait(
-  db: Database,
-  emailId: EmailId,
-  checksum: string,
-) {
-  return purchaseLinkWait(await mailOutcomeHistory(db, emailId), checksum);
 }
 
 /** Retract only a session link whose original ambiguity is still proved. */
@@ -348,8 +340,6 @@ export async function reopenAmbiguousAgentLink(
     latest.producer.kind !== "agent" ||
     latest.purpose !== "member_session" ||
     priorAmbiguity?.checksum !== input.mail.rawChecksum ||
-    priorAmbiguity.judgment.kind !== "unresolved" ||
-    priorAmbiguity.judgment.category !== "identity_ambiguity" ||
     priorAmbiguity.producer?.kind !== "agent"
   ) {
     throw createAppError(
@@ -547,13 +537,12 @@ export async function assertPurchaseLinkQuestion(
       "MAIL_REQUEST_REFUSED",
       "The current Purchase-link wait has no same-original identity research and Agent link receipt; a Member must review it.",
     );
-  const waitingOn = wait.judgment.waitingOn;
-  if (waitingOn?.kind === "order" && waitingOn.vendorId) {
+  if (held?.kind === "order" && held.vendorId) {
     const exact = await readExactOrderLinkCandidates(
       db,
       {
         emailIds: [input.mail.emailId],
-        order: { vendorId: waitingOn.vendorId, orderId: waitingOn.orderId },
+        order: { vendorId: held.vendorId, orderId: held.orderId },
       },
       "same-event",
     );
@@ -602,11 +591,7 @@ export async function pendingPurchaseLinkQuestion(
   checksum: string,
 ) {
   const [latest] = await mailOutcomeHistory(db, emailId);
-  return (
-    latest?.checksum === checksum &&
-    latest.judgment.kind === "unresolved" &&
-    latest.judgment.question === "purchase_link"
-  );
+  return isPurchaseLinkQuestion(latest, checksum);
 }
 
 export async function readPurchaseLinkResolutionHistory(
@@ -617,9 +602,7 @@ export async function readPurchaseLinkResolutionHistory(
   const history = await mailOutcomeHistory(db, mail.emailId);
   const [current] = history;
   const mayContinue =
-    current?.checksum !== mail.rawChecksum ||
-    current.judgment.kind !== "unresolved" ||
-    current.judgment.question !== "purchase_link" ||
+    !isPurchaseLinkQuestion(current, mail.rawChecksum) ||
     disposition.kind === "linked" ||
     (disposition.kind === "unresolved" &&
       disposition.question === "purchase_link");
@@ -904,11 +887,8 @@ export async function assertMemberDistinctForImport(
   },
 ) {
   const history = await mailOutcomeHistory(db, input.emailId);
-  const hadPurchaseLinkWait = history.some(
-    (entry) =>
-      entry.checksum === input.checksum &&
-      entry.judgment.kind === "unresolved" &&
-      entry.judgment.question === "purchase_link",
+  const hadPurchaseLinkWait = history.some((entry) =>
+    isPurchaseLinkQuestion(entry, input.checksum),
   );
   const latest = history[0];
   if (!hadPurchaseLinkWait || latest?.checksum !== input.checksum) return;
@@ -982,6 +962,19 @@ async function loadOwnedMailForDecision(
   return mail;
 }
 
+const relatedClassification = (
+  emailId: string,
+  by: ReturnType<typeof decisionActor>,
+) => ({
+  channel: "assignment" as const,
+  kind: "set" as const,
+  subject: `email:${emailId}`,
+  slot: "classification",
+  field: "classification",
+  value: "related",
+  ...by,
+});
+
 /**
  * What a member's answer does to the question Cubby asked. Another charge it
  * asked about keeps the question open. An answer in place of their Dismiss, or
@@ -1000,11 +993,8 @@ async function settleLinkQuestion(
   }: Record<"hasOtherOffer" | "wasRefused" | "tookNumberBack", boolean>,
 ) {
   const history = await mailOutcomeHistory(db, mail.id);
-  const question = history.findIndex(
-    ({ checksum, judgment }) =>
-      checksum === expectedChecksum &&
-      judgment.kind === "unresolved" &&
-      judgment.question === "purchase_link",
+  const question = history.findIndex((entry) =>
+    isPurchaseLinkQuestion(entry, expectedChecksum),
   );
   const asked =
     question === 0 ||
@@ -1017,12 +1007,6 @@ async function settleLinkQuestion(
     await offerPurchases(db, mail.orderMailId!, []);
   if (asked ? answer !== "linked" && hasOtherOffer : answer !== "distinct")
     return false;
-  const said = {
-    channel: "assignment" as const,
-    kind: "set" as const,
-    subject: `email:${mail.id}`,
-    ...by,
-  };
   await repositoryQueries(db)
     .insert(decision)
     .values([
@@ -1039,12 +1023,7 @@ async function settleLinkQuestion(
           dismissed: "A member dismissed the charge Cubby asked about.",
         }[answer],
       }),
-      {
-        ...said,
-        slot: "classification",
-        field: "classification",
-        value: "related",
-      },
+      relatedClassification(mail.id, by),
     ]);
   await writeEmailStateWhere(
     db,
@@ -1086,9 +1065,8 @@ export async function decideEmailPurchase(
       .from(historyView)
       .where(eq(historyView.emailId, mail.row.id))
       .orderBy(desc(historyView.createdAt), desc(historyView.id));
-    const basisMatches = historyLinks.filter(
+    const selectedHistoryLink = historyLinks.find(
       (link) =>
-        link.emailId === mail.row.id &&
         link.purchaseId === purchaseId &&
         link.evidenceChecksum === input.expectedChecksum &&
         link.eventId !== null &&
@@ -1108,7 +1086,6 @@ export async function decideEmailPurchase(
     );
     const currentBasisMatch = currentEvidence.find(
       (link) =>
-        link.emailId === mail.row.id &&
         link.purchaseId === purchaseId &&
         link.eventId !== null &&
         emailPurchaseChoiceBasis({
@@ -1119,11 +1096,9 @@ export async function decideEmailPurchase(
           frontier: currentEvidence,
         }) === input.choiceBasis,
     );
-    const selectedHistoryLink = basisMatches[0] ?? null;
     const latestTargetChoice = selectedHistoryLink
       ? historyLinks.find(
           (link) =>
-            link.emailId === mail.row.id &&
             link.purchaseId === purchaseId &&
             link.eventId === selectedHistoryLink.eventId &&
             link.evidenceChecksum === input.expectedChecksum,
@@ -1202,9 +1177,11 @@ export async function decideEmailPurchase(
         selectedHistoryLink?.active === true;
       const wait =
         input.decision === "distinct" && selectedHistoryLink
-          ? await currentPurchaseLinkWait(
-              database,
-              parseEntityId("email", mail.row.id),
+          ? purchaseLinkWait(
+              await mailOutcomeHistory(
+                database,
+                parseEntityId("email", mail.row.id),
+              ),
               input.expectedChecksum,
             )
           : null;
@@ -1229,7 +1206,7 @@ export async function decideEmailPurchase(
     }
     const [target] = await q
       .select({
-        row: purchase,
+        orderId: purchase.orderId,
         owner: sql<
           string | null
         >`coalesce(${purchase.purchaserOverrideId}, ${vendorAccount.ledgerPartyId})`,
@@ -1250,7 +1227,7 @@ export async function decideEmailPurchase(
         "MAIL_REQUEST_REFUSED",
         "The Purchase must be live and available to the Email's owner.",
       );
-    const events = mail.row.orderMailId
+    const [event] = mail.row.orderMailId
       ? await q
           .select({ id: orderMailEvent.id })
           .from(orderMailEvent)
@@ -1258,18 +1235,14 @@ export async function decideEmailPurchase(
             and(
               eq(orderMailEvent.orderMailId, mail.row.orderMailId),
               isNull(orderMailEvent.supersededAt),
-              selectedEventId
-                ? eq(orderMailEvent.id, selectedEventId)
-                : undefined,
+              eq(orderMailEvent.id, selectedEventId),
             ),
           )
-          .limit(2)
       : [];
-    const event = events[0];
-    if (!event || events.length !== 1)
+    if (!event)
       throw createAppError(
         "MAIL_REQUEST_REFUSED",
-        "Name the order event when an Email describes several orders.",
+        "The selected order event is missing or superseded. Read the Email again before deciding.",
       );
     await publishEmailLinkDecision(
       database,
@@ -1293,24 +1266,12 @@ export async function decideEmailPurchase(
     const tookNumberBack =
       input.decision !== "linked" &&
       (await takeMailNumberBack(database, actor, purchaseId, mail.row.id));
-    if (input.decision === "linked" && target.row.orderId && target.vendorId)
+    if (input.decision === "linked" && target.orderId && target.vendorId)
       await reopenMissingOriginalResearchForOrders(database, {
         ledgerPartyId: mail.row.ledgerPartyId,
-        orders: [{ orderId: target.row.orderId, vendorId: target.vendorId }],
+        orders: [{ orderId: target.orderId, vendorId: target.vendorId }],
       });
     const by = decisionActor(actor);
-    if (input.decision === "linked")
-      await repositoryQueries(database)
-        .insert(decision)
-        .values({
-          channel: "assignment",
-          kind: "set",
-          subject: `email:${mail.row.id}`,
-          slot: "classification",
-          field: "classification",
-          value: "related",
-          ...by,
-        });
     const isAnswered = await settleLinkQuestion(database, mail.row, input, by, {
       hasOtherOffer: currentEvidence.some(
         (link) => link.kind === "suggested" && link.purchaseId !== purchaseId,
@@ -1323,7 +1284,9 @@ export async function decideEmailPurchase(
       ),
       tookNumberBack,
     });
-    await republishEmailRelationship(database, mail.row.id, actor);
+    if (input.decision === "linked" && !isAnswered)
+      await q.insert(decision).values(relatedClassification(mail.row.id, by));
+    await reconcileEmail(database, mail.row.id);
     return {
       decided: emailPurchaseDecisionOut.parse({
         id: input.id,
@@ -1334,14 +1297,6 @@ export async function decideEmailPurchase(
       isAnswered,
     };
   });
-}
-
-async function republishEmailRelationship(
-  db: Database,
-  emailId: string,
-  _actor: ActorContext,
-) {
-  await reconcileEmail(db, emailId);
 }
 
 /** Exact links are derived from evidence; this entry point only dirties and settles their scopes. */

@@ -31,13 +31,11 @@ export const timestampedFields = {
 /**
  * A calendar day as a plain "YYYY-MM-DD" string, timezone-free.
  *
- * The one canonical definition — `mealDate` (meal-shared.ts) and `auditDate`
- * (below) alias this rather than re-declaring the same regex.
+ * `mealDate` in meal-shared.ts aliases this schema.
  */
 export const plainDate = withNativeMeta(
-  z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, "expected YYYY-MM-DD")
+  z.iso
+    .date()
     .meta({ mockValue: "2024-01-15" })
     .describe('Calendar day as "YYYY-MM-DD"'),
   { swiftType: "CubbyAPISupport.PlainDate" },
@@ -56,6 +54,11 @@ export const dateBound = z
     ),
     'expected YYYY-MM-DD or "@today", "@today-Nd", "@today+Nd"',
   )
+  .refine(
+    (value) =>
+      RELATIVE_DATE_PATTERN.test(value) || plainDate.safeParse(value).success,
+    "expected a valid calendar day or relative date token",
+  )
   .meta({ mockValue: "2024-01-15" })
   .describe(
     'Calendar day as "YYYY-MM-DD", or the household\'s today as "@today", "@today-Nd" or "@today+Nd" (N whole days)',
@@ -68,15 +71,8 @@ type DateRangeFields<Prefix extends string> = {
 };
 
 /**
- * Inclusive `{prefix}From`/`{prefix}To` calendar-day filter bounds. Same
- * generator shape as `trio()` in related-view.ts — a spreadable field-map
- * factory — specialized to the date-range-pair pattern instead of the
- * relation-filter-triple one.
- *
- * Covers the optional pair, with `opts.describe` for the MCP prose each
- * bound carries. A pair that isn't optional (an output shape's resolved
- * range, not a filter) is a deliberate divergence, not an oversight — leave
- * it hand-declared rather than forcing it through this generator.
+ * Optional inclusive `{prefix}From`/`{prefix}To` calendar-day filter bounds.
+ * Use `opts.describe` to document each bound in MCP.
  */
 export const dateRangeFields = <Prefix extends string>(
   prefix: Prefix,
@@ -114,36 +110,26 @@ type NumericRangeFields<Prefix extends string> = {
  * `coerce: false` for a field that is never bound from a URL query string
  * (e.g. an MCP-only filter already typed as a number).
  *
- * Only covers the plain, undecorated pair with a shared set of numeric
- * constraints on both ends. A pair whose bounds carry DIFFERENT `.describe()`
- * prose is still coverable via `opts.describe`, but a pair that isn't
- * optional, isn't a Min/Max pair at all (a singleton bound with no other
- * end), or layers on a constraint the options bag doesn't express (e.g.
- * `.positive().max(...)`) is a deliberate divergence, not an oversight —
- * leave those hand-declared rather than forcing them through this generator.
+ * Both optional bounds share the same numeric validation.
  */
 export const numericRangeFields = <Prefix extends string>(
   prefix: Prefix,
   opts?: {
     int?: boolean;
     nonnegative?: boolean;
-    finite?: boolean;
     coerce?: boolean;
-    describe?: { min: string; max: string };
   },
 ): NumericRangeFields<Prefix> => {
-  const { int, nonnegative, finite, coerce = true, describe } = opts ?? {};
+  const { int, nonnegative, coerce = true } = opts ?? {};
   let base: z.ZodNumber = coerce ? z.coerce.number() : z.number();
   if (int) base = base.int();
   if (nonnegative) base = base.nonnegative();
-  if (finite) base = base.finite();
-  const min = base.optional();
-  const max = base.optional();
+  const bound = base.optional();
   // SAFETY: both computed keys are derived from Prefix and each value is the
   // optional numeric schema built from the same constrained base.
   return {
-    [`${prefix}Min`]: describe ? min.describe(describe.min) : min,
-    [`${prefix}Max`]: describe ? max.describe(describe.max) : max,
+    [`${prefix}Min`]: bound,
+    [`${prefix}Max`]: bound,
   } as NumericRangeFields<Prefix>;
 };
 

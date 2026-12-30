@@ -1,6 +1,3 @@
-/**
- * Run settlement and stop-for-review.
- */
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import type { AgentFailureCode } from "@cubby/schemas/purchase-agent-services";
 import { runPurpose } from "@cubby/schemas/purchase-import";
@@ -42,7 +39,6 @@ import {
 } from "~/domains/run/server/repo/run-control";
 import { preparedImportWaitingSql } from "~/domains/run/server/repo/run-execution";
 import { failOperationsForRun } from "~/domains/run/server/repo/run-operation";
-import { requestHostedTurnRetirement } from "~/domains/run/server/repo/run-work-retirement";
 import { stopForFunding } from "~/server/ai/funding-wait";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import {
@@ -78,12 +74,8 @@ function unreceivedWake(
   scope: Awaited<ReturnType<typeof loadRunScope>>,
   received: ReadonlySet<string>,
 ): boolean {
-  if (
-    scope.public.dispatchEventId &&
-    !received.has(scope.public.dispatchEventId)
-  )
-    return true;
-  return false;
+  const id = scope.public.dispatchEventId;
+  return Boolean(id && !received.has(id));
 }
 
 /**
@@ -362,7 +354,6 @@ async function reconcileSettledRunOnce(
         .select({
           status: runTable.status,
           generation: runTable.dispatchEventId,
-          input: runTable.input,
         })
         .from(runTable)
         .where(eq(runTable.id, scope.public.runId))
@@ -408,10 +399,8 @@ async function reconcileSettledRunOnce(
       return { reconciled: true as const, status: "completed" as const };
     }
     if (settled) {
-      await stopRunForReview(db, {
+      await stopRunForReviewOnce(db, {
         runId: input.runId,
-        operationId: input.operationId,
-        kind: "unresolved_targets",
         dispatchEventId: input.generation,
         summary: unresolvedTargetsSummary(settled.unresolved, settled.findings),
         staleBefore: input.staleBefore,
@@ -420,10 +409,8 @@ async function reconcileSettledRunOnce(
       return { reconciled: status === "needs_review", status };
     }
   }
-  await stopRunForReview(db, {
+  await stopRunForReviewOnce(db, {
     runId: input.runId,
-    operationId: input.operationId,
-    kind: "other",
     dispatchEventId: input.generation,
     summary: input.detail ?? "Coordinator ended without finishing the run",
     staleBefore: input.staleBefore,
@@ -499,7 +486,6 @@ export async function expireStaleRunsPage(
   const staleRows = await getDb(db)
     .select({
       id: runTable.id,
-      purpose: runTable.purpose,
       generation: runTable.dispatchEventId,
       agentSessionId: runTable.agentSessionId,
       updatedAt: sql<string>`${runTable.updatedAt}::text`,
@@ -591,23 +577,14 @@ async function stopRunForReviewOnce(
   db: Database,
   input: {
     runId: RunId;
-    operationId: string;
-    kind: string;
     summary: string;
     dispatchEventId?: string | null;
     staleBefore?: Date;
   },
 ) {
   const scope = await loadRunScope(db, input.runId);
-  const runId = runEntityId.parse(input.runId);
+  const runId = scope.public.runId;
   const summary = z.string().trim().min(1).max(1_000).parse(input.summary);
-  z.enum([
-    "auth_required",
-    "expected_order_not_found",
-    "unclassified_vendor",
-    "unresolved_targets",
-    "other",
-  ]).parse(input.kind);
   // A paused run (its browser stuck on one step) is stopped too: refusing it
   // once left an agent retrying the same step for hours.
   if (
@@ -661,9 +638,8 @@ async function stopRunForReviewOnce(
           inArray(runTable.status, [...ACTIVE_RUN_STATUSES]),
         ),
       )
-      .returning({ purpose: runTable.purpose, input: runTable.input });
+      .returning({ id: runTable.id });
     if (stopped) {
-      await requestHostedTurnRetirement(databaseForTransaction(tx));
       await recordChange(tx, { kind: "source", categories: ["run"] });
     }
     // A Run without a roster (erased, or a legacy/manual Mail import) has no

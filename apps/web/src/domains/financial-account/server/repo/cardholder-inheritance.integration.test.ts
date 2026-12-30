@@ -118,20 +118,17 @@ describe("account cardholder inheritance", () => {
     });
     expect(excluded.data.map((row) => row.id)).not.toContain(card.output.id);
   });
-  it.each(["household"] as const)(
-    "does not inherit a %s owner",
-    async (kind) => {
-      const owner = await createRepoEntity(ctx, "ledgerParty", {
-        kind,
-        name: `Synthetic ${kind}`,
-      });
-      const card = await createRepoEntity(ctx, "financialAccount", {
-        identity: { kind: "credit_card", network: null },
-        ledgerPartyId: owner.output.id,
-      });
-      expect(card.output.primaryCardholderId).toBeNull();
-    },
-  );
+  it("does not inherit a household owner", async () => {
+    const owner = await createRepoEntity(ctx, "ledgerParty", {
+      kind: "household",
+      name: "Synthetic household",
+    });
+    const card = await createRepoEntity(ctx, "financialAccount", {
+      identity: { kind: "credit_card", network: null },
+      ledgerPartyId: owner.output.id,
+    });
+    expect(card.output.primaryCardholderId).toBeNull();
+  });
   it("validates authorized users against the effective member cardholder", async () => {
     const primary = await createRepoEntity(ctx, "ledgerParty", {
       kind: "member",

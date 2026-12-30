@@ -51,10 +51,10 @@ const fieldGuess = z.object({
 });
 export type FieldGuess = z.infer<typeof fieldGuess>;
 
-export const fieldGuessInput = z.object({
-  entity: fieldAuthorityActionInput.shape.entity,
-  id: suggestableRecordId,
-  field: z.string().min(1),
+export const fieldGuessInput = fieldAuthorityActionInput.pick({
+  entity: true,
+  id: true,
+  field: true,
 });
 export const fieldGuessOut = z.object({ guess: fieldGuess.nullable() });
 
@@ -92,11 +92,7 @@ export const fieldResearchSource = z.strictObject({
 });
 
 /** One field of one record a Member session researches (ADR 0031). */
-export const fieldResearchBasisInput = z.strictObject({
-  entity: fieldSuggestionsInput.shape.entity,
-  id: suggestableRecordId,
-  field: z.string().min(1),
-});
+export const fieldResearchBasisInput = fieldGuessInput.strict();
 export const fieldResearchBasisOut = z.object({
   /** The field's question as stored now; `field_authority.research` refuses another. */
   basis: z.string(),

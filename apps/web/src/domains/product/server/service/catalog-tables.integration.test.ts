@@ -633,9 +633,9 @@ describe("catalog tables", () => {
 
   it("asks again only for bad or missing items, forcing just a repeated question, and fails if still invalid (C)", async () => {
     const cat = await category("Retry Cat");
-    const p1 = await item("Pan Screw #8-32 1 in", cat.id);
-    const p2 = await item("Pan Screw #8-32 2 in", cat.id);
-    const p3 = await item("Wood Screw 3 in", cat.id);
+    await item("Pan Screw #8-32 1 in", cat.id);
+    await item("Pan Screw #8-32 2 in", cat.id);
+    await item("Wood Screw 3 in", cat.id);
 
     const calls: { names: string[]; force: boolean }[] = [];
     const partialBadPorts: CatalogTablePorts = {
@@ -749,7 +749,6 @@ describe("catalog tables", () => {
     };
     expect(await placeCatalogProduct(ctx.db, p4.id, singleRetry)).toBe(true);
     expect(upkeepAttempts).toBe(2);
-    expect(p1.id && p2.id && p3.id).toBeTruthy();
   });
 
   it("brings a group back into one table and settles (D), and repairs unbranded old facts (E)", async () => {

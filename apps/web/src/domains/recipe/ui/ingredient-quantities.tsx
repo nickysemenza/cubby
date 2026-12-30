@@ -1,4 +1,3 @@
-import type { WAmount } from "@cubby/recipebridge";
 import type { SectionIngredientOut } from "@cubby/schemas/recipe";
 import { cn } from "cn";
 
@@ -21,18 +20,6 @@ export type DisplayQuantity = {
 
 /** Derived gram weight + estimate flag for a row, keyed by ingredient id. */
 type GramInfo = { text: string; estimated: boolean };
-
-/** Cooking quantities only — money/calories amounts belong to the table view. */
-const isCookingQuantity = (a: WAmount): boolean =>
-  !["money", "calories"].includes(wasm.amount_kind(a));
-
-/**
- * True when the written amounts already carry a weight (e.g. "240 g"), so we
- * don't append the engine's derived grams on top and print "240 g / 240 g".
- */
-const hasWrittenWeight = (
-  ing: Pick<SectionIngredientOut, "amounts">,
-): boolean => ing.amounts.some((a) => wasm.amount_kind(a) === "weight");
 
 /**
  * Ingredient id → derived gram weight, from the costing engine. The magazine
@@ -64,17 +51,22 @@ export function buildDisplayQuantities(
   ing: Pick<SectionIngredientOut, "id" | "amounts">,
   gramById: Map<string, GramInfo>,
 ): DisplayQuantity[] {
-  const written: DisplayQuantity[] = ing.amounts
-    .filter(isCookingQuantity)
-    .map((a) => ({
+  let writtenWeight = false;
+  const written: DisplayQuantity[] = [];
+  for (const a of ing.amounts) {
+    const kind = wasm.amount_kind(a);
+    if (kind === "weight") writtenWeight = true;
+    if (kind === "money" || kind === "calories") continue;
+    written.push({
       // tryFormatAmount (not wasm.format_amount directly) so a persisted Amount's
       // camel `upperValue` is mapped to the WASM's snake `upper_value` and ranges
       // render ("1 - 2 tsp"). format_amount alone would drop the bound.
       text: tryFormatAmount(a),
       derived: false,
       estimated: false,
-    }));
-  const derivedGram = hasWrittenWeight(ing) ? undefined : gramById.get(ing.id);
+    });
+  }
+  const derivedGram = writtenWeight ? undefined : gramById.get(ing.id);
   if (derivedGram) {
     written.push({
       text: derivedGram.text,
@@ -90,7 +82,7 @@ function cleanIngredientModifier(
   modifier: string | null | undefined,
 ): string | null {
   if (!modifier) return null;
-  const cleaned = modifier.replace(/^[\s,;]+|[\s,;]+$/g, "").trim();
+  const cleaned = modifier.replace(/^[\s,;]+|[\s,;]+$/g, "");
   return cleaned.length > 0 ? cleaned : null;
 }
 

@@ -1,5 +1,4 @@
 import type { LocationType } from "@cubby/schemas/location";
-import type { ProductCategory } from "@cubby/schemas/values/category-theme";
 
 // test layouts wiht
 // ╰─❮ pdftk PLS763-2.625x1.pdf stamp 3x.pdf output overlay.pdf && open overlay.pdf
@@ -57,7 +56,6 @@ export interface LabelItem {
   name: string;
   entityKind: "location" | "product";
   locationType?: LocationType;
-  productCategory?: ProductCategory | null;
   /** Styling captured when this print artifact is assembled. */
   productFeature?: string | null;
   parentName?: string | null;

@@ -49,9 +49,7 @@ const toStorableMoney = (value: number): number | null =>
  *
  * `null` means "no path from this unit to money", which subsumes the old
  * "product has no price" case. There is deliberately no naive-multiplication
- * fallback (that is the bug) and no `"each"` special case in TS (that
- * hand-copies the Rust edge, and would miss `whole`/`eaches`, which normalize
- * to the same unit upstream).
+ * fallback or a copy of the matcher’s unit rules in TypeScript.
  */
 export const computeInventoryValuation = (
   amount: Amount,

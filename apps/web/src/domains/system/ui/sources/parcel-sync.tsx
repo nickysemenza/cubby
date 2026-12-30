@@ -33,7 +33,7 @@ const COUNTS = [
   ["localDeferralCount", "Deferred"],
 ] as const satisfies readonly (readonly [keyof Receipt, string])[];
 
-function RetryState({ at }: { at: string | null }) {
+export function SyncRetryState({ at }: { at: string | null }) {
   const now = useDisplayNow();
   if (!at) return <span className="text-muted-foreground">None pending</span>;
   const until =
@@ -68,11 +68,6 @@ function ReceiptStatus({ row }: { row: Receipt }) {
   return <StatusText tone="positive">OK</StatusText>;
 }
 
-/**
- * Parcel's detail for the `parcel:<member>` gates above: connected accounts,
- * quota use, the 200-delivery cap and each sync's receipt. 429s are Parcel
- * refusing a call; deferrals are Cubby holding one back for its own quota.
- */
 export function ParcelSyncPanel({ timeline }: { timeline: Timeline }) {
   const quota = timeline.activeQuota;
   return (
@@ -80,7 +75,7 @@ export function ParcelSyncPanel({ timeline }: { timeline: Timeline }) {
       headingAs="h2"
       title="Parcel sync"
       count={timeline.recentReceipts.length}
-      caption="Parcel's detail for the gates above. 429s are Parcel refusing a call; deferrals are Cubby pacing itself under Parcel's 18 reads an hour and 15 adds a day."
+      caption="Parcel's detail for the gates above. 429s are Parcel refusing a call; deferrals are Cubby pacing itself under Parcel's quota limits."
     >
       <Stack gap="md">
         <Facts
@@ -125,7 +120,7 @@ export function ParcelSyncPanel({ timeline }: { timeline: Timeline }) {
             },
             {
               label: "Active retry",
-              value: <RetryState at={timeline.activeRetryAt} />,
+              value: <SyncRetryState at={timeline.activeRetryAt} />,
             },
           ]}
         />

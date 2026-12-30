@@ -128,23 +128,19 @@ async function readObject(request: Request, bucket: R2Bucket, key: string) {
   const rangeHeader =
     request.method === "GET" ? request.headers.get("Range") : null;
   let range: { offset: number; length: number } | undefined;
-  let totalSize: number | undefined;
+  const object = await bucket.head(key);
+  if (!object) return response(null, 404);
   if (rangeHeader) {
-    const metadata = await bucket.head(key);
-    if (!metadata) return response(null, 404);
-    totalSize = metadata.size;
-    const parsed = byteRange(rangeHeader, metadata.size);
+    const parsed = byteRange(rangeHeader, object.size);
     if (!parsed) {
       return response(
         null,
         416,
-        new Headers({ "Content-Range": `bytes */${metadata.size}` }),
+        new Headers({ "Content-Range": `bytes */${object.size}` }),
       );
     }
     range = parsed;
   }
-  const object = await bucket.head(key);
-  if (!object) return response(null, 404);
   const headers = new Headers();
   const metadata = object.httpMetadata;
   if (metadata?.contentType) headers.set("Content-Type", metadata.contentType);
@@ -163,7 +159,7 @@ async function readObject(request: Request, bucket: R2Bucket, key: string) {
   if (range)
     headers.set(
       "Content-Range",
-      `bytes ${range.offset}-${range.offset + range.length - 1}/${totalSize}`,
+      `bytes ${range.offset}-${range.offset + range.length - 1}/${object.size}`,
     );
   const body =
     request.method === "HEAD"

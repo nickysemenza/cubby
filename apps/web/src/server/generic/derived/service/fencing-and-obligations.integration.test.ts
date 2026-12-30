@@ -23,6 +23,7 @@ import {
 import {
   derivedSink,
   isDerivedSink,
+  type DerivedComputes,
 } from "~/server/generic/derived/repo/compute";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
@@ -124,6 +125,24 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       sql`UPDATE "Project" SET "costEstimate" = ${estimate} WHERE id = ${id}::uuid`,
     );
 
+  const pausedProjectRollups = (
+    paused: PromiseWithResolvers<void>,
+    release: PromiseWithResolvers<void>,
+  ): DerivedComputes => {
+    const baseCompute = derivedComputes["project.rollups"];
+    if (typeof baseCompute !== "function")
+      throw new Error("Expected project.rollups compute");
+    return {
+      ...testComputes,
+      "project.rollups": async (db, ids) => {
+        const result = await baseCompute(db, ids);
+        paused.resolve();
+        await release.promise;
+        return result;
+      },
+    };
+  };
+
   it("fences obsolete v1 snapshot publication when a newer entity write v2 commits before publish under a valid lease", async () => {
     const item = await project("fence entity");
     await drainAll();
@@ -131,10 +150,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       estimate: 100,
       stale: false,
     });
-
-    const baseCompute = derivedComputes["project.rollups"];
-    if (typeof baseCompute !== "function")
-      throw new Error("Expected project.rollups compute");
 
     const computedV1 = Promise.withResolvers<void>();
     const releaseV1 = Promise.withResolvers<void>();
@@ -146,15 +161,10 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     expect(v1Rows).toHaveLength(1);
     const v1Version = BigInt(v1Rows[0]!.version);
 
-    const drainV1 = drainDerivedWrites(ctx.db, {
-      ...testComputes,
-      "project.rollups": async (db, ids) => {
-        const result = await baseCompute(db, ids);
-        computedV1.resolve();
-        await releaseV1.promise;
-        return result;
-      },
-    });
+    const drainV1 = drainDerivedWrites(
+      ctx.db,
+      pausedProjectRollups(computedV1, releaseV1),
+    );
 
     let outcomeV1: Awaited<ReturnType<typeof drainDerivedWrites>>;
     try {
@@ -262,24 +272,15 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       stale: false,
     });
 
-    const baseCompute = derivedComputes["project.rollups"];
-    if (typeof baseCompute !== "function")
-      throw new Error("Expected project.rollups compute");
-
     const computedV1 = Promise.withResolvers<void>();
     const releaseV1 = Promise.withResolvers<void>();
 
     await updateProjectCost(item.id, 200);
 
-    const drainV1 = drainDerivedWrites(ctx.db, {
-      ...testComputes,
-      "project.rollups": async (db, ids) => {
-        const result = await baseCompute(db, ids);
-        computedV1.resolve();
-        await releaseV1.promise;
-        return result;
-      },
-    });
+    const drainV1 = drainDerivedWrites(
+      ctx.db,
+      pausedProjectRollups(computedV1, releaseV1),
+    );
 
     let outcomeV1: Awaited<ReturnType<typeof drainDerivedWrites>>;
     try {
@@ -434,10 +435,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     expect(await readEstimate(p1.id)).toEqual({ estimate: 100, stale: false });
     expect(await readEstimate(p2.id)).toEqual({ estimate: 100, stale: false });
 
-    const baseCompute = derivedComputes["project.rollups"];
-    if (typeof baseCompute !== "function")
-      throw new Error("Expected project.rollups compute");
-
     const pool = createPostgresPool({ connectionString: ctx.databaseUrl });
     const client = await pool.connect();
     try {
@@ -453,15 +450,10 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
 
       const computedHigh = Promise.withResolvers<void>();
       const releaseHigh = Promise.withResolvers<void>();
-      const drainHigh = drainDerivedWrites(ctx.db, {
-        ...testComputes,
-        "project.rollups": async (db, ids) => {
-          const result = await baseCompute(db, ids);
-          computedHigh.resolve();
-          await releaseHigh.promise;
-          return result;
-        },
-      });
+      const drainHigh = drainDerivedWrites(
+        ctx.db,
+        pausedProjectRollups(computedHigh, releaseHigh),
+      );
 
       let outcomeHigh: Awaited<ReturnType<typeof drainDerivedWrites>>;
       try {
@@ -507,10 +499,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       stale: false,
     });
 
-    const baseCompute = derivedComputes["project.rollups"];
-    if (typeof baseCompute !== "function")
-      throw new Error("Expected project.rollups compute");
-
     const rebuildComputed = Promise.withResolvers<void>();
     const rebuildResume = Promise.withResolvers<void>();
 
@@ -525,15 +513,7 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
 
     const rebuildPromise = rebuildSnapshotPage(
       ctx.db,
-      {
-        ...testComputes,
-        "project.rollups": async (db, ids) => {
-          const result = await baseCompute(db, ids);
-          rebuildComputed.resolve();
-          await rebuildResume.promise;
-          return result;
-        },
-      },
+      pausedProjectRollups(rebuildComputed, rebuildResume),
       {
         target: "project.rollups",
         afterId: null,
@@ -594,10 +574,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       stale: false,
     });
 
-    const baseCompute = derivedComputes["project.rollups"];
-    if (typeof baseCompute !== "function")
-      throw new Error("Expected project.rollups compute");
-
     await updateProjectCost(item.id, 200);
 
     const pool = createPostgresPool({ connectionString: ctx.databaseUrl });
@@ -606,15 +582,10 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       const computedV1 = Promise.withResolvers<void>();
       const releaseV1 = Promise.withResolvers<void>();
 
-      const drainV1 = drainDerivedWrites(ctx.db, {
-        ...testComputes,
-        "project.rollups": async (db, ids) => {
-          const result = await baseCompute(db, ids);
-          computedV1.resolve();
-          await releaseV1.promise;
-          return result;
-        },
-      });
+      const drainV1 = drainDerivedWrites(
+        ctx.db,
+        pausedProjectRollups(computedV1, releaseV1),
+      );
 
       let outcomeV1: Awaited<ReturnType<typeof drainDerivedWrites>>;
       try {
@@ -671,25 +642,13 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     const item = await project("sweep backoff");
     await drainAll();
 
-    const baseCompute = derivedComputes["project.rollups"];
-    if (typeof baseCompute !== "function")
-      throw new Error("Expected project.rollups compute");
-
     const sweepComputed = Promise.withResolvers<void>();
     const sweepResume = Promise.withResolvers<void>();
     const beforeMs = Date.now();
 
     const sweepPromise = sweepDerivedTargetPage(
       ctx.db,
-      {
-        ...testComputes,
-        "project.rollups": async (db, ids) => {
-          const result = await baseCompute(db, ids);
-          sweepComputed.resolve();
-          await sweepResume.promise;
-          return result;
-        },
-      },
+      pausedProjectRollups(sweepComputed, sweepResume),
       "project.rollups",
       { afterId: null, upTo: 1, processed: 0, fenceRetries: 1 },
     );
@@ -736,24 +695,12 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       stale: false,
     });
 
-    const baseCompute = derivedComputes["project.rollups"];
-    if (typeof baseCompute !== "function")
-      throw new Error("Expected project.rollups compute");
-
     const sweepComputed = Promise.withResolvers<void>();
     const sweepResume = Promise.withResolvers<void>();
 
     const sweepPromise = sweepDerivedTargetPage(
       ctx.db,
-      {
-        ...testComputes,
-        "project.rollups": async (db, ids) => {
-          const result = await baseCompute(db, ids);
-          sweepComputed.resolve();
-          await sweepResume.promise;
-          return result;
-        },
-      },
+      pausedProjectRollups(sweepComputed, sweepResume),
       "project.rollups",
       { afterId: null, upTo: 1, processed: 0, fenceRetries: 0 },
     );
@@ -1190,7 +1137,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       );
 
       const sinkEnteredPublish = Promise.withResolvers<void>();
-      const releaseUserTx = Promise.withResolvers<void>();
       let publishSucceeded = false;
 
       const recipeId = parseEntityId("recipe", recipe.id);
@@ -1256,7 +1202,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       // on DerivedDirtyTarget before publish, there is ZERO AB-BA deadlock.
       await new Promise((resolve) => setTimeout(resolve, 100));
       await client.query("COMMIT");
-      releaseUserTx.resolve();
 
       const outcome = await drainPromise;
       expect(outcome.skipped).toBe(false);
@@ -1443,9 +1388,22 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
         },
       }),
     );
-    await expect(
-      executeBackgroundJobV4(ctx.db, { version: 4, kind: "derived_drain" }),
-    ).rejects.toThrow(/./);
+    let caught: unknown;
+    try {
+      await executeBackgroundJobV4(ctx.db, {
+        version: 4,
+        kind: "derived_drain",
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const messages =
+      caught instanceof AggregateError
+        ? [caught.message, ...caught.errors.map(String)]
+        : [String(caught)];
+    expect(messages.join("\n")).toContain("synthetic catch-up enqueue failure");
+    expect(sentKinds).toContain("derived_catch_up");
     expect(sentKinds.filter((kind) => kind === "derived_drain")).toEqual([]);
   });
 
@@ -1600,10 +1558,6 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       stale: false,
     });
 
-    const baseCompute = derivedComputes["project.rollups"];
-    if (typeof baseCompute !== "function")
-      throw new Error("Expected project.rollups compute");
-
     await updateProjectCost(item.id, 200);
 
     const pool = createPostgresPool({ connectionString: ctx.databaseUrl });
@@ -1612,15 +1566,10 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       const computedV1 = Promise.withResolvers<void>();
       const releaseV1 = Promise.withResolvers<void>();
 
-      const drainV1 = drainDerivedWrites(ctx.db, {
-        ...testComputes,
-        "project.rollups": async (db, ids) => {
-          const result = await baseCompute(db, ids);
-          computedV1.resolve();
-          await releaseV1.promise;
-          return result;
-        },
-      });
+      const drainV1 = drainDerivedWrites(
+        ctx.db,
+        pausedProjectRollups(computedV1, releaseV1),
+      );
 
       let outcomeV1: Awaited<ReturnType<typeof drainDerivedWrites>>;
       try {
@@ -1743,22 +1692,23 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       },
     });
 
-    const staleTotalsSink = derivedSink({
-      prepare: async () => makeTotals(111),
-      publish: async (tx, ids, totals) => {
-        await commitRecipeTotals(tx, {
-          updates: ids.map((id) => ({
-            id: parseEntityId("recipe", id),
-            totals: totals as never,
-          })),
-          freshOnlyIds: [],
-        });
-      },
-    });
+    const totalsSinkFor = (amount: number) =>
+      derivedSink({
+        prepare: async () => makeTotals(amount),
+        publish: async (tx, ids, totals) => {
+          await commitRecipeTotals(tx, {
+            updates: ids.map((id) => ({
+              id: parseEntityId("recipe", id),
+              totals: totals as never,
+            })),
+            freshOnlyIds: [],
+          });
+        },
+      });
 
     const recipePage = await catchUpDerivedPage(
       ctx.db,
-      { ...testComputes, "recipe.totals": staleTotalsSink },
+      { ...testComputes, "recipe.totals": totalsSinkFor(111) },
       { phase: "recipe_totals", afterRecipeId: null },
       claim,
     );
@@ -1769,18 +1719,7 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     );
     await drainDerivedWrites(ctx.db, {
       ...testComputes,
-      "recipe.totals": derivedSink({
-        prepare: async () => makeTotals(555),
-        publish: async (tx, ids, totals) => {
-          await commitRecipeTotals(tx, {
-            updates: ids.map((id) => ({
-              id: parseEntityId("recipe", id),
-              totals: totals as never,
-            })),
-            freshOnlyIds: [],
-          });
-        },
-      }),
+      "recipe.totals": totalsSinkFor(555),
     });
 
     await recipePage.publish?.(ctx.db);
@@ -2165,10 +2104,18 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       expect.objectContaining({
         phase: "recipe_totals",
         afterRecipeId: null,
+        processed: 6,
         restarts: 1,
       }),
     );
-    await nonemptyFinal.publish?.(ctx.db);
+    expect(nonemptyFinal.publish).toBeDefined();
+    await nonemptyFinal.publish!(ctx.db);
+    const { rows: recreatedSearch } = await unwrapDb(ctx.db).execute<{
+      entityId: string;
+    }>(
+      sql`SELECT "entityId"::text AS "entityId" FROM "SearchDocument" WHERE "entityId" = ${finalEntity.id}::uuid`,
+    );
+    expect(recreatedSearch).toHaveLength(1);
 
     // With restarts already at 1, persistently stale recipe totals MUST terminate (done: true).
     const terminated = await catchUpDerivedPage(

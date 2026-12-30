@@ -282,10 +282,8 @@ struct EntityBulkEditPreviewTests {
         #expect(items.count == 2)
         #expect(items[0].effect == .changed)
         #expect(items[0].to == "Not expected (from Linked vendor)")
-        #expect(!items[0].to.contains("VND-9999"))
         #expect(items[1].effect == .changed)
         #expect(items[1].to == "Not expected (from another record)")
-        #expect(!items[1].to.contains("FUT-9999"))
     }
 
     @Test func referenceIDsIncludeResetPreviewTargets() throws {

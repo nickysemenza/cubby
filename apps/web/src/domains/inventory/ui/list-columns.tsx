@@ -1,4 +1,5 @@
 import { type inventoryListItemOut } from "@cubby/schemas/entities/inventory";
+import { multiSelectFilterFn } from "@cubby/schemas/entity-definitions/list-filters";
 import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { LocationShortcode } from "@cubby/schemas/identifiers";
@@ -18,8 +19,6 @@ import {
   useEntityDisplayImage,
 } from "~/entity/entity-media/entity-display-images";
 import { relationshipFieldProvenance } from "~/entity/fields/field-provenance";
-import { multiSelectFilterFn } from "~/entity/filters";
-import { useDeletableConfig } from "~/entity/hooks/use-deletable-config";
 import { useFilterOptions } from "~/entity/hooks/use-filter-options";
 import { useProductCategories } from "~/entity/hooks/use-product-categories";
 import { useUpdateMutation } from "~/entity/hooks/use-update-mutation";
@@ -60,8 +59,7 @@ import { Stack } from "~/ui/surfaces/stack";
 type InventoryListItem = z.infer<typeof inventoryListItemOut>;
 type InventoryFilters = EntityListParamsByEntity["inventory"]["filters"];
 
-// The custom dialog label needs its own config, with one stable factory.
-const deleteInventory = entityMutationOptionsFactory("inventory", "delete");
+const INVENTORY_DELETABLE = { entityLabel: "Inventory Entry" } as const;
 
 const columnHelper = createCubbyColumnHelper<InventoryListItem>();
 
@@ -162,13 +160,9 @@ export const inventoryListOverride = defineListOverride<
       mutationFn: entityMutationOptionsFactory("inventory", "update"),
       entity: "inventory",
     });
-    // Its own config rather than the contract default: the dialog says
+    // Custom dialog noun rather than the contract default: the dialog says
     // "Inventory Entry", which is what the row IS.
-    const deletable = useDeletableConfig({
-      mutationFn: deleteInventory,
-      entityLabel: "Inventory Entry",
-      entity: "inventory",
-    });
+    const deletable = INVENTORY_DELETABLE;
 
     const overrides = useMemo(
       () =>

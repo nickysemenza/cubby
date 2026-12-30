@@ -1,5 +1,5 @@
 import { useQueryClient, useMutation } from "@tanstack/react-query";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useState } from "react";
 import { z } from "zod";
 
 import {
@@ -19,7 +19,11 @@ import {
   type UnparsedError,
 } from "~/lib/error-utils";
 
-import type { StandardEntity } from "../entity-contracts";
+import type {
+  EntityMutationData,
+  EntityMutationVariables,
+  StandardEntity,
+} from "../entity-contracts";
 import type { EntityEditDraft, EntityEditIntent } from "./intent-types";
 import {
   buildEntityEdit,
@@ -33,8 +37,6 @@ import {
   parseEntityEditUpdateInput,
 } from "./mutation-data";
 import type {
-  EntityActionData,
-  EntityActionVariables,
   EditableEntity,
   EntityBulkUpdateOutcome,
   EntityBulkUpdateCommand,
@@ -109,15 +111,6 @@ const executeMutation = async <E extends EditableEntity>(
     transport,
   );
   if (command.operation === "create" || command.operation === "update") {
-    if (
-      result.action !== command.operation ||
-      result.entity !== command.entity ||
-      !("item" in result)
-    ) {
-      throw new Error(
-        `${command.entity} ${command.operation} returned ${result.action}.`,
-      );
-    }
     const item = parseEntityWriteResult(
       command.entity,
       command.operation,
@@ -168,9 +161,7 @@ export function createEntityMutationPort(
   };
 }
 
-function useEntityMutationPort(): EntityMutationPort {
-  return useMemo(() => createEntityMutationPort(), []);
-}
+const productionPort = createEntityMutationPort();
 
 /**
  * One descriptor per entity, built once: `forEntity` rebuilds the descriptor and
@@ -180,8 +171,7 @@ const kernelOptionsByEntity = new Map<string, object>();
 const kernelOptionsFor = (entity: string) => {
   const cached = kernelOptionsByEntity.get(entity);
   if (cached) return cached;
-  const declared = entityMutation.mutate.forEntity(entity).mutationOptions();
-  const options = declared;
+  const options = entityMutation.mutate.forEntity(entity).mutationOptions();
   kernelOptionsByEntity.set(entity, options);
   return options;
 };
@@ -205,7 +195,7 @@ export interface EntityCommands<E extends EditableEntity> {
   remove(ids: readonly string[]): Promise<EntityEditResult<E>>;
   executeDeleteAction(
     ids: readonly string[],
-  ): Promise<EntityActionData<StandardEntity, "delete">>;
+  ): Promise<EntityMutationData<StandardEntity, "delete">>;
   /** Patch one declared field set across a bounded id set, as `remove` deletes. */
   bulkUpdate(
     ids: readonly string[],
@@ -215,19 +205,19 @@ export interface EntityCommands<E extends EditableEntity> {
 
 export interface EntityActionCommands<E extends StandardEntity> {
   createAction(
-    data: EntityActionVariables<E, "create">,
+    data: EntityMutationVariables<E, "create">,
     intent: string,
-  ): Promise<EntityActionData<E, "create">>;
+  ): Promise<EntityMutationData<E, "create">>;
   updateAction(
-    variables: EntityActionVariables<E, "update">,
+    variables: EntityMutationVariables<E, "update">,
     intent: string,
-  ): Promise<EntityActionData<E, "update">>;
+  ): Promise<EntityMutationData<E, "update">>;
   deleteAction(
-    variables: EntityActionVariables<E, "delete">,
-  ): Promise<EntityActionData<E, "delete">>;
+    variables: EntityMutationVariables<E, "delete">,
+  ): Promise<EntityMutationData<E, "delete">>;
   bulkUpdateAction(
-    variables: EntityActionVariables<E, "bulkUpdate">,
-  ): Promise<EntityActionData<E, "bulkUpdate">>;
+    variables: EntityMutationVariables<E, "bulkUpdate">,
+  ): Promise<EntityMutationData<E, "bulkUpdate">>;
 }
 
 export interface EntityCommandsOptions {
@@ -246,7 +236,6 @@ export function useEntityCommands<E extends EditableEntity>(
 ): EntityCommands<E> {
   const queryClient = useQueryClient();
   const [buildingCount, setBuildingCount] = useState(0);
-  const productionPort = useEntityMutationPort();
   const port = options?.mutationPort ?? productionPort;
   const [issues, setIssues] = useState<readonly EntityEditIssue[]>([]);
   // Spreading the descriptor's options is what carries `meta` — and with it the
@@ -267,11 +256,7 @@ export function useEntityCommands<E extends EditableEntity>(
       await port.executeBulk(command),
   });
 
-  const executeCommand = useCallback(
-    async (command: EntityEditCommand<E>) =>
-      await mutation.mutateAsync(command),
-    [mutation],
-  );
+  const { mutateAsync: executeCommand } = mutation;
 
   const submit = useCallback(
     async (command: EntityEditCommandInput<E>) =>
@@ -353,7 +338,7 @@ export function useEntityCommands<E extends EditableEntity>(
   const executeDeleteAction = useCallback(
     async (
       ids: readonly string[],
-    ): Promise<EntityActionData<StandardEntity, "delete">> => {
+    ): Promise<EntityMutationData<StandardEntity, "delete">> => {
       setIssues([]);
       try {
         const execution = await executeCommand({
@@ -474,9 +459,9 @@ export function useEntityActionCommands<E extends StandardEntity>(
 
   const createAction = useCallback(
     async (
-      data: EntityActionVariables<E, "create">,
+      data: EntityMutationVariables<E, "create">,
       intent: string,
-    ): Promise<EntityActionData<E, "create">> => {
+    ): Promise<EntityMutationData<E, "create">> => {
       const execution = await commands.submit({
         operation: "create",
         intent,
@@ -492,9 +477,9 @@ export function useEntityActionCommands<E extends StandardEntity>(
 
   const updateAction = useCallback(
     async (
-      variables: EntityActionVariables<E, "update">,
+      variables: EntityMutationVariables<E, "update">,
       intent: string,
-    ): Promise<EntityActionData<E, "update">> => {
+    ): Promise<EntityMutationData<E, "update">> => {
       const execution = await commands.submit({
         operation: "update",
         intent,
@@ -510,14 +495,14 @@ export function useEntityActionCommands<E extends StandardEntity>(
   );
 
   const deleteAction = useCallback(
-    async ({ ids }: EntityActionVariables<E, "delete">) => {
+    async ({ ids }: EntityMutationVariables<E, "delete">) => {
       return await commands.executeDeleteAction(ids);
     },
     [commands],
   );
 
   const bulkUpdateAction = useCallback(
-    async (variables: EntityActionVariables<E, "bulkUpdate">) => {
+    async (variables: EntityMutationVariables<E, "bulkUpdate">) => {
       const ids = z.array(z.string()).parse(variables.ids);
       const data = await parseEntityEditBulkUpdateInput(entity, variables.data);
       // SAFETY: `data` is parsed by `entity`'s own bulk-update schema from

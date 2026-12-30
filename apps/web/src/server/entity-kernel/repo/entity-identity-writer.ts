@@ -33,6 +33,16 @@ export const shortcodeGenerator: ShortcodeGeneratorPort = {
   generate: generateShortcode,
 };
 
+/** Grouped live row count per entity kind, combining base snapshots with appended deltas. */
+export const entityKindLiveCountsSql = sql`
+  SELECT kind, GREATEST(0, sum(n))::int AS n
+  FROM (
+    SELECT kind, "liveCount" AS n FROM "EntityKindCount"
+    UNION ALL
+    SELECT kind, delta AS n FROM "EntityKindCountDelta"
+  ) counts
+  GROUP BY kind`;
+
 /** How often one write may draw codes before it gives up. */
 const MAX_DRAWS = 10;
 
@@ -101,7 +111,7 @@ async function inEntityWriteTransaction<T>(
   if ("execute" in db) {
     if ("rollback" in db) return run(db);
     if (typeof db.transaction === "function") {
-      return db.transaction((tx) => run(tx));
+      return db.transaction(run);
     }
     throw new Error(
       "Entity identity writes require a transaction or transactional client",
@@ -109,7 +119,7 @@ async function inEntityWriteTransaction<T>(
   }
   const client = repositoryQueries(db);
   if ("rollback" in client) return run(client);
-  return repositoryTransaction(db, (tx) => run(tx));
+  return repositoryTransaction(db, run);
 }
 
 /**

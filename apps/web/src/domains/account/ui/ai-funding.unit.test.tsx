@@ -77,14 +77,14 @@ describe("AI funding controls", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Retry Claude credit now" }),
     );
-    await waitFor(() => expect(screen.getAllByText("Usable")).toHaveLength(4));
+    await waitFor(() => expect(screen.getAllByText("Usable")).toHaveLength(5));
     expect(calls).toEqual([{ source: "credit" }]);
     expect(
       screen.queryByRole("button", { name: "Retry Claude credit now" }),
     ).toBeNull();
   });
 
-  it("summarizes funding in one line linking to Settings", () => {
+  it("summarizes funding in one line linking to System Infra", () => {
     harness = createBrowserTestHarness();
     render(<AiFundingLine budget={refused} />, { wrapper: harness.wrapper });
     expect(screen.getByText(/Claude credit \$2\.50, Refused/u)).toBeVisible();

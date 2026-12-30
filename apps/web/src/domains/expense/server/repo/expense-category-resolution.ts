@@ -425,7 +425,7 @@ function expenseSpendingCategoryChoiceSql(
   const food = source
     ? sql`COALESCE(category_feature.feature = ${foodFeature}, FALSE)`
     : sql`COALESCE((SELECT a.feature = ${foodFeature} FROM ancestors a WHERE a.feature IS NOT NULL ORDER BY a.depth LIMIT 1),FALSE)`;
-  const categoryId = sql`(SELECT ${projectedValue("g", "categoryId", draft?.products)} FROM "Product" g WHERE g.id=${productId} AND ${notDeleted("g")})`;
+  const categoryId = sql`(SELECT ${productCategory} FROM "Product" g WHERE g.id=${productId} AND ${notDeleted("g")})`;
   return sql`WITH RECURSIVE ancestors AS (
       ${productCategorySpendingAncestorsSql(
         source ? undefined : categoryId,

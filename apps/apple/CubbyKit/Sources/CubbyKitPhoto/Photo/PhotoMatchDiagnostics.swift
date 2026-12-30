@@ -199,28 +199,11 @@ public struct PhotoMatchDiagnosticReport: Codable, Sendable {
 }
 
 public enum PhotoMatchDiagnostics {
-    /// Includes candidate entries plus direct entries owned by `expectedOwnerShortcode`, even when
-    /// all four comparisons reject them. This exposes owner-filtering mistakes without widening
-    /// production matching.
-    public static func report(
-        initial: PhotoMatchDiagnosticReport.InitialSnapshot,
-        inputs: PhotoMatchDiagnosticReport.Inputs,
-        cacheRead: PhotoMatchDiagnosticReport.CacheRead = .init(status: .notAttempted),
-        candidates: [DedupCandidate] = [],
-        loadedServerEntries: [ImageHashEntry] = [],
-        freshServerIndex: PhotoMatchDiagnosticReport.ServerIndexRead = .init(status: .notAttempted),
-        expectedOwnerShortcode: String? = nil,
-        issues: [PhotoMatchDiagnosticReport.Issue] = []
-    ) -> PhotoMatchDiagnosticReport {
-        evaluate(
-            .init(
-                initial: initial, inputs: inputs, cacheRead: cacheRead, candidates: candidates,
-                loadedServerEntries: loadedServerEntries, freshServerIndex: freshServerIndex,
-                expectedOwnerShortcode: expectedOwnerShortcode, issues: issues))
-    }
-
-    /// Recomputes only derived matching evidence. All caller-captured metadata and partial
-    /// failures are copied unchanged, making it safe to invoke after any diagnostic stage.
+    /// Recomputes only derived matching evidence. Includes candidate entries plus direct entries
+    /// owned by `expectedOwnerShortcode`, even when all four comparisons reject them, exposing
+    /// owner-filtering mistakes without widening production matching. All caller-captured metadata
+    /// and partial failures are copied unchanged, making it safe to invoke after any diagnostic
+    /// stage.
     public static func evaluate(
         _ report: PhotoMatchDiagnosticReport
     ) -> PhotoMatchDiagnosticReport {
@@ -243,75 +226,74 @@ public enum PhotoMatchDiagnostics {
             if $0.0 != $1.0 { return $0.0 == .loaded }
             return $0.1.id.rawValue < $1.1.id.rawValue
         }
+        let registeredQuery = report.initial.registeredQuery
+        let registeredSource = registeredQuery?.sourceFingerprint
         let evaluations: [PhotoMatchDiagnosticReport.EntryEvaluation] = selected.map { indexSource, entry in
             let entryRatio = HashIndex.ratio(width: entry.width, height: entry.height)
             func evaluate(
-                _ input: PhotoMatchDiagnosticReport.HashInput, against target: PerceptualHash64?,
-                rightRatio: Double?, leftRatio: Double? = nil
-            )
-                -> PhotoMatchDiagnosticReport.PairEvaluation?
-            {
-                guard let hash = input.actualHash, let target else { return nil }
+                _ hash: PerceptualHash64?, leftRatio: Double?,
+                against target: PerceptualHash64?, rightRatio: Double?
+            ) -> PhotoMatchDiagnosticReport.PairEvaluation? {
+                guard let hash, let target else { return nil }
                 let distance = hash.distance(to: target)
                 return .init(
                     distance: distance,
                     verdict: PhotoMatchVerdict.evaluate(
-                        distance: distance, leftAspectRatio: leftRatio ?? input.productionAspectRatio,
-                        rightAspectRatio: rightRatio))
+                        distance: distance, leftAspectRatio: leftRatio, rightAspectRatio: rightRatio))
             }
             return .init(
                 indexSource: indexSource,
                 entry: entry,
-                selectedBecauseCandidate: candidateIDs.contains(entry.id),
+                selectedBecauseCandidate: candidateIDs.contains(entry.id)
+                    || freshCandidateIDs.contains(entry.id),
                 selectedBecauseExpectedOwner: ownerIDs.contains(entry.id),
-                registeredQueryToContent: report.initial.registeredQuery.flatMap {
-                    let input = PhotoMatchDiagnosticReport.HashInput(
-                        actualHash: $0.perceptualHash, width: nil, height: nil)
-                    return evaluate(
-                        input, against: entry.perceptualHash, rightRatio: entryRatio,
-                        leftRatio: $0.aspectRatio)
+                registeredQueryToContent: registeredQuery.flatMap {
+                    evaluate(
+                        $0.perceptualHash, leftRatio: $0.aspectRatio,
+                        against: entry.perceptualHash, rightRatio: entryRatio)
                 },
-                registeredSourceToContent: report.initial.registeredQuery?.sourceFingerprint.flatMap {
-                    let input = PhotoMatchDiagnosticReport.HashInput(
-                        actualHash: $0.hash, width: nil, height: nil,
-                        originalWidth: nil, originalHeight: nil)
-                    return evaluate(
-                        input, against: entry.perceptualHash, rightRatio: entryRatio,
-                        leftRatio: $0.aspectRatio)
+                registeredSourceToContent: registeredSource.flatMap {
+                    evaluate(
+                        $0.hash, leftRatio: $0.aspectRatio,
+                        against: entry.perceptualHash, rightRatio: entryRatio)
                 },
-                registeredSourceToSource: report.initial.registeredQuery?.sourceFingerprint.flatMap {
-                    let input = PhotoMatchDiagnosticReport.HashInput(
-                        actualHash: $0.hash, width: nil, height: nil)
-                    return evaluate(
-                        input, against: entry.sourceFingerprint?.hash,
-                        rightRatio: entry.sourceFingerprint?.aspectRatio, leftRatio: $0.aspectRatio)
+                registeredSourceToSource: registeredSource.flatMap {
+                    evaluate(
+                        $0.hash, leftRatio: $0.aspectRatio,
+                        against: entry.sourceFingerprint?.hash,
+                        rightRatio: entry.sourceFingerprint?.aspectRatio)
                 },
-                registeredQueryToSource: report.initial.registeredQuery.flatMap {
-                    let input = PhotoMatchDiagnosticReport.HashInput(
-                        actualHash: $0.perceptualHash, width: nil, height: nil)
-                    return evaluate(
-                        input, against: entry.sourceFingerprint?.hash,
-                        rightRatio: entry.sourceFingerprint?.aspectRatio, leftRatio: $0.aspectRatio)
+                registeredQueryToSource: registeredQuery.flatMap {
+                    evaluate(
+                        $0.perceptualHash, leftRatio: $0.aspectRatio,
+                        against: entry.sourceFingerprint?.hash,
+                        rightRatio: entry.sourceFingerprint?.aspectRatio)
                 },
                 thumbnailToContent: evaluate(
-                    report.inputs.thumbnail,
+                    report.inputs.thumbnail.actualHash,
+                    leftRatio: report.inputs.thumbnail.productionAspectRatio,
                     against: entry.perceptualHash, rightRatio: entryRatio),
                 materializedToContent: evaluate(
-                    report.inputs.materialized,
+                    report.inputs.materialized.actualHash,
+                    leftRatio: report.inputs.materialized.productionAspectRatio,
                     against: entry.perceptualHash, rightRatio: entryRatio),
                 materializedToSource: entry.sourceFingerprint.flatMap { source in
-                    evaluate(report.inputs.materialized, against: source.hash, rightRatio: source.aspectRatio)
+                    evaluate(
+                        report.inputs.materialized.actualHash,
+                        leftRatio: report.inputs.materialized.productionAspectRatio,
+                        against: source.hash, rightRatio: source.aspectRatio)
                 },
                 thumbnailToSource: entry.sourceFingerprint.flatMap { source in
-                    evaluate(report.inputs.thumbnail, against: source.hash, rightRatio: source.aspectRatio)
+                    evaluate(
+                        report.inputs.thumbnail.actualHash,
+                        leftRatio: report.inputs.thumbnail.productionAspectRatio,
+                        against: source.hash, rightRatio: source.aspectRatio)
                 })
         }
         var evaluated = report
         evaluated.entries = evaluations
-        if let thumbnail = report.inputs.thumbnail.actualHash,
-            let materialized = report.inputs.materialized.actualHash
-        {
-            evaluated.thumbnailToMaterializedDistance = thumbnail.distance(to: materialized)
+        evaluated.thumbnailToMaterializedDistance = report.inputs.thumbnail.actualHash.flatMap { thumbnail in
+            report.inputs.materialized.actualHash.map { thumbnail.distance(to: $0) }
         }
         evaluated.cachedToThumbnailDistance = report.inputs.thumbnail.actualHash.flatMap { hash in
             report.cacheRead.perceptualHash.map { $0.distance(to: hash) }
@@ -326,7 +308,7 @@ public enum PhotoMatchDiagnostics {
         entries: [ImageHashEntry], thumbnail: PhotoMatchDiagnosticReport.HashInput,
         materialized: PhotoMatchDiagnosticReport.HashInput
     ) -> Set<ImageCode> {
-        guard let index = try? HashIndex(entries: entries) else { return [] }
+        let index = HashIndex(entries: entries)
         return Set(
             [thumbnail, materialized].flatMap { input -> [ImageCode] in
                 guard let hash = input.actualHash else { return [] }

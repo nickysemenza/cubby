@@ -173,24 +173,21 @@ export function relationshipQueryTargets(
         decisionChannel.enum.assignment,
       );
       return sql`WITH target_refs AS MATERIALIZED (
-          SELECT id::text AS ref FROM "Entity"
-          WHERE kind = ${accountKind}
-            AND (id = ${sourceId} OR "mergedIntoId" = ${sourceId})
-          UNION
-          SELECT shortcode AS ref FROM "Entity"
-          WHERE kind = ${accountKind}
-            AND (id = ${sourceId} OR "mergedIntoId" = ${sourceId})
+          SELECT DISTINCT v.ref
+          FROM "Entity" e
+          CROSS JOIN LATERAL (VALUES (e.id::text), (e.shortcode)) AS v(ref)
+          WHERE e.kind = ${accountKind}
+            AND (e.id = ${sourceId} OR e."mergedIntoId" = ${sourceId})
         ),
         latest_account_decisions AS MATERIALIZED (
-          SELECT DISTINCT ON (d.subject)
-            substring(d.subject FROM 6)::uuid AS "eventId",
+          SELECT
+            d."subjectKey"::uuid AS "eventId",
             d.value #>> '{}' AS val
-          FROM "Decision" d
-          WHERE d.subject LIKE 'bank:%'
+          FROM "DecisionCurrentState" d
+          WHERE d."subjectType" = ${"bank"}
             AND d.channel = ${assignmentChannel}
             AND d.slot = 'accountId'
-            AND pg_input_is_valid(substring(d.subject FROM 6), ${"uuid"})
-          ORDER BY d.subject, d.at DESC, d.id DESC
+            AND pg_input_is_valid(d."subjectKey", ${"uuid"})
         ),
         matching_occurrences AS (
           SELECT o.id
@@ -214,13 +211,11 @@ export function relationshipQueryTargets(
           : "supersededByRowId",
     );
     const target = sql.identifier(
-      outgoing
-        ? query.kind === "sourceObservationAccount"
-          ? "FinancialAccount"
-          : query.kind === "sourceObservationWithdrawal"
-            ? "TransactionImport"
-            : "SourceTransactionRecord"
-        : "SourceTransactionRecord",
+      query.kind === "sourceObservationAccount"
+        ? "FinancialAccount"
+        : query.kind === "sourceObservationWithdrawal"
+          ? "TransactionImport"
+          : "SourceTransactionRecord",
     );
     const observations = outgoing
       ? sourceObservationFactsForRecords(sql`SELECT ${sourceId}`)

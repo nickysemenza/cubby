@@ -122,9 +122,25 @@ const addBackFilters = ({ views, gaps }: DeriveState) => {
       const target = views.get(relation.target);
       if (column === null || target === undefined) continue;
       const descriptors = target.filters.descriptors;
-      if (descriptors.some(({ brandRef }) => brandRef?.entity === owner.key))
+      const stored = target.model?.storage.find(
+        (entry) => entry.key === column,
+      );
+      const forColumn = descriptors.filter(
+        (descriptor) =>
+          descriptor.columnId === column ||
+          descriptor.field === column ||
+          (typeof descriptor.stored === "object" &&
+            descriptor.stored !== null &&
+            descriptor.stored.columns?.includes(column) === true),
+      );
+      if (
+        forColumn.some(
+          ({ kind, brandRef }) =>
+            kind === "idMulti" && brandRef?.entity === owner.key,
+        )
+      )
         continue;
-      if (descriptors.some(({ columnId }) => columnId === column)) {
+      if (forColumn.some(({ columnId }) => columnId === column)) {
         gaps.push(
           `${relation.target}.filters.${column} scopes ${owner.key}.${relation.key} but declares no brandRef ${owner.key}.`,
         );
@@ -132,9 +148,6 @@ const addBackFilters = ({ views, gaps }: DeriveState) => {
       }
       // Without a stored FK there is nothing to derive; the section pass
       // reports the gap if a table would need this filter.
-      const stored = target.model?.storage.find(
-        (entry) => entry.key === column,
-      );
       const field = target.model?.fields.find((entry) => entry.key === column);
       if (
         !stored ||
@@ -219,21 +232,28 @@ const backFilter = (
   );
   const { provenance } = relation;
   // A derived relation names the filter that answers it (ADR 0011).
-  const named =
-    provenance.kind === "derived"
-      ? candidates.find(({ columnId }) => columnId === provenance.filter)
-      : undefined;
-  if (named !== undefined) return { descriptor: named.columnId };
-  if (candidates.length === 1 && target.key !== entity.key)
+  if (provenance.kind === "derived") {
+    const named = candidates.find(
+      ({ columnId }) => columnId === provenance.filter,
+    );
+    return named
+      ? { descriptor: named.columnId }
+      : {
+          gap: `${entity.key}.relations[${relation.key}] requires unused ${target.key} id filter ${provenance.filter} branded to ${entity.key}.`,
+        };
+  }
+  const column = singleEdgeColumn(relation, "incoming");
+  if (column !== null) {
+    const byColumn = candidates.filter(
+      (descriptor) =>
+        descriptor.columnId === column ||
+        descriptor.field === column ||
+        descriptor.stored?.columns.includes(column) === true,
+    );
+    if (byColumn.length === 1) return { descriptor: byColumn[0]!.columnId };
+  } else if (candidates.length === 1 && target.key !== entity.key) {
     return { descriptor: candidates[0]!.columnId };
-  const column = singleEdgeColumn(relation, "incoming") ?? undefined;
-  const byColumn = candidates.filter(
-    (descriptor) =>
-      descriptor.columnId === column ||
-      descriptor.field === column ||
-      descriptor.stored?.columns.includes(column ?? "") === true,
-  );
-  if (byColumn.length === 1) return { descriptor: byColumn[0]!.columnId };
+  }
   const found =
     candidates.length === 0
       ? "no id filter on it references"

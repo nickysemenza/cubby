@@ -12,6 +12,17 @@ import {
 
 // Failure modes: concurrent token rotation, losing the replacement on restart,
 // absent permission, stale model selection, and accidentally returning tokens.
+function memoryStore(initial: Iterable<[string, StoredPlanValue]> = []) {
+  const records = new Map<string, StoredPlanValue>(initial);
+  const store: CredentialStore = {
+    get: async (key) => records.get(key),
+    put: async (key, value) => {
+      records.set(key, value);
+    },
+  };
+  return { records, store };
+}
+
 describe("ChatGPT credential ownership", () => {
   // A temporary catalog failure must not orphan a newly authorized renewable session.
   it("retains a verified first registration when the catalog probe fails", async () => {
@@ -33,13 +44,13 @@ describe("ChatGPT credential ownership", () => {
       .setExpirationTime("5m")
       .sign(privateKey);
     vi.stubGlobal("fetch", async () => Response.json({ keys: [key] }));
-    const records = new Map<string, StoredPlanValue>();
-    const store: CredentialStore = {
-      get: async (key) => records.get(key),
-      put: async (key, value) => {
-        records.set(key, value);
-      },
-      delete: async (key) => records.delete(key),
+    const { records, store } = memoryStore();
+    const authInput = {
+      code: "example-code",
+      clientId: "oaiapp_example",
+      verifier: "v".repeat(43),
+      nonce: "example-nonce-value",
+      redirectUri: "http://127.0.0.1:12345/auth/callback",
     };
     let catalogFails = true;
     const session = new ChatGptSession(store, async (url) => {
@@ -57,15 +68,9 @@ describe("ChatGPT credential ownership", () => {
         : Response.json({ models: [] });
     });
     try {
-      await expect(
-        session.connect({
-          code: "example-code",
-          clientId: "oaiapp_example",
-          verifier: "v".repeat(43),
-          nonce: "example-nonce-value",
-          redirectUri: "http://127.0.0.1:12345/auth/callback",
-        }),
-      ).rejects.toThrow("temporary catalog failure");
+      await expect(session.connect(authInput)).rejects.toThrow(
+        "temporary catalog failure",
+      );
       expect(records.get("connection")).toMatchObject({
         clientId: "oaiapp_example",
         subject: "example-subject",
@@ -102,15 +107,11 @@ describe("ChatGPT credential ownership", () => {
         connected: false,
         issue: "Example unconfirmed revocation warning",
       });
-      expect(
-        await session.connect({
-          code: "example-code",
-          clientId: "oaiapp_example",
-          verifier: "v".repeat(43),
-          nonce: "example-nonce-value",
-          redirectUri: "http://127.0.0.1:12345/auth/callback",
-        }),
-      ).toMatchObject({ connected: true, welcomeDismissed: true, issue: null });
+      expect(await session.connect(authInput)).toMatchObject({
+        connected: true,
+        welcomeDismissed: true,
+        issue: null,
+      });
       expect((await session.authorizationHost()).permissionRecovery).toBe(
         false,
       );
@@ -119,15 +120,9 @@ describe("ChatGPT credential ownership", () => {
         clientId: null,
         subject: "another-example-subject",
       });
-      await expect(
-        session.connect({
-          code: "example-code",
-          clientId: "oaiapp_example",
-          verifier: "v".repeat(43),
-          nonce: "example-nonce-value",
-          redirectUri: "http://127.0.0.1:12345/auth/callback",
-        }),
-      ).rejects.toThrow("originally registered");
+      await expect(session.connect(authInput)).rejects.toThrow(
+        "originally registered",
+      );
 
       // Disconnecting an empty member session writes a local tombstone that
       // still allows connecting a personal account afterward.
@@ -138,38 +133,30 @@ describe("ChatGPT credential ownership", () => {
         clientId: null,
         subject: "",
       });
-      expect(
-        await session.connect({
-          code: "example-code",
-          clientId: "oaiapp_example",
-          verifier: "v".repeat(43),
-          nonce: "example-nonce-value",
-          redirectUri: "http://127.0.0.1:12345/auth/callback",
-        }),
-      ).toMatchObject({ connected: true, email: "user@example.com" });
+      expect(await session.connect(authInput)).toMatchObject({
+        connected: true,
+        email: "user@example.com",
+      });
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
   it("refreshes once for concurrent requests and persists the rotated session", async () => {
-    const records = new Map<string, StoredPlanValue>();
-    const store: CredentialStore = {
-      get: async (key) => records.get(key),
-      put: async (key, value) => {
-        records.set(key, value);
-      },
-      delete: async (key) => records.delete(key),
-    };
-    records.set("connection", {
-      connected: true,
-      clientId: "oaiapp_example",
-      subject: "example-subject",
-      email: "user@example.com",
-      accessToken: "expired-example",
-      refreshToken: "refresh-example",
-      expiresAt: 0,
-    });
+    const { records, store } = memoryStore([
+      [
+        "connection",
+        {
+          connected: true,
+          clientId: "oaiapp_example",
+          subject: "example-subject",
+          email: "user@example.com",
+          accessToken: "expired-example",
+          refreshToken: "refresh-example",
+          expiresAt: 0,
+        },
+      ],
+    ]);
     const refreshed = Promise.withResolvers<Response>();
     const upstream = vi.fn<typeof fetch>((input) => {
       if (String(input).includes("oauth/token")) return refreshed.promise;
@@ -232,13 +219,20 @@ describe("ChatGPT credential ownership", () => {
       expiresAt: 0,
     };
     const put = vi.fn();
-    const session = new ChatGptSession(
-      { get: async () => record, put, delete: vi.fn() },
+    const upstream = vi.fn<typeof fetch>(
       async () =>
         new Response('{"error":"temporarily_unavailable"}', { status: 503 }),
     );
+    const session = new ChatGptSession(
+      { get: async () => record, put },
+      upstream,
+    );
     await expect(session.infer({ input: [] }, FAST_MODEL)).rejects.toThrow(
       "temporarily_unavailable",
+    );
+    expect(upstream).toHaveBeenCalledExactlyOnceWith(
+      "https://auth.openai.com/api/accounts/oauth/token",
+      expect.objectContaining({ method: "POST" }),
     );
     expect(put).not.toHaveBeenCalled();
   });
@@ -265,7 +259,7 @@ describe("ChatGPT credential ownership", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const session = new ChatGptSession(
-        { get: async () => record, put: vi.fn(), delete: vi.fn() },
+        { get: async () => record, put: vi.fn() },
         async () => new Response(refusal, { status: 400 }),
       );
       const response = await session.infer({ input: [] }, QUALITY_MODEL);
@@ -311,7 +305,7 @@ describe("ChatGPT credential ownership", () => {
     const harness = (answers: Response[]) => {
       const sent: Array<Array<{ type?: string; output?: unknown }>> = [];
       const session = new ChatGptSession(
-        { get: async () => record, put: vi.fn(), delete: vi.fn() },
+        { get: async () => record, put: vi.fn() },
         async (_url, init) => {
           sent.push(JSON.parse(String(init?.body)).input);
           return answers.shift() ?? new Response("{}", { status: 200 });
@@ -402,7 +396,6 @@ describe("ChatGPT credential ownership", () => {
         put: async (_key, value) => {
           saved = value;
         },
-        delete: async () => false,
       },
       async () => new Response('{"error":"invalid_grant"}', { status: 400 }),
     );
@@ -434,29 +427,44 @@ describe("ChatGPT credential ownership", () => {
       refreshToken: "refresh",
       expiresAt: 0,
     };
+    const upstream = vi.fn<typeof fetch>(async (input) =>
+      String(input).includes("openid-configuration")
+        ? Response.json({
+            revocation_endpoint: "https://auth.openai.com/revoke",
+          })
+        : new Response(null, { status: 200 }),
+    );
     const session = new ChatGptSession(
       {
         get: async (key) => (key === "connection" ? saved : "urn:uuid:example"),
         put: async (_key, value) => {
           saved = value;
         },
-        delete: async () => {
-          saved = undefined;
-          return true;
-        },
       },
-      async (input) =>
-        String(input).includes("openid-configuration")
-          ? Response.json({
-              revocation_endpoint: "https://auth.openai.com/revoke",
-            })
-          : new Response(null, { status: 200 }),
+      upstream,
     );
     await session.disconnect();
     expect(await session.authorizationHost()).toMatchObject({
       clientId: "oaiapp_example",
     });
     expect(await session.status()).toMatchObject({ connected: false });
-    expect(saved).toMatchObject({ accessToken: null, refreshToken: null });
+    expect(upstream).toHaveBeenCalledTimes(2);
+    expect(upstream).toHaveBeenNthCalledWith(
+      2,
+      "https://auth.openai.com/revoke",
+      expect.objectContaining({
+        method: "POST",
+        body: new URLSearchParams({
+          token: "refresh",
+          token_type_hint: "refresh_token",
+          client_id: "oaiapp_example",
+        }),
+      }),
+    );
+    expect(saved).toMatchObject({
+      accessToken: null,
+      refreshToken: null,
+      issue: null,
+    });
   });
 });

@@ -44,8 +44,6 @@ interface TraversalHop {
   relation?: string;
   alias: string;
   fromAlias: string;
-  fromColumn: string;
-  toColumn: string;
   softDelete: boolean;
   condition: SQL;
 }
@@ -87,12 +85,25 @@ const entityTable = (entity: Entity): string => {
 };
 
 /**
- * Build the canonical entity edges first, then add FK facts for owned
- * intermediate tables such as RecipeSection. Those rows are intentionally not
- * entities and therefore cannot appear as targets in INCOMING_EDGES, but a
- * manifest path may legitimately pass through them.
+ * One schema table's column names and its foreign-key columns by the table
+ * they reference: what a row set's `where` and terminal resolve against.
  */
-const edgeIndex = (): ReadonlyMap<string, EdgeSpec> => {
+interface TableFacts {
+  readonly columns: ReadonlySet<string>;
+  readonly references: ReadonlyMap<string, readonly string[]>;
+}
+
+/**
+ * Build the canonical entity edges first, then inspect each schema table once
+ * to record table facts and FK edges for owned intermediate tables such as
+ * RecipeSection. Those rows are intentionally not entities and therefore cannot
+ * appear as targets in INCOMING_EDGES, but a manifest path may legitimately
+ * pass through them.
+ */
+const buildSchemaMetadata = (): {
+  readonly edges: ReadonlyMap<string, EdgeSpec>;
+  readonly tables: ReadonlyMap<string, TableFacts>;
+} => {
   const specs = new Map<string, EdgeSpec>();
   for (const target of allEntities) {
     const edges = INCOMING_EDGES[target];
@@ -123,11 +134,20 @@ const edgeIndex = (): ReadonlyMap<string, EdgeSpec> => {
   type SchemaTable = Extract<SchemaExport, PgTable>;
   const isSchemaTable = (value: SchemaExport): value is SchemaTable =>
     is(value, PgTable);
+  const tables = new Map<string, TableFacts>();
   for (const table of Object.values(schema).filter(isSchemaTable)) {
     const config = getTableConfig(table);
+    const references = new Map<string, string[]>();
+    const sourceSoftDeletable = config.columns.some(
+      (candidate) => candidate.name === "deletedAt",
+    );
     for (const foreignKey of config.foreignKeys) {
       const reference = foreignKey.reference();
       const targetTable = getTableConfig(reference.foreignTable).name;
+      references.set(targetTable, [
+        ...(references.get(targetTable) ?? []),
+        ...reference.columns.map((column) => column.name),
+      ]);
       for (const column of reference.columns) {
         const edgeKey = `${config.name}.${column.name}`;
         if (specs.has(edgeKey)) continue;
@@ -136,52 +156,19 @@ const edgeIndex = (): ReadonlyMap<string, EdgeSpec> => {
           sourceTable: config.name,
           sourceColumn: column.name,
           targetTables: [targetTable],
-          sourceSoftDeletable: config.columns.some(
-            (candidate) => candidate.name === "deletedAt",
-          ),
+          sourceSoftDeletable,
         });
       }
     }
+    tables.set(config.name, {
+      columns: new Set(config.columns.map((column) => column.name)),
+      references,
+    });
   }
-  return specs;
+  return { edges: specs, tables };
 };
 
-const EDGES = edgeIndex();
-
-/**
- * One schema table's column names and its foreign-key columns by the table
- * they reference: what a row set's `where` and terminal resolve against.
- */
-interface TableFacts {
-  readonly columns: ReadonlySet<string>;
-  readonly references: ReadonlyMap<string, readonly string[]>;
-}
-
-const TABLES: ReadonlyMap<string, TableFacts> = new Map(
-  Object.values(schema)
-    .filter((value): value is Extract<typeof value, PgTable> =>
-      is(value, PgTable),
-    )
-    .map((table) => {
-      const config = getTableConfig(table);
-      const references = new Map<string, string[]>();
-      for (const foreignKey of config.foreignKeys) {
-        const reference = foreignKey.reference();
-        const target = getTableConfig(reference.foreignTable).name;
-        references.set(target, [
-          ...(references.get(target) ?? []),
-          ...reference.columns.map((column) => column.name),
-        ]);
-      }
-      return [
-        config.name,
-        {
-          columns: new Set(config.columns.map((column) => column.name)),
-          references,
-        },
-      ];
-    }),
-);
+const { edges: EDGES, tables: TABLES } = buildSchemaMetadata();
 
 export const tableFacts = (name: string): TableFacts => {
   const facts = TABLES.get(name);
@@ -200,10 +187,13 @@ export const referenceColumn = (table: string, target: Entity): string => {
   return column;
 };
 
-const softDeleteForTable = (tableName: string): boolean => {
-  const entity = allEntities.find(
+const entityForTable = (tableName: string): Entity | undefined =>
+  allEntities.find(
     (candidate) => entityManifest[candidate].dbTable === tableName,
   );
+
+const softDeleteForTable = (tableName: string): boolean => {
+  const entity = entityForTable(tableName);
   return entity === undefined ? false : entityManifest[entity].softDelete;
 };
 
@@ -211,9 +201,7 @@ const softDeleteForTable = (tableName: string): boolean => {
 const inheritedEdge = (
   edge: EdgeSpec,
 ): { entity: Entity; field: string } | null => {
-  const entity = allEntities.find(
-    (candidate) => entityManifest[candidate].dbTable === edge.sourceTable,
-  );
+  const entity = entityForTable(edge.sourceTable);
   const field =
     entity === undefined
       ? null
@@ -443,10 +431,14 @@ export const compileTraversal = (
 
   for (const [index, step] of steps.entries()) {
     const candidateKey = `${step.direction}:${step.edge}`;
+    const alias =
+      index === steps.length - 1 && aliases?.leaf
+        ? aliases.leaf
+        : `${aliasPrefix}${index + 1}`;
+    const outgoing = step.direction === "outgoing";
     if (step.edge.startsWith("Relationship.")) {
       const key = step.edge.slice("Relationship.".length);
       const query = relationshipQueryDefinition(key);
-      const outgoing = step.direction === "outgoing";
       const expected = entityTable(
         entitySchema.parse(outgoing ? query.source : query.target),
       );
@@ -455,10 +447,6 @@ export const compileTraversal = (
       const nextTable = entityTable(
         entitySchema.parse(outgoing ? query.target : query.source),
       );
-      const alias =
-        index === steps.length - 1 && aliases?.leaf
-          ? aliases.leaf
-          : `${aliasPrefix}${index + 1}`;
       const candidateRows = relationshipQueryTargets(
         key,
         sql.raw(currentAlias),
@@ -469,8 +457,6 @@ export const compileTraversal = (
         candidate: { key: candidateKey, rows: candidateRows },
         alias,
         fromAlias: currentAlias,
-        fromColumn: "id",
-        toColumn: "id",
         softDelete: !query.history && softDeleteForTable(nextTable),
         // Keep the predicate for scalar consumers that select the first hop directly.
         condition: sql`EXISTS (
@@ -484,11 +470,6 @@ export const compileTraversal = (
     }
     const edge = EDGES.get(step.edge);
     if (!edge) throw new Error(`Unknown relatedness edge ${step.edge}`);
-    const alias =
-      index === steps.length - 1 && aliases?.leaf
-        ? aliases.leaf
-        : `${aliasPrefix}${index + 1}`;
-    const outgoing = step.direction === "outgoing";
     const expected = outgoing ? [edge.sourceTable] : edge.targetTables;
     if (!expected.includes(currentTable)) {
       throw new Error(
@@ -553,8 +534,6 @@ export const compileTraversal = (
         relation: relation.name,
         alias,
         fromAlias: currentAlias,
-        fromColumn: "id",
-        toColumn: edge.sourceColumn,
         softDelete: edge.sourceSoftDeletable,
         condition: sql`${sql.raw(`${alias}."effectiveValue"`)} = ${sql.raw(`${currentAlias}."id"`)}`,
       });
@@ -572,8 +551,6 @@ export const compileTraversal = (
         : undefined,
       alias,
       fromAlias: currentAlias,
-      fromColumn: outgoing ? edge.sourceColumn : "id",
-      toColumn: outgoing ? "id" : edge.sourceColumn,
       softDelete: outgoing
         ? softDeleteForTable(nextTable)
         : edge.sourceSoftDeletable,

@@ -1,9 +1,4 @@
-import {
-  shoppingListContribution,
-  shoppingListDecisionNode,
-  shoppingListItem,
-  shoppingListOut,
-} from "@cubby/schemas/meal";
+import { shoppingListOut } from "@cubby/schemas/meal";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -26,7 +21,7 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
     to: "2026-06-15",
     meals: [{ id: MEL_1, displayName: "Synthetic dinner", date: "2026-06-15" }],
     items: [
-      shoppingListItem.parse({
+      {
         ingredientId: ING_NOODLES,
         name: "Synthetic rice noodles",
         categoryName: null,
@@ -44,7 +39,7 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
         quantityIssues: [],
         membership: "buy",
         perMeal: [
-          shoppingListContribution.parse({
+          {
             mealId: MEL_1,
             mealName: "Synthetic dinner",
             date: "2026-06-15",
@@ -56,13 +51,13 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
             amount: { value: 200, unit: "g" },
             lineIndex: 0,
             via: [],
-          }),
+          },
         ],
-      }),
+      },
       ...(stockOnHand
         ? []
         : [
-            shoppingListItem.parse({
+            {
               ingredientId: ING_CHICKEN,
               name: "Synthetic broth bones",
               categoryName: null,
@@ -80,7 +75,7 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
               quantityIssues: [],
               membership: "covered",
               perMeal: [
-                shoppingListContribution.parse({
+                {
                   mealId: MEL_1,
                   mealName: "Synthetic dinner",
                   date: "2026-06-15",
@@ -92,9 +87,9 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
                   amount: { value: 500, unit: "g" },
                   lineIndex: 0,
                   via: [{ recipeId: RCP_STOCK, name: "Synthetic stock" }],
-                }),
+                },
               ],
-            }),
+            },
           ]),
     ],
     estimatedTotal: 2.5,
@@ -102,7 +97,7 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
     pricedItems: 1,
     unexpanded: [],
     decisionNodes: [
-      shoppingListDecisionNode.parse({
+      {
         mealId: MEL_1,
         mealName: "Synthetic dinner",
         date: "2026-06-15",
@@ -133,7 +128,7 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
         currentDecisions: stockOnHand
           ? { "line-stock": { subRecipeMode: "on_hand" } }
           : {},
-      }),
+      },
     ],
     omittedMeals: [],
   });
@@ -196,36 +191,84 @@ describe("meal-tree-model", () => {
     expect(sub.subRows).toHaveLength(0);
   });
 
+  it.each([true, false])(
+    "attributes repeated subrecipes safely with occurrence path present: %s",
+    (withPath) => {
+      const fixture = syntheticShopping();
+      const [stock] = fixture.decisionNodes;
+      const [noodles, bones] = fixture.items;
+      const shopping = shoppingListOut.parse({
+        ...fixture,
+        decisionNodes: [
+          { ...stock, subRecipeMode: "on_hand" },
+          { ...stock, lineId: "line-stock-2", linePath: "line-stock-2" },
+        ],
+        items: [
+          noodles,
+          {
+            ...bones,
+            haveValue: 0,
+            shortfall: 500,
+            status: "missing",
+            estimatedCost: 4,
+            checkoutCost: 6,
+            covered: false,
+            membership: "buy",
+            perMeal: bones!.perMeal.map((line) => ({
+              ...line,
+              linePath: withPath ? "line-stock-2/line-bones" : undefined,
+            })),
+          },
+        ],
+      });
+
+      const [meal] = buildShoppingByMealTree({
+        data: shopping,
+        excluded: new Set(),
+        checked: new Set(),
+      });
+      const recipe = meal?.subRows[0];
+      const branches = recipe?.subRows.filter(
+        (row) => row.kind === "subrecipe",
+      );
+      const onHand = branches?.find((row) => row.isOnHand);
+      const expanded = branches?.find(
+        (row) => row.decisionNode?.linePath === "line-stock-2",
+      );
+      expect(onHand).toMatchObject({ subRows: [], usedCost: null });
+      expect(expanded).toMatchObject(
+        withPath ? { usedCost: 4, checkoutCost: 6 } : { usedCost: null },
+      );
+      const carrying = branches?.find((row) => row.subRows.length > 0);
+      expect(carrying?.decisionNode?.linePath).toBe(
+        withPath ? "line-stock-2" : undefined,
+      );
+      expect(carrying?.subRows).toMatchObject([
+        { name: "Synthetic broth bones", contributionNeedValue: 500 },
+      ]);
+      expect(branches).toHaveLength(withPath ? 2 : 3);
+      expect(recipe).toMatchObject({ usedCost: 6.5, checkoutCost: 9.5 });
+    },
+  );
+
   it("renders a synthetic recipe_default decision node as an interactive decision row with the default amount", () => {
+    const base = syntheticShopping({ stockOnHand: true });
+    const stock = base.decisionNodes[0]!;
+    const primaryOption = stock.options[0]!;
     const shopping = shoppingListOut.parse({
-      ...syntheticShopping({ stockOnHand: true }),
+      ...base,
       decisionNodes: [
-        shoppingListDecisionNode.parse({
-          mealId: MEL_1,
-          mealName: "Synthetic dinner",
-          date: "2026-06-15",
-          mealRecipeId: MR_1,
-          recipeId: RCP_MAIN,
-          recipeName: "Synthetic soup",
-          linePath: "line-stock",
-          lineId: "line-stock",
-          via: [],
+        {
+          ...stock,
           name: "Store-bought stock",
-          optional: false,
-          excluded: false,
-          subRecipeId: RCP_STOCK,
           subRecipeMode: "expand",
           activeOptionIndex: null,
           decisionSource: "recipe_default",
           options: [
             {
-              optionIndex: 0,
-              kind: "recipe",
-              targetId: RCP_STOCK,
-              name: "Synthetic stock",
+              ...primaryOption,
               modifier: null,
-              amount: { value: 700, unit: "g" },
-              isRecipeDefault: false,
+              amount: { value: 450, unit: "g" },
             },
             {
               optionIndex: null,
@@ -238,7 +281,7 @@ describe("meal-tree-model", () => {
             },
           ],
           currentDecisions: {},
-        }),
+        },
       ],
     });
 

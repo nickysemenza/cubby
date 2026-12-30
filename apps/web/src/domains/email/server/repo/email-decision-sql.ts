@@ -62,11 +62,9 @@ const emailFinancialAssociationShape = pgTable("EmailFinancialAssociation", {
   transactionId: uuid("transactionId")
     .notNull()
     .$type<FinancialTransactionId>(),
-  reviewedAccountId: uuid("reviewedAccountId")
-    .notNull()
-    .$type<FinancialAccountId>(),
+  reviewedAccountId: uuid("reviewedAccountId").$type<FinancialAccountId>(),
   sourceAccountLabel: text("sourceAccountLabel").notNull(),
-  reviewReason: text("reviewReason").notNull(),
+  reviewReason: text("reviewReason"),
   decidedByUserId: text("decidedByUserId").notNull().$type<UserId>(),
   createdAt: timestamp("createdAt", { mode: "date" }).notNull(),
 });
@@ -89,8 +87,8 @@ const linkFields = (alias: string) =>
 /** One slot per original event and target. Decisions retain absorbed ids. */
 const emailLinkDecisionProjection = (subjects?: LinkSubjects) => sql`(
   WITH latest AS MATERIALIZED (
-    SELECT d."decisionId" AS id, d.subject, d.channel, d.slot, d.field, d.kind,
-      d.value, d.other, d."actorKind", d."actorId", d."proposalHash", d.at
+    SELECT d."decisionId" AS id, d.subject, d.channel, d.field, d.kind,
+      d.value, d."actorKind", d."actorId", d.at
     FROM "DecisionCurrentState" d
     WHERE d.channel=${"assignment"}
       AND ${linkFields("d")} AND d."subjectType" = ${sqlEnumConstant(entitySchema, entitySchema.enum.email)}
@@ -189,24 +187,20 @@ export const emailLinkDecisionsReadForDecision = (decisionId: SQL) =>
  * Every link whose event belongs to one original, from any Email subject, and
  * every link of the original's Emails; correlated per row.
  */
-const emailLinkDecisionsForOrderMailSql = (orderMailId: SQL) =>
-  emailLinkDecisionProjection({ orderMailId });
 export const emailLinkDecisionsReadForOrderMail = (orderMailId: SQL) =>
-  decisionsRead(emailLinkDecisionsForOrderMailSql(orderMailId));
+  decisionsRead(emailLinkDecisionProjection({ orderMailId }));
 
 /**
  * Every retained link receipt remains gradeable after its current slot changes.
  * A point read by decision id projects only that decision's Email for `active`.
  */
 const emailLinkDecisionHistoryProjection = (
-  decisionId?: SQL,
-  emailId?: SQL,
+  scope: { decisionId: SQL } | { emailId: SQL },
 ) => {
-  const liveLinks = decisionId
-    ? emailLinkDecisionsForDecisionSql(decisionId)
-    : emailId
-      ? emailLinkDecisionsForEmailSql(emailId)
-      : emailLinkDecisionsSql;
+  const liveLinks =
+    "decisionId" in scope
+      ? emailLinkDecisionsForDecisionSql(scope.decisionId)
+      : emailLinkDecisionsForEmailSql(scope.emailId);
   return sql`(
   SELECT d.id, (d.value->>'eventId')::uuid AS "eventId",
     coalesce(history_target."mergedIntoId",history_target.id,${decisionPurchaseId("d")}) AS "purchaseId", d.value->>${"decision"} AS decision,
@@ -222,26 +216,15 @@ const emailLinkDecisionHistoryProjection = (
   LEFT JOIN "Email" owner ON owner.id=CASE WHEN d.subject LIKE 'email:%' THEN substring(d.subject from 7)::uuid END AND ${notDeleted("owner")}
   WHERE d.channel=${"assignment"} AND d.kind=${"set"}
     AND d.field LIKE 'link:%' AND (d.subject LIKE 'email:%' OR d.subject LIKE 'mailOriginal:%')
-    ${decisionId ? sql`AND d.id=${decisionId}` : sql``}
-    ${emailId ? sql`AND d.subject='email:'||${emailId}` : sql``}
+    ${"decisionId" in scope ? sql`AND d.id=${scope.decisionId}` : sql`AND d.subject='email:'||${scope.emailId}`}
  )`;
 };
 /** One receipt by id, whichever subject retains it. */
 export const emailLinkDecisionHistoryReadForDecision = (decisionId: SQL) =>
-  new QueryBuilder()
-    .select(decisionProjectionColumns(emailLinkProjection))
-    .from(
-      sql`${emailLinkDecisionHistoryProjection(decisionId)} "EmailPurchaseDecision"`,
-    )
-    .as("EmailPurchaseDecision");
+  decisionsRead(emailLinkDecisionHistoryProjection({ decisionId }));
 /** Link receipts for one Email, including inactive/retracted choices. */
 export const emailLinkDecisionHistoryReadForEmail = (emailId: SQL) =>
-  new QueryBuilder()
-    .select(decisionProjectionColumns(emailLinkProjection))
-    .from(
-      sql`${emailLinkDecisionHistoryProjection(undefined, emailId)} "EmailPurchaseDecision"`,
-    )
-    .as("EmailPurchaseDecision");
+  decisionsRead(emailLinkDecisionHistoryProjection({ emailId }));
 const emailReviewProjection = (subjectScope?: SQL) => sql`(
   SELECT d.id, d.at AS "createdAt", r.*
   FROM "Decision" d CROSS JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(d.value)='object' THEN d.value ELSE '{}'::jsonb END) AS r(

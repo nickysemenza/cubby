@@ -67,7 +67,6 @@ export interface FieldSuggestionContextValue {
   /** The field's own current value, as `useEntitySuggestionsQuery` would see
    * it — what the always-visible mark compares a proposal against. */
   readonly currentValueFor: (field: string) => string | null;
-  readonly isAlternative: (field: string) => boolean;
   /** Records that `field`'s current value is this provider's own write, still
    * untouched — the next basis snapshot sends `null` for it instead of
    * parroting it back (see the module doc comment). */
@@ -215,10 +214,7 @@ export function FieldSuggestionProvider({
   }, [record]);
   const targets = useMemo(() => {
     const declared = suggestTargetsFor(queryClient, entity, fieldKeys);
-    // A `mode: "prune"` target proposes removing entries from a text-array
-    // field, not a value to auto-fill — its review UI needs PR 3's ChipsInput
-    // wiring, so a form-surface provider never requests it, even when the
-    // field itself is rendered (and so already present in `fieldKeys`).
+    // Prune proposals remove array entries and need their own review controls.
     const filtered = declared.targets.filter(
       (target) => target.mode !== "prune",
     );
@@ -292,9 +288,7 @@ export function FieldSuggestionProvider({
     const snapshot: FieldSuggestionSource["basis"] = {};
     if (staticBasis) Object.assign(snapshot, staticBasis);
     watchedKeys.forEach((key, index) => {
-      snapshot[key] = autoFilledRef.current.has(key)
-        ? null
-        : basisValueOf(watchedValues[index]);
+      snapshot[key] = basisValueOf(watchedValues[index]);
     });
     for (const field of autoFilledRef.current.keys()) {
       snapshot[field] = null;
@@ -537,41 +531,49 @@ export function FieldSuggestionProvider({
     [authoritativeResolutions, suggestedQuery.fields, alternativeQuery.fields],
   );
   const isFetching = suggestedQuery.isFetching || alternativeQuery.isFetching;
-  const settled = JSON.stringify(basis) === JSON.stringify(debouncedBasis);
 
   const applyFinanceCategory = financeApply.apply;
   const refetchSuggested = suggestedQuery.refetch;
   const refetchAlternatives = alternativeQuery.refetch;
+  const refreshSuggestions = useCallback(async () => {
+    if (disabled) return;
+    await Promise.all([
+      suggestedSource ? refetchSuggested() : undefined,
+      alternativeSource ? refetchAlternatives() : undefined,
+    ]);
+  }, [
+    disabled,
+    suggestedSource,
+    alternativeSource,
+    refetchSuggested,
+    refetchAlternatives,
+  ]);
   const value = useMemo<FieldSuggestionContextValue>(
     () => ({
-      requestSuggestions: async () => {
-        await Promise.all([refetchSuggested(), refetchAlternatives()]);
-      },
+      requestSuggestions: refreshSuggestions,
       questionKey: JSON.stringify([suggestedSource, alternativeSource]),
       entity,
       mode,
       entityId: persistedEntityId,
       editorScope: scopeKey ?? persistedEntityId,
-      suggestions: settled ? suggestions : {},
-      isFetching: isFetching || !settled,
+      suggestions: basisSettled ? suggestions : {},
+      isFetching: isFetching || !basisSettled,
       recordId:
         mode === "edit" ? savedRecordShortcode(entity, record) : undefined,
       savedResolutions: recordResolutions,
       resolutionFor: (field) => liveResolutions[field] ?? null,
       // A mark never claims "agrees"/"leaning" against a basis it wasn't
       // asked about — gated the same way `suggestions` is above.
-      outcomeFor: (field) => (settled ? (outcomes[field] ?? null) : null),
+      outcomeFor: (field) => (basisSettled ? (outcomes[field] ?? null) : null),
       currentValueFor: (field) => currentValuesByField[field] ?? null,
-      isAlternative: (field) => alternativeTargets.includes(field),
       markAutoFilled,
       clearAutoFilled,
       isAutoFilled,
       applyFinanceCategory: async (suggestion) => {
         try {
-          const saved = await applyFinanceCategory(suggestion);
-          return saved;
+          return await applyFinanceCategory(suggestion);
         } catch (error) {
-          await Promise.all([refetchSuggested(), refetchAlternatives()]);
+          await refreshSuggestions();
           throw error;
         }
       },
@@ -579,7 +581,7 @@ export function FieldSuggestionProvider({
     [
       suggestedSource,
       alternativeSource,
-      settled,
+      basisSettled,
       entity,
       mode,
       persistedEntityId,
@@ -591,13 +593,11 @@ export function FieldSuggestionProvider({
       liveResolutions,
       recordResolutions,
       record,
-      alternativeTargets,
       markAutoFilled,
       clearAutoFilled,
       isAutoFilled,
       applyFinanceCategory,
-      refetchSuggested,
-      refetchAlternatives,
+      refreshSuggestions,
     ],
   );
 
@@ -645,7 +645,7 @@ export function FieldSuggestionProvider({
           });
         clearAutoFilled(key);
       }
-      await Promise.all([refetchSuggested(), refetchAlternatives()]);
+      await refreshSuggestions();
     } catch (error) {
       setBatchFailure(error);
     }

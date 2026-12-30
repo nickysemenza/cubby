@@ -69,6 +69,7 @@ export async function classifyWithDecisionModel<Value extends string>(
     await runDecisionChoice({
       feature: args.feature,
       ...classificationPrompt(args),
+      images: args.images,
       usage: args.usage,
       port: args.port,
       decisionModel: args.decisionModel,

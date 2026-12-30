@@ -28,6 +28,29 @@ describe("CookbookBundleWorker", () => {
     expect(terminate).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects a valid image response for an open command", async () => {
+    const port = new EventTarget();
+    vi.stubGlobal("Worker", function Worker() {
+      return Object.assign(port, { postMessage: vi.fn(), terminate: vi.fn() });
+    });
+    const worker = new CookbookBundleWorker();
+    const request = worker.open(new File([], "fixture.cookbook"));
+    port.dispatchEvent(
+      new MessageEvent("message", {
+        data: { id: 1, bytes: new Uint8Array([1]) },
+      }),
+    );
+    await expect(request).rejects.toThrow("Expected cookbook bundle metadata");
+
+    const imageRequest = worker.readImage("fixture.jpg");
+    port.dispatchEvent(
+      new MessageEvent("message", {
+        data: { id: 2, bytes: new Uint8Array([2]) },
+      }),
+    );
+    await expect(imageRequest).resolves.toEqual(new Uint8Array([2]));
+  });
+
   it("fails pending requests if the worker response cannot be decoded", async () => {
     const port = new EventTarget();
     const terminate = vi.fn();

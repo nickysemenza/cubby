@@ -13,7 +13,6 @@ import {
   timestampField,
 } from "./field-policy";
 import {
-  attachedImageInputs,
   borrowedProductCoverInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
@@ -40,6 +39,31 @@ import { z } from "zod";
 import { plainDate } from "../base-entity";
 /** A parent's subtasks; subtasks have none of their own. */
 const SUBTASKS = { table: "Task", from: "parentTaskId", to: "id" } as const;
+const OPEN_TASK_STATUSES = taskStatusValues.filter(
+  (status) => status !== "done",
+);
+
+const inheritedFieldExplanationPaths = <F extends string>(field: F) => ({
+  projections: {
+    list: field,
+    detail: field,
+    summary: field,
+  },
+  sourceDependencies: [
+    {
+      path: `fields.${field}.result.decision.provenance.source`,
+      label: "Source",
+    },
+    {
+      path: `fields.${field}.current.assignment.value`,
+      label: "Stored override",
+    },
+    {
+      path: `fields.${field}.current.controls.reset.preview.result.decision.outcome.value`,
+      label: "Inherited value",
+    },
+  ],
+});
 
 const { definition, readSchemas } = defineEntityModel({
   key: "task",
@@ -97,7 +121,7 @@ const { definition, readSchemas } = defineEntityModel({
         code: "soft-delete-association",
         effect: "soft-delete",
         description:
-          "Image associations are soft-deleted with the task, and each file is\n      deleted too unless something else still references it.",
+          "Image associations are soft-deleted with the task. Each file is deleted when nothing else references it.",
       },
     }),
     fkEdge({
@@ -253,10 +277,7 @@ const { definition, readSchemas } = defineEntityModel({
           label: "My tasks",
           description: "Open tasks assigned to your linked member",
           filters: [
-            {
-              id: "status",
-              value: taskStatusValues.filter((status) => status !== "done"),
-            },
+            { id: "status", value: OPEN_TASK_STATUSES },
             { id: "assigneeId", value: [CURRENT_MEMBER_FILTER] },
           ],
           pin: { surface: "home", order: 2 },
@@ -266,10 +287,7 @@ const { definition, readSchemas } = defineEntityModel({
           label: "Unassigned",
           description: "Open tasks with no effective assignee",
           filters: [
-            {
-              id: "status",
-              value: taskStatusValues.filter((status) => status !== "done"),
-            },
+            { id: "status", value: OPEN_TASK_STATUSES },
             { id: "assigneeId", value: [FILTER_NONE] },
           ],
         },
@@ -278,10 +296,7 @@ const { definition, readSchemas } = defineEntityModel({
           label: "Inbox",
           description: "Open top-level tasks with no project",
           filters: [
-            {
-              id: "status",
-              value: taskStatusValues.filter((status) => status !== "done"),
-            },
+            { id: "status", value: OPEN_TASK_STATUSES },
             { id: "projectId", value: [FILTER_NONE] },
             { id: "parentTaskId", value: [FILTER_NONE] },
           ],
@@ -364,7 +379,10 @@ const { definition, readSchemas } = defineEntityModel({
           standard: "name",
           readFields: ["subtaskCount", "doneSubtaskCount"],
         },
-        validation: requiredVal(z.string().min(1)),
+        validation: {
+          ...requiredVal(z.string().trim().min(1)),
+          read: z.string().min(1),
+        },
       },
       {
         key: "status",
@@ -413,25 +431,7 @@ const { definition, readSchemas } = defineEntityModel({
           ruleId: "task.effective-assignee",
           description:
             "An explicit assignee or None wins; otherwise follow the parent task, then the effective project default.",
-          projections: {
-            list: "assigneeId",
-            detail: "assigneeId",
-            summary: "assigneeId",
-          },
-          sourceDependencies: [
-            {
-              path: "fields.assigneeId.result.decision.provenance.source",
-              label: "Source",
-            },
-            {
-              path: "fields.assigneeId.current.assignment.value",
-              label: "Stored override",
-            },
-            {
-              path: "fields.assigneeId.current.controls.reset.preview.result.decision.outcome.value",
-              label: "Inherited value",
-            },
-          ],
+          ...inheritedFieldExplanationPaths("assigneeId"),
         },
         validation: optionalVal(ledgerPartyShortcode.nullable()),
       },
@@ -466,25 +466,7 @@ const { definition, readSchemas } = defineEntityModel({
           ruleId: "task.effective-project",
           description:
             "An explicit project choice wins; otherwise the task follows its parent.",
-          projections: {
-            list: "projectId",
-            detail: "projectId",
-            summary: "projectId",
-          },
-          sourceDependencies: [
-            {
-              path: "fields.projectId.result.decision.provenance.source",
-              label: "Source",
-            },
-            {
-              path: "fields.projectId.current.assignment.value",
-              label: "Stored override",
-            },
-            {
-              path: "fields.projectId.current.controls.reset.preview.result.decision.outcome.value",
-              label: "Inherited value",
-            },
-          ],
+          ...inheritedFieldExplanationPaths("projectId"),
         },
         validation: defaultVal(projectShortcode.nullable(), null),
       },
@@ -523,25 +505,7 @@ const { definition, readSchemas } = defineEntityModel({
           ruleId: "task.effective-subject-product",
           description:
             "An explicit product choice wins; otherwise the task follows its parent.",
-          projections: {
-            list: "subjectProductId",
-            detail: "subjectProductId",
-            summary: "subjectProductId",
-          },
-          sourceDependencies: [
-            {
-              path: "fields.subjectProductId.result.decision.provenance.source",
-              label: "Source",
-            },
-            {
-              path: "fields.subjectProductId.current.assignment.value",
-              label: "Stored override",
-            },
-            {
-              path: "fields.subjectProductId.current.controls.reset.preview.result.decision.outcome.value",
-              label: "Inherited value",
-            },
-          ],
+          ...inheritedFieldExplanationPaths("subjectProductId"),
         },
         validation: defaultVal(productShortcode.nullable(), null),
       },
@@ -636,25 +600,7 @@ const { definition, readSchemas } = defineEntityModel({
           ruleId: "task.effective-trade",
           description:
             "A task trade override wins; otherwise the nearest ancestor task on the same effective project, then that project's default trade, supplies it.",
-          projections: {
-            list: "trade",
-            detail: "trade",
-            summary: "trade",
-          },
-          sourceDependencies: [
-            {
-              path: "fields.trade.result.decision.provenance.source",
-              label: "Source",
-            },
-            {
-              path: "fields.trade.current.assignment.value",
-              label: "Stored override",
-            },
-            {
-              path: "fields.trade.current.controls.reset.preview.result.decision.outcome.value",
-              label: "Inherited value",
-            },
-          ],
+          ...inheritedFieldExplanationPaths("trade"),
         },
         validation: defaultVal(tradeSchema.nullable(), null),
       },
@@ -712,7 +658,7 @@ const { definition, readSchemas } = defineEntityModel({
       projectId: { via: "project" },
       subjectProductId: { via: "subject" },
       assigneeId: { via: "assignee" },
-      // Trade and due date, inherited from the parent task.
+      // Trade can inherit from the parent task. Due dates come from the task itself.
       effectiveTrade: { type: "text" },
       effectiveDueDate: { type: "date" },
       completion: { type: "enum", options: ["open", "done"] },
@@ -1107,7 +1053,7 @@ const { definition, readSchemas } = defineEntityModel({
         lifecycleFilters: [
           {
             field: "status",
-            oneOf: ["not_started", "later", "in_progress", "blocked"],
+            oneOf: OPEN_TASK_STATUSES,
           },
         ],
         signals: {
@@ -1123,295 +1069,6 @@ const { definition, readSchemas } = defineEntityModel({
       // A task is work, not a thing to picture.
       displayImage: false,
       inputs: [
-        {
-          table: "Purchase",
-          match: { defaultProjectId: "id" },
-          columns: ["defaultProjectId", "deletedAt"],
-          path: [{ table: "Task", from: "projectId", to: "id" }],
-        },
-        {
-          table: "Purchase",
-          match: { id: "id" },
-          columns: ["vendorId", "defaultProjectId", "deletedAt"],
-          path: [
-            { table: "Expense", from: "purchaseId", to: "projectId" },
-            { table: "Task", from: "projectId", to: "id" },
-          ],
-        },
-        {
-          table: "ProductCategory",
-          match: { id: "id" },
-          columns: ["feature", "parentId", "deletedAt"],
-          path: [
-            { table: "Product", from: "categoryId", to: "id" },
-            { table: "Expense", from: "productId", to: "projectId" },
-            { table: "Task", from: "projectId", to: "id" },
-          ],
-        },
-
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Task", from: "subjectProductId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Product", from: "id", to: "id" },
-          { table: "Task", from: "subjectProductId", to: "id" },
-          { table: "Task", from: "parentTaskId", to: "id" },
-        ]),
-        {
-          table: "Project",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Task", from: "projectId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Project", from: "id", to: "id" },
-          { table: "Task", from: "projectId", to: "id" },
-          { table: "Task", from: "parentTaskId", to: "id" },
-        ]),
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [
-            { table: "Task", from: "subjectProductId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        {
-          table: "Vendor",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Product", from: "brandId", to: "id" },
-            { table: "Task", from: "subjectProductId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Vendor", from: "id", to: "id" },
-          { table: "Product", from: "brandId", to: "id" },
-          { table: "Task", from: "subjectProductId", to: "id" },
-          { table: "Task", from: "parentTaskId", to: "id" },
-        ]),
-        {
-          table: "Task",
-          match: { projectId: "id" },
-          columns: ["deletedAt", "subjectProductId"],
-          path: [
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Task", from: "subjectProductId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Product", from: "id", to: "id" },
-          { table: "Task", from: "subjectProductId", to: "projectId" },
-          { table: "Project", from: "id", to: "id" },
-          { table: "Task", from: "projectId", to: "id" },
-          { table: "Task", from: "parentTaskId", to: "id" },
-        ]),
-        {
-          table: "Expense",
-          match: { projectId: "id" },
-          columns: [
-            "deletedAt",
-            "productId",
-            "purchaseId",
-            "projectId",
-            "lineKind",
-          ],
-          path: [
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Expense", from: "productId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Product", from: "id", to: "id" },
-          { table: "Expense", from: "productId", to: "projectId" },
-          { table: "Project", from: "id", to: "id" },
-          { table: "Task", from: "projectId", to: "id" },
-          { table: "Task", from: "parentTaskId", to: "id" },
-        ]),
-        {
-          table: "EntityLink",
-          match: { fromEntityId: "id" },
-          columns: ["deletedAt", "toEntityId"],
-          path: [
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-          where: { kind: "projectTool" },
-        },
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            {
-              table: "EntityLink",
-              from: "toEntityId",
-              to: "fromEntityId",
-              where: { kind: "projectTool" },
-            },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Product", from: "id", to: "id" },
-          {
-            table: "EntityLink",
-            from: "toEntityId",
-            to: "fromEntityId",
-            where: { kind: "projectTool" },
-          },
-          { table: "Project", from: "id", to: "id" },
-          { table: "Task", from: "projectId", to: "id" },
-          { table: "Task", from: "parentTaskId", to: "id" },
-        ]),
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [
-            { table: "Task", from: "subjectProductId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        {
-          table: "Vendor",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Product", from: "brandId", to: "id" },
-            { table: "Task", from: "subjectProductId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Vendor", from: "id", to: "id" },
-          { table: "Product", from: "brandId", to: "id" },
-          { table: "Task", from: "subjectProductId", to: "projectId" },
-          { table: "Project", from: "id", to: "id" },
-          { table: "Task", from: "projectId", to: "id" },
-          { table: "Task", from: "parentTaskId", to: "id" },
-        ]),
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [
-            { table: "Expense", from: "productId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        {
-          table: "Vendor",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Product", from: "brandId", to: "id" },
-            { table: "Expense", from: "productId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Vendor", from: "id", to: "id" },
-          { table: "Product", from: "brandId", to: "id" },
-          { table: "Expense", from: "productId", to: "projectId" },
-          { table: "Project", from: "id", to: "id" },
-          { table: "Task", from: "projectId", to: "id" },
-          { table: "Task", from: "parentTaskId", to: "id" },
-        ]),
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [
-            {
-              table: "EntityLink",
-              from: "toEntityId",
-              to: "fromEntityId",
-              where: { kind: "projectTool" },
-            },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        {
-          table: "Vendor",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Product", from: "brandId", to: "id" },
-            {
-              table: "EntityLink",
-              from: "toEntityId",
-              to: "fromEntityId",
-              where: { kind: "projectTool" },
-            },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-            { table: "Task", from: "parentTaskId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Vendor", from: "id", to: "id" },
-          { table: "Product", from: "brandId", to: "id" },
-          {
-            table: "EntityLink",
-            from: "toEntityId",
-            to: "fromEntityId",
-            where: { kind: "projectTool" },
-          },
-          { table: "Project", from: "id", to: "id" },
-          { table: "Task", from: "projectId", to: "id" },
-          { table: "Task", from: "parentTaskId", to: "id" },
-        ]),
-
         {
           table: "Task",
           match: { id: "id" },
@@ -1438,238 +1095,6 @@ const { definition, readSchemas } = defineEntityModel({
             { table: "Task", from: "parentTaskId", to: "id" },
           ],
         },
-
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [{ table: "Task", from: "subjectProductId", to: "id" }],
-        },
-        ...attachedImageInputs([
-          { table: "Product", from: "id", to: "id" },
-          { table: "Task", from: "subjectProductId", to: "id" },
-        ]),
-        {
-          table: "Project",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [{ table: "Task", from: "projectId", to: "id" }],
-        },
-        ...attachedImageInputs([
-          { table: "Project", from: "id", to: "id" },
-          { table: "Task", from: "projectId", to: "id" },
-        ]),
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [{ table: "Task", from: "subjectProductId", to: "id" }],
-        },
-        {
-          table: "Vendor",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Product", from: "brandId", to: "id" },
-            { table: "Task", from: "subjectProductId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Vendor", from: "id", to: "id" },
-          { table: "Product", from: "brandId", to: "id" },
-          { table: "Task", from: "subjectProductId", to: "id" },
-        ]),
-        {
-          table: "Task",
-          match: { projectId: "id" },
-          columns: ["deletedAt", "subjectProductId"],
-          path: [
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-          ],
-        },
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Task", from: "subjectProductId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Product", from: "id", to: "id" },
-          { table: "Task", from: "subjectProductId", to: "projectId" },
-          { table: "Project", from: "id", to: "id" },
-          { table: "Task", from: "projectId", to: "id" },
-        ]),
-        {
-          table: "Expense",
-          match: { projectId: "id" },
-          columns: [
-            "deletedAt",
-            "productId",
-            "purchaseId",
-            "projectId",
-            "lineKind",
-          ],
-          path: [
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-          ],
-        },
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Expense", from: "productId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Product", from: "id", to: "id" },
-          { table: "Expense", from: "productId", to: "projectId" },
-          { table: "Project", from: "id", to: "id" },
-          { table: "Task", from: "projectId", to: "id" },
-        ]),
-        {
-          table: "EntityLink",
-          match: { fromEntityId: "id" },
-          columns: ["deletedAt", "toEntityId"],
-          path: [
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-          ],
-          where: { kind: "projectTool" },
-        },
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            {
-              table: "EntityLink",
-              from: "toEntityId",
-              to: "fromEntityId",
-              where: { kind: "projectTool" },
-            },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Product", from: "id", to: "id" },
-          {
-            table: "EntityLink",
-            from: "toEntityId",
-            to: "fromEntityId",
-            where: { kind: "projectTool" },
-          },
-          { table: "Project", from: "id", to: "id" },
-          { table: "Task", from: "projectId", to: "id" },
-        ]),
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [
-            { table: "Task", from: "subjectProductId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-          ],
-        },
-        {
-          table: "Vendor",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Product", from: "brandId", to: "id" },
-            { table: "Task", from: "subjectProductId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Vendor", from: "id", to: "id" },
-          { table: "Product", from: "brandId", to: "id" },
-          { table: "Task", from: "subjectProductId", to: "projectId" },
-          { table: "Project", from: "id", to: "id" },
-          { table: "Task", from: "projectId", to: "id" },
-        ]),
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [
-            { table: "Expense", from: "productId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-          ],
-        },
-        {
-          table: "Vendor",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Product", from: "brandId", to: "id" },
-            { table: "Expense", from: "productId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Vendor", from: "id", to: "id" },
-          { table: "Product", from: "brandId", to: "id" },
-          { table: "Expense", from: "productId", to: "projectId" },
-          { table: "Project", from: "id", to: "id" },
-          { table: "Task", from: "projectId", to: "id" },
-        ]),
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [
-            {
-              table: "EntityLink",
-              from: "toEntityId",
-              to: "fromEntityId",
-              where: { kind: "projectTool" },
-            },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-          ],
-        },
-        {
-          table: "Vendor",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Product", from: "brandId", to: "id" },
-            {
-              table: "EntityLink",
-              from: "toEntityId",
-              to: "fromEntityId",
-              where: { kind: "projectTool" },
-            },
-            { table: "Project", from: "id", to: "id" },
-            { table: "Task", from: "projectId", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Vendor", from: "id", to: "id" },
-          { table: "Product", from: "brandId", to: "id" },
-          {
-            table: "EntityLink",
-            from: "toEntityId",
-            to: "fromEntityId",
-            where: { kind: "projectTool" },
-          },
-          { table: "Project", from: "id", to: "id" },
-          { table: "Task", from: "projectId", to: "id" },
-        ]),
       ],
 
       checks: [

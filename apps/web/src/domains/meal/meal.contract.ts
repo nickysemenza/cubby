@@ -25,8 +25,6 @@ import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
-/** An estimate as one number when exact, `pending`, null when unavailable, else bounds. */
-
 export const addRecipeNutritionDetail = z
   .enum(["none", "kcal", "macros", "full"])
   .default("none");

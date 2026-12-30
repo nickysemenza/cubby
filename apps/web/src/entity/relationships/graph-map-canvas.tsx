@@ -32,12 +32,14 @@ import {
   entityLabel,
   isBrowserRoutedEntity,
 } from "~/entity/entities";
-import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
+import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import {
   edgeHandlesBetween,
   parallelEdgeSlots,
 } from "~/ui/data-ink/graph-flow-primitives";
+import { buildUndirectedAdjacency } from "~/ui/data-ink/graph-layout-geometry";
+import { showErrorToast } from "~/ui/primitives/error-details";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 
 import { graphBranchKey, graphRefKey } from "./entity-graph-state";
@@ -75,18 +77,18 @@ import {
   GRAPH_CARD_HEIGHT,
   GRAPH_CARD_WIDTH,
   graphMapLayoutOutputSchema,
+  graphGroupFrame,
   type GraphMapRect,
 } from "./graph-map-layout";
 import { graphBranchCount } from "./graph-map-state";
+import { graphMapSvg } from "./graph-map-svg";
 
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 2.5;
 const MIN_FOCUS_ZOOM = 0.65;
 const BRANCH_NODE_HEIGHT = 76;
 const MAX_HISTORY_ENTRIES = 30;
-const DEFAULT_VIEWPORT: Viewport = { x: 32, y: 32, zoom: 1 };
 
-const EMPTY_POSITIONS: Record<string, GraphMapRect> = {};
 const EMPTY_BRANCHES: EntityGraphBranch[] = [];
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const EMPTY_BUSY: ReadonlySet<string> = new Set();
@@ -227,7 +229,6 @@ export function GraphMapCanvas({
   pathEdgeSteps?: ReadonlyMap<string, number>;
   camera: GraphMapCamera;
   onCameraChange: (change: Partial<GraphMapCamera>) => void;
-  toolbarTarget?: HTMLElement | null;
   branches?: EntityGraphBranch[];
   counts?: ReadonlyMap<string, number>;
   busy?: ReadonlySet<string>;
@@ -254,7 +255,7 @@ export function GraphMapCanvas({
   const queryClient = useQueryClient();
 
   const [positions, setPositions] = useState<Record<string, GraphMapRect>>(
-    camera.positions ?? EMPTY_POSITIONS,
+    camera.positions,
   );
   const [groupFrames, setGroupFrames] = useState<Record<string, GraphMapRect>>(
     {},
@@ -283,6 +284,7 @@ export function GraphMapCanvas({
     () => Object.keys(camera.positions).length > 0,
   );
   const [layoutTrigger, setLayoutTrigger] = useState(0);
+  const [workerAttempt, setWorkerAttempt] = useState(0);
   const [error, setError] = useState<unknown>(null);
   const [layingOut, setLayingOut] = useState(false);
 
@@ -349,10 +351,14 @@ export function GraphMapCanvas({
     () => [...new Set(nodes.map((node) => node.entityKind))].sort(),
     [nodes],
   );
-  const metadataReadySignature = useQueries({
+  const metadataByKind = useQueries({
     queries: uniqueEntityKinds.map((kind) => entityMetadataQueryOptions(kind)),
     combine: (results) =>
-      results.map((query) => (query.isSuccess ? "1" : "0")).join(""),
+      Object.fromEntries(
+        results.flatMap(({ data }) =>
+          data ? [[data.primary.entity, data.primary] as const] : [],
+        ),
+      ),
   });
 
   const rootKey = graphRefKey(root);
@@ -379,25 +385,15 @@ export function GraphMapCanvas({
 
   // Adjacency for BFS depth & hover spotlight (O(V+E), no array copying in loops).
   const adjacency = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const edge of edges) {
-      const s = graphRefKey(edge.source);
-      const t = graphRefKey(edge.target);
-      let sSet = map.get(s);
-      if (!sSet) {
-        sSet = new Set();
-        map.set(s, sSet);
-      }
-      sSet.add(t);
-      let tSet = map.get(t);
-      if (!tSet) {
-        tSet = new Set();
-        map.set(t, tSet);
-      }
-      tSet.add(s);
+    const endpoints = edges.map(
+      (edge) => [graphRefKey(edge.source), graphRefKey(edge.target)] as const,
+    );
+    const neighbors = buildUndirectedAdjacency(nodesByKey.keys(), endpoints);
+    for (const [source, target] of endpoints) {
+      if (source === target) neighbors.get(source)?.add(source);
     }
-    return map;
-  }, [edges]);
+    return neighbors;
+  }, [edges, nodesByKey]);
 
   const depths = useMemo(() => {
     const result = new Map<string, number>();
@@ -419,9 +415,8 @@ export function GraphMapCanvas({
   const groups = useMemo(() => {
     return branches.flatMap((branch) => {
       const owner = graphRefKey(branch.root);
-      const record = nodesByKey.get(owner);
       if (
-        !record ||
+        !nodesByKey.has(owner) ||
         (owner !== rootKey && owner !== selected) ||
         !branch.totalCount
       )
@@ -436,7 +431,6 @@ export function GraphMapCanvas({
         {
           id: `branch:${graphBranchKey(branch.root, branch.relationshipKey)}`,
           owner,
-          record,
           branch,
           count,
         },
@@ -481,17 +475,11 @@ export function GraphMapCanvas({
 
     const viewModels: GraphNodeViewModel[] = nodes.map((record) => {
       const key = graphRefKey(record);
-      const hasMeta =
-        metadataReadySignature.length > 0 &&
-        queryClient.getQueryData(
-          entityMetadataQueryOptions(record.entityKind).queryKey,
-        ) !== undefined;
-
+      const meta = metadataByKind[record.entityKind];
       let chip: GraphNodeViewModel["chip"];
       let facts: GraphPrecomputedFact[];
-      if (hasMeta) {
+      if (meta) {
         try {
-          const meta = entityMetadata(queryClient, record.entityKind);
           const chipField = meta.fields.fields.find(
             (field) => field.key === meta.summary.detail.hero.chip,
           );
@@ -578,7 +566,7 @@ export function GraphMapCanvas({
     return { nodeViewModels: viewModels, groupMetadata: groupInfoMap };
   }, [
     nodes,
-    metadataReadySignature,
+    metadataByKind,
     queryClient,
     nodeBranchStats,
     adjacency,
@@ -599,7 +587,7 @@ export function GraphMapCanvas({
     onNodeViewModelsChangeRef.current?.(nodeViewModels);
   }, [nodeViewModels]);
 
-  // Persistent Web Worker lifecycle — created once per mount, never torn down on reorganize!
+  // Reuse the worker across layouts and replace it after a failed attempt.
   useEffect(() => {
     let worker: Worker;
     try {
@@ -619,11 +607,18 @@ export function GraphMapCanvas({
     worker.addEventListener("message", (event: MessageEvent<unknown>) => {
       if (!active) return;
       const result = graphMapLayoutOutputSchema.safeParse(event.data);
-      if (!result.success || result.data.revision !== requestID.current) return;
+      if (!pendingLayout.current) return;
+      if (!result.success) {
+        pendingLayout.current = false;
+        setLayingOut(false);
+        setError(result.error);
+        return;
+      }
+      if (result.data.revision !== requestID.current) return;
       pendingLayout.current = false;
       positionsRef.current = result.data.positions;
       setPositions(result.data.positions);
-      setGroupFrames(result.data.groupFrames ?? {});
+      setGroupFrames((old) => ({ ...old, ...result.data.groupFrames }));
       onCameraChange({ positions: result.data.positions });
       setLayingOut(false);
       setError(null);
@@ -642,16 +637,15 @@ export function GraphMapCanvas({
       worker.terminate();
       setLayoutWorker(null);
     };
-  }, [onCameraChange]);
+  }, [onCameraChange, workerAttempt]);
 
   // Memoized layout descriptor (avoids JSON.stringify on every unrelated render).
   const layoutDescriptor = useMemo(() => {
-    const branchMemberOwner = new Map<string, string>();
+    const branchMemberOwner = new Map<string, { owner: string; id: string }>();
     for (const group of groups) {
       for (const item of group.branch.items) {
         const key = graphRefKey(item);
-        if (!branchMemberOwner.has(key))
-          branchMemberOwner.set(key, `${group.owner}\u0000${group.id}`);
+        if (!branchMemberOwner.has(key)) branchMemberOwner.set(key, group);
       }
     }
 
@@ -692,7 +686,7 @@ export function GraphMapCanvas({
       const branchOwner = branchMemberOwner.get(vm.key);
       let resolvedAnchor = parent ?? rootKey;
       if (branchOwner && parent) {
-        const [owner, groupId] = branchOwner.split("\u0000");
+        const { owner, id: groupId } = branchOwner;
         if (owner === parent && groupId) resolvedAnchor = groupId;
       }
       layoutNodes.push({
@@ -717,6 +711,7 @@ export function GraphMapCanvas({
       layoutNodes
         .map((n) => `${n.id}|${n.anchor ?? ""}|${n.groupId ?? ""}`)
         .join(";"),
+      JSON.stringify(layoutEdges),
     ].join("#");
 
     return { layoutNodes, layoutEdges, signature };
@@ -777,17 +772,16 @@ export function GraphMapCanvas({
     pendingLayout.current = true;
     setLayingOut(true);
     setError(null);
-    layoutWorker.postMessage(
-      {
-        revision: requestID.current,
-        mode: layoutMode,
-        nodes: layoutDescriptor.layoutNodes,
-        edges: layoutDescriptor.layoutEdges,
-        previous: previousPositions,
-        pinned: [...pinnedRef.current],
-      },
-      { transfer: [] },
-    );
+    /* oxlint-disable unicorn/require-post-message-target-origin -- Dedicated workers do not accept a Window target origin. */
+    layoutWorker.postMessage({
+      revision: requestID.current,
+      mode: layoutMode,
+      nodes: layoutDescriptor.layoutNodes,
+      edges: layoutDescriptor.layoutEdges,
+      previous: previousPositions,
+      pinned: [...pinnedRef.current],
+    });
+    /* oxlint-enable unicorn/require-post-message-target-origin */
   }, [layoutDescriptor, layoutMode, layoutTrigger, layoutWorker]);
 
   // Compute interaction state (hover spotlight, isolation, search spotlight, lens scales).
@@ -808,15 +802,19 @@ export function GraphMapCanvas({
     const activeEdgeIds = new Set<string>();
     let dimOthers = false;
 
-    if (isolatedNodeId) {
+    const highlightNeighborhood = (key: string) => {
       dimOthers = true;
-      activeNodeIds.add(isolatedNodeId);
-      for (const neighbor of adjacency.get(isolatedNodeId) ?? []) {
+      activeNodeIds.add(key);
+      for (const neighbor of adjacency.get(key) ?? []) {
         activeNodeIds.add(neighbor);
       }
-      for (const edge of edgesByNode.get(isolatedNodeId) ?? []) {
+      for (const edge of edgesByNode.get(key) ?? []) {
         activeEdgeIds.add(edge.id);
       }
+    };
+
+    if (isolatedNodeId) {
+      highlightNeighborhood(isolatedNodeId);
     } else if (highlightedNodes.size > 0 || highlightedEdges.size > 0) {
       dimOthers = true;
       for (const id of highlightedNodes) activeNodeIds.add(id);
@@ -828,14 +826,7 @@ export function GraphMapCanvas({
         }
       }
     } else if (hoveredNodeId) {
-      dimOthers = true;
-      activeNodeIds.add(hoveredNodeId);
-      for (const neighbor of adjacency.get(hoveredNodeId) ?? []) {
-        activeNodeIds.add(neighbor);
-      }
-      for (const edge of edgesByNode.get(hoveredNodeId) ?? []) {
-        activeEdgeIds.add(edge.id);
-      }
+      highlightNeighborhood(hoveredNodeId);
     } else if (hoveredEdgeId) {
       dimOthers = true;
       activeEdgeIds.add(hoveredEdgeId);
@@ -884,7 +875,14 @@ export function GraphMapCanvas({
     if (groupingMode !== "none") {
       for (const [groupId, meta] of groupMetadata.entries()) {
         const collapsed = collapsedGroups.has(groupId);
-        const frame = groupFrames[groupId];
+        const frame = collapsed
+          ? groupFrames[groupId]
+          : graphGroupFrame(
+              nodeViewModels
+                .filter((vm) => vm.groupId === groupId)
+                .map((vm) => vm.key),
+              positions,
+            );
         if (!frame && !collapsed) continue;
         const pos = frame ?? {
           x: 0,
@@ -948,8 +946,6 @@ export function GraphMapCanvas({
         focusable: false,
         data: {
           key: group.id,
-          ownerKey: group.owner,
-          owner: group.record,
           branch: group.branch,
           visibleCount: group.count,
           isBusy: busy.has(
@@ -975,6 +971,7 @@ export function GraphMapCanvas({
 
   // Build React Flow edges with parallel multi-edge curvature indexing.
   const flowEdges = useMemo<GraphFlowEdge[]>(() => {
+    const renderedNodeIds = new Set(flowNodes.map((node) => node.id));
     const branchEdgeOwner = new Map<string, { id: string; owner: string }>();
     for (const group of groups) {
       for (const edgeId of group.branch.edgeIds) {
@@ -989,7 +986,8 @@ export function GraphMapCanvas({
       const to = graphRefKey(edge.target);
       const source = group?.owner === from ? group.id : from;
       const target = group?.owner === to ? group.id : to;
-      if (!positions[source] || !positions[target]) return [];
+      if (!renderedNodeIds.has(source) || !renderedNodeIds.has(target))
+        return [];
       return [{ edge, source, target }];
     });
 
@@ -1021,10 +1019,7 @@ export function GraphMapCanvas({
             height: 14,
           },
           data: {
-            id: edge.id,
-            edge,
-            source,
-            target,
+            label: edge.label,
             parallelIndex,
             parallelCount,
             pathStep: pathEdgeSteps?.get(edge.id),
@@ -1035,22 +1030,14 @@ export function GraphMapCanvas({
     );
 
     const stemEdges: GraphFlowEdge[] = groups.flatMap((group) => {
-      if (!positions[group.owner] || !positions[group.id]) return [];
+      if (!renderedNodeIds.has(group.owner) || !renderedNodeIds.has(group.id))
+        return [];
       const handles = edgeHandlesBetween(
         positions[group.owner],
         positions[group.id],
         GRAPH_CARD_WIDTH,
         GRAPH_CARD_HEIGHT,
       );
-      const syntheticEdge: EntityGraphEdge = {
-        id: `stem:${group.id}`,
-        source: group.branch.root,
-        target: group.branch.root,
-        relationshipKey: group.branch.relationshipKey,
-        label: group.branch.label,
-        sourceKey: "stem",
-        provenance: [],
-      };
       return [
         {
           id: `stem:${group.id}`,
@@ -1061,10 +1048,7 @@ export function GraphMapCanvas({
           selectable: false,
           focusable: false,
           data: {
-            id: `stem:${group.id}`,
-            edge: syntheticEdge,
-            source: group.owner,
-            target: group.id,
+            label: group.branch.label,
             parallelIndex: 0,
             parallelCount: 1,
             isDerived: false,
@@ -1075,7 +1059,7 @@ export function GraphMapCanvas({
     });
 
     return [...relationshipEdges, ...stemEdges];
-  }, [edges, groups, positions, selectedEdge, pathEdgeSteps]);
+  }, [edges, groups, positions, selectedEdge, pathEdgeSteps, flowNodes]);
 
   // Camera navigation helpers.
   const centerSelection = useCallback(() => {
@@ -1244,20 +1228,21 @@ export function GraphMapCanvas({
     });
   };
 
-  const handleExportSvg = useCallback(() => {
-    const svg = containerRef.current?.querySelector("svg.react-flow__edges");
-    if (!svg) return;
-    const serialized = new XMLSerializer().serializeToString(svg);
-    const blob = new Blob([serialized], {
-      type: "image/svg+xml;charset=utf-8",
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `cubby-graph-${root.entityId}.svg`;
-    link.click();
-    URL.revokeObjectURL(url);
-  }, [root.entityId]);
+  const handleExportSvg = () => {
+    try {
+      const blob = new Blob([graphMapSvg(flowNodes, flowEdges)], {
+        type: "image/svg+xml;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `cubby-graph-${root.entityId}.svg`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (error) {
+      showErrorToast(error, "Export relationship graph");
+    }
+  };
 
   // Apply drag position updates smoothly and pin dragged nodes on drag stop.
   const handleNodesChange = useCallback(
@@ -1310,7 +1295,6 @@ export function GraphMapCanvas({
     ],
   );
 
-  // Dragging a connection line between any two nodes finds the shortest path between them!
   const handleConnect = useCallback(
     (connection: Connection) => {
       if (
@@ -1327,8 +1311,11 @@ export function GraphMapCanvas({
   );
 
   // Studio keys (V, H, Space, F, Esc) plus graph keys: C center, E expand, L cycle layout, Cmd/Ctrl+Z undo/redo.
+  const zoomIn = () => void flowRef.current?.zoomIn({ duration: 160 });
+  const zoomOut = () => void flowRef.current?.zoomOut({ duration: 160 });
   const { setToolMode, panMode } = useFlowStudioKeyboard({
-    onFitView: fitAll,
+    containerRef,
+    onFitView: fitFocus,
     onEscape: () => {
       setIsolatedNodeId(undefined);
       onSelectEdge(undefined);
@@ -1338,24 +1325,19 @@ export function GraphMapCanvas({
       if (event.metaKey || event.ctrlKey) {
         if (
           key === "z" &&
-          !event.defaultPrevented &&
-          event.target instanceof Node &&
-          containerRef.current?.contains(event.target) &&
-          !containerRef.current.closest("[inert]")
+          (event.shiftKey ? historyState.future : historyState.past).length > 0
         ) {
-          if (
-            event.shiftKey
-              ? historyState.future.length > 0
-              : historyState.past.length > 0
-          ) {
-            event.preventDefault();
-            if (event.shiftKey) handleRedo();
-            else handleUndo();
-          }
+          event.preventDefault();
+          if (event.shiftKey) handleRedo();
+          else handleUndo();
         }
         return;
       }
       if (key === "c") centerSelection();
+      else if (key === "0") fitAll();
+      else if (key === "1") zoomTo(1);
+      else if (key === "+" || key === "=") zoomIn();
+      else if (key === "-") zoomOut();
       else if (key === "l") {
         const order: readonly GraphLayoutMode[] = [
           "layered",
@@ -1372,15 +1354,13 @@ export function GraphMapCanvas({
     },
   });
 
+  const activateRecord = (key: string) => {
+    if (pathStartKey && key !== pathStartKey) onFindPath?.(pathStartKey, key);
+    else onSelect(key);
+  };
+
   const actions = useMemo<GraphCanvasActions>(
     () => ({
-      onSelectNode: (key, center) => {
-        if (pathStartKey && key !== pathStartKey) {
-          onFindPath?.(pathStartKey, key);
-          return;
-        }
-        onSelect(key, center);
-      },
       onSelectEdge,
       onHoverNode: setHoveredNodeId,
       onHoverEdge: setHoveredEdgeId,
@@ -1391,21 +1371,29 @@ export function GraphMapCanvas({
       onToggleBranch: (branch) => onToggleBranch?.(branch),
       onMoreBranch: (branch) => onMoreBranch?.(branch),
       onToggleGroupCollapse: (groupId) => {
+        if (!collapsedGroups.has(groupId)) {
+          const frame = graphGroupFrame(
+            nodeViewModels
+              .filter((vm) => vm.groupId === groupId)
+              .map((vm) => vm.key),
+            positionsRef.current,
+          );
+          if (frame) setGroupFrames((old) => ({ ...old, [groupId]: frame }));
+        }
         setCollapsedGroups((old) => toggleInSet(old, groupId));
         triggerAnimation();
       },
       onReRoot: (ref) => onReRoot?.(ref),
     }),
     [
-      pathStartKey,
-      onFindPath,
-      onSelect,
       onSelectEdge,
       onExpandNode,
       onStartPathFrom,
       handleTogglePin,
       onToggleBranch,
       onMoreBranch,
+      collapsedGroups,
+      nodeViewModels,
       triggerAnimation,
       onReRoot,
     ],
@@ -1436,14 +1424,14 @@ export function GraphMapCanvas({
             flowRef.current = instance;
           }}
           onNodeClick={(_, node) => {
-            if (node.type === "record") actions.onSelectNode(node.id);
+            if (node.type === "record") activateRecord(node.id);
           }}
           onKeyDown={(event) => {
             if (event.key !== "Enter" || !(event.target instanceof HTMLElement))
               return;
             if (!event.target.classList.contains("react-flow__node")) return;
             const key = event.target.dataset.id;
-            if (key && nodesByKey.has(key)) actions.onSelectNode(key);
+            if (key && nodesByKey.has(key)) activateRecord(key);
           }}
           onNodeDragStart={() => {
             dragStartSnapshotRef.current = snapshot();
@@ -1477,6 +1465,7 @@ export function GraphMapCanvas({
           }}
           onConnect={handleConnect}
           onPaneClick={() => {
+            containerRef.current?.focus({ preventScroll: true });
             setIsolatedNodeId(undefined);
             onSelectEdge(undefined);
           }}
@@ -1484,7 +1473,7 @@ export function GraphMapCanvas({
           nodesConnectable={!locked}
           minZoom={MIN_ZOOM}
           maxZoom={MAX_ZOOM}
-          defaultViewport={camera.viewport ?? DEFAULT_VIEWPORT}
+          defaultViewport={camera.viewport}
           onMoveEnd={(_, viewport) => onCameraChange({ viewport })}
         >
           <GraphCanvasDock
@@ -1494,6 +1483,8 @@ export function GraphMapCanvas({
             onLayoutModeChange={(mode) => handleReorganize(mode)}
             groupingMode={groupingMode}
             onGroupingModeChange={(mode) => {
+              if (mode === groupingMode) return;
+              clearUnpinnedOnNextLayoutRef.current = true;
               setGroupingMode(mode);
               setCollapsedGroups(new Set());
               triggerAnimation();
@@ -1509,8 +1500,8 @@ export function GraphMapCanvas({
             canRedo={historyState.future.length > 0}
             onUndo={handleUndo}
             onRedo={handleRedo}
-            onZoomIn={() => void flowRef.current?.zoomIn({ duration: 160 })}
-            onZoomOut={() => void flowRef.current?.zoomOut({ duration: 160 })}
+            onZoomIn={zoomIn}
+            onZoomOut={zoomOut}
             onZoomTo={zoomTo}
             onFitAll={fitAll}
             onFitFocus={fitFocus}
@@ -1529,7 +1520,7 @@ export function GraphMapCanvas({
         <ErrorDisplay
           error={error}
           title="the relationship graph layout"
-          onRetry={() => setLayoutTrigger((old) => old + 1)}
+          onRetry={() => setWorkerAttempt((old) => old + 1)}
         />
       )}
     </div>

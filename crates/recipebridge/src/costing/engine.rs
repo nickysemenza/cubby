@@ -407,15 +407,11 @@ fn measure_is_missing(r: &MeasureRes) -> bool {
     !matches!(r, Ok(v) if v.value.is_finite())
 }
 
-fn nutrients_are_missing(r: &NutrientsRes) -> bool {
-    r.is_err()
-}
-
 fn trio_missing(trio: &Trio) -> WRowMissing {
     WRowMissing {
         price: measure_is_missing(&trio.price),
         weight: measure_is_missing(&trio.gram),
-        nutrients: nutrients_are_missing(&trio.nutrients),
+        nutrients: trio.nutrients.is_err(),
     }
 }
 
@@ -461,13 +457,34 @@ fn scale_nutrients(r: &NutrientsRes, fraction: f64) -> NutrientsRes {
     }
 }
 
-/// Running per-nutrient accumulator: lower sum, upper sum, and whether any
-/// contributor was ranged (else the upper is dropped on output). Replaces the
-/// positional `(f64, f64, bool)` tuple the fold used to carry.
-struct NutrientAcc {
+/// Running ranged accumulator: lower sum, upper sum, and whether any
+/// contributor was ranged (else the upper is dropped on output).
+#[derive(Default)]
+struct RangeAcc {
     lo: f64,
     hi: f64,
     any_upper: bool,
+}
+
+impl RangeAcc {
+    fn add(&mut self, lo: f64, hi: Option<f64>) {
+        let hi = hi.and_then(finite);
+        self.lo += lo;
+        self.hi += hi.unwrap_or(lo);
+        self.any_upper |= hi.is_some();
+    }
+
+    fn upper(&self) -> Option<f64> {
+        self.any_upper.then_some(self.hi)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubrecipeYieldStatus {
+    Compatible,
+    NoYields,
+    WeightYieldMissing,
+    UnitMismatch,
 }
 
 /// Build a measure carrying an optional range upper bound (the sub-recipe rate
@@ -738,9 +755,6 @@ impl<'a> Engine<'a> {
                 let resolved_qty = resolved.effective_quantity();
                 let measures = resolved_qty.primary;
                 let extra_measures = resolved_qty.extra;
-                let kept_primary_ingredient = row.kind == WRowKind::Ingredient
-                    && resolved.kind == WRowKind::Ingredient
-                    && resolved.active_option_index == Some(0);
                 let usage = match resolved.kind {
                     WRowKind::Recipe => {
                         if row.section_name.as_deref().is_some_and(|sec| {
@@ -751,15 +765,7 @@ impl<'a> Engine<'a> {
                             IngredientUsage::Normal
                         }
                     }
-                    WRowKind::Ingredient => match row.usage {
-                        Some(u) if kept_primary_ingredient && u != IngredientUsage::Normal => u,
-                        _ => classify_usage(
-                            &resolved.name,
-                            resolved.modifier.as_deref(),
-                            row.raw_line.as_deref(),
-                            row.section_name.as_deref(),
-                        ),
-                    },
+                    WRowKind::Ingredient => resolved.effective_ingredient_usage(row),
                 };
                 let mut plan = plan_for(usage, !measures.is_empty());
                 if !measures.is_empty()
@@ -772,11 +778,7 @@ impl<'a> Engine<'a> {
                     } else {
                         ComponentSource::OwnFraction { fraction }
                     };
-                    plan = PlanTrio {
-                        cost: ComponentSource::OwnFull,
-                        weight: eaten,
-                        nutrients: eaten,
-                    };
+                    plan = PlanTrio::full_cost_eaten(eaten);
                 }
                 let flour = !resolved.excluded && is_flour(&resolved.name);
                 let pinned = resolved
@@ -798,48 +800,38 @@ impl<'a> Engine<'a> {
             .collect()
     }
 
-    fn subrecipe_lacks_weight_yield_for_row(&self, p: &Planned<'_, '_>) -> bool {
-        if p.resolved.kind != WRowKind::Recipe
-            || p.measures.is_empty()
-            || has_positive_batch_measure(&p.measures)
-        {
-            return false;
+    fn subrecipe_yield_status(&self, p: &Planned<'_, '_>) -> SubrecipeYieldStatus {
+        if p.resolved.kind != WRowKind::Recipe {
+            return SubrecipeYieldStatus::Compatible;
         }
-        let all_weight = p
-            .measures
-            .iter()
-            .all(|m| matches!(m.kind(), MeasureKind::Weight));
-        if !all_weight {
-            return false;
-        }
-        self.recipe(&p.resolved.target_id).is_some_and(|recipe| {
-            let yields = usable_yield_measures(recipe);
-            !yields.is_empty()
-                && !yields
-                    .iter()
-                    .any(|y| matches!(y.kind(), MeasureKind::Weight))
-        })
-    }
-
-    fn subrecipe_yield_unit_mismatch_for_row(&self, p: &Planned<'_, '_>) -> bool {
-        if p.resolved.kind != WRowKind::Recipe
-            || p.measures.is_empty()
-            || (has_positive_batch_measure(&p.measures) && p.extra_measures.is_empty())
-            || self.subrecipe_lacks_weight_yield_for_row(p)
-        {
-            return false;
+        let has_batch = has_positive_batch_measure(&p.measures);
+        if has_batch && p.extra_measures.is_empty() {
+            return SubrecipeYieldStatus::Compatible;
         }
         let Some(recipe) = self.recipe(&p.resolved.target_id) else {
-            return false;
+            return SubrecipeYieldStatus::Compatible;
         };
         let yields = usable_yield_measures(recipe);
         if yields.is_empty() {
-            return false;
+            return SubrecipeYieldStatus::NoYields;
+        }
+        if p.measures.is_empty() {
+            return SubrecipeYieldStatus::Compatible;
+        }
+        if !has_batch
+            && p.measures
+                .iter()
+                .all(|m| matches!(m.kind(), MeasureKind::Weight))
+            && !yields
+                .iter()
+                .any(|y| matches!(y.kind(), MeasureKind::Weight))
+        {
+            return SubrecipeYieldStatus::WeightYieldMissing;
         }
         let pairs = yield_mappings(&yields);
         let graph = make_graph(&pairs);
         let qualifier = p.resolved.effective_density_qualifier();
-        std::iter::once(p.measures.as_slice())
+        let any_mismatch = std::iter::once(p.measures.as_slice())
             .chain(p.extra_measures.iter().map(std::slice::from_ref))
             .any(|part| {
                 resolve_on_graph(
@@ -849,48 +841,47 @@ impl<'a> Engine<'a> {
                     MeasureKind::Other(FULL_RECIPE_UNIT.to_string()),
                 )
                 .is_none()
-            })
-    }
-
-    fn unavailable_reason_for_row(&self, p: &Planned<'_, '_>) -> WUnavailableReason {
-        if p.resolved.kind == WRowKind::Recipe
-            && (!has_positive_batch_measure(&p.measures) || !p.extra_measures.is_empty())
-            && (self
-                .recipe(&p.resolved.target_id)
-                .is_some_and(|recipe| usable_yield_measures(recipe).is_empty())
-                || self.subrecipe_lacks_weight_yield_for_row(p)
-                || self.subrecipe_yield_unit_mismatch_for_row(p))
-        {
-            WUnavailableReason::YieldMissing
+            });
+        if any_mismatch {
+            SubrecipeYieldStatus::UnitMismatch
         } else {
-            WUnavailableReason::NoData
+            SubrecipeYieldStatus::Compatible
         }
     }
 
-    fn warnings_for_row(&self, p: &Planned<'_, 'a>, trio: &Trio) -> Vec<WRowWarning> {
+    fn warnings_for_row(
+        &self,
+        p: &Planned<'_, 'a>,
+        trio: &Trio,
+        yield_status: SubrecipeYieldStatus,
+    ) -> Vec<WRowWarning> {
         let mut warnings = Vec::new();
         match p.resolved.kind {
-            WRowKind::Recipe => {
-                if self.subrecipe_lacks_weight_yield_for_row(p) {
+            WRowKind::Recipe => match yield_status {
+                SubrecipeYieldStatus::WeightYieldMissing => {
                     warnings.push(WRowWarning {
                         code: WRowWarningCode::SubrecipeWeightYieldMissing,
                         message: "Sub-recipe has no weight yield; add a gram/weight yield to scale by weight."
                             .to_string(),
                     });
-                } else if self.subrecipe_yield_unit_mismatch_for_row(p) {
+                }
+                SubrecipeYieldStatus::UnitMismatch => {
                     warnings.push(WRowWarning {
                         code: WRowWarningCode::SubrecipeYieldUnitMismatch,
                         message: "Sub-recipe yield unit cannot convert to this line's unit; add a matching yield equivalent or use a matching unit."
                             .to_string(),
                     });
-                } else if trio.used_raw_weight_fallback {
-                    warnings.push(WRowWarning {
-                        code: WRowWarningCode::SubrecipeRawWeightFallback,
-                        message: "Sub-recipe has no declared cooked weight yield; reported weight sums raw inputs before cooking reduction or evaporation."
-                            .to_string(),
-                    });
                 }
-            }
+                SubrecipeYieldStatus::Compatible | SubrecipeYieldStatus::NoYields => {
+                    if trio.used_raw_weight_fallback {
+                        warnings.push(WRowWarning {
+                            code: WRowWarningCode::SubrecipeRawWeightFallback,
+                            message: "Sub-recipe has no declared cooked weight yield; reported weight sums raw inputs before cooking reduction or evaporation."
+                                .to_string(),
+                        });
+                    }
+                }
+            },
             WRowKind::Ingredient => {
                 if line_specifies_drained_container_weight(p) {
                     warnings.push(WRowWarning {
@@ -965,6 +956,20 @@ impl<'a> Engine<'a> {
                     let is_small_piece_spice = SMALL_PIECE_SPICE_WORDS
                         .iter()
                         .any(|w| has_word(&lower_name, w));
+                    let exceeds_unit_threshold = |unit: &Unit, grams: f64| match unit {
+                        Unit::Whole if is_small_piece_spice => grams >= 10.0,
+                        Unit::Teaspoon => grams > 40.0,
+                        Unit::Tablespoon => grams > 120.0,
+                        Unit::Other(u)
+                            if matches!(
+                                u.as_str(),
+                                "pinch" | "dash" | "sprig" | "leaf" | "pod"
+                            ) =>
+                        {
+                            grams > 25.0
+                        }
+                        _ => false,
+                    };
                     let suspicious_step =
                         gram.steps.iter().chain(&gram.sibling_steps).any(|step| {
                             let grams_factor = match &step.to_unit {
@@ -974,47 +979,16 @@ impl<'a> Engine<'a> {
                                 Unit::Pound => Some(step.factor * 453.59237),
                                 _ => None,
                             };
-                            let Some(g) = grams_factor else {
-                                return false;
-                            };
-                            if !g.is_finite() {
-                                return false;
-                            }
-                            match &step.from_unit {
-                                Unit::Whole if is_small_piece_spice => g >= 10.0,
-                                Unit::Teaspoon => g > 40.0,
-                                Unit::Tablespoon => g > 120.0,
-                                Unit::Other(u)
-                                    if matches!(
-                                        u.as_str(),
-                                        "pinch" | "dash" | "sprig" | "leaf" | "pod"
-                                    ) =>
-                                {
-                                    g > 25.0
-                                }
-                                _ => false,
-                            }
+                            grams_factor.is_some_and(|g| {
+                                g.is_finite() && exceeds_unit_threshold(&step.from_unit, g)
+                            })
                         });
                     let suspicious_input_ratio = p.measures.iter().any(|m| {
                         let qty = m.value();
-                        if !qty.is_finite() || qty <= 0.0 || !gram.value.is_finite() {
-                            return false;
-                        }
-                        let per_unit_g = gram.value / qty;
-                        match m.unit() {
-                            Unit::Whole if is_small_piece_spice => per_unit_g >= 10.0,
-                            Unit::Teaspoon => per_unit_g > 40.0,
-                            Unit::Tablespoon => per_unit_g > 120.0,
-                            Unit::Other(u)
-                                if matches!(
-                                    u.as_str(),
-                                    "pinch" | "dash" | "sprig" | "leaf" | "pod"
-                                ) =>
-                            {
-                                per_unit_g > 25.0
-                            }
-                            _ => false,
-                        }
+                        qty.is_finite()
+                            && qty > 0.0
+                            && gram.value.is_finite()
+                            && exceeds_unit_threshold(m.unit(), gram.value / qty)
                     });
                     if suspicious_step || suspicious_input_ratio {
                         warnings.push(WRowWarning {
@@ -1273,13 +1247,16 @@ impl<'a> Engine<'a> {
             let supplier = product.supplied_by.get(unit).unwrap_or(&product.id);
             (supplier.as_str(), value)
         }))?;
-        let formulations: Vec<Option<f64>> = (0..formulation_count)
-            .filter_map(|formulation| {
-                let one = ProductSpan::over(
-                    known()
-                        .filter(|(product, _)| product.formulation == formulation)
-                        .map(|(product, value)| (product.id.as_str(), value)),
-                )?;
+        let mut by_formulation: Vec<Vec<(&str, &MeasureVal)>> = vec![Vec::new(); formulation_count];
+        for (product, value) in known() {
+            if let Some(bucket) = by_formulation.get_mut(product.formulation) {
+                bucket.push((product.id.as_str(), value));
+            }
+        }
+        let formulations: Vec<Option<f64>> = by_formulation
+            .into_iter()
+            .filter_map(|entries| {
+                let one = ProductSpan::over(entries.into_iter())?;
                 Some(contributed_mean(one.lower.value, one.range_upper(), None))
             })
             .collect();
@@ -1909,8 +1886,6 @@ impl<'a> Engine<'a> {
     /// from the linked food with no hardcoded per-food constants. Errors when
     /// there's no estimable basis (renders as "—").
     fn estimated_trio(&self, grams: f64, p: &Planned<'_, 'a>) -> Trio {
-        // `!(grams > 0.0)` also rejects NaN (every NaN comparison is false), so a
-        // non-finite basis can't slip past into a poisoned conversion.
         if p.resolved.kind != WRowKind::Ingredient || !grams.is_finite() || grams <= 0.0 {
             return Trio::all_err("no basis for estimate");
         }
@@ -1930,91 +1905,135 @@ impl<'a> Engine<'a> {
     ) -> (Trio, Option<Trio>, WRowMissing, HashSet<String>) {
         use ComponentSource::{BasisFraction, FlatGrams, Missing, OwnFraction, OwnFull};
 
-        let plan = &p.plan;
-        let needs_own = plan
-            .sources()
-            .iter()
-            .any(|s| matches!(s, OwnFull | OwnFraction { .. }));
-        let own = needs_own.then(|| self.own_trio(p, visited, taint, decisions));
-
-        // One estimate trio per distinct gram value (in practice: one). Keyed by
-        // the f64's bit pattern: the lookup re-derives the grams from the same
-        // expression, so bitwise equality is exact.
-        let mut est: HashMap<u64, Trio> = HashMap::new();
-        for s in plan.sources() {
-            let grams = match s {
-                BasisFraction { fraction } => fraction * basis_grams,
-                FlatGrams { grams } => grams,
-                _ => continue,
-            };
-            est.entry(grams.to_bits())
-                .or_insert_with(|| self.estimated_trio(grams, p));
+        struct SourceCache<'s, 'a, 'p, 'v, 't, 'd> {
+            engine: &'s Engine<'a>,
+            p: &'p Planned<'p, 'a>,
+            basis_grams: f64,
+            visited: &'v mut HashSet<String>,
+            taint: &'t mut bool,
+            decisions: &'d WRecipeDecisions,
+            own: Option<TrioWithMissing>,
+            // One estimate trio per distinct gram value (in practice: one). Keyed by
+            // the f64's bit pattern: lookups re-derive the grams from the same
+            // expression, so bitwise equality is exact.
+            est: HashMap<u64, Trio>,
         }
-        // Both lookups are Some on the happy path — `est` is filled for every
-        // estimate source above, and `own` is Some whenever `needs_own`. The
-        // `None` arms below are unreachable today; they exist so a future
-        // plan/source mismatch degrades to an error measure instead of panicking
-        // at the wasm boundary (a hard browser crash).
-        let est_for = |grams: f64| est.get(&grams.to_bits());
-        let own_ref = || own.as_ref().map(|o| &o.trio);
+
+        impl<'a> SourceCache<'_, 'a, '_, '_, '_, '_> {
+            fn resolve<R>(
+                &mut self,
+                source: ComponentSource,
+                map: impl FnOnce(&Trio, Option<f64>) -> R,
+            ) -> Option<R> {
+                match source {
+                    OwnFull => {
+                        let o = self.own.get_or_insert_with(|| {
+                            self.engine
+                                .own_trio(self.p, self.visited, self.taint, self.decisions)
+                        });
+                        Some(map(&o.trio, None))
+                    }
+                    OwnFraction { fraction } => {
+                        let o = self.own.get_or_insert_with(|| {
+                            self.engine
+                                .own_trio(self.p, self.visited, self.taint, self.decisions)
+                        });
+                        Some(map(&o.trio, Some(fraction)))
+                    }
+                    BasisFraction { fraction } => {
+                        let grams = fraction * self.basis_grams;
+                        let t = self
+                            .est
+                            .entry(grams.to_bits())
+                            .or_insert_with(|| self.engine.estimated_trio(grams, self.p));
+                        Some(map(t, None))
+                    }
+                    FlatGrams { grams } => {
+                        let t = self
+                            .est
+                            .entry(grams.to_bits())
+                            .or_insert_with(|| self.engine.estimated_trio(grams, self.p));
+                        Some(map(t, None))
+                    }
+                    Missing => None,
+                }
+            }
+        }
+
+        let plan = &p.plan;
+        let mut cache = SourceCache {
+            engine: self,
+            p,
+            basis_grams,
+            visited,
+            taint,
+            decisions,
+            own: None,
+            est: HashMap::new(),
+        };
         let missing_err = || format!("ingredient {} has no amounts", p.row.id);
-        let internal_err = || format!("internal: trio not precomputed for {}", p.row.id);
+        let scale_or_clone = |measure: &MeasureRes, fraction: Option<f64>| match fraction {
+            Some(fraction) => scale_measure(measure, fraction),
+            None => measure.clone(),
+        };
+        let price = cache
+            .resolve(plan.cost, |t, f| scale_or_clone(&t.price, f))
+            .unwrap_or_else(|| Err(missing_err()));
+        let gram = cache
+            .resolve(plan.weight, |t, f| scale_or_clone(&t.gram, f))
+            .unwrap_or_else(|| Err(missing_err()));
+        let (
+            calorie_steps,
+            unresolved_alternatives,
+            energy_density,
+            supplements,
+            inferred_nutrient_codes,
+            opted_out_nutrient_codes,
+            nutrients,
+        ) = cache
+            .resolve(plan.nutrients, |t, f| {
+                (
+                    t.calorie_steps.as_ref().map(|steps| match f {
+                        Some(fraction) => scaled_steps(steps, "kcal", fraction),
+                        None => steps.clone(),
+                    }),
+                    t.unresolved_alternatives.clone(),
+                    t.energy_density,
+                    t.supplements.clone(),
+                    t.inferred_nutrient_codes.clone(),
+                    t.opted_out_nutrient_codes.clone(),
+                    match f {
+                        Some(fraction) => scale_nutrients(&t.nutrients, fraction),
+                        None => t.nutrients.clone(),
+                    },
+                )
+            })
+            .unwrap_or_else(|| {
+                (
+                    None,
+                    Default::default(),
+                    None,
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                    Err(missing_err()),
+                )
+            });
 
-        let amount_for = |source: ComponentSource, pick: fn(&Trio) -> &MeasureRes| -> MeasureRes {
-            match source {
-                OwnFull => own_ref().map_or_else(|| Err(internal_err()), |o| pick(o).clone()),
-                OwnFraction { fraction } => own_ref()
-                    .map_or_else(|| Err(internal_err()), |o| scale_measure(pick(o), fraction)),
-                BasisFraction { fraction } => est_for(fraction * basis_grams)
-                    .map_or_else(|| Err(internal_err()), |t| pick(t).clone()),
-                FlatGrams { grams } => {
-                    est_for(grams).map_or_else(|| Err(internal_err()), |t| pick(t).clone())
-                }
-                Missing => Err(missing_err()),
-            }
-        };
-        let nutrients_for = |source: ComponentSource| -> NutrientsRes {
-            match source {
-                OwnFull => own_ref().map_or_else(|| Err(internal_err()), |o| o.nutrients.clone()),
-                OwnFraction { fraction } => own_ref().map_or_else(
-                    || Err(internal_err()),
-                    |o| scale_nutrients(&o.nutrients, fraction),
-                ),
-                BasisFraction { fraction } => est_for(fraction * basis_grams)
-                    .map_or_else(|| Err(internal_err()), |t| t.nutrients.clone()),
-                FlatGrams { grams } => {
-                    est_for(grams).map_or_else(|| Err(internal_err()), |t| t.nutrients.clone())
-                }
-                Missing => Err(missing_err()),
-            }
-        };
-
-        let nutrition_source = match plan.nutrients {
-            OwnFull | OwnFraction { .. } => own_ref(),
-            BasisFraction { fraction } => est_for(fraction * basis_grams),
-            FlatGrams { grams } => est_for(grams),
-            Missing => None,
-        };
+        let own = cache.own;
         let mut trio = Trio {
-            calorie_steps: nutrition_source.and_then(|trio| {
-                let steps = trio.calorie_steps.as_ref()?;
-                Some(match plan.nutrients {
-                    OwnFraction { fraction } => scaled_steps(steps, "kcal", fraction),
-                    _ => steps.clone(),
-                })
-            }),
-            unresolved_alternatives: nutrition_source
-                .map_or_default(|trio| trio.unresolved_alternatives.clone()),
-            energy_density: nutrition_source.and_then(|trio| trio.energy_density),
-            supplements: nutrition_source.map_or_default(|trio| trio.supplements.clone()),
-            inferred_nutrient_codes: nutrition_source
-                .map_or_default(|trio| trio.inferred_nutrient_codes.clone()),
-            opted_out_nutrient_codes: nutrition_source
-                .map_or_default(|trio| trio.opted_out_nutrient_codes.clone()),
-            price: amount_for(plan.cost, |t| &t.price),
-            gram: amount_for(plan.weight, |t| &t.gram),
-            nutrients: nutrients_for(plan.nutrients),
-            used_raw_weight_fallback: own_ref().is_some_and(|o| o.used_raw_weight_fallback),
+            calorie_steps,
+            unresolved_alternatives,
+            energy_density,
+            supplements,
+            inferred_nutrient_codes,
+            opted_out_nutrient_codes,
+            price,
+            gram,
+            nutrients,
+            used_raw_weight_fallback: own
+                .as_ref()
+                .is_some_and(|o| o.trio.used_raw_weight_fallback),
         };
         if p.resolved.kind == WRowKind::Ingredient {
             trio.opted_out_nutrient_codes
@@ -2033,7 +2052,7 @@ impl<'a> Engine<'a> {
         let missing = WRowMissing {
             price: measure_is_missing(&trio.price) || (uses_own(plan.cost) && own_missing.price),
             weight: measure_is_missing(&trio.gram) || (uses_own(plan.weight) && own_missing.weight),
-            nutrients: nutrients_are_missing(&trio.nutrients)
+            nutrients: trio.nutrients.is_err()
                 || (uses_own(plan.nutrients) && own_missing.nutrients),
         };
         let mut missing_nutrient_codes = self.missing_nutrient_codes(&trio.nutrients);
@@ -2077,16 +2096,12 @@ impl<'a> Engine<'a> {
     ) -> WRecipeCosting {
         let planned = self.classify_planned_rows(recipe, path_prefix, decisions);
 
-        let mut total_price = 0.0_f64;
-        let mut total_price_upper = 0.0_f64;
-        let mut any_price_upper = false;
-        let mut total_weight = 0.0_f64;
-        let mut total_weight_upper = 0.0_f64;
-        let mut any_weight_upper = false;
+        let mut total_price = RangeAcc::default();
+        let mut total_weight = RangeAcc::default();
         // Per nutrient, in first-appearance order: the upper sum adds (upper ?? lower)
         // so a partially-ranged recipe gives [Σlower, Σupper]; `any_upper` marks
         // whether any contributor was ranged (else the upper is dropped on output).
-        let mut total_nutrients: Vec<(String, NutrientAcc)> = Vec::new();
+        let mut total_nutrients: Vec<(String, RangeAcc)> = Vec::new();
         let mut missing = WMissingByType {
             price: Vec::new(),
             weight: Vec::new(),
@@ -2095,66 +2110,42 @@ impl<'a> Engine<'a> {
 
         // Collect a trio into the running totals, routing failures to
         // missingByType (display names, in resolution order).
-        // A non-finite measure (NaN/Inf from a broken mapping) is routed to
-        // missingByType, never summed — one poisoned value would otherwise turn
-        // the whole persisted total into NaN/Inf.
+        // `resolve_row` already marks failed, non-finite, and propagated-partial
+        // measures in `missing_flags`, so finite partial values still accumulate
+        // while `missing` records each flagged row once.
         let mut fold = |trio: &Trio, missing_flags: WRowMissing, name: &str| {
-            match &trio.price {
-                Ok(v) if v.value.is_finite() => {
-                    let upper = v.upper.and_then(finite);
-                    total_price += v.value;
-                    total_price_upper += upper.unwrap_or(v.value);
-                    any_price_upper |= upper.is_some();
-                }
-                _ if !missing_flags.price => missing.price.push(name.to_string()),
-                _ => {}
+            if let Ok(v) = &trio.price
+                && v.value.is_finite()
+            {
+                total_price.add(v.value, v.upper);
             }
             if missing_flags.price {
                 missing.price.push(name.to_string());
             }
 
-            match &trio.gram {
-                Ok(v) if v.value.is_finite() => {
-                    let upper = v.upper.and_then(finite);
-                    total_weight += v.value;
-                    total_weight_upper += upper.unwrap_or(v.value);
-                    any_weight_upper |= upper.is_some();
-                }
-                _ if !missing_flags.weight => missing.weight.push(name.to_string()),
-                _ => {}
+            if let Ok(v) = &trio.gram
+                && v.value.is_finite()
+            {
+                total_weight.add(v.value, v.upper);
             }
             if missing_flags.weight {
                 missing.weight.push(name.to_string());
             }
 
-            match &trio.nutrients {
-                Ok(entries) => {
-                    for entry in entries {
-                        let code = &entry.code;
-                        let Some(lo) = finite(entry.lower) else {
-                            continue;
-                        };
-                        let hi = entry.upper.and_then(finite);
-                        let upper = hi.unwrap_or(lo);
-                        match total_nutrients.iter_mut().find(|(c, _)| c == code) {
-                            Some((_, acc)) => {
-                                acc.lo += lo;
-                                acc.hi += upper;
-                                acc.any_upper |= hi.is_some();
-                            }
-                            None => total_nutrients.push((
-                                code.clone(),
-                                NutrientAcc {
-                                    lo,
-                                    hi: upper,
-                                    any_upper: hi.is_some(),
-                                },
-                            )),
+            if let Ok(entries) = &trio.nutrients {
+                for entry in entries {
+                    let Some(lo) = finite(entry.lower) else {
+                        continue;
+                    };
+                    match total_nutrients.iter_mut().find(|(c, _)| c == &entry.code) {
+                        Some((_, acc)) => acc.add(lo, entry.upper),
+                        None => {
+                            let mut acc = RangeAcc::default();
+                            acc.add(lo, entry.upper);
+                            total_nutrients.push((entry.code.clone(), acc));
                         }
                     }
                 }
-                Err(_) if !missing_flags.nutrients => missing.nutrients.push(name.to_string()),
-                Err(_) => {}
             }
             if missing_flags.nutrients {
                 missing.nutrients.push(name.to_string());
@@ -2319,7 +2310,12 @@ impl<'a> Engine<'a> {
                             .collect(),
                     )
                 });
-            let unavailable_reason = self.unavailable_reason_for_row(p);
+            let yield_status = self.subrecipe_yield_status(p);
+            let unavailable_reason = if yield_status != SubrecipeYieldStatus::Compatible {
+                WUnavailableReason::YieldMissing
+            } else {
+                WUnavailableReason::NoData
+            };
             cost_estimates.push(self.estimate_for_measure(
                 &trio.price,
                 missing_flags.price,
@@ -2388,7 +2384,7 @@ impl<'a> Engine<'a> {
                 excluded: false,
                 active_option_index: p.resolved.active_option_index,
                 effective_target_id: p.resolved.target_id.clone(),
-                warnings: self.warnings_for_row(p, &trio),
+                warnings: self.warnings_for_row(p, &trio, yield_status),
             });
         }
 
@@ -2418,16 +2414,16 @@ impl<'a> Engine<'a> {
 
         WRecipeCosting {
             recipe_id: recipe.id.clone(),
-            price: total_price,
-            price_upper: any_price_upper.then_some(total_price_upper),
-            weight: total_weight,
-            weight_upper: any_weight_upper.then_some(total_weight_upper),
+            price: total_price.lo,
+            price_upper: total_price.upper(),
+            weight: total_weight.lo,
+            weight_upper: total_weight.upper(),
             nutrients: total_nutrients
                 .into_iter()
                 .map(|(code, acc)| WNutrientAmount {
                     code,
                     value: acc.lo,
-                    upper_value: acc.any_upper.then_some(acc.hi),
+                    upper_value: acc.upper(),
                 })
                 .collect(),
             nutrient_coverage,

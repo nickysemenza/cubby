@@ -4,6 +4,7 @@ import {
   type EntityRef,
   entityRefKey,
 } from "@cubby/schemas/entity";
+import { multiSelectFilterFn } from "@cubby/schemas/entity-definitions/list-filters";
 import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
@@ -14,7 +15,6 @@ import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
-import { uniqBy } from "es-toolkit";
 import { Fragment, type ReactNode, useContext } from "react";
 import { z } from "zod";
 
@@ -44,7 +44,6 @@ import { recordHoverPreviewMeta } from "~/entity/entity-list/record-caption";
 import { readRecordField } from "~/entity/entity-references";
 import { ImageChainPopover } from "~/entity/fields/explanation/image-chain";
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
-import { multiSelectFilterFn } from "~/entity/filters";
 import { rowDisplayCover } from "~/entity/model/row-display-cover";
 import { readPathValue } from "~/entity/read-path";
 import {
@@ -96,8 +95,6 @@ import { RowQuickAction } from "./row-quick-action";
 const optionalBooleanSchema = z.boolean().nullish();
 
 type UnitMapping = Parameters<typeof UnitMappingDisplay>[0]["mappings"][number];
-
-export { multiSelectFilterFn };
 
 interface BaseRow {
   id: string | number;
@@ -498,7 +495,6 @@ interface CreateImageColumnOptions<T> {
   imageRef?: (row: T) => EntityRef | null;
   /** Custom className for the column (default: "px-0 py-0 h-px") */
   className?: string;
-  /** Mobile projection metadata override */
   /** Origin of a projected thumbnail; null marks an ordinary local image. */
   provenance?: EntityFieldProvenance | null;
 }
@@ -519,25 +515,7 @@ export const isImageColumnId = (id: string | null | undefined): boolean =>
 export function createImageColumn<T extends object>(
   columnHelper: ColumnHelper<T>,
   options: CreateImageColumnOptions<T>,
-): ImageColumnDef<T>;
-export function createImageColumn<T extends object>(
-  columnHelper: ColumnHelper<T>,
-  options: CreateImageColumnOptions<T> & {
-    getImages: (
-      row: T,
-    ) => Array<{ id: string; url: string; filename?: string }>;
-  },
-): ImageColumnDef<T>;
-export function createImageColumn<T extends object>(
-  columnHelper: ColumnHelper<T>,
-  options: CreateImageColumnOptions<T> & {
-    imageRef: (row: T) => EntityRef | null;
-  },
-): ImageColumnDef<T>;
-export function createImageColumn<T extends object>(
-  columnHelper: ColumnHelper<T>,
-  options: CreateImageColumnOptions<T>,
-) {
+): ImageColumnDef<T> {
   const { entity } = options;
   const rowEntity = (row: T) => options.rowEntity?.(row) ?? entity;
   const getImages =
@@ -547,7 +525,7 @@ export function createImageColumn<T extends object>(
       return image ? [image] : [];
     });
 
-  return columnHelper.accessor((row) => getImages(row), {
+  return columnHelper.accessor(getImages, {
     id: options.id ?? "image",
     header: () => (
       <LazyTooltip content="Cover image">
@@ -619,11 +597,8 @@ export function createImageColumn<T extends object>(
           }
         />
       );
-      const imageEntity = ref?.entityKind ?? rowEntity(info.row.original);
-      const rawId =
-        typeof info.row.original === "object" && info.row.original !== null
-          ? Reflect.get(info.row.original, "id")
-          : undefined;
+      const imageEntity = ref?.entityKind ?? markEntity;
+      const rawId = Reflect.get(row, "id");
       const imageId =
         ref?.entityId ?? (typeof rawId === "string" ? rawId : undefined);
       return imageEntity && imageId ? (
@@ -786,7 +761,6 @@ export function createEntityInlineLinkColumn<
     className?: string;
     filterConfig?: FilterConfig;
     enableSorting?: boolean;
-    dedupe?: boolean;
     provenance?: EntityFieldProvenance;
   },
 ) {
@@ -814,7 +788,7 @@ export function createEntityInlineLinkColumn<
       return (
         <ListRefLink
           entity={entity}
-          items={options?.dedupe ? uniqBy(items, (item) => item.id) : items}
+          items={items}
           maxItems={1}
           compact
           resolveImages={false}
@@ -880,17 +854,6 @@ export function createActionsColumn<T extends { id: string | number }>(
   );
 }
 
-/**
- * The row's "…" menu. Every mounted row draws one, so at rest it is a plain
- * button: the Base UI menu, its portal and the row's items mount on the first
- * press and stay mounted for later ones.
- */
-function RowActionsMenu({ items }: { items: () => ReactNode }) {
-  return (
-    <LazyMoreMenu aria-label="Row actions" stopPropagation items={items} />
-  );
-}
-
 export function createActionsColumnBase<T extends RowData>(
   columnHelper: ColumnHelper<T>,
   getLinkProps: RowLinkResolver<T>,
@@ -934,7 +897,13 @@ export function createActionsColumnBase<T extends RowData>(
     }),
     cell: (info) => {
       const row = info.row.original;
-      const menu = <RowActionsMenu items={() => rowMenu(row)} />;
+      const menu = (
+        <LazyMoreMenu
+          aria-label="Row actions"
+          stopPropagation
+          items={() => rowMenu(row)}
+        />
+      );
       if (!leading) return menu;
       if (!reserveWidth) {
         return (
@@ -1071,8 +1040,6 @@ export function createCurrencyColumn<
   options?: {
     header?: string;
     className?: string;
-    /** Only use when the source represents an unavailable amount as zero. */
-    zeroAsEmpty?: boolean;
     /** Fraction digits to display. */
     decimals?: number;
     editable?: {
@@ -1080,11 +1047,10 @@ export function createCurrencyColumn<
     };
   },
 ) {
-  const zeroAsEmpty = options?.zeroAsEmpty ?? false;
   const decimals = options?.decimals;
   const editable = options?.editable;
   const renderValue = (value: number | null) =>
-    renderMoneyValue(zeroAsEmpty && value === 0 ? null : value, {
+    renderMoneyValue(value, {
       decimals,
       interactive: !editable,
     });
@@ -1373,36 +1339,28 @@ export function createBooleanColumn<K extends PropertyKey, T extends object>(
   );
 }
 
-export function createExternalLinkColumn<
+export function createUsdaLinkColumn<
   K extends PropertyKey,
   T extends Record<K, string | number | null | undefined>,
 >(
   columnHelper: ColumnHelper<T>,
   accessor: K,
-  linkTo: "/usda/$id",
   options?: {
     header?: string;
     className?: string;
     filterConfig?: FilterConfig;
-    /**
-     * Rewrite the stored value for display and for the route param — when the
-     * canonical form is not the one a human reads. A barcode stores as GTIN-14
-     * but is printed (and looked up) in its shortest encoding.
-     */
-    display?: (value: string) => string;
     editable?: {
       onSave: (newValue: string | null, row: T) => Promise<void>;
     };
   },
 ) {
-  const display = options?.display ?? ((value: string) => value);
   const editable = options?.editable;
 
   const renderValue = (value: string | number | null | undefined) => {
     if (value === null || value === undefined) return <NoneValue />;
-    const shown = display(String(value));
+    const shown = String(value);
     return (
-      <EntityRouteLink to={linkTo} params={{ id: shown }} tone="mono">
+      <EntityRouteLink to="/usda/$id" params={{ id: shown }} tone="mono">
         {shown}
       </EntityRouteLink>
     );
@@ -1451,9 +1409,8 @@ export function createEditableAmountColumn<T extends object>(
     isEditable?: (row: T) => boolean;
   },
 ) {
-  const valueFor = accessor;
   const renderDisplay = options.renderDisplay;
-  return columnHelper.accessor(valueFor, {
+  return columnHelper.accessor(accessor, {
     id: options.id,
     header: options.header ?? "Amount",
     meta: attachCubbyColumnMeta({
@@ -1463,7 +1420,6 @@ export function createEditableAmountColumn<T extends object>(
     cell: (info) => {
       const amount = info.getValue();
       const row = info.row.original;
-      const unitMappings = options.getUnitMappings?.(row);
 
       if (amount === null || options.isEditable?.(row) === false) {
         const display =
@@ -1480,7 +1436,7 @@ export function createEditableAmountColumn<T extends object>(
       return (
         <EditableAmountCell
           amount={amount}
-          unitMappings={unitMappings}
+          unitMappings={options.getUnitMappings?.(row)}
           onSave={(newAmount) => options.onSave(newAmount, row)}
           trigger={renderDisplay ? "pencil" : "wrap"}
           renderDisplay={
@@ -1508,34 +1464,14 @@ export function createPlainDateColumn<K extends PropertyKey, T extends object>(
     filterConfig?: FilterConfig;
     editable?: {
       onSave: (newValue: string | null, row: T) => Promise<void>;
-      clearable?: (row: T) => boolean;
-      clearLabel?: string;
-      clearDisabledReason?: string;
     };
-    /**
-     * Override the value placed in the date editor. Use with `displayValue`
-     * when a row's effective date can come from more than one direct field.
-     */
-    editValue?: (row: T) => string | null;
-    /**
-     * Render a value DERIVED from the row instead of the raw `row[accessor]`
-     * — e.g. a computed effective date where `accessor` is a manual override
-     * column. Unless `editValue` is also supplied, the inline editor still
-     * opens on and saves to the raw `row[accessor]`; only the closed-cell
-     * display is overridden, so editing never silently freezes a computed
-     * value into a permanent override. `muted` renders the value as
-     * `text-muted-foreground`
-     * (e.g. to mark a value as computed rather than explicitly set) — the repo's
-     * 3-level text hierarchy, not a new opacity tier.
-     */
-    displayValue?: (row: T) => { value: string | null; muted?: boolean };
   },
 ) {
   const editable = options?.editable;
   const valueFor = (row: T) => columnText(row, accessor);
-  const renderValue = (value: string | null, row: T, muted?: boolean) =>
+  const renderValue = (value: string | null, row: T) =>
     value ? (
-      <span className={muted ? "text-muted-foreground" : undefined}>
+      <span>
         {renderScalarValue({
           kind: "date",
           raw: value,
@@ -1554,39 +1490,17 @@ export function createPlainDateColumn<K extends PropertyKey, T extends object>(
       valueKind: "date",
       filterConfig: options?.filterConfig,
     },
-    renderValue: (row, value) => {
-      const display = options?.displayValue?.(row);
-      return renderValue(display?.value ?? value(), row, display?.muted);
-    },
+    renderValue: (row, value) => renderValue(value(), row),
     renderEditable: editable
       ? (row, value) => {
-          const display = options?.displayValue?.(row);
-          const editableValue = options?.editValue
-            ? options.editValue(row)
-            : value();
+          const editableValue = value();
           return (
             <EditableCell
               value={editableValue}
               onSave={(newValue) => editable.onSave(newValue, row)}
-              config={{
-                type: "date",
-                clearable: editable.clearable?.(row),
-                clearLabel: editable.clearLabel,
-                clearDisabledReason:
-                  editable.clearable?.(row) === false
-                    ? editable.clearDisabledReason
-                    : undefined,
-              }}
-              // EditableCell only calls renderValue in closed/display mode
-              // (never while the editor is open), so substituting the
-              // row-derived `display` is safe. The optimistic value still
-              // wins after a save until the query refreshes the projection.
+              config={{ type: "date" }}
               renderValue={(optimistic) =>
-                renderValue(
-                  optimistic ?? display?.value ?? editableValue,
-                  row,
-                  optimistic == null && display?.muted,
-                )
+                renderValue(optimistic ?? editableValue, row)
               }
             />
           );

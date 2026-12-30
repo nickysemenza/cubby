@@ -84,7 +84,7 @@ function catalog(): ProviderMap {
       },
       [RETIRED_EMBEDDING_MODEL]: { input: 0.02, output: 0 },
       // A same-id row under the wrong provider must never be selected.
-      DECISION_MODEL: { input: 99, output: 99 },
+      [DECISION_MODEL]: { input: 99, output: 99 },
     }),
     "cloudflare-ai-gateway": provider("cloudflare-ai-gateway", {
       [DECISION_MODEL]: { input: 0.042, output: 0, cache_read: 0 },
@@ -376,7 +376,7 @@ describe("estimateAiUsageCost", () => {
         inputTokens: 45,
         outputTokens: null,
       }),
-    ).toBeCloseTo(0.0000009);
+    ).toBeCloseTo(0.0000009, 10);
   });
 
   it("prices a prompt above a context tier at that tier's rates", () => {
@@ -508,7 +508,9 @@ describe("createAiModelPricing", () => {
   it("requests every model type, including decision models", async () => {
     const { fetch, urls } = catalogFetch(async () => Response.json(catalog()));
     const pricing = createAiModelPricing({ fetch, onError: () => {} });
-    expect((await pricing.current())?.[DECISION_MODEL]?.cost).not.toBeNull();
+    expect((await pricing.current())?.[DECISION_MODEL]?.cost?.input).toBe(
+      0.042,
+    );
     expect(new URL(urls[0] ?? "").searchParams.get("type")).toBe("all");
   });
 
