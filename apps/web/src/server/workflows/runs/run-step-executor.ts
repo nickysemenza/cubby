@@ -12,6 +12,7 @@ import {
   importRunAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
 import {
+  hostedRunExecutionProgress,
   mailboxDiscoveryProgress,
   MAIL_DISCOVERY_ADMISSION_WAIT,
 } from "@cubby/schemas/mailbox-research";
@@ -33,7 +34,7 @@ import {
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import * as Sentry from "@sentry/cloudflare";
-import { and, eq, isNull, lte, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type {
@@ -298,6 +299,47 @@ function attemptFromProgress(progress: unknown): number {
   return parsed.success && parsed.data.attempt > 0 ? parsed.data.attempt : 1;
 }
 
+const deferredUntilSchema = z.object({
+  deferredUntil: hostedRunExecutionProgress.shape.deferredUntil.unwrap(),
+});
+
+/** The recorded start of this Run's queued continuation, or null. */
+function deferredUntilOf(progress: unknown): string | null {
+  return deferredUntilSchema.safeParse(progress).data?.deferredUntil ?? null;
+}
+
+/**
+ * Orphan recovery ignores a Run that moved in the last two minutes, so a
+ * shorter wait needs no recorded deadline.
+ */
+const RECORDED_DEFERRAL_MIN_SECONDS = 60;
+
+/**
+ * Deliveries that carry news a waiting Run must act on before its deadline: a
+ * member's request, restored funding or sign-in, or the coordinator's and Shop
+ * account's own alarms. Any other delivery before the deadline repeats one the
+ * queue already holds.
+ */
+const EARLY_WAKE_REASONS: ReadonlySet<string> = new Set([
+  DIRECT_RUN_STEP_REASON,
+  "member_launch",
+  "member_wake",
+  "member_run_now",
+  "member_prompt",
+  "retry_failed_slice",
+  "start",
+  "resume",
+  "funding_ready",
+  "agent_alarm",
+  "auth_recovered",
+  "device_reconnected",
+  "scheduled_recovery",
+  "manual_start",
+  "manual_resume",
+  "rate_limit_cleared",
+  "shop_prefetch",
+]);
+
 const routineStepStorage = new AsyncLocalStorage<boolean>();
 
 async function requeueRunStep(
@@ -310,7 +352,7 @@ async function requeueRunStep(
     requireDelivery?: boolean;
     deferQuietHours?: boolean;
   },
-): Promise<void> {
+): Promise<number> {
   const routine = options?.routine ?? routineStepStorage.getStore() ?? false;
   let delaySeconds = options?.delaySeconds;
   if (routine || options?.deferQuietHours) {
@@ -339,6 +381,54 @@ async function requeueRunStep(
     delaySeconds !== undefined ? { delaySeconds } : undefined,
   );
   if (!sent) throw new Error(`Could not enqueue the ${purpose} Run step.`);
+  return delaySeconds ?? 0;
+}
+
+/**
+ * Queue this Run's next step for later and record when it runs, so orphan
+ * recovery, the reaper and `Stuck` leave the waiting Run alone and an early
+ * duplicate is dropped. The message goes first: a failed send records nothing
+ * and the queue redelivers this step. The record applies only while the Run is
+ * still in the generation that waits. Returns the delay used.
+ */
+async function deferRunStep(
+  db: Database,
+  row: RunRow,
+  purpose: HostedRunStepPurpose,
+  options: NonNullable<Parameters<typeof requeueRunStep>[2]> & {
+    delaySeconds: number;
+  },
+): Promise<number> {
+  // Timed from before the send, so the queue never delivers early.
+  const sentAt = Date.now();
+  const delaySeconds = await requeueRunStep(row.id, purpose, options);
+  if (delaySeconds >= RECORDED_DEFERRAL_MIN_SECONDS)
+    await getDb(db)
+      .update(runTable)
+      .set({
+        progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || ${JSON.stringify(
+          {
+            deferredUntil: new Date(
+              sentAt + delaySeconds * 1_000,
+            ).toISOString(),
+          },
+        )}::jsonb`,
+      })
+      .where(
+        and(
+          eq(runTable.id, row.id),
+          inArray(runTable.status, [
+            runStatus.enum.running,
+            runStatus.enum.paused,
+            runStatus.enum.paused_auth,
+          ]),
+          sql`coalesce((${runTable.progress}->>'attempt')::int, 1) = ${attemptFromProgress(row.progress)}`,
+          sql`${runTable.dispatchEventId} IS NOT DISTINCT FROM ${row.dispatchEventId}`,
+          notDeleted(runTable),
+          isNull(runTable.retiredAt),
+        ),
+      );
+  return delaySeconds;
 }
 
 /**
@@ -394,8 +484,9 @@ export function withDirectRunExecution<T>(
 }
 
 async function handleProviderDelayError(
+  db: Database,
   error: unknown,
-  runId: RunId,
+  row: RunRow,
   purpose: HostedRunStepPurpose,
 ): Promise<ExecuteRunStepJobResult | null> {
   const funding = findFundingWait(error);
@@ -424,7 +515,7 @@ async function handleProviderDelayError(
   if (!deferred) return null;
 
   const nowMs = Date.now();
-  const delaySeconds = deferredWorkDelaySeconds(deferred, {
+  const waitSeconds = deferredWorkDelaySeconds(deferred, {
     nowMs,
     probeFallbackAtMs: nextMailCheck(new Date(nowMs)).getTime(),
   });
@@ -447,18 +538,18 @@ async function handleProviderDelayError(
       : deferred.probe
         ? `deferred_${deferred.probe}`
         : deferred.reason;
+  const delaySeconds = await deferRunStep(db, row, purpose, {
+    delaySeconds: waitSeconds,
+    reason,
+    deferQuietHours: true,
+    requireDelivery: true,
+  });
   log.info("run step deferred", {
-    runId,
+    runId: row.id,
     purpose,
     reason,
     delaySeconds,
     ...(deferred.probe ? { probe: deferred.probe } : {}),
-  });
-  await requeueRunStep(runId, purpose, {
-    delaySeconds,
-    reason,
-    deferQuietHours: true,
-    requireDelivery: true,
   });
   return {
     status: "waiting",
@@ -622,11 +713,13 @@ async function executeCoordinatorStep(
             : "coordinator_lease_recovery",
       };
     }
-    // A page frees its slot when it ends, long before its lease expires.
-    const delaySeconds = SLOT_UNAVAILABLE_RETRY_SECONDS;
-    await requeueRunStep(row.id, parsedPurpose, {
-      delaySeconds,
+    // A page frees its slot when it ends, long before its lease expires. A
+    // full pool overnight is a capacity wait, so a member's Run releases its
+    // admission too (ADR 0030).
+    const delaySeconds = await deferRunStep(db, row, parsedPurpose, {
+      delaySeconds: SLOT_UNAVAILABLE_RETRY_SECONDS,
       reason: "slot_unavailable",
+      deferQuietHours: true,
     });
     return {
       status: "waiting",
@@ -640,11 +733,10 @@ async function executeCoordinatorStep(
       respectQuietHours: !memberRequested,
     });
     if (!gate.admitted) {
-      const delaySeconds = deferredWorkDelaySeconds({
-        until: new Date(gate.retryAtMs),
-      });
-      await requeueRunStep(row.id, parsedPurpose, {
-        delaySeconds,
+      const delaySeconds = await deferRunStep(db, row, parsedPurpose, {
+        delaySeconds: deferredWorkDelaySeconds({
+          until: new Date(gate.retryAtMs),
+        }),
         reason: gate.cause,
         deferQuietHours: true,
       });
@@ -746,8 +838,9 @@ async function executeCoordinatorStep(
         };
       }
       const providerDelay = await handleProviderDelayError(
+        db,
         error,
-        row.id,
+        row,
         parsedPurpose,
       );
       if (providerDelay) return providerDelay;
@@ -823,17 +916,15 @@ async function executeCoordinatorStep(
     }
     if (outcome.state === "daylight") {
       const quietEnd = quietHoursEndAt(Date.now());
-      const delaySeconds = quietEnd ? secondsUntil(quietEnd, 60) : 60;
-      await requeueRunStep(row.id, parsedPurpose, {
-        delaySeconds,
+      const delaySeconds = await deferRunStep(db, latest, parsedPurpose, {
+        delaySeconds: quietEnd ? secondsUntil(quietEnd, 60) : 60,
         reason: "daylight",
       });
       return { status: "waiting", delaySeconds, detail: "daylight" };
     }
     if (outcome.state === "waiting") {
-      const delaySeconds = secondsUntil(outcome.at, 5);
-      await requeueRunStep(row.id, parsedPurpose, {
-        delaySeconds,
+      const delaySeconds = await deferRunStep(db, latest, parsedPurpose, {
+        delaySeconds: secondsUntil(outcome.at, 5),
         reason: "waiting",
       });
       return { status: "waiting", delaySeconds, detail: "waiting" };
@@ -882,14 +973,22 @@ async function executeStepLedgerStep(
       ),
     );
     if (outcome.kind === "continue") {
-      const delaySeconds =
+      const waitSeconds =
         outcome.waitSeconds && outcome.waitSeconds > 0
           ? outcome.waitSeconds
           : undefined;
-      await requeueRunStep(row.id, purpose, {
-        delaySeconds,
-        reason: outcome.awaitsAnswers ? "awaits_answers" : "next_step",
-      });
+      let delaySeconds = waitSeconds;
+      if (waitSeconds !== undefined && !outcome.awaitsAnswers)
+        delaySeconds = await deferRunStep(db, row, purpose, {
+          delaySeconds: waitSeconds,
+          reason: "next_step",
+        });
+      // An Answer may settle, and wake the Run, before its recovery check.
+      else
+        await requeueRunStep(row.id, purpose, {
+          delaySeconds,
+          reason: outcome.awaitsAnswers ? "awaits_answers" : "next_step",
+        });
       return {
         status: "continued",
         ...(delaySeconds !== undefined ? { delaySeconds } : {}),
@@ -897,10 +996,10 @@ async function executeStepLedgerStep(
     }
     if (outcome.kind === "paused") {
       if (outcome.until) {
-        const delaySeconds = secondsUntil(outcome.until.getTime(), 5);
-        await requeueRunStep(row.id, purpose, {
-          delaySeconds,
+        const delaySeconds = await deferRunStep(db, row, purpose, {
+          delaySeconds: secondsUntil(outcome.until.getTime(), 5),
           reason: outcome.reason,
+          deferQuietHours: true,
         });
         return { status: "waiting", delaySeconds, detail: outcome.reason };
       }
@@ -929,8 +1028,9 @@ async function executeStepLedgerStep(
       return { status: "skipped", detail: "interrupted" };
     }
     const providerDelay = await handleProviderDelayError(
+      db,
       error,
-      row.id,
+      row,
       purpose,
     );
     if (providerDelay) return providerDelay;
@@ -1015,11 +1115,10 @@ async function executeMailDiscoveryStep(
       { respectQuietHours: !memberRequested },
     );
     if (!gate.admitted) {
-      const delaySeconds = deferredWorkDelaySeconds({
-        until: new Date(gate.retryAtMs),
-      });
-      await requeueRunStep(row.id, "mail_discovery", {
-        delaySeconds,
+      const delaySeconds = await deferRunStep(db, row, "mail_discovery", {
+        delaySeconds: deferredWorkDelaySeconds({
+          until: new Date(gate.retryAtMs),
+        }),
         reason: fundingReleased ? "funding_ready" : gate.cause,
         deferQuietHours: true,
       });
@@ -1054,10 +1153,10 @@ async function executeMailDiscoveryStep(
           admissionReason,
         );
         if (wait instanceof Date) {
-          const delaySeconds = secondsUntil(wait.getTime(), 15);
-          await requeueRunStep(row.id, "mail_discovery", {
-            delaySeconds,
+          const delaySeconds = await deferRunStep(db, row, "mail_discovery", {
+            delaySeconds: secondsUntil(wait.getTime(), 15),
             reason: "mail_admission",
+            deferQuietHours: true,
           });
           return {
             status: "waiting",
@@ -1071,10 +1170,10 @@ async function executeMailDiscoveryStep(
 
       const conflict = await recheckRunningMailDiscoveryAdmission(db, params);
       if (conflict instanceof Date) {
-        const delaySeconds = secondsUntil(conflict.getTime(), 15);
-        await requeueRunStep(row.id, "mail_discovery", {
-          delaySeconds,
+        const delaySeconds = await deferRunStep(db, row, "mail_discovery", {
+          delaySeconds: secondsUntil(conflict.getTime(), 15),
           reason: "mail_admission_conflict",
+          deferQuietHours: true,
         });
         return {
           status: "waiting",
@@ -1144,11 +1243,10 @@ async function executeMailDiscoveryStep(
             throw error;
           await assertWorkflowCurrent();
         }
-        const delaySeconds = deferredWorkDelaySeconds({
-          until: yielded ?? backpressure.until,
-        });
-        await requeueRunStep(row.id, "mail_discovery", {
-          delaySeconds,
+        const delaySeconds = await deferRunStep(db, row, "mail_discovery", {
+          delaySeconds: deferredWorkDelaySeconds({
+            until: yielded ?? backpressure.until,
+          }),
           reason: "backpressure",
           deferQuietHours: true,
         });
@@ -1164,8 +1262,9 @@ async function executeMailDiscoveryStep(
       return { status: "skipped", detail: "interrupted" };
     }
     const providerDelay = await handleProviderDelayError(
+      db,
       error,
-      row.id,
+      row,
       "mail_discovery",
     );
     if (providerDelay) return providerDelay;
@@ -1192,11 +1291,10 @@ async function executeMailReclassifyStep(
       respectQuietHours: !memberRequested,
     });
     if (!gate.admitted) {
-      const delaySeconds = deferredWorkDelaySeconds({
-        until: new Date(gate.retryAtMs),
-      });
-      await requeueRunStep(row.id, "mail_reclassify", {
-        delaySeconds,
+      const delaySeconds = await deferRunStep(db, row, "mail_reclassify", {
+        delaySeconds: deferredWorkDelaySeconds({
+          until: new Date(gate.retryAtMs),
+        }),
         reason: gate.cause,
         deferQuietHours: true,
       });
@@ -1229,8 +1327,9 @@ async function executeMailReclassifyStep(
       return { status: "skipped", detail: "interrupted" };
     }
     const providerDelay = await handleProviderDelayError(
+      db,
       error,
-      row.id,
+      row,
       "mail_reclassify",
     );
     if (providerDelay) return providerDelay;
@@ -2407,8 +2506,9 @@ async function executeShopSyncStep(
       return { status: "skipped", detail: "interrupted" };
     }
     const providerDelay = await handleProviderDelayError(
+      db,
       error,
-      row.id,
+      row,
       "shop_sync",
     );
     if (providerDelay) return providerDelay;
@@ -2545,6 +2645,17 @@ export async function executeRunStepJob(
   )
     return { status: "skipped", detail: "funding_release_changed" };
 
+  const deferredUntil = runStatusEnded(row.status)
+    ? null
+    : deferredUntilOf(row.progress);
+  if (
+    deferredUntil !== null &&
+    // The queue counts a delay in whole seconds.
+    Date.parse(deferredUntil) > Date.now() + 1_000 &&
+    !EARLY_WAKE_REASONS.has(input.reason ?? "")
+  )
+    return { status: "skipped", detail: "deferred" };
+
   const replayTerminalEffects =
     row.status === "completed" ||
     (purpose === "mail_discovery" &&
@@ -2553,14 +2664,18 @@ export async function executeRunStepJob(
   const memberRequested = isMemberRequestedRun(row);
   const routine = !memberRequested;
   const fundingReleased = isReleasedMailDiscovery(row);
-  if (routine && (!runStatusEnded(row.status) || replayTerminalEffects)) {
+  // A funding stop released even a member Run's overnight admission (ADR 0030);
+  // a member's restart clears the release, so it never waits here.
+  if (
+    (routine || fundingReleased) &&
+    (!runStatusEnded(row.status) || replayTerminalEffects)
+  ) {
     const quietEnd = quietHoursEndAt(Date.now());
     if (quietEnd !== null) {
-      const delaySeconds = secondsUntil(quietEnd, 60);
-      await requeueRunStep(runId, purpose, {
-        delaySeconds,
+      const delaySeconds = await deferRunStep(db, row, purpose, {
+        delaySeconds: secondsUntil(quietEnd, 60),
         reason: fundingReleased ? "funding_ready" : "quiet_hours",
-        routine: true,
+        routine,
         requireDelivery: replayTerminalEffects,
       });
       return { status: "waiting", delaySeconds, detail: "quiet_hours" };
@@ -2600,6 +2715,17 @@ export async function executeRunStepJob(
     };
   }
 
+  if (deferredUntil !== null)
+    await getDb(db)
+      .update(runTable)
+      .set({ progress: sql`${runTable.progress} - 'deferredUntil'` })
+      .where(
+        and(
+          eq(runTable.id, runId),
+          sql`${runTable.progress}->>'deferredUntil' = ${deferredUntil}`,
+        ),
+      );
+
   return routineStepStorage.run(routine, async () => {
     if (
       !fundingReleased &&
@@ -2607,7 +2733,12 @@ export async function executeRunStepJob(
       row.failureCode === "execution_limit"
     ) {
       const resumeAt = await pendingFundingResumeAt(db, runId);
-      if (!resumeAt || resumeAt.getTime() <= Date.now()) {
+      // Overnight a funding pause waits for morning, as a released one does.
+      const quietEnd = quietHoursEndAt(Date.now());
+      if (
+        quietEnd === null &&
+        (!resumeAt || resumeAt.getTime() <= Date.now())
+      ) {
         await resumeFundingPausedRuns(db);
         const refreshed = await readRun(db, runId);
         if (refreshed?.status === "running") {
@@ -2616,10 +2747,13 @@ export async function executeRunStepJob(
         }
         return { status: "paused", detail: "funding_paused" };
       }
-      const delaySeconds = secondsUntil(resumeAt.getTime(), 30);
-      await requeueRunStep(runId, purpose, {
-        delaySeconds,
+      const delaySeconds = await deferRunStep(db, row, purpose, {
+        delaySeconds: secondsUntil(
+          Math.max(resumeAt?.getTime() ?? 0, quietEnd ?? 0),
+          30,
+        ),
         reason: "funding_wait",
+        deferQuietHours: true,
       });
       return { status: "waiting", delaySeconds, detail: "funding_wait" };
     }

@@ -93,6 +93,7 @@ import {
   WorkDeferredError,
   WorkPausedError,
 } from "~/server/errors/work-errors";
+import { canonicalJson } from "~/server/lib/canonical-json";
 import { wakePurchaseDiscovery } from "~/server/worker/background-jobs";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
 import {
@@ -581,9 +582,14 @@ const attemptIs = (attempt: number) => {
 };
 const patchProgress = (
   patch: Partial<MailboxDiscoveryProgress>,
-  advances = false,
+  clear: readonly (keyof MailboxDiscoveryProgress)[] = [],
 ) =>
-  sql`(coalesce(${runTable.progress}, '{}'::jsonb) ${advances ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify(patch)}::jsonb`;
+  sql`(coalesce(${runTable.progress}, '{}'::jsonb) - ${textArrayParam(clear)}::text[]) || ${JSON.stringify(patch)}::jsonb`;
+/** No other delivery of this attempt has moved past batch `offset` of page `index`. */
+const batchUnclaimed = (index: number, offset: number) =>
+  sql`(coalesce((${runTable.progress}->>'pagesDone')::int, 0) = ${index}
+    AND jsonb_typeof(${runTable.progress}->'page') = 'object'
+    AND coalesce((${runTable.progress} #>> '{page,messageOffset}')::int, 0) = ${offset})`;
 const claimDiscovery = async (db: Database, params: WorkflowRunParams) => {
   let row;
   try {
@@ -1136,9 +1142,12 @@ export async function listMailDiscovery(
             phase: "fetching",
             page: frozenMailboxPage(page, more),
           },
-          true,
+          ["databaseRetry"],
         ),
       },
+      // A slower listing never replaces a page another delivery already froze.
+      sql`(coalesce((${runTable.progress}->>'pagesDone')::int, 0) = ${claimed.progress.pagesDone}
+        AND ${runTable.progress}->'page' IS NULL)`,
     );
     return frozen ? { kind: "listed", more } : { kind: "stopped" };
   } catch (error) {
@@ -1296,7 +1305,7 @@ export async function saveMailDiscoveryBatch(
             page: { ...page, retainedOrderMailIds: retained },
           }),
         })
-        .where(eligibleAttempt(params))
+        .where(and(eligibleAttempt(params), batchUnclaimed(index, offset)))
         .returning({ id: runTable.id });
       if (!saved) return { kind: "stopped" };
     }
@@ -1319,30 +1328,40 @@ export async function saveMailDiscoveryBatch(
       if (!locked) return { kind: "stopped" as const };
       await assertWorkflowEffect(tx);
       const current = mailboxDiscoveryProgress.parse(locked.progress);
-      if (current.pagesDone !== index) return { kind: "stopped" as const };
-      const batchProgress = {
-        ...current,
+      // Queue delivery is at least once: a twin of this attempt may have saved
+      // this batch, or relisted its page, while this delivery fetched it.
+      if (
+        current.pagesDone !== index ||
+        !current.page ||
+        (current.page.messageOffset ?? 0) !== offset ||
+        canonicalJson(current.page.messageIds) !==
+          canonicalJson(page.messageIds)
+      )
+        return { kind: "stopped" as const };
+      const counted = {
         saved: current.saved + ingested.saved.length,
         deleted: current.deleted + ingested.deleted.length,
         excluded: current.excluded + ingested.excluded.length,
       };
-      delete batchProgress.databaseRetry;
       const unrelatedCount =
         (page.unrelatedCount ?? 0) + ingested.unrelated.length;
       if (more) {
         await getDb(tx)
           .update(runTable)
           .set({
-            progress: {
-              ...batchProgress,
-              page: {
-                ...page,
-                messageIds: scheduled,
-                messageOffset,
-                unrelatedCount,
-                retainedOrderMailIds: retained,
+            progress: patchProgress(
+              {
+                ...counted,
+                page: {
+                  ...page,
+                  messageIds: scheduled,
+                  messageOffset,
+                  unrelatedCount,
+                  retainedOrderMailIds: retained,
+                },
               },
-            },
+              ["databaseRetry"],
+            ),
           })
           .where(eq(runTable.id, locked.id));
         return { kind: "more" as const };
@@ -1376,19 +1395,18 @@ export async function saveMailDiscoveryBatch(
         },
       );
       const progress = {
-        ...batchProgress,
+        ...counted,
         phase: "listing" as const,
         pagesDone: checkpointed ? index + 1 : index,
-        deleted: batchProgress.deleted + removed.size,
+        deleted: counted.deleted + removed.size,
         unrelated: current.unrelated + (checkpointed ? unrelatedCount : 0),
         events: current.events + (checkpointed ? events.saved : 0),
         droppedEvents:
           current.droppedEvents + (checkpointed ? events.dropped : 0),
       };
-      delete progress.page;
       await getDb(tx)
         .update(runTable)
-        .set({ progress })
+        .set({ progress: patchProgress(progress, ["databaseRetry", "page"]) })
         .where(eq(runTable.id, locked.id));
       if (!checkpointed) return { kind: "relist" as const };
       await recordRunProgress(tx, {

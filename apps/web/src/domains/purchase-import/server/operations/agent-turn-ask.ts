@@ -4,7 +4,10 @@ import { z } from "zod";
 import { PURCHASE_AGENT_TURN_FEATURE } from "~/domains/run/server/repo/run-work-retirement";
 import { nextMailCheck } from "~/lib/household-schedule";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
-import { streamFailed } from "~/server/ai/gateway-request";
+import {
+  isGatewayEventStream,
+  streamOutcome,
+} from "~/server/ai/gateway-request";
 import {
   declaredRefusal,
   refusedBeforeSending,
@@ -115,6 +118,19 @@ export class AgentTurnStreamTimeoutError extends Error {
     );
   }
 }
+
+/** An HTTP 200 whose stream closed cleanly before the model finished its answer. */
+export class AgentTurnStreamIncompleteError extends Error {
+  override name = "AgentTurnStreamIncompleteError";
+  constructor(readonly responseBytes: number) {
+    super(
+      `Model stream ended after ${responseBytes} bytes without its completion event`,
+    );
+  }
+}
+
+/** Providers sometimes stream under another MIME type, so framing counts too. */
+const SSE_FRAMING = /^\s*(?:event|data|id|retry)?:/u;
 
 function abortReasonError(signal: AbortSignal): Error {
   return signal.reason instanceof Error
@@ -263,11 +279,24 @@ async function sendAndStreamResponse(
       body = parts.join("");
     }
 
-    memoryCheckpoint("model.buffered", {
-      responseBytes: Buffer.byteLength(body),
-    });
+    const responseBytes = Buffer.byteLength(body);
+    memoryCheckpoint("model.buffered", { responseBytes });
+    let { ok } = response;
+    // A turn always answers with something, so an empty 200 is cut off too.
+    if (
+      ok &&
+      (isGatewayEventStream(response, false) ||
+        SSE_FRAMING.test(body) ||
+        !body.trim())
+    ) {
+      const outcome = streamOutcome(body);
+      // Thrown rather than returned: pi would read the partial 200 as an answer.
+      if (outcome === "truncated")
+        throw new AgentTurnStreamIncompleteError(responseBytes);
+      ok = outcome === "complete";
+    }
     return {
-      ok: response.ok && !streamFailed(body),
+      ok,
       output: {
         status: response.status,
         headers: Object.fromEntries(
@@ -280,13 +309,9 @@ async function sendAndStreamResponse(
     if (!controller.signal.aborted) {
       controller.abort(error);
     }
-    if (reader) {
-      try {
-        await reader.cancel(error);
-      } catch {
-        // SILENT: Stream cancel error must not mask the triggering timeout or abort error.
-      }
-    }
+    // Not awaited: a source whose cancel never settles would hold the turn, and
+    // the isolate, past every timeout above. The abort already told upstream.
+    if (reader) void ignoreLateSettlement(reader.cancel(error));
     throw error;
   } finally {
     if (firstByteTimer !== undefined) clearTimeout(firstByteTimer);

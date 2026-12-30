@@ -12,6 +12,7 @@ import {
   inArray,
   isNull,
   lt,
+  notInArray,
   or,
   sql,
   type SQL,
@@ -99,6 +100,39 @@ const intentionallyWaitingRunSql = (nowIso: string): SQL => sql`(
   ${futureProgressTimestampSql(sql`${runTable.progress}->>'waitingUntil'`, nowIso)}
   OR ${futureProgressTimestampSql(sql`${runTable.progress}->'databaseRetry'->>'until'`, nowIso)}
   OR ${futureProgressTimestampSql(sql`${runTable.progress}->>'fundingWaitUntil'`, nowIso)}
+  OR ${futureProgressTimestampSql(sql`${runTable.progress}->>'deferredUntil'`, nowIso)}
+)`;
+
+/** `updatedAt` at full precision: the staleness one recovery wake answers for. */
+const updatedAtKeySql = sql<string>`to_char(${runTable.updatedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+/** A recovery wake was already sent for this exact stale `updatedAt`. */
+const orphanRecoverySentSql = sql<boolean>`coalesce(
+  ${runTable.progress}->>'orphanRecoveryForUpdatedAt' = ${updatedAtKeySql}
+  AND ${runTable.progress}->>'orphanRecoveryGraceUntil' IS NOT NULL, false)`;
+
+/** A successor Run took over this one's work. */
+const supersededRunSql = sql<boolean>`EXISTS (
+  SELECT 1 FROM "Run" later
+  WHERE later."predecessorRunId" = ${runTable.id}
+    AND ${notDeleted("later")}
+)`;
+
+/**
+ * Whether the reaper may end this stale Run. A hosted Run orphan recovery can
+ * revive must first have been sent a wake for this staleness and used up its
+ * grace window: a failed or partial reconciliation leaves it for a later pass.
+ * Recovery never wakes a retired or superseded Run, so none is owed one.
+ */
+export const orphanRecoverySpentSql = (nowIso: string): SQL => sql`(
+  NOT ${futureProgressTimestampSql(sql`${runTable.progress}->>'deferredUntil'`, nowIso)}
+  AND NOT ${futureProgressTimestampSql(sql`${runTable.progress}->>'orphanRecoveryGraceUntil'`, nowIso)}
+  AND (
+    ${notInArray(runTable.purpose, [...hostedRunStepPurposeSchema.options])}
+    OR ${runTable.retiredAt} IS NOT NULL
+    OR ${supersededRunSql}
+    OR ${orphanRecoverySentSql}
+  )
 )`;
 
 /**
@@ -106,10 +140,10 @@ const intentionallyWaitingRunSql = (nowIso: string): SQL => sql`(
  * wakes, and unfinished terminal `mail_discovery` handoffs whose post-commit
  * `run_step` queue message was lost. Strictly excludes retired, deleted,
  * superseded, deliberately paused, recently active, and intentionally waiting
- * Runs. Grants each newly reconciled `running` Run a bounded recovery grace
- * window (rechecked under lock, never faking `heartbeatAt` or `updatedAt`) so
- * legacy stranded Runs older than 6 hours get a real recovery attempt before
- * maintenance reaping.
+ * Runs. Records a bounded recovery grace window on each Run it wakes (rechecked
+ * under lock, never faking `heartbeatAt` or `updatedAt`) so legacy stranded
+ * Runs older than 6 hours get a real recovery attempt before maintenance
+ * reaping.
  */
 export async function reconcileOrphanedHostedRuns(
   db: Database,
@@ -124,12 +158,6 @@ export async function reconcileOrphanedHostedRuns(
     lt(runTable.updatedAt, cutoff),
     or(isNull(runTable.heartbeatAt), lt(runTable.heartbeatAt, cutoff)),
   );
-  const notSuperseded = sql`NOT EXISTS (
-    SELECT 1 FROM "Run" later
-    WHERE later."predecessorRunId" = ${runTable.id}
-      AND ${notDeleted("later")}
-  )`;
-
   const strandedRunning = and(
     eq(runTable.status, runStatus.enum.running),
     inArray(runTable.purpose, hostedRunStepPurposeSchema.options),
@@ -154,25 +182,29 @@ export async function reconcileOrphanedHostedRuns(
     ),
   );
 
+  // A `running` Run gets one wake per staleness; if that fails it is left for
+  // the reaper. Other handoffs are never reaped, so they are retried once per
+  // grace window. Both are filtered here, before the limit, so Runs already
+  // sent a wake never crowd out newer orphans.
+  const awaitingRecovery = sql`(${orphanRecoverySentSql} AND (
+    ${eq(runTable.status, runStatus.enum.running)}
+    OR ${futureProgressTimestampSql(sql`${runTable.progress}->>'orphanRecoveryGraceUntil'`, nowIso)}
+  ))`;
+
   const candidates = await repositoryQueries(db)
     .select({
       id: runTable.id,
       purpose: runTable.purpose,
       status: runTable.status,
-      updatedAtKey: sql<string>`to_char(${runTable.updatedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
-      recoveryForUpdatedAt: sql<
-        string | null
-      >`${runTable.progress}->>'orphanRecoveryForUpdatedAt'`,
-      recoveryGraceUntil: sql<
-        string | null
-      >`${runTable.progress}->>'orphanRecoveryGraceUntil'`,
+      updatedAtKey: updatedAtKeySql,
     })
     .from(runTable)
     .where(
       and(
         notDeleted(runTable),
         isNull(runTable.retiredAt),
-        notSuperseded,
+        sql`NOT ${supersededRunSql}`,
+        sql`NOT ${awaitingRecovery}`,
         sql`NOT ${intentionallyWaitingRunSql(nowIso)}`,
         or(strandedRunning, lostQueuedDiscovery, unfinishedDiscoveryHandoff),
       ),
@@ -186,16 +218,6 @@ export async function reconcileOrphanedHostedRuns(
   for (const row of candidates) {
     const purpose = hostedRunStepPurposeSchema.safeParse(row.purpose);
     if (!purpose.success) continue;
-    // A `running` Run already granted a bounded recovery window for this exact
-    // stale `updatedAt` either is still inside that window or already failed
-    // to recover within it (leaving it eligible for the reaper).
-    if (
-      row.status === runStatus.enum.running &&
-      row.recoveryForUpdatedAt === row.updatedAtKey &&
-      row.recoveryGraceUntil !== null
-    ) {
-      continue;
-    }
     try {
       const enqueued = await enqueueBackgroundJob({
         version: BACKGROUND_JOB_MESSAGE_VERSION,
@@ -208,53 +230,46 @@ export async function reconcileOrphanedHostedRuns(
       if (!enqueued) continue;
       revived += 1;
 
-      if (
-        row.status === runStatus.enum.running &&
-        purpose.data !== "mail_reclassify"
-      ) {
-        const graceUntilIso = new Date(
-          now.getTime() + ORPHAN_RECOVERY_GRACE_MS,
-        ).toISOString();
-        await withTransactionDatabase(db, async (tx) => {
-          const [locked] = await getDb(tx)
-            .select({
-              id: runTable.id,
-              status: runTable.status,
-              deletedAt: runTable.deletedAt,
-              retiredAt: runTable.retiredAt,
-              heartbeatAt: runTable.heartbeatAt,
-              updatedAtKey: sql<string>`to_char(${runTable.updatedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
-              recoveryForUpdatedAt: sql<
-                string | null
-              >`${runTable.progress}->>'orphanRecoveryForUpdatedAt'`,
-            })
-            .from(runTable)
-            .where(eq(runTable.id, row.id))
-            .for("update");
-          if (
-            !locked ||
-            locked.deletedAt ||
-            locked.retiredAt ||
-            locked.status !== runStatus.enum.running ||
-            locked.updatedAtKey !== row.updatedAtKey ||
-            (locked.heartbeatAt !== null && locked.heartbeatAt >= cutoff) ||
-            locked.recoveryForUpdatedAt === row.updatedAtKey
-          ) {
-            return;
-          }
-          // Raw SQL update preserves `updatedAt` and `heartbeatAt` verbatim so
-          // orphan recovery never fakes a successful heartbeat.
-          await getDb(tx).execute(sql`
-            UPDATE "Run"
-            SET progress = coalesce(progress, '{}'::jsonb) || ${JSON.stringify({
-              orphanRecoveryAttemptedAt: nowIso,
-              orphanRecoveryForUpdatedAt: row.updatedAtKey,
-              orphanRecoveryGraceUntil: graceUntilIso,
-            })}::jsonb
-            WHERE id = ${row.id}::uuid
-          `);
-        });
-      }
+      const graceUntilIso = new Date(
+        now.getTime() + ORPHAN_RECOVERY_GRACE_MS,
+      ).toISOString();
+      await withTransactionDatabase(db, async (tx) => {
+        const [locked] = await getDb(tx)
+          .select({
+            id: runTable.id,
+            status: runTable.status,
+            deletedAt: runTable.deletedAt,
+            retiredAt: runTable.retiredAt,
+            heartbeatAt: runTable.heartbeatAt,
+            updatedAtKey: updatedAtKeySql,
+          })
+          .from(runTable)
+          .where(eq(runTable.id, row.id))
+          .for("update");
+        if (
+          !locked ||
+          locked.deletedAt ||
+          locked.retiredAt ||
+          locked.status !== row.status ||
+          locked.updatedAtKey !== row.updatedAtKey ||
+          (locked.heartbeatAt !== null &&
+            row.status !== runStatus.enum.completed &&
+            locked.heartbeatAt >= cutoff)
+        ) {
+          return;
+        }
+        // Raw SQL update preserves `updatedAt` and `heartbeatAt` verbatim so
+        // orphan recovery never fakes a successful heartbeat.
+        await getDb(tx).execute(sql`
+          UPDATE "Run"
+          SET progress = coalesce(progress, '{}'::jsonb) || ${JSON.stringify({
+            orphanRecoveryAttemptedAt: nowIso,
+            orphanRecoveryForUpdatedAt: row.updatedAtKey,
+            orphanRecoveryGraceUntil: graceUntilIso,
+          })}::jsonb
+          WHERE id = ${row.id}::uuid
+        `);
+      });
     } catch (error) {
       log.warn("orphan_hosted_run_reconcile_failed", {
         runId: row.id,

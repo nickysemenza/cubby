@@ -14,14 +14,34 @@ import { withIsolateActivity } from "~/server/observability/isolate-activity";
 import {
   AGENT_TURN_CHUNK_IDLE_TIMEOUT_MS,
   AGENT_TURN_FIRST_BYTE_TIMEOUT_MS,
+  AgentTurnStreamIncompleteError,
   AgentTurnStreamTimeoutError,
   coordinatorModelTurnDeferralUntil,
   runAgentTurn,
 } from "./agent-turn-ask";
 
+const COMPLETED =
+  'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\n';
+
 afterEach(() => {
   vi.useRealTimers();
 });
+
+/** Stores what a real Direct Answer would, and replays it. */
+function answerStore() {
+  const stored: unknown[] = [];
+  const spy = vi
+    .spyOn(directAnswer, "withDirectAnswer")
+    .mockImplementation(async (_db, spec, input) => {
+      if (stored.length) return spec.output.parse(stored[0]);
+      const { output } = await spec.produce(spec.input.parse(input), {
+        runId: null,
+      });
+      stored.push(output);
+      return spec.output.parse(output);
+    });
+  return { stored, restore: () => spy.mockRestore() };
+}
 
 it("hashes the model request into requestHash under promptVersion 2 without passing raw request", async () => {
   const runId = crypto.randomUUID();
@@ -243,7 +263,7 @@ it.each([
     });
   const overloaded = `event: response.created\ndata: {}\n\n${failure}\n\n`;
   // The model may quote such a line, also after U+2028, which JSON leaves as it is.
-  const answer = `data: ${JSON.stringify({ type: "response.output_text.done", text: `\u2028${failure}` })}\n\n`;
+  const answer = `data: ${JSON.stringify({ type: "response.output_text.done", text: `\u2028${failure}` })}\n\n${COMPLETED}`;
   const send = vi
     .fn<() => Promise<Response>>()
     .mockResolvedValueOnce(new Response(overloaded))
@@ -396,8 +416,9 @@ it("resets the 60s inter-chunk idle timer on non-empty chunks, times out mid-str
     expect(streamCancelled).toBe(true);
     expect(stored).toHaveLength(0);
 
+    const healthy = `data: ok 🍎\n\n${COMPLETED}`;
     // Follow-up attempt with split multi-byte UTF-8 succeeds and is durably replayed.
-    const emojiBytes = encoder.encode("data: ok 🍎\n\n");
+    const emojiBytes = encoder.encode(healthy);
     const splitAt = emojiBytes.indexOf(0xf0) + 2; // split 4-byte UTF-8 emoji in half
     const sendHealthy = vi.fn(async () => {
       const body = new ReadableStream<Uint8Array>({
@@ -416,7 +437,7 @@ it("resets the 60s inter-chunk idle timer on non-empty chunks, times out mid-str
       sendHealthy,
       async () => {},
     );
-    expect(await firstHealthy.text()).toBe("data: ok 🍎\n\n");
+    expect(await firstHealthy.text()).toBe(healthy);
     expect(stored).toHaveLength(1);
 
     const replayed = await runAgentTurn(
@@ -425,7 +446,7 @@ it("resets the 60s inter-chunk idle timer on non-empty chunks, times out mid-str
       sendHealthy,
       async () => {},
     );
-    expect(await replayed.text()).toBe("data: ok 🍎\n\n");
+    expect(await replayed.text()).toBe(healthy);
     expect(sendHealthy).toHaveBeenCalledTimes(1);
   } finally {
     directAnswerSpy.mockRestore();
@@ -527,4 +548,94 @@ it("defers coordinator model turns on both rate_limit and provider_capacity (cla
       noonPt,
     ),
   ).toBeNull();
+});
+
+const delta =
+  'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\n';
+
+it.each([
+  ["a clean end after a delta", delta, "text/event-stream"],
+  ["a clean end after a delta under another MIME type", delta, "text/plain"],
+  [
+    "an unfinished completion frame",
+    `${delta}${COMPLETED.trimEnd()}`,
+    "text/event-stream",
+  ],
+  [
+    "a frame cut inside its JSON",
+    `${delta}data: {"type":"response.comp`,
+    "text/event-stream",
+  ],
+  ["an empty stream", "", "text/event-stream"],
+  ["an empty body with no MIME type", "", null],
+  ["only comments", ": keep-alive\n\n", "text/event-stream"],
+])(
+  "stores nothing after %s, then keeps the finished answer",
+  async (_label, body, contentType) => {
+    const { stored, restore } = answerStore();
+    const send = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValueOnce(
+        new Response(new TextEncoder().encode(body), {
+          status: 200,
+          headers: contentType ? { "content-type": contentType } : {},
+        }),
+      )
+      .mockResolvedValueOnce(new Response(`${delta}${COMPLETED}`));
+    const runId = crypto.randomUUID();
+    const turn = () =>
+      runAgentTurn(
+        {} as Database,
+        { runId, generation: "gen-eof", request: { body: "{}" } },
+        send,
+        async () => {},
+      );
+    try {
+      await expect(turn()).rejects.toBeInstanceOf(
+        AgentTurnStreamIncompleteError,
+      );
+      expect(stored).toHaveLength(0);
+      expect(await (await turn()).text()).toBe(`${delta}${COMPLETED}`);
+      expect(await (await turn()).text()).toBe(`${delta}${COMPLETED}`);
+      expect(stored).toHaveLength(1);
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      restore();
+    }
+  },
+);
+
+it("still times out when the upstream reader's cancel never settles", async () => {
+  vi.useFakeTimers();
+  const { stored, restore } = answerStore();
+  const cancel = vi.fn(() => new Promise<void>(() => {}));
+  try {
+    const settled = vi.fn();
+    void runAgentTurn(
+      {} as Database,
+      {
+        runId: crypto.randomUUID(),
+        generation: "gen-cancel",
+        request: { body: "{}" },
+      },
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(delta));
+            },
+            cancel,
+          }),
+        ),
+      async () => {},
+    ).catch(settled);
+    await vi.advanceTimersByTimeAsync(AGENT_TURN_CHUNK_IDLE_TIMEOUT_MS);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(settled).toHaveBeenCalledExactlyOnceWith(
+      expect.any(AgentTurnStreamTimeoutError),
+    );
+    expect(stored).toHaveLength(0);
+  } finally {
+    restore();
+  }
 });

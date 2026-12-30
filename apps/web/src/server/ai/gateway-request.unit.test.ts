@@ -11,6 +11,7 @@ import {
   gatewayBaseURL,
   gatewayFetchThrough,
   runProviderGateway,
+  streamOutcome,
 } from "./gateway-request";
 
 it("returns bounded error diagnostics without waiting for an open upstream body to end", async () => {
@@ -1063,5 +1064,76 @@ describe("runProviderGateway paid chat routing", () => {
     );
     expect(chatGpt).not.toHaveBeenCalled();
     expect(gateway).not.toHaveBeenCalled();
+  });
+});
+
+describe("streamOutcome", () => {
+  const frame = (data: unknown, event?: string) =>
+    `${event ? `event: ${event}\n` : ""}data: ${typeof data === "string" ? data : JSON.stringify(data)}\n\n`;
+  const responses = frame({ type: "response.output_text.delta", delta: "a" });
+  const anthropic = frame({ type: "message_start", message: {} });
+  const chat = frame({ choices: [{ delta: { content: "a" } }] });
+  const gemini = frame({
+    candidates: [{ content: { parts: [{ text: "a" }] } }],
+  });
+
+  it.each([
+    [
+      "OpenAI Responses",
+      responses,
+      frame({ type: "response.completed", response: {} }, "response.completed"),
+    ],
+    [
+      "OpenAI Responses at its token limit",
+      responses,
+      frame({ type: "response.incomplete", response: {} }),
+    ],
+    ["ChatGPT plan", responses, frame({ type: "response.done" })],
+    [
+      "Anthropic Messages",
+      anthropic,
+      frame({ type: "message_stop" }, "message_stop"),
+    ],
+    ["Chat Completions", chat, frame("[DONE]")],
+    [
+      "Gemini",
+      gemini,
+      frame({ candidates: [{ content: {}, finishReason: "STOP" }] }),
+    ],
+  ])(
+    "completes %s only on its whole closing frame",
+    (_label, partial, closing) => {
+      expect(streamOutcome(partial + closing)).toBe("complete");
+      expect(streamOutcome((partial + closing).replaceAll("\n", "\r\n"))).toBe(
+        "complete",
+      );
+      expect(streamOutcome(partial)).toBe("truncated");
+      expect(streamOutcome(partial + closing.trimEnd())).toBe("truncated");
+    },
+  );
+
+  it.each([
+    ["an empty body", ""],
+    [
+      "a relay's [DONE] after unfinished typed events",
+      responses + frame("[DONE]"),
+    ],
+    [
+      "text that quotes a closing event",
+      frame({
+        type: "response.output_text.delta",
+        delta: '{"type":"response.completed"}',
+      }),
+    ],
+  ])("treats %s as truncated", (_label, body) => {
+    expect(streamOutcome(body)).toBe("truncated");
+  });
+
+  it("reports a failure even when its frame is unfinished", () => {
+    expect(
+      streamOutcome(
+        `${responses}data: {"type":"response.failed","response":{}}`,
+      ),
+    ).toBe("failed");
   });
 });

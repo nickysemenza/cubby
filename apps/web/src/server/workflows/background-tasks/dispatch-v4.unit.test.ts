@@ -7,6 +7,8 @@ import {
   WorkDeferredError,
   WorkRetainedOriginalPendingError,
 } from "~/server/errors/work-errors";
+import { createTestSqlStorage } from "~/server/machinery/cron-gate/cron-gate.fixtures";
+import { CronGateDurableObjectImpl } from "~/server/machinery/cron-gate/durable-object-impl";
 import type { CronGateRpc } from "~/server/machinery/cron-gate/rpc";
 import { mockWhereDatabase } from "~/server/testing/mock-db";
 import { backgroundJobMessageSchema } from "~/server/worker/background-jobs";
@@ -911,4 +913,53 @@ describe("multi-page singleton sweep loop", () => {
     expect(acquireSlot).toHaveBeenCalledTimes(2);
     expect(releaseSlot).not.toHaveBeenCalled();
   });
+
+  it.each([undefined, { phase: "products" }])(
+    "runs a deferred sweep's second delivery against a stateful gate (cursor %j)",
+    async (cursor) => {
+      const noonPt = householdDateTime("2026-12-08", 12 * 60);
+      vi.useFakeTimers({ toFake: ["Date"], now: noonPt });
+      const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+      const queued: { message: unknown; delaySeconds: number }[] = [];
+      const env = fromPartial<Env>({
+        CRON_GATE: { idFromName: () => fromPartial({}), get: () => gate },
+        BACKGROUND_QUEUE: {
+          send: async (
+            message: unknown,
+            options?: { delaySeconds?: number },
+          ) => {
+            queued.push({ message, delaySeconds: options?.delaySeconds ?? 0 });
+          },
+        },
+      });
+      const deliver = (message: unknown) =>
+        withCfEnv(env, () =>
+          executeBackgroundJobV4(
+            mockWhereDatabase(),
+            backgroundJobMessageSchema.parse(message),
+          ),
+        );
+      rebuildSnapshotPage
+        .mockRejectedValueOnce(
+          new WorkDeferredError(
+            "provider busy",
+            new Date(noonPt.getTime() + 120_000),
+            "provider_capacity",
+          ),
+        )
+        .mockResolvedValueOnce({ cursor: null, done: true });
+
+      await deliver({ version: 4, kind: "derived_snapshot", cursor });
+      expect(rebuildSnapshotPage).toHaveBeenCalledOnce();
+      expect(queued).toHaveLength(1);
+      const [continuation] = queued.splice(0);
+      expect(continuation?.delaySeconds).toBe(120);
+
+      vi.setSystemTime(noonPt.getTime() + 120_000);
+      await deliver(continuation?.message);
+      expect(rebuildSnapshotPage).toHaveBeenCalledTimes(2);
+      expect(queued).toEqual([]);
+      expect(await gate.activeSlotCount("derived_snapshot")).toBe(0);
+    },
+  );
 });

@@ -301,19 +301,82 @@ function classifyStreamEvent(event: EventSourceMessage, maxData = 16_384) {
   };
 }
 
-/** Whether a stream, read to its end, reports a failure after its HTTP 200. */
-export function streamFailed(body: string): boolean {
+/** Event types that end an OpenAI Responses, ChatGPT plan or Anthropic Messages stream. */
+const TERMINAL_STREAM_EVENTS = new Set([
+  "response.completed",
+  "response.incomplete",
+  "response.done",
+  "message_stop",
+]);
+
+/** Gemini sends no closing event: its last chunk names a finish reason. */
+const geminiFinish = z.looseObject({
+  candidates: z
+    .array(z.looseObject({ finishReason: z.string().min(1).optional() }))
+    .min(1),
+});
+
+/** Whether this event is the one its typed protocol ends a finished stream with. */
+function endsStream(event: EventSourceMessage): boolean {
+  if (event.event && TERMINAL_STREAM_EVENTS.has(event.event)) return true;
+  // Most events are deltas, so parse only one that could end the stream.
+  if (
+    !event.data.includes('"finishReason"') &&
+    ![...TERMINAL_STREAM_EVENTS].some((type) => event.data.includes(type))
+  )
+    return false;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(event.data);
+  } catch {
+    return false;
+  }
+  const type = z.looseObject({ type: z.string() }).safeParse(decoded)
+    .data?.type;
+  return (
+    (type !== undefined && TERMINAL_STREAM_EVENTS.has(type)) ||
+    Boolean(
+      geminiFinish
+        .safeParse(decoded)
+        .data?.candidates.some((candidate) => candidate.finishReason),
+    )
+  );
+}
+
+/**
+ * How a stream, read to its end, turned out after its HTTP 200. A transport
+ * can close cleanly in the middle of an answer, so only the protocol's own
+ * closing event, in a whole SSE frame, makes it `complete`.
+ */
+export function streamOutcome(
+  body: string,
+): "complete" | "failed" | "truncated" {
   let failed = false;
+  let closed = false;
+  let doneMarker = false;
+  let typedProtocol = false;
+  let ended = false;
   const feed = sseEventFeed(
     (event) => {
       const seen = classifyStreamEvent(event, Infinity);
       failed ||= "error" in seen || seen.type === "error";
+      typedProtocol ||= /^(?:response\.|message_)/u.test(seen.type);
+      if (ended) return;
+      doneMarker ||= event.data === "[DONE]";
+      closed ||= endsStream(event);
     },
     () => undefined,
     Infinity,
   );
-  feed(new TextEncoder().encode(`${body}\n\n`));
-  return failed;
+  const encoder = new TextEncoder();
+  feed(encoder.encode(body));
+  // An error in an unfinished last frame still counts; a completion does not.
+  ended = true;
+  feed(encoder.encode("\n\n"));
+  // Chat Completions end with `[DONE]`. After typed events it proves nothing:
+  // a relay may append it to a stream that never completed.
+  const complete = closed || (doneMarker && !typedProtocol);
+  return failed ? "failed" : complete ? "complete" : "truncated";
 }
 
 // Match blank lines without treating the CR and LF of a single CRLF as two lines.

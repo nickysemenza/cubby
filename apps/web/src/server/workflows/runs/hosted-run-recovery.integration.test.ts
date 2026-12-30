@@ -3,14 +3,22 @@ import {
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
   MAIL_DISCOVERY_ADMISSION_WAIT,
+  type MailboxDiscoveryScope,
 } from "@cubby/schemas/mailbox-research";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
+import { setHistoricalMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
+import {
+  readRunRollups,
+  runStalledSql,
+} from "~/domains/run/server/repo/run-rollup";
 import type { ShopRead, ShopOrders } from "~/domains/shop/server/policy/read";
+import { runBackgroundWorkNow } from "~/domains/work/server/repo/background-work-control";
+import { readBackgroundWork } from "~/domains/work/server/repo/background-work-read";
 import { admissionClockOffset, householdDateTime } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { withCfEnv } from "~/server/cf-env";
@@ -22,6 +30,8 @@ import {
 } from "~/server/errors/work-errors";
 import type { ExternalAccountRpc } from "~/server/generic/external-account/rpc";
 import { insertManyWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { createTestSqlStorage } from "~/server/machinery/cron-gate/cron-gate.fixtures";
+import { CronGateDurableObjectImpl } from "~/server/machinery/cron-gate/durable-object-impl";
 import { parseBackgroundJobMessage } from "~/server/worker/background-jobs";
 import { reconcileOrphanedHostedRuns } from "~/server/workflows/catch-up";
 
@@ -66,10 +76,12 @@ async function mailRun({
   status = "running",
   failureCode = null,
   released = false,
+  scope = { kind: "mailbox", mode: "new_mail" },
 }: {
   status?: typeof run.$inferSelect.status;
   failureCode?: string | null;
   released?: boolean;
+  scope?: MailboxDiscoveryScope;
 } = {}): Promise<RunId> {
   const id = await ensureRun(ctx.db, ctx.actor, {
     purpose: "mail_discovery",
@@ -91,7 +103,7 @@ async function mailRun({
         ...mailboxDiscoveryProgress.parse({
           attempt: 1,
           phase: status === "completed" ? "completed" : "paused",
-          discoveryScope: { kind: "mailbox", mode: "new_mail" },
+          discoveryScope: scope,
           ...(released ? { fundingReleasedAt: new Date().toISOString() } : {}),
         }),
         discoveryStepCursor: cursor,
@@ -105,6 +117,28 @@ async function read(id: RunId) {
   const [row] = await getDb(ctx.db).select().from(run).where(eq(run.id, id));
   expect(row).toBeDefined();
   return row!;
+}
+
+/** Every queued Run step with its delay; Run writes also queue derived work. */
+const stepSends = (send: { mock: { calls: unknown[][] } }) =>
+  send.mock.calls.filter(
+    ([body]) => parseBackgroundJobMessage(body)?.kind === "run_step",
+  );
+
+/** Runs `work` with the household clock set to a local time on one winter day. */
+async function atHouseholdTime(
+  minutes: number,
+  work: (clock: { set: (minutes: number) => void }) => Promise<void>,
+) {
+  const at = (value: number) => householdDateTime("2026-12-08", value);
+  vi.stubGlobal(Symbol.for("cubby.test.admission-clock-offset"), 0);
+  vi.useFakeTimers({ toFake: ["Date"], now: at(minutes) });
+  try {
+    await work({ set: (value) => vi.setSystemTime(at(value)) });
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
 }
 
 function makeQueue(send = vi.fn(async (_message: unknown) => {})) {
@@ -377,10 +411,12 @@ it("defers routine completion replay during quiet hours", async () => {
       executeRunStepJob(ctx.db, { runId: id, purpose: "mail_discovery" }),
     ),
   ).resolves.toMatchObject({ status: "waiting", detail: "quiet_hours" });
-  expect(send).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ kind: "run_step", reason: "quiet_hours" }),
-    expect.objectContaining({ delaySeconds: expect.any(Number) }),
-  );
+  expect(stepSends(send)).toEqual([
+    [
+      expect.objectContaining({ kind: "run_step", reason: "quiet_hours" }),
+      expect.objectContaining({ delaySeconds: expect.any(Number) }),
+    ],
+  ]);
 });
 
 it("revives a hosted orphan even when older unsupported Runs exceed the scan limit", async () => {
@@ -707,16 +743,323 @@ it("handles universal WorkDeferredError in executeRunStepJob (wrapped epoch-0, A
       status: "waiting",
       delaySeconds: expectedMorningSeconds,
     });
-    expect(nightQueue.send).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        kind: "run_step",
-        runId: memberRunId,
-        purpose: "mail_discovery",
-      }),
-      { delaySeconds: expectedMorningSeconds },
-    );
+    expect(stepSends(nightQueue.send)).toEqual([
+      [
+        expect.objectContaining({
+          kind: "run_step",
+          runId: memberRunId,
+          purpose: "mail_discovery",
+        }),
+        { delaySeconds: expectedMorningSeconds },
+      ],
+    ]);
   } finally {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }
+});
+
+const ONE_AM = 60;
+const SEVEN_AM = 7 * 60;
+const NOON = 12 * 60;
+const UNTIL_SEVEN_SECONDS = (SEVEN_AM - ONE_AM) * 60;
+
+/** Marks a discovery as a member's own request, which may run overnight. */
+const memberRun = (id: RunId) =>
+  getDb(ctx.db)
+    .update(run)
+    .set({ cause: "member_request" })
+    .where(eq(run.id, id));
+
+it("holds a member Run until 07:00 when every coordinator slot is taken overnight", async () => {
+  await createMember();
+  await atHouseholdTime(ONE_AM, async (clock) => {
+    const id = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "mail_import",
+      trigger: "manual",
+      cause: "member_request",
+      execution: false,
+      status: "running",
+    });
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const fill = async () => {
+      for (const holder of ["a", "b", "c", "d"])
+        await gate.acquireSlot("coordinator", holder, holder, { maxSlots: 4 });
+    };
+    const step = async (reason?: string) => {
+      const { env, send } = makeQueue();
+      const outcome = await withCfEnv(
+        {
+          ...env,
+          CRON_GATE: fromPartial({
+            idFromName: () => fromPartial({}),
+            get: () => gate,
+          }),
+        },
+        () =>
+          executeRunStepJob(ctx.db, {
+            runId: id,
+            purpose: "mail_import",
+            reason,
+          }),
+      );
+      return { outcome, sends: stepSends(send) };
+    };
+
+    await fill();
+    const night = await step();
+    expect(night.outcome).toMatchObject({
+      status: "waiting",
+      detail: "coordinator_slot_unavailable",
+      delaySeconds: UNTIL_SEVEN_SECONDS,
+    });
+    expect(night.sends).toEqual([
+      [
+        expect.objectContaining({ reason: "slot_unavailable" }),
+        { delaySeconds: UNTIL_SEVEN_SECONDS },
+      ],
+    ]);
+    // A member's restart is tried at once, not dropped as an early duplicate.
+    expect((await step("member_wake")).outcome).toMatchObject({
+      detail: "coordinator_slot_unavailable",
+    });
+    expect((await step()).outcome).toMatchObject({
+      status: "skipped",
+      detail: "deferred",
+    });
+
+    clock.set(NOON);
+    await fill();
+    expect((await step()).outcome).toMatchObject({ delaySeconds: 15 });
+  });
+});
+
+it.each(["admission", "conflict"] as const)(
+  "holds a member's discovery until 07:00 when its mailbox is busy overnight (%s)",
+  async (kind) => {
+    await createMember();
+    await setHistoricalMailImport(ctx.db, true);
+    await atHouseholdTime(ONE_AM, async () => {
+      // The Run already working in this mailbox.
+      await mailRun();
+      const id = await mailRun(
+        kind === "admission"
+          ? { status: "paused", failureCode: MAIL_DISCOVERY_ADMISSION_WAIT }
+          : { scope: { kind: "query", key: "synthetic-query" } },
+      );
+      await memberRun(id);
+      // It asked after the Run already working, which therefore keeps its place.
+      await getDb(ctx.db)
+        .update(run)
+        .set({
+          progress: sql`${run.progress} || ${JSON.stringify({ admissionRequestedAt: new Date().toISOString() })}::jsonb`,
+        })
+        .where(eq(run.id, id));
+      const { env, send } = makeQueue();
+      const outcome = await withCfEnv(env, () =>
+        executeRunStepJob(ctx.db, { runId: id, purpose: "mail_discovery" }),
+      );
+      expect(outcome).toMatchObject({
+        status: "waiting",
+        detail:
+          kind === "admission" ? "mail_admission" : "mail_admission_conflict",
+        delaySeconds: UNTIL_SEVEN_SECONDS,
+      });
+      expect(stepSends(send)).toHaveLength(1);
+      expect((await read(id)).progress).toMatchObject({
+        deferredUntil: householdDateTime("2026-12-08", SEVEN_AM).toISOString(),
+      });
+      expect(advanceHostedMailDiscoveryPage).not.toHaveBeenCalled();
+    });
+  },
+);
+
+it("holds member funding resumes until 07:00 but runs a member's restart overnight", async () => {
+  await createMember();
+  await atHouseholdTime(ONE_AM, async () => {
+    const paused = await mailRun({
+      status: "paused_auth",
+      failureCode: "execution_limit",
+    });
+    const released = await mailRun({
+      status: "paused_auth",
+      failureCode: "execution_limit",
+      released: true,
+    });
+    await memberRun(paused);
+    await memberRun(released);
+    const { env, send } = makeQueue();
+    const step = (runId: RunId, reason: string) =>
+      withCfEnv(env, () =>
+        executeRunStepJob(ctx.db, { runId, purpose: "mail_discovery", reason }),
+      );
+    await expect(step(paused, "funding_wait")).resolves.toMatchObject({
+      status: "waiting",
+      detail: "funding_wait",
+      delaySeconds: UNTIL_SEVEN_SECONDS,
+    });
+    await expect(step(released, "funding_ready")).resolves.toMatchObject({
+      status: "waiting",
+      detail: "quiet_hours",
+      delaySeconds: UNTIL_SEVEN_SECONDS,
+    });
+    expect(stepSends(send)).toHaveLength(2);
+    expect(advanceHostedMailDiscoveryPage).not.toHaveBeenCalled();
+
+    // The restart ends the funding pause, as the member's launch does.
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        status: "running",
+        failureCode: null,
+        progress: sql`${run.progress} - 'fundingReleasedAt'`,
+      })
+      .where(eq(run.id, released));
+    advanceHostedMailDiscoveryPage.mockResolvedValue({ done: false, cursor });
+    await expect(step(released, "member_wake")).resolves.toMatchObject({
+      status: "continued",
+    });
+    expect((await read(released)).progress).not.toHaveProperty("deferredUntil");
+  });
+});
+
+it("records a provider's multi-hour deadline, ignores early duplicates, and clears it on resumption", async () => {
+  await createMember();
+  await atHouseholdTime(NOON, async (clock) => {
+    const id = await mailRun();
+    const until = householdDateTime("2026-12-08", 15 * 60);
+    advanceHostedMailDiscoveryPage.mockRejectedValueOnce(
+      new WorkDeferredError("synthetic 429", until, "rate_limit"),
+    );
+    const { env, send } = makeQueue();
+    const step = (reason?: string) =>
+      withCfEnv(env, () =>
+        executeRunStepJob(ctx.db, {
+          runId: id,
+          purpose: "mail_discovery",
+          reason,
+        }),
+      );
+    await expect(step()).resolves.toMatchObject({
+      status: "waiting",
+      delaySeconds: 3 * 60 * 60,
+    });
+    const deferredUntil = until.toISOString();
+    expect((await read(id)).progress).toMatchObject({
+      deferredUntil,
+      discoveryStepCursor: cursor,
+    });
+
+    // Two hours in, nothing treats the quiet Run as lost.
+    clock.set(14 * 60);
+    const recovery = makeQueue();
+    const reconcile = () =>
+      withCfEnv(recovery.env, () => reconcileOrphanedHostedRuns(ctx.db));
+    expect(await reconcile()).toBe(0);
+    const stuck = async () => ({
+      filter:
+        (
+          await getDb(ctx.db)
+            .select({ id: run.id })
+            .from(run)
+            .where(and(eq(run.id, id), runStalledSql({ now: new Date() })))
+        ).length > 0,
+      rollup: (await readRunRollups(ctx.db, [id], new Date()))[0]?.stalled,
+    });
+    expect(await stuck()).toEqual({ filter: false, rollup: false });
+    await expect(step("next_page")).resolves.toEqual({
+      status: "skipped",
+      detail: "deferred",
+    });
+    expect(advanceHostedMailDiscoveryPage).toHaveBeenCalledOnce();
+    expect(stepSends(send)).toHaveLength(1);
+
+    // Its own wake runs the page and clears the deadline.
+    clock.set(15 * 60);
+    advanceHostedMailDiscoveryPage.mockResolvedValue({ done: false, cursor });
+    await expect(step("rate_limit")).resolves.toMatchObject({
+      status: "continued",
+    });
+    expect((await read(id)).progress).not.toHaveProperty("deferredUntil");
+
+    // Lost afterwards, it is an ordinary orphan again.
+    clock.set(16 * 60);
+    expect(await reconcile()).toBe(1);
+  });
+});
+
+it("does not put an old attempt's deadline on its replacement", async () => {
+  await createMember();
+  await atHouseholdTime(NOON, async () => {
+    const id = await mailRun();
+    advanceHostedMailDiscoveryPage.mockImplementation(async () => {
+      await getDb(ctx.db)
+        .update(run)
+        .set({ progress: sql`${run.progress} || '{"attempt": 2}'::jsonb` })
+        .where(eq(run.id, id));
+      throw new WorkDeferredError(
+        "synthetic 429",
+        householdDateTime("2026-12-08", 15 * 60),
+        "rate_limit",
+      );
+    });
+    const { env } = makeQueue();
+    await withCfEnv(env, () =>
+      executeRunStepJob(ctx.db, { runId: id, purpose: "mail_discovery" }),
+    );
+    expect((await read(id)).progress).toMatchObject({ attempt: 2 });
+    expect((await read(id)).progress).not.toHaveProperty("deferredUntil");
+  });
+});
+
+it("runs a routine Run overnight after Run now, page after page, for its original owner", async () => {
+  await createMember();
+  await atHouseholdTime(ONE_AM, async () => {
+    const id = await mailRun();
+    await getDb(ctx.db)
+      .update(run)
+      .set({ routine: true })
+      .where(eq(run.id, id));
+    const owner = await read(id);
+    advanceHostedMailDiscoveryPage.mockResolvedValue({ done: false, cursor });
+    const { env, send } = makeQueue();
+    const step = (reason?: string) =>
+      withCfEnv(env, () =>
+        executeRunStepJob(ctx.db, {
+          runId: id,
+          purpose: "mail_discovery",
+          reason,
+        }),
+      );
+    await expect(step()).resolves.toMatchObject({ detail: "quiet_hours" });
+    expect(advanceHostedMailDiscoveryPage).not.toHaveBeenCalled();
+
+    const view = await readBackgroundWork(ctx.db, ctx.actor, {});
+    const item = view.items.find((entry) => entry.run?.id === owner.shortcode);
+    expect(item).toMatchObject({ canRunNow: true });
+    send.mockClear();
+    await expect(
+      withCfEnv(env, () => runBackgroundWorkNow(ctx.db, ctx.actor, item!.id)),
+    ).resolves.toEqual({ started: true });
+
+    // Follow the messages exactly as the queue delivers them.
+    for (let page = 1; page <= 3; page++) {
+      const [sent, ...others] = stepSends(send);
+      expect(others).toEqual([]);
+      const job = parseBackgroundJobMessage(sent?.[0]);
+      expect(sent?.[1]).toBeUndefined();
+      send.mockClear();
+      await expect(
+        step(job?.kind === "run_step" ? job.reason : undefined),
+      ).resolves.toMatchObject({ status: "continued" });
+      expect(advanceHostedMailDiscoveryPage).toHaveBeenCalledTimes(page);
+    }
+    expect(await read(id)).toMatchObject({
+      actorUserId: owner.actorUserId,
+      ledgerPartyId: owner.ledgerPartyId,
+      cause: owner.cause,
+      trigger: owner.trigger,
+      routine: true,
+    });
+  });
 });

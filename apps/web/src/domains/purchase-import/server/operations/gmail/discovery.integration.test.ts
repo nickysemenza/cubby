@@ -507,8 +507,19 @@ describe("scheduled Gmail discovery", () => {
         .from(run)
         .where(eq(run.status, "paused"));
       if (!check) throw new Error("Synthetic queued check missing");
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
       const step = async () => {
         const { runId, purpose } = queue.runStep(check.runId);
+        // The queue holds the message until the Run's recorded deadline.
+        const { deferredUntil } = mailboxDiscoveryProgress.parse(
+          (await readRun(check.runId)).progress,
+        );
+        if (deferredUntil) {
+          expect(
+            await executeRunStepJob(ctx.db, { runId, purpose }),
+          ).toMatchObject({ status: "skipped", detail: "deferred" });
+          vi.setSystemTime(Date.parse(deferredUntil));
+        }
         queue.messages.length = 0;
         return executeRunStepJob(ctx.db, { runId, purpose });
       };
@@ -549,6 +560,166 @@ describe("scheduled Gmail discovery", () => {
       expect(queue.runStep(check.runId)).toBeDefined();
       expect(await created()).toHaveLength(3);
     });
+  });
+  it.each([
+    ["one delivery", 1],
+    ["concurrent duplicate deliveries", 2],
+  ] as const)(
+    "drives a multi-page, multi-batch search to completion through real Run steps with %s",
+    async (_label, copies) => {
+      const party = await connectMailbox();
+      await setHistoricalMailImport(ctx.db, false);
+      await advanceMailBackfill(ctx.db, {
+        target: {
+          ledgerPartyId: party.id,
+          userId: ctx.actor.userId,
+          mailboxId: "synthetic-google-subject",
+        },
+        requestedBy: ctx.actor,
+        maxQueries: 1,
+      });
+      const params = (await created())[0]!;
+      const pages = [
+        Array.from({ length: 7 }, (_, index) => `first-${index}`),
+        Array.from({ length: 2 }, (_, index) => `second-${index}`),
+      ];
+      const [firstPage, secondPage] = pages;
+      // The real page work, given this suite's mailbox and classifier.
+      const seam = ports(
+        gmail({
+          listMessages: async ({ pageToken }) =>
+            pageToken
+              ? { messages: secondPage!.map((id) => ({ id })) }
+              : {
+                  messages: firstPage!.map((id) => ({ id })),
+                  nextPageToken: "page-two",
+                },
+        }),
+      );
+      const hosted =
+        await import("~/server/workflows/runs/hosted-mail-discovery");
+      vi.spyOn(hosted, "advanceHostedMailDiscoveryPage").mockImplementation(
+        (db, claim, cursor) =>
+          advanceMailDiscoveryPage(db, claim, cursor, seam),
+      );
+      const queue = captureBackgroundQueue();
+      const seen: {
+        seq: number;
+        pagesDone: number;
+        offset: number;
+        attempt: number;
+      }[] = [];
+      for (let step = 0; step < 20; step++) {
+        queue.messages.length = 0;
+        const outcomes = await Promise.all(
+          Array.from({ length: copies }, () =>
+            executeRunStepJob(ctx.db, {
+              runId: params.runId,
+              purpose: "mail_discovery",
+              reason: "next_page",
+            }),
+          ),
+        );
+        const row = await readRun(params.runId);
+        if (row.status === "completed") break;
+        expect(row.status).toBe("running");
+        expect(outcomes.some((outcome) => outcome.status === "continued")).toBe(
+          true,
+        );
+        const progress = mailboxDiscoveryProgress.parse(row.progress);
+        // Every save keeps the checkpoint the next delivery starts from.
+        expect(progress.discoveryStepCursor).toBeTruthy();
+        seen.push({
+          seq: progress.discoveryStepSeq ?? 0,
+          pagesDone: progress.pagesDone,
+          offset: progress.page?.messageOffset ?? 0,
+          attempt: progress.attempt,
+        });
+        expect(queue.runStep(params.runId)).toMatchObject({
+          reason: "next_page",
+        });
+      }
+      expect((await readRun(params.runId)).status).toBe("completed");
+      expect(seen.some(({ offset }) => offset === 5)).toBe(true);
+      expect(seen.some(({ pagesDone }) => pagesDone === 1)).toBe(true);
+      expect(new Set(seen.map(({ attempt }) => attempt))).toEqual(
+        new Set([params.attempt]),
+      );
+      for (const [index, now] of seen.entries()) {
+        const before = seen[index - 1];
+        if (!before) continue;
+        expect(now.seq).toBeGreaterThan(before.seq);
+        expect(now.pagesDone * 100 + now.offset).toBeGreaterThanOrEqual(
+          before.pagesDone * 100 + before.offset,
+        );
+      }
+      const saved = await getDb(ctx.db)
+        .select({ messageId: emailTable.messageId })
+        .from(emailTable);
+      expect(saved.map(({ messageId }) => messageId).sort()).toEqual(
+        pages.flat().sort(),
+      );
+    },
+  );
+  it("keeps recovery metadata through batch saves and refuses a save whose offset moved", async () => {
+    const { params } = await seed();
+    const ids = Array.from({ length: 11 }, (_, index) => `kept-${index}`);
+    const provider = ports(
+      gmail({
+        listMessages: async () => ({ messages: ids.map((id) => ({ id })) }),
+      }),
+    );
+    await listMailDiscovery(ctx.db, params, provider);
+    const metadata = {
+      memberRequestedAt: "2026-01-15T20:00:00.000Z",
+      orphanRecoveryForUpdatedAt: "2026-01-15T19:00:00.000000Z",
+      orphanRecoveryGraceUntil: "2026-01-15T20:30:00.000Z",
+      discoveryStepCursor: { phase: "save", index: 0, more: false },
+      discoveryStepSeq: 4,
+    };
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        progress: sql`${run.progress} || ${JSON.stringify(metadata)}::jsonb`,
+      })
+      .where(eq(run.id, runEntityId.parse(params.runId)));
+    const progress = async () =>
+      mailboxDiscoveryProgress.parse((await readRun(params.runId)).progress);
+
+    expect(
+      await saveMailDiscoveryBatch(ctx.db, params, 0, provider),
+    ).toMatchObject({ kind: "more" });
+    expect(await progress()).toMatchObject({
+      ...metadata,
+      page: { messageOffset: 5 },
+    });
+
+    // A twin finishes the same batch while this one is still reading Gmail.
+    const slow = ports(
+      gmail({
+        getMessage: async (id) => {
+          await getDb(ctx.db)
+            .update(run)
+            .set({
+              progress: sql`jsonb_set(${run.progress}, '{page,messageOffset}', '10'::jsonb)`,
+            })
+            .where(eq(run.id, runEntityId.parse(params.runId)));
+          return gmail().getMessage(id);
+        },
+      }),
+    );
+    expect(await saveMailDiscoveryBatch(ctx.db, params, 0, slow)).toMatchObject(
+      { kind: "stopped" },
+    );
+    expect(await progress()).toMatchObject({
+      ...metadata,
+      page: { messageOffset: 10 },
+    });
+
+    await saveMailDiscoveryBatch(ctx.db, params, 0, provider);
+    const finished = await progress();
+    expect(finished).toMatchObject({ ...metadata, pagesDone: 1 });
+    expect(finished.page).toBeUndefined();
   });
   // A classifier's uncertainty must remain actionable after the page checkpoint;
   // otherwise an unfamiliar acquisition is lost without a Mail import owner.

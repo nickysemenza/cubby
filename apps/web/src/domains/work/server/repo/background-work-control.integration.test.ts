@@ -6,6 +6,7 @@ import {
   coordinatorModelFor,
 } from "@cubby/schemas/import-run-agent";
 import { fromPartial } from "@total-typescript/shoehorn";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import {
   afterEach,
@@ -21,6 +22,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
+import { run as runTable } from "~/server/db/schema";
 import { memberSessionAgent } from "~/server/lib/member-actor";
 
 import { runBackgroundWorkNow } from "./background-work-control";
@@ -142,6 +144,18 @@ describe("cross-member Background Work control", () => {
         await runBackgroundWorkNow(ctx.db, connectedAgent, item!.id),
       ).toEqual({ started: true });
       expect(queueSend).toHaveBeenCalledTimes(1);
+
+      // The promotion lasts on the Run, which still belongs to its owner.
+      const [promoted] = await getDb(ctx.db)
+        .select()
+        .from(runTable)
+        .where(eq(runTable.id, run.id));
+      expect(promoted).toMatchObject({
+        actorUserId: owner.userId,
+        ledgerPartyId: owner.party.id,
+        routine: true,
+        progress: { memberRequestedAt: expect.any(String) },
+      });
     } finally {
       vi.useRealTimers();
     }

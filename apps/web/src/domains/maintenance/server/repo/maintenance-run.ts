@@ -22,7 +22,10 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { createLogger } from "~/server/observability/log";
-import { reconcileOrphanedHostedRuns } from "~/server/workflows/catch-up";
+import {
+  orphanRecoverySpentSql,
+  reconcileOrphanedHostedRuns,
+} from "~/server/workflows/catch-up";
 import { stopHostedRunWork } from "~/server/workflows/runs/control";
 
 const log = createLogger("maintenance-run");
@@ -64,9 +67,9 @@ async function reapStaleRunsAndOrphanedEmails(db: Database): Promise<void> {
         or(isNull(run.heartbeatAt), lt(run.heartbeatAt, staleRunCutoff)),
         // Respect scheduled provider rate-limit / quiet-hours waits recorded on the Run.
         sql`(${run.progress}->>'waitingUntil' IS NULL OR NOT pg_input_is_valid(${run.progress}->>'waitingUntil', 'timestamp with time zone') OR (${run.progress}->>'waitingUntil')::timestamptz < ${staleRunCutoff.toISOString()}::timestamptz)`,
-        // Give newly reconciled stranded hosted Runs their bounded recovery
-        // window before the 6-hour reaper kills them.
-        sql`(${run.progress}->>'orphanRecoveryGraceUntil' IS NULL OR NOT pg_input_is_valid(${run.progress}->>'orphanRecoveryGraceUntil', 'timestamp with time zone') OR (${run.progress}->>'orphanRecoveryGraceUntil')::timestamptz <= ${now.toISOString()}::timestamptz)`,
+        // A hosted Run gets a delivered recovery wake and its whole grace
+        // window first, even when this pass's reconciliation failed.
+        orphanRecoverySpentSql(now.toISOString()),
       ),
     )
     .returning({

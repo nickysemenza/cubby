@@ -141,6 +141,7 @@ export function runStalledSql({
     ${futureWaitTimestampSql(sql`${col(run.progress)}->>'waitingUntil'`, nowIso)}
     OR ${futureWaitTimestampSql(sql`${col(run.progress)}->'databaseRetry'->>'until'`, nowIso)}
     OR ${futureWaitTimestampSql(sql`${col(run.progress)}->>'fundingWaitUntil'`, nowIso)}
+    OR ${futureWaitTimestampSql(sql`${col(run.progress)}->>'deferredUntil'`, nowIso)}
   )`;
   const staleRunning = sql`(${col(run.status)} = ${runStatus.enum.running}
     AND (${automaticHadTime} OR NOT ${col(run.routine)})

@@ -740,7 +740,9 @@ async function runSweepPages(
  * a single slot lease until work finishes, a page waits/errors, quiet hours
  * begins (for routine sweeps), or the per-message wall-time/page budget is
  * reached, then releases the slot in `finally` unless handing off to a
- * continuation message.
+ * continuation message. Only a cursor names a continuation: one still at the
+ * first page looks like a fresh kickoff, so its slot is released before it is
+ * sent and it claims the slot again when it arrives.
  */
 async function runSingletonSweepPage(
   db: Database,
@@ -788,7 +790,7 @@ async function runSingletonSweepPage(
       progress: { fresh: cursor === null, ...cursorProgress(cursor) },
     },
   );
-  let handoffToContinuation = false;
+  let slotHeld = true;
   try {
     const { last, next } = await runSweepPages(
       cursor,
@@ -798,7 +800,15 @@ async function runSingletonSweepPage(
     );
     if (next) {
       const { cursor: nextCursor, delaySeconds } = next;
-      if (delaySeconds > 0) {
+      if (nextCursor === null) {
+        await releaseCronGateSlot(
+          stub,
+          pool,
+          SWEEP_SLOT_HOLDER_ID,
+          SWEEP_SLOT_LEASE_TOKEN,
+        );
+        slotHeld = false;
+      } else if (delaySeconds > 0) {
         await acquireCronGateSlot(
           stub,
           pool,
@@ -811,18 +821,20 @@ async function runSingletonSweepPage(
           },
         );
       }
-      handoffToContinuation = await enqueueBackgroundJob(
+      const sent = await enqueueBackgroundJob(
         options.next(nextCursor),
         delaySeconds > 0 ? { delaySeconds } : undefined,
       );
-      if (!handoffToContinuation)
+      // The continuation holds the slot from here.
+      if (sent) slotHeld = false;
+      else
         throw new Error(
           `Could not enqueue the ${options.passName} continuation.`,
         );
     }
     return last;
   } finally {
-    if (!handoffToContinuation) {
+    if (slotHeld) {
       await releaseCronGateSlot(
         stub,
         pool,

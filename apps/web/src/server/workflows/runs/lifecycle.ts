@@ -303,12 +303,18 @@ async function launchMailDiscoveryRunActor(
   const memberProgress = effectiveMemberRequested
     ? { [PASS_MEMBER_KEY]: new Date().toISOString() }
     : {};
+  // An automatic relaunch of work that is already waiting leaves its delayed
+  // continuation in charge. Any other launch runs now.
+  const keepsDeferral =
+    !effectiveMemberRequested &&
+    actorLive &&
+    (owner.status === "running" || !admitted);
   await getDb(tx)
     .update(runTable)
     .set({
       ...mailDiscoveryLaunchState(admitted, historyPause),
       endedAt: null,
-      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'historyPause' - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${effectiveMemberRequested ? sql`` : sql`- ${PASS_MEMBER_KEY}`} ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery' - 'slotYield'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify({ ...admissionProgress, ...memberProgress })}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
+      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'historyPause' - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${keepsDeferral ? sql`` : sql`- 'deferredUntil'`} ${effectiveMemberRequested || actorLive ? sql`` : sql`- ${PASS_MEMBER_KEY}`} ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery' - 'slotYield'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify({ ...admissionProgress, ...memberProgress })}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
     })
     .where(eq(runTable.id, input.runId));
   // Always enqueue an idempotent run_step job after commit so a previously
@@ -511,11 +517,9 @@ async function launchHostedPassRunActor(
       throw new Error("Completed Run cannot be relaunched; create a new Run");
   }
   const generation = actorLive ? currentAttempt : currentAttempt + 1;
-  // `mailReclassificationCheckpoint` is a strict Zod object, so never stamp extra keys onto it.
-  const memberProgress =
-    effectiveMemberRequested && input.purpose !== "mail_reclassify"
-      ? { [PASS_MEMBER_KEY]: new Date().toISOString() }
-      : {};
+  const memberProgress = effectiveMemberRequested
+    ? { [PASS_MEMBER_KEY]: new Date().toISOString() }
+    : {};
   await getDb(tx)
     .update(runTable)
     .set({
@@ -523,10 +527,7 @@ async function launchHostedPassRunActor(
       endedAt: null,
       failureCode: null,
       dispatchError: null,
-      progress:
-        input.purpose === "mail_reclassify"
-          ? sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingWaitUntil' - 'fundingReleasedAt') || jsonb_build_object('attempt', ${generation}::int)`
-          : sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${effectiveMemberRequested ? sql`` : sql`- ${PASS_MEMBER_KEY}`}) || ${JSON.stringify(memberProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
+      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' - 'deferredUntil' ${effectiveMemberRequested ? sql`` : sql`- ${PASS_MEMBER_KEY}`}) || ${JSON.stringify(memberProgress)}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
     })
     .where(eq(runTable.id, input.runId));
   await repositoryAfterCommit(tx, async () => {
