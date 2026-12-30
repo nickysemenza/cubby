@@ -2147,7 +2147,7 @@ export const vendorMergeEdgeHandlers = (context: VendorMergeEdgeContext) => {
     },
     moveIdentifierSources: () =>
       repointVendorIdentifierSources(tx, { keepId, loserIds: losers }),
-    foldColors: () => foldBrandColors(tx, { keepId, losers }),
+    foldColors: () => foldBrandColors(tx, { keepId, losers, actor }),
     foldAccounts: async () => {
       onAccountFold(
         await foldVendorAccountsInto(tx, {

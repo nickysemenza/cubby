@@ -56,6 +56,7 @@ export const color = pgTable(
       .on(table.nameKey)
       .where(sql`${table.deletedAt} IS NULL AND ${table.brandId} IS NULL`),
     index("Color_brandId_idx").on(table.brandId),
+    check("Color_nameKey_check", sql`${table.nameKey} <> ''`),
     check(
       "Color_family_check",
       sql`${table.family} IN (${sqlEnumList(productColorFamily)})`,

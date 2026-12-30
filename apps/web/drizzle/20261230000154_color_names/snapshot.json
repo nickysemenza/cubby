@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "80b29b84-5e21-44af-8515-fcfb37522503",
+  "id": "f1d09cac-9dda-466e-894e-41c2c2e307a0",
   "prevIds": [
     "4f41d1de-38af-4974-a279-a7c26e3ff056"
   ],
@@ -513,6 +513,16 @@
         ],
         "nameExplicit": false,
         "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "Color_nameKey_check",
+        "value": "\"nameKey\" <> ''",
+        "entityType": "checks"
       }
     },
     {

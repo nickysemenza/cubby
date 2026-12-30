@@ -12,6 +12,7 @@ CREATE TABLE "Color" (
 	"createdAt" timestamp DEFAULT now() NOT NULL,
 	"updatedAt" timestamp DEFAULT now() NOT NULL,
 	"deletedAt" timestamp,
+	CONSTRAINT "Color_nameKey_check" CHECK ("nameKey" <> ''),
 	CONSTRAINT "Color_family_check" CHECK ("family" IN ('Black', 'Gray', 'White', 'Cream', 'Beige', 'Brown', 'Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Navy', 'Purple', 'Pink', 'Gold', 'Silver')),
 	CONSTRAINT "Color_secondaryFamily_check" CHECK ("secondaryFamily" IS NULL OR "secondaryFamily" IN ('Black', 'Gray', 'White', 'Cream', 'Beige', 'Brown', 'Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Navy', 'Purple', 'Pink', 'Gold', 'Silver')),
 	CONSTRAINT "Color_source_check" CHECK ("source" IN ('manufacturer', 'photo', 'ai', 'member')),
