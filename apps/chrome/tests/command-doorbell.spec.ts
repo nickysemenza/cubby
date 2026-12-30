@@ -226,6 +226,7 @@ test("picks up commands immediately on ring without open tabs, even during quiet
     expect(ringPolls).toHaveLength(1);
     expect(ringPolls[0]?.body).toEqual({
       skipImages: true,
+      researchHandoff: true,
       productResearch: true,
     });
     expect(evidenceCalls).toBe(0);

@@ -98,12 +98,12 @@ type StoppedRow = Pick<
 const waitingForMember = (scope: ProductCaptureInput) =>
   scope.result === "sign_in" || scope.result === "challenge";
 const blockedBySite = (row: StoppedRow, scope: ProductCaptureInput) =>
-  !scope.retryOf &&
-  !scope.recoveryOf &&
   scope.result === "unresolved" &&
-  (row.errorCode === "denied_domain" ||
-    row.errorCode === "origin_not_approved" ||
-    (row.errorCode === "host_changed" && !!scope.redirectOrigin));
+  ((row.errorCode === "host_changed" && !!scope.redirectOrigin) ||
+    (!scope.retryOf &&
+      !scope.recoveryOf &&
+      (row.errorCode === "denied_domain" ||
+        row.errorCode === "origin_not_approved")));
 const handoffPending = (scope: ProductCaptureInput, now: Date) =>
   !!scope.handoff && Date.parse(scope.handoff.expiresAt) > now.getTime();
 const pendingHandoff = (now: Date) =>

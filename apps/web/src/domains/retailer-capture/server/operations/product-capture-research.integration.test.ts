@@ -936,7 +936,28 @@ describe("Capture Product research from a member’s accepted order", () => {
       ).toBeUndefined();
       if (mode === "recheck")
         await admitProductCaptureResearch(ctx.db, grant, later);
-      expect((await next()).url).toBe(command.url);
+      const retry = await next();
+      expect(retry.url).toBe(command.url);
+      await reportBrowserCommandResult(ctx.db, grant, retry.id, {
+        outcome: "failed",
+        claimToken: retry.claimToken,
+        errorCode: "host_changed",
+        errorMessage: "Synthetic repeat redirect",
+        redirectOrigin: SUBDOMAIN,
+      });
+      const retryId = parseShortcodeFor("run", retry.runShortcode);
+      const available = await readProductResearchActionAvailability(
+        ctx.db,
+        grant.member,
+        [retryId],
+      );
+      expect(available.get(retryId)?.actions[0]?.id).toBe("approve_site");
+      expect(
+        await requestProductResearchAction(ctx.db, grant.member, {
+          ...action,
+          runId: retryId,
+        }),
+      ).toEqual({ accepted: true });
     },
   );
 
