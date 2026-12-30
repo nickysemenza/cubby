@@ -8,6 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   colorBook,
   colorNameKey,
+  plainColorName,
   resolveProductColor,
   unknownColorNames,
   type ProductColorInputs,
@@ -533,6 +534,13 @@ describe("unknownColorNames", () => {
     ["Playa Lid & Ember Box", ["Playa", "Ember"]],
     ["Playa & Ember & Matte", ["Playa & Ember"]],
     ["(Playa) & (Ember)", ["Playa", "Ember"]],
+    ["(Playa) and (Ember)", ["Playa", "Ember"]],
+    ["Playa and (Ember)", ["Playa", "Ember"]],
+    ["Playa and Clear", ["Playa"]],
+    ["Clear and Clear", []],
+    ["Playa & Matte & Ember", ["Playa", "Ember"]],
+    ["001 (Playa) & Ember", ["Playa", "Ember"]],
+    ["Lid (Playa) & Ember", ["Playa", "Ember"]],
     ["Green Gradations", []],
     ["Playa Gradient", ["Playa"]],
     ["Ombre", []],
@@ -561,6 +569,20 @@ describe("unknownColorNames", () => {
     expect(asked).not.toEqual([]);
     const learned = colorBook(asked.map((name) => entry(name, "Blue")));
     expect(unknownColorNames(learned, input)).toEqual([]);
+  });
+});
+
+describe("plainColorName", () => {
+  it.each([
+    ["Matte Playa Lid", "Playa"],
+    ["Matte Salt & Pepper", "Salt & Pepper"],
+    ["Fog (Matte Black)", "Fog"],
+    ["Clear / Green", "Clear / Green"],
+    ["(Red) / Black", "(Red) / Black"],
+    ["(Red) and (Black)", "(Red) and (Black)"],
+    ["Playa / (Black)", "Playa / (Black)"],
+  ])("%s", (name, want) => {
+    expect(plainColorName(name)).toBe(want);
   });
 });
 

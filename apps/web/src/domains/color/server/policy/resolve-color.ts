@@ -7,7 +7,7 @@ import {
   standardProductSwatch,
   type ProductColorFamily,
 } from "@cubby/schemas/product-color";
-import { uniqBy } from "es-toolkit";
+import { minBy, uniqBy } from "es-toolkit";
 
 import type { ColorRow } from "~/server/db/tables/color";
 
@@ -132,7 +132,7 @@ function withoutFinishOutsideBrackets(name: string): string {
 /** Words for a part ("Yellow Lid") or an effect ("Green Gradations"). */
 const DESCRIPTORS =
   "(?:lids?|covers?|box(?:es)?|frames?|handles?|lens(?:es)?|trims?|bases?|caps?|bod(?:y|ies)|straps?|gradations?|gradients?|ombr(?:[eé]|e\\u0301)s?)";
-const TRAILING_DESCRIPTOR = new RegExp(`\\s+${DESCRIPTORS}$`, "iu");
+const TRAILING_DESCRIPTOR = new RegExp(`\\s+${DESCRIPTORS}[\\s-]*$`, "iu");
 const EVERY_DESCRIPTOR = new RegExp(
   `(?<![\\p{L}\\p{N}])${DESCRIPTORS}(?![\\p{L}\\p{N}])`,
   "giu",
@@ -146,8 +146,6 @@ function withoutTrailingWord(name: string): string {
     current = next;
   }
 }
-
-const hasDanglingSeparator = (text: string) => /^[/&+,]|[/&+,]$/u.test(text);
 
 /** "Matte" and "Lid" say how a thing looks or which part, never a color. */
 function statesNoColor(text: string): boolean {
@@ -180,24 +178,43 @@ function unbracketed(name: string): string[] {
   return colorNameKey(outside) ? [outside] : insides;
 }
 
-const uniqueByKey = (names: readonly string[]) =>
-  uniqBy(
-    names.filter((name) => colorNameKey(name) && !hasDanglingSeparator(name)),
+/** "Pale & Bright / Red" is two colors when a brand sells "Pale & Bright". */
+const SEPARATORS = [
+  /\s*\/\s*/u,
+  /\s*,\s*(?:and|with)\s+|\s*[&+,]\s*|\s+(?:and|with|on)\s+/iu,
+];
+const ANY_SEPARATOR = SEPARATORS.map(({ source }) => source).join("|");
+
+/** The texts that separators put side by side. */
+const splitText = (text: string) =>
+  splitOutsideBrackets(text, new RegExp(ANY_SEPARATOR, "iu"))
+    .map((part) => part.trim())
+    .filter((part) => colorNameKey(part));
+
+/** Distinct respellings, never one that lost a side of "Clear / Green". */
+const respellings = (name: string, others: readonly string[]) => {
+  const count = splitText(name).length;
+  return uniqBy(
+    [
+      name,
+      ...others.filter((other) => splitText(other).length === count),
+    ].filter((spelling) => colorNameKey(spelling)),
     colorNameKey,
   );
+};
 
 /** The name as written, then without its finish ("Matte Black" is black). */
 const writtenSpellings = (name: string) =>
-  uniqueByKey([name, withoutFinishOutsideBrackets(name)]);
+  respellings(name, [withoutFinishOutsideBrackets(name)]);
 
 /**
  * Every spelling that means the same color, nearest first: as written, then
- * without a part or effect word, then without a bracketed note. One that would
- * lose a side of "Clear / Green" is left out.
+ * without a part or effect word, then without a bracketed note.
  */
 function spellings(name: string): string[] {
-  const inner = unbracketed(name);
-  return uniqueByKey(
+  const inner = splitText(name).length === 1 ? unbracketed(name) : [];
+  return respellings(
+    name,
     [name, ...(inner.length === 1 ? inner : [])].flatMap((text) => {
       const noFinish = withoutFinishOutsideBrackets(text);
       const noPart = withoutTrailingWord(text);
@@ -285,12 +302,6 @@ interface NamePart {
   shade: Shade | undefined;
 }
 
-/** "Pale & Bright / Red" is two colors when a brand sells "Pale & Bright". */
-const SEPARATORS = [
-  /\s*\/\s*/u,
-  /\s*,\s*(?:and|with)\s+|\s*[&+,]\s*|\s+(?:and|with|on)\s+/iu,
-];
-
 function nameParts(
   book: ColorBook,
   brandId: VendorId | null,
@@ -314,7 +325,6 @@ function nameParts(
   return statesNoColor(name) ? [] : [{ name, shade: undefined }];
 }
 
-const ANY_SEPARATOR = SEPARATORS.map(({ source }) => source).join("|");
 const LEADING_SEPARATOR = new RegExp(`^(?:${ANY_SEPARATOR})`, "iu");
 const TRAILING_SEPARATOR = new RegExp(`(?:${ANY_SEPARATOR})$`, "iu");
 
@@ -397,13 +407,14 @@ export const mainColorName = (
 ): string | null =>
   splitName(book, brandId, color)[0]?.name ?? (color?.trim() || null);
 
-/** A color name without its finish, trailing part/effect word, or bracketed note. */
-export function plainColorName(name: string): string {
-  const text = unbracketed(name).join(" / ");
-  return withoutTrailingWord(withoutFinish(withoutTrailingWord(text)))
+/**
+ * A color name without its finish, part word or bracketed note: its shortest
+ * spelling, so a color stored under it is found again from the full name.
+ */
+export const plainColorName = (name: string): string =>
+  (minBy(spellings(name), (spelling) => colorNameKey(spelling).length) ?? "")
     .replace(/\s*\(\d+\)\s*$/u, "")
-    .replace(/^[\s/&+,]+|[\s/&+,]+$/gu, "");
-}
+    .replace(/^[\s/&+,-]+|[\s/&+,-]+$/gu, "");
 
 /** The family of a name that is one color as a whole, never of a split one. */
 export const wholeNameFamily = (
@@ -413,27 +424,27 @@ export const wholeNameFamily = (
 ): ProductColorFamily | null =>
   wholeNameShade(book, brandId, name)?.family ?? null;
 
-/** "Salt & Pepper" is one color; "Fog / Ember" is always two. */
-const maySayOneColor = (text: string, parts: readonly NamePart[]) =>
-  parts.length > 1 &&
-  /&|\band\b/iu.test(text) &&
-  !/[/+,]|\b(?:with|on)\b/iu.test(text) &&
-  parts
-    .slice(0, -1)
-    .every(({ name }) => withoutTrailingWord(name) === name.trim());
+/** Something is left to describe once every finish and part word is gone. */
+const canAskAbout = (name: string) => {
+  const rest = withoutFinish(name);
+  return /\p{L}/u.test(colorNameKey(rest)) && !statesNoColor(rest);
+};
 
-/**
- * What to ask about for a name. Only one its own lookup finds again: an answer
- * stored under any other would be asked for forever.
- */
-function askableName(name: string): string | null {
-  const plain = plainColorName(name);
-  const key = colorNameKey(plain);
-  return /\p{L}/u.test(key) &&
-    spellings(name).some((spelling) => colorNameKey(spelling) === key)
-    ? plain
-    : null;
-}
+/** "Salt & Pepper" is one color; "Fog / Ember" is always two. */
+const maySayOneColor = (text: string) => {
+  const pieces = splitText(text);
+  return (
+    pieces.length > 1 &&
+    !/[/+,]|\b(?:with|on)\b/iu.test(text) &&
+    pieces.every(
+      (piece, index) =>
+        canAskAbout(piece) &&
+        // "(Fog) and (Ember)" lists two notes.
+        !/^[([]/u.test(piece) &&
+        (index === pieces.length - 1 || plainColorName(piece) === piece),
+    )
+  );
+};
 
 /**
  * The names nobody has described yet, each to be asked about once: "Black /
@@ -447,14 +458,11 @@ export function unknownColorNames(
   const unknown = parts.filter(({ shade }) => !shade);
   if (!color || unknown.length === 0) return [];
   const text = statedText(book, brandId, color);
-  const whole =
-    unknown.length === parts.length && maySayOneColor(text, parts)
-      ? askableName(text)
-      : null;
-  const names = whole
-    ? [whole]
-    : unknown.flatMap(({ name }) => askableName(name) ?? []);
-  return [...new Map(names.map((name) => [colorNameKey(name), name])).values()];
+  const names =
+    unknown.length === parts.length && maySayOneColor(text)
+      ? [text]
+      : unknown.map(({ name }) => name).filter(canAskAbout);
+  return uniqBy(names.map(plainColorName), colorNameKey);
 }
 
 export interface ProductColorInputs {

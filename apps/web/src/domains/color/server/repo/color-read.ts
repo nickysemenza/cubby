@@ -77,9 +77,9 @@ function sharedNameKey(
   name: string,
 ): string {
   const row = colorRowOf(book, brandId, name);
-  return row && row.brandId === brandId
-    ? row.nameKey
-    : colorNameKey(plainColorName(name)) || colorNameKey(name);
+  return (
+    row?.nameKey ?? (colorNameKey(plainColorName(name)) || colorNameKey(name))
+  );
 }
 
 async function loadBrands(db: Database): Promise<Map<VendorId, Brand>> {
