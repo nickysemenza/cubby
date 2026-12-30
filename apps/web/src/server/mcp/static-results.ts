@@ -12,7 +12,8 @@ import { staticMcpResults } from "./static-results-data";
  * neither the server nor any tool's schemas.
  *
  * Only the exact request shape a conforming client sends is answered here.
- * Everything else reaches the SDK, which owns every refusal.
+ * Everything else reaches the SDK, which owns every refusal. The details inside
+ * a declared client capability go unchecked, because no answer here uses them.
  */
 
 export type McpServerSurface = "full" | "apps";

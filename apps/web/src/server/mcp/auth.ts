@@ -25,10 +25,8 @@ const log = createLogger("mcp-auth");
  * OAuth 2.1 bearer-token auth for the MCP endpoint.
  *
  * Access tokens are JWTs signed by our own authorization server (the
- * `oauthProvider` + `jwt` plugins in ~/lib/auth), so verification is local: pull
- * the JWKS once, check signature + `iss` + `aud` + `exp`. No DB round trip, and
- * nothing to leak into a URL — which is the whole point of moving off the
- * `?key=<apiKey>` scheme this replaced.
+ * `oauthProvider` + `jwt` plugins in ~/lib/auth), so verification is local:
+ * read the key set, then check signature + `iss` + `aud` + `exp`.
  */
 
 const ROTATED_KEY_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -76,13 +74,20 @@ export const fetchJwks = async (database: Database = db) => {
         ({ expiresAt }) =>
           !expiresAt || expiresAt.getTime() + ROTATED_KEY_GRACE_MS > now,
       )
-      .map(({ id, publicKey, alg }) => {
-        const key = publicJwk.parse(JSON.parse(publicKey));
-        return {
-          alg: alg ?? ALG_BY_CURVE.get(key.crv ?? "") ?? "EdDSA",
-          ...key,
-          kid: id,
-        };
+      .flatMap(({ id, publicKey, alg }) => {
+        const key = publicJwk.safeParse(JSON.parse(publicKey)).data;
+        if (!key) {
+          // One unusable key must not stop tokens signed by the others.
+          log.error("jwks_key_unusable", { id });
+          return [];
+        }
+        return [
+          {
+            alg: alg ?? ALG_BY_CURVE.get(key.crv ?? "") ?? "EdDSA",
+            ...key,
+            kid: id,
+          },
+        ];
       }),
   };
 };
@@ -93,12 +98,6 @@ export const fetchJwks = async (database: Database = db) => {
  */
 const JWKS_CACHE_KEY = {};
 
-/**
- * The URL an unauthenticated client should fetch to learn how to authenticate.
- * Shape is fixed by RFC 9728 (origin + `/.well-known/oauth-protected-resource`
- * + the resource's path), and matches what the better-auth plugin's own
- * `handleMcpErrors` would emit for this audience.
- */
 /**
  * Verify the `Authorization: Bearer <jwt>` on an MCP request.
  *
