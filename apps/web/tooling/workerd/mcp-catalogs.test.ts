@@ -72,6 +72,7 @@ test("mcp-catalogs cache hits on unrelated UI edits and misses on tracked input,
     computeCalls += 1;
     return {
       listing: `listing-v${computeCalls}`,
+      results: "{}",
       agent: `{"v":${computeCalls}}`,
       files: trackedInputs,
     };

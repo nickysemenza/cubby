@@ -14,6 +14,7 @@ import {
 import { tracePool } from "~/server/db/db-pg-tracing";
 import { derivedCaptureTables } from "~/server/db/derived-capture";
 import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
+import { generatedDerivedCaptureTables } from "~/server/generated/derived-capture-tables.gen";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 
 const queryResult = (): pg.QueryResult => ({
@@ -75,6 +76,12 @@ describe("derived capture", () => {
     // A committed write to captured table "Project" must enqueue derived_drain.
     expect(queue.messages).toContainEqual(
       expect.objectContaining({ kind: "derived_drain" }),
+    );
+  });
+
+  it("wakes the drain for exactly the tables the trigger captures", () => {
+    expect([...derivedCaptureTables().keys()]).toEqual(
+      generatedDerivedCaptureTables,
     );
   });
 

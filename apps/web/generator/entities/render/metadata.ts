@@ -521,6 +521,202 @@ export const renderEntityMetadataArtifacts = (
     }),
   );
 
+  const storedDerived = entities.flatMap((entity) => [
+    ...Object.entries(entity.fieldModel.derived).flatMap(([key, entry]) =>
+      "stored" in entry && entry.stored
+        ? [
+            {
+              entity: entity.key,
+              key,
+              table: entity.descriptor.dbTable ?? null,
+              type: "type" in entry ? entry.type : "number",
+              publishes: "derivedValue",
+              stored: entry.stored,
+            },
+          ]
+        : [],
+    ),
+    ...Object.entries(entity.fieldModel.stored).map(
+      ([key, { resultSchema: _resultSchema, ...stored }]) => ({
+        entity: entity.key,
+        key,
+        table: entity.descriptor.dbTable ?? null,
+        type: "text",
+        // Non-list values may publish to the cache without a list column.
+        publishes: stored.publishes,
+        stored,
+      }),
+    ),
+    // Search documents (ADR 0021): the record's own row, its
+    // attachments and attached images, plus declared related rows.
+    ...(entity.descriptor.searchable === true &&
+    typeof entity.descriptor.dbTable === "string"
+      ? [
+          {
+            entity: entity.key,
+            key: "searchDocument",
+            table: entity.descriptor.dbTable,
+            type: "text",
+            publishes: "ownTable",
+            stored: {
+              compute: `search.${entity.key}`,
+              rebuildPhase: "search",
+              inputs: [
+                {
+                  table: entity.descriptor.dbTable,
+                  match: { id: "id" },
+                  // Publication bookkeeping cannot change searchable content.
+                  except: Object.values(entity.fieldModel.stored).flatMap(
+                    (stored) =>
+                      stored.recordSource
+                        ? [
+                            stored.recordSource.computedAt,
+                            ...(stored.recordSource.freshAt
+                              ? [stored.recordSource.freshAt]
+                              : []),
+                          ]
+                        : [],
+                  ),
+                },
+                {
+                  table: "EntityAttachment",
+                  match: { entityId: "id" },
+                  where: { entityKind: entity.key },
+                },
+                {
+                  table: "Image",
+                  match: { id: "id" },
+                  columns: [
+                    "deletedAt",
+                    "shortcode",
+                    "renderStatus",
+                    "storageStatus",
+                    "detectedContentType",
+                    ...(CUTOUT_ELIGIBLE_ENTITY_KINDS.has(entity.key)
+                      ? ["useOriginal", "sha256"]
+                      : []),
+                  ],
+                  path: [
+                    {
+                      table: "EntityAttachment",
+                      from: "imageId",
+                      to: "entityId",
+                      where: { entityKind: entity.key },
+                    },
+                  ],
+                },
+                ...(CUTOUT_ELIGIBLE_ENTITY_KINDS.has(entity.key) &&
+                entity.imagePolicy.storage !== false
+                  ? [
+                      {
+                        table: "ImageDerivative",
+                        match: { imageId: "id" },
+                        columns: [
+                          "key",
+                          "status",
+                          "sourceContentHash",
+                          "processorRevision",
+                        ],
+                        where: {
+                          purpose: "transparent",
+                          status: "ready",
+                        },
+                        path: [
+                          {
+                            table: "EntityAttachment",
+                            from: "imageId",
+                            to: "entityId",
+                            where: { entityKind: entity.key },
+                          },
+                        ],
+                      },
+                    ]
+                  : []),
+                ...entity.searchInputs,
+              ],
+            },
+          },
+        ]
+      : []),
+    // Stored quality (ADR 0021): the record's own row, its waivers and
+    // its attachments, plus the declared reads of its evaluator.
+    ...(entity.dataQuality && entity.descriptor.dbTable
+      ? [
+          {
+            entity: entity.key,
+            key: "dataQuality",
+            table: entity.descriptor.dbTable,
+            type: "number",
+            publishes: "ownTable",
+            stored: {
+              compute: `quality.${entity.key}`,
+              rebuildPhase: "quality",
+              snapshotSource: {
+                table: "QualitySnapshot",
+                value: {
+                  rulesVersion: "rulesVersion",
+                  checks: "checks",
+                },
+                computedAt: "computedAt",
+              },
+              inputs: [
+                {
+                  table: entity.descriptor.dbTable,
+                  match: { id: "id" },
+                },
+                {
+                  table: "DataException",
+                  match: { entityId: "id" },
+                  where: { entityKind: entity.key },
+                },
+                {
+                  table: "EntityAttachment",
+                  match: { entityId: "id" },
+                  where: { entityKind: entity.key },
+                },
+                // An attached image's integrity changes the
+                // displayable-image checks of every record it is on.
+                {
+                  table: "Image",
+                  match: { id: "id" },
+                  columns: [
+                    "renderStatus",
+                    "storageStatus",
+                    "detectedContentType",
+                    "deletedAt",
+                  ],
+                  path: [
+                    {
+                      table: "EntityAttachment",
+                      from: "imageId",
+                      to: "entityId",
+                      where: { entityKind: entity.key },
+                    },
+                  ],
+                },
+                ...entity.dataQuality.inputs,
+              ],
+            },
+          },
+        ]
+      : []),
+  ]);
+  // The database client wakes the drain after a write to one of these, and must
+  // not load every declaration to learn their names.
+  const derivedCaptureTables = [
+    ...new Set(
+      storedDerived.flatMap(({ table, stored }) =>
+        table
+          ? (stored.inputs ?? []).flatMap((input) =>
+              "capture" in input && input.capture === false
+                ? []
+                : [input.table],
+            )
+          : [],
+      ),
+    ),
+  ].sort((a, b) => (a < b ? -1 : 1));
+
   return [
     artifact("packages/schemas/src/generated/entity-literal-types.gen.ts", {
       imports: [typeImport(["TypeMap"])],
@@ -1059,6 +1255,14 @@ export const renderEntityMetadataArtifacts = (
         },
       ],
     }),
+    artifact("apps/web/src/server/generated/derived-capture-tables.gen.ts", {
+      consts: [
+        {
+          name: "generatedDerivedCaptureTables",
+          value: derivedCaptureTables,
+        },
+      ],
+    }),
     artifact("packages/schemas/src/generated/entity-stored-derived.gen.ts", {
       imports: [
         {
@@ -1070,190 +1274,7 @@ export const renderEntityMetadataArtifacts = (
         {
           name: "storedDerivedPayload",
           exported: false,
-          value: tsJsonString(
-            entities.flatMap((entity) => [
-              ...Object.entries(entity.fieldModel.derived).flatMap(
-                ([key, entry]) =>
-                  "stored" in entry && entry.stored
-                    ? [
-                        {
-                          entity: entity.key,
-                          key,
-                          table: entity.descriptor.dbTable ?? null,
-                          type: "type" in entry ? entry.type : "number",
-                          publishes: "derivedValue",
-                          stored: entry.stored,
-                        },
-                      ]
-                    : [],
-              ),
-              ...Object.entries(entity.fieldModel.stored).map(
-                ([key, { resultSchema: _resultSchema, ...stored }]) => ({
-                  entity: entity.key,
-                  key,
-                  table: entity.descriptor.dbTable ?? null,
-                  type: "text",
-                  // Non-list values may publish to the cache without a list column.
-                  publishes: stored.publishes,
-                  stored,
-                }),
-              ),
-              // Search documents (ADR 0021): the record's own row, its
-              // attachments and attached images, plus declared related rows.
-              ...(entity.descriptor.searchable === true &&
-              typeof entity.descriptor.dbTable === "string"
-                ? [
-                    {
-                      entity: entity.key,
-                      key: "searchDocument",
-                      table: entity.descriptor.dbTable,
-                      type: "text",
-                      publishes: "ownTable",
-                      stored: {
-                        compute: `search.${entity.key}`,
-                        rebuildPhase: "search",
-                        inputs: [
-                          {
-                            table: entity.descriptor.dbTable,
-                            match: { id: "id" },
-                            // Publication bookkeeping cannot change searchable content.
-                            except: Object.values(
-                              entity.fieldModel.stored,
-                            ).flatMap((stored) =>
-                              stored.recordSource
-                                ? [
-                                    stored.recordSource.computedAt,
-                                    ...(stored.recordSource.freshAt
-                                      ? [stored.recordSource.freshAt]
-                                      : []),
-                                  ]
-                                : [],
-                            ),
-                          },
-                          {
-                            table: "EntityAttachment",
-                            match: { entityId: "id" },
-                            where: { entityKind: entity.key },
-                          },
-                          {
-                            table: "Image",
-                            match: { id: "id" },
-                            columns: [
-                              "deletedAt",
-                              "shortcode",
-                              "renderStatus",
-                              "storageStatus",
-                              "detectedContentType",
-                              ...(CUTOUT_ELIGIBLE_ENTITY_KINDS.has(entity.key)
-                                ? ["useOriginal", "sha256"]
-                                : []),
-                            ],
-                            path: [
-                              {
-                                table: "EntityAttachment",
-                                from: "imageId",
-                                to: "entityId",
-                                where: { entityKind: entity.key },
-                              },
-                            ],
-                          },
-                          ...(CUTOUT_ELIGIBLE_ENTITY_KINDS.has(entity.key) &&
-                          entity.imagePolicy.storage !== false
-                            ? [
-                                {
-                                  table: "ImageDerivative",
-                                  match: { imageId: "id" },
-                                  columns: [
-                                    "key",
-                                    "status",
-                                    "sourceContentHash",
-                                    "processorRevision",
-                                  ],
-                                  where: {
-                                    purpose: "transparent",
-                                    status: "ready",
-                                  },
-                                  path: [
-                                    {
-                                      table: "EntityAttachment",
-                                      from: "imageId",
-                                      to: "entityId",
-                                      where: { entityKind: entity.key },
-                                    },
-                                  ],
-                                },
-                              ]
-                            : []),
-                          ...entity.searchInputs,
-                        ],
-                      },
-                    },
-                  ]
-                : []),
-              // Stored quality (ADR 0021): the record's own row, its waivers and
-              // its attachments, plus the declared reads of its evaluator.
-              ...(entity.dataQuality && entity.descriptor.dbTable
-                ? [
-                    {
-                      entity: entity.key,
-                      key: "dataQuality",
-                      table: entity.descriptor.dbTable,
-                      type: "number",
-                      publishes: "ownTable",
-                      stored: {
-                        compute: `quality.${entity.key}`,
-                        rebuildPhase: "quality",
-                        snapshotSource: {
-                          table: "QualitySnapshot",
-                          value: {
-                            rulesVersion: "rulesVersion",
-                            checks: "checks",
-                          },
-                          computedAt: "computedAt",
-                        },
-                        inputs: [
-                          {
-                            table: entity.descriptor.dbTable,
-                            match: { id: "id" },
-                          },
-                          {
-                            table: "DataException",
-                            match: { entityId: "id" },
-                            where: { entityKind: entity.key },
-                          },
-                          {
-                            table: "EntityAttachment",
-                            match: { entityId: "id" },
-                            where: { entityKind: entity.key },
-                          },
-                          // An attached image's integrity changes the
-                          // displayable-image checks of every record it is on.
-                          {
-                            table: "Image",
-                            match: { id: "id" },
-                            columns: [
-                              "renderStatus",
-                              "storageStatus",
-                              "detectedContentType",
-                              "deletedAt",
-                            ],
-                            path: [
-                              {
-                                table: "EntityAttachment",
-                                from: "imageId",
-                                to: "entityId",
-                                where: { entityKind: entity.key },
-                              },
-                            ],
-                          },
-                          ...entity.dataQuality.inputs,
-                        ],
-                      },
-                    },
-                  ]
-                : []),
-            ]),
-          ),
+          value: tsJsonString(storedDerived),
         },
       ],
       bindings: [
