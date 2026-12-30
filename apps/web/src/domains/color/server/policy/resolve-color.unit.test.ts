@@ -8,6 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   colorBook,
   colorNameKey,
+  plainColorName,
   resolveProductColor,
   unknownColorNames,
   type ProductColorInputs,
@@ -273,6 +274,202 @@ const cases: Case[] = [
     { noColor: true, secondaryColorFamily: "White" },
     undrawn("unknown"),
   ],
+  // Splitting on " on ", finish-only parts, see-through, brackets, parts & gradations.
+  [
+    "Black on White splits",
+    [],
+    "Black on White",
+    {},
+    split(["Black", "White"]),
+  ],
+  ["words containing on never split", [], "Lemon", {}, undrawn("unknown")],
+  ["finish-only part is dropped", [], "Gloss, White", {}, solid("White")],
+  [
+    "finish-only part beside and is dropped",
+    [],
+    "Gloss and White",
+    {},
+    solid("White"),
+  ],
+  [
+    "finish-only part beside two colors is dropped",
+    [],
+    "Matte / Black / White",
+    {},
+    split(["Black", "White"]),
+  ],
+  [
+    "stored finish word entry wins over dropping",
+    [entry("Eggshell", "Cream", "#F5EFE0")],
+    "Eggshell, Black",
+    {},
+    split(["Cream", "Black"], ["#F5EFE0", std("Black")], null),
+  ],
+  ["lone Matte stays unknown", [], "Matte", {}, undrawn("unknown")],
+  ["lone Clear stays unknown", [], "Clear", {}, undrawn("unknown")],
+  [
+    "Clear and Green stays unknown (see-through not dropped)",
+    [],
+    "Clear and Green",
+    {},
+    undrawn("unknown", "Green"),
+  ],
+  [
+    "Translucent and Green stays unknown",
+    [],
+    "Translucent and Green",
+    {},
+    undrawn("unknown", "Green"),
+  ],
+  [
+    "Transparent / Blue stays unknown",
+    [],
+    "Transparent / Blue",
+    {},
+    undrawn("unknown", "Blue"),
+  ],
+  [
+    "Clear, Green stays unknown",
+    [],
+    "Clear, Green",
+    {},
+    undrawn("unknown", "Green"),
+  ],
+  [
+    "Clear Green without separator stays green",
+    [],
+    "Clear Green",
+    {},
+    solid("Green"),
+  ],
+  [
+    "brackets never split inside: Grey Lens (Blue/Black Frame)",
+    [],
+    "Grey Lens (Blue/Black Frame)",
+    {},
+    solid("Gray"),
+  ],
+  [
+    "brackets use outside color when known: Anthracite (Matte Black)",
+    [word("Anthracite", "Gray", "#383E42")],
+    "Anthracite (Matte Black)",
+    {},
+    solid("Gray", "#383E42", "word"),
+  ],
+  [
+    "brackets stay unknown when outside is unknown: Anthracite (Matte Black)",
+    [],
+    "Anthracite (Matte Black)",
+    {},
+    undrawn("unknown"),
+  ],
+  [
+    "bracketed code ignored when base name is known: Espresso (EP)",
+    [entry("Espresso", "Brown", "#3B2F2F")],
+    "Espresso (EP)",
+    {},
+    solid("Brown", "#3B2F2F", "brand"),
+  ],
+  [
+    "stored full bracketed entry wins: Espresso (EP)",
+    [
+      entry("Espresso (EP)", "Brown", "#4A2C2A"),
+      entry("Espresso", "Gray", "#777777"),
+    ],
+    "Espresso (EP)",
+    {},
+    solid("Brown", "#4A2C2A", "brand"),
+  ],
+  [
+    "stored full bracketed entry resolves: Architectural White (RW)",
+    [entry("Architectural White (RW)", "White", "#F4F4F0")],
+    "Architectural White (RW)",
+    {},
+    solid("White", "#F4F4F0", "brand"),
+  ],
+  [
+    "nothing outside brackets reads inside: (RED)",
+    [],
+    "(RED)",
+    {},
+    solid("Red"),
+  ],
+  [
+    "bracketed color beside another: (RED) / Black",
+    [],
+    "(RED) / Black",
+    {},
+    split(["Red", "Black"]),
+  ],
+  [
+    "finish-only outside brackets reads inside: Matte (Black)",
+    [],
+    "Matte (Black)",
+    {},
+    solid("Black"),
+  ],
+  [
+    "stock number outside brackets reads inside: 001 (Black)",
+    [],
+    "001 (Black)",
+    {},
+    solid("Black"),
+  ],
+  [
+    "finish outside and code inside stays unknown: Matte (EP)",
+    [],
+    "Matte (EP)",
+    {},
+    undrawn("unknown"),
+  ],
+  ["trailing part word: Yellow Lid", [], "Yellow Lid", {}, solid("Yellow")],
+  [
+    "Black with Yellow Lid splits without stored entry",
+    [],
+    "Black with Yellow Lid",
+    {},
+    split(["Black", "Yellow"]),
+  ],
+  [
+    "stored full part entry wins over stripped color",
+    [entry("Yellow Lid", "Gold", "#E0B000")],
+    "Yellow Lid",
+    {},
+    solid("Gold", "#E0B000", "brand"),
+  ],
+  [
+    "all trailing part words strip when words remain",
+    [],
+    "Blue Cover / Green Box",
+    {},
+    split(["Blue", "Green"]),
+  ],
+  [
+    "more trailing part words: frame, handle, trim, base, cap, body, strap",
+    [],
+    "Black Frame on White Trim",
+    {},
+    split(["Black", "White"]),
+  ],
+  ["Brown Base strips base", [], "Brown Base", {}, solid("Brown")],
+  ["Navy Cap strips cap", [], "Navy Cap", {}, solid("Navy")],
+  ["Pink Body strips body", [], "Pink Body", {}, solid("Pink")],
+  ["Orange Strap strips strap", [], "Orange Strap", {}, solid("Orange")],
+  ["Red Handle strips handle", [], "Red Handle", {}, solid("Red")],
+  ["lone part word is not stripped", [], "Lid", {}, undrawn("unknown")],
+  [
+    "Black with Clear Lid keeps Clear unplaced",
+    [],
+    "Black with Clear Lid",
+    {},
+    undrawn("unknown", "Black"),
+  ],
+  ["Green Gradations", [], "Green Gradations", {}, solid("Green")],
+  ["Red Gradations", [], "Red Gradations", {}, solid("Red")],
+  ["Blue Gradation", [], "Blue Gradation", {}, solid("Blue")],
+  ["Yellow Gradient", [], "Yellow Gradient", {}, solid("Yellow")],
+  ["Purple Ombre", [], "Purple Ombre", {}, solid("Purple")],
+  ["Pink Ombré", [], "Pink Ombré", {}, solid("Pink")],
 ];
 
 describe("resolveProductColor", () => {
@@ -311,10 +508,91 @@ describe("unknownColorNames", () => {
     ["Fog / Ember", ["Fog", "Ember"]],
     ["Black / Gold", []],
     ["Clear", []],
+    ["Matte", []],
+    ["Clear and Green", []],
+    ["Gloss, White", []],
+    ["Gloss, Playa", ["Playa"]],
+    ["Black on White", []],
+    ["Playa on Ember", ["Playa", "Ember"]],
+    ["Lemon", ["Lemon"]],
+    ["Anthracite (Matte Black)", ["Anthracite"]],
+    ["Grey Lens (Blue/Black Frame)", []],
+    ["Teal Lens (Blue/Black Frame)", ["Teal"]],
+    ["Espresso (EP)", ["Espresso"]],
+    ["(RED)", []],
+    ["(Playa)", ["Playa"]],
+    ["Matte (EP)", []],
+    ["Yellow Lid", []],
+    ["Black with Yellow Lid", []],
+    ["Black with Clear Lid", []],
+    ["Teal Handle", ["Teal"]],
+    ["Lid", []],
+    ["Black with Lid", []],
+    ["Yellow Lid/Cover", []],
+    ["Lid (Playa)", ["Playa"]],
+    ["001 (TEAL)", ["TEAL"]],
+    ["Playa Lid & Ember Box", ["Playa", "Ember"]],
+    ["Playa & Ember & Matte", ["Playa & Ember"]],
+    ["(Playa) & (Ember)", ["Playa", "Ember"]],
+    ["(Playa) and (Ember)", ["Playa", "Ember"]],
+    ["Playa and (Ember)", ["Playa", "Ember"]],
+    ["Playa and Clear", ["Playa"]],
+    ["Clear and Clear", []],
+    ["Playa & Matte & Ember", ["Playa", "Ember"]],
+    ["001 (Playa) & Ember", ["Playa", "Ember"]],
+    ["Lid (Playa) & Ember", ["Playa", "Ember"]],
+    ["Green Gradations", []],
+    ["Playa Gradient", ["Playa"]],
+    ["Ombre", []],
     ["11100", []],
   ])("%s", (color, want) => {
     expect(unknownColorNames(colorBook([]), { brandId: brand, color })).toEqual(
       want,
     );
+  });
+
+  // An answer stored where the next lookup misses it is asked for forever.
+  it.each([
+    "Playa & Ember & Matte",
+    "Matte & Salt & Pepper",
+    "Salt & Pepper & Matte Lid",
+    "Salt & Pepper & Clear",
+    "(Playa) & (Ember)",
+    "Playa Lid & Ember Box",
+    "Playa and Ember (Matte Frame)",
+    "Matte Playa Lid (EP)",
+    "Playa (Ember/Fog) / Storm Lens",
+    "Satin, Playa on Ember",
+  ])("asks about %s once", (color) => {
+    const input = { brandId: brand, color };
+    const asked = unknownColorNames(colorBook([]), input);
+    expect(asked).not.toEqual([]);
+    const learned = colorBook(asked.map((name) => entry(name, "Blue")));
+    expect(unknownColorNames(learned, input)).toEqual([]);
+  });
+});
+
+describe("plainColorName", () => {
+  it.each([
+    ["Matte Playa Lid", "Playa"],
+    ["Matte Salt & Pepper", "Salt & Pepper"],
+    ["Fog (Matte Black)", "Fog"],
+    ["Clear / Green", "Clear / Green"],
+    ["(Red) / Black", "(Red) / Black"],
+    ["(Red) and (Black)", "(Red) and (Black)"],
+    ["Playa / (Black)", "Playa / (Black)"],
+  ])("%s", (name, want) => {
+    expect(plainColorName(name)).toBe(want);
+  });
+});
+
+describe("colorRowsFor", () => {
+  it("prefers a shared entry for the whole name to a brand's shorter one", () => {
+    expect(
+      resolve(
+        [word("Yellow Lid", "Gold"), entry("Yellow", "Orange")],
+        "Yellow Lid",
+      ),
+    ).toEqual(solid("Gold"));
   });
 });

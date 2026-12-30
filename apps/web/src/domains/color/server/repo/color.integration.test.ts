@@ -378,36 +378,92 @@ describe("Colors", () => {
 
     it("describes the color a table shows for a product without its own", async () => {
       const brand = await brandNamed("Synthetic Table Color");
-      const item = await insertFieldsFixture(ctx.db, "product", {
+      const known = await insertFieldsFixture(ctx.db, "product", {
         name: "Synthetic Crate in Black with Yellow Lid",
+        brandId: brand.id,
+      });
+      const item = await insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Crate in Black with Playa Lid",
         brandId: brand.id,
       });
       await getDb(ctx.db)
         .insert(productCatalogEntry)
-        .values({
-          productId: item.id,
-          factsHash: "synthetic",
-          facts: { color: { value: "Black with Yellow Lid", from: "name" } },
-        });
+        .values([
+          {
+            productId: known.id,
+            factsHash: "synthetic-known",
+            facts: { color: { value: "Black with Yellow Lid", from: "name" } },
+          },
+          {
+            productId: item.id,
+            factsHash: "synthetic",
+            facts: { color: { value: "Black with Playa Lid", from: "name" } },
+          },
+        ]);
       const meaning = vi.fn<ColorPorts["meaning"]>(async () => ({
         family: "Yellow",
         common: true,
         hex: null,
       }));
-      await learnProductColor(ctx.db, item.id, {
+      await learnProductColor(ctx.db, known.id, {
         actor: systemActor(),
         ports: ports({ meaning }),
       });
-      expect(meaning.mock.calls.map(([, { name }]) => name)).toEqual([
-        "Yellow Lid",
-      ]);
+      expect(meaning).not.toHaveBeenCalled();
       expect(
         resolveNamedColor(await loadColorBook(ctx.db), {
           brandId: brand.id,
           color: "Black with Yellow Lid",
         }),
       ).toMatchObject({ pattern: "split", families: ["Black", "Yellow"] });
+      await learnProductColor(ctx.db, item.id, {
+        actor: systemActor(),
+        ports: ports({ meaning }),
+      });
+      expect(meaning.mock.calls.map(([, { name }]) => name)).toEqual(["Playa"]);
+      expect(
+        resolveNamedColor(await loadColorBook(ctx.db), {
+          brandId: brand.id,
+          color: "Black with Playa Lid",
+        }),
+      ).toMatchObject({ pattern: "split", families: ["Black", "Yellow"] });
       expect((await productRow(item.id)).color).toBeNull();
+    });
+
+    it("never asks for a deleted part name's color, or twice for one it knows", async () => {
+      const brand = await brandNamed("Synthetic Part Name");
+      const made = await setColor(
+        ctx.db,
+        {
+          name: "Playa Lid",
+          brandId: brand.shortcode,
+          family: "Pink",
+          hex: null,
+          source: "member",
+        },
+        ctx.actor,
+      );
+      await deleteColor(ctx.db, made.id, ctx.actor);
+      const learn = async (color: string, times = 1) => {
+        const item = await insertFieldsFixture(ctx.db, "product", {
+          name: `Synthetic Bin in ${color}`,
+          brandId: brand.id,
+          color,
+        });
+        const meaning = vi.fn<ColorPorts["meaning"]>(async () => ({
+          family: "Blue",
+          common: false,
+          hex: null,
+        }));
+        for (let i = 0; i < times; i += 1)
+          await learnProductColor(ctx.db, item.id, {
+            actor: systemActor(),
+            ports: ports({ meaning }),
+          });
+        return meaning.mock.calls.map(([, { name }]) => name);
+      };
+      expect(await learn("Playa Lid")).toEqual([]);
+      expect(await learn("Fog & Ember & Matte", 2)).toEqual(["Fog & Ember"]);
     });
 
     it("learns a name again after an undo or a merge, not after a delete", async () => {
@@ -898,6 +954,94 @@ describe("Colors", () => {
     const reds = await readColorTree(ctx.db, { family: "Red" });
     expect(reds.colors).toEqual([]);
     expect(reds.families).toEqual(tree.families);
+  });
+
+  it("counts blank-color products whose table shows a color, while keeping held no-color out", async () => {
+    const brand = await brandNamed("Synthetic Table Chart");
+    await save({ name: "Fog", brandId: brand.shortcode, family: "Gray" });
+    const own = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Bottle Fog",
+      brandId: brand.id,
+      color: "Fog",
+    });
+    const tableFact = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Tote in Fog",
+      brandId: brand.id,
+    });
+    const tableAttr = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Tray",
+      brandId: brand.id,
+      attributes: { color: "Matte Fog" },
+    });
+    const heldNoColor = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Bin in Fog",
+      brandId: brand.id,
+    });
+    const splitTable = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Crate in Black with Yellow Lid",
+      brandId: brand.id,
+    });
+    await getDb(ctx.db)
+      .insert(productCatalogEntry)
+      .values([
+        {
+          productId: tableFact.id,
+          factsHash: "synthetic-fact",
+          facts: { color: { value: "Fog", from: "name" } },
+        },
+        {
+          productId: heldNoColor.id,
+          factsHash: "synthetic-held",
+          facts: { color: { value: "Fog", from: "name" } },
+        },
+        {
+          productId: splitTable.id,
+          factsHash: "synthetic-split",
+          facts: { color: { value: "Black with Yellow Lid", from: "name" } },
+        },
+      ]);
+    await updateProduct(
+      ctx.db,
+      heldNoColor.id,
+      { colorFamily: "Gray" },
+      ctx.actor,
+    );
+    await updateProduct(
+      ctx.db,
+      heldNoColor.id,
+      { colorFamily: null },
+      ctx.actor,
+    );
+
+    const tree = await readColorTree(ctx.db, {});
+    const fogGroup = tree.colors.find(
+      (entry) => entry.name === "Fog" && entry.brand?.id === brand.shortcode,
+    );
+    expect(fogGroup).toMatchObject({ productCount: 3 });
+    expect(fogGroup?.products.map(({ id }) => id).sort()).toEqual(
+      [own.shortcode, tableFact.shortcode, tableAttr.shortcode].sort(),
+    );
+    expect(tree.families.find(({ family }) => family === "Gray")?.count).toBe(
+      3,
+    );
+    expect(tree.families.find(({ family }) => family === "Black")?.count).toBe(
+      1,
+    );
+    expect(tree.families.find(({ family }) => family === "Yellow")?.count).toBe(
+      1,
+    );
+    const splitGroup = tree.colors.find(
+      (entry) => entry.name === "Black with Yellow Lid" && entry.brand === null,
+    );
+    expect(splitGroup).toMatchObject({ productCount: 1 });
+    expect(splitGroup?.products.map(({ id }) => id)).toEqual([
+      splitTable.shortcode,
+    ]);
+
+    const productColor = await readProductColor(ctx.db, {
+      productId: parseShortcodeFor("product", own.shortcode),
+    });
+    expect(productColor.productCount).toBe(fogGroup?.productCount);
   });
 
   it("proposes, applies and undoes fills for named products", async () => {

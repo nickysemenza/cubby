@@ -1,11 +1,15 @@
 /** Surface finishes by the words that name them, most specific first. */
-const FINISHES = [
+const SURFACE_FINISHES = [
   ["Semi-gloss", "semi[- ]?gloss"],
   ["Matte", "matte?|flat"],
   ["Satin", "satin|eggshell"],
   ["Gloss", "(?:high[- ])?gloss|glossy"],
   ["Metallic", "metallic|metal"],
   ["Sparkle", "sparkle|sparkly|glitter|galaxy"],
+] as const;
+
+const FINISHES = [
+  ...SURFACE_FINISHES,
   ["Translucent", "translucent|transparent|clear"],
 ] as const;
 export type ProductFinish = (typeof FINISHES)[number][0];
@@ -22,11 +26,26 @@ function finishNamed(text: string | null): ProductFinish | null {
   return patterns.find(([, pattern]) => pattern.test(text))?.[0] ?? null;
 }
 
+const surfaceFinish = whole(
+  SURFACE_FINISHES.map(([, words]) => words).join("|"),
+  "giu",
+);
 const everyFinish = whole(FINISHES.map(([, words]) => words).join("|"), "giu");
 
 /** "Matte Black" is black: a finish never changes which color it is. */
 export function withoutFinish(name: string): string {
   return name.replace(everyFinish, " ").replace(/\s+/gu, " ").trim();
+}
+
+/**
+ * Whether a part states only surface finishes (never see-through words like
+ * clear, translucent or transparent, which stay as-is for now).
+ */
+export function isSurfaceFinishOnly(name: string): boolean {
+  return (
+    /[\p{L}\p{N}]/u.test(name) &&
+    !/[\p{L}\p{N}]/u.test(name.replace(surfaceFinish, " "))
+  );
 }
 
 /** Goods sold by finish, with the finish words that mean something else there. */

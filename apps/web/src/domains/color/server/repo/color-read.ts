@@ -20,22 +20,24 @@ import {
   type ProductColorFamily,
 } from "@cubby/schemas/product-color";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
-import { groupBy, isEqual, uniqBy } from "es-toolkit";
+import { isEqual, uniqBy } from "es-toolkit";
 
-import { withoutFinish } from "~/domains/color/server/policy/finish";
 import {
   colorNameKey,
   colorRowsFor,
+  plainColorName,
   resolveNamedColor,
   resolveProductColor,
   type ColorBook,
 } from "~/domains/color/server/policy/resolve-color";
 import { updateProduct } from "~/domains/product/server/repo/crud";
+import { loadTableColorText } from "~/domains/product/server/repo/table-color-text";
 import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
 import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import type { Database } from "~/server/db/database";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { product, vendor } from "~/server/db/schema";
 import type { ColorRow } from "~/server/db/tables/color";
@@ -67,7 +69,7 @@ const colorRowOf = (
 
 /**
  * Two texts are one color of a brand when they reach the same entry, or would
- * once somebody describes it: "Matte Fog" and "Fog" are one color.
+ * once somebody describes it: "Matte Fog", "Fog Lid" and "Fog" are one color.
  */
 function sharedNameKey(
   book: ColorBook<ColorRow>,
@@ -75,9 +77,9 @@ function sharedNameKey(
   name: string,
 ): string {
   const row = colorRowOf(book, brandId, name);
-  return row && row.brandId === brandId
-    ? row.nameKey
-    : colorNameKey(withoutFinish(name)) || colorNameKey(name);
+  return (
+    row?.nameKey ?? (colorNameKey(plainColorName(name)) || colorNameKey(name))
+  );
 }
 
 async function loadBrands(db: Database): Promise<Map<VendorId, Brand>> {
@@ -115,8 +117,13 @@ interface TreeGroup {
 }
 type TreeProduct = Awaited<ReturnType<typeof loadTreeProducts>>[number];
 
-/** Every live product that states a color, with its resolved one. */
-async function loadTreeProducts(db: Database, book: ColorBook<ColorRow>) {
+/** Every live product that states a color, or whose table shows one. */
+async function loadTreeProducts(
+  db: Database,
+  book: ColorBook<ColorRow>,
+  tableColors: ReadonlyMap<ProductId, string>,
+) {
+  const tableIds = [...tableColors.keys()];
   const rows = await repositoryQueries(db)
     .select({
       id: product.id,
@@ -136,19 +143,32 @@ async function loadTreeProducts(db: Database, book: ColorBook<ColorRow>) {
           sql`btrim(${product.color}) <> ''`,
           sql`${product.colorFamily} IS NOT NULL`,
           sql`${product.colorSwatchHex} IS NOT NULL`,
+          ...(tableIds.length
+            ? [sql`${product.id} = ANY(${uuidArrayParam(tableIds)})`]
+            : []),
         ),
       ),
     )
     .orderBy(product.name, product.id);
+  const withColor = rows.map((row) => ({
+    ...row,
+    color: row.color?.trim() || tableColors.get(row.id) || null,
+  }));
   const noColor = await loadNoColor(
     db,
-    rows.flatMap((row) => (row.color && !row.colorFamily ? [row.id] : [])),
+    withColor.flatMap((row) => (row.color && !row.colorFamily ? [row.id] : [])),
   );
-  return rows.map((row) => ({
-    ...row,
-    own: hasOwnColor(row),
-    fact: resolveProductColor(book, { ...row, ...noColor.get(row.id) }),
-  }));
+  return withColor.map((row) => {
+    const held = noColor.get(row.id);
+    return {
+      ...row,
+      own: hasOwnColor(row),
+      suppressed: Boolean(
+        held?.noColor && !row.colorFamily && !row.colorSwatchHex,
+      ),
+      fact: resolveProductColor(book, { ...row, ...held }),
+    };
+  });
 }
 
 /**
@@ -188,6 +208,7 @@ function treeGroups(
     groups.set(key, { key, brand, row, name: row.name, products: [] });
   }
   for (const item of products) {
+    if (item.suppressed) continue;
     const name = item.color?.trim();
     if (!name || !colorNameKey(name)) continue;
     const maker = item.brandId ? brands.get(item.brandId) : undefined;
@@ -215,8 +236,12 @@ export async function readColorTree(
   db: Database,
   { family }: { family?: ProductColorFamily },
 ): Promise<ColorTreeOut> {
-  const [book, brands] = await Promise.all([loadColorBook(db), loadBrands(db)]);
-  const products = await loadTreeProducts(db, book);
+  const [book, brands, tableColors] = await Promise.all([
+    loadColorBook(db),
+    loadBrands(db),
+    loadTableColorText(db),
+  ]);
+  const products = await loadTreeProducts(db, book, tableColors);
   const colors = treeGroups(book, products, brands)
     .map((group) => {
       const brandId = group.brand?.id ?? null;
@@ -313,24 +338,45 @@ async function countSharing(
   brandId: VendorId | null,
   name: string,
 ): Promise<number> {
+  const tableColors = await loadTableColorText(db, { brandId });
+  const tableIds = [...tableColors.keys()];
   const rows = await repositoryQueries(db)
-    .select({ color: product.color, count: sql<number>`count(*)::int` })
+    .select({
+      id: product.id,
+      color: product.color,
+      colorFamily: product.colorFamily,
+      colorSwatchHex: product.colorSwatchHex,
+    })
     .from(product)
     .where(
       and(
         notDeleted(product),
         brandId ? eq(product.brandId, brandId) : isNull(product.brandId),
-        sql`btrim(${product.color}) <> ''`,
+        or(
+          sql`btrim(${product.color}) <> ''`,
+          ...(tableIds.length
+            ? [sql`${product.id} = ANY(${uuidArrayParam(tableIds)})`]
+            : []),
+        ),
       ),
-    )
-    .groupBy(product.color);
-  const byKey = groupBy(rows, ({ color }) =>
-    sharedNameKey(book, brandId, color!),
+    );
+  const target = sharedNameKey(book, brandId, name);
+  const matching = rows.filter((row) => {
+    const text = row.color?.trim() || tableColors.get(row.id);
+    return Boolean(text && sharedNameKey(book, brandId, text) === target);
+  });
+  const checkNoColor = matching.flatMap((row) =>
+    !row.colorFamily && !row.colorSwatchHex ? [row.id] : [],
   );
-  return (byKey[sharedNameKey(book, brandId, name)] ?? []).reduce(
-    (sum, { count }) => sum + count,
-    0,
-  );
+  const noColor = checkNoColor.length
+    ? await loadNoColor(db, checkNoColor)
+    : new Map();
+  return matching.filter(
+    (row) =>
+      row.colorFamily !== null ||
+      row.colorSwatchHex !== null ||
+      !noColor.get(row.id)?.noColor,
+  ).length;
 }
 
 export async function readProductColor(

@@ -12,7 +12,9 @@ import {
 } from "@cubby/schemas/product-color";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
+import { withoutFinish } from "~/domains/color/server/policy/finish";
 import {
+  colorNameKey,
   plainColorName,
   unknownColorNames,
   wholeNameFamily,
@@ -297,7 +299,20 @@ export async function planColors(
   const { actor, ports = colorPorts } = options;
   const plans: ColorPlan[] = [];
   const left: string[] = [];
-  for (const name of unknownColorNames(book, item)) {
+  const names = unknownColorNames(book, item);
+  const text = item.color?.trim();
+  // Asking about "Playa" would bring back a deleted "Playa Lid".
+  if (
+    text &&
+    names.length === 1 &&
+    plainColorName(text) === names[0] &&
+    (await colorWasRemoved(db, item.brandId, text))
+  )
+    return {
+      plans,
+      left: [`Somebody deleted ${text}. Add it by hand to bring it back.`],
+    };
+  for (const name of names) {
     if (name.length > COLOR_NAME_MAX) {
       left.push(`A color name can have at most ${COLOR_NAME_MAX} characters.`);
       continue;
@@ -413,6 +428,12 @@ export async function savePhotoShade(
     (row) => row.brandId === brandId,
   );
   if (!family || UNMEASURABLE.has(family) || !takesPhotoShade(own))
+    return false;
+  // A photo of a "Red Handle" does not show what the brand calls Red.
+  if (
+    own?.nameKey !== colorNameKey(name) &&
+    colorNameKey(plainColorName(name)) !== colorNameKey(withoutFinish(name))
+  )
     return false;
 
   const [row] = await repositoryQueries(db)
