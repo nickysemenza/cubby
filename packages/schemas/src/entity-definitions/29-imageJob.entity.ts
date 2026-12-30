@@ -152,7 +152,7 @@ const { definition, readSchemas } = defineEntityModel({
         figures: [
           { title: "Attempts", show: "field:attempts", jump: "attempts" },
           { title: "Duration", show: "field:durationMs" },
-          { title: "AI cost", show: "field:chargedCost" },
+          { title: "Recorded AI cost", show: "field:chargedCost" },
         ],
       },
       {
@@ -383,34 +383,42 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "chargedCost",
         kind: "number",
+        label: "Recorded charged cost",
         display: {
-          columnGroup: "Cost",
+          columnGroup: "Recorded cost",
           columnBar: true,
-          columnLabel: "Charged",
+          columnLabel: "Recorded",
           format: "currency",
         },
         provenance: {
           kind: "derived",
-          sources: [{ label: "AI usage of this job's attempts" }],
+          sources: [{ label: "Retained AI usage of this job's attempts" }],
         },
         explanation: {
           ruleId: "image-job.charged-cost",
           description:
-            "AI Gateway charges recorded for this job; a linked Run's total may already include them.",
+            "Recorded charges for this job. A linked run may include the same charges. After 14 days, individual calls roll up into daily totals. Older attempts can show zero unless a saved answer preserves the cost.",
         },
         validation: readOnly(z.number()),
       },
       {
         key: "standardCost",
         kind: "number",
-        display: { list: false, columnLabel: "Standard", format: "currency" },
+        label: "Recorded standard cost",
+        display: {
+          list: false,
+          columnGroup: "Recorded cost",
+          columnLabel: "Recorded list",
+          format: "currency",
+        },
         provenance: {
           kind: "derived",
-          sources: [{ label: "AI usage of this job's attempts" }],
+          sources: [{ label: "Retained AI usage of this job's attempts" }],
         },
         explanation: {
           ruleId: "image-job.standard-cost",
-          description: "The list price of the same AI calls.",
+          description:
+            "List price of the calls still on record. After 14 days, individual calls roll up into daily totals. Older attempts can show zero unless a saved answer preserves the cost.",
         },
         validation: readOnly(z.number()),
       },

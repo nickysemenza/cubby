@@ -108,6 +108,70 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
   const grossMinor = 4300n;
   const refundMinor = -600n;
 
+  const expenseDefaults = {
+    date,
+    costType: "materials",
+    trade: "other",
+    economicRole: "vendor",
+    lineKind: "principal",
+  } as const;
+
+  async function seedStatement(
+    purchaseId: typeof purchase.$inferSelect.id,
+    accountId: NonNullable<typeof financialTransaction.$inferSelect.accountId>,
+    refundStatus: "void" | "posted",
+  ) {
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId,
+      merchant,
+      kind: "purchase",
+      status: "posted",
+      postedDate: date,
+      amount: grossMinor,
+    });
+    const refund = await seedBankTransaction(ctx.db, {
+      accountId,
+      merchant,
+      kind: "refund",
+      status: refundStatus,
+      postedDate: "2026-09-02",
+      amount: refundMinor,
+    });
+    const [lump, credit] = await createPurchaseEventRecords(ctx.db, "expense", [
+      {
+        ...expenseDefaults,
+        purchaseId,
+        name: "Synthetic statement lump",
+        cost: grossMinor,
+        lineBasis: "allocation",
+        bookingTransactionCode: charge.shortcode,
+      },
+      {
+        ...expenseDefaults,
+        purchaseId,
+        name: "Synthetic statement refund",
+        date: "2026-09-02",
+        cost: refundMinor,
+        lineBasis: "allocation",
+        bookingTransactionCode: refund.shortcode,
+      },
+    ]);
+    if (!lump || !credit) throw new Error("Missing synthetic Expenses");
+    await createPurchaseEventRecords(ctx.db, "FinancialTransactionAllocation", [
+      {
+        purchaseId,
+        transactionId: charge.id,
+        amountMinor: grossMinor,
+      },
+      {
+        purchaseId,
+        transactionId: refund.id,
+        amountMinor: refundMinor,
+      },
+    ]);
+    return { charge, refund, lump, credit };
+  }
+
   async function seed(conflict?: "purchaser" | "itemization") {
     const db = getDb(ctx.db);
     const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
@@ -156,73 +220,21 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     );
     if (!survivor || !duplicate) throw new Error("Missing synthetic Purchases");
 
-    const charge = await seedBankTransaction(ctx.db, {
-      accountId: account.id,
-      merchant,
-      kind: "purchase",
-      status: "posted",
-      postedDate: date,
-      amount: grossMinor,
-    });
-    const refund = await seedBankTransaction(ctx.db, {
-      accountId: account.id,
-      merchant,
-      kind: "refund",
-      status: "posted",
-      postedDate: "2026-09-02",
-      amount: refundMinor,
-    });
-    const expenseDefaults = {
-      date,
-      costType: "materials",
-      trade: "other",
-      economicRole: "vendor",
-      lineKind: "principal",
-    } as const;
-    const [item, lump, credit] = await createPurchaseEventRecords(
-      ctx.db,
-      "expense",
-      [
-        {
-          ...expenseDefaults,
-          purchaseId: survivor.id,
-          name: "Synthetic order item",
-          cost: grossMinor,
-          lineBasis: "item_line",
-        },
-        {
-          ...expenseDefaults,
-          purchaseId: duplicate.id,
-          name: "Synthetic statement lump",
-          cost: grossMinor,
-          lineBasis: "allocation",
-          bookingTransactionCode: charge.shortcode,
-        },
-        {
-          ...expenseDefaults,
-          purchaseId: duplicate.id,
-          name: "Synthetic statement refund",
-          date: "2026-09-02",
-          cost: refundMinor,
-          lineBasis: "allocation",
-          bookingTransactionCode: refund.shortcode,
-        },
-      ],
-    );
-    if (!item || !lump || !credit)
-      throw new Error("Missing synthetic Expenses");
-    await createPurchaseEventRecords(ctx.db, "FinancialTransactionAllocation", [
+    const [item] = await createPurchaseEventRecords(ctx.db, "expense", [
       {
-        purchaseId: duplicate.id,
-        transactionId: charge.id,
-        amountMinor: grossMinor,
-      },
-      {
-        purchaseId: duplicate.id,
-        transactionId: refund.id,
-        amountMinor: refundMinor,
+        ...expenseDefaults,
+        purchaseId: survivor.id,
+        name: "Synthetic order item",
+        cost: grossMinor,
+        lineBasis: "item_line",
       },
     ]);
+    if (!item) throw new Error("Missing synthetic order item");
+    const { charge, refund, lump, credit } = await seedStatement(
+      duplicate.id,
+      account.id,
+      "posted",
+    );
 
     const vendorAccount = await insertFieldsFixture(ctx.db, "vendorAccount", {
       ledgerPartyId: member.id,
@@ -409,6 +421,105 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     expect(graph.associations).toMatchObject([
       { ...association, purchaseId: f.survivor.id },
     ]);
+  });
+
+  it("does not treat a void credit transaction as a paired refund during order reconciliation", async () => {
+    const db = getDb(ctx.db);
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic void refund buyer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: merchant,
+    });
+    const account = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic void refund card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: member.id,
+    });
+    const [existing] = await createPurchaseEventRecords(ctx.db, "purchase", [
+      {
+        vendorId: vendor.id,
+        date,
+        statedTotal: grossMinor,
+        orderId: "EXAMPLE-VOID-REFUND",
+        purchaserOverrideId: member.id,
+        itemizationExpectation: "required",
+      },
+    ]);
+    if (!existing) throw new Error("Missing synthetic Purchase");
+
+    const { lump, credit } = await seedStatement(
+      existing.id,
+      account.id,
+      "void",
+    );
+
+    const observationId = randomUUID();
+    const candidate: ExtractedOrderCandidate = {
+      orderId: "EXAMPLE-VOID-REFUND",
+      merchant,
+      orderedAt: date,
+      currency: "USD",
+      printedGrandTotal: 43,
+      lines: [
+        {
+          title: "Synthetic unpriced order item",
+          amount: null,
+          lineKind: "principal",
+        },
+      ],
+      payments: [],
+    };
+    const observation = {
+      id: observationId,
+      vendorId: vendor.id,
+      orderKey: "EXAMPLE-VOID-REFUND",
+      sourceKind: "vendor_export",
+      sourceExternalKey: "synthetic:void-refund-observation",
+      sourceClaimId: null,
+      ledgerPartyId: member.id,
+      extraction: {
+        status: "needs_review",
+        reason: "unpriced_itemization",
+        candidate,
+      } as const,
+    };
+    await db.insert(sourceOrderObservation).values({
+      ...observation,
+      checksum: "d".repeat(64),
+      contentFingerprint: "d".repeat(64),
+      productBindings: [],
+      factKeys: [
+        `row:SourceOrderObservation:${observationId}`,
+        ...orderObservationFactKeys(observation),
+      ],
+    });
+
+    const outcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId },
+      { actor: ctx.actor },
+    );
+
+    // A void refund leaves the credit in recorded spending, so the order total conflicts.
+    expect(outcome).toMatchObject({
+      kind: "conflict",
+      purchaseId: existing.id,
+      disagreements: ["new source total contradicts recorded spending"],
+    });
+    const liveExpenses = await db
+      .select({ id: expense.id, cost: expense.cost })
+      .from(expense)
+      .where(and(eq(expense.purchaseId, existing.id), notDeleted(expense)))
+      .orderBy(expense.id);
+    expect(liveExpenses).toEqual(
+      [
+        { id: lump.id, cost: grossMinor },
+        { id: credit.id, cost: refundMinor },
+      ].sort((a, b) => a.id.localeCompare(b.id)),
+    );
   });
 
   it.each([

@@ -675,12 +675,14 @@ mod tests {
 
             let mut out: Vec<PhotoDedupCandidate> = best
                 .into_iter()
-                .map(|((id, basis), (confidence, distance))| PhotoDedupCandidate {
-                    id,
-                    confidence,
-                    distance,
-                    basis,
-                })
+                .map(
+                    |((id, basis), (confidence, distance))| PhotoDedupCandidate {
+                        id,
+                        confidence,
+                        distance,
+                        basis,
+                    },
+                )
                 .collect();
             out.sort_by(|a, b| {
                 a.distance

@@ -200,21 +200,21 @@ function CapturedAssets({
   const { tables = [], images = [], links = [] } = result.data;
   return (
     <>
-      {Array.from(tables.entries()).map(([t, { rows, rowAssets, caption }]) => (
+      {tables.map(({ rows, rowAssets, caption }, t) => (
         <div key={entry.id + "-table-" + t} className="max-h-96 overflow-auto">
           <Table className="caption-top text-left text-sm">
             <caption className="text-left font-medium">
               {caption || "Captured table " + (t + 1)}
             </caption>
             <tbody>
-              {Array.from(rows.entries()).map(([r, cells]) => {
+              {rows.map((cells, r) => {
                 const assets = rowAssets?.find((item) => item.row === r);
                 return (
                   <tr
                     key={entry.id + "-row-" + r}
                     className="border-b align-top"
                   >
-                    {Array.from(cells.entries()).map(([c, cell]) => (
+                    {cells.map((cell, c) => (
                       <td
                         key={entry.id + "-cell-" + c}
                         className="px-2 py-1 wrap-anywhere"

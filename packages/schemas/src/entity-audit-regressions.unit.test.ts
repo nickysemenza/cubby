@@ -22,6 +22,7 @@ import run from "./entity-definitions/23-run.entity";
 import deviceInstall from "./entity-definitions/25-deviceInstall.entity";
 import plant from "./entity-definitions/26-plant.entity";
 import email from "./entity-definitions/28-email.entity";
+import imageJob from "./entity-definitions/29-imageJob.entity";
 import sourceTransactionRecord from "./entity-definitions/30-sourceTransactionRecord.entity";
 import shipment from "./entity-definitions/32-shipment.entity";
 import place from "./entity-definitions/37-place.entity";
@@ -92,6 +93,7 @@ describe("audited entity declarations", () => {
     deviceInstall,
     plant,
     email,
+    imageJob,
     sourceTransactionRecord,
     shipment,
     place,
@@ -116,6 +118,18 @@ describe("audited entity declarations", () => {
     expect(schemas.create.sortOrder.safeParse(-1).success).toBe(false);
     expect(schemas.update.sortOrder.safeParse(-1).success).toBe(false);
     expect(schemas.read.sortOrder.parse(1)).toBe(1);
+  });
+
+  it("explains why older image jobs can show zero recorded cost", () => {
+    const metadata = parseEntityDeclarationMetadata(imageJob, "imageJob");
+    for (const key of ["chargedCost", "standardCost"]) {
+      expect(
+        metadata.model?.fields.find((field) => field.key === key),
+      ).toMatchObject({
+        display: { columnGroup: "Recorded cost" },
+        explanation: { description: expect.stringMatching(/14 days.*zero/iu) },
+      });
+    }
   });
 });
 

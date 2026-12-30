@@ -25,6 +25,7 @@ import {
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
@@ -133,7 +134,7 @@ export async function resolveLiveShortcodes<E extends ShortcodeEntity>(
     .from(table)
     .where(
       and(
-        inArray(table.shortcode, [...originalsByCanonical.keys()]),
+        sql`${table.shortcode} = ANY(${textArrayParam([...originalsByCanonical.keys()])})`,
         notDeleted(table),
       ),
     );
@@ -176,7 +177,7 @@ export async function resolveRowsOrThrow<E extends ShortcodeEntity>(
       .from(table)
       .where(
         and(
-          inArray(table.shortcode, [...originalsByCanonical.keys()]),
+          sql`${table.shortcode} = ANY(${textArrayParam([...originalsByCanonical.keys()])})`,
           notDeleted(table),
         ),
       );

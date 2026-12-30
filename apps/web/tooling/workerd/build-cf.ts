@@ -289,7 +289,10 @@ async function finalizeProductionOutput(): Promise<void> {
     serverInjectedPromise,
     serverMapsRewritten,
     configStripped,
-    clientMapsReady.then(() => checkClientBundle(webRoot, false)),
+    // The client check also reads Worker chunks that Sentry rewrites in place.
+    Promise.all([clientMapsReady, serverInjectedPromise]).then(() =>
+      checkClientBundle(webRoot, false),
+    ),
     serverClosureChecked,
   ]);
   console.log(

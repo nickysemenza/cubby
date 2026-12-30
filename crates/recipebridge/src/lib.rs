@@ -74,6 +74,7 @@ pub use needs::*;
 pub use pack_mass::*;
 pub use parse::*;
 pub use portion_plan::*;
+pub use quantity::{WQuantity, effective_amounts_for_quantity};
 pub use recipe_portion::*;
 pub use scaling::*;
 pub use servings::*;

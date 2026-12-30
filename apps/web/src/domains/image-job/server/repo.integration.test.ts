@@ -112,4 +112,9 @@ describe("image job cost", () => {
       { chargedCost: 0.75, standardCost: 1.5 },
     ]);
   });
+
+  it("reports zero when neither raw calls nor a saved answer record the cost", async () => {
+    const job = await seedJob([crypto.randomUUID()]);
+    expect(await costOf(job)).toEqual([{ chargedCost: 0, standardCost: 0 }]);
+  });
 });

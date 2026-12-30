@@ -208,7 +208,7 @@ describe("executePlotOutings PG regression parity with #5428 canonical helpers",
       },
     ]);
 
-    // Member A saw sets 1, 2, 3; Member B saw ONLY sets 1 and 3 (NOT set 2).
+    // Member A saw sets 1, 2, 3 plus the placeholder set; Member B saw ONLY sets 1 and 3 (NOT set 2).
     await db.insert(outingSetAttendance).values([
       { outingSetId: setOne!.id, ledgerPartyId: memberA.id, rating: "9.5" },
       { outingSetId: setTwo!.id, ledgerPartyId: memberA.id, rating: "8.0" },
@@ -610,7 +610,9 @@ describe("executePlotOutings PG regression parity with #5428 canonical helpers",
       ),
     ]);
     expect(yearOut.yearInMusic!.summary.outingsCount).toBe(2);
-    expect(yearOut.yearInMusic!.summary.setsCount).toBe(3);
+    // 3 billed festival sets + 1 confirmed placeholder set (unattended show/set excluded)
+    expect(yearOut.yearInMusic!.summary.setsCount).toBe(4);
+    expect(yearOut.yearInMusic!.summary.uniqueActsCount).toBe(3);
     expect(placesOut.places!.summary.totalVisits).toBe(2);
     const clubVenue = placesOut.places!.venues.find(
       (v) => v.place.id === parseShortcodeFor("place", placeClub.shortcode),

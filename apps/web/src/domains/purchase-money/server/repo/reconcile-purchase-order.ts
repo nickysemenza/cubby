@@ -15574,7 +15574,7 @@ function pairedRefundIds(
           {
             transactionCode: linked.shortcode,
             amountMinor: a.amountMinor,
-            live: true,
+            live: linked.status !== "void",
           },
         ]
       : [];

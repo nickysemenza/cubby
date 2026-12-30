@@ -7,8 +7,13 @@
 use ingredient::Quantity;
 use ingredient::unit::Measure;
 pub(crate) use ingredient::{ResolvedQuantity, canonical_measure};
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "wasm")]
+use tsify_next::Tsify;
+#[cfg(feature = "wasm")]
+use wasm_bindgen::prelude::*;
 
-use crate::WAmount;
+use crate::{WAmount, WAmounts};
 
 /// Same precedence as [`canonical_measure`], preserving the authored `WAmount` spelling.
 pub(crate) fn canonical_w_amount(amounts: &[WAmount]) -> Option<WAmount> {
@@ -45,6 +50,20 @@ pub(crate) fn effective_w_amounts_for_quantity(
 ) -> Vec<WAmount> {
     let resolved = resolve_quantity(quantity, fallback_amounts);
     resolved.primary.iter().map(WAmount::from).collect()
+}
+
+/// `Quantity` (`transparent` → `type WQuantity = Quantity`), the WASM input
+/// wrapper for [`effective_amounts_for_quantity`].
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
+#[serde(transparent)]
+pub struct WQuantity(pub Quantity);
+
+/// Resolve a structured v2 `Quantity` into flat effective `WAmount`s using the
+/// canonical [`ingredient::Quantity::resolve_with_plus_extra`] resolver.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn effective_amounts_for_quantity(quantity: WQuantity) -> WAmounts {
+    WAmounts(effective_w_amounts_for_quantity(Some(&quantity.0), &[]))
 }
 
 #[cfg(test)]
@@ -164,5 +183,79 @@ mod tests {
             "g"
         );
         assert!((canonical_measure(&metric_first).unwrap().value() - 25.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn wasm_export_resolves_sprig_plus_bare_whole_containers_ranges_and_sums() {
+        let parse_eff = |val: serde_json::Value| -> Vec<WAmount> {
+            let q: Quantity = serde_json::from_value(val).unwrap();
+            effective_amounts_for_quantity(WQuantity(q)).0
+        };
+
+        // `Quantity::None` -> empty.
+        assert!(parse_eff(serde_json::json!({ "kind": "none" })).is_empty());
+
+        // 06-360: sprig + bare `whole` extra -> 2 sprig.
+        let sprig = parse_eff(serde_json::json!({
+            "kind": "measured",
+            "value": {
+                "equivalents": [{"terms": [{"measure": {"unit": "sprig", "value": 1.0}}]}],
+                "plus_extra": {
+                    "text": "plus an extra sprig to garnish",
+                    "amount": {"terms": [{"measure": {"unit": "whole", "value": 1.0}}]},
+                    "purpose": "to garnish"
+                }
+            }
+        }));
+        assert_eq!(sprig.len(), 1);
+        assert_eq!(sprig[0].unit, "sprig");
+        assert!((sprig[0].value - 2.0).abs() < 1e-9);
+        assert_eq!(sprig[0].upper_value, None);
+
+        // Scaled bare `whole` range preserves stored bounds while rebinding unit.
+        let sprig_range = parse_eff(serde_json::json!({
+            "kind": "measured",
+            "value": {
+                "equivalents": [{"terms": [{"measure": {"unit": "sprig", "value": 1.0}}]}],
+                "plus_extra": {
+                    "text": "plus 1 to 2 extra sprigs",
+                    "amount": {"terms": [{"measure": {"unit": "whole", "value": 1.0, "upper_value": 2.0}}]}
+                }
+            }
+        }));
+        assert_eq!(sprig_range.len(), 1);
+        assert_eq!(sprig_range[0].unit, "sprig");
+        assert!((sprig_range[0].value - 2.0).abs() < 1e-9);
+        assert!((sprig_range[0].upper_value.unwrap() - 3.0).abs() < 1e-9);
+
+        // Additive sum + container `per_unit` match canonical Rust `effective_measures`.
+        let compound = parse_eff(serde_json::json!({
+            "kind": "measured",
+            "value": {
+                "equivalents": [
+                    {
+                        "terms": [
+                            {"measure": {"unit": "cup", "value": 1.0}},
+                            {"measure": {"unit": "tbsp", "value": 2.0}}
+                        ]
+                    },
+                    {
+                        "terms": [
+                            {
+                                "measure": {"unit": "can", "value": 2.0},
+                                "per_unit": {"unit": "oz", "value": 14.5}
+                            }
+                        ]
+                    }
+                ]
+            }
+        }));
+        assert_eq!(compound.len(), 3);
+        assert_eq!(compound[0].unit, "tsp");
+        assert!((compound[0].value - 54.0).abs() < 1e-9);
+        assert_eq!(compound[1].unit, "can");
+        assert!((compound[1].value - 2.0).abs() < 1e-9);
+        assert_eq!(compound[2].unit, "oz");
+        assert!((compound[2].value - 29.0).abs() < 1e-9);
     }
 }
