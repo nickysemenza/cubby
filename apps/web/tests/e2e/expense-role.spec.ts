@@ -60,23 +60,28 @@ test("capture keeps pending role controls available and saves an explicitly sele
   await page.getByRole("option", { name: /^Other(?:$| )/ }).click();
   await dialog.getByRole("button", { name: /^Create$/ }).click();
   await expect(dialog).not.toBeVisible();
-  const listed = await entityApi(page.request).list("expense", {
-    filters: { searchQuery: name },
-  });
-  expect(listed.ok(), await listed.text()).toBe(true);
-  const rows = z
-    .object({
-      items: z.array(
-        expenseOut.pick({ id: true, name: true, cost: true }).extend({
-          fields: expenseOut.shape.fields.pick({
-            lineKind: true,
-            productId: true,
+  // Search reads a projection that a background drain publishes after the save.
+  const readSaved = async () => {
+    const listed = await entityApi(page.request).list("expense", {
+      filters: { searchQuery: name },
+    });
+    expect(listed.ok(), await listed.text()).toBe(true);
+    const rows = z
+      .object({
+        items: z.array(
+          expenseOut.pick({ id: true, name: true, cost: true }).extend({
+            fields: expenseOut.shape.fields.pick({
+              lineKind: true,
+              productId: true,
+            }),
           }),
-        }),
-      ),
-    })
-    .parse(await listed.json()).items;
-  const saved = rows.find((row) => row.name === name);
+        ),
+      })
+      .parse(await listed.json()).items;
+    return rows.find((row) => row.name === name);
+  };
+  await expect.poll(readSaved, { timeout: 15_000 }).toBeDefined();
+  const saved = await readSaved();
   if (!saved) throw new Error("Created principal Expense missing");
   expect(fieldValueOf(saved.fields.lineKind)).toBe("principal");
   expect(fieldValueOf(saved.fields.productId)).toBe(product.id);
