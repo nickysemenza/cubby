@@ -334,7 +334,9 @@ function buildParsedShipmentHeader(
  * Direct transactional replacement for `shipmentEvent` reconciler (ADR 0036).
  * Reads `ShipmentPackageObservation` rows for `scopeKey` in observation order,
  * overlays member `Decision` assignments, and upserts the `Shipment` with an
- * `AuditLog` entry under the transaction money lock.
+ * `AuditLog` entry under the transaction money lock. It updates only
+ * `existingShipmentId`: intake has already matched tracking numbers by period
+ * and carrier, so a number alone never selects a Shipment here.
  */
 export async function reconcileShipment(
   db: Database,
@@ -371,23 +373,6 @@ export async function reconcileShipment(
         .select()
         .from(shipment)
         .where(and(eq(shipment.id, id), notDeleted(shipment)))
-        .limit(1);
-    }
-    const candidateTracking =
-      typeof mergedRaw.trackingNumber === "string" &&
-      mergedRaw.trackingNumber.trim()
-        ? mergedRaw.trackingNumber.trim()
-        : null;
-    if (!existing && candidateTracking) {
-      [existing] = await q
-        .select()
-        .from(shipment)
-        .where(
-          and(
-            eq(shipment.trackingNumber, candidateTracking),
-            notDeleted(shipment),
-          ),
-        )
         .limit(1);
     }
 
