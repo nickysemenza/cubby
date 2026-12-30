@@ -85,6 +85,7 @@ describe("readDrawingWords", () => {
     ["Gray Python Print", "snake", "Gray"],
     ["Striped (Playa/White)", "stripe", "(Playa/White)"],
     ["Playa (Stripe)", "stripe", "Playa"],
+    ["Gray Pinstripe Mix", "stripe", "Gray"],
     ["Fog & Striped & Ember", "stripe", "Fog & Ember"],
 
     // near-misses & ordinary names
@@ -120,6 +121,7 @@ describe("readDrawingWords", () => {
     ["Snake River Blue", "River Blue"],
     ["Grid Gray / White", "Gray"],
     ["Leopard Print Pink", ""],
+    ["Gray Pinstripe Mix", ""],
     ["Striped Red", ""],
     ["White dots on Navy", ""],
     ["Stripe (Playa)", ""],

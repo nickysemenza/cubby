@@ -154,6 +154,7 @@ function ProductColorEditor({
     ...(scope === "shared" && { secondaryFamily: null }),
   };
   const mixed = scope === "shared" ? mixedNameText(entry, product.color) : null;
+  const unedited = mixed !== null && !edited;
   // A shade set at the level being edited is what a blank field gives up.
   const falls =
     product.color.from === "word" ||
@@ -177,7 +178,7 @@ function ProductColorEditor({
 
   const save = async () => {
     const { value } = reading;
-    if (!value || pending) return;
+    if (!value || unedited || pending) return;
     const { productId, brand, own } = product;
     try {
       if (scope === "product") {
@@ -228,7 +229,7 @@ function ProductColorEditor({
         label: "Save color",
         form: formId,
         pending,
-        disabled: !reading.value || (mixed !== null && !edited),
+        disabled: !reading.value || unedited,
       }}
     >
       <form

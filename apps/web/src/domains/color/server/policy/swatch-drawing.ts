@@ -126,7 +126,7 @@ const PRINT_PHRASES: readonly {
   },
 ];
 
-const PRINT_FILLERS = new Set(["print", "pattern"]);
+const PRINT_FILLERS = new Set(["print", "pattern", "mix"]);
 const SEE_THROUGH_WORDS = new Set(["clear", "translucent", "transparent"]);
 const CONNECTOR =
   "(?:[/&+,]|(?<![\\p{L}\\p{N}])(?:w/|(?:and|with|on)(?![\\p{L}\\p{N}])))";
@@ -135,7 +135,7 @@ const DOUBLED_CONNECTOR = new RegExp(
   "giu",
 );
 const DANGLING = new RegExp(
-  `^(?:[\\s-]|${CONNECTOR})+|(?:[\\s-]|${CONNECTOR})+$`,
+  `^(?:[\\s:-]|${CONNECTOR})+|(?:[\\s:-]|${CONNECTOR})+$`,
   "giu",
 );
 const SEGMENT_END = new RegExp(`${CONNECTOR}|[()[\\]]`, "iu");
@@ -299,7 +299,10 @@ function wordsAfter(
   for (const { end } of matched) {
     const last = tokens.find((token) => token.end === end);
     const next = tokens.find((token) => token.start >= end);
-    if (last?.norm.endsWith("ed") || (next && PRINT_FILLERS.has(next.norm)))
+    if (
+      last?.norm.endsWith("ed") ||
+      [last, next].some((token) => token && PRINT_FILLERS.has(token.norm))
+    )
       continue;
     const [segment = ""] = input.slice(end).split(SEGMENT_END, 1);
     if (/\p{L}/u.test(segment)) return segment.replace(DANGLING, "");

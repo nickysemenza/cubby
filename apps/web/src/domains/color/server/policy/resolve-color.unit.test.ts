@@ -396,6 +396,13 @@ const cases: Case[] = [
     drawn(undrawn("unknown"), "leopard", "#D2A565", "#5B3A22"),
   ],
   [
+    "no second color keeps a one-color print",
+    [],
+    "Pink Leopard",
+    { noSecondColor: true },
+    drawn(solid("Pink"), "leopard", std("Pink"), std("White")),
+  ],
+  [
     "a product's own family beats the print",
     [],
     "Leopard",
@@ -613,6 +620,11 @@ describe("unknownColorNames", () => {
     ["Playa & Ember Stripe", ["Playa", "Ember"]],
     ["Snake River Blue", ["Snake River Blue"]],
     ["Python Green", []],
+    ["Python Green / Playa", ["Playa"]],
+    ["Check Print Playa", ["Playa"]],
+    ["Striped: Playa", ["Playa"]],
+    ["Crystal Clear / Playa", ["Playa"]],
+    ["Crystal Clear Stripe", []],
     ["Multicolor Stripe", []],
     ["Multicolor / Playa", ["Playa"]],
     ["Dots & Stripes", []],
@@ -684,6 +696,7 @@ describe("unknownColorNames", () => {
     "Playa Snake River Print & Ember",
     "Playa Dots & Stripes",
     "Glossy Fog & Matte Ember",
+    "Playa & Ember (123) (456)",
   ])("asks about %s once", (color) => {
     const input = { brandId: brand, color };
     const asked = unknownColorNames(colorBook([]), input);
