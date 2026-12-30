@@ -327,7 +327,6 @@ describe("mutation response demand", () => {
             data: makeProductInput({
               name: expectedName,
               ingredientId: ingredientShortcode.parse(ingredient.shortcode),
-              price: 2,
             }),
           },
         },

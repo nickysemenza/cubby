@@ -112,8 +112,8 @@ USDAFood  ←(loose link, fdc_id/barcode)──  Product  ──(optional FK, in
 ```
 
 - **Product** (`Product`) — a _purchasable_ item. Two kinds:
-  - **Specific item** — can record a Brand, UPC, price and nutrition (created via
-    barcode scan).
+  - **Specific item** — can record a Brand, UPC, and nutrition (created via
+    barcode scan); pricing comes from linked Expenses or saved **Price** records.
   - **Misc collection** — an opaque placeholder, name only, prefixed `misc:`.
 
   A Product carries the unit mappings (`ProductUnitMapping`: an `a = b` amount

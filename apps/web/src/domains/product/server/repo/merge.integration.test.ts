@@ -23,6 +23,7 @@ import { editInventoryShelf } from "~/domains/inventory/server/repo/inventory-sh
 import { loadInventoryShelfVersions } from "~/domains/inventory/server/repo/inventory-shelf-write-state";
 import { loadEffectiveInventoryOwnershipById } from "~/domains/inventory/server/repo/ownership";
 import { createLocation } from "~/domains/location/server/repo/crud";
+import { recordPrice } from "~/domains/price/server/repo/price";
 import { discardFromInventoryEntries } from "~/domains/product/server/repo/discard";
 import {
   mergeProducts,
@@ -47,6 +48,7 @@ import {
   inventoryStockCare,
   inventoryTagTask,
   planting,
+  price,
   product,
   productUnitMappings,
   task,
@@ -895,9 +897,22 @@ describe("mergeProducts", () => {
       model: "DCD791D2",
       // The keeper has none of these, so each is a gap the merge fills.
       barcode: "012345678905",
-      price: 199,
       notes: "From the retailer import",
     });
+    const loserPrice = await recordPrice(
+      ctx.db,
+      {
+        productId: loser.shortcode,
+        vendorId: null,
+        seenOn: "2026-04-01",
+        price: 199,
+        amount: { value: 1, unit: "each" },
+        estimated: false,
+        sourceUrl: null,
+        note: "Retailer page",
+      },
+      TEST_ACTOR,
+    );
 
     const preview = await previewMergeProducts(ctx.db, {
       keepId: keeper.id,
@@ -930,7 +945,6 @@ describe("mergeProducts", () => {
       .select({
         id: product.id,
         aliases: product.aliases,
-        price: product.price,
         notes: product.notes,
         deletedAt: product.deletedAt,
       })
@@ -940,8 +954,14 @@ describe("mergeProducts", () => {
     const dead = rows.find((row) => row.id === loser.id);
     expect(dead?.deletedAt).not.toBeNull();
     expect(survivor?.aliases).toContain("20V MAX Drill Kit");
-    expect(survivor?.price).toBe(199);
     expect(survivor?.notes).toBe("From the retailer import");
+    const movedPrices = await getDb(ctx.db)
+      .select({ shortcode: price.shortcode, productId: price.productId })
+      .from(price)
+      .where(and(eq(price.productId, keeper.id), notDeleted(price)));
+    expect(movedPrices).toEqual([
+      { shortcode: loserPrice.output.id, productId: keeper.id },
+    ]);
     expect(summary.carriedFields).not.toContain("upc");
     const survivorGtins = await getDb(ctx.db)
       .select({

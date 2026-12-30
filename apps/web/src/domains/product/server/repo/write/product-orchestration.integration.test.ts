@@ -455,21 +455,6 @@ describe("applyUpcDataWithSideEffects", () => {
         .where(eq(price.productId, freeProduct.entityId)),
     ).toEqual([{ price: 0n }]);
 
-    // Existing manual Product.price is not shadowed by a UPC Price.
-    const manualUpc = "078888888829";
-    const manualProduct = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: "Manual widget", barcode: manualUpc, price: 7 }),
-      ctx.actor,
-    );
-    await apply(manualProduct.entityId, manualUpc);
-    expect(
-      await repositoryQueries(ctx.db)
-        .select({ id: price.id })
-        .from(price)
-        .where(eq(price.productId, manualProduct.entityId)),
-    ).toEqual([]);
-
     // Service products have no valuation price and never receive UPC Prices,
     // even when retried.
     const serviceUpc = "078888888836";

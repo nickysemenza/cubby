@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { attachExistingImageToEntity } from "~/domains/image/server/repo/image";
+import { recordPrice } from "~/domains/price/server/repo/price";
 import { updateProduct } from "~/domains/product/server/repo/crud";
 import { expireStaleRunsPage } from "~/domains/purchase-import/server/operations/run-review";
 import {
@@ -272,11 +273,25 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
       ctx.actor,
     );
     expect(await stillOwed(ctx.db, product.id)).toBe(true);
-    // Recording a gift and valuation settles both without conversion snapshots.
+    // Recording a gift and saved Price settles both without conversion snapshots.
     await updateProduct(
       ctx.db,
       product.entityId,
-      { price: 12, acquisitionOrigin: "gift" },
+      { acquisitionOrigin: "gift" },
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: product.id,
+        vendorId: null,
+        seenOn: "2026-04-01",
+        price: 12,
+        amount: { value: 1, unit: "each" },
+        estimated: false,
+        sourceUrl: null,
+        note: "Gift value",
+      },
       ctx.actor,
     );
     expect(

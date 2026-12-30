@@ -24,6 +24,7 @@ import { z } from "zod";
 import { hydrateImageReadProjection } from "~/domains/image/server/repo/image-read-projection";
 import type { LocationWithParentChild } from "~/domains/location/server/repo/internal-types";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { storedSortNumberSql } from "~/server/db/computed/derived-value-sql";
 import { locationAiDescriptionSql } from "~/server/db/computed/location-ai-description";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
@@ -140,6 +141,11 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
               relationalSql(
                 table,
                 categorySummarySql(sql`${product.categoryId}`).as("category"),
+              ),
+            effectivePrice: (table: PgTable) =>
+              relationalSql(
+                table,
+                storedSortNumberSql(product.id, "price").as("effectivePrice"),
               ),
           },
         })

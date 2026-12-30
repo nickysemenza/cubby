@@ -169,7 +169,6 @@ const CARRIED_COLUMNS = [
   "careInstructions",
   "tareGrams",
   "usableCapacityMl",
-  "price",
   "notes",
   "categoryId",
   "ingredientId",
@@ -207,7 +206,6 @@ const CARRIED_FIELD_LABELS = {
   careInstructions: "care instructions",
   tareGrams: "empty weight",
   usableCapacityMl: "usable capacity",
-  price: "price",
   notes: "notes",
   categoryId: "classification",
   ingredientId: "linked ingredient",
@@ -795,7 +793,6 @@ async function buildProductMergePlan(
         careInstructions: product.careInstructions,
         tareGrams: product.tareGrams,
         usableCapacityMl: product.usableCapacityMl,
-        price: product.price,
         notes: product.notes,
         categoryId: product.categoryId,
         ingredientId: product.ingredientId,
@@ -2210,8 +2207,7 @@ export async function previewProductMergeDecisions(
   ) => {
     const field = row[column];
     if (field == null || field === "") return "—";
-    if (column === "price" || column === "expectedQuantity")
-      return JSON.stringify(field);
+    if (column === "expectedQuantity") return JSON.stringify(field);
     return String(field);
   };
   const category = (id: ProductMergeRow["categoryId"] | undefined) =>
@@ -2238,7 +2234,6 @@ export async function previewProductMergeDecisions(
   for (const [field, column] of [
     ["Brand", "brandId"],
     ["Model", "model"],
-    ["Price", "price"],
     ["Notes", "notes"],
     ["Expected quantity", "expectedQuantity"],
     ["Stock tracking", "stockTracked"],

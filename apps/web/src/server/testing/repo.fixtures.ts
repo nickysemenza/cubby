@@ -42,6 +42,7 @@ import {
   inventoryScaffold,
 } from "~/domains/inventory/server/repo/crud";
 import { createLocation } from "~/domains/location/server/repo/crud";
+import { recordPrice } from "~/domains/price/server/repo/price";
 import {
   createProduct,
   createProductRecord,
@@ -338,6 +339,28 @@ export const createProductFixture = retainEntityId(
 );
 
 const renameableTables = { product, productCategory, location };
+
+/** A real saved Price for one of `product`, as if seen at a shop. */
+export const savePriceFixture = (
+  db: Database,
+  product: { shortcode: string },
+  dollars: number,
+  actor: ActorContext,
+) =>
+  recordPrice(
+    db,
+    {
+      productId: parseShortcodeFor("product", product.shortcode),
+      vendorId: null,
+      seenOn: "2026-01-01",
+      price: dollars,
+      amount: { value: 1, unit: "each" },
+      estimated: false,
+      sourceUrl: null,
+      note: null,
+    },
+    actor,
+  );
 
 /** Simulate an out-of-band rename without running mutation side effects. */
 export const renameFixtureRaw = async (

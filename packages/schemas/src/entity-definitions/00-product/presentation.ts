@@ -66,6 +66,7 @@ export const productPresentation = defineEntityPresentation({
       id: "prices",
       title: "Prices",
       relation: "prices",
+      whenEmpty: "create:price",
       filter: { descriptor: "productId" },
       columns: [
         "vendorId",
@@ -792,11 +793,10 @@ export const productPresentation = defineEntityPresentation({
         fields: ["aliases", "tags"],
       },
       {
-        id: "stock-and-price",
-        title: "Stock & price",
+        id: "stock",
+        title: "Stock",
         fields: [
           "expectedQuantity",
-          "price",
           "stockTracked",
           "kind",
           "packageForm",

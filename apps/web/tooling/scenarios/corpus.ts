@@ -842,7 +842,6 @@ async function seedConnectedHousehold(
         brandId: oatBrandIdByName.get(item.brand)!,
         ingredientId: oats.id,
         categoryId: taxonomyShortcode("food"),
-        price: item.price,
         stockTracked: true,
         unitMappings: [
           {
@@ -865,7 +864,6 @@ async function seedConnectedHousehold(
         brandId: foodBrand.id,
         ingredientId: granola.id,
         categoryId: taxonomyShortcode("food"),
-        price: 6,
         // A serving is known, but no package mass is available to price a gram.
         ...(flavor === "Maple"
           ? {
@@ -888,7 +886,7 @@ async function seedConnectedHousehold(
       ([
         name,
         label,
-        price,
+        _price,
         weight,
         _remaining,
         servingGrams,
@@ -903,7 +901,6 @@ async function seedConnectedHousehold(
           brandId: foodBrand.id,
           ingredientId: ingredientFor(name),
           categoryId: taxonomyShortcode("food"),
-          price,
           stockTracked: true,
           unitMappings: [
             {
@@ -923,7 +920,6 @@ async function seedConnectedHousehold(
       name: "Harbor S4 phone",
       brandId: deviceBrand.id,
       categoryId: taxonomyShortcode("electronics"),
-      price: 250,
     }),
     prepare("deviceInstall", {
       deviceId: macDevice.id,
@@ -972,7 +968,8 @@ async function seedConnectedHousehold(
   cursor += CORE_VENDORS.length;
   const oatProducts = layer2.slice(cursor, cursor + oatPackages.length);
   cursor += oatPackages.length;
-  cursor += GRANOLA_FLAVORS.length; // granola products
+  const granolaProducts = layer2.slice(cursor, cursor + GRANOLA_FLAVORS.length);
+  cursor += GRANOLA_FLAVORS.length;
   const groceryProducts = layer2.slice(cursor, cursor + groceries.length);
   cursor += groceries.length;
   const phone = layer2[cursor++]!;
@@ -1043,11 +1040,10 @@ async function seedConnectedHousehold(
       brandId: toolBrand.id,
       model: "DR-12",
       categoryId: taxonomyShortcode("tools"),
-      price: 85,
       notes:
         "Keep the battery charged before starting the pantry shelf repair.",
     }),
-    ...CLOTHING_ITEMS.map((garment) =>
+    ...CLOTHING_ITEMS.map(({ price: _price, ...garment }) =>
       prepare("product", {
         ...garment,
         brandId: clothingBrand.id,
@@ -1061,15 +1057,13 @@ async function seedConnectedHousehold(
         brandId: seedBrand.id,
         growsPlantId: plants[index]!.id,
         categoryId: seedCategory.id,
-        price: 4,
       }),
     ),
-    ...HOUSEHOLD_SUPPLIES.map(([name, category, locationIndex, price]) =>
+    ...HOUSEHOLD_SUPPLIES.map(([name, category, locationIndex]) =>
       prepare("product", {
         name,
         brandId: supplyBrandIds[locationIndex]!,
         categoryId: taxonomyShortcode(category),
-        price,
         model: null,
       }),
     ),
@@ -1306,7 +1300,6 @@ async function seedConnectedHousehold(
         const kit = await prepare("product", {
           name: "Starter tool kit",
           categoryId: taxonomyShortcode("tools"),
-          price: 45,
           model: null,
         })();
         const parts = ["Adjustable wrench", "Combination screwdriver"].map(
@@ -1327,15 +1320,34 @@ async function seedConnectedHousehold(
           ).map((productId) => ({ productId, quantity: 1 })),
           context.actorContext,
         );
-        for (const [productId, price] of [
-          [parts[0]!.id, 38],
-          [parts[1]!.id, 22],
-          [oatProducts[0]!.id, 6],
+        for (const [productId, price, seenOn] of [
+          ...oatPackages.map(
+            (item, i) => [oatProducts[i]!.id, item.price, day(-10)] as const,
+          ),
+          ...granolaProducts.map((p) => [p.id, 6, day(-10)] as const),
+          ...groceries.map(
+            ([, , price], i) =>
+              [groceryProducts[i]!.id, price, day(-10)] as const,
+          ),
+          [phone.id, 250, day(-10)] as const,
+          [tool.id, 85, day(-10)] as const,
+          ...CLOTHING_ITEMS.map(
+            (item, i) => [clothing[i]!.id, item.price, day(-10)] as const,
+          ),
+          ...seedProducts.map((p) => [p.id, 4, day(-10)] as const),
+          ...HOUSEHOLD_SUPPLIES.map(
+            ([, , , price], i) =>
+              [supplyProducts[i]!.id, price, day(-10)] as const,
+          ),
+          [kit.id, 45, day(-10)] as const,
+          [parts[0]!.id, 38, day(-3)] as const,
+          [parts[1]!.id, 22, day(-3)] as const,
+          [oatProducts[0]!.id, 6, day(-3)] as const,
         ] as const)
           await prepare("price", {
             productId,
             vendorId: vendors[0]!.id,
-            seenOn: day(-3),
+            seenOn,
             price,
             amount: { value: 1, unit: "each" },
             sourceUrl: "https://example.com/listing",

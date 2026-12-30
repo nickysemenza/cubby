@@ -4,7 +4,7 @@ import {
 } from "./product-category-fields";
 import { z } from "zod";
 import { priceShortcode, productShortcode } from "./identifier-fields";
-import { money, moneyNullable, positiveMoneyNullable } from "./money";
+import { money, moneyNullable } from "./money";
 
 /** A USDA food link is a positive fdc_id, shared by identity and cache policy. */
 export const hasFdcLink = (fdc_id: number | null | undefined): boolean =>
@@ -25,7 +25,7 @@ export const productSummaryWithCover = productRefOut.extend({
   coverUrl: z.string().nullable(),
 });
 
-/** Descriptive Cost is separate from the editable numeric valuation price. */
+/** Descriptive Cost is separate from the derived numeric valuation price. */
 export const productCost = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("item"), amount: z.number() }),
   z.object({
@@ -59,7 +59,9 @@ export const productPricingOut = z.object({
   derivedPrice: moneyNullable,
   recordedPrice: productRecordedPrice.nullish(),
   effectivePrice: moneyNullable,
-  // "derived" also covers a saved Price, so a rolled-back server still parses it.
+  // "derived" also covers a saved Price; installed clients read only these values.
+  // "explicit" is retired: it is only still read from a snapshot an older server
+  // wrote. Remove it with the Product.price column.
   source: z.enum(["explicit", "derived", "none"]),
   knownExpenseCount: z.number().int().nonnegative(),
   unknownExpenseCount: z.number().int().nonnegative(),
@@ -80,7 +82,9 @@ export const productPricingEvidence = productPricingOut.pick({
 export const productPriceFacts = z.object({
   value: moneyNullable,
   evidence: z.object({
-    manualPrice: moneyNullable,
+    // Always null. Written so a rolled-back server can still parse the
+    // snapshot; remove with the Product.price column.
+    manualPrice: moneyNullable.optional(),
     recordedPrice: productRecordedPrice.nullish(),
     service: z.boolean(),
     knownCost: z.number(),
@@ -90,7 +94,7 @@ export const productPriceFacts = z.object({
   }),
 });
 
-export { moneyNullable, positiveMoneyNullable };
+export { moneyNullable };
 
 /** Strict sign of a product's expected ledger quantity (`ledgerExpectedQuantitySign`). */
 export const productExpectedQuantitySign = z.enum([

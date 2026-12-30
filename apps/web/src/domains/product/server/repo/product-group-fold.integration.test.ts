@@ -1,3 +1,4 @@
+import { systemActor } from "@cubby/schemas/context";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
 import {
@@ -31,6 +32,8 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
+import { drainStoredDerived } from "~/server/testing/background-queue";
+import { savePriceFixture } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 const foldedPageSchema = z.object({
@@ -59,14 +62,16 @@ async function seedProduct(
     createdAt?: Date;
   },
 ) {
-  return insertWithShortcode(db, "product", {
+  const seeded = await insertWithShortcode(db, "product", {
     name: input.name,
     brandId: input.brandId,
-    price: input.price ?? null,
     size: input.size ?? null,
     color: input.color ?? null,
     ...(input.createdAt ? { createdAt: input.createdAt } : {}),
   });
+  if (input.price != null)
+    await savePriceFixture(db, seeded, input.price, systemActor());
+  return seeded;
 }
 
 async function putCatalogEntry(
@@ -208,6 +213,9 @@ describe("product list server-side group folding", () => {
     await putCatalogEntry(ctx.db, otherBrand.id, oilKey, {
       amount: { value: "16 oz", from: "size" },
     });
+
+    // Price sorts read the stored price.
+    await drainStoredDerived(ctx.db);
 
     // Through the endpoint and the browser's own row schema: the request is
     // parsed twice and the page once, and a field any of them omits is dropped.
@@ -726,6 +734,9 @@ describe("product list server-side group folding", () => {
     await putCatalogEntry(ctx.db, kitLarge.id, kitGroupKey, {
       count: { value: "4-Pack", from: "size" },
     });
+
+    // Price sorts read the stored price.
+    await drainStoredDerived(ctx.db);
 
     const ops = await listOperations("product");
     const kernelCtx = buildKernelContext(ctx.db);

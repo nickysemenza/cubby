@@ -162,7 +162,7 @@ export const productContract = defineContract(
       exposure: "capability",
       note: "product_enrichment.find_or_create_by_upc covers UPCs only, not ISBNs",
       description:
-        "Resolve an ISBN or another declared Product code and create a Product only when no matching identity exists. Read the match result before adding price or inventory.",
+        "Resolve an ISBN or another declared Product code and create a Product only when no matching identity exists. Read the match result before creating a Price or adding inventory.",
       ...productWorkflowSchemas.findOrCreateByCode,
       invalidates: ["productLookup"],
     }),

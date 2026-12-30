@@ -5,6 +5,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { recordPrice } from "~/domains/price/server/repo/price";
 import { updateProductCategory } from "~/domains/product-category/server/repo/product-category";
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
 import { getDb } from "~/server/db/helpers/core";
@@ -52,7 +53,6 @@ describe("category-based service Products", () => {
         makeProductInput({
           name: "Synthetic metered service",
           categoryId: child.output.id,
-          price: 123,
         }),
         ctx.actor,
       );
@@ -114,7 +114,6 @@ describe("category-based service Products", () => {
         service.entityId,
       );
       expect(detail.category?.feature).toBe(feature);
-      expect(detail.price).toBe(123); // Stored intent survives; it does not value a service.
       expect(detail.pricing.effectivePrice).toBeNull();
       expect(detail.pricing.recordedPrice).toBeNull();
       expect(detail.pricing.source).toBe("none");
@@ -170,7 +169,7 @@ describe("category-based service Products", () => {
       );
       expect(canonical.fields.price).toMatchObject({
         current: {
-          assignment: { kind: "value", value: 123 },
+          assignment: null,
           controls: { kind: "readonly", reason: "not_allowed" },
         },
         result: {
@@ -191,7 +190,6 @@ describe("category-based service Products", () => {
       expect(
         storedEffectivePrice(new Map(), {
           id: service.entityId,
-          price: 123,
           category: detail.category,
         }),
       ).toBeNull();
@@ -224,7 +222,21 @@ describe("category-based service Products", () => {
       expect(sorted.data.map((row) => row.id)).toEqual([service.id]);
       const physical = await createProductIdentityFixture(
         ctx.db,
-        makeProductInput({ name: "Synthetic physical item", price: 70 }),
+        makeProductInput({ name: "Synthetic physical item" }),
+        ctx.actor,
+      );
+      await recordPrice(
+        ctx.db,
+        {
+          productId: physical.id,
+          vendorId: null,
+          seenOn: "2026-01-01",
+          price: 70,
+          amount: { value: 1, unit: "each" },
+          estimated: false,
+          sourceUrl: null,
+          note: "Catalog price",
+        },
         ctx.actor,
       );
       // Sort compares published charges with the immediately available own item price.
@@ -413,7 +425,6 @@ describe("category-based service Products", () => {
       makeProductInput({
         name: "Synthetic service kit",
         categoryId: taxonomyShortcode("services"),
-        price: 123,
       }),
       ctx.actor,
     );
@@ -422,7 +433,6 @@ describe("category-based service Products", () => {
       makeProductInput({
         name: "Synthetic override kit",
         categoryId: taxonomyShortcode("tools"),
-        price: null,
       }),
       ctx.actor,
     );
@@ -430,7 +440,6 @@ describe("category-based service Products", () => {
       ctx.db,
       makeProductInput({
         name: "Synthetic kit component",
-        price: null,
       }),
       ctx.actor,
     );

@@ -8,6 +8,7 @@ import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   createProductIdentityFixture,
   makeProductInput,
+  savePriceFixture,
 } from "~/server/testing/repo.fixtures";
 
 import { productSearch } from "./crud";
@@ -33,15 +34,15 @@ describe("product picker search", () => {
       makeProductInput({
         name: "Synthetic picker widget",
         aliases: ["synthetic gizmo"],
-        price: 5,
         brandId: await findOrCreateVendor(ctx.db, "Synthetic Picker Brand"),
         categoryId: child.output.id,
       }),
       ctx.actor,
     );
+    await savePriceFixture(ctx.db, { shortcode: branded.id }, 5, ctx.actor);
     const other = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Synthetic picker widget plain", price: null }),
+      makeProductInput({ name: "Synthetic picker widget plain" }),
       ctx.actor,
     );
     const codes = async (

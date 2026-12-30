@@ -42,6 +42,7 @@ import {
   makeExpenseInput,
   makeLocationInput,
   makeProductInput,
+  savePriceFixture,
 } from "~/server/testing/repo.fixtures";
 import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
 
@@ -636,9 +637,14 @@ describe("stored Product quality", () => {
           imageOptionalCategory.shortcode,
         ),
         acquisitionOrigin: "gift",
-        price: 10,
         commodity: false,
       }),
+      ctx.actor,
+    );
+    await savePriceFixture(
+      ctx.db,
+      { shortcode: stockedOnlyImageMissing.id },
+      10,
       ctx.actor,
     );
     await createInventoryFixture(

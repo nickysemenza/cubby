@@ -128,10 +128,9 @@ describe("canonical governed-field selection", () => {
 
   it("retains complete scalar and structured Cost envelopes in compact reads", () => {
     const productPrice = {
-      ...locationType,
       current: {
-        ...locationType.current,
-        assignment: { kind: "value", value: 12, ownership: { kind: "record" } },
+        assignment: null,
+        controls: { kind: "readonly", reason: "computed" },
       },
       result: {
         kind: "live",

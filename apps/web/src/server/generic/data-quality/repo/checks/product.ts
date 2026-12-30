@@ -293,7 +293,7 @@ const nutritionCheck = (t: Product) => sql<
     WHEN ${hasNutrition(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`;
 const memberChecks = (t: Product, visible: PurchaseVisibility) => {
   // Prices are household facts, so a saved one counts beside visible purchases.
-  const priced = sql`(${t.price} IS NOT NULL OR ${hasSavedPrice(outer(t.id))} OR ${visible.hasPrice(outer(t.id))})`;
+  const priced = sql`(${hasSavedPrice(outer(t.id))} OR ${visible.hasPrice(outer(t.id))})`;
   // A member projection cannot prove household-wide absence of acquisition
   // or retaining edges. The household evaluator still checks both.
   const unavailable = sql<EntityQualityCheckState>`${entityQualityCheckState.enum.not_applicable}::text`;
@@ -558,7 +558,6 @@ async function loadProductQualityRecords(
       name: product.name,
       commodity: isCommodity(product),
       acquisitionOrigin: product.acquisitionOrigin,
-      price: product.price,
       service: isService(product),
       miscCollection: isMiscCollection(product),
       orphaned: sql<boolean>`${orphanedProductCondition(product)}`,

@@ -170,7 +170,6 @@ async function loadCostingProductsForIngredients(
       packageForm: product.packageForm,
       categoryId: product.categoryId,
       ingredientId: product.ingredientId,
-      price: product.price,
       fdc_id: product.fdc_id,
       labelNutrition: product.labelNutrition,
       service: pricing
@@ -188,9 +187,7 @@ async function loadCostingProductsForIngredients(
     rows.flatMap((row) => (row.categoryId ? [row.categoryId] : [])),
   );
   const priceNeededIds = pricing
-    ? rows
-        .filter((row) => !row.service && row.price === null)
-        .map((row) => row.id)
+    ? rows.filter((row) => !row.service).map((row) => row.id)
     : [];
 
   const [mappingRows, gtins, storedPrices, categoryRows] = await Promise.all([
@@ -228,6 +225,12 @@ async function loadCostingProductsForIngredients(
   for (const row of rows) {
     if (!row.ingredientId) continue;
     const shortcode = parseShortcodeFor("product", row.shortcode);
+    const effectivePrice = pricing
+      ? storedProductPrice(storedPrices, {
+          id: row.id,
+          service: Boolean(row.service),
+        })
+      : null;
     const entry: AvailabilityProductLean = {
       id: shortcode,
       name: row.name,
@@ -235,7 +238,7 @@ async function loadCostingProductsForIngredients(
       categoryName: row.categoryId
         ? (categoryNameById.get(row.categoryId) ?? null)
         : null,
-      price: row.price,
+      price: effectivePrice,
       unitMappings: mapProductUnitMappings(
         shortcode,
         mappingsByProduct[row.id] ?? [],
@@ -243,17 +246,7 @@ async function loadCostingProductsForIngredients(
       labelNutrition: row.labelNutrition,
       fdc_id: row.fdc_id,
       primaryGtin: gtins.get(row.id) ?? null,
-      ...(pricing
-        ? {
-            pricing: {
-              effectivePrice: storedProductPrice(storedPrices, {
-                id: row.id,
-                price: row.price,
-                service: Boolean(row.service),
-              }),
-            },
-          }
-        : {}),
+      ...(pricing ? { pricing: { effectivePrice } } : {}),
     };
     byIngredient.get(row.ingredientId)?.push(entry);
   }

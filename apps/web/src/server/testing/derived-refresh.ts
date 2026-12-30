@@ -13,12 +13,9 @@ import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rp
 import { getUsdaReleaseEnv } from "~/server/cf-env";
 import { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
-import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
 import {
-  type DerivedAdapter,
   type DerivedComputes,
   derivedSink,
-  isDerivedSink,
 } from "~/server/generic/derived/repo/compute";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
@@ -141,61 +138,6 @@ export async function drainStoredDerived(
     }
   }
   throw new Error(`Deterministic fixture rebuild exceeded ${maxPages} pages`);
-}
-
-/** A source edit during preparation may publish mixed-age output; the next pass repairs it. */
-export async function drainDerivedPage(
-  db: Database,
-  {
-    target,
-    during,
-    computes = fixtureComputes,
-  }: {
-    target?: string;
-    during?: () => Promise<void>;
-    computes?: DerivedComputes;
-  } = {},
-): Promise<void> {
-  let pending = during;
-  const selected = target
-    ? entityStoredDerivedDeclarations().find((entry) => entry.target === target)
-        ?.compute
-    : undefined;
-  const after = async <T>(key: string, read: Promise<T>) => {
-    const result = await read;
-    if (pending && (!selected || selected === key)) {
-      const run = pending;
-      pending = undefined;
-      await run();
-    }
-    return result;
-  };
-  const observed = Object.fromEntries(
-    Object.entries(computes).map(([key, adapter]): [string, DerivedAdapter] =>
-      isDerivedSink(adapter)
-        ? [
-            key,
-            {
-              ...adapter,
-              prepare: (db, ids) => after(key, adapter.prepare(db, ids)),
-            },
-          ]
-        : [
-            key,
-            Object.assign(
-              (db: Parameters<typeof adapter>[0], ids: readonly string[]) =>
-                after(key, adapter(db, ids)),
-              { preparationBatchSize: adapter.preparationBatchSize },
-            ),
-          ],
-    ),
-  );
-  for (let page = 0; page < 1_000; page++) {
-    const more = await runSnapshotPage(db, observed, { force: page === 0 });
-    if (!pending) return;
-    if (!more) break;
-  }
-  if (pending) throw new Error("The selected derived preparation did not run");
 }
 
 /** Settle derived marks with an optional recipe costing seam (a USDA fixture). */

@@ -1,5 +1,5 @@
 import { productCategoryFeature } from "./product-category-fields";
-import { positiveMoneyNullable } from "./money";
+import { moneyNullable } from "./money";
 import {
   productQuantityLedgerOut,
   productPickerOnHandOut,
@@ -62,7 +62,7 @@ export const rawProductResolveCandidate = z.object({
   brandName: rawProductOutput.shape.brandName,
   category: rawProductOutput.shape.category,
   categoryFeature: productCategoryFeature.nullable(),
-  price: positiveMoneyNullable,
+  price: moneyNullable,
   coverImageUrl: z.string().nullable(),
 });
 export const rawProductPickerItem = rawProductResolveCandidate.extend({

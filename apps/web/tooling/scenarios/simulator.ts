@@ -39,14 +39,24 @@ export async function seedSimulatorScenario(
   const brand = await createEntity(context, "vendor", {
     name: "Synthetic Works",
   });
-  const makeProduct = (name: string) =>
-    createEntity(context, "product", {
+  const makeProduct = async (name: string) => {
+    const created = await createEntity(context, "product", {
       name,
-      price,
       brandId: brand.id,
       model: null,
       categoryId: taxonomyShortcode("household"),
     });
+    if (price !== null) {
+      await createEntity(context, "price", {
+        productId: created.id,
+        vendorId: null,
+        seenOn: "2026-01-01",
+        price,
+        amount: { value: 1, unit: "each" },
+      });
+    }
+    return created;
+  };
   const product = await makeProduct(name);
   for (const sibling of siblings) await makeProduct(sibling);
   await drainDerivedRefreshFrontier(db);

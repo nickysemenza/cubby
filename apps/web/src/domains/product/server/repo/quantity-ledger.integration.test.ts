@@ -108,11 +108,9 @@ describe("loadProductQuantityLedgers", () => {
       unknownExitLines: 1,
     });
     for (const wholeCatalog of [false, true]) {
-      const pricing = await loadProductPricing(
-        ctx.db,
-        [{ id: product.id, price: null }],
-        { wholeCatalog },
-      );
+      const pricing = await loadProductPricing(ctx.db, [{ id: product.id }], {
+        wholeCatalog,
+      });
       expect(pricing.get(product.id)).toMatchObject({
         derivedPrice: 5,
         knownUnitCount: 2,

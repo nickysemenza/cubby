@@ -70,7 +70,10 @@ export function compileReadDemand(
     const field = fields.get(key);
     if (!field)
       throw new Error(`Missing declared envelope field: ${entity}.${key}`);
-    if (field.resolution && supported.has("fieldResolutions"))
+    if (
+      (field.resolution || field.explanation?.evidence?.kind === "price") &&
+      supported.has("fieldResolutions")
+    )
       projection.add("fieldResolutions");
     const readKey = field.readKey ?? key;
     envelope.push(readKey);

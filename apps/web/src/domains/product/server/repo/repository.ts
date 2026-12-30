@@ -58,7 +58,6 @@ export const productRepository = defineRepository("product", {
   schemas: productSchemaBindings,
   updatePolicy: {
     recordFields: [
-      "price",
       "fdc_id",
       "labelNutrition",
       "kind",

@@ -9,16 +9,13 @@ import {
   createExpense,
   updateExpense,
 } from "~/domains/expense/server/repo/crud";
+import { recordPrice } from "~/domains/price/server/repo/price";
 import { updateProduct } from "~/domains/product/server/repo/crud";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
-import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
-import {
-  drainDerivedPage,
-  drainStoredDerived,
-} from "~/server/testing/background-queue";
+import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -26,7 +23,7 @@ import {
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-describe("assignment and stored projection precedence", () => {
+describe("stored price projection alignment", () => {
   const ctx = withTestDb();
   const context = () =>
     entityKernelContextSchema.parse(
@@ -35,54 +32,53 @@ describe("assignment and stored projection precedence", () => {
       }),
     );
 
-  it("keeps get, list, sort and filters aligned through an edit and reset during recomputation", async () => {
+  it("keeps get, list, sort, filters, facets, and service reads aligned across stored price publication", async () => {
     const first = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Synthetic first price", price: 13 }),
+      makeProductInput({ name: "Synthetic first price" }),
       ctx.actor,
     );
     const second = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Synthetic second price", price: 7 }),
+      makeProductInput({ name: "Synthetic second price" }),
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: second.id,
+        vendorId: null,
+        seenOn: "2026-04-01",
+        price: 7,
+        amount: { value: 1, unit: "each" },
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
       ctx.actor,
     );
     await drainStoredDerived(ctx.db);
-    await updateProduct(ctx.db, first.entityId, { price: 15 }, ctx.actor);
-    await drainDerivedPage(ctx.db, {
-      during: async () => {
-        await updateProduct(ctx.db, first.entityId, { price: 2 }, ctx.actor);
-      },
-    });
 
-    const stored = (
-      await loadStoredDerived(ctx.db, "product", [first.entityId], ["price"])
-    )
-      .get(first.entityId)
-      ?.get("price");
-    // The edit during recomputation fenced the obsolete 15 publication and stays
-    // captured, so the stored value stays at 13 and reads stale until the drain repairs it.
-    expect(stored).toMatchObject({
-      value: 13,
-      stale: true,
-      decision: { provenance: { kind: "own" } },
-    });
     const detail = entityFieldEnvelopeSchemas.product.detail.parse(
       (
         await executeEntity(context(), {
           action: "get",
           missing: "error",
           entity: "product",
-          id: first.id,
+          id: second.id,
         })
       ).item,
     );
     expect(detail.fields.price).toMatchObject({
-      current: { assignment: { kind: "value", value: 2 } },
+      current: {
+        assignment: null,
+        controls: { kind: "readonly", reason: "computed" },
+      },
       result: {
-        kind: "live",
+        kind: "cached",
         decision: {
-          outcome: { kind: "value", value: 2 },
-          provenance: { kind: "own" },
+          outcome: { kind: "value", value: 7 },
+          provenance: { kind: "inherited", source: { entityKind: "price" } },
         },
       },
     });
@@ -92,61 +88,14 @@ describe("assignment and stored projection precedence", () => {
         controls: { kind: "readonly", reason: "computed" },
       },
       result: {
-        kind: "live",
+        kind: "cached",
         decision: {
-          outcome: { kind: "value", value: { kind: "item", amount: 2 } },
-          provenance: { kind: "own" },
+          outcome: { kind: "value", value: { kind: "item", amount: 7 } },
         },
       },
     });
-    expect(fieldValueOf(detail.fields.unitPriceDetailLabel)).toBe("$2/ea");
-    const sorted = await executeEntity(context(), {
-      action: "list",
-      entity: "product",
-      filters: { ids: [first.id, second.id] },
-      sort: [{ orderBy: "price", direction: "asc" }],
-      pagination: { pageIndex: 0, pageSize: 10 },
-      includeTotals: true,
-    });
-    expect(sorted.items.map((row) => row.id)).toEqual([first.id, second.id]);
-    expect(sorted.meta.sums).toMatchObject({ price: 9 });
-    expect(
-      sorted.items.map((row) =>
-        fieldValueOf(
-          entityFieldEnvelopeSchemas.product.list.parse(row).fields.price,
-        ),
-      ),
-    ).toEqual([2, 7]);
+    expect(fieldValueOf(detail.fields.unitPriceDetailLabel)).toBe("$7/ea");
 
-    await updateProduct(ctx.db, first.entityId, { price: null }, ctx.actor);
-    const reset = entityFieldEnvelopeSchemas.product.detail.parse(
-      (
-        await executeEntity(context(), {
-          action: "get",
-          missing: "error",
-          entity: "product",
-          id: first.id,
-        })
-      ).item,
-    );
-    expect(reset.fields.price.current.assignment).toEqual({ kind: "inherit" });
-    expect(reset.fields.price.result).toEqual({ kind: "missing" });
-    expect(reset.fields.cost.result).toEqual({ kind: "missing" });
-    expect(reset.fields.unitPriceDetailLabel.result).toEqual({
-      kind: "missing",
-    });
-    const resetTotals = await executeEntity(context(), {
-      action: "list",
-      entity: "product",
-      filters: { ids: [first.id, second.id] },
-      pagination: { pageIndex: 0, pageSize: 10 },
-      includeTotals: true,
-    });
-    expect(resetTotals.meta).toMatchObject({
-      incompleteSums: ["price"],
-      totalLabels: { price: "Incomplete · $7 known" },
-    });
-    expect(resetTotals.meta.sums).not.toHaveProperty("price");
     const priced = await executeEntity(context(), {
       action: "list",
       entity: "product",
@@ -154,14 +103,15 @@ describe("assignment and stored projection precedence", () => {
       pagination: { pageIndex: 0, pageSize: 10 },
     });
     expect(priced.items.map((row) => row.id)).toEqual([second.id]);
-    const unpriced = await executeEntity(context(), {
+    const completedEmpty = await executeEntity(context(), {
       action: "list",
       entity: "product",
       filters: { ids: [first.id, second.id], pricePresenceFilter: "none" },
       pagination: { pageIndex: 0, pageSize: 10 },
     });
-    expect(unpriced.items).toEqual([]);
-    expect(unpriced.meta.unresolvedCount).toBe(1);
+    expect(completedEmpty.items.map((row) => row.id)).toEqual([first.id]);
+    expect(completedEmpty.meta.unresolvedCount).toBe(0);
+
     const facets = await (
       await listOperations("product")
     ).facets(context(), {
@@ -172,49 +122,19 @@ describe("assignment and stored projection precedence", () => {
       expect.objectContaining({
         id: "priced",
         kind: "values",
-        options: [{ value: "has", count: 1 }],
-        unresolvedCount: 1,
+        options: expect.arrayContaining([
+          { value: "has", count: 1 },
+          { value: "none", count: 1 },
+        ]),
+        unresolvedCount: 0,
       }),
     );
-    const viewCounts = await (
-      await listOperations("product")
-    ).viewCounts(context(), {
-      views: [
-        {
-          id: "unpriced",
-          filters: {
-            ids: [first.id, second.id],
-            pricePresenceFilter: "none",
-          },
-        },
-      ],
-    });
-    expect(viewCounts.views).toEqual([
-      { id: "unpriced", count: 0, unresolvedCount: 1 },
-    ]);
-    const unresolved = await executeEntity(context(), {
-      action: "list",
-      entity: "product",
-      resultMembership: "unresolved",
-      filters: { ids: [first.id, second.id], pricePresenceFilter: "none" },
-      pagination: { pageIndex: 0, pageSize: 10 },
-    });
-    expect(unresolved.items.map((row) => row.id)).toEqual([first.id]);
-    await drainStoredDerived(ctx.db);
-    const completedEmpty = await executeEntity(context(), {
-      action: "list",
-      entity: "product",
-      filters: { ids: [first.id, second.id], pricePresenceFilter: "none" },
-      pagination: { pageIndex: 0, pageSize: 10 },
-    });
-    expect(completedEmpty.items.map((row) => row.id)).toEqual([first.id]);
-    expect(completedEmpty.meta.unresolvedCount).toBe(0);
+
     const service = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({
         name: "Synthetic uncomputed service",
         categoryId: taxonomyShortcode("services"),
-        price: null,
       }),
       ctx.actor,
     );
@@ -246,7 +166,7 @@ describe("assignment and stored projection precedence", () => {
   it("keeps unit prices on the selected valuation while expense recomputation is pending", async () => {
     const product = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Synthetic cached unit price", price: null }),
+      makeProductInput({ name: "Synthetic cached unit price" }),
       ctx.actor,
     );
     const expense = await createExpense(

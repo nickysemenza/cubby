@@ -18,7 +18,7 @@ import { createWishlistItem, readWishlistItemById } from "./wishlist-item";
 describe("wishlistItem price selection", () => {
   const ctx = withTestDb();
 
-  it("shows the best saved Price first (real beats estimate, $0 beats typed-in), then typed-in Product.price", async () => {
+  it("shows the best saved Price first (real beats estimate, $0 counts), else none", async () => {
     const party = await insert(ctx.db, "ledgerParty", {
       kind: "member",
       name: "Synthetic Member",
@@ -42,11 +42,10 @@ describe("wishlistItem price selection", () => {
       return readWishlistItemById(ctx.db, created.entityId);
     };
 
-    // 1. Both a saved Price and a typed-in Product.price: best saved Price wins.
-    //    A real Price beats a newer estimate; a 2-pack divides to per-each.
+    // 1. A real Price beats a newer estimate; a 2-pack divides to per-each.
     const both = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Synthetic Lantern", price: 45 }),
+      makeProductInput({ name: "Synthetic Lantern" }),
       ctx.actor,
     );
     await recordPrice(
@@ -79,10 +78,10 @@ describe("wishlistItem price selection", () => {
     );
     expect((await addWishlist(both.id)).price).toBe(30);
 
-    // 2. A saved $0 (free) Price beats a non-zero typed-in Product.price.
+    // 2. A saved $0 (free) Price counts.
     const freeSaved = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Synthetic Free Guide", price: 12 }),
+      makeProductInput({ name: "Synthetic Free Guide" }),
       ctx.actor,
     );
     await recordPrice(
@@ -101,10 +100,10 @@ describe("wishlistItem price selection", () => {
     );
     expect((await addWishlist(freeSaved.id)).price).toBe(0);
 
-    // 3. Only non-each or soft-deleted saved Prices -> falls back to typed-in Product.price.
+    // 3. Only non-each or soft-deleted saved Prices -> null.
     const fallback = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Synthetic Bulk Beans", price: 14.5 }),
+      makeProductInput({ name: "Synthetic Bulk Beans" }),
       ctx.actor,
     );
     await recordPrice(
@@ -139,9 +138,9 @@ describe("wishlistItem price selection", () => {
       .update(price)
       .set({ deletedAt: new Date() })
       .where(eq(price.id, deletedPrice.entityId));
-    expect((await addWishlist(fallback.id)).price).toBe(14.5);
+    expect((await addWishlist(fallback.id)).price).toBeNull();
 
-    // 4. Neither saved Price nor typed-in price (even with a past Expense) -> null.
+    // 4. No saved Price (even with a past Expense) -> null.
     const boughtOnly = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({ name: "Synthetic Past Kettle" }),

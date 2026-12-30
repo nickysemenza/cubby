@@ -18,7 +18,3 @@ const source = (id: AnyColumn, key: string): SQL => {
 };
 export const storedSortNumberSql = (id: AnyColumn, key: string) =>
   sql<number | null>`(SELECT "sortNumber" FROM (${source(id, key)}) projected)`;
-
-/** JSON null is a successful empty result; only a missing row uses the fallback. */
-export const storedValueOrSql = (id: AnyColumn, key: string, fallback: SQL) =>
-  sql<unknown>`COALESCE((SELECT value FROM (${source(id, key)}) projected), to_jsonb(${fallback}))`;

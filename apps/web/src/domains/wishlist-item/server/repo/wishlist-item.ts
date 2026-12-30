@@ -87,7 +87,6 @@ export const wishlistItemScaffold = listScaffold("wishlistItem", wishlistItem, {
                   .select({
                     id: product.id,
                     name: product.name,
-                    price: product.price,
                     brandName: vendor.name,
                   })
                   .from(product)
@@ -172,7 +171,7 @@ export const wishlistItemScaffold = listScaffold("wishlistItem", wishlistItem, {
               ledgerPartyName: byParty.get(row.ledgerPartyId) ?? null,
               brandName: prod?.brandName ?? null,
               // What a store asks now, not what an earlier one cost.
-              price: prices.get(row.productId)?.price ?? prod?.price ?? null,
+              price: prices.get(row.productId)?.price ?? null,
               latestPurchaseId,
               effectiveBought: row.boughtAt != null || latestPurchaseId != null,
             };

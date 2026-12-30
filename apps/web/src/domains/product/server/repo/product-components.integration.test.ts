@@ -24,6 +24,7 @@ import {
   liveLinks,
   ofLinkKind,
 } from "~/server/generic/entity-links/repo/entity-links";
+import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   createImageFixture,
   createProductFixture as createProduct,
@@ -461,7 +462,7 @@ describe("product ⟷ product component links (kit composition)", () => {
     it("names the kit's price, live expense count, and most recent purchase on the transpose", async () => {
       const kit = await createProduct(
         ctx.db,
-        makeProductInput({ name: "Priced Combo Kit", price: 249 }),
+        makeProductInput({ name: "Priced Combo Kit" }),
         ctx.actor,
       );
       const battery = await createProduct(
@@ -525,12 +526,13 @@ describe("product ⟷ product component links (kit composition)", () => {
         ctx.actor,
       );
 
+      await drainStoredDerived(ctx.db);
       const membership = await listKitMembership(ctx.db, battery.entityId);
       expect(membership).toHaveLength(1);
       const [entry] = membership;
       expect(entry?.parentProductName).toBe("Priced Combo Kit");
-      // The manual price wins outright — no Expense on the component itself.
-      expect(entry?.price).toBe(249);
+      // Derived from the quantified $100 Kit deposit line.
+      expect(entry?.price).toBe(100);
       expect(entry?.expenseCount).toBe(2);
       expect(entry?.purchase?.orderId).toBe("#LATE");
       expect(entry?.purchase?.vendorName).toBe("Provenance Vendor");

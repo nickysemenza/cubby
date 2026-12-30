@@ -86,9 +86,9 @@ export const makeProduct = (
   expectedQuantity: null,
   price: opts.price ?? null,
   pricing: {
-    derivedPrice: null,
+    derivedPrice: opts.price ?? null,
     effectivePrice: opts.price ?? null,
-    source: opts.price != null ? "explicit" : "none",
+    source: opts.price != null ? "derived" : "none",
     knownExpenseCount: 0,
     unknownExpenseCount: 0,
     knownUnitCount: 0,

@@ -8,6 +8,7 @@ import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createExpense } from "~/domains/expense/server/repo/crud";
+import { recordPrice } from "~/domains/price/server/repo/price";
 import { createProductCategory } from "~/domains/product-category/server/repo/product-category";
 import { purchaseScaffold } from "~/domains/purchase/server/repo/purchase";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
@@ -36,6 +37,7 @@ import {
   makeExpenseInput,
   makeLocationInput,
   makeProductInput,
+  savePriceFixture,
 } from "~/server/testing/repo.fixtures";
 
 import { researchDistinctReason } from "./exception-reasons";
@@ -426,9 +428,22 @@ describe("data quality: list filters, sort and hydration agree", () => {
       makeProductInput({
         name: "DQ middling",
         brandId: await findOrCreateVendor(ctx.db, "Acme"),
-        price: 4,
         model: null,
       }),
+      TEST_ACTOR,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: middling.id,
+        vendorId: null,
+        seenOn: "2026-04-01",
+        price: 4,
+        amount: { value: 1, unit: "each" },
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
       TEST_ACTOR,
     );
     // Neither stocked nor purchased: still scored on catalog identity (only
@@ -664,9 +679,9 @@ describe("data quality: list filters, sort and hydration agree", () => {
     const categoryId = category.output.id;
     const make = async (
       name: string,
-      input: { categoryId?: typeof categoryId; price?: number },
-    ) =>
-      createProductFixture(
+      { price, ...input }: { categoryId?: typeof categoryId; price?: number },
+    ) => {
+      const made = await createProductFixture(
         ctx.db,
         makeProductInput({
           name,
@@ -676,12 +691,21 @@ describe("data quality: list filters, sort and hydration agree", () => {
         }),
         TEST_ACTOR,
       );
+      if (price !== undefined)
+        await savePriceFixture(
+          ctx.db,
+          { shortcode: made.id },
+          price,
+          TEST_ACTOR,
+        );
+      return made;
+    };
     const catalog = await make("DQ catalog only", { categoryId });
     const priced = await make("DQ catalog priced", { price: 4 });
     const zero = await make("DQ catalog zero", { categoryId, price: 0 });
     const refunded = await make("DQ refunded only", { categoryId });
     const stocked = await make("DQ stocked unpriced", { categoryId });
-    const uncategorized = await make("DQ uncategorized", { price: 4 });
+    const uncategorized = await make("DQ uncategorized", {});
     const blank = await make("DQ blank name", { categoryId });
     await createInventoryFixture(
       ctx.db,

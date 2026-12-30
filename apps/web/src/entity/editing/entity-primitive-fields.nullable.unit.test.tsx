@@ -10,10 +10,10 @@ import { EntityPrimitiveFields } from "./entity-primitive-fields";
 
 const valuesSchema = z.object({
   notes: z.string().nullable(),
-  price: z.number().nullable(),
+  expectedQuantity: z.number().nullable(),
 });
 type Values = z.infer<typeof valuesSchema>;
-const fields = ["notes", "price"];
+const fields = ["notes", "expectedQuantity"];
 const nestedExpenseSchema = z.object({
   draft: z.object({ cost: z.number().nullable(), date: z.string().nullable() }),
 });
@@ -49,7 +49,7 @@ function NestedExpenseFields({
 
 function NullableProductFields({ save }: { save: (values: Values) => void }) {
   const form = useForm<Values>({
-    defaultValues: { notes: "Reusable container", price: 0 },
+    defaultValues: { notes: "Reusable container", expectedQuantity: 0 },
   });
   return (
     <FormProvider {...form}>
@@ -91,14 +91,20 @@ it("clears nullable text and numbers as null without treating zero as empty", as
   });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
-    expect(save).toHaveBeenLastCalledWith({ notes: null, price: 0 }),
+    expect(save).toHaveBeenLastCalledWith({ notes: null, expectedQuantity: 0 }),
   );
-  fireEvent.change(screen.getByLabelText("Valuation price", { exact: true }), {
-    target: { value: "" },
-  });
+  fireEvent.change(
+    screen.getByLabelText("Expected quantity", { exact: true }),
+    {
+      target: { value: "" },
+    },
+  );
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
-    expect(save).toHaveBeenLastCalledWith({ notes: null, price: null }),
+    expect(save).toHaveBeenLastCalledWith({
+      notes: null,
+      expectedQuantity: null,
+    }),
   );
 });
 

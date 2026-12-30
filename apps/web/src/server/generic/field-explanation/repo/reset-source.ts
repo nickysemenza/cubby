@@ -140,14 +140,6 @@ const sources = {
     },
     mechanism: "default",
   },
-  // Live Expense and kit history; services have no reset to preview.
-  productPrice: {
-    value: async (alias: string) => {
-      const { effectiveProductPriceSql } = await loadResetSourceDomainHooks();
-      return sql.raw(effectiveProductPriceSql(alias));
-    },
-    mechanism: "computed",
-  },
   recipeYield: {
     value: async (alias: string) => {
       const { effectiveRecipeServingsSql } = await loadResetSourceDomainHooks();

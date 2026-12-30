@@ -470,7 +470,6 @@ export async function loadResetSourceDomainHooks() {
       inventoryAcquisitionPurchaseResetResolution,
       inventoryOwnerResetResolution,
     },
-    { effectiveProductPriceSql },
     {
       financialTransactionEvidenceFieldResolutionsSql,
       purchaseEvidenceFieldResolutionsSql,
@@ -482,7 +481,6 @@ export async function loadResetSourceDomainHooks() {
     import("~/domains/expense/server/repo/expense-category-resolution"),
     import("~/domains/expense/server/repo/expense-inheritance"),
     import("~/domains/inventory/server/repo/ownership"),
-    import("~/domains/product/server/repo/pricing"),
     import("~/domains/purchase/server/repo/purchase-evidence-policy"),
     import("~/domains/recipe/server/repo/servings"),
   ]);
@@ -492,7 +490,6 @@ export async function loadResetSourceDomainHooks() {
     resolveDraftExpenseFields,
     inventoryAcquisitionPurchaseResetResolution,
     inventoryOwnerResetResolution,
-    effectiveProductPriceSql,
     financialTransactionEvidenceFieldResolutionsSql,
     purchaseEvidenceFieldResolutionsSql,
     vendorEvidenceFieldResolutionsSql,

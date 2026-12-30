@@ -131,18 +131,16 @@ export type ReplacementPaidLine = {
 /**
  * What one unit would cost now: the newer of the best real saved Price and the
  * latest purchase (the Price wins a tie), else an estimated Price, else the
- * kit share, else the legacy manual price.
+ * kit share.
  */
 export function replacementUnitPrice({
   savedPrice,
   paidLines,
   kitShare,
-  manualPrice,
 }: {
   savedPrice: SavedReplacementPrice | null;
   paidLines: readonly ReplacementPaidLine[];
   kitShare: number | null;
-  manualPrice: number | null;
 }): number | null {
   let latest: { date: string; id: string; unitCost: number } | null = null;
   for (const { id, date, cost, quantity } of paidLines) {
@@ -160,7 +158,7 @@ export function replacementUnitPrice({
     (!savedPrice || savedPrice.estimated || savedPrice.seenOn < latest.date)
   )
     return latest.unitCost;
-  return savedPrice?.price ?? kitShare ?? manualPrice;
+  return savedPrice?.price ?? kitShare;
 }
 
 export const priceInventoryGroup = (
@@ -272,7 +270,6 @@ export const loadInventoryValuationFacts = async (
     .select({
       id: product.id,
       shortcode: product.shortcode,
-      price: product.price,
       fdc_id: product.fdc_id,
       labelNutrition: product.labelNutrition,
     })
@@ -326,7 +323,6 @@ export const loadInventoryValuationFacts = async (
         savedPrice: saved ? { ...saved, price: saved.exactPrice } : null,
         paidLines: productPaidLines,
         kitShare,
-        manualPrice: good.price,
       }),
       kitShare,
     );

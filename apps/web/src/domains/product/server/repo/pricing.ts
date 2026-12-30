@@ -34,9 +34,7 @@ import {
 import {
   costWeighted,
   kitAncestorCteSql,
-  kitAncestorCteText,
   kitProjectionFrom,
-  kitSeedForProductAlias,
   kitSeedForProductIds,
   ownOnly,
   projectionRows,
@@ -112,12 +110,11 @@ const roundOrNull = (value: number | null): number | null =>
   value === null ? null : round2(value);
 
 /**
- * Resolve the public pricing contract from the manual override, the live
- * Expense aggregate, then the best saved Price. Historical money never lands on
- * Product: the aggregate is rebuilt from Expense whenever a caller needs it.
+ * Resolve the public pricing contract from the live Expense aggregate, then
+ * the best saved Price. Historical money never lands on Product: the aggregate
+ * is rebuilt from Expense whenever a caller needs it.
  */
 export const resolveProductPricing = (
-  explicitPrice: number | null,
   aggregate: PricingAggregate & {
     derivedPrice?: number | null;
   } = EMPTY_AGGREGATE,
@@ -134,25 +131,20 @@ export const resolveProductPricing = (
       : productRecordedPrice.parse(recorded);
   const effectivePrice = aggregate.service
     ? null
-    : (explicitPrice ?? derivedPrice ?? recordedPrice?.price ?? null);
+    : (derivedPrice ?? recordedPrice?.price ?? null);
   return {
     cost: {
       amount: effectivePrice,
       label: effectivePrice === null ? null : formatCurrency(effectivePrice),
       explanation:
-        "Item cost uses the manual valuation price when set, then the Expense-derived unit price, then the best saved Price.",
+        "Item cost uses the Expense-derived unit price (including kit shares), then the best saved Price.",
       chargeCount: 0,
       latestCharge: null,
     },
     derivedPrice,
     recordedPrice,
     effectivePrice,
-    source:
-      explicitPrice !== null && !aggregate.service
-        ? "explicit"
-        : effectivePrice !== null
-          ? "derived"
-          : "none",
+    source: effectivePrice !== null ? "derived" : "none",
     knownExpenseCount: aggregate.knownExpenseCount,
     unknownExpenseCount: aggregate.unknownExpenseCount,
     knownUnitCount: aggregate.knownUnitCount,
@@ -161,9 +153,8 @@ export const resolveProductPricing = (
   };
 };
 
-/** Preserve assignment intent while reusing the canonical rounded price rule. */
+/** Resolve the read-only valuation price field metadata from canonical pricing. */
 export const resolveProductPriceField = (
-  storedPrice: number | null,
   pricing: ProductPricing,
   service = false,
 ): FieldResolution => {
@@ -179,27 +170,25 @@ export const resolveProductPriceField = (
       }
     : null;
   return {
-    mode: storedPrice !== null ? "explicit" : "inherit",
-    storedValue: storedPrice,
+    mode: "inherit",
+    storedValue: null,
     value: pricing.effectivePrice,
     assignmentAllowed: !service,
     ...(service ? { emptyReason: "not_applicable" as const } : {}),
     fallbackValue,
     source: service
       ? "not applicable to services"
-      : storedPrice !== null
-        ? "manual valuation price"
-        : pricing.derivedPrice !== null
-          ? "expense-derived unit price"
-          : recorded
-            ? recorded.estimated
-              ? "saved price estimate"
-              : "saved price"
-            : "no valuation price",
-    sourceEntity: storedPrice === null ? fallbackSource : null,
+      : pricing.derivedPrice !== null
+        ? "expense-derived unit price"
+        : recorded
+          ? recorded.estimated
+            ? "saved price estimate"
+            : "saved price"
+          : "no valuation price",
+    sourceEntity: fallbackSource,
     fallbackSource,
-    matchesFallback: storedPrice !== null && storedPrice === fallbackValue,
-    canReset: !service && storedPrice !== null,
+    matchesFallback: false,
+    canReset: false,
   };
 };
 
@@ -384,9 +373,6 @@ const savedPriceRows = `"Price" spr WHERE ${liveAliasSqlText("spr")} AND spr."am
 const SAVED_EXACT_PRICE = `spr."priceMinor"::numeric / 100 / spr."amountValue"::numeric`;
 const SAVED_UNIT_PRICE = `round(${SAVED_EXACT_PRICE}, 2)::double precision`;
 
-const savedProductPriceSql = (productAlias: string) =>
-  `(SELECT ${SAVED_UNIT_PRICE} FROM ${savedPriceRows} AND spr."productId" = ${productAlias}."id" ORDER BY ${SAVED_PRICE_ORDER} LIMIT 1)`;
-
 const savedPriceRow = productRecordedPrice.extend({
   productId,
   seenOn: z.iso.date(),
@@ -416,7 +402,7 @@ export const loadSavedPrices = async (
 /** Capture the same authoritative aggregate used to select the scalar price. */
 export const loadProductPriceFacts = async (
   db: Database | DrizzleTransaction,
-  products: ReadonlyArray<{ id: ProductId; price: number | null }>,
+  products: ReadonlyArray<{ id: ProductId }>,
 ): Promise<ReadonlyMap<ProductId, z.output<typeof productPriceFacts>>> => {
   const ids = products.map((row) => row.id);
   const [aggregates, saved] = await Promise.all([
@@ -436,11 +422,11 @@ export const loadProductPriceFacts = async (
           // Keep PostgreSQL decimal rounding identical to the previous publication.
           value: aggregate.service
             ? null
-            : (row.price ?? derivedPrice ?? recorded?.price ?? null),
+            : (derivedPrice ?? recorded?.price ?? null),
           evidence: {
             ...aggregate,
             service: aggregate.service ?? false,
-            manualPrice: row.price,
+            manualPrice: null,
             recordedPrice:
               aggregate.service || !recorded
                 ? null
@@ -470,7 +456,7 @@ export const loadProductPriceFacts = async (
  */
 export const loadProductPricing = async (
   db: Database | DrizzleTransaction,
-  products: ReadonlyArray<{ id: ProductId; price: number | null }>,
+  products: ReadonlyArray<{ id: ProductId }>,
   options: { wholeCatalog?: boolean } = {},
 ): Promise<Map<ProductId, ProductPricing>> => {
   const ids = products.map((product) => product.id);
@@ -510,7 +496,6 @@ export const loadProductPricing = async (
   return new Map(
     products.map((product) => {
       const pricing = resolveProductPricing(
-        product.price,
         aggregateById.get(product.id),
         savedById.get(product.id),
       );
@@ -557,7 +542,7 @@ export const loadEffectiveProductPricesById = async (
 ): Promise<Map<ProductId, number | null>> => {
   if (ids.length === 0) return new Map();
   const rows = await unwrapDb(db)
-    .select({ id: product.id, price: product.price })
+    .select({ id: product.id })
     .from(product)
     .where(and(inArray(product.id, [...ids]), notDeleted(product)));
   const facts = await loadProductPriceFacts(db, rows);
@@ -602,26 +587,6 @@ export function hasVisibleProductPrice(
   )`;
 }
 
-/**
- * Correlated SQL for Product root-list sorting and aggregation.
- * `productAlias` must be the query's
- * known SQL alias (RQB uses `product`).
- *
- * The twin of {@link loadProductPricing}, and no longer a restatement of it: the
- * Expense predicates, the `abs()`, the kit walk, the weighting, and the divide
- * all come from the same constants the loader builds on. All that is left here
- * is how the seed names its product — a hand-qualified alias. A divergence here
- * would sort by a number the user is never shown, which is why there is nothing
- * left to diverge.
- */
-const derivedProductPriceSql = (productAlias = '"product"') =>
-  `(${kitAncestorCteText(kitSeedForProductAlias(productAlias), { costShares: true })}
-    SELECT ${PROJECTED_DERIVED_PRICE}
-    ${PRICING_PROJECTION_FROM})`;
-
-export const effectiveProductPriceSql = (productAlias = '"product"') =>
-  `(CASE WHEN NOT ${serviceProductSqlText(`${productAlias}."id"`)} THEN COALESCE(${productAlias}."price", ${derivedProductPriceSql(productAlias)}, ${savedProductPriceSql(productAlias)}) END)`;
-
 // Keep outer identifiers qualified and retain the id lookup's live-row rule.
 const productTableName = getTableName(product);
 const serviceProductRowSql = sql<boolean>`(${notDeleted(productTableName)} AND ${serviceCategorySql(sql`${sql.identifier(productTableName)}.${sql.identifier(product.categoryId.name)}`)})`;
@@ -631,7 +596,6 @@ export const productReadPriceSql: SQL = sql`CASE WHEN NOT ${serviceProductRowSql
   "product",
   "price",
   product.id,
-  { currentAssignment: sql`${product.price}` },
 )} END`;
 
 /** Cost sorting selects the same service snapshot or physical valuation as display. */
@@ -654,24 +618,23 @@ export const loadProductPriceSum = async (
   return rows[0]?.priceSum ?? 0;
 };
 
-/** Inventory embeds use the same immediate override and reset rules as Product reads. */
+/** Inventory embeds use the same stored price snapshot as Product reads. */
 export function storedEffectivePrice(
   stored: ReadonlyMap<string, ReadonlyMap<string, StoredDerivedRead>>,
-  row: Pick<typeof product.$inferSelect, "id" | "price"> &
+  row: Pick<typeof product.$inferSelect, "id"> &
     Pick<RawProductOutput, "category">,
 ): number | null {
   return storedProductPrice(stored, {
-    ...row,
+    id: row.id,
     service: isServiceProductCategory(row.category),
   });
 }
 
 export function storedProductPrice(
   stored: ReadonlyMap<string, ReadonlyMap<string, StoredDerivedRead>>,
-  row: Pick<typeof product.$inferSelect, "id" | "price"> & { service: boolean },
+  row: Pick<typeof product.$inferSelect, "id"> & { service: boolean },
 ): number | null {
   if (row.service) return null;
-  if (row.price !== null) return row.price;
   const read = stored.get(row.id)?.get("price");
   return read?.resultExists &&
     read.decision?.provenance &&

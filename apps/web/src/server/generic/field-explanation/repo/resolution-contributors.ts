@@ -786,7 +786,6 @@ async function productPriceEvidence(
     .parse(result);
   const savedPrice = resolution.fallbackSource ?? null;
   const steps: Step[] = [
-    selfStep("product", resolution),
     {
       title: "Expense-derived unit price",
       ref: null,

@@ -17,6 +17,7 @@ import { sourceOrderObservation } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { loadEntityProvenanceGraph } from "~/server/generic/field-explanation/operations/entity-provenance-graph";
 import { drainStoredDerived } from "~/server/testing/background-queue";
+import { savePriceFixture } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 const RAW_UUID_REGEX =
@@ -71,8 +72,8 @@ describe("entity provenance graph API", () => {
       materialComposition: "3L Gore Shell",
       careInstructions: "Machine wash cold",
       season: "All-season",
-      price: 499,
     });
+    await savePriceFixture(ctx.db, productRow, 499, ctx.actor);
     const account = await createRepoEntity(ctx, "financialAccount", {
       name: "Synthetic Joint Chase",
       ledgerPartyId: parseShortcodeFor("ledgerParty", memberA.shortcode),
