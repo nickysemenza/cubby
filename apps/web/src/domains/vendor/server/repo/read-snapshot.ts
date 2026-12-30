@@ -227,6 +227,12 @@ const narrowDirtyChildVendorIdsSql = (): SQL => sql`
       JOIN "Product" p ON p.id = e."productId"
       WHERE d.compute = 'table:Expense' AND p."brandId" IS NOT NULL
       UNION
+      SELECT pur."vendorId" AS id
+      FROM narrow_dirty d
+      JOIN "Expense" e ON e.id = d."entityId"
+      JOIN "Purchase" pur ON pur.id = e."purchaseId"
+      WHERE d.compute = 'table:Expense' AND pur."vendorId" IS NOT NULL
+      UNION
       SELECT p."brandId" AS id
       FROM (
         SELECT DISTINCT d.previous->'productId' AS vals
@@ -301,6 +307,7 @@ const narrowDirtyChildVendorIdsSql = (): SQL => sql`
         SELECT DISTINCT d.previous->'purchaseId' AS vals
         FROM narrow_dirty d
         WHERE d.compute IN (
+          'table:Expense',
           'table:SourceOrderObservation',
           'table:EmailPurchaseLink'
         )
