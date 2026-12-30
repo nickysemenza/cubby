@@ -4,7 +4,6 @@ import { Link } from "@tanstack/react-router";
 import { useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
-import { OpenClustersPreview } from "~/domains/work-queue/ui/triage-rules";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
@@ -173,8 +172,8 @@ function DrainSwitch({
 /**
  * Drain safe history: price the AI pass, then start a background drain that
  * accepts open statement rows page by page under the money lock, applying
- * finance rules (and AI triage when chosen), books what nothing settles at
- * proof tier Assumed, and follow its Run.
+ * deterministic classification (and AI triage when chosen), books what nothing
+ * settles at proof tier Assumed, and follows its Run.
  */
 function DrainCard() {
   const [ai, setAi] = useState(false);
@@ -194,11 +193,10 @@ function DrainCard() {
   return (
     <Section id="finance-drain" title="Drain safe history">
       <p className="max-w-prose text-sm text-muted-foreground">
-        Accepts open statement rows in pages with your finance rules, stopping
-        for review if a page would change a confirmed or proven Expense. With
-        Book always, rows nothing settles book at their best guess as Assumed.
-        Only large guesses ($500+) raise an alert and mid-size ones ($250+) a
-        missing fact.
+        Accepts open statement rows in pages, stopping for review if a page
+        would change a confirmed or proven Expense. With Book always, rows
+        nothing settles book at their best guess as Assumed. Only large guesses
+        ($500+) raise an alert and mid-size ones ($250+) a missing fact.
       </p>
       <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
         <Button
@@ -286,9 +284,6 @@ function DrainCard() {
               Over budget: the AI pass stops at the cap and holds the rest
             </Badge>
           ) : null}
-          <p className="text-xs text-muted-foreground">
-            An upper bound: rows your rules settle first never reach the AI.
-          </p>
         </div>
       ) : null}
       {runId ? <DrainProgress runId={runId} /> : null}
@@ -303,13 +298,12 @@ function DrainCard() {
   );
 }
 
-/** Direct links to the single Needs you queue and standing rules in Work. */
+/** Direct link to the single Needs you queue in Work, filtered to Finance. */
 function FinanceWorkHandoff() {
   return (
-    <Section id="finance-work" title="Questions and standing rules">
+    <Section id="finance-work" title="Questions">
       <p className="max-w-prose text-sm text-muted-foreground">
-        Review held finance questions and manage finance standing rules in Work,
-        filtered to Finance.
+        Review held finance questions in Work, filtered to Finance.
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <Link
@@ -318,13 +312,6 @@ function FinanceWorkHandoff() {
           className={buttonVariants({ size: "sm", variant: "outline" })}
         >
           Open Finance questions in Work
-        </Link>
-        <Link
-          to="/work/standing-rules"
-          search={{ domain: "finance" }}
-          className={buttonVariants({ size: "sm", variant: "ghost" })}
-        >
-          Finance standing rules
         </Link>
       </div>
     </Section>
@@ -337,9 +324,6 @@ export function FinanceTriagePage() {
       <Stack gap="lg" className="mx-auto w-full max-w-5xl px-4 py-4 md:px-6">
         <DrainCard />
         <FinanceWorkHandoff />
-        <Section id="finance-top-clusters" title="Top open clusters">
-          <OpenClustersPreview limit={10} />
-        </Section>
       </Stack>
     </Page>
   );

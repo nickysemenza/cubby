@@ -1,4 +1,5 @@
 import {
+  needsYouActionKindSchema,
   needsYouAiSuggestionSchema,
   needsYouAnomalySchema,
   needsYouListResponseSchema,
@@ -11,6 +12,7 @@ import {
   type NeedsYouSummaryGroup,
 } from "@cubby/schemas/needs-you";
 import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import {
   countOpenNeedsYouQuestions,
@@ -61,20 +63,25 @@ function toWireQuestion(
   const primaryRef = parseEntityRef(row.primaryEntity, row.primaryShortcode);
   if (!primaryRef) return null;
 
-  const actions = row.actions.map((action) => {
+  const actions = row.actions.flatMap((action) => {
+    const kind = needsYouActionKindSchema.safeParse(action.kind);
+    if (!kind.success) return [];
     const ref = parseActionRef(action.payload);
-    return {
-      id: action.id,
-      kind: action.kind,
-      label: action.label,
-      standing: Boolean(action.payload.standing),
-      ...(ref ? { ref } : {}),
-    };
+    return [
+      {
+        id: action.id,
+        kind: kind.data,
+        label: action.label,
+        standing: Boolean(action.payload.standing),
+        ...(ref ? { ref } : {}),
+      },
+    ];
   });
 
-  const suggestion = needsYouAiSuggestionSchema.safeParse(
-    row.metadata?.aiSuggestion,
-  );
+  // Strip any retired keys stored in metadata on older rows.
+  const suggestion = z
+    .object(needsYouAiSuggestionSchema.shape)
+    .safeParse(row.metadata?.aiSuggestion);
   const missingFact = needsYouMissingFactSchema.safeParse(
     row.metadata?.missingFact,
   );

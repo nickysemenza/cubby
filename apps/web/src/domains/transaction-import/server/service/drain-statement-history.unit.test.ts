@@ -127,7 +127,6 @@ function memoryDrain(options: {
       if (_db === db) committed = working;
     },
     snapshotLedger: async () => options.snapshots.shift()!,
-    loadRules: async () => [],
     acceptPage: async (_db, _actor, selector, reconcileOptions) => {
       selectors.push(selector);
       if (reconcileOptions) accepted.push(reconcileOptions);
@@ -143,7 +142,7 @@ function memoryDrain(options: {
     },
     planAiPrompts: async (_db, selector, request) => {
       events.push("plan");
-      planned.push({ selector, pageSize: request.pageSize });
+      planned.push({ selector, pageSize: request?.pageSize });
       return prompts;
     },
     resolveAiPrompts: async (_db, request, budget) => {

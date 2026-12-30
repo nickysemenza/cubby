@@ -10,14 +10,12 @@ import {
   answerNeedsYouQuestion,
 } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-you";
-import { saveMemberStandingRule } from "~/domains/standing-rules/server/repo/standing-rules";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   financialTransaction,
   sourceTransactionRecord,
-  standingRule,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
@@ -286,58 +284,6 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
     ).toHaveLength(0);
   });
 
-  it("ignores wrong-sign standing rules during bank reconciliation without throwing and holds for review", async () => {
-    const q = getDb(ctx.db);
-    const { account, obs } = await seedAccountAndObs({
-      fingerprint: "syn-wrong-sign-rule",
-      providerTransactionId: "mon-wrong-sign-rule",
-      providerAmount: 65, // negative Cubby amount (inflow)
-      merchant: "Synthetic Rule Merchant",
-      rawDescription: "SYN RULE MERCHANT 65",
-    });
-
-    const rule = await saveMemberStandingRule(
-      ctx.db,
-      {
-        label: "Synthetic wrong-sign rule",
-        match: {
-          domain: "finance",
-          accountId: account.output.id,
-          direction: "either",
-          field: "merchant",
-          patternKind: "exact",
-          pattern: "Synthetic Rule Merchant",
-        },
-        outcome: {
-          domain: "finance",
-          kind: "purchase",
-        },
-      },
-      ctx.actor,
-    );
-
-    const outcome = await reconcileBankTransaction(ctx.db, obs.id, {
-      actor: ctx.actor,
-    });
-    expect(outcome).toEqual({
-      kind: "needs_review",
-      sourceRecordId: obs.id,
-      reason: "unclassified_statement_kind",
-    });
-    expect(
-      await q
-        .select()
-        .from(financialTransaction)
-        .where(notDeleted(financialTransaction)),
-    ).toHaveLength(0);
-
-    const [ruleAfter] = await q
-      .select({ hitCount: standingRule.hitCount })
-      .from(standingRule)
-      .where(eq(standingRule.shortcode, rule.shortcode));
-    expect(ruleAfter?.hitCount).toBe(0);
-  });
-
   it("refuses Needs you classify_kind when reconcile auto-attaches to an allocated twin of another kind (E1)", async () => {
     const q = getDb(ctx.db);
     const { account, member, obs } = await seedAccountAndObs({
@@ -565,14 +511,9 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
         clusterKey: "triage:syn-loan-escrow",
         questionIds: [question!.id],
         actionId: "kind:purchase",
-        saveAsStandingRule: true,
       },
     );
     expect(answer).toMatchObject({ applied: 1, skipped: 0 });
-    const [savedRule] = await q
-      .select({ match: standingRule.match })
-      .from(standingRule);
-    expect(savedRule?.match).toMatchObject({ direction: "outflow" });
     // The import books the newer version, using the kind just chosen.
     const [event] = await q
       .select({ currentId: sourceTransactionRecord.currentObservationId })
@@ -589,72 +530,6 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
     expect(bookedLoanTx).toMatchObject({
       kind: "purchase",
       amount: 120_000n,
-    });
-  });
-
-  it("keeps the card and decision pending when a standing rule cannot be saved", async () => {
-    const q = getDb(ctx.db);
-    const { obs } = await seedAccountAndObs({
-      fingerprint: "syn-ny-unusable-rule",
-      providerTransactionId: "mon-ny-unusable-rule",
-      providerAmount: -20,
-      merchant: "123",
-      rawDescription: "123!",
-    });
-    const member = await createRepoEntity(ctx, "ledgerParty", {
-      name: "Synthetic Rule Reviewer",
-      kind: "member",
-    });
-    const question = await upsertNeedsYouQuestion(ctx.db, {
-      dedupeKey: `triage:bank:${obs.id}`,
-      kind: "triage_decision",
-      clusterKey: "triage:syn-unusable-rule",
-      prompt: "What kind of transaction is this?",
-      primaryEntity: "sourceTransactionRecord",
-      primaryEntityId: obs.id,
-      primaryShortcode: obs.shortcode,
-      actions: [
-        {
-          id: "kind:fee",
-          label: "Fee",
-          kind: "classify_kind",
-          payload: { kind: "fee" },
-        },
-      ],
-    });
-    const answer = (saveAsStandingRule: boolean) =>
-      answerNeedsYouCluster(
-        ctx.db,
-        ctx.actor,
-        { memberPartyId: member.entityId },
-        {
-          clusterKey: "triage:syn-unusable-rule",
-          questionIds: [question!.id],
-          actionId: "kind:fee",
-          saveAsStandingRule,
-        },
-      );
-    await expect(answer(true)).rejects.toMatchObject({
-      reason: "CONSTRAINT_VIOLATION",
-      message: expect.stringMatching(
-        /usable merchant or statement description/i,
-      ),
-    });
-    const [stored] = await q
-      .select()
-      .from(needsYouQuestion)
-      .where(eq(needsYouQuestion.id, question!.id));
-    expect(stored?.status).toBe("open");
-    expect(await q.select().from(standingRule)).toHaveLength(0);
-    expect(
-      await q
-        .select()
-        .from(decision)
-        .where(eq(decision.subject, `bank:${obs.eventId}`)),
-    ).toHaveLength(0);
-    await expect(answer(false)).resolves.toMatchObject({
-      applied: 1,
-      ruleShortcode: null,
     });
   });
 
@@ -694,23 +569,11 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
             payload: { kind: "fee" },
           },
         ],
-        // Proposed for another answer, so the saved rule must ignore it.
         metadata: {
           aiSuggestion: {
             actionId: "kind:account_transfer",
             confidence: 0.9,
             rationale: "Synthetic pick.",
-            proposedRule: {
-              label: "Synthetic transfer rule",
-              match: {
-                domain: "finance",
-                direction: "either",
-                field: "descriptor",
-                patternKind: "contains",
-                pattern: "syn",
-              },
-              outcome: { domain: "finance", kind: "account_transfer" },
-            },
           },
         },
       });
@@ -730,25 +593,14 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
           clusterKey: "triage:syn-cluster",
           actionId: "kind:fee",
           questionIds: seeded.map(({ questionId }) => questionId),
-          saveAsStandingRule: true,
         },
       );
-    const rules = () =>
-      q
-        .select({ match: standingRule.match, hitCount: standingRule.hitCount })
-        .from(standingRule);
     expect(await answer()).toMatchObject({ applied: 2, skipped: 1 });
-    // The saved rule comes from a card that applied, not the refused one.
-    const saved = await rules();
-    expect(saved).toMatchObject([
-      { match: { pattern: "Synthetic Cluster ok1" }, hitCount: 0 },
-    ]);
     // Only the refused card is left, so answering again reports why.
     await expect(answer()).rejects.toMatchObject({
       reason: "CONSTRAINT_VIOLATION",
     });
 
-    expect(await rules()).toEqual(saved);
     for (const { tag, obs, questionId } of seeded) {
       const [question] = await q
         .select({ status: needsYouQuestion.status })

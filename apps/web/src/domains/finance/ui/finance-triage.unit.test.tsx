@@ -1,15 +1,8 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import type { RunDetail } from "~/domains/run/run.contract";
-import { TriageRulesSection } from "~/domains/work-queue/ui/triage-rules";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import type { OperationWireValue } from "~/lib/operation-result";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
@@ -26,32 +19,11 @@ afterEach(() => {
 });
 
 describe("FinanceTriagePage", () => {
-  it("removes the parallel queue and rules wrapper, links to filtered Work and standing rules, and preserves drain, run progress, assumed bookings and held previews", async () => {
+  it("links to filtered Work and preserves drain, run progress, and assumed bookings", async () => {
     const calls: Array<{ operation: string; input: OperationWireValue }> = [];
     harness = createBrowserTestHarness();
     restore = overrideOperationDispatch(async (operation, input) => {
       calls.push({ operation, input });
-      if (operation === "standingRules.previewClusters") {
-        return {
-          ok: true,
-          data: {
-            clusters: [
-              {
-                clusterKey: "finance:fac-1:corner-bakery:outflow",
-                sampleDescriptor: "CORNER BAKERY #42",
-                normalizedDescriptor: "corner bakery",
-                direction: "outflow",
-                accountShortcode: "FAC-AAA2",
-                openCount: 4,
-                totalAmountMinor: 8400,
-                sampleShortcode: "STR-AAA2",
-                matchingRuleShortcode: null,
-                matchingRuleStatus: null,
-              },
-            ],
-          },
-        };
-      }
       if (operation === "sourceTransactionRecord.previewDrain") {
         return {
           ok: true,
@@ -131,30 +103,20 @@ describe("FinanceTriagePage", () => {
 
     render(<FinanceTriagePage />, { wrapper: harness.wrapper });
 
-    // Held-statement preview renders from standingRules.previewClusters.
-    expect(await screen.findByText("CORNER BAKERY #42")).toBeVisible();
-    expect(screen.getByText("4 open rows")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Create rule" })).toBeVisible();
-
-    // Direct links to filtered Work, filtered Standing rules, and Assumed bookings.
+    // Direct links to filtered Work and Assumed bookings.
     expect(
       screen.getByRole("link", { name: "Open Finance questions in Work" }),
     ).toHaveAttribute("href", "/work?domain=finance");
     expect(
-      screen.getByRole("link", { name: "Finance standing rules" }),
-    ).toHaveAttribute("href", "/work/standing-rules?domain=finance");
-    expect(
       screen.getByRole("link", { name: "Review Assumed bookings" }),
     ).toHaveAttribute("href", "/financial-transactions?proofTier=assumed");
 
-    // No parallel NeedsYou queue, counters, or finance rules wrapper.
+    // No parallel NeedsYou queue.
     expect(screen.queryByRole("list", { name: "Finance clusters" })).toBeNull();
-    expect(screen.queryByRole("list", { name: "Finance rules" })).toBeNull();
     expect(calls.map((c) => c.operation)).not.toContain("machinery.needsYou");
     expect(calls.map((c) => c.operation)).not.toContain(
       "machinery.decideCluster",
     );
-    expect(calls.map((c) => c.operation)).not.toContain("standingRules.list");
 
     // Statement drain cost preview still works.
     fireEvent.click(screen.getByRole("button", { name: "Preview AI cost" }));
@@ -176,31 +138,5 @@ describe("FinanceTriagePage", () => {
     expect(
       counts.getByText("Held for you").nextElementSibling?.textContent?.trim(),
     ).toBe("2");
-  });
-
-  it("pre-filters TriageRulesSection when navigated to with domain='finance'", async () => {
-    const inputs: OperationWireValue[] = [];
-    harness = createBrowserTestHarness();
-    restore = overrideOperationDispatch(async (operation, input) => {
-      if (operation === "standingRules.list") {
-        inputs.push(input);
-        return { ok: true, data: { items: [] } };
-      }
-      if (operation === "entity.list") {
-        return { ok: true, data: { items: [], totalCount: 0 } };
-      }
-      throw new Error(`Unexpected operation ${operation}`);
-    });
-
-    render(<TriageRulesSection domain="finance" />, {
-      wrapper: harness.wrapper,
-    });
-
-    await waitFor(() => {
-      expect(inputs).toEqual([{ domain: "finance" }]);
-    });
-    expect(
-      screen.getByRole("button", { name: "Finance", pressed: true }),
-    ).toBeVisible();
   });
 });

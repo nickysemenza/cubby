@@ -1,13 +1,11 @@
-/** Synthetic Needs you cards: per-record duplicates, bulk answers and Save-as-Rule drafts. */
+/** Synthetic Needs you cards: per-record duplicates and bulk answers. */
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   classifyKindPayloadSchema,
-  financeRuleDraftForRecord,
   keepDistinctTargets,
   mergeSameTarget,
   mergesProductsDirectly,
-  proposedRuleForAnswer,
   resolveClusterAction,
   uploadEvidenceRecordIds,
 } from "~/domains/needs-you/server/repo/answer-needs-you";
@@ -179,107 +177,6 @@ describe("classifyKindPayloadSchema", () => {
         disposition: "ignored",
       }).success,
     ).toBe(false);
-  });
-});
-
-describe("proposedRuleForAnswer", () => {
-  it("uses the AI's rule only when the member chose the AI's answer", () => {
-    const proposedRule = {
-      label: "Synthetic transfer rule",
-      match: {
-        domain: "finance",
-        direction: "outflow",
-        field: "descriptor",
-        patternKind: "contains",
-        pattern: "synthetic transfer",
-      },
-      outcome: { domain: "finance", kind: "account_transfer" },
-    };
-    const metadata = { aiSuggestion: { actionId: "transfer", proposedRule } };
-    expect(proposedRuleForAnswer(metadata, "transfer")).toMatchObject({
-      label: "Synthetic transfer rule",
-    });
-    expect(proposedRuleForAnswer(metadata, "purchase")).toBeNull();
-    expect(
-      proposedRuleForAnswer({ aiSuggestion: { proposedRule } }, "transfer"),
-    ).toBeNull();
-    expect(proposedRuleForAnswer(null, "transfer")).toBeNull();
-  });
-});
-
-describe("financeRuleDraftForRecord", () => {
-  const record = {
-    accountId: "FAC-AA22",
-    direction: "outflow" as const,
-    merchant: "Example Coffee",
-    descriptor: "EXAMPLE COFFEE #0042",
-  };
-
-  it("scopes an exact merchant match to the record's account and direction", () => {
-    const draft = financeRuleDraftForRecord({
-      classification: { kind: "purchase" },
-      record,
-    });
-    expect(draft.match).toEqual({
-      domain: "finance",
-      accountId: record.accountId,
-      direction: "outflow",
-      field: "merchant",
-      patternKind: "exact",
-      pattern: "Example Coffee",
-    });
-    expect(draft.outcome).toEqual({ domain: "finance", kind: "purchase" });
-  });
-
-  it("prefers the AI's proposed match and the member's label", () => {
-    const draft = financeRuleDraftForRecord({
-      label: "Coffee is noise",
-      classification: { disposition: "ignored" },
-      proposedRule: {
-        label: "AI label",
-        match: {
-          domain: "finance",
-          direction: "either",
-          field: "descriptor",
-          patternKind: "contains",
-          pattern: "example coffee",
-        },
-        outcome: { domain: "finance", kind: "purchase" },
-      },
-      record: { ...record, direction: "inflow" },
-    });
-    expect(draft.label).toBe("Coffee is noise");
-    expect(draft.match).toMatchObject({ patternKind: "contains" });
-    expect(draft.outcome).toEqual({
-      domain: "finance",
-      disposition: "ignored",
-      dispositionReason: "not_a_purchase",
-    });
-  });
-
-  it.each(["", "123", " • "])(
-    "refuses an unusable fallback pattern %j",
-    (text) => {
-      expect(() =>
-        financeRuleDraftForRecord({
-          classification: { disposition: "ignored" },
-          record: { ...record, merchant: text, descriptor: text },
-        }),
-      ).toThrow(/usable merchant or statement description/i);
-    },
-  );
-
-  it("uses the statement description when the merchant cannot form a pattern", () => {
-    expect(
-      financeRuleDraftForRecord({
-        classification: { kind: "purchase" },
-        record: { ...record, merchant: "123" },
-      }).match,
-    ).toMatchObject({
-      field: "descriptor",
-      patternKind: "exact",
-      pattern: record.descriptor,
-    });
   });
 });
 

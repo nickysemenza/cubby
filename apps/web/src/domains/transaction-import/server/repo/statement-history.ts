@@ -8,7 +8,6 @@ import {
 } from "@cubby/schemas/financial-transaction-fields";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { sourceTransactionRecordProviderStatus } from "@cubby/schemas/source-transaction-record-fields";
-import type { StandingRuleRecord } from "@cubby/schemas/standing-rule";
 import {
   statementHistorySelector,
   statementHistoryOut,
@@ -17,6 +16,7 @@ import { parseShortcodeFor } from "@cubby/schemas/values/shortcode";
 import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
+import { financeClusterKey } from "~/domains/financial-transaction/server/policy/bank-reconciliation";
 import {
   isStoredValueP2pAccount,
   paymentAppVendorName,
@@ -37,8 +37,6 @@ import {
 } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
 import { matchTransferPair } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
-import { financeClusterKey } from "~/domains/standing-rules/server/policy/match-standing-rule";
-import { loadActiveStandingRules } from "~/domains/standing-rules/server/repo/standing-rules";
 import { statementProviderAccountId } from "~/domains/transaction-import/server/policy/source-transaction-record-identity";
 import {
   statementEffectiveMovement,
@@ -128,7 +126,7 @@ export function tallyBooking(
 
 /**
  * Reconcile options a caller adds on top of what history acceptance sets
- * itself, such as active standing rules, the AI triage judge and book-always.
+ * itself, such as the AI triage judge and book-always.
  */
 export type HistoryReconcileOptions = Omit<
   NonNullable<Parameters<typeof reconcileBankTransaction>[2]>,
@@ -552,8 +550,7 @@ export async function planStatementHistoryAiPrompts(
   history: ApplySelector,
   options: {
     pageSize?: number;
-    standingRules: readonly StandingRuleRecord[];
-  },
+  } = {},
 ): Promise<BankTriagePrompts> {
   const selected = await selectStatementHistoryPage(
     db,
@@ -562,7 +559,6 @@ export async function planStatementHistoryAiPrompts(
   );
   return collectBankReconcileAiPrompts(db, selected.heads, {
     accounts: selected.roster,
-    standingRules: options.standingRules,
   });
 }
 
@@ -640,17 +636,12 @@ export async function acceptStatementHistory(
 
     // One prefetch serves every head's reads; reconcile keeps it in step.
     const pageCache = await loadBankReconcilePageCache(tx, heads);
-    // One rule read serves the page; reconcile otherwise rereads per head.
-    const standingRules =
-      reconcileOptions.standingRules ??
-      (heads.length ? await loadActiveStandingRules(tx, "finance") : []);
     let attached = 0;
     const applied = await applyHistoryHeads(
       heads,
       (head) =>
         reconcileBankTransaction(tx, head.observationId, {
           ...headReconcileOptions,
-          standingRules,
           actor,
           skipDownstream: true,
           preloadedAccounts: roster,

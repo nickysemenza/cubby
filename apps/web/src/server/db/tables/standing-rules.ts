@@ -1,13 +1,3 @@
-import {
-  standingRuleDomainSchema,
-  standingRuleSourceSchema,
-  standingRuleStatusSchema,
-  type StandingRuleDomain,
-  type StandingRuleMatch,
-  type StandingRuleOutcome,
-  type StandingRuleSource,
-  type StandingRuleStatus,
-} from "@cubby/schemas/standing-rule";
 import { sql } from "drizzle-orm";
 import {
   check,
@@ -20,6 +10,7 @@ import {
   timestamp,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+import { z } from "zod";
 
 import {
   baseTimestamps,
@@ -29,29 +20,26 @@ import {
 
 import { sqlEnumList } from "../sql-enum";
 
+const standingRuleDomainSchema = z.enum(["finance", "email", "purchase"]);
+const standingRuleStatusSchema = z.enum(["proposed", "active", "disabled"]);
+const standingRuleSourceSchema = z.enum(["member", "ai"]);
+
 /**
- * Generic triage rule (`RUL-…`) shared by finance, email and purchase
- * reconciliation. `match` and `outcome` are typed JSON discriminated by
- * `domain`; evaluation lives in `domains/standing-rules/policy`.
+ * Retired table kept in schema until the follow-up migration drops it after
+ * both Workers stop querying it. Nothing reads or writes it.
  */
 export const standingRule = pgTable(
   "StandingRule",
   {
     id: pkUuid(),
     shortcode: text("shortcode").notNull(),
-    domain: text("domain").$type<StandingRuleDomain>().notNull(),
-    status: text("status")
-      .$type<StandingRuleStatus>()
-      .notNull()
-      .default("active"),
-    source: text("source")
-      .$type<StandingRuleSource>()
-      .notNull()
-      .default("member"),
+    domain: text("domain").notNull(),
+    status: text("status").notNull().default("active"),
+    source: text("source").notNull().default("member"),
     priority: integer("priority").notNull().default(100),
     label: text("label").notNull(),
-    match: jsonb("match").$type<StandingRuleMatch>().notNull(),
-    outcome: jsonb("outcome").$type<StandingRuleOutcome>().notNull(),
+    match: jsonb("match").notNull(),
+    outcome: jsonb("outcome").notNull(),
     confidence: doublePrecision("confidence"),
     hitCount: integer("hitCount").notNull().default(0),
     lastMatchedAt: timestamp("lastMatchedAt", { mode: "date" }),
@@ -81,5 +69,3 @@ export const standingRule = pgTable(
     ),
   ],
 );
-
-export type StandingRuleRow = typeof standingRule.$inferSelect;

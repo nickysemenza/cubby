@@ -1540,7 +1540,6 @@ describe("collectBankReconcileAiPrompts", () => {
     await expect(
       collectBankReconcileAiPrompts(untouched, [], {
         accounts: [],
-        standingRules: [],
       }),
     ).resolves.toEqual({
       duplicateSubjects: [],

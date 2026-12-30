@@ -1,8 +1,3 @@
-import {
-  financialAccountShortcode,
-  vendorAccountShortcode,
-  vendorShortcode,
-} from "@cubby/schemas/identifiers";
 import { needsYouQuestionWireSchema } from "@cubby/schemas/needs-you";
 import {
   productResearchActionInput,
@@ -36,24 +31,6 @@ const WORK_QUEUE_TAGS: readonly CacheTag[] = [
   ["problems"],
   ["workQueue"],
 ];
-
-export const standingRuleRef = z.strictObject({
-  entity: z.enum(["financialAccount", "vendor", "vendorAccount"]),
-  target: z.union([
-    financialAccountShortcode,
-    vendorShortcode,
-    vendorAccountShortcode,
-  ]),
-  key: z.string().regex(/^[a-f0-9]{64}$/u),
-});
-
-export const standingRule = standingRuleRef.extend({
-  name: z.string(),
-  coverage: z.string(),
-  source: z.string().nullable(),
-  setBy: z.string().nullable(),
-  setAt: z.iso.datetime().nullable(),
-});
 
 export const workQueueContract = defineContract(
   "workQueue",
@@ -94,22 +71,6 @@ export const workQueueContract = defineContract(
       input: workRecordChecksInput,
       output: workRecordChecksOutput,
       cache: { tags: WORK_QUEUE_TAGS, profile: "live-status" },
-    }),
-    standingRules: query({
-      exposure: "internal",
-      description:
-        "Standing account identities, Vendor aliases and mail purchasers visible to the member.",
-      input: z.strictObject({}),
-      output: z.object({ rules: z.array(standingRule) }),
-      cache: { tags: [["financialAccount"], ["vendor"], ["vendorAccount"]] },
-    }),
-    removeStandingRule: mutation({
-      exposure: "internal",
-      description:
-        "Remove a standing answer from its owning record. Future questions use the remaining rules; accepted history stands.",
-      input: standingRuleRef,
-      output: z.object({ removed: z.boolean() }),
-      invalidates: ["financialAccount", "vendor", "vendorAccountOnly"],
     }),
     status: query({
       exposure: "capability",

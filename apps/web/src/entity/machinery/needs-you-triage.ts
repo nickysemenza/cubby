@@ -98,16 +98,14 @@ type ClusterDecisionResult = {
   applied: number;
   skipped: number;
   remaining: number;
-  ruleShortcode: string | null;
 };
 
-/** `Answered 12 · 3 skipped · 40 left · saved rule RUL-AB12`. */
+/** `Answered 12 · 3 skipped · 40 left`. */
 export function clusterDecisionNotice(result: ClusterDecisionResult): string {
   return [
     `Answered ${countLabel(result.applied, "question", { formatted: true })}`,
     result.skipped > 0 ? `${formatCount(result.skipped)} skipped` : null,
     result.remaining > 0 ? `${formatCount(result.remaining)} left` : null,
-    result.ruleShortcode ? `saved rule ${result.ruleShortcode}` : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -119,14 +117,11 @@ export type ClusterDecisionInput = {
   /** Exact visible, selected question IDs to answer (required, nonempty). */
   questionIds: readonly string[];
   domain?: NeedsYouDomain;
-  saveAsStandingRule?: boolean;
-  ruleLabel?: string;
 };
 
 /**
  * `machinery.decideCluster`: one answer across explicit, selected open
- * questions in a Needs you cluster, optionally saving the matching standing
- * rule. Toasts the counts and any saved `RUL-…` code.
+ * questions in a Needs you cluster. Toasts the applied/skipped/remaining counts.
  */
 export function useNeedsYouClusterDecision() {
   const mutation = useMutation(machinery.decideCluster.mutationOptions());
@@ -139,19 +134,12 @@ export function useNeedsYouClusterDecision() {
   ) => {
     const questionIds = Array.from(new Set(input.questionIds));
     if (questionIds.length === 0) return;
-    const ruleLabel = input.ruleLabel?.trim();
     mutation.mutate(
       {
         clusterKey: input.clusterKey,
         actionId: input.actionId,
         questionIds,
         ...(input.domain ? { domain: input.domain } : {}),
-        ...(input.saveAsStandingRule
-          ? {
-              saveAsStandingRule: true,
-              ...(ruleLabel ? { ruleLabel } : {}),
-            }
-          : {}),
       },
       {
         onSuccess: (result) => {

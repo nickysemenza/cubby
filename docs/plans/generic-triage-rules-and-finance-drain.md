@@ -5,31 +5,21 @@ Locked design from the 4-round interactive interview (Q1–Q17). Consolidates al
 ## Principles and Boundaries
 
 - **Zero bespoke queue or job tables.** Build directly on Cubby's existing `NeedsYouQuestion`, `Answer` (AI response cache), `runFeature`, and `backgroundQueue` + `Run`.
-- **Cross-domain by construction.** One `StandingRule` primitive and one `ai/triage-funnel` serve Finance today and expose clean typed hook points for Email noise pruning, Package tracking, and Purchase categorization without adding a second rule system.
-- **Zero overlap with Email/Shipment / PR 2 Operator Inspector.** Do not edit `EntityReport`, `ReportSlotView.swift`, or email/shipment files. Document the `StandingRule` and `NeedsYouQuestion` hook points for `<entity>.operator` to adopt once PR 2 lands.
+- **Cross-domain by construction.** One `ai/triage-funnel` serves Finance today and exposes clean typed hook points for Email noise pruning, Package tracking, and Purchase categorization.
+- **Zero overlap with Email/Shipment / PR 2 Operator Inspector.** Do not edit `EntityReport`, `ReportSlotView.swift`, or email/shipment files. Document the `NeedsYouQuestion` hook points for `<entity>.operator` to adopt once PR 2 lands.
 - **Safety guardrails on AI auto-apply.** Fast/cheap model tier via `runFeature` + `Answer` cache; `$2` hard spend ceiling for the historical finance drain with a dry-run cost estimate before firing. Auto-apply only high-confidence results under `< $1,000` for spending/P2P outflows and `< $5,000` for non-spending (`account_transfer`, `credit_card_payment`, `income`, `interest`, `adjustment`, `other`); hold anything above those caps or low-confidence as a `NeedsYouQuestion` with the AI recommendation for 1-click approval. AI never deletes accepted money.
 - **Mechanical implementation.** Use `model:claudeAgent/claude-opus-5-5` (`effort: high`, `fastMode: false`) across disjoint file slices.
 
 ## Architecture
 
-### 1. Generic `StandingRule` Primitive
-
-- **Storage (`apps/web/src/server/db/tables/standing-rules.ts` + Drizzle migration):**
-  - `StandingRule` table: `id`, `shortcode` (`RUL-...`), `domain` (`"finance" | "email" | "purchase"`), `status` (`"proposed" | "active" | "disabled"`), `source` (`"member" | "ai"`), `priority`, `label`, `match` (typed JSON discriminated by `domain`), `outcome` (typed JSON discriminated by `domain`), `confidence`, `hitCount`, `lastMatchedAt`, `createdAt`, `updatedAt`, `deletedAt`.
-  - Finance `match`: `{ accountId?, accountKind?, source?, direction: "inflow" | "outflow" | "either", field: "descriptor" | "merchant" | "category", patternKind: "exact" | "contains" | "regex", pattern: string }`.
-  - Finance `outcome`: `{ kind?: FinancialTransactionKind, disposition?: "ignored", dispositionReason?: SourceTransactionRecordDispositionReason, spendingCategoryId?: string }`.
-  - Email / Purchase union branches declared in `@cubby/schemas` so email tracking and future domains plug straight in without a schema rewrite.
-- **Evaluation order in `reconcileBankTransaction`:** explicit member `kind` Decision -> `movementClass` (`loan_payment`, `escrow_*`) -> active `StandingRule` (highest priority / most specific match; bumps `hitCount`/`lastMatchedAt`) -> `CATEGORY_RULES` -> cached AI triage funnel.
-- **Operations & MCP:** CRUD (`list`, `create`, `update`, `delete`, `approve` proposed rule) + `preview_clusters` (groups open held rows by `(account, normalizedDescriptor, direction)` and shows match counts before activating a rule).
-
-### 2. Upgraded `NeedsYouQuestion` (1 Card per Record + Cluster Bulk-Resolve + Save-as-Rule)
+### 1. Upgraded `NeedsYouQuestion` (1 Card per Record + Cluster Bulk-Resolve)
 
 - **Schema (`apps/web/src/server/db/tables/needs-you.ts` + Drizzle migration):**
-  - Add `"triage_decision"` to `needsYouQuestionKind` and `"classify_kind"` / `"approve_rule"` to `NeedsYouQuestionAction.kind`.
-  - Refactor `duplicate_or_conflict` in place: **one `NeedsYouQuestion` per open `primaryEntityId`** (keyed by `dedupeKey: duplicate:bank:<recordId>`), carrying all candidate actions on one card (`merge_same` per candidate + `keep_distinct`) plus optional `aiSuggestion: { actionId, confidence, rationale, proposedRule? }` in `metadata`. Relax `NeedsYouQuestion_secondary_pair_check` so multi-candidate cards store their full candidate list cleanly.
+  - Add `"triage_decision"` to `needsYouQuestionKind` and `"classify_kind"` to `NeedsYouQuestionAction.kind`.
+  - Refactor `duplicate_or_conflict` in place: **one `NeedsYouQuestion` per open `primaryEntityId`** (keyed by `dedupeKey: duplicate:bank:<recordId>`), carrying all candidate actions on one card (`merge_same` per candidate + `keep_distinct`) plus optional `aiSuggestion: { actionId, confidence, rationale }` in `metadata`. Relax `NeedsYouQuestion_secondary_pair_check` so multi-candidate cards store their full candidate list cleanly.
   - Migration consolidates existing `2,696` open per-pair `NeedsYouQuestion` rows into 1-per-record cards with stable `clusterKey` (`<account>:<normalizedMerchant>:<direction>`).
-- **Bulk resolution & Save-as-Rule:**
-  - `answerNeedsYouCluster` mutation + MCP tool applies one chosen action across all open questions in a `clusterKey` (or selected IDs) under `withMoneyLock`, with an optional `saveAsStandingRule: true` flag that creates/activates the matching `StandingRule` in the same transaction.
+- **Bulk resolution:**
+  - `answerNeedsYouCluster` mutation + MCP tool applies one chosen action across selected open questions in a `clusterKey` under `withMoneyLock`.
   - Auto-dismiss open `NeedsYouQuestion`s whenever their `primaryEntityId` or event is accepted, attached, ignored, or retired.
 
 ### 3. Shared AI Triage Funnel (`apps/web/src/server/ai/triage-funnel.ts`)
@@ -66,16 +56,15 @@ Locked design from the 4-round interactive interview (Q1–Q17). Consolidates al
   - `CUBBY-37Y` (`apps/web/src/server/machinery/cron-gate/durable-object-impl.ts:330,340`): replace SQLite `key LIKE ?` prefix queries with indexed range predicates (`key >= ? AND key < ?`) to eliminate `LIKE or GLOB pattern too complex`.
 - **Persisted `accountId` + Self-Paging Background Drain:**
   - Persist resolved `accountId` onto `SourceTransactionRecord` during intake and whenever `FinancialAccount.sourceAliases` updates (plus a one-time idempotent backfill on existing open rows), unlocking SQL `o."accountId" = $accountId` pushdown in `statement-history.ts`.
-  - Add a self-paging `drain_statement_history` job on existing `backgroundQueue` + `Run` (processes 100-head pages sequentially under `withMoneyLock`, invokes `StandingRule` + optional AI triage funnel, records per-page `SUM(Expense.costMinor)` delta and counters on the `Run`, and stops cleanly on any unexpected pre-existing Expense mutation or budget cap).
+  - Add a self-paging `drain_statement_history` job on existing `backgroundQueue` + `Run` (processes 100-head pages sequentially under `withMoneyLock`, invokes optional AI triage funnel, records per-page `SUM(Expense.costMinor)` delta and counters on the `Run`, and stops cleanly on any unexpected pre-existing Expense mutation or budget cap).
 
-### 6. Full-Stack Web + Apple SwiftUI Triage & Rules UI
+### 6. Full-Stack Web + Apple SwiftUI Triage UI
 
-- **Web (`/finance` Triage & Rules):**
-  - Grouped `NeedsYou` cluster view (1 card per record, grouped by `clusterKey`, AI suggestion badge + rationale, 1-click bulk-approve cluster, optional "Save as Standing Rule" toggle).
-  - `StandingRules` management tab (filter by `domain` / `status`, approve AI-proposed rules, edit/disable rules, hit-count badges, "Preview matching open rows").
+- **Web (`/finance` Triage):**
+  - Grouped `NeedsYou` cluster view (1 card per record, grouped by `clusterKey`, AI suggestion badge + rationale, 1-click bulk-approve cluster).
   - "Drain Safe History" trigger + live `Run` progress card (shows accepted, attached, held, AI spend, and ledger delta).
 - **Apple SwiftUI (`apps/apple` iOS + macOS):**
-  - Parity `NeedsYou` cluster triage sheet/view (1 card per record with AI suggestion + bulk cluster approve + Save-as-Rule toggle) and `StandingRules` list/approval view consuming the generated OpenAPI/Swift client.
+  - Parity `NeedsYou` cluster triage sheet/view (1 card per record with AI suggestion + bulk cluster approve) consuming the generated OpenAPI/Swift client.
   - Verify with `pnpm apple check lint`, CI host tests + simulator build, and trigger TestFlight on `main` after merge.
 
 ## Live Verification & Finance Backfill Drain (Post-Merge)
@@ -88,5 +77,4 @@ Locked design from the 4-round interactive interview (Q1–Q17). Consolidates al
 
 ## Hook Points for Email Tracking / Universal Operator Inspector
 
-- `StandingRule` (`domain: "email"`, `domain: "purchase"`): email noise-pruning rules and carrier/vendor overrides can read/write `StandingRule` directly with zero new schema.
-- `<entity>.operator` (`EntityReport` + `ReportSlotView.swift`): can surface matched `StandingRule` shortcode (`RUL-...`), AI `Answer` rationale/cost, and linked `NeedsYouQuestion` cluster straight from the shared tables once PR 2 of the email/shipment stack lands.
+- `<entity>.operator` (`EntityReport` + `ReportSlotView.swift`): can surface AI `Answer` rationale/cost and linked `NeedsYouQuestion` cluster straight from the shared tables once PR 2 of the email/shipment stack lands.

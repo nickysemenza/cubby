@@ -16,7 +16,6 @@ const unknownPurchaser = {
   hasPurchaserDecision: false,
   mailboxOwnerId: null,
   orderAmountMinor: 48_000n,
-  retiredByRule: false,
 };
 
 describe("planEmailNeedsYou (zero-review Email contract)", () => {
@@ -63,11 +62,10 @@ describe("planEmailNeedsYou (zero-review Email contract)", () => {
     });
   });
 
-  it("never asks once the Email is settled, decided, retired by a rule, or not a purchaser question", () => {
+  it("never asks once the Email is settled, decided, or not a purchaser question", () => {
     for (const override of [
       { settled: true },
       { hasPurchaserDecision: true },
-      { retiredByRule: true },
       // Order-to-Email ties alone never ask: the best Purchase is suggested.
       { askPurchaser: false },
     ]) {

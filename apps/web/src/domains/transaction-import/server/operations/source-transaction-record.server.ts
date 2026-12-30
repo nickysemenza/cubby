@@ -1,4 +1,3 @@
-import { loadActiveStandingRules } from "~/domains/standing-rules/server/repo/standing-rules";
 import {
   findSourceTransactionRecordDrift,
   getSourceTransactionRecordSummary,
@@ -56,14 +55,10 @@ export const sourceTransactionRecordHandlers = implementOperationDomain(
         // statement-kind, P2P counterparty, or duplicate questions outside the
         // money lock so book-always uses the classifier instead of falling back
         // straight to `assumed`.
-        const standingRules = await loadActiveStandingRules(
-          context.db,
-          "finance",
-        );
         const prompts = await planStatementHistoryAiPrompts(
           context.db,
           input.history,
-          { pageSize: APPLY_HISTORY_AI_PAGE_SIZE, standingRules },
+          { pageSize: APPLY_HISTORY_AI_PAGE_SIZE },
         );
         const hasPrompts =
           prompts.kindSubjects.length > 0 ||
@@ -92,7 +87,6 @@ export const sourceTransactionRecordHandlers = implementOperationDomain(
           {
             bookAlways: true,
             pageSize: APPLY_HISTORY_AI_PAGE_SIZE,
-            standingRules,
             ...(preloaded
               ? {
                   aiTriage: {

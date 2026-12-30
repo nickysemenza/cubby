@@ -14,7 +14,6 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import type { NeedsYouMissingFact } from "@cubby/schemas/needs-you";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
-import type { StandingRuleRecord } from "@cubby/schemas/standing-rule";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
@@ -39,8 +38,6 @@ import { emailOrderObservations } from "~/domains/purchase-money/server/repo/acc
 import { findPurchasesForEmailViaShipment } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { parcelPurchasesOfEmail } from "~/domains/purchase-money/server/repo/parcel-order-conflict";
 import { openSourceReview } from "~/domains/run/server/repo/import-review-read";
-import { matchEmailStandingRule } from "~/domains/standing-rules/server/policy/match-standing-rule";
-import { loadActiveStandingRules } from "~/domains/standing-rules/server/repo/standing-rules";
 import { loadVendorAccountOwners } from "~/domains/vendor-account/server/repo/vendor-account-owners";
 import { householdLocalDate } from "~/lib/household-date";
 import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
@@ -523,7 +520,6 @@ function emailOutcomeDetail(input: {
 export const EMAIL_PURCHASER_SEARCHES = [
   "email_mailbox_owner",
   "account_ownership",
-  "standing_rules",
 ] as const;
 
 /** What `reconcileEmail` asks the member about one Email, if anything. */
@@ -534,10 +530,9 @@ export type EmailNeedsYouPlan =
 /**
  * Zero-review contract for one Email. Order-to-Email ties are reversible and
  * never ask. The purchaser is asked only when nothing can supply it: no
- * member choice, no mailbox owner to infer from, no email StandingRule that
- * retires the mail as noise, and an order material enough to matter (at
- * least `MISSING_FACT_SINGLE_ROW_MIN_MINOR`). Then it is one quiet
- * `missing_fact` card, never a blocking alert.
+ * member choice, no mailbox owner to infer from, and an order material enough
+ * to matter (at least `MISSING_FACT_SINGLE_ROW_MIN_MINOR`). Then it is one
+ * quiet `missing_fact` card, never a blocking alert.
  */
 export function planEmailNeedsYou(input: {
   settled: boolean;
@@ -545,14 +540,12 @@ export function planEmailNeedsYou(input: {
   hasPurchaserDecision: boolean;
   mailboxOwnerId: string | null;
   orderAmountMinor: bigint | null;
-  retiredByRule: boolean;
 }): EmailNeedsYouPlan {
   if (
     input.settled ||
     !input.askPurchaser ||
     input.hasPurchaserDecision ||
     input.mailboxOwnerId !== null ||
-    input.retiredByRule ||
     input.orderAmountMinor === null
   )
     return { kind: "none" };
@@ -614,26 +607,9 @@ async function mailboxMemberOwnerId(
   return owner?.kind === "member" ? row.ledgerPartyId : null;
 }
 
-/** An active email StandingRule that retires this mail as noise. */
-function emailNoiseRule(
-  rules: readonly StandingRuleRecord[],
-  row: typeof email.$inferSelect,
-  classification: MailboxClassification | null,
-): StandingRuleRecord | null {
-  const rule = matchEmailStandingRule(rules, {
-    senderDomain: distinctSenderDomain(senderAddress(row.sender) ?? ""),
-    subject: row.subject,
-    classification,
-  });
-  return rule?.outcome.domain === "email" && rule.outcome.action !== "classify"
-    ? rule
-    : null;
-}
-
 /**
  * `planEmailNeedsYou` with its evidence loaded: a member mailbox owner is the
- * inferred purchaser (a shared household mailbox names no one), and active
- * email StandingRules load only when a card would otherwise open.
+ * inferred purchaser (a shared household mailbox names no one).
  */
 async function resolveEmailNeedsYouPlan(
   db: Database,
@@ -642,25 +618,17 @@ async function resolveEmailNeedsYouPlan(
     settled: boolean;
     askPurchaser: boolean;
     hasPurchaserDecision: boolean;
-    classification: MailboxClassification | null;
     orderAmountMinor: bigint | null;
   },
 ): Promise<EmailNeedsYouPlan> {
   const asking =
     input.askPurchaser && !input.hasPurchaserDecision && !input.settled;
-  const planInput = {
+  return planEmailNeedsYou({
     ...input,
     mailboxOwnerId: asking
       ? await mailboxMemberOwnerId(repositoryQueries(db), row)
       : row.ledgerPartyId,
-    retiredByRule: false,
-  };
-  const plan = planEmailNeedsYou(planInput);
-  if (plan.kind === "none") return plan;
-  const rules = await loadActiveStandingRules(db, "email");
-  return emailNoiseRule(rules, row, input.classification)
-    ? planEmailNeedsYou({ ...planInput, retiredByRule: true })
-    : plan;
+  });
 }
 
 async function syncEmailNeedsYou(
@@ -1420,7 +1388,6 @@ async function reconcileEmailLocked(
       linked,
     askPurchaser: Boolean(options?.askPurchaser),
     hasPurchaserDecision,
-    classification: nextClassification,
     orderAmountMinor: emailOrderAmountMinor(
       purchaseRows.map((p) => p.statedTotal),
       observations,

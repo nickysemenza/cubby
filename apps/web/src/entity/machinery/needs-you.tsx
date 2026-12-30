@@ -23,7 +23,6 @@ import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
-import { Input } from "~/ui/primitives/input";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -65,8 +64,7 @@ function sharedActions(items: readonly NeedsYouQuestionWire[]) {
 /**
  * One Needs you cluster's open questions, oldest first. Each question answers
  * on its own card; visible questions on the current page can also be selected
- * and answered together with an action they all offer. A classification answer
- * can save the matching standing rule as a separate explicit choice.
+ * and answered together with an action they all offer.
  */
 export function ClusterRecords({
   cluster,
@@ -81,8 +79,6 @@ export function ClusterRecords({
     new Map(),
   );
   const [choice, setChoice] = useState("");
-  const [saveRule, setSaveRule] = useState(false);
-  const [ruleLabel, setRuleLabel] = useState("");
   const ids = useId();
   const decision = useNeedsYouDecision();
   const bulk = useNeedsYouClusterDecision();
@@ -97,8 +93,6 @@ export function ClusterRecords({
   const reset = () => {
     setSelected(new Map());
     setChoice("");
-    setSaveRule(false);
-    setRuleLabel("");
   };
   const isSelected = (item: NeedsYouQuestionWire) =>
     selected.has(item.id) && selected.get(item.id) === askedBy(item);
@@ -139,23 +133,13 @@ export function ClusterRecords({
   const selectable = items.filter(bulkable);
   const chosen = selectable.filter(isSelected);
   if (chosen.length < selected.size) {
-    // A question that closed or now asks something else needs a fresh choice,
-    // and so does a rule meant for the selection that included it.
+    // A question that closed or now asks something else needs a fresh choice.
     setSelected(new Map(chosen.map((item) => [item.id, askedBy(item)])));
-    setSaveRule(false);
   }
   const allOnPage =
     selectable.length > 0 && chosen.length === selectable.length;
   const options = sharedActions(chosen);
   const action = options.find((option) => option.id === choice);
-  const canSaveRule = action?.kind === "classify_kind";
-  // The server drafts the rule from the first question the answer applies to,
-  // and uses the AI's proposal only when the AI picked this same answer.
-  const suggestion = chosen[0]?.aiSuggestion;
-  const suggestedLabel =
-    suggestion && suggestion.actionId === action?.id
-      ? suggestion.proposedRule?.label
-      : undefined;
   return (
     <Stack gap="xs">
       {selectable.length ? (
@@ -171,8 +155,6 @@ export function ClusterRecords({
                 actionId: action.id,
                 questionIds: chosen.map((item) => item.id),
                 ...(domain ? { domain } : {}),
-                saveAsStandingRule: canSaveRule && saveRule,
-                ruleLabel,
               },
               {
                 onSuccess: () => {
@@ -198,7 +180,6 @@ export function ClusterRecords({
                       )
                     : new Map(),
                 );
-                setSaveRule(false);
                 if (!checked) {
                   setChoice("");
                 }
@@ -223,41 +204,12 @@ export function ClusterRecords({
                 value={action ? choice : ""}
                 onValueChange={(value) => {
                   setChoice(value ?? "");
-                  setSaveRule(false);
-                  setRuleLabel("");
                 }}
                 options={options.map((option) => ({
                   value: option.id,
                   label: labelFor(option),
                 }))}
               />
-              {canSaveRule ? (
-                <>
-                  <span className="flex items-center gap-1.5 text-xs">
-                    <Checkbox
-                      id={`${ids}-save-rule`}
-                      checked={saveRule}
-                      onCheckedChange={(checked) => setSaveRule(checked)}
-                    />
-                    <label htmlFor={`${ids}-save-rule`}>
-                      Save as standing rule
-                    </label>
-                  </span>
-                  {saveRule ? (
-                    <span className="flex items-center gap-1.5 text-xs">
-                      <label htmlFor={`${ids}-rule-label`}>Rule name</label>
-                      <Input
-                        id={`${ids}-rule-label`}
-                        className="h-7 w-56 max-sm:w-full"
-                        maxLength={200}
-                        placeholder={suggestedLabel ?? "Optional"}
-                        value={ruleLabel}
-                        onChange={(event) => setRuleLabel(event.target.value)}
-                      />
-                    </span>
-                  ) : null}
-                </>
-              ) : null}
               <Button
                 type="submit"
                 size="xs"
@@ -303,7 +255,6 @@ export function ClusterRecords({
                       else next.delete(item.id);
                       return next;
                     });
-                    setSaveRule(false);
                   }}
                 />
               ) : null}
