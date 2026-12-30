@@ -321,12 +321,12 @@ const SPECIMEN_SPECS = {
       undefined,
       { files: ["ui/data-ink/table/indexed-sections.tsx"] },
     ],
-    ["chart-card", "ChartCard, ChartSwatch and ChartInlineLegend"],
+    ["chart-card", "ChartCard, ChartRows, ChartSwatch and LineSwatch"],
     ["chart-kit", "Chart kit", { files: ["ui/data-ink/kit.tsx"] }],
     ["waffle-chart", "WaffleChart (10×10 unit grid)", { compact: true }],
     [
       "echarts",
-      "Apache ECharts canvas renderer",
+      "Apache ECharts and ChartSkeleton",
       {
         files: [
           "ui/data-ink/echarts.tsx",
@@ -339,7 +339,7 @@ const SPECIMEN_SPECS = {
     ],
     [
       "chart-comparisons",
-      "Waterfall and slope charts",
+      "Waterfall, slope charts and LiveReadout",
       {
         files: [
           "ui/data-ink/waterfall-chart.tsx",
@@ -470,7 +470,7 @@ const SPECIMEN_SPECS = {
     "document-viewer-list",
   ],
   forms: [
-    ["search-field", undefined, { compact: true }],
+    ["search-field", "SearchField and CountedSearch", { compact: true }],
     "picker",
     ["picker-visual", undefined, { compact: true }],
     ["number-input", undefined, { compact: true }],
@@ -489,8 +489,15 @@ const SPECIMEN_SPECS = {
   "entity-chrome": [
     [
       "entity-ref-link",
-      "EntityRefLink",
-      { sourceFiles: ["entity/components/entity-ref-link.tsx"] },
+      "Record links (EntityRefLink, SelectableEntityChip, ReportRefLink, GraphRecordLink)",
+      {
+        sourceFiles: [
+          "entity/components/entity-ref-link.tsx",
+          "entity/components/ref-link/leaf.tsx",
+          "entity/components/report-ref-link.tsx",
+          "entity/relationships/graph-record-content.tsx",
+        ],
+      },
     ],
     [
       "entity-cover",
@@ -499,25 +506,40 @@ const SPECIMEN_SPECS = {
     ],
     [
       "page-header-chrome",
-      "Page header chrome",
-      { sourceFiles: ["entity/page/entity-page-header.tsx"] },
+      "Page header chrome and RecordTitle",
+      {
+        sourceFiles: [
+          "entity/page/entity-page-header.tsx",
+          "entity/page/record-title.tsx",
+        ],
+      },
     ],
     [
       "entity-identity-marks",
-      "Identity marks (RecordMark, EntityPill, VendorMark, MemberAvatar)",
+      "Identity marks (EntityIdentityMark, RecordEmoji, EntityIcon, LocationIcon, …)",
       {
         sourceFiles: [
           "entity/components/record-mark.tsx",
           "entity/components/entity-pill.tsx",
           "entity/components/vendor-cell.tsx",
           "entity/components/member-avatar.tsx",
+          "entity/components/entity-identity-mark.tsx",
+          "entity/components/record-emoji.tsx",
+          "entity/entity-identity.tsx",
+          "entity/presentation/location-icons.tsx",
         ],
       },
     ],
     [
       "sidebar-nav",
-      "Sidebar sections",
-      { sourceFiles: ["entity/navigation/sidebar-nav.tsx"] },
+      "Sidebar sections, BadgeLink, BadgeCount and QuickActionsMenu",
+      {
+        sourceFiles: [
+          "entity/navigation/sidebar-nav.tsx",
+          "entity/navigation/badge-link.tsx",
+          "entity/navigation/quick-actions-menu.tsx",
+        ],
+      },
     ],
     [
       "list-totals-evidence",
@@ -546,18 +568,141 @@ const SPECIMEN_SPECS = {
     ],
     [
       "check-outcome",
-      "CheckOutcome",
-      { sourceFiles: ["entity/display/check-outcome.tsx"] },
+      "Data quality (DataQualityValue, QualityResult and CheckOutcome)",
+      {
+        sourceFiles: [
+          "entity/display/check-outcome.tsx",
+          "entity/display/data-quality-value.tsx",
+          "entity/entity-detail/record-quality.tsx",
+        ],
+      },
     ],
     [
       "ai-proposal-card",
-      "AiProposalCard, AiProvenance and AiTextDiff",
-      { sourceFiles: ["entity/suggestions/ai-proposal-card.tsx"] },
+      "AI proposals (AiProposalCard, FieldSuggestionHint, AiProvenance)",
+      {
+        sourceFiles: [
+          "entity/suggestions/ai-proposal-card.tsx",
+          "entity/suggestions/field-suggestion-hint.tsx",
+        ],
+      },
     ],
     [
       "needs-you-chrome",
-      "Needs you triage chrome",
-      { sourceFiles: ["entity/machinery/needs-you-parts.tsx"] },
+      "Needs you (NeedsYouCard, DuplicateCompareTable and triage chrome)",
+      {
+        sourceFiles: [
+          "entity/machinery/needs-you-parts.tsx",
+          "entity/machinery/needs-you-card.tsx",
+          "entity/machinery/duplicate-compare-table.tsx",
+        ],
+      },
+    ],
+    [
+      "entity-action-verbs",
+      "Action verbs, bulk bar and work actions",
+      {
+        sourceFiles: [
+          "entity/actions/action-verb-ui.tsx",
+          "entity/hooks/use-list-bulk-actions.tsx",
+          "entity/work-queue/work-actions.tsx",
+        ],
+      },
+    ],
+    [
+      "product-facts-nutrition",
+      "Product cost, identifiers, nutrition and USDA marks",
+      {
+        sourceFiles: [
+          "entity/display/product-cost-value.tsx",
+          "entity/components/product-gtin.tsx",
+          "entity/components/product-external-ids.tsx",
+          "entity/presentation/nutrients-summary.tsx",
+          "lib/usda-data-type.tsx",
+        ],
+      },
+    ],
+    [
+      "record-metadata-pills",
+      "Tags, project sites, recipe sources and order scope",
+      {
+        sourceFiles: [
+          "entity/components/tag-pills.tsx",
+          "entity/components/project-sites.tsx",
+          "entity/presentation/recipe-source.tsx",
+          "entity/components/order-scope-picker.tsx",
+        ],
+      },
+    ],
+    [
+      "entity-prose-search",
+      "Markdown, shortcode prose and search snippets",
+      {
+        sourceFiles: [
+          "entity/prose/markdown.tsx",
+          "entity/prose/shortcode-prose.tsx",
+          "entity/presentation/search-utils.tsx",
+          "entity/presentation/search-facts.tsx",
+        ],
+      },
+    ],
+    [
+      "entity-field-provenance",
+      "Field provenance, value source, inheritance and applicability",
+      {
+        sourceFiles: [
+          "entity/fields/field-provenance.tsx",
+          "entity/fields/explanation/value-source.tsx",
+          "entity/fields/field-resolution.tsx",
+          "entity/fields/field-applicability.tsx",
+          "entity/display/resolved-list-value.tsx",
+        ],
+      },
+    ],
+    [
+      "field-explanation-evidence",
+      "Field explanations and resolution evidence",
+      {
+        sourceFiles: [
+          "entity/fields/explanation/explanation-primitives.tsx",
+          "entity/fields/explanation/decision-chain.tsx",
+          "entity/fields/explanation/resolution-evidence.tsx",
+        ],
+      },
+    ],
+    [
+      "entity-reports-events",
+      "Report blocks, report times and event sources",
+      {
+        sourceFiles: [
+          "entity/entity-detail/report-slot.tsx",
+          "entity/entity-detail/records-ledger.tsx",
+          "entity/components/event-sources.tsx",
+        ],
+      },
+    ],
+    [
+      "entity-editing-controls",
+      "Entity editing controls (OptionSelectField and StructuredValueFieldCore)",
+      {
+        sourceFiles: [
+          "entity/editing/option-select-field.tsx",
+          "entity/editing/structured-value-field-core.tsx",
+        ],
+      },
+    ],
+    [
+      "entity-media-previews-pending",
+      "Photo grid, record previews and route pending states",
+      {
+        sourceFiles: [
+          "entity/entity-media/photo-grid.tsx",
+          "entity/preview/linked-record-context.tsx",
+          "entity/preview/preview-query.tsx",
+          "entity/navigation/route-pending.tsx",
+        ],
+        note: "DetailPagePending renders its generic specification plate here; its record-identity header activates during a live detail route transition.",
+      },
     ],
   ],
   "domain-widgets": [
