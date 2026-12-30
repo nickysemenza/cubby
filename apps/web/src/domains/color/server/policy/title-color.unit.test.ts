@@ -39,6 +39,11 @@ describe("statesColorInName", () => {
     expect(statesColorInName({ feature: "apparel", path: [] })).toBe(true);
     expect(statesColorInName(under("3D printing", "Filament"))).toBe(true);
     expect(statesColorInName(under("Interior paint"))).toBe(true);
+    // The categories above do not decide.
+    expect(statesColorInName(under("Supplies", "Paint & finishes"))).toBe(true);
+    expect(statesColorInName(under("Tools", "3D printing supplies"))).toBe(
+      true,
+    );
     expect(statesColorInName(under("Paint", "Paint brushes"))).toBe(false);
     expect(statesColorInName(under("Cookware"))).toBe(false);
     expect(statesColorInName(null)).toBe(false);

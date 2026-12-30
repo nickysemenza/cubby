@@ -2,7 +2,8 @@ import { withoutFinish } from "./finish";
 
 /**
  * Only these say their color in their name: clothing by category feature,
- * filament and paint by category name. A paint brush is not paint.
+ * filament and paint by the name of their own category. A paint brush is not
+ * paint. The categories above it say nothing: paint can sit under Supplies.
  */
 export function statesColorInName(
   category: {
@@ -12,13 +13,11 @@ export function statesColorInName(
 ): boolean {
   if (!category) return false;
   if (category.feature === "apparel") return true;
-  const names = category.path.map(({ name }) => name);
+  const own = category.path.at(-1)?.name ?? "";
   return (
-    names.some((name) => /\b(?:filaments?|paints?)\b/iu.test(name)) &&
-    !names.some((name) =>
-      /\b(?:brush(?:es)?|rollers?|tools?|trays?|tapes?|thinners?|removers?|strippers?|sprayers?|dryers?|storage|supplies|accessor(?:y|ies))\b/iu.test(
-        name,
-      ),
+    /\b(?:filaments?|paints?|3d[ -]printing)\b/iu.test(own) &&
+    !/\b(?:brush(?:es)?|rollers?|tools?|trays?|tapes?|thinners?|removers?|strippers?|sprayers?|dryers?|storage|printers?|accessor(?:y|ies))\b/iu.test(
+      own,
     )
   );
 }
