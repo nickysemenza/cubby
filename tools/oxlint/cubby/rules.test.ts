@@ -406,6 +406,8 @@ test("ui and clipboard rules reject unmigrated patterns", () => {
     assert.deepEqual(byCode.get("cubby(prefer-size-utility)"), [12]);
     assert.deepEqual(byCode.get("cubby(no-inline-rgba-shadow)"), [12]);
     assert.deepEqual(byCode.get("cubby(no-hardcoded-color-class)"), [12]);
+    assert.deepEqual(byCode.get("cubby(no-arbitrary-spacing)"), [12]);
+    assert.deepEqual(byCode.get("cubby(no-arbitrary-text-size)"), [12]);
     assert.deepEqual(byCode.get("react(forbid-elements)"), [13]);
   } finally {
     rmSync(directory, { recursive: true, force: true });

@@ -1,4 +1,7 @@
-import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import {
+  parseShortcodeFor,
+  type LedgerPartyId,
+} from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
@@ -507,6 +510,79 @@ it("combines completed receipts and current in-progress window counts for legacy
           },
         },
       },
+    });
+  });
+});
+
+it("creates a Shop backfill Run owned by the target member when started cross-member", async () => {
+  const { db, betaUid, alphaParty, betaParty } = await createMemberPair(
+    "synthetic-shop-cross-sync",
+  );
+  const alphaRpc = stub("alpha@example.test", 0, 0, 0);
+  const betaRpc = stub("beta@example.test", 0, 0, 0);
+  const env = fromPartial<Env>({
+    EXTERNAL_ACCOUNT: {
+      getByName: (name: string) =>
+        name === externalAccountName("shop", alphaParty.id)
+          ? alphaRpc
+          : betaRpc,
+    },
+  });
+
+  await withCfEnv(env, async () => {
+    const betaShortcode = parseShortcodeFor("ledgerParty", betaParty.shortcode);
+    const alphaReq = {
+      data: { mode: "backfill" as const, member: betaShortcode },
+      request: {
+        principal: systemPrincipal(
+          requireActor(
+            createTestRequestContext(ctx.db, {
+              auth: { userId: ctx.actor.userId },
+            }),
+          ),
+        ),
+        headers: new Headers(),
+        signal: new AbortController().signal,
+      },
+    };
+
+    const started = await shopHandlers.operations.syncNow(alphaReq);
+    expect(started.ok).toBe(true);
+    if (!started.ok) throw new Error("expected ok");
+
+    const [createdRun] = await db
+      .select({
+        shortcode: runTable.shortcode,
+        ledgerPartyId: runTable.ledgerPartyId,
+        actorUserId: runTable.actorUserId,
+        purpose: runTable.purpose,
+      })
+      .from(runTable)
+      .where(eq(runTable.shortcode, started.data.run));
+
+    expect(createdRun).toMatchObject({
+      shortcode: started.data.run,
+      ledgerPartyId: betaParty.id,
+      actorUserId: betaUid,
+      purpose: "shop_sync",
+    });
+
+    // Alpha's Shop status must NOT show Beta's backfill; Beta's MUST show it.
+    const alphaStatus = await shopHandlers.operations.status({
+      ...alphaReq,
+      data: undefined,
+    });
+    const betaStatus = await shopHandlers.operations.status({
+      ...alphaReq,
+      data: { member: betaShortcode },
+    });
+    expect(alphaStatus).toMatchObject({
+      ok: true,
+      data: { syncHealth: { backfill: null } },
+    });
+    expect(betaStatus).toMatchObject({
+      ok: true,
+      data: { syncHealth: { backfill: { run: started.data.run } } },
     });
   });
 });

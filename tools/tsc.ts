@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { joinMachineQueue } from "./lib/machine-queue.ts";
+import { joinCheckQueue } from "./lib/machine-queue.ts";
 
 const vitePlusRequire = createRequire(
   import.meta.resolve("vite-plus/package.json"),
@@ -180,7 +180,7 @@ if (process.argv[1] === typeChecker) {
   // parallel worktrees and CI runners (measured -23% CPU, -538 MB RSS).
   const checkers = 1;
   // Listing files checks nothing.
-  if (!args.includes("--listFilesOnly")) joinMachineQueue("checks");
+  if (!args.includes("--listFilesOnly")) joinCheckQueue();
   const result = spawnSync(
     process.execPath,
     // Build mode must remain the first argument.

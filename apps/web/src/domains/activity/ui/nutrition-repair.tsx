@@ -85,7 +85,7 @@ function HighlightedTitleSnippet({
   return (
     <span>
       “<ShortcodeProse>{parts.before}</ShortcodeProse>
-      <mark className="rounded bg-warning-surface px-1 py-0.25 font-mono text-[11px] font-semibold text-warning-ink">
+      <mark className="rounded-chip bg-warning-surface px-1 py-0.5 font-mono text-2xs font-semibold text-warning-ink">
         {parts.match}
       </mark>
       <ShortcodeProse>{parts.after}</ShortcodeProse>”

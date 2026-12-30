@@ -84,7 +84,7 @@ function CodeBlockContent({ className, ...props }: ComponentProps<"pre">) {
       data-slot="code-block-content"
       dir="ltr"
       className={cn(
-        "max-h-80 min-w-0 overflow-auto px-2 py-1.5 font-mono text-xs/4 wrap-break-word whitespace-pre-wrap",
+        "max-h-80 min-w-0 overflow-auto px-2 py-1 font-mono text-xs/4 wrap-break-word whitespace-pre-wrap",
         className,
       )}
       {...props}

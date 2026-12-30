@@ -841,6 +841,43 @@ const CLASS_TEXT_RULES: Record<
         ([, size = "", unit]) => Number(size) * (unit === "rem" ? 16 : 1) < 11,
       ),
   },
+  /** Arbitrary numeric font-size utilities (`text-[13px]`, `text-[0.9375rem]`). */
+  "no-arbitrary-text-size": {
+    description:
+      "Use semantic type-scale tokens instead of arbitrary font-size utilities.",
+    message:
+      "Use a semantic type token (text-2xs, text-xs, text-sm, text-base, text-lg, text-xl, text-2xl, text-hero) instead of an arbitrary text-[…] size.",
+    match: (text) =>
+      /(?:^|\s)(?:[a-z0-9[\]-]+:)*text-\[\d*\.?\d+(?:px|rem|em)\]/u.test(text),
+  },
+  /** Arbitrary pixel/rem spacing utilities (`gap-[3px]`, `px-[7px]`). */
+  "no-arbitrary-spacing": {
+    description:
+      "Use the 4/8pt spacing scale instead of arbitrary pixel/rem spacing utilities.",
+    message:
+      "Use the strict 4/8pt spacing scale (0, 0.5, 1, 2, 3, 4, 6, 8, 12) instead of arbitrary spacing utilities like gap-[3px] or px-[7px].",
+    match: (text) =>
+      /(?:^|\s)(?:[a-z0-9[\]-]+:)*-?(?:p|px|py|pt|pr|pb|pl|ps|pe|m|mx|my|mt|mr|mb|ml|ms|me|gap|gap-x|gap-y|space-x|space-y)-\[\d*\.?\d+(?:px|rem|em)\]/u.test(
+        text,
+      ),
+  },
+  /** Strict 4/8pt spacing scale (`0, 0.5, 1, 2, 3, 4, 6, 8, 12` => 0/2/4/8/12/16/24/32/48px). */
+  "strict-spacing-scale": {
+    description:
+      "Enforce the strict 4/8pt spacing scale (4/8/12/16/24/32/48px, plus 0 and 2px hairline micro-gaps).",
+    message:
+      "Spacing must use the strict 4/8pt scale: 0, 0.5 (2px micro-gap), 1 (4px), 2 (8px), 3 (12px), 4 (16px), 6 (24px), 8 (32px), or 12 (48px).",
+    match: (text) => {
+      const allowed = new Set(["0", "0.5", "1", "2", "3", "4", "6", "8", "12"]);
+      for (const match of text.matchAll(
+        /(?:^|\s)(?:[a-z0-9[\]-]+:)*-?(?:p|px|py|pt|pr|pb|pl|ps|pe|m|mx|my|mt|mr|mb|ml|ms|me|gap|gap-x|gap-y|space-x|space-y)-(\d+(?:\.\d+)?)(?=$|\s)/gu,
+      )) {
+        const step = match[1];
+        if (step && !allowed.has(step)) return true;
+      }
+      return false;
+    },
+  },
   /** Undefined `money` CSS class outside PageHeader's `[&_.money]` selector. */
   "no-undefined-money-class": {
     description:

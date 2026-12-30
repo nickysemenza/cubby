@@ -421,14 +421,14 @@ export function GoogleCalendarPicker({
                       {source.name}
                     </span>
                     {source.primary && (
-                      <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
+                      <span className="shrink-0 rounded-chip bg-muted px-2 py-0.5 text-2xs font-normal text-muted-foreground">
                         Primary
                       </span>
                     )}
                     {importedElsewhere && (
                       <span
                         className={cn(
-                          "shrink-0 text-[11px] font-normal",
+                          "shrink-0 text-2xs font-normal",
                           source.enabled
                             ? "text-warning-ink"
                             : "rounded-sm bg-muted px-1.5 py-0.5 text-muted-foreground",
@@ -445,12 +445,12 @@ export function GoogleCalendarPicker({
                       </span>
                     )}
                     {source.isCubbySubscription && (
-                      <span className="shrink-0 text-[11px] font-normal text-warning-ink">
+                      <span className="shrink-0 text-2xs font-normal text-warning-ink">
                         Cubby feed
                       </span>
                     )}
                     {source.unavailableAt && (
-                      <span className="shrink-0 text-[11px] font-normal text-muted-foreground">
+                      <span className="shrink-0 text-2xs font-normal text-muted-foreground">
                         Unavailable
                       </span>
                     )}

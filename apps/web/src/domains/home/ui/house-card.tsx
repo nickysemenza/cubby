@@ -130,7 +130,7 @@ function TodayAttentionContent() {
       ) : rows === undefined ? (
         <HomeRowsLoading label="Loading next tasks" />
       ) : rows.length === 0 ? (
-        <EmptyState size="inline" className="py-1.5">
+        <EmptyState size="inline" className="py-1">
           Nothing ready right now. Open work is blocked or set aside.
         </EmptyState>
       ) : (
@@ -138,7 +138,7 @@ function TodayAttentionContent() {
           {rows.map((item) => (
             <li
               key={item.id ?? item.title}
-              className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 border-b border-hairline-soft py-1.5 text-sm last:border-b-0"
+              className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 border-b border-hairline-soft py-1 text-sm last:border-b-0"
             >
               <div className="min-w-0 space-y-0.5 overflow-hidden">
                 <DenseCellContext.Provider value={UNLINKED_DENSE_CELL}>
@@ -181,7 +181,7 @@ function TodayAttentionContent() {
         </HomeList>
       )}
       {secondary ? (
-        <p className="border-t border-hairline-soft pt-1.5 text-xs text-muted-foreground">
+        <p className="border-t border-hairline-soft pt-1 text-xs text-muted-foreground">
           {secondary}
         </p>
       ) : null}

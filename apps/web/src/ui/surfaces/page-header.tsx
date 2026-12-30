@@ -60,7 +60,7 @@ export function PageHeader({
 }: PageHeaderProps) {
   const factLine = facts?.length ? <FactLine facts={facts} /> : null;
   const actionGroup = actions != null && (
-    <div className="flex max-w-full flex-wrap items-center gap-1.5 print:hidden">
+    <div className="flex max-w-full flex-wrap items-center gap-1 print:hidden">
       {actions}
     </div>
   );
@@ -76,7 +76,7 @@ export function PageHeader({
         className={cn("min-w-0", className)}
       >
         {breadcrumb != null && (
-          <div className="mb-1 min-w-0 text-xs/4.5 wrap-anywhere text-muted-foreground">
+          <div className="mb-1 min-w-0 text-xs/4 wrap-anywhere text-muted-foreground">
             {breadcrumb}
           </div>
         )}
@@ -93,7 +93,7 @@ export function PageHeader({
             </div>
           )}
           {tools != null && (
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 max-md:basis-full md:min-w-64 max-md:[&:has([data-workbench-utilities]:empty):not(:has([data-workbench-controls]:not(:empty)))]:hidden">
+            <div className="flex min-w-0 flex-1 items-center gap-1 max-md:basis-full md:min-w-64 max-md:[&:has([data-workbench-utilities]:empty):not(:has([data-workbench-controls]:not(:empty)))]:hidden">
               {tools}
             </div>
           )}
@@ -120,7 +120,7 @@ export function PageHeader({
         )}
         {/* Identity has a minimum basis so actions wrap before the title. */}
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <div className="flex min-w-0 flex-[1_1_20rem] items-start gap-2.5">
+          <div className="flex min-w-0 flex-[1_1_20rem] items-start gap-2">
             {media != null && <div className="shrink-0">{media}</div>}
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
               {heading}
@@ -135,7 +135,7 @@ export function PageHeader({
         </div>
         {factLine && <div className="mt-0.5">{factLine}</div>}
         {description != null && (
-          <p className="min-w-0 text-sm/4.5 wrap-anywhere text-muted-foreground">
+          <p className="min-w-0 text-sm/5 wrap-anywhere text-muted-foreground">
             {description}
           </p>
         )}
@@ -147,7 +147,7 @@ export function PageHeader({
 
 function FactLine({ facts }: { facts: readonly ReactNode[] }) {
   return (
-    <p className="flex min-w-0 flex-wrap items-center text-xs/4.5 text-muted-foreground [&_.money]:font-mono [&_strong]:font-semibold [&_strong]:text-foreground">
+    <p className="flex min-w-0 flex-wrap items-center text-xs/4 text-muted-foreground [&_.money]:font-mono [&_strong]:font-semibold [&_strong]:text-foreground">
       {facts.map((fact, index) => (
         // Facts are positional; the caller's order is their identity.
         // eslint-disable-next-line react/no-array-index-key

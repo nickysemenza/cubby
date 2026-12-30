@@ -34,7 +34,7 @@ function TraceLine({
       data-status={status}
       data-highlighted={highlighted ? "true" : undefined}
       className={cn(
-        "flex w-fit max-w-full min-w-0 items-center gap-1.5 rounded-chip px-1 py-0.5 font-sans text-sm/5 text-muted-foreground transition-colors data-[highlighted=true]:bg-row-selected data-[highlighted=true]:text-foreground data-[status=error]:text-destructive data-[status=pending]:opacity-60",
+        "flex w-fit max-w-full min-w-0 items-center gap-1 rounded-chip px-1 py-0.5 font-sans text-sm/5 text-muted-foreground transition-colors data-[highlighted=true]:bg-row-selected data-[highlighted=true]:text-foreground data-[status=error]:text-destructive data-[status=pending]:opacity-60",
         className,
       )}
       {...props}
@@ -125,7 +125,7 @@ function TraceCollapsibleContent({
     <DisclosureBody className="min-w-0">
       <div
         className={cn(
-          "mt-1 mb-1.5 ml-1.5 grid min-w-0 gap-1.5 border-l border-border pl-3 wrap-break-word",
+          "mt-1 mb-1 ml-1 grid min-w-0 gap-1 border-l border-border pl-3 wrap-break-word",
           className,
         )}
       >

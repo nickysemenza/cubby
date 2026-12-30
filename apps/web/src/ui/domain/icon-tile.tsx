@@ -16,8 +16,8 @@ const iconTileVariants = cva(
       size: {
         // Calibrated to the real tile sizes pages use (h-5 / h-7 / h-8 / h-10) so a
         // tile sits flush with sibling nav rows and h-8 image thumbnails.
-        xs: "size-5 rounded-[5px] [&>svg]:size-3",
-        sm: "size-7 [&>svg]:size-3.5",
+        xs: "size-5 rounded-chip [&>svg]:size-3",
+        sm: "size-7 [&>svg]:size-4",
         md: "size-8 [&>svg]:size-4",
         lg: "size-10 [&>svg]:size-5",
       },

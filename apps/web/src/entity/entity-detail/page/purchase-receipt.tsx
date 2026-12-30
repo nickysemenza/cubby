@@ -158,7 +158,7 @@ function ProductGaps({ gaps }: { gaps: readonly DataQualityGap[] }) {
       }
       className="col-span-2 w-fit max-w-full rounded-sm bg-well px-2"
     >
-      <ul className="list-disc space-y-0.5 ps-5 pb-2 text-xs text-muted-foreground">
+      <ul className="list-disc space-y-0.5 ps-4 pb-2 text-xs text-muted-foreground">
         {gaps.map((gap) => (
           <li key={gap.check}>{gap.message}</li>
         ))}

@@ -592,7 +592,7 @@ function CalendarDayEntry({
             <span
               title={item.title}
               className={cn(
-                "min-w-0 flex-1 truncate text-[13px] leading-4 font-medium text-foreground-strong",
+                "min-w-0 flex-1 truncate text-sm leading-4 font-medium text-foreground-strong",
                 item.kind === "task" &&
                   item.status === "done" &&
                   "text-muted-foreground line-through decoration-hairline-strong",

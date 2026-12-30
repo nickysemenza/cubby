@@ -70,10 +70,10 @@ export function DetailPagePending() {
     <PageWrapper layout="full">
       <div data-record-page>
         <div className="record-workspace">
-          <header className="record-title flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2 pt-7">
+          <header className="record-title flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2 pt-6">
             {hint?.image && <MediaCover images={[hint.image]} size={56} />}
             <div className="min-w-0 flex-1 basis-64 space-y-1">
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                 <RecordTitle>{title}</RecordTitle>
                 {id !== title && (
                   <span className="flex min-h-11 items-center rounded-full bg-muted px-2 font-mono text-xs text-muted-foreground md:min-h-(--pill-height)">

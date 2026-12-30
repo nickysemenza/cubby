@@ -254,13 +254,13 @@ function WorkspaceSidebar({
           to="/"
           aria-label="Cubby home"
           className={cn(
-            "flex min-w-0 items-center gap-1.5",
+            "flex min-w-0 items-center gap-1",
             expanded && "lg:pl-1",
           )}
         >
-          <img src={LOGO_SRC} alt="" className="size-[21px] shrink-0" />
+          <img src={LOGO_SRC} alt="" className="size-5 shrink-0" />
           {expanded && (
-            <span className="hidden truncate font-heading text-base font-[650] tracking-[-0.025em] text-foreground-strong lg:block">
+            <span className="hidden truncate font-heading text-base font-semibold tracking-[-0.02em] text-foreground-strong lg:block">
               Cubby
             </span>
           )}
@@ -275,7 +275,7 @@ function WorkspaceSidebar({
       </div>
       <div
         className={cn(
-          "flex shrink-0 flex-col items-center gap-[3px] px-[7px] pt-1.5 pb-2",
+          "flex shrink-0 flex-col items-center gap-0.5 px-1 pt-1 pb-2",
           expanded && "lg:flex-row lg:items-stretch",
         )}
       >
@@ -287,9 +287,9 @@ function WorkspaceSidebar({
           onFocus={preloadCommandMenu}
           onTouchStart={preloadCommandMenu}
           className={cn(
-            "size-7 gap-[5px] rounded-[7px] border-border bg-card p-0 text-muted-foreground",
+            "size-7 gap-1 rounded-control border-border bg-card p-0 text-muted-foreground",
             expanded &&
-              "lg:h-7 lg:w-auto lg:flex-1 lg:justify-start lg:px-1.5 lg:text-[13px]",
+              "lg:h-7 lg:w-auto lg:flex-1 lg:justify-start lg:px-1 lg:text-sm",
           )}
           aria-label="Search"
           aria-keyshortcuts="Meta+K Control+K"
@@ -299,7 +299,7 @@ function WorkspaceSidebar({
           {expanded && (
             <span className="hidden lg:contents">
               Search
-              <Kbd className="ml-auto bg-well px-0.5 font-mono text-[11px]">
+              <Kbd className="ml-auto bg-well px-0.5 font-mono text-2xs">
                 ⌘K
               </Kbd>
             </span>
@@ -313,7 +313,7 @@ function WorkspaceSidebar({
         // `relative`: the nav's sr-only counts are absolutely positioned; without
         // a positioned scroller they escape its clip and stretch the document
         // past the shell, so scrolling a button into view drags the shell up.
-        className="relative min-h-0 flex-1 [scrollbar-width:thin] overflow-y-auto overscroll-contain px-[7px]"
+        className="relative min-h-0 flex-1 [scrollbar-width:thin] overflow-y-auto overscroll-contain px-1"
         aria-label="Cubby"
       >
         <div className={cn(expanded && "lg:hidden")}>
@@ -327,7 +327,7 @@ function WorkspaceSidebar({
       </nav>
       {/* Background work is pinned under the scrolling links as one quiet
           line, so it is never scrolled out of view; idle, it is absent. */}
-      <div className="shrink-0 px-[7px]">
+      <div className="shrink-0 px-1">
         <div className={cn("flex", expanded && "lg:hidden")}>
           <ShellWorkStatus variant="rail" />
         </div>
@@ -340,7 +340,7 @@ function WorkspaceSidebar({
       <div
         ref={accountRowRef}
         className={cn(
-          "mx-[7px] flex shrink-0 flex-col items-center gap-px border-t border-border pt-[3px] pb-1",
+          "mx-1 flex shrink-0 flex-col items-center gap-0.5 border-t border-border py-1",
           expanded && "lg:min-h-9 lg:flex-row lg:justify-between",
         )}
       >

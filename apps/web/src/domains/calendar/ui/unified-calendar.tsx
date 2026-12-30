@@ -1111,7 +1111,7 @@ function CalendarToolbar({
         <div className="flex min-w-0 items-baseline gap-x-3 gap-y-0.5 max-md:basis-full max-md:flex-wrap">
           <h2
             data-slot="calendar-period-title"
-            className="font-heading text-[15px] leading-6 font-semibold tracking-tight text-foreground-strong tabular-nums"
+            className="font-heading text-base leading-6 font-semibold tracking-tight text-foreground-strong tabular-nums"
           >
             {periodTitle}
           </h2>
@@ -2004,7 +2004,7 @@ function WeekGutter({
     formatCurrency(amount, 2, { fixedCents: true });
   return (
     <div className="flex min-w-0 flex-col text-2xs leading-4 text-muted-foreground">
-      <span className="truncate text-[11px] leading-4 font-semibold text-foreground-strong">
+      <span className="truncate text-2xs leading-4 font-semibold text-foreground-strong">
         {label}
       </span>
       <dl className="flex min-w-0 flex-col">

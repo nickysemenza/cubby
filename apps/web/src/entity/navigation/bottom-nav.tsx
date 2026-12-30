@@ -58,9 +58,7 @@ function BottomNavItem({
         />
       </span>
       <span className="text-2xs font-medium">{item.label}</span>
-      {badge && (
-        <span className="absolute top-0.5 left-1/2 ml-1.5">{badge}</span>
-      )}
+      {badge && <span className="absolute top-0.5 left-1/2 ml-1">{badge}</span>}
     </Link>
   );
 }
