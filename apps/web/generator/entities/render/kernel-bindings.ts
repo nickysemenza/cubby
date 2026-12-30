@@ -1,12 +1,7 @@
 import { isServerModule } from "#web/tooling/web-paths.ts";
 import type { EdgeDefinition } from "@cubby/schemas/entity-definitions/edges";
 import { renderEdgePolicyChecks } from "../edges.ts";
-import {
-  generatedHeader,
-  rawSource,
-  tsModule,
-  tsReference,
-} from "../../artifacts.ts";
+import { generatedHeader, rawSource } from "../../artifacts.ts";
 import { EntityDeclarationError } from "../declarations.ts";
 import type {
   CompiledEntity,
@@ -132,6 +127,10 @@ export const renderKernelBindingsArtifacts = (
       : "";
     return `${JSON.stringify(key)}: {titleSql: ${JSON.stringify(titleSql)}, load: ${lazyImport(requireRepositoryPort(entity))}${reports}}`;
   });
+  const timelineLoaders = timelineEntities.map(
+    ({ key, ports }) =>
+      `${JSON.stringify(key)}: ${lazyImport(ports.timeline!)}`,
+  );
   const keywords = Object.fromEntries(
     entities
       .filter((entity) => entity.searchKeywords.length)
@@ -163,71 +162,12 @@ export const renderKernelBindingsArtifacts = (
       relativePath: "apps/web/src/server/generated/entity-loaders.gen.ts",
       source: rawSource(
         generatedHeader +
-          'import type { EntityRepositoryLoaders } from "~/server/entity-kernel/plugin-types";\n' +
-          `export const repositoryLoaders: EntityRepositoryLoaders = {\n${loaders.join(",\n")}\n};\n`,
+          'import type { EntityRepositoryLoaders, EntityTimelineLoaders } from "~/server/entity-kernel/plugin-types";\n' +
+          `export const repositoryLoaders: EntityRepositoryLoaders = {\n${loaders.join(",\n")}\n};\n` +
+          `export const timelineLoaders: EntityTimelineLoaders = {\n${timelineLoaders.join(",\n")}\n};\n`,
       ),
     },
     portChecks(false),
     portChecks(true),
-    {
-      relativePath:
-        "apps/web/src/server/generated/entity-kernel-runtime.gen.ts",
-      source: tsModule({
-        imports: [
-          {
-            from: "~/server/entity-kernel/entity-operations",
-            names: ["defineEntityOperationMap"],
-          },
-          {
-            from: "~/server/entity-kernel/entity-operations",
-            typeOnly: true,
-            names: [
-              "CorrelatedEntityKernelBindings",
-              "EntityTimelineBindingMap",
-            ],
-          },
-          ...kernelEntities.map((entity) => {
-            const adapter = requireRepositoryPort(entity);
-            return {
-              from: adapter.module,
-              names: [adapter.export],
-            };
-          }),
-          ...timelineEntities.map(({ ports }) => ({
-            from: ports.timeline!.module,
-            names: [ports.timeline!.export],
-          })),
-        ],
-        consts: [
-          {
-            name: "ENTITY_KERNEL_BINDINGS",
-            value: Object.fromEntries(
-              kernelEntities.map((entity) => [
-                entity.key,
-                tsReference(requireRepositoryPort(entity).export),
-              ]),
-            ),
-            satisfies: "CorrelatedEntityKernelBindings",
-          },
-          {
-            name: "ENTITY_TIMELINE_BINDINGS",
-            value: Object.fromEntries(
-              timelineEntities.map(({ key, ports }) => [
-                key,
-                tsReference(ports.timeline!.export),
-              ]),
-            ),
-            satisfies: "EntityTimelineBindingMap",
-          },
-        ],
-        bindings: [
-          {
-            name: "ENTITY_KERNEL_OPERATIONS",
-            factory: "defineEntityOperationMap",
-            args: [tsReference("ENTITY_KERNEL_BINDINGS")],
-          },
-        ],
-      }),
-    },
   ];
 };

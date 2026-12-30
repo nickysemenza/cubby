@@ -518,286 +518,80 @@ export const renderEntitySchemaArtifacts = (
     },
     {
       relativePath: "apps/web/src/server/generated/entity-bindings.gen.ts",
-      source: tsModule({
-        imports: [
-          {
-            from: "~/entity/model/binding-contracts",
-            names: [
-              "buildBulkUpdateCommandFactory",
-              "buildCreateCommandSchema",
-              "buildEntityCrudBindings",
-              "buildGetResultSchema",
-              "buildListResultSchema",
-              "buildMergeResultSchema",
-              "buildMutationResultSchema",
-              "buildUpdateCommandSchema",
-            ],
-          },
-          {
-            from: "~/entity/model/binding-contracts",
-            typeOnly: true,
-            names: ["EntitySchemaBindingKey", "ExactType"],
-          },
-          ...schemaEntitySpecs.map(({ key }) => ({
-            from: `~/entity/generated/entity-schema-bindings.${key}.gen`,
-            names: [`${key}SchemaBindings`, `${key}RepositoryReadSchema`],
-          })),
-        ],
-        consts: [
-          {
-            name: "ENTITY_SCHEMA_BINDINGS",
-            value: Object.fromEntries(
-              schemaEntitySpecs.map(({ key }) => [
-                key,
-                tsReference(`${key}SchemaBindings`),
-              ]),
-            ),
-          },
-          {
-            name: "ENTITY_REPOSITORY_READ_SCHEMAS",
-            value: Object.fromEntries(
-              schemaEntitySpecs.map(({ key }) => [
-                key,
-                tsReference(`${key}RepositoryReadSchema`),
-              ]),
-            ),
-          },
-          {
-            name: "shortcodeEntities",
-            exported: false,
-            value: entities
-              .filter((entity) => entity.shortcode !== null)
-              .map(({ key }) => key),
-          },
-          {
-            name: "createEntities",
-            exported: false,
-            value: writeActionEntities("create"),
-          },
-          {
-            name: "updateEntities",
-            exported: false,
-            value: writeActionEntities("update"),
-          },
-          {
-            name: "mcpCreateEntities",
-            exported: false,
-            value: writeActionEntities("create", true),
-          },
-          {
-            name: "mcpUpdateEntities",
-            exported: false,
-            value: writeActionEntities("update", true),
-          },
-          {
-            name: "bulkUpdateEntities",
-            exported: false,
-            value: bulkUpdateEntities,
-          },
-          {
-            name: "mcpBulkUpdateEntities",
-            exported: false,
-            value: mcpBulkUpdateEntities,
-          },
-          {
-            name: "createResultSpec",
-            exported: false,
-            value: {
-              action: "create",
-              entities: writeActionEntities("create"),
-            },
-          },
-          {
-            name: "updateResultSpec",
-            exported: false,
-            value: {
-              action: "update",
-              entities: writeActionEntities("update"),
-            },
-          },
-          {
-            name: "getResultSpec",
-            exported: false,
-            value: {
-              projection: "detail",
-              entities: queryActionEntities("get"),
-            },
-          },
-          {
-            name: "listResultSpec",
-            exported: false,
-            value: {
-              projection: "list",
-              entities: queryActionEntities("list"),
-              treeEntities,
-            },
-          },
-          {
-            name: "mergeResultSpec",
-            exported: false,
-            value: { projection: "output", entities: mergeActionEntities() },
-          },
-          {
-            name: "mcpGetResultSpec",
-            exported: false,
-            value: {
-              projection: "mcpDetail",
-              entities: queryActionEntities("get", true),
-            },
-          },
-          {
-            name: "mcpListResultSpec",
-            exported: false,
-            value: {
-              projection: "mcpList",
-              entities: queryActionEntities("list", true),
-              treeEntities,
-            },
-          },
-          {
-            name: "mcpCreateResultSpec",
-            exported: false,
-            value: {
-              action: "create",
-              entities: writeActionEntities("create", true),
-            },
-          },
-          {
-            name: "mcpUpdateResultSpec",
-            exported: false,
-            value: {
-              action: "update",
-              entities: writeActionEntities("update", true),
-            },
-          },
-          {
-            name: "mcpMergeResultSpec",
-            exported: false,
-            value: {
-              projection: "mcpOutput",
-              entities: mergeActionEntities(true),
-            },
-          },
-        ],
-        bindings: [
-          {
-            name: "ENTITY_BINDINGS",
-            factory: "buildEntityCrudBindings",
-            args: [
-              tsReference("ENTITY_SCHEMA_BINDINGS"),
-              tsReference("shortcodeEntities"),
-            ],
-          },
-          {
-            name: "generatedEntityCreateCommandSchema",
-            factory: "buildCreateCommandSchema",
-            args: [
-              tsReference("ENTITY_SCHEMA_BINDINGS"),
-              tsReference("createEntities"),
-            ],
-          },
-          {
-            name: "generatedEntityUpdateCommandSchema",
-            factory: "buildUpdateCommandSchema",
-            args: [
-              tsReference("ENTITY_SCHEMA_BINDINGS"),
-              tsReference("updateEntities"),
-            ],
-          },
-          {
-            name: "generatedMcpEntityCreateCommandSchema",
-            factory: "buildCreateCommandSchema",
-            args: [
-              tsReference("ENTITY_SCHEMA_BINDINGS"),
-              tsReference("mcpCreateEntities"),
-            ],
-          },
-          {
-            name: "generatedMcpEntityUpdateCommandSchema",
-            factory: "buildUpdateCommandSchema",
-            args: [
-              tsReference("ENTITY_SCHEMA_BINDINGS"),
-              tsReference("mcpUpdateEntities"),
-            ],
-          },
-          {
-            name: "generatedEntityBulkUpdateCommandSchema",
-            factory: "buildBulkUpdateCommandFactory",
-            args: [
-              tsReference("ENTITY_SCHEMA_BINDINGS"),
-              tsReference("bulkUpdateEntities"),
-            ],
-          },
-          {
-            name: "generatedMcpEntityBulkUpdateCommandSchema",
-            factory: "buildBulkUpdateCommandFactory",
-            args: [
-              tsReference("ENTITY_SCHEMA_BINDINGS"),
-              tsReference("mcpBulkUpdateEntities"),
-            ],
-          },
-          {
-            name: "generatedEntityMutationCreateResultSchema",
-            factory: "buildMutationResultSchema",
-            args: [tsReference("createResultSpec")],
-          },
-          {
-            name: "generatedEntityMutationUpdateResultSchema",
-            factory: "buildMutationResultSchema",
-            args: [tsReference("updateResultSpec")],
-          },
-          {
-            name: "generatedEntityGetResultSchema",
-            factory: "buildGetResultSchema",
-            args: [tsReference("getResultSpec")],
-          },
-          {
-            name: "generatedEntityListResultSchema",
-            factory: "buildListResultSchema",
-            args: [tsReference("listResultSpec")],
-          },
-          {
-            name: "generatedEntityMergeResultSchema",
-            factory: "buildMergeResultSchema",
-            args: [tsReference("mergeResultSpec")],
-          },
-          {
-            name: "generatedMcpEntityGetResultSchema",
-            factory: "buildGetResultSchema",
-            args: [tsReference("mcpGetResultSpec")],
-          },
-          {
-            name: "generatedMcpEntityListResultSchema",
-            factory: "buildListResultSchema",
-            args: [tsReference("mcpListResultSpec")],
-          },
-          {
-            name: "generatedMcpEntityMutationCreateResultSchema",
-            factory: "buildMutationResultSchema",
-            args: [tsReference("mcpCreateResultSpec")],
-          },
-          {
-            name: "generatedMcpEntityMutationUpdateResultSchema",
-            factory: "buildMutationResultSchema",
-            args: [tsReference("mcpUpdateResultSpec")],
-          },
-          {
-            name: "generatedMcpEntityMergeResultSchema",
-            factory: "buildMergeResultSchema",
-            args: [tsReference("mcpMergeResultSpec")],
-          },
-        ],
-        types: [
-          {
-            name: "EntitySchemaBindingMap",
-            target: "ExactType<typeof ENTITY_SCHEMA_BINDINGS>",
-          },
-          {
-            name: "EntitySchemaBindingEntity",
-            target: "EntitySchemaBindingKey<typeof ENTITY_SCHEMA_BINDINGS>",
-          },
-        ],
-      }),
+      source: rawSource(
+        generatedHeader +
+          [
+            'import { z } from "zod";',
+            ...[...schemaEntitySpecs]
+              .sort((a, b) => a.key.localeCompare(b.key))
+              .map(
+                ({ key }) =>
+                  `import { ${key}RepositoryReadSchema, ${key}SchemaBindings } from ${JSON.stringify(`~/entity/generated/entity-schema-bindings.${key}.gen`)};`,
+              ),
+            'import { buildBulkUpdateCommandFactory, buildCreateCommandSchema, buildEntityCrudBindings, buildGetResultSchema, buildListResultSchema, buildMergeResultSchema, buildMutationResultSchema, buildUpdateCommandSchema } from "~/entity/model/binding-contracts";',
+            'import type { EntitySchemaBindingKey, ExactType } from "~/entity/model/binding-contracts";',
+            "const lazySchema = <T extends z.ZodType>(build: () => T): T => {",
+            "  let cached: T | undefined;",
+            "  const resolve = (): T => (cached ??= build());",
+            "  // SAFETY: Proxy defers building heavy multi-entity Zod unions until first access while preserving instanceof, .options, .def, z.clone, and MCP walkers.",
+            "  return new Proxy({} as T, {",
+            "    get(_target, prop) {",
+            "      const target = resolve();",
+            "      const value: unknown = Reflect.get(target, prop, target);",
+            '      return typeof value === "function" ? value.bind(target) : value;',
+            "    },",
+            "    has(_target, prop) { return Reflect.has(resolve(), prop); },",
+            "    ownKeys() { return Reflect.ownKeys(resolve()); },",
+            "    getOwnPropertyDescriptor(_target, prop) {",
+            "      const descriptor = Reflect.getOwnPropertyDescriptor(resolve(), prop);",
+            "      return descriptor ? { ...descriptor, configurable: true } : undefined;",
+            "    },",
+            "    getPrototypeOf() { return Reflect.getPrototypeOf(resolve()); },",
+            "  });",
+            "};",
+            `export const ENTITY_SCHEMA_BINDINGS = {${schemaEntitySpecs.map(({ key }) => `${JSON.stringify(key)}:${key}SchemaBindings`).join(",")}} as const;`,
+            `export const ENTITY_REPOSITORY_READ_SCHEMAS = {${schemaEntitySpecs.map(({ key }) => `${JSON.stringify(key)}:${key}RepositoryReadSchema`).join(",")}} as const;`,
+            `const shortcodeEntities = ${JSON.stringify(entities.filter((entity) => entity.shortcode !== null).map(({ key }) => key))} as const;`,
+            `const createEntities = ${JSON.stringify(writeActionEntities("create"))} as const;`,
+            `const updateEntities = ${JSON.stringify(writeActionEntities("update"))} as const;`,
+            `const mcpCreateEntities = ${JSON.stringify(writeActionEntities("create", true))} as const;`,
+            `const mcpUpdateEntities = ${JSON.stringify(writeActionEntities("update", true))} as const;`,
+            `const bulkUpdateEntities = ${JSON.stringify(bulkUpdateEntities)} as const;`,
+            `const mcpBulkUpdateEntities = ${JSON.stringify(mcpBulkUpdateEntities)} as const;`,
+            `const createResultSpec = ${JSON.stringify({ action: "create", entities: writeActionEntities("create") })} as const;`,
+            `const updateResultSpec = ${JSON.stringify({ action: "update", entities: writeActionEntities("update") })} as const;`,
+            `const getResultSpec = ${JSON.stringify({ projection: "detail", entities: queryActionEntities("get") })} as const;`,
+            `const listResultSpec = ${JSON.stringify({ projection: "list", entities: queryActionEntities("list"), treeEntities })} as const;`,
+            `const mergeResultSpec = ${JSON.stringify({ projection: "output", entities: mergeActionEntities() })} as const;`,
+            `const mcpGetResultSpec = ${JSON.stringify({ projection: "mcpDetail", entities: queryActionEntities("get", true) })} as const;`,
+            `const mcpListResultSpec = ${JSON.stringify({ projection: "mcpList", entities: queryActionEntities("list", true), treeEntities })} as const;`,
+            `const mcpCreateResultSpec = ${JSON.stringify({ action: "create", entities: writeActionEntities("create", true) })} as const;`,
+            `const mcpUpdateResultSpec = ${JSON.stringify({ action: "update", entities: writeActionEntities("update", true) })} as const;`,
+            `const mcpMergeResultSpec = ${JSON.stringify({ projection: "mcpOutput", entities: mergeActionEntities(true) })} as const;`,
+            "export const ENTITY_BINDINGS = /* @__PURE__ */ buildEntityCrudBindings(ENTITY_SCHEMA_BINDINGS, shortcodeEntities);",
+            "export const generatedEntityCreateCommandSchema = /* @__PURE__ */ lazySchema(() => buildCreateCommandSchema(ENTITY_SCHEMA_BINDINGS, createEntities));",
+            "export const generatedEntityUpdateCommandSchema = /* @__PURE__ */ lazySchema(() => buildUpdateCommandSchema(ENTITY_SCHEMA_BINDINGS, updateEntities));",
+            "export const generatedMcpEntityCreateCommandSchema = /* @__PURE__ */ lazySchema(() => buildCreateCommandSchema(ENTITY_SCHEMA_BINDINGS, mcpCreateEntities));",
+            "export const generatedMcpEntityUpdateCommandSchema = /* @__PURE__ */ lazySchema(() => buildUpdateCommandSchema(ENTITY_SCHEMA_BINDINGS, mcpUpdateEntities));",
+            "const bulkUpdateCommandFactory = /* @__PURE__ */ buildBulkUpdateCommandFactory(ENTITY_SCHEMA_BINDINGS, bulkUpdateEntities);",
+            "export const generatedEntityBulkUpdateCommandSchema = (ids: Parameters<typeof bulkUpdateCommandFactory>[0]) => lazySchema(() => bulkUpdateCommandFactory(ids));",
+            "const mcpBulkUpdateCommandFactory = /* @__PURE__ */ buildBulkUpdateCommandFactory(ENTITY_SCHEMA_BINDINGS, mcpBulkUpdateEntities);",
+            "export const generatedMcpEntityBulkUpdateCommandSchema = (ids: Parameters<typeof mcpBulkUpdateCommandFactory>[0]) => lazySchema(() => mcpBulkUpdateCommandFactory(ids));",
+            "export const generatedEntityMutationCreateResultSchema = /* @__PURE__ */ lazySchema(() => buildMutationResultSchema(createResultSpec));",
+            "export const generatedEntityMutationUpdateResultSchema = /* @__PURE__ */ lazySchema(() => buildMutationResultSchema(updateResultSpec));",
+            "export const generatedEntityGetResultSchema = /* @__PURE__ */ lazySchema(() => buildGetResultSchema(getResultSpec));",
+            "export const generatedEntityListResultSchema = /* @__PURE__ */ lazySchema(() => buildListResultSchema(listResultSpec));",
+            "export const generatedEntityMergeResultSchema = /* @__PURE__ */ lazySchema(() => buildMergeResultSchema(mergeResultSpec));",
+            "export const generatedMcpEntityGetResultSchema = /* @__PURE__ */ lazySchema(() => buildGetResultSchema(mcpGetResultSpec));",
+            "export const generatedMcpEntityListResultSchema = /* @__PURE__ */ lazySchema(() => buildListResultSchema(mcpListResultSpec));",
+            "export const generatedMcpEntityMutationCreateResultSchema = /* @__PURE__ */ lazySchema(() => buildMutationResultSchema(mcpCreateResultSpec));",
+            "export const generatedMcpEntityMutationUpdateResultSchema = /* @__PURE__ */ lazySchema(() => buildMutationResultSchema(mcpUpdateResultSpec));",
+            "export const generatedMcpEntityMergeResultSchema = /* @__PURE__ */ lazySchema(() => buildMergeResultSchema(mcpMergeResultSpec));",
+            "export type EntitySchemaBindingMap = ExactType<typeof ENTITY_SCHEMA_BINDINGS>;",
+            "export type EntitySchemaBindingEntity = EntitySchemaBindingKey<typeof ENTITY_SCHEMA_BINDINGS>;",
+          ].join("\n") +
+          "\n",
+      ),
     },
   ];
 };

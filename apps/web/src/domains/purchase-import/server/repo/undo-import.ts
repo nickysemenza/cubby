@@ -64,7 +64,7 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
-import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { getEntityConnections } from "~/server/generic/entity-links/repo/entity-edge-source";
@@ -337,7 +337,7 @@ async function hasForeignLinks(
   const { groups } = await getEntityConnections(
     db,
     { id, operation: "delete", limitPerGroup: 1 },
-    kernelScaffold,
+    loadKernelScaffold,
   );
   return groups.some((link) => !isOwn(link));
 }

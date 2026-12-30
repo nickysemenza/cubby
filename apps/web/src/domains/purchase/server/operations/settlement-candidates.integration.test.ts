@@ -11,7 +11,7 @@ import { listPurchaseSettlementCandidates } from "~/domains/purchase/server/repo
 import { composeSettlementReview } from "~/domains/purchase/server/repo/purchase-settlement-review";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
-import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
+import { loadEntityBinding } from "~/server/entity-kernel/plugins";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
 import { systemPrincipal } from "~/server/http/authenticate";
 
@@ -68,11 +68,12 @@ describe("purchase.settlementCandidates", () => {
           ctx.db,
           target.output.id,
         );
+        const txBinding = await loadEntityBinding("financialTransaction");
         const ranked = await Promise.all(
           candidates.map(async ({ transactionId, ...rank }) => ({
             ...rank,
             transaction: financialTransactionRawOut.parse(
-              await ENTITY_KERNEL_BINDINGS.financialTransaction.repository.get(
+              await txBinding.repository.get(
                 context,
                 parseShortcodeFor("financialTransaction", transactionId),
               ),

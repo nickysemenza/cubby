@@ -25,8 +25,8 @@ import {
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
+import { loadEntityBinding } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
-import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { jsonWire } from "~/server/lib/json-wire";
 
@@ -245,27 +245,17 @@ interface RuntimeCreateBinding {
   };
 }
 
-const runtimeCreateBindings = new Map<string, RuntimeCreateBinding>(
-  Object.entries(ENTITY_KERNEL_BINDINGS).map(([entity, binding]) => {
-    // SAFETY: the generator checks every value against EntityKernelCoreBinding;
-    // this erases only the entity-correlated create input after it is parsed by
-    // that same binding's create schema below.
-    const erasedBinding = binding as RuntimeCreateBinding;
-    return [entity, erasedBinding];
-  }),
-);
-
-const runtimeCreateBinding = (
+const runtimeCreateBinding = async (
   entity: Route["targetEntity"],
-): RuntimeCreateBinding => {
-  const binding = runtimeCreateBindings.get(entity);
-  if (!binding) {
+): Promise<RuntimeCreateBinding> => {
+  const parsed = kernelEntity.safeParse(entity);
+  if (!parsed.success) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       `Manifest route target ${entity} cannot be created by the entity kernel`,
     );
   }
-  return binding;
+  return loadEntityBinding(parsed.data);
 };
 
 const routeNeedsSourceRecord = (route: Route): boolean =>
@@ -341,7 +331,7 @@ const createDestination = async (
   route: Route,
   body: CreateBody,
 ): Promise<{ id: string; event: PhotoImportChange }> => {
-  const binding = runtimeCreateBinding(route.targetEntity);
+  const binding = await runtimeCreateBinding(route.targetEntity);
   if (!binding.schemas.createInput || !binding.repository.create) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
@@ -576,7 +566,7 @@ const validatePlan = async (
   for (const draft of input.creates) {
     const route = routeFor(draft.routeId);
     const item = bindingItemForDraft(input, draft.draftId);
-    const binding = runtimeCreateBinding(route.targetEntity);
+    const binding = await runtimeCreateBinding(route.targetEntity);
     if (!binding.schemas.createInput || !binding.repository.create) {
       throw createAppError(
         "CONSTRAINT_VIOLATION",

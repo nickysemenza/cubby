@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { mock } from "~/lib/test/mock-schema";
+import {
+  loadAllEntityBindings,
+  loadEntityBinding,
+  loadEntityOperations,
+  loadEntityTimeline,
+} from "~/server/entity-kernel/plugins";
 import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
+import {
+  getEntityLifecyclePolicy,
+  getEntityLifecycleRegistry,
+} from "~/server/entity-kernel/repo/entity-lifecycle-registry";
 import {
   DECLARED_EDGE_DELETE_POLICIES,
   DECLARED_EDGE_MERGE_POLICIES,
@@ -11,7 +21,6 @@ import {
   ENTITY_REPOSITORY_READ_SCHEMAS,
 } from "~/server/generated/entity-bindings.gen";
 import { generatedEntityKernelContractCases } from "~/server/generated/entity-kernel-entities.gen";
-import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 
 import {
   entityDeleteResultSchema,
@@ -20,7 +29,8 @@ import {
 
 describe("entity kernel bindings", () => {
   it("loads every read-schema key through each repository's declared read", async () => {
-    for (const binding of Object.values(ENTITY_KERNEL_BINDINGS)) {
+    const bindings = await loadAllEntityBindings();
+    for (const binding of Object.values(bindings)) {
       const loaded = await loadEntityReadBinding(binding.entity);
       expect(loaded.schemas).toBe(ENTITY_SCHEMA_BINDINGS[binding.entity]);
       expect(loaded.repository.scaffold).toBe(binding.repository.scaffold);
@@ -28,37 +38,33 @@ describe("entity kernel bindings", () => {
         ENTITY_REPOSITORY_READ_SCHEMAS[binding.entity],
       );
     }
-    const failures = Object.values(ENTITY_KERNEL_BINDINGS).flatMap(
-      (binding) => {
-        try {
-          expect(binding.repository.scaffold.fields).toBeDefined();
-          return [];
-        } catch (error) {
-          return [String(error instanceof Error ? error.message : error)];
-        }
-      },
-    );
+    const failures = Object.values(bindings).flatMap((binding) => {
+      try {
+        expect(binding.repository.scaffold.fields).toBeDefined();
+        return [];
+      } catch (error) {
+        return [String(error instanceof Error ? error.message : error)];
+      }
+    });
     expect(failures).toEqual([]);
   });
 
-  it("preserves workflow deletes without enabling operations on immutable records", () => {
-    expect(ENTITY_KERNEL_BINDINGS.cookbook.lifecycle.delete).toBe(
+  it("preserves workflow deletes without enabling operations on immutable records", async () => {
+    const bindings = await loadAllEntityBindings();
+    expect(bindings.cookbook.lifecycle.delete).toBe(
       DECLARED_EDGE_DELETE_POLICIES.cookbook,
     );
-    expect(ENTITY_KERNEL_BINDINGS.cookbook.repository.delete).toBeUndefined();
-    expect(ENTITY_KERNEL_BINDINGS.email.lifecycle).toEqual({ delete: {} });
-    expect(
-      ENTITY_KERNEL_BINDINGS.deviceInstall.lifecycle.merge,
-    ).toBeUndefined();
-    expect(ENTITY_KERNEL_BINDINGS.plant.lifecycle.merge).toBe(
+    expect(bindings.cookbook.repository.delete).toBeUndefined();
+    expect(bindings.email.lifecycle).toEqual({ delete: {} });
+    expect(bindings.deviceInstall.lifecycle.merge).toBeUndefined();
+    expect(bindings.plant.lifecycle.merge).toBe(
       DECLARED_EDGE_MERGE_POLICIES.plant,
     );
   });
 
-  it("exposes repository writes only for declared kernel actions", () => {
-    for (const { entity, repository } of Object.values(
-      ENTITY_KERNEL_BINDINGS,
-    )) {
+  it("exposes repository writes only for declared kernel actions", async () => {
+    const bindings = await loadAllEntityBindings();
+    for (const { entity, repository } of Object.values(bindings)) {
       const actions: readonly string[] =
         generatedEntityKernelContractCases[entity].actions;
       for (const action of ["create", "update", "delete"] as const) {
@@ -70,8 +76,9 @@ describe("entity kernel bindings", () => {
     }
   });
 
-  it("keeps merge capability and incoming-edge policy inseparable", () => {
-    const mergeable = Object.values(ENTITY_KERNEL_BINDINGS).filter(
+  it("keeps merge capability and incoming-edge policy inseparable", async () => {
+    const bindings = await loadAllEntityBindings();
+    const mergeable = Object.values(bindings).filter(
       (binding) => binding.mergeOperation,
     );
     for (const binding of mergeable) {
@@ -89,6 +96,44 @@ describe("entity kernel bindings", () => {
           sideEffects: {},
         }).success,
       ).toBe(true);
+    }
+  });
+
+  it("memoizes lazy per-entity bindings, operations, and custom timelines", async () => {
+    const [firstBinding, secondBinding] = await Promise.all([
+      loadEntityBinding("product"),
+      loadEntityBinding("product"),
+    ]);
+    expect(firstBinding).toBe(secondBinding);
+
+    const [firstOps, secondOps] = await Promise.all([
+      loadEntityOperations("product"),
+      loadEntityOperations("product"),
+    ]);
+    expect(firstOps).toBe(secondOps);
+
+    const [firstTimeline, secondTimeline] = await Promise.all([
+      loadEntityTimeline("product"),
+      loadEntityTimeline("product"),
+    ]);
+    expect(firstTimeline).toBeTypeOf("function");
+    expect(firstTimeline).toBe(secondTimeline);
+    expect(await loadEntityTimeline("task")).toBeUndefined();
+  });
+
+  it("derives entity lifecycle policies from manifest without loading repositories", async () => {
+    const bindings = await loadAllEntityBindings();
+    const registry = getEntityLifecycleRegistry();
+    expect(registry.length).toBeGreaterThan(0);
+    expect(getEntityLifecyclePolicy("cookbook", "delete")).toBeDefined();
+    expect(getEntityLifecyclePolicy("email", "delete")).toBeUndefined();
+    expect(getEntityLifecyclePolicy("plant", "merge")).toBeDefined();
+    expect(getEntityLifecyclePolicy("deviceInstall", "merge")).toBeUndefined();
+    for (const entry of registry) {
+      expect(getEntityLifecyclePolicy(entry.entity, entry.operation)).toEqual(
+        entry.policy,
+      );
+      expect(bindings).toHaveProperty(entry.entity);
     }
   });
 

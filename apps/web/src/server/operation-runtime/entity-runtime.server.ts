@@ -19,7 +19,7 @@ import {
   executeEntityAs,
 } from "~/server/entity-kernel/execute";
 import { listEntityRecords } from "~/server/entity-kernel/repo/entity-records";
-import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
 import {
   getDetailActivity,
   getMonthlyExpenseSpend,
@@ -91,7 +91,7 @@ export const entityGraphHandlers = implementOperationDomain(
     graphPaths: async (context, input) =>
       withGraphPreviews(context, await getEntityGraphPaths(context.db, input)),
     connections: (context, input) =>
-      getEntityConnections(context.db, input, kernelScaffold),
+      getEntityConnections(context.db, input, loadKernelScaffold),
     mergePreview: (context, input) =>
       previewEntityMerge(context.db, input, {
         readRecord: async (entity, code) => {
@@ -106,7 +106,7 @@ export const entityGraphHandlers = implementOperationDomain(
           getEntityConnections(
             context.db,
             { id: code, operation: "merge", limitPerGroup: 5 },
-            kernelScaffold,
+            loadKernelScaffold,
           ),
         mergeBlockers: (entity, plan) =>
           entityMergeBlockers(context, entity, plan),

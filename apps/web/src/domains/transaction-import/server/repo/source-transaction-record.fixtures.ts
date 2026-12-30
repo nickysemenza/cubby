@@ -17,7 +17,7 @@ import { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { sourceTransactionRecord, transactionImport } from "~/server/db/schema";
-import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
+import { loadEntityBinding } from "~/server/entity-kernel/plugins";
 
 import { sourceTransactionRecordScaffold } from "./entity-repositories";
 import { recordSourceTransactionRecords } from "./source-transaction-record";
@@ -86,13 +86,13 @@ export async function resolveOccurrenceAccountForManualAcceptance(
 }
 
 export async function listTransactionImports(db: Database, source?: string) {
-  const page =
-    await ENTITY_KERNEL_BINDINGS.transactionImport.repository.listRead(
-      buildKernelContext(db, TEST_ACTOR.userId),
-      transactionImportFilters.parse({ source }),
-      [{ orderBy: "createdAt", direction: "desc" }],
-      { pageIndex: 0, pageSize: 50 },
-    );
+  const binding = await loadEntityBinding("transactionImport");
+  const page = await binding.repository.listRead(
+    buildKernelContext(db, TEST_ACTOR.userId),
+    transactionImportFilters.parse({ source }),
+    [{ orderBy: "createdAt", direction: "desc" }],
+    { pageIndex: 0, pageSize: 50 },
+  );
   return {
     ...page,
     data: page.data.map((row) => rawTransactionImportOut.parse(row)),

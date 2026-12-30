@@ -6,33 +6,119 @@ import type { AttachableImageEntity } from "@cubby/schemas/image";
 import type { ProductCategoryFeature } from "@cubby/schemas/product-category-fields";
 import { sql, type SQL } from "drizzle-orm";
 
+import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import type { EntityKernelEntity } from "~/server/entity-kernel/contracts";
-import { repositoryLoaders } from "~/server/generated/entity-loaders.gen";
+import type { EntityOperations } from "~/server/entity-kernel/entity-operations";
+import {
+  repositoryLoaders,
+  timelineLoaders,
+} from "~/server/generated/entity-loaders.gen";
+import type { EntityTimelineImplementation } from "~/server/generic/entity-timeline/service/contracts";
 
 import type {
   EntityReadBindingEntry,
   EntityReportBindingRecord,
   LoadedKernelBinding,
+  ResolvedEntityBinding,
 } from "./plugin-types";
 
 const bindings = new Map<EntityKernelEntity, Promise<LoadedKernelBinding>>();
+const operations = new Map<EntityKernelEntity, Promise<EntityOperations>>();
+const timelines = new Map<
+  TimelineEntity,
+  Promise<EntityTimelineImplementation<TimelineEntity> | undefined>
+>();
 
-function loadBinding(entity: EntityKernelEntity): Promise<LoadedKernelBinding> {
+/** Lazily load one entity's repository binding (memoized per entity). */
+export function loadEntityBinding<E extends EntityKernelEntity>(
+  entity: E,
+): Promise<ResolvedEntityBinding<E>> {
   let pending = bindings.get(entity);
   if (!pending) {
-    pending = repositoryLoaders[entity].load().catch((error) => {
+    // SAFETY: every loader in `repositoryLoaders` resolves an `EntityKernelCoreBinding` compatible with `LoadedKernelBinding`.
+    const load = repositoryLoaders[
+      entity
+    ].load() as Promise<LoadedKernelBinding>;
+    pending = load.catch((error) => {
       bindings.delete(entity);
       throw error;
     });
     bindings.set(entity, pending);
   }
+  // SAFETY: `repositoryLoaders[entity]` resolves that exact entity's binding.
+  return pending as Promise<ResolvedEntityBinding<E>>;
+}
+
+/** Lazily load and compile kernel operations for a single entity (memoized per entity). */
+export function loadEntityOperations<E extends EntityKernelEntity>(
+  entity: E,
+): Promise<EntityOperations<E>> {
+  let pending = operations.get(entity);
+  if (!pending) {
+    pending = (async () => {
+      const [binding, { defineEntityOperations }] = await Promise.all([
+        loadEntityBinding(entity),
+        import("./entity-operations"),
+      ]);
+      // SAFETY: `binding` is the entity's own `LoadedKernelBinding`; `defineEntityOperations` preserves its `entity` key.
+      return defineEntityOperations(binding as LoadedKernelBinding);
+    })().catch((error) => {
+      operations.delete(entity);
+      throw error;
+    });
+    operations.set(entity, pending);
+  }
   return pending;
+}
+
+/** Lazily load one entity's custom timeline implementation (memoized per entity). */
+export function loadEntityTimeline<E extends TimelineEntity>(
+  entity: E,
+): Promise<EntityTimelineImplementation<E> | undefined> {
+  const loader = timelineLoaders[entity];
+  if (!loader) return Promise.resolve(undefined);
+  let pending = timelines.get(entity);
+  if (!pending) {
+    // SAFETY: `timelineLoaders[entity]` resolves that entity's timeline implementation.
+    const load = loader() as Promise<
+      EntityTimelineImplementation<TimelineEntity>
+    >;
+    pending = load.catch((error) => {
+      timelines.delete(entity);
+      throw error;
+    });
+    timelines.set(entity, pending);
+  }
+  return pending;
+}
+
+/**
+ * Load every kernel entity's binding. Reserved for tests and offline/full-roster
+ * inspection — NEVER call on hot request paths.
+ */
+export async function loadAllEntityBindings(): Promise<
+  Readonly<Record<EntityKernelEntity, LoadedKernelBinding>>
+> {
+  const entries = await Promise.all(
+    PLUGIN_ENTITIES.map(
+      async (entity) => [entity, await loadEntityBinding(entity)] as const,
+    ),
+  );
+  // SAFETY: `PLUGIN_ENTITIES` is the exhaustive `EntityKernelEntity` roster from `repositoryLoaders`.
+  return Object.fromEntries(entries) as Readonly<
+    Record<EntityKernelEntity, LoadedKernelBinding>
+  >;
+}
+
+/** Lazily load generated relation list/mutation adapters on first relation command. */
+export async function loadEntityRelationBindings() {
+  return import("~/server/generated/entity-relation-bindings.gen");
 }
 
 /** Lazily load one entity's list scaffold without loading sibling repositories. */
 export async function loadEntityScaffold(entity: EntityKernelEntity) {
-  return (await loadBinding(entity)).repository.scaffold;
+  return (await loadEntityBinding(entity)).repository.scaffold;
 }
 
 // SAFETY: `repositoryLoaders` satisfies `EntityRepositoryLoaders` whose keys are `EntityKernelEntity`.
@@ -44,7 +130,7 @@ const readBindingEntries = new Map<string, EntityReadBindingEntry>(
     return [
       entity,
       {
-        load: () => loadBinding(entity),
+        load: () => loadEntityBinding(entity),
         title:
           titleSql === null
             ? async () => (await loadEntityScaffold(entity)).title()

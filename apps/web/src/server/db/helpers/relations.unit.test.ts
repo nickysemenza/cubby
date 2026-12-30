@@ -1,7 +1,7 @@
 import { Many, getColumns, type TablesRelationalConfig } from "drizzle-orm";
 import { describe, expect, it } from "vite-plus/test";
 
-import { relationalSchema } from "~/server/db/schema";
+import { relationalSchema } from "~/server/db/relations";
 
 import { relations } from "./relations";
 

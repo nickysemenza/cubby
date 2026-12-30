@@ -17,7 +17,7 @@ import {
 } from "~/entity/model/list-contracts";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 type LocalCountEntity = keyof DashboardLocalCounts;
@@ -31,9 +31,9 @@ type LocalCountEntity = keyof DashboardLocalCounts;
  * Mine is dropped: counts are cached once for the whole household, so they
  * cover everyone, and a link from one opens its list with Mine cleared.
  */
-const openingFilterFor = (entity: LocalCountEntity) => {
+const openingFilterFor = async (entity: LocalCountEntity) => {
   const listEntity = listEntities.find((candidate) => candidate === entity);
-  const scaffold = kernelScaffold(entity);
+  const scaffold = await loadKernelScaffold(entity);
   if (!listEntity || !scaffold)
     throw new Error(`No list scaffold counts ${entity}`);
   const { filters } = parseEntityListInput(listEntity, {
@@ -70,7 +70,7 @@ export const getEntityCounts = async (
 
   await Promise.all(
     localCountEntities.map(async (entity) => {
-      const { scaffold, filters } = openingFilterFor(entity);
+      const { scaffold, filters } = await openingFilterFor(entity);
       if (scaffold.countsAllLiveRows(filters)) {
         plainEntities.add(entity);
         return;

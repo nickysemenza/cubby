@@ -21,7 +21,7 @@ import {
   planting as plantingTable,
 } from "~/server/db/schema";
 import type { EntityKernelEntity } from "~/server/entity-kernel/contracts";
-import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
+import { ENTITY_SCHEMA_BINDINGS } from "~/server/generated/entity-bindings.gen";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { createImageFixture } from "~/server/testing/repo.fixtures";
 
@@ -107,7 +107,7 @@ function buildReferenceOverrides(
   entity: EntityKernelEntity,
   shortcodeByPrefix: ReadonlyMap<string, string>,
 ): Record<string, unknown> {
-  const schema = ENTITY_KERNEL_BINDINGS[entity].schemas.createInput;
+  const schema = ENTITY_SCHEMA_BINDINGS[entity].createInput;
   if (!schema) return {};
   let probe: unknown;
   try {

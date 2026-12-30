@@ -8,7 +8,7 @@ import {
 import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
 import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
-import { relationalSchema } from "~/server/db/schema";
+import { relationalSchema } from "~/server/db/relations";
 
 /**
  * Relational query view (`.query.<tableName>.find*`) layered on top of a

@@ -20,7 +20,7 @@ import {
   purchase,
   sourceTransactionRecord,
 } from "~/server/db/schema";
-import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { previewEntityMerge } from "~/server/generic/merge/repo/merge-preview";
 import {
   createImageFixture,
@@ -77,7 +77,7 @@ describe("entity edge source", () => {
     const connections = await getEntityConnections(
       ctx.db,
       { id: item.id },
-      kernelScaffold,
+      loadKernelScaffold,
     );
     expect(connections).toMatchObject({ id: item.id });
     expect(connections.groups).toEqual(
@@ -102,7 +102,7 @@ describe("entity edge source", () => {
     const fromShelf = await getEntityConnections(
       ctx.db,
       { id: shelf.id },
-      kernelScaffold,
+      loadKernelScaffold,
     );
     expect(fromShelf.groups).toContainEqual(
       expect.objectContaining({
@@ -121,7 +121,7 @@ describe("entity edge source", () => {
         id: item.id,
         operation: "delete",
       },
-      kernelScaffold,
+      loadKernelScaffold,
     );
     const stock = preview.groups.find(
       (group) => group.edgeKey === "InventoryEntry.productId",
@@ -152,7 +152,7 @@ describe("entity edge source", () => {
           getEntityConnections(
             ctx.db,
             { id: code, operation: "merge", limitPerGroup: 5 },
-            kernelScaffold,
+            loadKernelScaffold,
           ),
         mergeBlockers: async (_entity, plan) => [
           `merge rule for ${plan.mergeIds.join(", ")}`,
@@ -288,7 +288,7 @@ describe("entity edge source", () => {
         operation: "delete",
         limitPerGroup: 1,
       },
-      kernelScaffold,
+      loadKernelScaffold,
     );
     const outgoingGroup = outgoing.groups.find(
       (group) => group.edgeKey === edgeKey,
@@ -306,7 +306,7 @@ describe("entity edge source", () => {
       {
         id: original.id,
       },
-      kernelScaffold,
+      loadKernelScaffold,
     );
     expect(
       fullOutgoing.groups
@@ -321,7 +321,7 @@ describe("entity edge source", () => {
         operation: "delete",
         limitPerGroup: 1,
       },
-      kernelScaffold,
+      loadKernelScaffold,
     );
     const incomingGroup = incoming.groups.find(
       (group) => group.edgeKey === edgeKey,
@@ -344,7 +344,7 @@ describe("entity edge source", () => {
         await getEntityConnections(
           ctx.db,
           { id: first.id, limitPerGroup: 1 },
-          kernelScaffold,
+          loadKernelScaffold,
         )
       ).groups.find((group) => group.edgeKey === edgeKey)?.items,
     ).toEqual(incomingGroup?.items);
@@ -354,7 +354,11 @@ describe("entity edge source", () => {
       .where(eq(sourceTransactionRecord.shortcode, original.id));
     expect(
       (
-        await getEntityConnections(ctx.db, { id: second.id }, kernelScaffold)
+        await getEntityConnections(
+          ctx.db,
+          { id: second.id },
+          loadKernelScaffold,
+        )
       ).groups.find((group) => group.edgeKey === edgeKey),
     ).toMatchObject({
       count: 1,
@@ -375,7 +379,7 @@ describe("entity edge source", () => {
       TEST_ACTOR,
     );
     await expect(
-      getEntityConnections(ctx.db, { id: loser.id }, kernelScaffold),
+      getEntityConnections(ctx.db, { id: loser.id }, loadKernelScaffold),
     ).rejects.toThrow(`was merged into ${item.id}`);
   });
 

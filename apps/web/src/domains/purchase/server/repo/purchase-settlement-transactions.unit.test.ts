@@ -4,14 +4,12 @@ import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 
 const scaffoldGet = vi.hoisted(() => vi.fn());
 
-// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the generated kernel bindings have no seam; the stub scaffold returns fixture rows.
-vi.mock("~/server/generated/entity-kernel-runtime.gen", () => ({
-  ENTITY_KERNEL_BINDINGS: {
-    financialTransaction: {
-      repository: { scaffold: { get: scaffoldGet } },
-      schemas: { repositoryDetail: { parse: (row: unknown) => row } },
-    },
-  },
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- stub the lazy entity binding loader so the scaffold returns fixture rows.
+vi.mock("~/server/entity-kernel/plugins", () => ({
+  loadEntityBinding: async () => ({
+    repository: { scaffold: { get: scaffoldGet } },
+    schemas: { repositoryDetail: { parse: (row: unknown) => row } },
+  }),
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- the stub contract passes fixture rows through unparsed.
 vi.mock("@cubby/schemas/entity-contracts/financialTransaction", () => ({

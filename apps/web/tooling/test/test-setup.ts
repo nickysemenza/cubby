@@ -671,20 +671,21 @@ export async function seedEntity<E extends EntityKernelEntity>(
     { createTestRequestContext },
     { requireActor },
     { generatedEntityMutationCreateResultSchema },
-    { ENTITY_KERNEL_BINDINGS, ENTITY_KERNEL_OPERATIONS },
+    { loadEntityBinding, loadEntityOperations },
   ] = await Promise.all([
     import("../factories/build"),
     import("../../src/server/entity-kernel/adapter"),
     import("../../src/server/testing/request-context"),
     import("../../src/server/http/request-context"),
     import("../../src/server/generated/entity-bindings.gen"),
-    import("../../src/server/generated/entity-kernel-runtime.gen"),
+    import("../../src/server/entity-kernel/plugins"),
   ]);
 
-  const binding = Object.hasOwn(ENTITY_KERNEL_BINDINGS, entity)
-    ? ENTITY_KERNEL_BINDINGS[entity]
-    : undefined;
-  if (!binding?.schemas.createInput || !binding.repository.create) {
+  const [binding, operations] = await Promise.all([
+    loadEntityBinding(entity),
+    loadEntityOperations(entity),
+  ]);
+  if (!binding.schemas.createInput || !binding.repository.create) {
     throw new Error(`seedEntity: "${entity}" is not kernel-creatable`);
   }
 
@@ -699,14 +700,14 @@ export async function seedEntity<E extends EntityKernelEntity>(
     auth: { userId: testUserId(TEST_USER_ID) },
   });
   const context: EntityKernelContext = requireActor(baseContext);
-  const created = await ENTITY_KERNEL_OPERATIONS[entity].create(context, {
+  const created = await operations.create(context, {
     data: input,
   });
   const createdResult =
     generatedEntityMutationCreateResultSchema.parse(created);
   // Fixtures needing a full record read it explicitly; mutation receipts only
   // carry saved fields and cannot satisfy the detail contract.
-  const detail = await ENTITY_KERNEL_OPERATIONS[entity].get(context, {
+  const detail = await operations.get(context, {
     id: createdResult.item.id,
     missing: "error",
   });

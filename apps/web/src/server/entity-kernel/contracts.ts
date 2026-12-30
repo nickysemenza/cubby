@@ -114,11 +114,39 @@ const listFields = {
   foldGroupLeaderId: z.string().min(1).optional(),
 };
 
+const lazySchema = <T extends z.ZodType>(build: () => T): T => {
+  let cached: T | undefined;
+  const resolve = (): T => (cached ??= build());
+  // SAFETY: Proxy defers building heavy multi-entity Zod unions until first
+  // access while preserving `instanceof`, `.options`, `.def`, `z.clone`, and
+  // MCP schema walkers (`omitKernelVerbAction`, `pagedRead`, `toWire`).
+  return new Proxy({} as T, {
+    get(_target, prop) {
+      const target = resolve();
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+    has(_target, prop) {
+      return Reflect.has(resolve(), prop);
+    },
+    ownKeys() {
+      return Reflect.ownKeys(resolve());
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(resolve(), prop);
+      return descriptor ? { ...descriptor, configurable: true } : undefined;
+    },
+    getPrototypeOf() {
+      return Reflect.getPrototypeOf(resolve());
+    },
+  });
+};
+
 const resultDetail = mcpResultDetail;
 const resultDetailFields = z.object(mcpResultDetailFields);
 
-const mcpListCommandCases = generatedMcpEntityActionEntities.list.map(
-  (entity) => {
+const buildMcpListCommandSchema = () => {
+  const cases = generatedMcpEntityActionEntities.list.map((entity) => {
     const binding = ENTITY_SCHEMA_BINDINGS[entity];
     // Widened before the chained calls: `.default` over a union of every
     // entity's typed filter object is not a callable union. The kernel
@@ -146,17 +174,18 @@ const mcpListCommandCases = generatedMcpEntityActionEntities.list.map(
       includeTotals: listFields.includeTotals,
       ...mcpReadSelectionFields,
     });
-  },
-);
-const mcpListCommandSchema = z.union(
-  // SAFETY: the generated entity roster is non-empty and contains far more
-  // than Zod's required two union members.
-  mcpListCommandCases as [
-    (typeof mcpListCommandCases)[number],
-    (typeof mcpListCommandCases)[number],
-    ...(typeof mcpListCommandCases)[number][],
-  ],
-);
+  });
+  return z.union(
+    // SAFETY: the generated entity roster is non-empty and contains far more
+    // than Zod's required two union members.
+    cases as [
+      (typeof cases)[number],
+      (typeof cases)[number],
+      ...(typeof cases)[number][],
+    ],
+  );
+};
+const mcpListCommandSchema = lazySchema(buildMcpListCommandSchema);
 
 const entityQueryCommandSchema = z.union([
   z.discriminatedUnion("action", [
@@ -206,8 +235,9 @@ const deleteCommandSchema = z.object({
  * from the normal update roster, so an undeclared field is refused here
  * rather than in a repository.
  */
-export const entityBulkUpdateCommandSchema =
-  generatedEntityBulkUpdateCommandSchema(uniqueEntityIdsSchema);
+export const entityBulkUpdateCommandSchema = lazySchema(() =>
+  generatedEntityBulkUpdateCommandSchema(uniqueEntityIdsSchema),
+);
 
 const resolvableEntitySchema = z.enum(generatedResolveEntityKernelEntities);
 
@@ -232,25 +262,26 @@ export const entityResolveCommandSchema = z.object({
 const mergeSurvivorValues = z.record(z.string(), z.json()).optional();
 
 /** Strictly serializable commands exposed by the generic browser transport. */
-export const entityBrowserMutationCommandSchema = z.union([
-  generatedEntityCreateCommandSchema,
-  generatedEntityUpdateCommandSchema,
-  deleteCommandSchema,
-  entityBulkUpdateCommandSchema,
-  generatedBrowserEntityRelationCommandSchema,
-  // `data` is the entity's own merge input, parsed by its merge port.
-  z.object({
-    action: z.literal("merge"),
-    entity: mergeableEntitySchema,
-    data: z.record(z.string(), z.unknown()),
-    survivorValues: mergeSurvivorValues,
-  }),
-]);
+export const entityBrowserMutationCommandSchema = lazySchema(() =>
+  z.union([
+    generatedEntityCreateCommandSchema,
+    generatedEntityUpdateCommandSchema,
+    deleteCommandSchema,
+    entityBulkUpdateCommandSchema,
+    generatedBrowserEntityRelationCommandSchema,
+    // `data` is the entity's own merge input, parsed by its merge port.
+    z.object({
+      action: z.literal("merge"),
+      entity: mergeableEntitySchema,
+      data: z.record(z.string(), z.unknown()),
+      survivorValues: mergeSurvivorValues,
+    }),
+  ]),
+);
 
-export const entityCommandSchema = z.union([
-  entityQueryCommandSchema,
-  entityBrowserMutationCommandSchema,
-]);
+export const entityCommandSchema = lazySchema(() =>
+  z.union([entityQueryCommandSchema, entityBrowserMutationCommandSchema]),
+);
 
 /**
  * MCP ingress, one schema per kernel verb (`server/mcp/kernel-actions.ts`
@@ -272,15 +303,18 @@ export const entityMcpSearchCommandSchema = z.object({
   limit: z.number().int().min(1).max(50).default(5),
   semantic: z.boolean().default(true),
 });
-export const entityMcpCreateCommandSchema =
-  generatedMcpEntityCreateCommandSchema.and(resultDetailFields);
-export const entityMcpUpdateCommandSchema =
-  generatedMcpEntityUpdateCommandSchema.and(resultDetailFields);
+export const entityMcpCreateCommandSchema = lazySchema(() =>
+  generatedMcpEntityCreateCommandSchema.and(resultDetailFields),
+);
+export const entityMcpUpdateCommandSchema = lazySchema(() =>
+  generatedMcpEntityUpdateCommandSchema.and(resultDetailFields),
+);
 export const entityMcpDeleteCommandSchema = deleteCommandSchema.extend({
   entity: z.enum(generatedMcpEntityActionEntities.delete),
 });
-export const entityMcpBulkUpdateCommandSchema =
-  generatedMcpEntityBulkUpdateCommandSchema(uniqueEntityIdsSchema);
+export const entityMcpBulkUpdateCommandSchema = lazySchema(() =>
+  generatedMcpEntityBulkUpdateCommandSchema(uniqueEntityIdsSchema),
+);
 export const entityMcpRelationCommandSchema =
   generatedMcpEntityRelationCommandSchema;
 export const entityMcpMergeCommandSchema = z.object({
@@ -293,11 +327,13 @@ export const entityMcpMergeCommandSchema = z.object({
   resultDetail,
 });
 
-export const entityMcpReadCommandSchema = z.union([
-  entityMcpGetCommandSchema,
-  entityMcpListCommandSchema,
-  entityMcpSearchCommandSchema,
-]);
+export const entityMcpReadCommandSchema = lazySchema(() =>
+  z.union([
+    entityMcpGetCommandSchema,
+    entityMcpListCommandSchema,
+    entityMcpSearchCommandSchema,
+  ]),
+);
 
 export type EntityQueryCommand = z.infer<typeof entityQueryCommandSchema>;
 export type EntityMutationCommand = z.infer<
@@ -318,14 +354,16 @@ export const entitySearchResultSchema = z.object({
   semantic: relatedSearchOutSchema,
 });
 
-export const entityQueryResultSchema = z.union([
-  z.discriminatedUnion("action", [
-    generatedEntityGetResultSchema,
-    generatedEntityListResultSchema,
-    entitySearchResultSchema,
+export const entityQueryResultSchema = lazySchema(() =>
+  z.union([
+    z.discriminatedUnion("action", [
+      generatedEntityGetResultSchema,
+      generatedEntityListResultSchema,
+      entitySearchResultSchema,
+    ]),
+    generatedEntityRelationListResultSchema,
   ]),
-  generatedEntityRelationListResultSchema,
-]);
+);
 
 export const entityDeleteResultSchema = z.object({
   action: z.literal("delete"),
@@ -402,14 +440,16 @@ export const entityResolveResultSchema = z.object({
 });
 
 /** Strict wire result for browser mutations. */
-export const entityBrowserMutationResultSchema = z.union([
-  generatedEntityMutationCreateResultSchema,
-  generatedEntityMutationUpdateResultSchema,
-  entityDeleteResultSchema,
-  entityBulkUpdateResultSchema,
-  entityRelationMutationResultSchema,
-  generatedEntityMergeResultSchema,
-]);
+export const entityBrowserMutationResultSchema = lazySchema(() =>
+  z.union([
+    generatedEntityMutationCreateResultSchema,
+    generatedEntityMutationUpdateResultSchema,
+    entityDeleteResultSchema,
+    entityBulkUpdateResultSchema,
+    entityRelationMutationResultSchema,
+    generatedEntityMergeResultSchema,
+  ]),
+);
 
 type EntityKernelResult =
   | z.infer<typeof entityQueryResultSchema>

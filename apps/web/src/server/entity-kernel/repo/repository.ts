@@ -18,8 +18,8 @@ import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
  * One repository shape for every kernel entity.
  *
  * `defineRepository(entity, spec)` is the whole kernel binding: the generated
- * binding module (`entity-kernel-runtime.gen.ts`) imports each entity's
- * repository export and hands it to the kernel as is. Methods take the kernel
+ * loader module (`entity-loaders.gen.ts`) lazily imports each entity's
+ * repository export on demand and hands it to the kernel as is. Methods take the kernel
  * context natively (`(ctx, …)`); everything a declaration already says is
  * derived rather than restated:
  *
