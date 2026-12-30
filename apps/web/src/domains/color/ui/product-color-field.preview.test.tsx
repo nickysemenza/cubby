@@ -40,14 +40,14 @@ const branded: ProductColorOut = {
   record: colorRecordFixture(
     "burgundy",
     "Red",
-    ["#82263A"],
+    "#82263A",
     "photo",
     BRANDS.bramble,
   ),
   productCount: 9,
   families: PALETTE,
 };
-const word = colorRecordFixture("burgundy", "Red", ["#6D2233"], "ai");
+const word = colorRecordFixture("burgundy", "Red", "#6D2233", "ai");
 const typical: ProductColorOut = {
   ...branded,
   color: { ...branded.color, hexes: ["#6D2233"], from: "word" },
@@ -56,7 +56,7 @@ const typical: ProductColorOut = {
 const overridden: ProductColorOut = {
   ...branded,
   color: { ...branded.color, hexes: ["#A2505F"], from: "product" },
-  own: { family: "Red", secondaryFamily: null, hexes: ["#A2505F"] },
+  own: { family: "Red", secondaryFamily: null, hex: "#A2505F" },
 };
 
 /** The product's Color row, answered by `products` in turn. */
@@ -181,7 +181,8 @@ it("keeps the color name when the shade fails to load", async () => {
   ).toBeVisible();
 });
 
-const shade = { family: "Red", secondaryFamily: null, hexes: ["#112233"] };
+const shade = { family: "Red", hex: "#112233" };
+const ownShade = { ...shade, secondaryFamily: null };
 
 it.each([
   [
@@ -221,7 +222,12 @@ it.each([
     "one product",
     branded,
     /^Only this product/u,
-    [{ operation: "color.setProductColor", input: { productId, own: shade } }],
+    [
+      {
+        operation: "color.setProductColor",
+        input: { productId, own: ownShade },
+      },
+    ],
   ],
   [
     "the brand's color and drops this product's own",
@@ -262,6 +268,43 @@ it("returns a product to its brand's color", async () => {
   await waitFor(() =>
     expect(writes).toEqual([
       { operation: "color.setProductColor", input: { productId, own: null } },
+    ]),
+  );
+});
+
+it("offers a second color only for this product", async () => {
+  const mixed: ProductColorOut = {
+    ...branded,
+    record: null,
+    color: {
+      name: "Black / Gold",
+      families: ["Black", "Gold"],
+      pattern: "split",
+      hexes: ["#242428", "#B69542"],
+      from: "family",
+    },
+  };
+  const writes = show(mixed);
+  const dialog = await openEditor();
+  // One shade would replace the pair, so nothing saves until it is chosen.
+  expect(dialog.getByText(/^Each color in this name/u)).toBeVisible();
+  expect(dialog.getByRole("button", { name: "Save color" })).toBeDisabled();
+  expect(dialog.queryByText("Second color")).toBeNull();
+  await userEvent.click(
+    dialog.getByRole("radio", { name: /^Only this product/u }),
+  );
+  expect(dialog.getByText("Second color")).toBeVisible();
+  await capture("product-editor-second");
+  await userEvent.click(dialog.getByRole("button", { name: "Save color" }));
+  await waitFor(() =>
+    expect(writes).toEqual([
+      {
+        operation: "color.setProductColor",
+        input: {
+          productId,
+          own: { family: "Black", secondaryFamily: "Gold", hex: null },
+        },
+      },
     ]),
   );
 });

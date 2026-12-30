@@ -8,7 +8,8 @@
 }
 
 .color-tree ul {
-  list-style: none;
+  /* Unlike `none`, an empty marker keeps these lists for VoiceOver. */
+  list-style-type: "";
 }
 
 .ct-node {

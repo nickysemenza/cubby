@@ -11,7 +11,6 @@ import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
-import { ToggleGroup, ToggleGroupItem } from "~/ui/primitives/toggle-group";
 
 import { ColorSwatch } from "./color-swatch";
 import { ColorTree } from "./color-tree";
@@ -19,7 +18,6 @@ import {
   chosenFamilies,
   defaultFamily,
   type FamilyChoice,
-  familyChoice,
 } from "./color-tree-model";
 
 const route = getRouteApi("/_authenticated/categories/colors");
@@ -66,54 +64,45 @@ function FamilyPills({
   const unplaced = tree.colors
     .filter(({ shade }) => shade.families.length === 0)
     .reduce((sum, { productCount }) => sum + productCount, 0);
-  const pills = [
-    { value: "All" as const, label: "All", color: null, count: null },
-    ...tree.families
-      .filter(({ family, count }) => count > 0 || family === choice)
-      .map(({ family, hex, count }) => ({
-        value: family,
-        label: family,
-        color: { pattern: "solid" as const, hexes: [hex] },
-        count,
-      })),
-    ...(unplaced > 0 || choice === "None"
-      ? [
-          {
-            value: "None" as const,
-            label: "No family",
-            color: UNPLACED,
-            count: unplaced,
-          },
-        ]
-      : []),
-  ];
-  return (
-    <ToggleGroup
-      aria-label="Color family"
-      spacing={1.5}
-      value={[choice]}
-      onValueChange={(values) => {
-        const next = familyChoice.safeParse(values[0]).data;
-        if (next) onChoose(next);
-      }}
-      className="flex-wrap overflow-visible"
+  const pill = (
+    value: FamilyChoice,
+    label: string,
+    color?: Pick<ProductColorFact, "pattern" | "hexes">,
+    count?: number,
+  ) => (
+    <Button
+      key={value}
+      variant="ghost"
+      size="sm"
+      mobileSize="touch"
+      aria-pressed={value === choice}
+      onClick={() => onChoose(value)}
+      className="rounded-full bg-well px-3 text-foreground aria-pressed:bg-link-surface aria-pressed:text-link"
     >
-      {pills.map(({ value, label, color, count }) => (
-        <ToggleGroupItem
-          key={value}
-          value={value}
-          className="h-8 rounded-full bg-well px-3 text-foreground aria-pressed:bg-link-surface aria-pressed:text-link pointer-coarse:h-11"
-        >
-          {color ? <ColorSwatch color={color} size="sm" /> : null}
-          {label}
-          {count === null ? null : (
-            <span className="font-normal text-muted-foreground tabular-nums in-aria-pressed:text-link">
-              {formatCount(count)}
-            </span>
-          )}
-        </ToggleGroupItem>
-      ))}
-    </ToggleGroup>
+      {color ? <ColorSwatch color={color} size="sm" /> : null}
+      {label}
+      {count === undefined ? null : (
+        <span className="font-normal text-muted-foreground tabular-nums in-aria-pressed:text-link">
+          {formatCount(count)}
+        </span>
+      )}
+    </Button>
+  );
+  return (
+    <fieldset
+      aria-label="Color family"
+      className="flex min-w-0 flex-wrap gap-1.5"
+    >
+      {pill("All", "All")}
+      {tree.families
+        .filter(({ family, count }) => count > 0 || family === choice)
+        .map(({ family, hex, count }) =>
+          pill(family, family, { pattern: "solid", hexes: [hex] }, count),
+        )}
+      {unplaced > 0 || choice === "None"
+        ? pill("None", "No family", UNPLACED, unplaced)
+        : null}
+    </fieldset>
   );
 }
 

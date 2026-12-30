@@ -10,9 +10,20 @@ import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Overlay } from "~/ui/surfaces/overlay";
 
-import { familiesText, productUseText, shadeSourceText } from "./color-copy";
+import {
+  familiesText,
+  isMixedName,
+  MIXED_NAME,
+  productUseText,
+  shadeSourceText,
+} from "./color-copy";
 import { ColorLabel, ColorSwatch } from "./color-swatch";
-import { NO_SHADE, readShadeDraft, shadeDraft } from "./shade-draft";
+import {
+  NO_SHADE,
+  readShadeDraft,
+  type ShadeDraft,
+  shadeDraft,
+} from "./shade-draft";
 import { ShadeFields } from "./shade-fields";
 
 type Scope = "shared" | "product";
@@ -134,8 +145,13 @@ function ProductColorEditor({
   const [scope, setScope] = useState<Scope>(
     product.own || !shared ? "product" : "shared",
   );
-  const [edited, setEdited] = useState<ReturnType<typeof seed>>();
-  const draft = edited ?? seed(scope);
+  const [edited, setEdited] = useState<ShadeDraft>();
+  const draft = {
+    ...(edited ?? seed(scope)),
+    // A color is one shade; only this product's own can add a second.
+    ...(scope === "shared" && { secondaryFamily: null }),
+  };
+  const mixed = scope === "shared" && isMixedName(entry, product.color);
   // A shade set at the level being edited is what a blank field gives up.
   const falls =
     product.color.from === "word" ||
@@ -165,7 +181,8 @@ function ProductColorEditor({
         await setOwn.mutateAsync({ productId, own: value });
       } else if (color.name) {
         await setColor.mutateAsync({
-          ...value,
+          family: value.family,
+          hex: value.hex,
           name: entry?.name ?? color.name,
           brandId: brand?.id ?? null,
         });
@@ -174,7 +191,7 @@ function ProductColorEditor({
       }
       done("Color saved");
     } catch {
-      // The mutation holds the error shown in the overlay.
+      // SILENT: the overlay shows the mutation's own error.
     }
   };
 
@@ -204,7 +221,7 @@ function ProductColorEditor({
         label: "Save color",
         form: formId,
         pending,
-        disabled: !reading.value,
+        disabled: !reading.value || (mixed && !edited),
       }}
     >
       <form
@@ -216,7 +233,14 @@ function ProductColorEditor({
         }}
       >
         <div className="flex min-w-0 items-center gap-3">
-          <ColorSwatch color={reading.preview} size="lg" />
+          <ColorSwatch
+            color={
+              edited || (scope === "shared" && product.own)
+                ? reading.preview
+                : product.color
+            }
+            size="lg"
+          />
           <div className="min-w-0">
             <p className="text-base font-semibold break-words text-foreground-strong">
               {product.color.name ?? familiesText(product.color.families)}
@@ -230,8 +254,12 @@ function ProductColorEditor({
           draft={draft}
           reading={reading}
           palette={product.families}
+          withSecond={scope === "product"}
           onChange={setEdited}
         />
+        {mixed ? (
+          <p className="text-sm text-muted-foreground">{MIXED_NAME}</p>
+        ) : null}
         <fieldset className="grid gap-0.5">
           <legend className="mb-1 text-xs font-medium text-muted-foreground">
             Change it for

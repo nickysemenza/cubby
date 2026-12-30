@@ -53,10 +53,9 @@ let serial = 0;
 export function colorRecordFixture(
   name: string,
   family: ProductColorFamily,
-  hexes: string[],
+  hex: string | null,
   source: ColorSource,
   owner: Brand | null = null,
-  secondaryFamily: ProductColorFamily | null = null,
 ): ColorRecord {
   serial += 1;
   return {
@@ -64,8 +63,7 @@ export function colorRecordFixture(
     name,
     brand: owner && { id: owner.id, name: owner.name },
     family,
-    secondaryFamily,
-    hexes,
+    hex,
     source,
     updatedAt: "2026-05-01T00:00:00.000Z",
   };
@@ -128,7 +126,7 @@ function word(
   hex: string,
 ): ColorTreeOut["words"][number] {
   return {
-    ...colorRecordFixture(name, family, [hex], "ai"),
+    ...colorRecordFixture(name, family, hex, "ai"),
     shade: fact(name, [family], [hex], "word"),
   };
 }
@@ -150,7 +148,7 @@ const exact = (
   treeColor(
     name,
     owner,
-    colorRecordFixture(name, family, [hex], source, owner),
+    colorRecordFixture(name, family, hex, source, owner),
     under,
     fact(name, [family], [hex], "brand"),
     count,

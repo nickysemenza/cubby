@@ -14,7 +14,6 @@ const familyValue = (value: string | null) =>
 
 function ShadeInput({
   id,
-  label,
   value,
   drawn,
   error,
@@ -22,7 +21,6 @@ function ShadeInput({
   onChange,
 }: {
   id: string;
-  label: string;
   value: string;
   /** The shade shown now: what is typed, or what blank falls back to. */
   drawn: string | null;
@@ -34,7 +32,7 @@ function ShadeInput({
     <div className="flex gap-2">
       <input
         type="color"
-        aria-label={`Pick ${label.toLowerCase()}`}
+        aria-label="Pick shade"
         value={(drawn ?? "#808080").toLowerCase()}
         onChange={(event) => onChange(event.target.value.toUpperCase())}
         className="h-(--input-height) w-11 shrink-0 cursor-pointer rounded-control border border-input-border bg-sheet p-0.5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-sm:h-11 max-sm:w-14"
@@ -56,16 +54,18 @@ function ShadeInput({
   );
 }
 
-/** Family, optional second color, and the exact shade of each. */
+/** Family and exact shade, with a second color where one is allowed. */
 export function ShadeFields({
   draft,
   reading,
   palette,
+  withSecond = false,
   onChange,
 }: {
   draft: ShadeDraft;
   reading: ReturnType<typeof readShadeDraft>;
   palette: readonly ColorFamilyShade[];
+  withSecond?: boolean;
   onChange: (draft: ShadeDraft) => void;
 }) {
   const options = useMemo(
@@ -79,7 +79,7 @@ export function ShadeFields({
       })),
     [palette],
   );
-  const { errors, blank, blankSecond, preview } = reading;
+  const { error, preview } = reading;
   return (
     <div className="grid gap-x-3 gap-y-4 sm:grid-cols-2">
       <FormFieldGroup label="Family" required>
@@ -91,74 +91,51 @@ export function ShadeFields({
             placeholder="Choose a family"
             options={options}
             value={draft.family}
-            onValueChange={(value) =>
-              onChange({ ...draft, family: familyValue(value) })
-            }
-          />
-        )}
-      </FormFieldGroup>
-      <FormFieldGroup
-        label="Shade"
-        invalid={errors.shade !== undefined}
-        error={
-          errors.shade ? { type: "hex", message: errors.shade } : undefined
-        }
-        description="Leave blank to use the usual shade."
-      >
-        {({ controlId, describedBy }) => (
-          <ShadeInput
-            id={controlId}
-            label="Shade"
-            value={draft.shade}
-            drawn={errors.shade ? blank : (preview.hexes[0] ?? null)}
-            error={errors.shade !== undefined}
-            describedBy={describedBy}
-            onChange={(shade) => onChange({ ...draft, shade })}
-          />
-        )}
-      </FormFieldGroup>
-      <FormFieldGroup label="Second color">
-        {({ controlId }) => (
-          <Picker
-            mode="choose"
-            inputId={controlId}
-            label="Second color"
-            placeholder="None"
-            clearable
-            options={options}
-            value={draft.secondaryFamily}
             onValueChange={(value) => {
-              const secondaryFamily = familyValue(value);
+              const family = familyValue(value);
               onChange({
                 ...draft,
-                secondaryFamily,
-                secondShade: secondaryFamily ? draft.secondShade : "",
+                family,
+                secondaryFamily:
+                  draft.secondaryFamily === family
+                    ? null
+                    : draft.secondaryFamily,
               });
             }}
           />
         )}
       </FormFieldGroup>
-      {draft.secondaryFamily ? (
-        <FormFieldGroup
-          label="Second shade"
-          invalid={errors.secondShade !== undefined}
-          error={
-            errors.secondShade
-              ? { type: "hex", message: errors.secondShade }
-              : undefined
-          }
-        >
-          {({ controlId, describedBy }) => (
-            <ShadeInput
-              id={controlId}
-              label="Second shade"
-              value={draft.secondShade}
-              drawn={
-                errors.secondShade ? blankSecond : (preview.hexes[1] ?? null)
+      <FormFieldGroup
+        label="Shade"
+        invalid={error !== undefined}
+        error={error ? { type: "hex", message: error } : undefined}
+        description="Leave blank to use the usual shade."
+      >
+        {({ controlId, describedBy }) => (
+          <ShadeInput
+            id={controlId}
+            value={draft.shade}
+            drawn={preview.hexes[0] ?? null}
+            error={error !== undefined}
+            describedBy={describedBy}
+            onChange={(shade) => onChange({ ...draft, shade })}
+          />
+        )}
+      </FormFieldGroup>
+      {withSecond ? (
+        <FormFieldGroup label="Second color">
+          {({ controlId }) => (
+            <Picker
+              mode="choose"
+              inputId={controlId}
+              label="Second color"
+              placeholder="None"
+              clearable
+              options={options.filter(({ value }) => value !== draft.family)}
+              value={draft.secondaryFamily}
+              onValueChange={(value) =>
+                onChange({ ...draft, secondaryFamily: familyValue(value) })
               }
-              error={errors.secondShade !== undefined}
-              describedBy={describedBy}
-              onChange={(secondShade) => onChange({ ...draft, secondShade })}
             />
           )}
         </FormFieldGroup>

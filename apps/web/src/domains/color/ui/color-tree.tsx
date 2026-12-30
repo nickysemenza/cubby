@@ -81,7 +81,7 @@ function Products({ color }: { color: TreeColor }) {
   }));
   if (color.productCount === 0) return null;
   return (
-    <ul className="ct-products" role="list" aria-label="Products">
+    <ul className="ct-products" aria-label="Products">
       {shown.map((product, index) => (
         <li
           key={product.id}
@@ -201,11 +201,7 @@ function WordBranch({
         <span className="sr-only">. Edit shared color</span>
       </button>
       {colors.length > 0 ? (
-        <ul
-          className="ct-branch"
-          role="list"
-          aria-label={`Brands using ${word.name}`}
-        >
+        <ul className="ct-branch" aria-label={`Brands using ${word.name}`}>
           {colors.map((color, index) => (
             <ColorRow
               key={color.key}
@@ -251,7 +247,7 @@ const FamilyBranch = memo(function FamilyBranch({
           </p>
         </div>
       </div>
-      <ul className="ct-branch" role="list" aria-label={`${title} colors`}>
+      <ul className="ct-branch" aria-label={`${title} colors`}>
         {family.branches.map((branch) =>
           branch.kind === "word" ? (
             <WordBranch
@@ -331,7 +327,7 @@ export function ColorTree({
   );
   return (
     <div className="color-tree">
-      <ul className="grid gap-6" role="list" aria-label="Colors by family">
+      <ul className="grid gap-6" aria-label="Colors by family">
         {families.map((family) => (
           <FamilyBranch
             key={family.family ?? "none"}

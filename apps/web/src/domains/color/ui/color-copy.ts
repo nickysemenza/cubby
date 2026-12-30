@@ -14,14 +14,24 @@ const SOURCE_TEXT: Record<ColorSource, string> = {
 
 /** Where a color's shade comes from, in plain words. */
 export function shadeSourceText(
-  record: Pick<ColorRecord, "hexes" | "source"> | null,
+  record: Pick<ColorRecord, "hex" | "source"> | null,
   shade: Pick<ProductColorFact, "from" | "pattern">,
 ): string {
-  if (record?.hexes.length) return SOURCE_TEXT[record.source];
+  if (record?.hex) return SOURCE_TEXT[record.source];
   if (shade.from === "word") return "Uses the typical shade";
   if (shade.from === "family") return "Uses the family’s standard shade";
   return shade.pattern === "many" ? "Several colors" : "No shade yet";
 }
+
+/** Why "Black / Gold" draws two shades, and what saving over it does. */
+export const MIXED_NAME =
+  "Each color in this name has its own shade. Saving gives the name one shade.";
+
+/** A name drawn from the colors inside it, with no entry of its own. */
+export const isMixedName = (
+  record: ColorRecord | null,
+  { pattern }: Pick<ProductColorFact, "pattern">,
+): boolean => record === null && (pattern === "split" || pattern === "many");
 
 export function productUseText(count: number, own: number): string {
   if (count === 0) return "No products use this color";

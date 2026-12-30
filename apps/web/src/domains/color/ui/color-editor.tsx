@@ -12,9 +12,19 @@ import { color as colorOperations } from "~/integrations/tanstack-query/generate
 import { Overlay } from "~/ui/surfaces/overlay";
 
 import { BrandPill, type ColorBrand } from "./brand-pill";
-import { productUseText, shadeSourceText } from "./color-copy";
+import {
+  isMixedName,
+  MIXED_NAME,
+  productUseText,
+  shadeSourceText,
+} from "./color-copy";
 import { ColorSwatch } from "./color-swatch";
-import { NO_SHADE, readShadeDraft, shadeDraft } from "./shade-draft";
+import {
+  NO_SHADE,
+  readShadeDraft,
+  type ShadeDraft,
+  shadeDraft,
+} from "./shade-draft";
 import { ShadeFields } from "./shade-fields";
 
 /** A brand's own color, or the word every brand shares when it has no brand. */
@@ -42,16 +52,21 @@ export function ColorEditor({
   palette: readonly ColorFamilyShade[];
 }) {
   const formId = useId();
-  const [draft, setDraft] = useState(() =>
-    shadeDraft(target.record, target.shade),
-  );
+  const [edited, setEdited] = useState<ShadeDraft>();
+  const draft = {
+    ...(edited ?? shadeDraft(target.record, target.shade)),
+    secondaryFamily: null,
+  };
+  const mixed = isMixedName(target.record, target.shade);
   const save = useMutation(colorOperations.setColor.mutationOptions());
   const reading = readShadeDraft(draft, palette, target.typical ?? NO_SHADE);
   const submit = () => {
     if (!reading.value || save.isPending) return;
+    const { family, hex } = reading.value;
     save.mutate(
       {
-        ...reading.value,
+        family,
+        hex,
         name: target.record?.name ?? target.name,
         brandId: target.brand?.id ?? null,
       },
@@ -73,7 +88,7 @@ export function ColorEditor({
         label: "Save color",
         form: formId,
         pending: save.isPending,
-        disabled: !reading.value,
+        disabled: !reading.value || (mixed && !edited),
       }}
     >
       <form
@@ -85,7 +100,10 @@ export function ColorEditor({
         }}
       >
         <div className="flex min-w-0 items-center gap-3">
-          <ColorSwatch color={reading.preview} size="lg" />
+          <ColorSwatch
+            color={edited ? reading.preview : target.shade}
+            size="lg"
+          />
           <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] justify-items-start gap-0.5">
             {target.brand ? <BrandPill brand={target.brand} link /> : null}
             <p className="text-base font-semibold break-words text-foreground-strong">
@@ -97,10 +115,12 @@ export function ColorEditor({
           draft={draft}
           reading={reading}
           palette={palette}
-          onChange={setDraft}
+          onChange={setEdited}
         />
         <p className="text-sm text-muted-foreground">
-          {shadeSourceText(target.record, target.shade)}.{" "}
+          {mixed
+            ? MIXED_NAME
+            : `${shadeSourceText(target.record, target.shade)}.`}{" "}
           {productUseText(target.productCount, target.ownCount)}.
           {target.brand ? null : " Brands with a shade of their own keep it."}
         </p>

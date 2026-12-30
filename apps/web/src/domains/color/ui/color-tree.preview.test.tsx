@@ -104,7 +104,10 @@ it("reads family, word, brand color, products and lights a node's path", async (
   const product = screen.getByRole("link", {
     name: "Crew tee, has its own shade",
   });
-  expect(product).toHaveAttribute("href", expect.stringMatching(/^\/PRD-/u));
+  expect(product).toHaveAttribute(
+    "href",
+    expect.stringMatching(/^\/products\/PRD-/u),
+  );
   const order = [
     screen.getByRole("heading", { name: "Red" }),
     word,
@@ -156,7 +159,7 @@ it("saves a brand's color, creating it when it has none", async () => {
       name: "Burgundy",
       brandId: COLOR_TREE.colors[1]!.brand!.id,
       family: "Red",
-      hexes: ["#7A2036"],
+      hex: "#7A2036",
     },
   });
   await waitFor(() => expect(node).toHaveFocus());
