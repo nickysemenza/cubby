@@ -4,6 +4,10 @@ import {
   type SyncActivityBucket,
   type SyncActivityDay,
 } from "@cubby/schemas/sync-activity";
+import {
+  QUIET_HOURS_END,
+  QUIET_HOURS_START,
+} from "@cubby/schemas/values/client-constants";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ReactNode, useMemo } from "react";
@@ -24,10 +28,11 @@ import { Row } from "~/ui/surfaces/row";
 
 const HOUR_MS = 3_600_000;
 /**
- * Unattended work rests 23:00–07:00 PT, so an eight-hour gap is routine;
- * past this one the job has stopped moving.
+ * Unattended work rests through quiet hours, so a gap that long is routine;
+ * an hour past it the job has stopped moving.
  */
-const STALLED_AFTER_MS = 9 * HOUR_MS;
+const STALLED_AFTER_MS =
+  (24 - QUIET_HOURS_START + QUIET_HOURS_END + 1) * HOUR_MS;
 
 export type SyncJobState = {
   label: string;

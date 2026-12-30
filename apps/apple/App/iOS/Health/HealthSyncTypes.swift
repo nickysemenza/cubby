@@ -1,4 +1,5 @@
 import CryptoKit
+import CubbyKit
 import Foundation
 
 // MARK: - Wire Batch Contract
@@ -109,7 +110,7 @@ public nonisolated enum HealthSyncConfiguration {
     public static let typeConcurrency = 8
 
     /// Number of days included in the recent-first priority pass before draining full history.
-    public static let recentPriorityDays = 30
+    public static let recentPriorityDays = SharedConstants.healthRecentSyncDays
 
     /// Staleness threshold after which a previously synced type reports `.possiblyStale`.
     public static let staleAfterSeconds: TimeInterval = 6 * 3600
@@ -229,7 +230,7 @@ public nonisolated struct HealthTypeSyncStatus: Sendable, Hashable, Codable, Ide
 public nonisolated enum HealthSyncRunPhase: String, Sendable, Hashable, Codable {
     /// Nothing running.
     case idle
-    /// First 30 days of each newly connected type.
+    /// First `recentPriorityDays` days of each newly connected type.
     case recent
     /// Draining older history for types whose backfill is incomplete.
     case history

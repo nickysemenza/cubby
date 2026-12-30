@@ -12,6 +12,7 @@ import {
   mealShortcode,
 } from "@cubby/schemas/identifiers";
 import * as schemas from "@cubby/schemas/meal";
+import { MAX_INTAKE_RANGE_DAYS } from "@cubby/schemas/meal-entry-change";
 import {
   applyEntryChangeInput,
   applyEntryChangeOut,
@@ -282,8 +283,7 @@ export const mealContract = defineContract(
         method: "diaryIntakeRange",
         doc: "Page through intake for one person, including source evidence.",
       },
-      description:
-        "One person's diary entries across up to 731 days, one compact row per food or recipe portion, oldest day first. Each row carries its `entry` handle, source references, amount, intake state and original evidence, so this finds entries to relink or deduplicate without reading each day. `sourceKinds` narrows to, for example, manual entries. Defaults to kcal only. Follow nextCursor with the same inputs; every page resolves intake states at the first page's `asOf`. Rows include skipped and planned entries, so add up days with nutrition_read.daily_intake instead.",
+      description: `One person's diary entries across up to ${MAX_INTAKE_RANGE_DAYS} days, one compact row per food or recipe portion, oldest day first. Each row carries its \`entry\` handle, source references, amount, intake state and original evidence, so this finds entries to relink or deduplicate without reading each day. \`sourceKinds\` narrows to, for example, manual entries. Defaults to kcal only. Follow nextCursor with the same inputs; every page resolves intake states at the first page's \`asOf\`. Rows include skipped and planned entries, so add up days with nutrition_read.daily_intake instead.`,
       input: intakeRangeInput,
       output: intakeRangeOut,
     }),

@@ -261,8 +261,10 @@ struct SharedPortionAndLeftoversSheet: View {
                 if model.openPreparations.isEmpty {
                     Section {
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                            Text("No active cooked recipes from the last 7 days.")
-                                .font(.subheadline.weight(.medium))
+                            Text(
+                                "No active cooked recipes from the last \(NutritionDiaryModel.leftoverWindowDays) days."
+                            )
+                            .font(.subheadline.weight(.medium))
                             Text(
                                 "Add a recipe to a meal in Log food, then return here to divide the batch."
                             )

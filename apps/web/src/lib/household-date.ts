@@ -167,7 +167,7 @@ export function admissionClockOffset(): number {
   // SAFETY: the test harness alone installs this offset to exercise real SQL across midnight.
   return (globalThis as { [key]?: number })[key] ?? 0;
 }
-/** First local 07:00 after a closed night, including both DST changes. */
+/** First local `QUIET_HOURS_END` after a closed night, including both DST changes. */
 export function quietHoursEnd(instant?: Date): Date | null {
   const offset = instant ? 0 : admissionClockOffset();
   const at = instant ?? new Date(Date.now() + offset);
@@ -182,15 +182,4 @@ export function quietHoursEnd(instant?: Date): Date | null {
       ).getTime() - offset,
     );
   return null;
-}
-
-/** Daytime mail checks also inspect obligations without a releasing writer. */
-export function nextMailCheck(now = new Date()): Date {
-  const morning = quietHoursEnd(now);
-  if (morning) return morning;
-  const day = householdLocalDate(now);
-  const evening = householdDateTime(day, 19 * 60);
-  return now < evening
-    ? evening
-    : householdDateTime(shiftPlainDate(day, 1), QUIET_HOURS_END * 60);
 }

@@ -1,8 +1,10 @@
 import type { AuditChannel } from "@cubby/schemas/context";
 import { runEntityId, userId } from "@cubby/schemas/identifiers";
+import { QUIET_HOURS_END } from "@cubby/schemas/values/client-constants";
 
 import { DOORBELL_PATH } from "~/lib/doorbell";
 import { quietHoursEnd } from "~/lib/household-date";
+import { hourLabel } from "~/lib/household-schedule";
 import { DECISION_DEADLINE_MS } from "~/server/ai/policy/decision-deadline";
 import { AppError } from "~/server/errors/app-error";
 import { appleClientUpdateRequired } from "~/server/http/apple-client-gate";
@@ -461,7 +463,7 @@ async function verifyPulseSession(
       throw new AppError({
         code: "SERVICE_UNAVAILABLE",
         reason: "QUIET_HOURS_SESSION_UNAVAILABLE",
-        message: "Household pulse resumes at 7:00 AM Pacific for this session.",
+        message: `Household pulse resumes at ${hourLabel(QUIET_HOURS_END)} PT for this session.`,
       });
     return verifiedFromCachedSession(session, policy.surface);
   }

@@ -246,7 +246,10 @@ package struct NutritionTrendView: View {
                     if let pending {
                         let summaryLine: String =
                             if pending.isHeld {
-                                CoachingFormat.holdReasonLabel(pending.holdReason)
+                                CoachingFormat.holdReasonLabel(
+                                    pending.holdReason,
+                                    serverDetail: pending.explanationSteps.first { $0.key == "hold_reason" }?
+                                        .detail)
                             } else if let proposed = pending.proposedTargetKcal {
                                 "Proposed \(CoachingFormat.kcal(proposed))"
                                     + (pending.deltaKcal.map { " (\(CoachingFormat.signedKcal($0)))" } ?? "")

@@ -1,3 +1,4 @@
+import { REMINDER_COMPLETED_WINDOW_DAYS } from "@cubby/schemas/calendar";
 import type {
   CalendarCredential,
   CalendarRotateCredential,
@@ -155,10 +156,10 @@ function SetupNotes() {
       <Description size="xs">
         Turn on Reminders for the same account to add My Cubby Reminders (Tasks
         assigned to you) and Cubby Reminders (unassigned and other household
-        Tasks, plus the last 30 days of completed Tasks). Reminder notes show
-        project, trade, status, and subtask counts. Create, rename, reschedule,
-        check off, and reopen them in Reminders; Cubby picks a trade for each
-        new reminder.
+        Tasks, plus the last {REMINDER_COMPLETED_WINDOW_DAYS} days of completed
+        Tasks). Reminder notes show project, trade, status, and subtask counts.
+        Create, rename, reschedule, check off, and reopen them in Reminders;
+        Cubby picks a trade for each new reminder.
       </Description>
       <Description size="xs">Delete Tasks and Meals in Cubby.</Description>
     </Stack>

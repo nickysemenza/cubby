@@ -2,6 +2,7 @@ import {
   COACHING_MAX_CALORIE_CEILING_KCAL,
   COACHING_MAX_GAIN_RATE_PCT,
   COACHING_MAX_LOSS_RATE_PCT,
+  COACHING_COVERAGE_WINDOW_DAYS,
   COACHING_MIN_CALORIE_FLOOR_KCAL,
   CHECK_IN_RECOMMENDATION_LABELS,
   CHECK_IN_STATUS_LABELS,
@@ -51,6 +52,9 @@ import {
 import {
   ACTIVE_RUN_STATUSES,
   COMPANION_DEVICE_SYNC_MS,
+  FOOD_HISTORY_DAYS,
+  HEALTH_RECENT_SYNC_DAYS,
+  STALE_RUN_GRACE_MINUTES,
   DISTINCT_FROM_QUOTE_MAX,
   DISTINCT_FROM_URL_MAX,
   HOUSEHOLD_TIMEZONE,
@@ -367,6 +371,7 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
           )
           .join("") +
         `    public static let coachingWeekdayNames: [String] = [${DAY_OF_WEEK_ORDER.map((day) => swiftString(DAY_OF_WEEK_FULL_LABELS[day])).join(", ")}]\n` +
+        `    public static let coachingCoverageWindowDays = ${COACHING_COVERAGE_WINDOW_DAYS}\n` +
         `    public static let coachingMinCalorieFloorKcal = ${COACHING_MIN_CALORIE_FLOOR_KCAL}\n` +
         `    public static let coachingMaxCalorieCeilingKcal = ${COACHING_MAX_CALORIE_CEILING_KCAL}\n` +
         `    public static let coachingMaxLossRatePct: Double = ${COACHING_MAX_LOSS_RATE_PCT}\n` +
@@ -406,6 +411,12 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         `    public static let productDecisionReasonMax = ${PRODUCT_DECISION_REASON_MAX}\n` +
         "    /// How often an idle companion refreshes its Device row (`COMPANION_DEVICE_SYNC_MS`).\n" +
         `    public static let companionDeviceSyncMilliseconds = ${COMPANION_DEVICE_SYNC_MS}\n` +
+        "    /// Minutes without progress before a running Run is stalled (`STALE_RUN_GRACE_MINUTES`).\n" +
+        `    public static let staleRunGraceMinutes = ${STALE_RUN_GRACE_MINUTES}\n` +
+        "    /// Days of direct Diary servings a food's history reads (`FOOD_HISTORY_DAYS`).\n" +
+        `    public static let foodHistoryDays = ${FOOD_HISTORY_DAYS}\n` +
+        "    /// Recent days a new Health type uploads first (`HEALTH_RECENT_SYNC_DAYS`).\n" +
+        `    public nonisolated static let healthRecentSyncDays = ${HEALTH_RECENT_SYNC_DAYS}\n` +
         "}\n\n" +
         `public struct MealSlotPresentation: Sendable {
     public let id: String

@@ -1,8 +1,13 @@
 import type { SqlStorage } from "@cloudflare/workers-types";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 
-import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
-import { LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE } from "~/server/machinery/schedule-descriptors";
+import { householdLocalDate } from "~/lib/household-date";
+import {
+  daytimeSyncSlotHour,
+  EVENING_SLOT_HOUR,
+  householdWeekStart,
+} from "~/lib/household-schedule";
+import { LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE } from "~/lib/schedule-descriptors";
 
 import {
   admission,
@@ -55,13 +60,6 @@ const ALL_JOBS: readonly CronGateJobKey[] = [
   ...DAILY_JOBS,
   ...WEEKLY_JOBS,
 ];
-
-/** Sunday YYYY-MM-DD starting the household calendar week containing `day`. */
-function householdWeekStart(day: string): string {
-  const [y, m, d] = day.split("-").map(Number);
-  const weekday = new Date(Date.UTC(y!, m! - 1, d)).getUTCDay();
-  return weekday === 0 ? day : shiftPlainDate(day, -weekday);
-}
 
 let householdHourFormat: Intl.DateTimeFormat | undefined;
 
@@ -296,11 +294,8 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
     const day = householdLocalDate(instant);
     const hour = householdLocalHour(instant);
     const hourSlot = `${day}T${String(hour).padStart(2, "0")}`;
-    // Two-hour daytime buckets aligned to 07:00 PT (07, 09, 11, 13, 15, 17, 19, 21)
-    // so Neon can scale to zero between daytime sync windows.
-    const twoHourBucket = hour - Math.abs((hour - 7) % 2);
-    const twoHourSlot = `${day}T${String(twoHourBucket).padStart(2, "0")}`;
-    const halfDaySlot = `${day}:${hour >= 19 ? "pm" : "am"}`;
+    const twoHourSlot = `${day}T${String(daytimeSyncSlotHour(hour)).padStart(2, "0")}`;
+    const halfDaySlot = `${day}:${hour >= EVENING_SLOT_HOUR ? "pm" : "am"}`;
     const weekSlot = householdWeekStart(day);
 
     const dueJobs: CronGateJobKey[] = [];

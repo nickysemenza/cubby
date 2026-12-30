@@ -545,6 +545,14 @@ export const financeAnomaliesInput = z
   .optional();
 export type FinanceAnomaliesInput = z.infer<typeof financeAnomaliesInput>;
 
+/** The windows behind each anomaly; its query and its copy both read them. */
+export const FINANCE_ANOMALY_WINDOWS = {
+  spikeDays: 30,
+  spikeBaselineMonths: 3,
+  unsettledAfterDays: 14,
+  unmatchedAfterDays: 7,
+} as const;
+
 export const financeAnomalies = z.object({
   missingRecurringBills: z.array(
     z.object({

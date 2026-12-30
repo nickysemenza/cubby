@@ -18,6 +18,7 @@ import { machinery } from "~/integrations/tanstack-query/generated/domains/machi
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
+import { DAYTIME_SYNC_PACE } from "~/lib/household-schedule";
 import { formatCount } from "~/lib/number-format";
 import { InlineSparkCell } from "~/ui/data-ink/inline-spark-cell";
 import {
@@ -66,7 +67,7 @@ const CADENCE_ORDER: readonly ScheduledJobCadence[] = [
 ];
 
 const CADENCE_TITLE = {
-  every_two_hours: "Every 2 hours",
+  every_two_hours: DAYTIME_SYNC_PACE,
   twice_daily: "Twice daily",
   daily_upkeep: "Daily upkeep",
   weekly_upkeep: "Weekly upkeep",
@@ -190,7 +191,7 @@ function lastRun(job: ScheduledJob) {
   return job.lastDoneAt ?? job.lastStartedAt;
 }
 
-/** The schedule, plus its offset inside the staggered 07:00 PT wave. */
+/** The schedule, plus its offset inside the staggered morning wave. */
 function Cadence({ job }: { job: ScheduledJob }) {
   if (job.staggerMinutes <= 0) return job.schedule;
   return (

@@ -996,8 +996,7 @@ export async function registerShipmentWithParcel(
       }
     : {
         status: "ineligible",
-        detail:
-          "Only an undelivered incoming Shipment with a tracking number and a scan in the last two weeks can be added.",
+        detail: `Only an undelivered incoming Shipment with a tracking number, last scanned (or added, if never scanned) in the last ${REGISTRATION_LOOKBACK_DAYS} days, can be added.`,
       };
 }
 

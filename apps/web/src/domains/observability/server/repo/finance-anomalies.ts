@@ -3,6 +3,7 @@ import {
   financialTransactionStatus,
 } from "@cubby/schemas/financial-transaction-fields";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
+import { FINANCE_ANOMALY_WINDOWS } from "@cubby/schemas/observability";
 import {
   financeAnomalies,
   type FinanceAnomalies,
@@ -35,6 +36,12 @@ export async function readFinanceAnomalies(
   input?: FinanceAnomaliesInput,
 ): Promise<FinanceAnomalies> {
   const today = sql`${householdLocalDate(now)}::date`;
+  const {
+    spikeDays,
+    spikeBaselineMonths,
+    unsettledAfterDays,
+    unmatchedAfterDays,
+  } = FINANCE_ANOMALY_WINDOWS;
   const shape = financeAnomalies.shape;
   const attributionParties = input?.attributionParties;
   const hasPartyScope = Boolean(
@@ -126,9 +133,9 @@ export async function readFinanceAnomalies(
     db,
     shape.categorySpikes.element,
     sql`WITH spending AS (${spending}),
-      periods AS (SELECT category,coalesce(sum(cents) FILTER (WHERE day>${today}-30),0) AS recent,
-        coalesce(sum(cents) FILTER (WHERE day<=${today}-30),0)/3.0 AS baseline FROM spending
-        WHERE day>${today}-120 AND day<=${today} GROUP BY category)
+      periods AS (SELECT category,coalesce(sum(cents) FILTER (WHERE day>${today}-${spikeDays}::int),0) AS recent,
+        coalesce(sum(cents) FILTER (WHERE day<=${today}-${spikeDays}::int),0)/${spikeBaselineMonths}::numeric AS baseline FROM spending
+        WHERE day>${today}-${spikeDays * (1 + spikeBaselineMonths)}::int AND day<=${today} GROUP BY category)
       SELECT c.shortcode AS "categoryShortcode",c.name AS "categoryName",recent::float8 AS "current30dCents",
         round(baseline)::float8 AS "trailingAvgCents",round(100*(recent-baseline)/nullif(baseline,0),1)::float8 AS "deltaPct"
       FROM periods JOIN "SpendingCategory" c ON c.id=category AND ${notDeleted("c")}
@@ -147,7 +154,7 @@ export async function readFinanceAnomalies(
     sql`SELECT p.shortcode AS "purchaseShortcode",v.name AS "vendorName",p.date::text AS "purchasedAt",
       coalesce(l.cents,0)::float8 AS "totalCents",${today}-p.date AS "daysOpen"
       FROM "Purchase" p JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")}
-      ${unsettledLinesJoin} (${lines}) l ON l."purchaseId"=p.id WHERE ${notDeleted("p")} AND p.date<${today}-14
+      ${unsettledLinesJoin} (${lines}) l ON l."purchaseId"=p.id WHERE ${notDeleted("p")} AND p.date<${today}-${unsettledAfterDays}::int
       ${guestOnlyExclusion}
       AND NOT EXISTS(SELECT 1 ${settled}) ORDER BY p.date,p.shortcode`,
   );
@@ -158,7 +165,7 @@ export async function readFinanceAnomalies(
       coalesce(t."postedDate",t."transactionDate")::text AS "postedAt",t."amountMinor"::float8 AS "amountCents",${today}-coalesce(t."postedDate",t."transactionDate") AS "daysOpen"
       FROM "FinancialTransaction" t WHERE ${notDeleted("t")} AND t.kind=${financialTransactionKind.enum.purchase}
       AND t.status IN (${financialTransactionStatus.enum.observed},${financialTransactionStatus.enum.posted})
-      AND coalesce(t."postedDate",t."transactionDate")<${today}-7
+      AND coalesce(t."postedDate",t."transactionDate")<${today}-${unmatchedAfterDays}::int
       AND NOT EXISTS(SELECT FROM "FinancialTransactionAllocation" a JOIN "Purchase" p ON p.id=a."purchaseId" AND ${notDeleted("p")} WHERE a."transactionId"=t.id AND ${notDeleted("a")})
       AND NOT EXISTS(SELECT FROM "Expense" e WHERE e."bookingTransactionCode"=t.shortcode AND ${notDeleted("e")})
       ORDER BY "daysOpen" DESC,t.shortcode`,

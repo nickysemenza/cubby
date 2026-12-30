@@ -35,6 +35,7 @@ const status = (overrides: Partial<ParcelStatusOut> = {}): ParcelStatusOut => ({
   capReachedAt: null,
   burstActive: false,
   burstUntil: null,
+  burstIntervalMs: null,
   issue: null,
   retryAfterMs: 0,
   quotas: {

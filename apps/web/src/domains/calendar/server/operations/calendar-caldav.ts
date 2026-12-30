@@ -1,4 +1,5 @@
 /** PostgreSQL half of CalDAV: canonical projections and entity-kernel writes. */
+import { REMINDER_COMPLETED_WINDOW_DAYS } from "@cubby/schemas/calendar";
 import { buildActorContext } from "@cubby/schemas/context";
 import {
   type LedgerPartyId,
@@ -19,7 +20,6 @@ import {
   CALDAV_COLLECTION_SPEC,
   CALDAV_UID_SUFFIX,
   CalDavError,
-  REMINDER_COMPLETED_WINDOW_DAYS,
   taskDueDays,
   type CalDavEventInput,
   type CalDavTodoInput,

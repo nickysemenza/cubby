@@ -29,7 +29,7 @@ import { historyDeferredEmailSql } from "~/domains/email/server/repo/email-sql";
 import { vendorSearchTerms } from "~/domains/purchase-import/server/repo/gmail/vendor-identity";
 import { readMailImportSettings } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/domains/purchase-import/server/repo/mail-source-identity";
-import { nextMailCheck } from "~/lib/household-date";
+import { nextMailCheck } from "~/lib/household-schedule";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";

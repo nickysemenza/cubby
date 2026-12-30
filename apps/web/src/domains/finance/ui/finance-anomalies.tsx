@@ -1,3 +1,4 @@
+import { FINANCE_ANOMALY_WINDOWS as WINDOWS } from "@cubby/schemas/observability";
 import type {
   FinanceAnomalies as Anomalies,
   FinanceAnomaliesInput,
@@ -166,17 +167,17 @@ function AnomalyGroups({
           tally(
             "Spending spikes",
             data.categorySpikes.length,
-            "Last 30 days vs 3 months",
+            `Last ${WINDOWS.spikeDays} days vs ${WINDOWS.spikeBaselineMonths} months`,
           ),
           tally(
             "Unsettled purchases",
             data.unsettledPurchases.length,
-            "No settlement after 14 days",
+            `No settlement after ${WINDOWS.unsettledAfterDays} days`,
           ),
           tally(
             "Unmatched settlements",
             data.unmatchedSettlements.length,
-            "No purchase after 7 days",
+            `No purchase after ${WINDOWS.unmatchedAfterDays} days`,
           ),
         ]}
       />
@@ -210,7 +211,7 @@ function AnomalyGroups({
       <Group
         title="Spending spikes"
         items={data.categorySpikes}
-        caption="Categories whose last 30 days run above their trailing 3-month band."
+        caption={`Categories whose last ${WINDOWS.spikeDays} days run above their trailing ${WINDOWS.spikeBaselineMonths}-month band.`}
         render={(spike) => (
           <RecordRow
             key={spike.categoryShortcode}
@@ -223,7 +224,7 @@ function AnomalyGroups({
             }
             secondary={
               <>
-                {money(spike.current30dCents)} in 30 days vs{" "}
+                {money(spike.current30dCents)} in {WINDOWS.spikeDays} days vs{" "}
                 {money(spike.trailingAvgCents)} average
               </>
             }
@@ -244,7 +245,7 @@ function AnomalyGroups({
       <Group
         title="Unsettled purchases"
         items={data.unsettledPurchases}
-        caption="Purchases with no bank settlement after 14 days."
+        caption={`Purchases with no bank settlement after ${WINDOWS.unsettledAfterDays} days.`}
         render={(purchase) => (
           <RecordRow
             key={purchase.purchaseShortcode}
@@ -263,7 +264,7 @@ function AnomalyGroups({
       <Group
         title="Unmatched settlements"
         items={data.unmatchedSettlements}
-        caption="Bank charges with no Purchase after 7 days."
+        caption={`Bank charges with no Purchase after ${WINDOWS.unmatchedAfterDays} days.`}
         render={(settlement) => (
           <RecordRow
             key={settlement.transactionShortcode}

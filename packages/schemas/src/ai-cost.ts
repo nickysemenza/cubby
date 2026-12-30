@@ -53,3 +53,6 @@ export const aiCostSummaryFields = {
   standardComplete: z.boolean().optional(),
   chargedComplete: z.boolean().optional(),
 };
+
+/** Individual AI calls roll up into daily totals after this long. */
+export const AI_USAGE_RAW_RETENTION_DAYS = 14;

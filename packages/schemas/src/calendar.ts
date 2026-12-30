@@ -1285,3 +1285,6 @@ export const syncGoogleCalendarsOut = z.object({
 });
 /** @public */
 export type SyncGoogleCalendarsOut = z.infer<typeof syncGoogleCalendarsOut>;
+
+/** Reminders keep completed Tasks this long. */
+export const REMINDER_COMPLETED_WINDOW_DAYS = 30;

@@ -640,7 +640,7 @@ export async function withAiResponseCache<T>(args: {
     }
     return yield* Effect.fail(
       new Deferral(
-        "Another request was still computing this AI answer after 5 minutes; no duplicate model call was placed.",
+        `Another request was still computing this AI answer after ${WAIT_DEADLINE_MS / 60_000} minutes; no duplicate model call was placed.`,
       ),
     );
   });

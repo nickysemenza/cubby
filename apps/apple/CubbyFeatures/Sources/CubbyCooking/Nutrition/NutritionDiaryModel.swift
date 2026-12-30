@@ -11,6 +11,9 @@ import Observation
 @MainActor
 @Observable
 final class NutritionDiaryModel {
+    /// Cooked batches older than this are not offered as leftovers.
+    static let leftoverWindowDays = 7
+
     enum DiaryScope: Hashable {
         case person(String)
         case both
@@ -388,7 +391,7 @@ final class NutritionDiaryModel {
                 filters: EntityFilterState(["from": [fromDay], "to": [anchorDay]]))
             try Task.checkCancellation()
             guard expectedGeneration == generation else { return }
-            let leftoverCutoff = NutritionFormat.shiftDay(anchorDay, by: -7) ?? fromDay
+            let leftoverCutoff = NutritionFormat.shiftDay(anchorDay, by: -Self.leftoverWindowDays) ?? fromDay
             let leftoverRows = page.items.filter { row in
                 (row.raw.recordValue("date")?.stringValue ?? "") >= leftoverCutoff
             }

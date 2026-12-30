@@ -12,6 +12,7 @@ import {
   formatRunWorkPhaseEstimate,
   type RunWorkPhase,
 } from "@cubby/schemas/run-work-progress";
+import { STALE_RUN_GRACE_MINUTES } from "@cubby/schemas/values/client-constants";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Link } from "@tanstack/react-router";
 import {
@@ -518,10 +519,10 @@ function RunNeedsYou({
     recordStateReason ??
     recordWaitingOn?.label ??
     (isPhotoRun
-      ? "No photo processing progress has been recorded for more than 15 minutes."
+      ? `No photo processing progress has been recorded for more than ${STALE_RUN_GRACE_MINUTES} minutes.`
       : run.dispatch.eventId
-        ? "No progress has been recorded from the agent for more than 15 minutes."
-        : "This run has not reported progress for more than 15 minutes.");
+        ? `No progress has been recorded from the agent for more than ${STALE_RUN_GRACE_MINUTES} minutes.`
+        : `This run has not reported progress for more than ${STALE_RUN_GRACE_MINUTES} minutes.`);
   // The header drops its copy of a reason the notice under it gives in full.
   const saysStateReason = (text: string | null | undefined) =>
     text != null && text === recordStateReason ? "" : undefined;

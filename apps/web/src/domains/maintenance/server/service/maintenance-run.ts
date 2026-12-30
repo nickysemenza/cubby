@@ -1,3 +1,4 @@
+import { RUN_COORDINATOR_RETENTION_DAYS } from "@cubby/schemas/compiler/activity-fields";
 import {
   imageId,
   parseEntityId,
@@ -61,8 +62,9 @@ import { runFailureText } from "~/server/workflows/runs/lifecycle";
 /** Pause briefly and yield the next page when another writer holds the household gate. */
 const GATE_BUSY_WAIT_SECONDS = 15;
 const MAX_GATE_BUSY_RETRIES = 12;
-/** 30-day retention enabled: retire settled terminal coordinator Durable Objects older than 30 days. */
-export const RETIRE_COORDINATORS_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
+/** Retire settled terminal coordinator Durable Objects older than this. */
+export const RETIRE_COORDINATORS_AFTER_MS =
+  RUN_COORDINATOR_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 const COORDINATOR_RETIREMENT_PAGE_LIMIT = 200;
 const COORDINATOR_RETIREMENT_PAGE_BUDGET_MS = 15_000;
 const COORDINATOR_RETIREMENT_CONCURRENCY = 5;

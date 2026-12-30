@@ -1,5 +1,10 @@
 import type { CoachingProgramOut } from "@cubby/schemas/coaching";
-import { diaryRecipeUsageLimit, type DiaryTargets } from "@cubby/schemas/diary";
+import {
+  diaryRecipeUsageLimit,
+  LEFTOVER_WINDOW_DAYS,
+  RECENT_FOOD_WINDOW_DAYS,
+  type DiaryTargets,
+} from "@cubby/schemas/diary";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import type { z } from "zod";
@@ -60,10 +65,6 @@ type DiaryInput<Member extends keyof typeof diaryContract.ops> = z.output<
 const WEEKDAY_KEYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 /** Personalization looks back this far from the logged day. */
 const SUGGESTION_WINDOW_DAYS = 90;
-/** The repeat list shows this many days before the logged day. */
-const RECENT_FOOD_WINDOW_DAYS = 21;
-/** A batch older than this is not offered as leftovers. */
-const LEFTOVER_WINDOW_DAYS = 21;
 /** A food eaten rarely still has a usual amount within a year. */
 const USUAL_AMOUNT_WINDOW_DAYS = 365;
 

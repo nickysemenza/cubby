@@ -10,6 +10,7 @@ import {
   mealTypeValues,
   type MealType,
 } from "@cubby/schemas/meal-classification";
+import { FOOD_HISTORY_DAYS } from "@cubby/schemas/values/client-constants";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -55,7 +56,7 @@ export function FoodHistory({ subject }: { subject: DiaryHistorySubject }) {
           onOpenChange={setOpen}
           placement="panel"
           title="Food history"
-          description="Direct servings in the last 180 days and recipes that use this food."
+          description={`Direct servings in the last ${FOOD_HISTORY_DAYS} days and recipes that use this food.`}
         >
           <HistoryContents subject={subject} />
         </Overlay>

@@ -6,7 +6,7 @@ import {
   LIVE_SCHEDULED_JOB_KEYS,
   LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE,
   STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
-} from "~/server/machinery/schedule-descriptors";
+} from "~/lib/schedule-descriptors";
 
 import { createTestSqlStorage } from "./cron-gate.fixtures";
 import { CronGateDurableObjectImpl } from "./durable-object-impl";

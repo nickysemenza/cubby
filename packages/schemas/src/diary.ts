@@ -1,3 +1,4 @@
+import { FOOD_HISTORY_DAYS } from "@cubby/schemas/values/client-constants";
 import { fdcId } from "@cubby/schemas/usda-food";
 /**
  * Per-person food diary reads and moves layered over Meals.
@@ -870,7 +871,7 @@ export const diaryFoodHistoryInput = z.object({
     .int()
     .min(7)
     .max(730)
-    .default(180)
+    .default(FOOD_HISTORY_DAYS)
     .describe("Look-back window ending household today"),
   entriesPerPerson: z.number().int().min(1).max(200).default(30),
 });
@@ -1037,3 +1038,8 @@ export const diaryFoodEditImpactOut = z
     coachingTargetsPreserved: z.literal(true),
   })
   .meta({ id: "DiaryFoodEditImpactOut" });
+
+/** The food logger's repeat list shows this many days before the logged day. */
+export const RECENT_FOOD_WINDOW_DAYS = 21;
+/** A batch older than this is not offered as leftovers. */
+export const LEFTOVER_WINDOW_DAYS = 21;

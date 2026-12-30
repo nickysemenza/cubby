@@ -52,3 +52,6 @@ export const devicePushRegisterInput = devicePushRegistration
   .extend({ enabled: z.boolean() });
 /** Registration acknowledgement; never contains a push credential. */
 export const devicePushRegisterOutput = z.object({ registered: z.boolean() });
+
+/** An install not seen for this long is inactive and leaves Apple lane counts. */
+export const DEVICE_INACTIVE_AFTER_DAYS = 7;

@@ -17,10 +17,21 @@ import {
   householdDateTime,
   householdHour,
   householdLocalDate,
-  nextMailCheck,
   quietHoursEnd,
   shiftPlainDate,
 } from "~/lib/household-date";
+import {
+  daytimeSyncSlotHour,
+  householdWeekStart,
+  nextMailCheck,
+  scheduleLabel,
+} from "~/lib/household-schedule";
+import {
+  LIVE_SCHEDULED_JOB_DESCRIPTORS,
+  LIVE_SCHEDULED_JOB_KEYS,
+  STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
+  type ScheduledJobDescriptor,
+} from "~/lib/schedule-descriptors";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -28,12 +39,6 @@ import type {
   CronGateJobRecord,
   CronGateSweepProgress,
 } from "~/server/machinery/cron-gate/rpc";
-import {
-  LIVE_SCHEDULED_JOB_DESCRIPTORS,
-  LIVE_SCHEDULED_JOB_KEYS,
-  STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
-  type ScheduledJobDescriptor,
-} from "~/server/machinery/schedule-descriptors";
 
 import { readCronGate } from "./read-cron-gate";
 
@@ -210,24 +215,16 @@ function nextHourlyTick(now: Date): Date {
   return quietHoursEnd(hour) ?? hour;
 }
 
-/** The next two-hour daytime tick aligned to 07:00 PT (07, 09, 11, ... 21 PT). */
+/** The next hourly tick that opens a daytime sync slot. */
 function nextTwoHourTick(now: Date): Date {
   let candidate = nextHourlyTick(now);
   for (let i = 0; i < 24; i += 1) {
     const localHour = householdHour(candidate);
-    if (localHour >= QUIET_HOURS_END && (localHour - QUIET_HOURS_END) % 2 === 0)
-      return candidate;
+    if (daytimeSyncSlotHour(localHour) === localHour) return candidate;
     const next = new Date(candidate.getTime() + HOUR_MS);
     candidate = quietHoursEnd(next) ?? next;
   }
   return candidate;
-}
-
-/** Sunday YYYY-MM-DD starting the household calendar week containing `day`. */
-function householdWeekStart(day: string): string {
-  const [y, m, d] = day.split("-").map(Number);
-  const weekday = new Date(Date.UTC(y!, m! - 1, d)).getUTCDay();
-  return weekday === 0 ? day : shiftPlainDate(day, -weekday);
 }
 
 const runOutcome = (status: string): ScheduledJobOutcome => {
@@ -384,7 +381,6 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     (gate?.sweeps ?? []).map((sweep) => [sweep.pool, sweep]),
   );
   const quietEnd = quietHoursEnd(now);
-  const nextTickAt = nextMailCheck(now);
   const staggerMs = (job: ScheduledJobDescriptor) =>
     job.staggerMinutes * 60_000;
   const weekStart = householdWeekStart(day);
@@ -407,7 +403,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     if (job.cadence === "event_driven") return null;
     if (job.cadence === "every_two_hours")
       return nextTwoHourTick(now).toISOString();
-    if (job.cadence === "twice_daily") return nextTickAt.toISOString();
+    if (job.cadence === "twice_daily") return nextMailCheck(now).toISOString();
     if (!gate) return null;
     const pending = staggeredUntil(job);
     if (pending !== null) return new Date(pending).toISOString();
@@ -570,7 +566,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
       description: job.description,
       cadence: job.cadence,
       carrier: job.carrier,
-      schedule: job.schedule,
+      schedule: scheduleLabel(job),
       quietHoursGated: job.quietHoursGated,
       passName: job.passName,
       nextRunAt: nextRunAt(job),
@@ -595,7 +591,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
       endsAt: quietEnd?.toISOString() ?? null,
     },
     lastMailCheck,
-    nextTickAt: nextTickAt.toISOString(),
+    nextTickAt: nextTwoHourTick(now).toISOString(),
     maintenance: latestRun
       ? {
           runId: parseShortcodeFor("run", latestRun.shortcode),

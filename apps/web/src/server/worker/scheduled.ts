@@ -1,3 +1,4 @@
+import { QUIET_HOURS_END } from "@cubby/schemas/values/client-constants";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import * as Sentry from "@sentry/cloudflare";
 
@@ -6,13 +7,13 @@ import {
   householdLocalDate,
   quietHoursEnd,
 } from "~/lib/household-date";
+import { liveScheduledJobDescriptor } from "~/lib/schedule-descriptors";
 import { refreshAiModelPricingSnapshot } from "~/server/ai/pricing";
 import { withCfEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { isMaintenanceMode } from "~/server/http/maintenance";
 import { retryDoCall } from "~/server/lib/do-retry";
 import type { CronGateTickResult } from "~/server/machinery/cron-gate/rpc";
-import { liveScheduledJobDescriptor } from "~/server/machinery/schedule-descriptors";
 import { withWorkerInvocation } from "~/server/observability/isolate-activity";
 import { createLogger, withLogContext } from "~/server/observability/log";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
@@ -121,7 +122,7 @@ export async function runScheduledInvocation(
               }
             }
             // Daily admissions land at the first daytime tick; each job's
-            // stagger spreads the 07:00 PT burst across the following 45 minutes.
+            // stagger spreads that burst out.
             for (const jobKey of tickResult.dueJobs) {
               const staggerMinutes =
                 liveScheduledJobDescriptor(jobKey)?.staggerMinutes ?? 0;
@@ -134,7 +135,10 @@ export async function runScheduledInvocation(
                     jobKey,
                     cursor: {
                       wake: "sweep",
-                      at: householdDateTime(day, 7 * 60).getTime(),
+                      at: householdDateTime(
+                        day,
+                        QUIET_HOURS_END * 60,
+                      ).getTime(),
                     },
                   },
                   { delaySeconds },

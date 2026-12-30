@@ -16,11 +16,15 @@ enum TodaySection: String, CaseIterable, Identifiable {
     case meals = "Tonight’s meals"
     case nutrition = "Nutrition today"
     case views = "Your views"
-    case trends = "Last 30 days"
+    case trends = "Trends"
     case browse = "Browse records"
     case work = "Work"
 
     var id: Self { self }
+
+    var title: String {
+        self == .trends ? "Last \(TodayTrendsModel.days) days" : rawValue
+    }
 }
 
 /// Any creatable entity launched from Today's + menu, Browse records rows, or empty sections.

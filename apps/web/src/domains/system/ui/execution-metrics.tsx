@@ -15,6 +15,7 @@ import {
 } from "~/lib/chart-theme";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
+import { QUIET_HOURS_LABEL } from "~/lib/household-schedule";
 import { formatCount, formatPercent } from "~/lib/number-format";
 import {
   ChartInlineLegend,
@@ -284,7 +285,7 @@ function NeonTimeline({
       periods={chartData.map((d) => d.hour)}
       partialIndexes={[chartData.length - 1]}
       formatPeriod={(period) => `${formatInstant(period, "isoDateTime")} PT`}
-      caption="Quiet hours run from 23:00–07:00 PT."
+      caption={`Quiet hours run ${QUIET_HOURS_LABEL}.`}
       option={option}
       summary={formatCount(sum(timeline.map((d) => d.wakeCount))) + " wakes"}
       delta={(index) =>

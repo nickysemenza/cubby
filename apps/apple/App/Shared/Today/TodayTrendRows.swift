@@ -21,7 +21,8 @@ struct TodayTrendRows: View {
         case .loaded(let frame):
             let lanes = TodayTrendsModel.rows(frame)
             if lanes.isEmpty {
-                Text("Nothing recorded in the last 30 days.").font(.callout).foregroundStyle(.secondary)
+                Text("Nothing recorded in the last \(TodayTrendsModel.days) days.").font(.callout)
+                    .foregroundStyle(.secondary)
             } else {
                 ForEach(lanes) { lane in
                     TodayTrendRow(
@@ -118,7 +119,7 @@ private struct TodayTrendRow: View {
     /// The read day, or how the window compares with the 30 days before it.
     private var detail: String {
         if let bucket = frame.bucket(active?.id) { return frame.label(bucket) }
-        let span = lane.additive ? "30 days" : "30d avg"
+        let span = lane.additive ? "\(TodayTrendsModel.days) days" : "\(TodayTrendsModel.days)d avg"
         guard let delta = PlotAdapter.delta(lane.figure, from: lane.compareFigure, unit: lane.unit) else {
             return span
         }

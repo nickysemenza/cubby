@@ -142,6 +142,7 @@ async function parcelStatus(
     capReachedAt,
     burstActive,
     burstUntil: burstActive ? burst.expiresAt : null,
+    burstIntervalMs: burstActive ? burst.intervalMs : null,
     issue,
     retryAfterMs,
     quotas: {

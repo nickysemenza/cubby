@@ -8,7 +8,7 @@ import type { GatewayProvider } from "@cubby/schemas/values/ai/models";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
-import { nextMailCheck } from "~/lib/household-date";
+import { nextMailCheck } from "~/lib/household-schedule";
 import { retryAfterMs, sleep } from "~/lib/retry";
 import {
   gatewayFundingRefusalStatus,

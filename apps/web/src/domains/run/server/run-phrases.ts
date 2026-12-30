@@ -27,6 +27,7 @@ import {
   runStatusEnded,
   type RunWorkProgress,
 } from "@cubby/schemas/run-work-progress";
+import { STALE_RUN_GRACE_MINUTES } from "@cubby/schemas/values/client-constants";
 import { z } from "zod";
 
 import { formatCount } from "~/lib/number-format";
@@ -529,7 +530,7 @@ export function runOpenItems(
     items.push({
       entity: null,
       id: null,
-      title: "No progress for 15 minutes",
+      title: `No progress for ${STALE_RUN_GRACE_MINUTES} minutes`,
       subtitle: "Diagnostics show the stalled work",
       trailing: null,
     });

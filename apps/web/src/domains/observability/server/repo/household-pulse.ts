@@ -4,6 +4,7 @@ import {
   householdPulseData,
   healthDigestData,
 } from "@cubby/schemas/observability";
+import { QUIET_HOURS_END } from "@cubby/schemas/values/client-constants";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import type { z } from "zod";
 
@@ -21,6 +22,7 @@ import {
   readLatestPhoto,
 } from "~/domains/observability/server/repo/pulse-evidence";
 import { formatInstant } from "~/lib/date-format";
+import { hourLabel } from "~/lib/household-schedule";
 import type { Database } from "~/server/db/database";
 import { getDatabaseFreshnessPort } from "~/server/db/freshness/client";
 import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
@@ -88,7 +90,11 @@ function describe(data: Pulse, quiet: boolean, now: number) {
       : data.needsYouCount
         ? countLabel(data.needsYouCount, "open question", { formatted: true })
         : "No open questions";
-  const phrases = [quiet ? "Quiet hours, resumes at 7:00 AM" : questionStatus];
+  const phrases = [
+    quiet
+      ? `Quiet hours, resumes at ${hourLabel(QUIET_HOURS_END)}`
+      : questionStatus,
+  ];
   if (!quiet && warning) phrases.push(warning.detail);
   if (n)
     phrases.push(n + (n === 1 ? " package arriving" : " packages arriving"));

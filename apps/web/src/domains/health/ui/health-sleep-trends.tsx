@@ -45,7 +45,7 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { personalNormal, weekVsMonth } from "./health-normals";
+import { NORMAL_DAYS, personalNormal, weekVsMonth } from "./health-normals";
 
 function signed(delta: number, unit: PlotUnit): string {
   const text = formatPlotValue(Math.abs(delta), unit, true);
@@ -98,7 +98,7 @@ function VitalSpark({
           value={range.latest}
           width={64}
           height={14}
-          label={`Latest ${format(range.latest)}; last 30 days' middle half ${format(range.low)}–${format(range.high)}, median ${format(range.p50)}`}
+          label={`Latest ${format(range.latest)}; last ${NORMAL_DAYS} days' middle half ${format(range.low)}–${format(range.high)}, median ${format(range.p50)}`}
         />
       ) : null}
     </span>

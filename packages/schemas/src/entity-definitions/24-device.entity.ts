@@ -9,7 +9,10 @@ import {
 } from "./field-policy";
 import { z } from "zod";
 import { dateTime } from "../codec";
-import { devicePlatform } from "../device-fields.js";
+import {
+  DEVICE_INACTIVE_AFTER_DAYS,
+  devicePlatform,
+} from "../device-fields.js";
 import {
   deviceShortcode,
   ledgerPartyShortcode,
@@ -325,7 +328,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         explanation: {
           ruleId: "device.active-install-count",
-          description: "Installs on this device seen within the last 7 days.",
+          description: `Installs on this device seen within the last ${DEVICE_INACTIVE_AFTER_DAYS} days.`,
         },
         display: { list: false },
         validation: readOnly(z.number().int().nonnegative().default(0)),
@@ -355,8 +358,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         explanation: {
           ruleId: "device.inactive",
-          description:
-            "No install on this device has been seen for 7 days, or ever.",
+          description: `No install on this device has been seen for ${DEVICE_INACTIVE_AFTER_DAYS} days, or ever.`,
         },
         validation: readOnly(z.boolean().default(false)),
       },

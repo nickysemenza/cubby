@@ -445,9 +445,14 @@ package struct CoachingCheckInSheet: View {
 
             if proposal.isHeld {
                 WellInset {
-                    Label(CoachingFormat.holdReasonLabel(proposal.holdReason), icon: .paused)
-                        .font(.caption)
-                        .foregroundStyle(CubbyTokens.warningInk)
+                    Label(
+                        CoachingFormat.holdReasonLabel(
+                            proposal.holdReason,
+                            serverDetail: proposal.explanationSteps.first { $0.key == "hold_reason" }?.detail),
+                        icon: .paused
+                    )
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.warningInk)
                 }
             }
 
@@ -515,7 +520,7 @@ package struct CoachingCheckInSheet: View {
                 metricLabel("Adaptive expenditure", icon: .energyExpenditure)
             }
 
-            LabeledContent("14-day inputs") {
+            LabeledContent("\(SharedConstants.coachingCoverageWindowDays)-day inputs") {
                 Text(
                     "\(proposal.validIntakeDays14) intake · \(proposal.weighInDays14) weigh-ins · \(proposal.partialOrUncertainDays14) partial/uncertain"
                         + (proposal.fastingDays14 > 0 ? " · \(proposal.fastingDays14) fasting" : "")

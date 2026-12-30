@@ -24,6 +24,13 @@ export const COACHING_MAX_CALORIE_CEILING_KCAL = 6000;
 export const COACHING_MAX_LOSS_RATE_PCT = 1.5;
 export const COACHING_MAX_GAIN_RATE_PCT = 1.0;
 
+/** Days of intake and weigh-ins that decide whether evidence is sufficient. */
+export const COACHING_COVERAGE_WINDOW_DAYS = 14;
+export const COACHING_MIN_HISTORY_DAYS = 7;
+export const COACHING_MIN_VALID_INTAKE_DAYS = 8;
+export const COACHING_MIN_WEIGH_INS = 3;
+export const COACHING_MAX_PARTIAL_OR_UNCERTAIN_DAYS = 3;
+
 export const coachingGoalKindSchema = z.enum(["lose", "maintain", "gain"]);
 export type CoachingGoalKind = z.infer<typeof coachingGoalKindSchema>;
 
