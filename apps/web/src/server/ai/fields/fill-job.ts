@@ -1,15 +1,21 @@
 import { evidenceLimitMessage } from "@cubby/schemas/ai";
-import { systemActor } from "@cubby/schemas/context";
+import { actorInRun, systemActor } from "@cubby/schemas/context";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
 import {
   financeReviewContext,
   undecidedFieldValue,
 } from "@cubby/schemas/field-suggestion-policy";
 import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
-import { measuredProductColorFamily } from "@cubby/schemas/product-color";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { clearFilledColor } from "~/domains/color/server/repo/product-color-write";
+import {
+  learnProductColor,
+  savePhotoShade,
+  type ColorPorts,
+} from "~/domains/color/server/service/learn-colors";
 import {
   corroboratedGarmentColor,
   garmentEvidenceValue,
@@ -136,6 +142,7 @@ export type FieldFillJobInput = {
 export type FieldFillPorts = {
   produce?: (input: FieldAskInput) => Promise<FieldAnswer>;
   enqueue?: typeof enqueueBackgroundJob;
+  color?: ColorPorts;
 };
 
 export type FieldFillOutcome = {
@@ -659,6 +666,57 @@ async function writeFieldValue(
   });
 }
 
+/**
+ * A Product's color name comes before its photos: describe a new name once,
+ * let it replace what Cubby filled in, and give a measured shade to the brand's
+ * color, where every Product with that name shows it.
+ */
+async function settleColorName(
+  db: Database,
+  recordId: string,
+  runId: string | null,
+  ports: FieldFillPorts,
+): Promise<{ failure?: unknown }> {
+  const id = parseEntityId("product", recordId);
+  const owner = runId ? runEntityId.parse(runId) : null;
+  if (owner && (await fieldWorkStopped(db, owner))) return {};
+  const actor = owner ? actorInRun(systemActor(), owner) : systemActor();
+  try {
+    await learnProductColor(db, id, { actor, ports: ports.color });
+  } catch (error) {
+    const wait = findFundingWait(error);
+    if (wait)
+      await deferPrediction(
+        wait,
+        {
+          version: 4,
+          kind: "field_fill",
+          entity: "product",
+          recordId,
+          fields: ["colorFamily"],
+          ...(runId ? { runId } : {}),
+        },
+        ports.enqueue,
+      );
+    else if (
+      findErrorCause(
+        error,
+        (cause): cause is GatewayProviderStopError =>
+          cause instanceof GatewayProviderStopError &&
+          cause.kind === "configuration",
+      )
+    )
+      log.error("color_provider_configuration", {
+        error: getErrorMessage(error),
+      });
+    // The other fields do not wait for a color; the queue retries this one.
+    else return { failure: error };
+  }
+  await clearFilledColor(db, id, actor);
+  await savePhotoShade(db, id, actor);
+  return {};
+}
+
 /** A cutout may finish after a family was chosen. Fill only the derived shade
  * in that case, while the family and its evidence still agree. */
 async function refreshGarmentSwatch(
@@ -674,8 +732,8 @@ async function refreshGarmentSwatch(
     plan.entity !== "product" ||
     !targets.some(({ key }) => key === "colorFamily") ||
     typeof family !== "string" ||
-    (typeof row.colorSwatchHex === "string" &&
-      measuredProductColorFamily(row.colorSwatchHex) === family)
+    !blank(row.color) ||
+    row.colorSwatchHex !== null
   )
     return;
   const photos = await loadGarmentPhotoEvidence(db, recordId);
@@ -689,8 +747,17 @@ async function refreshGarmentSwatch(
     if (
       !row ||
       row.colorFamily !== family ||
-      (typeof row.colorSwatchHex === "string" &&
-        measuredProductColorFamily(row.colorSwatchHex) === family)
+      !blank(row.color) ||
+      row.colorSwatchHex !== null ||
+      // A person may keep a family without a shade.
+      heldByPerson(
+        await readFieldDecisions(
+          tx,
+          "product",
+          recordScopeKey("product", recordId),
+        ),
+        "colorSwatchHex",
+      )
     )
       return;
     const current = await loadGarmentPhotoEvidence(tx, recordId, true);
@@ -743,6 +810,12 @@ export async function runFieldFillJob(
       canFillInBackground(field),
   );
   if (!targets.length) return [];
+  const settlesColor =
+    plan.entity === "product" &&
+    targets.some(({ key }) => key === "colorFamily");
+  const { failure } = settlesColor
+    ? await settleColorName(db, recordId, runId, ports)
+    : {};
   const row = await readLiveRow(db, plan, recordId);
   if (!row) return [];
   await refreshGarmentSwatch(db, plan, targets, recordId, row, runId);
@@ -787,6 +860,13 @@ export async function runFieldFillJob(
     )
       continue;
     if (!hasFieldBasis(plan.entity, field, row, context)) continue;
+    // A named color is looked up; the Product keeps no copy of it.
+    if (
+      plan.entity === "product" &&
+      (field.key === "colorFamily" || field.key === "secondaryColorFamily") &&
+      !blank(row.color)
+    )
+      continue;
     if (
       context &&
       !isProductSavedContext(context) &&
@@ -925,6 +1005,7 @@ export async function runFieldFillJob(
         : outcome("skipped", written.reason),
     );
   }
+  if (failure) throw failure;
   return outcomes;
 }
 

@@ -40,9 +40,8 @@ export const color = pgTable(
     /** `colorNameKey(name)`: how product color text finds this row. */
     nameKey: text("nameKey").notNull(),
     family: text("family").$type<ProductColorFamily>().notNull(),
-    secondaryFamily: text("secondaryFamily").$type<ProductColorFamily>(),
+    /** Null borrows the shared word's shade, then the family's. */
     hex: text("hex"),
-    secondaryHex: text("secondaryHex"),
     source: text("source").$type<ColorSource>().notNull(),
     ...baseTimestamps(),
     ...softDeletedAt(),
@@ -62,16 +61,12 @@ export const color = pgTable(
       sql`${table.family} IN (${sqlEnumList(productColorFamily)})`,
     ),
     check(
-      "Color_secondaryFamily_check",
-      sql`${table.secondaryFamily} IS NULL OR ${table.secondaryFamily} IN (${sqlEnumList(productColorFamily)})`,
-    ),
-    check(
       "Color_source_check",
       sql`${table.source} IN (${sqlEnumList(colorSource)})`,
     ),
     check(
       "Color_hex_check",
-      sql`(${table.hex} IS NULL OR ${table.hex} ~ '^#[0-9A-F]{6}$') AND (${table.secondaryHex} IS NULL OR (${table.hex} IS NOT NULL AND ${table.secondaryHex} ~ '^#[0-9A-F]{6}$'))`,
+      sql`${table.hex} IS NULL OR ${table.hex} ~ '^#[0-9A-F]{6}$'`,
     ),
   ],
 );

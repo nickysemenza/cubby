@@ -590,8 +590,11 @@ const PRODUCT_CATEGORY_FEATURE =
 
 export const FIELD_SUGGEST_REGISTRY = {
   ...FIELD_SUGGEST_DECISIONS,
-  // These fields are filled from saved, corroborated photo observations.
-  // A free-text draft or a model asked to pick one enum is not that evidence.
+  // A Product with a color name keeps no family of its own: the name is looked
+  // up in Color, where the field-fill job describes a new one once per brand.
+  // Without a name, saved and corroborated photo observations fill these. A
+  // model picking one enum for one Product is evidence for neither, so there
+  // is nothing to offer.
   "product.colorFamily": {
     ...FIELD_SUGGEST_DECISIONS["product.colorFamily"],
     candidates: async () => [],

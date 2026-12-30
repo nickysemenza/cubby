@@ -97,7 +97,6 @@ async function readShelfStock(
       secondaryColor: product.secondaryColorFamily,
       brandId: product.brandId,
       swatch: product.colorSwatchHex,
-      secondSwatch: product.secondaryColorSwatchHex,
       locationCode: location.shortcode,
       locationName: location.name,
       quantity: inventoryEntry.amountValue,
@@ -287,9 +286,8 @@ async function readInventoryShelfSnapshot(
     readDescriptorDecisions(db, [
       ...new Set(
         scoped.flatMap(({ row }) =>
-          (row.category?.feature === "apparel" &&
-            (row.type === null || row.color === null)) ||
-          (selection.text && row.color === null)
+          (row.category?.feature === "apparel" && row.type === null) ||
+          (row.color === null && (row.colorway || selection.text))
             ? [row.productId]
             : [],
         ),
@@ -301,17 +299,19 @@ async function readInventoryShelfSnapshot(
   const candidates = scoped.flatMap(({ row, ownership }) => {
     const isApparel = row.category?.feature === "apparel";
     const held = decisions.get(recordScopeKey("product", row.productId));
-    // A person who marked the color unknown keeps the name from filling it in.
     const color = resolveProductColor(colors, {
       brandId: row.brandId,
-      color: held?.primaryColor && row.color === null ? null : row.colorway,
+      color: row.colorway,
       colorFamily: row.color,
       secondaryColorFamily: row.secondaryColor,
       colorSwatchHex: row.swatch,
-      secondaryColorSwatchHex: row.secondSwatch,
+      noColor: held?.primaryColor,
+      noSecondColor: held?.secondaryColor,
     });
     const fallback = {
       colorFamily: row.color === null ? color.families[0] : undefined,
+      secondaryColorFamily:
+        row.secondaryColor === null ? color.families[1] : undefined,
       type:
         isApparel && row.type === null && !held?.type
           ? legacyInventoryShelfType(row.category?.name)

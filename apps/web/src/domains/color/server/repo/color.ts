@@ -7,7 +7,7 @@ import {
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseShortcodeFor, type VendorId } from "@cubby/schemas/identifiers";
 import { productColorFamily } from "@cubby/schemas/product-color";
-import { and, desc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -56,8 +56,7 @@ export function toColorRecord(
       ? { id: parseShortcodeFor("vendor", brand.shortcode), name: brand.name }
       : null,
     family: row.family,
-    secondaryFamily: row.secondaryFamily,
-    hexes: [row.hex, row.secondaryHex].flatMap((hex) => hex ?? []),
+    hex: row.hex,
     source: row.source,
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -76,9 +75,7 @@ const sourceFrom = (actor: ActorContext, source: ColorSource): ColorSource =>
 const colorValues = z.object({
   name: z.string(),
   family: productColorFamily,
-  secondaryFamily: productColorFamily.nullable(),
   hex: z.string().nullable(),
-  secondaryHex: z.string().nullable(),
   source: colorSource,
 });
 export type ColorValues = z.infer<typeof colorValues>;
@@ -221,23 +218,41 @@ export async function writeColor(
   });
 }
 
+/**
+ * Whether somebody deleted this brand's color or the shared word. Cubby does
+ * not bring such a name back by itself.
+ */
+export async function colorWasRemoved(
+  db: Database,
+  brandId: VendorId | null,
+  name: string,
+): Promise<boolean> {
+  const [row] = await repositoryQueries(db)
+    .select({ id: color.id })
+    .from(color)
+    .where(
+      and(
+        eq(color.nameKey, colorNameKey(name)),
+        isNotNull(color.deletedAt),
+        brandId
+          ? or(eq(color.brandId, brandId), isNull(color.brandId))
+          : isNull(color.brandId),
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
 /** Create or correct one color by brand and name. Weaker sources never win. */
 export async function setColor(
   db: Database,
   input: SetColorInput,
   actor: ActorContext,
 ): Promise<ColorRecord> {
-  if (input.secondaryFamily === input.family && input.hexes.length < 2)
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "A second color needs its own family or shade.",
-    );
   const values: ColorValues = {
     name: input.name,
     family: input.family,
-    secondaryFamily: input.secondaryFamily,
-    hex: input.hexes[0]?.toUpperCase() ?? null,
-    secondaryHex: input.hexes[1]?.toUpperCase() ?? null,
+    hex: input.hex?.toUpperCase() ?? null,
     source: sourceFrom(actor, input.source),
   };
   const saved = await writeColor(

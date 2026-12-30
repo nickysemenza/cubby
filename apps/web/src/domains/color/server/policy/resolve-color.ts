@@ -12,15 +12,7 @@ import type { ColorRow } from "~/server/db/tables/color";
 
 import { withoutFinish } from "./finish";
 
-type BookRow = Pick<
-  ColorRow,
-  | "family"
-  | "secondaryFamily"
-  | "hex"
-  | "secondaryHex"
-  | "brandId"
-  | "nameKey"
->;
+type BookRow = Pick<ColorRow, "family" | "hex" | "brandId" | "nameKey">;
 
 /**
  * Case, accents, spacing and punctuation never make a different color. The
@@ -43,6 +35,7 @@ export function colorNameKey(name: string): string {
 }
 
 export interface ColorBook<Row extends BookRow = BookRow> {
+  readonly rows: readonly Row[];
   brand(brandId: VendorId | null, name: string): Row | undefined;
   word(name: string): Row | undefined;
 }
@@ -54,6 +47,7 @@ export function colorBook<Row extends BookRow>(
     rows.map((row) => [`${row.brandId ?? ""}:${row.nameKey}`, row]),
   );
   return {
+    rows,
     brand: (brandId, name) =>
       brandId ? byKey.get(`${brandId}:${colorNameKey(name)}`) : undefined,
     word: (name) => byKey.get(`:${colorNameKey(name)}`),
@@ -101,49 +95,47 @@ const standardShade = (family: ProductColorFamily): Shade => ({
   from: "family",
 });
 
-/**
- * A missing shade is borrowed from the nearest one of the same family: a
- * brand's blue never draws the shared word's green.
- */
-const borrowShade = (
+/** The nearest shade of one family: a blue is never drawn as a green. */
+const shadeOf = (
   family: ProductColorFamily,
   nearest: readonly Shade[],
 ): Shade =>
   nearest.find((shade) => shade.family === family) ?? standardShade(family);
 
-function rowShades(row: BookRow, nearest: readonly Shade[] = []): Shade[] {
-  const from = row.brandId ? "brand" : "word";
-  const second: Shade[] = row.secondaryHex
-    ? [{ family: row.secondaryFamily, hex: row.secondaryHex, from }]
-    : row.secondaryFamily
-      ? [borrowShade(row.secondaryFamily, nearest)]
-      : [];
-  return [
-    row.hex
-      ? { family: row.family, hex: row.hex, from }
-      : borrowShade(row.family, nearest),
-    ...second,
-  ];
-}
-
-/** Only the shades a row states itself, for farther rows to be borrowed from. */
-const statedShades = (row: BookRow): Shade[] =>
-  rowShades(row).filter((shade) => shade.from !== "family");
-
-function wholeNameShades(
+/**
+ * One whole name is one shade. An entry without its own borrows the next
+ * entry's of the same family, so a brand's color can lean on the shared word.
+ */
+function wholeNameShade(
   book: ColorBook,
   brandId: VendorId | null,
   name: string,
-): Shade[] | undefined {
-  const [row, ...farther] = colorRowsFor(book, brandId, name);
-  if (row) return rowShades(row, farther.flatMap(statedShades));
-  const family = spellings(name).map(familyNamed).find(Boolean);
-  return family && [standardShade(family)];
+): Shade | undefined {
+  const rows = colorRowsFor(book, brandId, name);
+  const family =
+    rows[0]?.family ?? spellings(name).map(familyNamed).find(Boolean);
+  return (
+    family &&
+    shadeOf(
+      family,
+      rows.flatMap((row): Shade[] =>
+        row.hex
+          ? [
+              {
+                family: row.family,
+                hex: row.hex,
+                from: row.brandId ? "brand" : "word",
+              },
+            ]
+          : [],
+      ),
+    )
+  );
 }
 
 interface NamePart {
   name: string;
-  shades: Shade[] | undefined;
+  shade: Shade | undefined;
 }
 
 /** "Pale & Bright / Red" is two colors when a brand sells "Pale & Bright". */
@@ -158,9 +150,9 @@ function nameParts(
   name: string,
   separators = SEPARATORS,
 ): NamePart[] {
-  const shades = wholeNameShades(book, brandId, name);
+  const shade = wholeNameShade(book, brandId, name);
   const [separator, ...finer] = separators;
-  if (shades || !separator) return [{ name, shades }];
+  if (shade || !separator) return [{ name, shade }];
   return name
     .split(separator)
     .filter((part) => colorNameKey(part))
@@ -206,33 +198,48 @@ export function resolveNamedColor(
 ): Resolved {
   const parts = splitName(book, brandId, color);
   return shadesFact(
-    parts.flatMap(({ shades }) => shades ?? []),
-    parts.every(({ shades }) => shades),
+    parts.flatMap(({ shade }) => shade ?? []),
+    parts.every(({ shade }) => shade),
   );
 }
 
+/** A color name without its finish or the maker's stock number. */
+export const plainColorName = (name: string) =>
+  withoutFinish(name)
+    .replace(/\s*\(\d+\)\s*$/u, "")
+    .replace(/^[\s/&+,]+|[\s/&+,]+$/gu, "");
+
+/** The family of a name that is one color as a whole, never of a split one. */
+export const wholeNameFamily = (
+  book: ColorBook,
+  brandId: VendorId | null,
+  name: string,
+): ProductColorFamily | null =>
+  wholeNameShade(book, brandId, name)?.family ?? null;
+
+/** "Salt & Pepper" is one color; "Fog / Ember" is always two. */
+const maySayOneColor = (color: string) =>
+  /&|\band\b/iu.test(color) && !/[/+,]|\bwith\b/iu.test(color);
+
 /**
- * The names nobody has described yet: the unknown colors beside known ones
- * ("Black / Playa" needs only Playa), or else the whole name, since "Salt &
- * Pepper" is one color. A finish or a stock number alone is not a color.
+ * The names nobody has described yet, each to be asked about once: "Black /
+ * Playa" needs only Playa. A finish or a stock number alone is not a color.
  */
 export function unknownColorNames(
   book: ColorBook,
   { brandId, color }: Pick<ProductColorInputs, "brandId" | "color">,
 ): string[] {
   const parts = splitName(book, brandId, color);
-  const unknown = parts.filter(({ shades }) => !shades);
+  const unknown = parts.filter(({ shade }) => !shade);
   if (!color || unknown.length === 0) return [];
   const names =
-    unknown.length === parts.length && parts.length < 3
+    unknown.length === parts.length && maySayOneColor(color)
       ? [color]
       : unknown.map(({ name }) => name);
   return [
     ...new Map(
       names
-        .map(withoutFinish)
-        .map((name) => name.replace(/\s*\(\d+\)\s*$/u, ""))
-        .map((name) => name.replace(/^[\s/&+,]+|[\s/&+,]+$/gu, ""))
+        .map(plainColorName)
         .filter((name) => /\p{L}/u.test(colorNameKey(name)))
         .map((name) => [colorNameKey(name), name]),
     ).values(),
@@ -245,50 +252,42 @@ export interface ProductColorInputs {
   readonly colorFamily: string | null;
   readonly secondaryColorFamily: string | null;
   readonly colorSwatchHex: string | null;
-  readonly secondaryColorSwatchHex: string | null;
   /** A person said the product has no color, or no second one. */
   readonly noColor?: boolean;
   readonly noSecondColor?: boolean;
 }
 
-const hexOf = (value: string | null) => productSwatchHex.safeParse(value).data;
-
 /**
- * The product's own family and shades over what its name says. An own family
+ * The product's own family and shade over what its name says. An own family
  * states the whole color, so only a product without one keeps the name's
  * second color.
  */
-function ownShades(product: ProductColorInputs, named: Shade[]): Shade[] {
+function ownShades(
+  product: ProductColorInputs,
+  named: readonly Shade[],
+): Shade[] {
   const family = productColorFamily.safeParse(product.colorFamily).data;
   const second = productColorFamily.safeParse(
     product.secondaryColorFamily,
   ).data;
-  const shade = (
-    own: ProductColorFamily | undefined,
-    hex: string | undefined,
-    fallback: Shade | undefined,
-  ): Shade[] => {
-    if (hex)
-      return [
-        {
-          family: own ?? fallback?.family ?? measuredProductColorFamily(hex),
-          hex,
-          from: "product",
-        },
-      ];
-    if (own) return [borrowShade(own, named)];
-    return fallback ? [fallback] : [];
-  };
-  const [namedFirst, namedSecond, ...rest] = named;
-  const keepsNamed = !family && !product.noSecondColor;
+  const hex = productSwatchHex.safeParse(product.colorSwatchHex).data;
+  const [namedFirst, ...namedRest] = named;
+  const first: Shade | undefined = hex
+    ? {
+        family: family ?? namedFirst?.family ?? measuredProductColorFamily(hex),
+        hex,
+        from: "product",
+      }
+    : family
+      ? shadeOf(family, named)
+      : namedFirst;
   return [
-    ...shade(family, hexOf(product.colorSwatchHex), namedFirst),
-    ...shade(
-      second,
-      hexOf(product.secondaryColorSwatchHex),
-      keepsNamed ? namedSecond : undefined,
-    ),
-    ...(keepsNamed && !second ? rest : []),
+    ...(first ? [first] : []),
+    ...(second
+      ? [shadeOf(second, named)]
+      : family || product.noSecondColor
+        ? []
+        : namedRest),
   ];
 }
 
@@ -304,8 +303,7 @@ export function resolveProductColor(
   const own =
     product.colorFamily ??
     product.secondaryColorFamily ??
-    product.colorSwatchHex ??
-    product.secondaryColorSwatchHex;
+    product.colorSwatchHex;
   if (product.noColor && !own) return { name, ...shadesFact([]) };
   if (!own && !product.noSecondColor)
     return { name, ...resolveNamedColor(book, product) };
@@ -315,10 +313,10 @@ export function resolveProductColor(
     ...shadesFact(
       ownShades(
         product,
-        product.noColor ? [] : parts.flatMap(({ shades }) => shades ?? []),
+        product.noColor ? [] : parts.flatMap(({ shade }) => shade ?? []),
       ),
       // An unknown second color stays unknown until something replaces it.
-      Boolean(own) || parts.every(({ shades }) => shades),
+      Boolean(own) || parts.every(({ shade }) => shade),
     ),
   };
 }

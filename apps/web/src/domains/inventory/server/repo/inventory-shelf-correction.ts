@@ -14,6 +14,9 @@ import { productColorFamily } from "@cubby/schemas/product-color";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
+import { resolveProductColor } from "~/domains/color/server/policy/resolve-color";
+import { loadColorBook } from "~/domains/color/server/repo/color";
+import { loadNoColor } from "~/domains/color/server/repo/color-inputs";
 import {
   createProvenProduct,
   updateProduct,
@@ -26,7 +29,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { inventoryEntry, product, vendor } from "~/server/db/schema";
 
 import { insertInventoryEntry, updateInventoryEntry } from "./crud";
-import { legacyInventoryShelfColor } from "./inventory-shelf-read-facets";
 import {
   assertInventoryShelfDependenciesClear,
   inventoryShelfCareStockEdge,
@@ -59,6 +61,7 @@ const productPatch = z
     garmentType: garmentType.nullish(),
     colorFamily: productColorFamily.nullish(),
     secondaryColorFamily: productColorFamily.nullish(),
+    colorSwatchHex: z.string().nullish(),
     size: z.string().nullish(),
     brandId: vendorShortcode.nullish(),
   });
@@ -108,8 +111,12 @@ async function priorCorrection(
   const keys = Object.keys(patch).filter(
     (key) => patch[key as keyof typeof patch] !== undefined,
   );
+  // A new family drops the shade that belonged to the old one.
+  const restored = keys.includes("colorFamily")
+    ? [...keys, "colorSwatchHex"]
+    : keys;
   const before = Object.fromEntries(
-    keys.map((key) => [key, variant[key as keyof Product] ?? null]),
+    restored.map((key) => [key, variant[key as keyof Product] ?? null]),
   );
   if (keys.includes("brandId") && variant.brandId) {
     const [maker] = await tx
@@ -148,15 +155,14 @@ const splitRetained = new Set([
 ]);
 
 async function splitPrimaryColor(db: Database, variant: Product) {
-  if (variant.colorFamily !== null)
-    return productColorFamily.safeParse(variant.colorFamily).data;
-  const legacy = legacyInventoryShelfColor(variant.color);
-  if (!legacy) return undefined;
-  const assignments = await loadInventoryShelfAssignments(db, [variant.id]);
-  const primary = assignments.find((row) => row.slot === "colorFamily");
-  return primary?.kind === "none" || primary?.kind === "set"
-    ? undefined
-    : legacy;
+  const [colors, noColor] = await Promise.all([
+    loadColorBook(db),
+    loadNoColor(db, [variant.id]),
+  ]);
+  return resolveProductColor(colors, {
+    ...variant,
+    ...noColor.get(variant.id),
+  }).families[0];
 }
 
 // Existing product photos stay with their original variant. A distinct item

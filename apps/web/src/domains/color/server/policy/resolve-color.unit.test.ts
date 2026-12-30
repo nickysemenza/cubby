@@ -17,22 +17,12 @@ import {
 const brand = "brand-a" as VendorId;
 const entry = (
   name: string,
-  [family, secondaryFamily = null]: [ProductColorFamily, ProductColorFamily?],
-  hexes: [string?, string?] = [],
+  family: ProductColorFamily,
+  hex: string | null = null,
   brandId: VendorId | null = brand,
-) => ({
-  brandId,
-  nameKey: colorNameKey(name),
-  family,
-  secondaryFamily,
-  hex: hexes[0] ?? null,
-  secondaryHex: hexes[1] ?? null,
-});
-const word = (
-  name: string,
-  families: [ProductColorFamily, ProductColorFamily?],
-  ...hexes: [string?, string?]
-) => entry(name, families, hexes, null);
+) => ({ brandId, nameKey: colorNameKey(name), family, hex });
+const word = (name: string, family: ProductColorFamily, hex?: string) =>
+  entry(name, family, hex, null);
 const std = standardProductSwatch;
 
 const resolve = (
@@ -46,7 +36,6 @@ const resolve = (
     colorFamily: null,
     secondaryColorFamily: null,
     colorSwatchHex: null,
-    secondaryColorSwatchHex: null,
     ...own,
   });
   return fact;
@@ -79,8 +68,8 @@ const cases: Case[] = [
   [
     "a brand's own shade beats the shared word",
     [
-      entry("Storm", ["Blue"], ["#123456"]),
-      word("Storm", ["Gray"], "#777777"),
+      entry("Storm", "Blue", "#123456"),
+      word("Storm", "Gray", "#777777"),
     ],
     "storm",
     {},
@@ -88,28 +77,28 @@ const cases: Case[] = [
   ],
   [
     "a product's own shade beats both",
-    [entry("Storm", ["Blue"], ["#123456"])],
+    [entry("Storm", "Blue", "#123456")],
     "Storm",
     { colorFamily: "Red", colorSwatchHex: "#AA0000" },
     solid("Red", "#AA0000", "product"),
   ],
   [
     "a brand without a shade borrows the word's while families agree",
-    [entry("Storm", ["Gray"]), word("Storm", ["Gray"], "#777777")],
+    [entry("Storm", "Gray"), word("Storm", "Gray", "#777777")],
     "Storm",
     {},
     solid("Gray", "#777777", "word"),
   ],
   [
     "a brand of another family never borrows it",
-    [entry("Storm", ["Blue"]), word("Storm", ["Gray"], "#777777")],
+    [entry("Storm", "Blue"), word("Storm", "Gray", "#777777")],
     "Storm",
     {},
     solid("Blue"),
   ],
   [
     "an own family borrows the name's shade of that family",
-    [entry("Storm", ["Blue"], ["#123456"])],
+    [entry("Storm", "Blue", "#123456")],
     "Storm",
     { colorFamily: "Blue" },
     solid("Blue", "#123456", "brand"),
@@ -168,16 +157,12 @@ const cases: Case[] = [
     { secondaryColorFamily: "White" },
     split(["Navy", "White"]),
   ],
-  // 7. Each missing shade is borrowed on its own.
   [
-    "Duo takes only its missing White from the word",
-    [
-      entry("Duo", ["Black", "White"], ["#111111"]),
-      word("Duo", ["Black", "White"], "#222222", "#F9F9F9"),
-    ],
-    "Duo",
-    {},
-    split(["Black", "White"], ["#111111", "#F9F9F9"], null),
+    "an own second family takes the name's shade of that family",
+    [entry("Chalk", "White", "#F9F9F9")],
+    "Navy / Chalk",
+    { colorFamily: "Black", secondaryColorFamily: "White" },
+    split(["Black", "White"], [std("Black"), "#F9F9F9"], null),
   ],
   // 8. Finishes, at each level and in each part.
   [
@@ -197,8 +182,8 @@ const cases: Case[] = [
   [
     "the brand's Blue beats a shared Matte Blue",
     [
-      entry("Blue", ["Blue"], ["#0A0AAA"]),
-      word("Matte Blue", ["Blue"], "#445566"),
+      entry("Blue", "Blue", "#0A0AAA"),
+      word("Matte Blue", "Blue", "#445566"),
     ],
     "Matte Blue",
     {},
@@ -206,7 +191,7 @@ const cases: Case[] = [
   ],
   [
     "a brand's Matte Plum borrows shared Plum",
-    [entry("Matte Plum", ["Purple"]), word("Plum", ["Purple"], "#5A2A5A")],
+    [entry("Matte Plum", "Purple"), word("Plum", "Purple", "#5A2A5A")],
     "Matte Plum",
     {},
     solid("Purple", "#5A2A5A", "word"),
@@ -214,7 +199,7 @@ const cases: Case[] = [
   // 9. Splitting.
   [
     "Pale & Bright stays whole beside Red",
-    [entry("Pale & Bright", ["Yellow"], ["#EEDD55"])],
+    [entry("Pale & Bright", "Yellow", "#EEDD55")],
     "Pale & Bright / Red",
     {},
     // 10. Parts from different levels have no single source.
@@ -226,13 +211,6 @@ const cases: Case[] = [
     "Red, Orange, and Blue",
     {},
     undrawn("many", "Red", "Orange", "Blue"),
-  ],
-  [
-    "a two-color name beside a third is many",
-    [entry("Duo", ["Black", "White"])],
-    "Duo / Red",
-    {},
-    undrawn("many", "Black", "White", "Red"),
   ],
   [
     "the same color twice is solid",
@@ -277,8 +255,7 @@ describe("resolveProductColor", () => {
       colorFamily: null,
       secondaryColorFamily: null,
       colorSwatchHex: null,
-      secondaryColorSwatchHex: null,
-    });
+      });
     expect(fact.name).toBe("Matte Grey (123)");
   });
 });
@@ -299,6 +276,7 @@ describe("unknownColorNames", () => {
     ["Matte Playa (11100)", ["Playa"]],
     ["Black / Playa", ["Playa"]],
     ["Salt & Pepper", ["Salt & Pepper"]],
+    ["Fog / Ember", ["Fog", "Ember"]],
     ["Black / Gold", []],
     ["Clear", []],
     ["11100", []],

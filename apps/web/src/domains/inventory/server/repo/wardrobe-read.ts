@@ -1,3 +1,4 @@
+import type { ProductColorFact } from "@cubby/schemas/color";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
@@ -9,6 +10,15 @@ import { and, asc, desc, eq, gte, gt, inArray, lte, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 import type { z } from "zod";
 
+import {
+  resolveProductColor,
+  type ProductColorInputs,
+} from "~/domains/color/server/policy/resolve-color";
+import { loadColorBook } from "~/domains/color/server/repo/color";
+import {
+  loadNoColor,
+  productColorColumns,
+} from "~/domains/color/server/repo/color-inputs";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import { categoryFeatureSql } from "~/domains/product-category/server/repo/category-feature";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -87,8 +97,7 @@ const garmentFields = {
   vendorCode: vendor.shortcode,
   brand: vendor.name,
   garmentType: product.garmentType,
-  color: product.color,
-  colorFamily: product.colorFamily,
+  ...productColorColumns,
   cut: product.fit,
   size: product.size,
 };
@@ -179,6 +188,48 @@ export async function readAvailableWardrobeStock(
     );
     return row.amount > reserved;
   });
+}
+
+/** How a piece's color reads to a stylist: its own name and what that is. */
+function colorWords({ name, families }: ProductColorFact, own: boolean) {
+  const listed = families.join(" and ");
+  if (!listed) return name;
+  if (own || !name) return listed;
+  return families.every((family) =>
+    name.toLowerCase().includes(family.toLowerCase()),
+  )
+    ? name
+    : `${name} (${listed})`;
+}
+
+/** Each piece's resolved main family, and its color in words. */
+export async function readWardrobeColors(
+  db: Database,
+  rows: readonly (ProductColorInputs & { productId: ProductId })[],
+) {
+  const [book, noColor] = await Promise.all([
+    loadColorBook(db),
+    loadNoColor(db, [
+      ...new Set(
+        rows.flatMap((row) => (row.colorFamily ? [] : [row.productId])),
+      ),
+    ]),
+  ]);
+  return new Map(
+    rows.map((row) => {
+      const held = noColor.get(row.productId);
+      const fact = resolveProductColor(book, { ...row, ...held });
+      return [
+        row.productId,
+        {
+          family: fact.families[0] ?? null,
+          words: held?.noColor
+            ? fact.families.join(" and ") || null
+            : colorWords(fact, row.colorFamily !== null),
+        },
+      ] as const;
+    }),
+  );
 }
 
 function fitQuery(
@@ -470,6 +521,7 @@ export async function readWardrobeInsights(
       .groupBy(product.shortcode, product.name)
       .orderBy(desc(sql`count(*)`), asc(product.name), asc(product.shortcode)),
   ]);
+  const colors = await readWardrobeColors(db, stock);
   const summarize = (select: (row: (typeof stock)[number]) => string) =>
     Object.entries(groupBy(stock, select))
       .map(([label, rows]) => ({
@@ -487,7 +539,10 @@ export async function readWardrobeInsights(
   return {
     ...scope,
     brands: summarize((row) => row.brand ?? "Unknown brand"),
-    colors: summarize((row) => row.colorFamily ?? row.color ?? "Unknown color"),
+    colors: summarize((row) => {
+      const color = colors.get(row.productId);
+      return color?.family ?? color?.words ?? "Unknown color";
+    }),
     wear: use.map((row) => ({
       ...row,
       productId: parseShortcodeFor("product", row.productId),

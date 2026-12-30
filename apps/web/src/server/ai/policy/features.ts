@@ -126,6 +126,12 @@ import {
   mealFoodEstimateModelOutputSchema,
 } from "./prompts/meal-food-estimate";
 import {
+  colorNameMeaning,
+  colorNameRequest,
+  titleColor,
+  titleColorRequest,
+} from "./prompts/product-color";
+import {
   productGroupRequest,
   productGroupSplit,
 } from "./prompts/product-group";
@@ -544,6 +550,30 @@ export const PRODUCT_GROUP_FEATURE = defineFeature({
   // One line of facts per candidate, for up to MAX_CANDIDATES Products.
   maxTokens: 4_000,
   schema: productGroupSplit,
+});
+
+/** What one brand's color name looks like, asked once per name. */
+export const COLOR_NAME_FEATURE = defineFeature({
+  request: colorNameRequest,
+  feature: "color-name",
+  promptVersion: "2026-12-29.1",
+  tier: "fast",
+  effort: "low",
+  cache: true,
+  maxTokens: 200,
+  schema: colorNameMeaning,
+});
+
+/** The maker's color name inside a product's own name. */
+export const TITLE_COLOR_FEATURE = defineFeature({
+  request: titleColorRequest,
+  feature: "title-color",
+  promptVersion: "2026-12-29.1",
+  tier: "fast",
+  effort: "low",
+  cache: true,
+  maxTokens: 200,
+  schema: titleColor,
 });
 
 /** Designs 1-16 McMaster-style tables and spec columns for one ProductCategory. */

@@ -1,9 +1,9 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { InventoryShelfItem } from "@cubby/schemas/inventory-shelf";
+import type { ProductColorFamily } from "@cubby/schemas/product-color";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  legacyInventoryShelfColor,
   legacyInventoryShelfType,
   selectInventoryShelfRows,
   inventoryShelfTextFilter,
@@ -20,13 +20,9 @@ const secondMaker = {
 
 type StockFixture = Pick<
   InventoryShelfItem,
-  | "maker"
-  | "type"
-  | "colorFamily"
-  | "secondaryColorFamily"
-  | "quantity"
-  | "unit"
+  "maker" | "type" | "quantity" | "unit"
 > & {
+  color: { families: ProductColorFamily[] };
   categoryPath: [];
   groups: InventoryShelfItem["care"]["groups"];
 };
@@ -35,8 +31,7 @@ const stock = [
   {
     maker: firstMaker,
     type: "Shirt",
-    colorFamily: "Black",
-    secondaryColorFamily: "White",
+    color: { families: ["Black", "White", "Red"] },
     quantity: 4,
     unit: "each",
     categoryPath: [],
@@ -49,8 +44,7 @@ const stock = [
   {
     maker: firstMaker,
     type: "Shirt",
-    colorFamily: "Navy",
-    secondaryColorFamily: null,
+    color: { families: ["Navy"] },
     quantity: 1,
     unit: "each",
     categoryPath: [],
@@ -59,8 +53,7 @@ const stock = [
   {
     maker: secondMaker,
     type: "Shirt",
-    colorFamily: "Black",
-    secondaryColorFamily: null,
+    color: { families: ["Black"] },
     quantity: 2,
     unit: "each",
     categoryPath: [],
@@ -71,12 +64,6 @@ const stock = [
 const facets = ["maker", "color", "type", "tag", "category"];
 
 describe("wardrobe legacy descriptors", () => {
-  it("accepts only exact canonical color names after normalization", () => {
-    expect(legacyInventoryShelfColor(" nAvY ")).toBe("Navy");
-    expect(legacyInventoryShelfColor("Midnight Navy")).toBeUndefined();
-    expect(legacyInventoryShelfColor("Black / White")).toBeUndefined();
-  });
-
   it("accepts exact singular and plural categories for controlled types", () => {
     expect(legacyInventoryShelfType(" SHIRT ")).toBe("Shirt");
     expect(legacyInventoryShelfType("T-shirts")).toBe("T-shirt");
@@ -129,6 +116,19 @@ describe("wardrobe search", () => {
     "keeps %s outside current matches",
     (text) => expect(inventoryShelfTextFilter(text)(garment)).toBe(false),
   );
+
+  it("finds a maker's color name after its family is corrected", () => {
+    const named = { ...garment, colorway: "Harbor Navy" };
+    expect(inventoryShelfTextFilter("harbor")(named)).toBe(true);
+    expect(inventoryShelfTextFilter("harbor navy")(named)).toBe(false);
+    // Families the name itself supplied leave its own words alone.
+    expect(
+      inventoryShelfTextFilter("harbor navy")(named, undefined, {
+        colorFamily: "Black",
+        secondaryColorFamily: "White",
+      }),
+    ).toBe(true);
+  });
 
   it("searches legacy colorway and taxonomy until the member intentionally clears those fields", () => {
     const legacy = {
@@ -355,6 +355,7 @@ describe("wardrobe facets", () => {
     expect(result.facets.colors).toEqual([
       { value: "@all", label: "All colors", count: 1, quantity: 2 },
       { value: "Black", label: "Black", count: 1, quantity: 2 },
+      { value: "Red", label: "Red", count: 1, quantity: 2 },
       { value: "White", label: "White", count: 1, quantity: 2 },
     ]);
     expect(

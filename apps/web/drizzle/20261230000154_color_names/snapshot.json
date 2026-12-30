@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "f1d09cac-9dda-466e-894e-41c2c2e307a0",
+  "id": "2f16a785-7950-4669-ae05-01525c1afeb3",
   "prevIds": [
     "4f41d1de-38af-4974-a279-a7c26e3ff056"
   ],
@@ -23,24 +23,6 @@
         "n|rel|public.Color_pkey"
       ],
       "reads": [
-        "n|sch|public"
-      ]
-    },
-    {
-      "statementType": "add_column",
-      "statementTarget": [
-        "column",
-        "public",
-        "Product",
-        "secondaryColorSwatchHex"
-      ],
-      "writes": [
-        "s|col|public.Product.secondaryColorSwatchHex",
-        "n|col|public.Product.secondaryColorSwatchHex",
-        "e|col|public.Product.secondaryColorSwatchHex"
-      ],
-      "reads": [
-        "n|tbl|public.Product",
         "n|sch|public"
       ]
     },
@@ -163,22 +145,6 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "Product",
-        "name": "secondaryColorSwatchHex",
-        "type": "text",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
         "table": "Color",
         "name": "id",
         "type": "uuid",
@@ -276,39 +242,7 @@
       "row": {
         "schema": "public",
         "table": "Color",
-        "name": "secondaryFamily",
-        "type": "text",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "Color",
         "name": "hex",
-        "type": "text",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "Color",
-        "name": "secondaryHex",
         "type": "text",
         "typeSchema": null,
         "notNull": false,
@@ -540,16 +474,6 @@
       "row": {
         "schema": "public",
         "table": "Color",
-        "name": "Color_secondaryFamily_check",
-        "value": "\"secondaryFamily\" IS NULL OR \"secondaryFamily\" IN ('Black', 'Gray', 'White', 'Cream', 'Beige', 'Brown', 'Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Navy', 'Purple', 'Pink', 'Gold', 'Silver')",
-        "entityType": "checks"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "Color",
         "name": "Color_source_check",
         "value": "\"source\" IN ('manufacturer', 'photo', 'ai', 'member')",
         "entityType": "checks"
@@ -561,7 +485,7 @@
         "schema": "public",
         "table": "Color",
         "name": "Color_hex_check",
-        "value": "(\"hex\" IS NULL OR \"hex\" ~ '^#[0-9A-F]{6}$') AND (\"secondaryHex\" IS NULL OR (\"hex\" IS NOT NULL AND \"secondaryHex\" ~ '^#[0-9A-F]{6}$'))",
+        "value": "\"hex\" IS NULL OR \"hex\" ~ '^#[0-9A-F]{6}$'",
         "entityType": "checks"
       }
     }

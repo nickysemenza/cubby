@@ -1204,7 +1204,7 @@ Rules:
           explanation: {
             ruleId: "product.color",
             description:
-              "The color or colorway identifying this exact product variant.",
+              "The maker's own name for this product's color. Its brand and this name decide the shade shown.",
             sourceDependencies: [{ path: "color", label: "Stored color" }],
           },
           kind: "text",
@@ -1248,12 +1248,12 @@ Rules:
               glyph: "shapes" as const,
             })),
             suggest: {
-              basis: ["categoryId", "color"],
+              basis: ["categoryId", "color", "brandId"],
               apply: "auto",
               fillOnly: true,
               allowNone: true,
               rules: [
-                "Fill only with corroborated evidence of the garment's main color.",
+                "Fill only for a garment without a color name, with corroborated evidence of its main color. A color name is looked up instead.",
               ],
             },
           },
@@ -1280,7 +1280,7 @@ Rules:
               fillOnly: true,
               allowNone: true,
               rules: [
-                "Fill only for a distinct, substantial second garment color supported by independent photos.",
+                "Fill only for a garment without a color name, with a distinct, substantial second color supported by independent photos.",
               ],
             },
           },
@@ -1320,6 +1320,8 @@ Rules:
           label: "Own shade",
           kind: "text",
           nullable: true,
+          // Not editable as text, but setting a product's own color writes it.
+          audit: true,
           display: { list: false },
           validation: readOnly(productSwatchHex.nullable()),
         },
