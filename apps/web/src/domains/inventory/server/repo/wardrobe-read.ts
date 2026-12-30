@@ -5,6 +5,7 @@ import {
   type LedgerPartyShortcode,
   type ProductId,
 } from "@cubby/schemas/identifiers";
+import { familySwatch } from "@cubby/schemas/product-color";
 import type * as wardrobe from "@cubby/schemas/wardrobe";
 import { and, asc, desc, eq, gte, gt, inArray, lte, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
@@ -528,10 +529,14 @@ export async function readWardrobeInsights(
       .orderBy(desc(sql`count(*)`), asc(product.name), asc(product.shortcode)),
   ]);
   const colors = await readWardrobeColors(db, stock);
-  const summarize = (select: (row: (typeof stock)[number]) => string) =>
+  const summarize = (
+    select: (row: (typeof stock)[number]) => string,
+    hexOf: (label: string) => string | null = () => null,
+  ) =>
     Object.entries(groupBy(stock, select))
       .map(([label, rows]) => ({
         label,
+        hex: hexOf(label),
         count: rows.reduce((sum, row) => sum + row.amount, 0),
         productIds: [
           ...new Set(
@@ -548,7 +553,7 @@ export async function readWardrobeInsights(
     colors: summarize((row) => {
       const color = colors.get(row.productId);
       return color?.family ?? color?.words ?? "Unknown color";
-    }),
+    }, familySwatch),
     wear: use.map((row) => ({
       ...row,
       productId: parseShortcodeFor("product", row.productId),

@@ -32,6 +32,12 @@ export const productSwatchHex = z.string().regex(/^#[0-9A-Fa-f]{6}$/u);
 export const standardProductSwatch = (family: ProductColorFamily): string =>
   colorSwatches[family];
 
+/** The shade beside a family's name; null when the text is not a family. */
+export function familySwatch(name: string): string | null {
+  const family = productColorFamily.safeParse(name).data;
+  return family ? standardProductSwatch(family) : null;
+}
+
 const nearbyPairs = [
   ["Black", "Gray"],
   ["Black", "Navy"],

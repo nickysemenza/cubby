@@ -30,7 +30,7 @@ struct ProductColorDraftTests {
             from: Data(
                 """
                 { "productId": "PRD-2C01", "brand": \(brand), "color": \(color), "own": \(own),
-                  "record": \(record), "productCount": 3,
+                  "record": \(record), "productCount": 3, "unset": [],
                   "families": [
                     { "family": "Green", "hex": "#50804C" }, { "family": "Blue", "hex": "#4779AB" },
                     { "family": "Black", "hex": "#242428" }, { "family": "Gold", "hex": "#B69542" }
@@ -65,6 +65,20 @@ struct ProductColorDraftTests {
                 == .shared(
                     SetColorInput(name: "Fern", brandId: "VEN-2B01", family: .blue, hex: .value(nil)),
                     clearsOwn: nil))
+    }
+
+    @Test func undoSendsBackTheShadeTheProductHad() throws {
+        let faded = ##"{ "family": "Green", "hex": "#8FA58F", "secondaryFamily": null }"##
+        #expect(
+            try facts(own: faded).restoresOwn
+                == SetProductColorInput(
+                    productId: ProductCode("PRD-2C01"), own: .init(family: .green, hex: "#8FA58F", secondaryFamily: nil)))
+        #expect(
+            try facts().restoresOwn
+                == SetProductColorInput(productId: ProductCode("PRD-2C01"), own: nil, unset: []))
+        // A shade without a family cannot be saved, so there is nothing to offer.
+        let bare = ##"{ "family": null, "hex": "#8FA58F", "secondaryFamily": null }"##
+        #expect(try facts(own: bare).restoresOwn == nil)
     }
 
     @Test func withoutABrandTheFirstChoiceEditsTheSharedWord() throws {

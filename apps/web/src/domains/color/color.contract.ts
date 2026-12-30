@@ -8,7 +8,10 @@ import {
   productColorInput,
   productColorOut,
   setColorInput,
+  setColorOut,
   setProductColorInput,
+  undoColorInput,
+  undoColorOut,
 } from "@cubby/schemas/color";
 import { productShortcode } from "@cubby/schemas/identifiers";
 import { z } from "zod";
@@ -17,15 +20,6 @@ import { defineContract, mutation, query } from "~/contracts/define";
 
 /** Every surface that draws a product's color reads through these names. */
 const COLOR_INVALIDATES = ["product", "inventory"] as const;
-
-const undoColorInput = z.strictObject({
-  id: colorShortcode.describe("The color to put back, as its CLR-… code."),
-});
-const undoColorOut = z.object({
-  id: colorShortcode,
-  /** The restored color, or null when undoing removed it. */
-  color: colorRecord.nullable(),
-});
 
 export const fillProductColorsInput = z.strictObject({
   productIds: z
@@ -112,7 +106,7 @@ export const colorContract = defineContract(
       description:
         "Set the family and hex shade of a brand's color name, or of the shared word when brandId is null, creating it if needed. Every product with that brand and color name shows it; no product is rewritten. A manufacturer, photo or ai source never replaces a member's value.",
       input: setColorInput,
-      output: colorRecord,
+      output: setColorOut,
       invalidates: COLOR_INVALIDATES,
     }),
     deleteColor: mutation({
@@ -124,6 +118,7 @@ export const colorContract = defineContract(
       invalidates: COLOR_INVALIDATES,
     }),
     undoColorChange: mutation({
+      native: true,
       description:
         "Undo a color's last recorded change: a created color is removed, a changed or deleted one gets its earlier values back. Refuses when it changed since, or when another color has taken its name.",
       input: undoColorInput,

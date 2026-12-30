@@ -266,8 +266,8 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
                 ProductColorEditorSheet(
                     productID: request.item.productId,
                     productNote: hasSharedImpact ? impactText : nil
-                ) {
-                    writes.colorSaved(for: request.item.id, app: appModel)
+                ) { undo in
+                    writes.colorSaved(for: request.item.id, undo: undo, app: appModel)
                 }
             } else {
                 stockEditor

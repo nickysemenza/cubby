@@ -2,6 +2,7 @@
     import CubbyAppCore
     import CubbyDesignSystem
     import CubbyKit
+    import CubbyRecordWorkflows
     import Foundation
     import Observation
     import SwiftUI
@@ -14,9 +15,9 @@
             let destination: InventoryEntryCode
         }
 
-        private struct Undo {
-            let request: UndoInventoryShelfInput
-            let item: InventoryEntryCode
+        private enum Undo {
+            case stock(UndoInventoryShelfInput, item: InventoryEntryCode)
+            case color(ProductColorUndo, item: InventoryEntryCode)
         }
 
         private(set) var event: Event?
@@ -33,17 +34,16 @@
             isWriting = true
             defer { isWriting = false }
             let result = try await app.client.editInventoryShelf(request)
-            undo = Undo(
-                request: UndoInventoryShelfInput(undoToken: result.undoToken, requestId: UUID().uuidString),
-                item: result.inventoryId
-            )
+            undo = .stock(
+                UndoInventoryShelfInput(undoToken: result.undoToken, requestId: UUID().uuidString),
+                item: result.inventoryId)
             publish(message, source: request.inventoryId, destination: result.inventoryId, app: app)
         }
 
-        /// The color editor writes the brand's color or the product's own, which stock undo cannot
-        /// reverse. An older undo no longer matches what is on screen, so it goes too.
-        func colorSaved(for item: InventoryEntryCode, app: AppModel) {
-            undo = nil
+        /// The color editor saves the brand's color or the product's own by itself, and says how to
+        /// put it back.
+        func colorSaved(for item: InventoryEntryCode, undo: ProductColorUndo?, app: AppModel) {
+            self.undo = undo.map { .color($0, item: item) }
             publish("Color saved", source: item, destination: item, app: app)
         }
 
@@ -53,9 +53,16 @@
             undoError = nil
             defer { isWriting = false }
             do {
-                let result = try await app.client.undoInventoryShelf(undo.request)
-                self.undo = nil
-                publish("Change undone", source: undo.item, destination: result.inventoryId, app: app)
+                switch undo {
+                case .stock(let request, let item):
+                    let result = try await app.client.undoInventoryShelf(request)
+                    self.undo = nil
+                    publish("Change undone", source: item, destination: result.inventoryId, app: app)
+                case .color(let restore, let item):
+                    try await restore(app.client)
+                    self.undo = nil
+                    publish("Change undone", source: item, destination: item, app: app)
+                }
             } catch {
                 app.handleInlineError(error, context: "Undo inventory change")
                 undoError = error.userMessage

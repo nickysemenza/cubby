@@ -2,6 +2,7 @@ import type { ProductColorOut } from "@cubby/schemas/color";
 import { productDetailOut } from "@cubby/schemas/entities/product";
 import { testShortcode } from "@cubby/schemas/testing";
 import { render, screen, waitFor, within } from "@testing-library/react";
+import { toast } from "sonner";
 import { afterEach, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -11,6 +12,7 @@ import { EntityRecordFields } from "~/entity/entity-detail/entity-record-fields"
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
+import { Toaster } from "~/ui/primitives/sonner";
 
 import { BRANDS, colorRecordFixture, PALETTE } from "./color.fixtures";
 
@@ -23,6 +25,7 @@ const productId = testShortcode("product", "PRD-WOOL");
 let restore: (() => void) | undefined;
 afterEach(() => {
   restore?.();
+  toast.dismiss();
   document.documentElement.removeAttribute("data-theme");
 });
 
@@ -37,6 +40,7 @@ const branded: ProductColorOut = {
     from: "brand",
   },
   own: null,
+  unset: [],
   record: colorRecordFixture(
     "burgundy",
     "Red",
@@ -76,7 +80,10 @@ function show(...products: (ProductColorOut | Error)[]) {
       writes.push({ operation, input });
       return {
         ok: true,
-        data: operation === "color.setColor" ? branded.record : branded,
+        data:
+          operation === "color.setColor"
+            ? { ...branded.record, changed: true }
+            : branded,
       };
     },
   );
@@ -100,6 +107,7 @@ function show(...products: (ProductColorOut | Error)[]) {
         record={record}
         fields={["size", "color"]}
       />
+      <Toaster />
     </div>,
     { wrapper: harness.wrapper },
   );
@@ -269,6 +277,23 @@ it("returns a product to its brand's color", async () => {
     expect(writes).toEqual([
       { operation: "color.setProductColor", input: { productId, own: null } },
     ]),
+  );
+});
+
+it("undoes a save, putting the product's own shade back", async () => {
+  const writes = show(overridden);
+  const dialog = await openEditor();
+  await userEvent.click(
+    dialog.getByRole("button", { name: "Use brand color" }),
+  );
+  await userEvent.click(
+    (await screen.findAllByRole("button", { name: "Undo" }))[0]!,
+  );
+  await waitFor(() =>
+    expect(writes.at(-1)).toEqual({
+      operation: "color.setProductColor",
+      input: { productId, own: overridden.own },
+    }),
   );
 });
 

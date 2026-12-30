@@ -279,7 +279,7 @@ export async function setColor(
   db: Database,
   input: SetColorInput,
   actor: ActorContext,
-): Promise<ColorRecord> {
+): Promise<ColorRecord & { changed: boolean }> {
   const values: ColorValues = {
     name: input.name,
     family: input.family,
@@ -300,7 +300,10 @@ export async function setColor(
         : values,
     actor,
   );
-  return toColorRecord(saved!.row, saved!.brand);
+  return {
+    ...toColorRecord(saved!.row, saved!.brand),
+    changed: saved!.written,
+  };
 }
 
 async function lockColor(
@@ -355,7 +358,7 @@ export async function undoColorChange(
   db: Database,
   id: string,
   actor: ActorContext,
-  only?: "fill",
+  { only, savedAt }: { only?: "fill"; savedAt?: string } = {},
 ): Promise<ColorRecord | null> {
   return repositoryTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
@@ -392,7 +395,12 @@ export async function undoColorChange(
         "This color has no change left to undo.",
       );
     const held = valuesOf(existing);
-    if (!sameValues(held, change.after))
+    if (
+      !sameValues(held, change.after) ||
+      // Apple keeps times as fractions of a second, so allow a rounded one.
+      (savedAt &&
+        Math.abs(existing.updatedAt.getTime() - Date.parse(savedAt)) > 1)
+    )
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "This color changed since. Edit it directly.",

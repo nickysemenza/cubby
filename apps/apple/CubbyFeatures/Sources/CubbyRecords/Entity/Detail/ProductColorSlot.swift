@@ -14,6 +14,8 @@ struct ProductColorSlot: View {
     @Environment(AppModel.self) private var appModel
     @State private var saved: ProductColorOut?
     @State private var isEditing = false
+    @State private var undo: ProductColorUndo?
+    @State private var isUndoing = false
 
     init(productID: ProductCode, initial: ProductColorOut? = nil) {
         self.productID = productID
@@ -39,6 +41,14 @@ struct ProductColorSlot: View {
                 .accessibilityElement(children: .combine)
             }
             Spacer(minLength: CubbyTokens.Space.sm)
+            if let undo {
+                Button("Undo") { Task { await putBack(undo) } }
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .disabled(isUndoing)
+                    .accessibilityLabel("Undo shade change")
+                    .accessibilityIdentifier("detail.product.color.undo")
+            }
             Button("Edit shade") { isEditing = true }
                 .buttonStyle(.borderless)
                 .frame(minHeight: CubbyTokens.hitTarget)
@@ -47,8 +57,25 @@ struct ProductColorSlot: View {
         .task(id: productID) { if saved == nil { await load() } }
         .reloadsForEntityChanges(of: [.product, .vendor]) { await load() }
         .sheet(isPresented: $isEditing) {
-            ProductColorEditorSheet(productID: productID) {
+            ProductColorEditorSheet(productID: productID) { undo in
+                self.undo = undo
                 appModel.recordEntityMutation(keys: [.product, .inventory])
+            }
+        }
+    }
+
+    private func putBack(_ undo: ProductColorUndo) async {
+        guard !isUndoing else { return }
+        isUndoing = true
+        defer { isUndoing = false }
+        do {
+            try await undo(appModel.client)
+            self.undo = nil
+            appModel.recordEntityMutation(keys: [.product, .inventory])
+            AccessibilityNotification.Announcement("Change undone").post()
+        } catch {
+            if let failure = appModel.handleInlineError(error, context: "Undo shade change") {
+                appModel.presentDiagnostic(failure)
             }
         }
     }

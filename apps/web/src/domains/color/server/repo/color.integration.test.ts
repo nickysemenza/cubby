@@ -215,6 +215,31 @@ describe("Colors", () => {
       });
     });
 
+    it("undoes one save, not a later one", async () => {
+      const brand = await brandNamed("Synthetic Receipt");
+      const base = { name: "Clay", brandId: brand.shortcode };
+      const first = await save({ ...base, family: "Brown" });
+      expect(first.changed).toBe(true);
+      expect((await save({ ...base, family: "Brown" })).changed).toBe(false);
+      await getDb(ctx.db)
+        .update(color)
+        .set({ updatedAt: new Date(Date.parse(first.updatedAt) - 5_000) })
+        .where(eq(color.shortcode, first.id));
+      const second = await save({ ...base, family: "Red" });
+      await expect(
+        undoColorChange(ctx.db, first.id, ctx.actor, {
+          savedAt: new Date(Date.parse(first.updatedAt) - 5_000).toISOString(),
+        }),
+      ).rejects.toMatchObject({
+        message: expect.stringContaining("changed since"),
+      });
+      expect(
+        await undoColorChange(ctx.db, first.id, ctx.actor, {
+          savedAt: second.updatedAt,
+        }),
+      ).toMatchObject({ family: "Brown" });
+    });
+
     it("refuses once the color changed or its name was taken", async () => {
       const brand = await brandNamed("Synthetic Refusal");
       const base = { name: "Clay", brandId: brand.shortcode };
@@ -701,6 +726,34 @@ describe("Colors", () => {
         secondaryColorFamily: null,
         colorSwatchHex: null,
       });
+    });
+
+    it("goes back to having no color when that is what was undone", async () => {
+      const { brand, code, item } = await seed();
+      await save({ name: "Fog", brandId: brand.shortcode, family: "Gray" });
+      await updateProduct(ctx.db, item.id, { colorFamily: "Red" }, ctx.actor);
+      await updateProduct(ctx.db, item.id, { colorFamily: null }, ctx.actor);
+      const before = await readProductColor(ctx.db, { productId: code });
+      expect(before).toMatchObject({
+        own: null,
+        unset: ["colorFamily"],
+        color: { families: [] },
+      });
+      await setProductColor(
+        ctx.db,
+        {
+          productId: code,
+          own: { family: "Blue", secondaryFamily: null, hex: "#0000FF" },
+        },
+        ctx.actor,
+      );
+      expect(
+        await setProductColor(
+          ctx.db,
+          { productId: code, own: null, unset: before.unset },
+          ctx.actor,
+        ),
+      ).toEqual(before);
     });
 
     it("draws a held family in the brand's shade of it", async () => {

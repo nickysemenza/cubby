@@ -8,6 +8,7 @@ import {
   productShortcode,
   vendorShortcode,
 } from "./identifier-fields";
+import { productSwatchHex } from "./product-color";
 import { shortcodeSchema } from "./values/shortcode";
 
 const memberId = ledgerPartyShortcode;
@@ -145,6 +146,8 @@ const wardrobeOwnershipBucket = z
     label,
     count: z.number().nonnegative(),
     productIds: z.array(productShortcode),
+    /** The shade to draw beside a color; null for any other group. */
+    hex: productSwatchHex.nullable(),
   })
   .meta({ id: "WardrobeOwnershipBucket" });
 const wardrobeWearSummary = z

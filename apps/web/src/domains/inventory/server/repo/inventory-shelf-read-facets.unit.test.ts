@@ -353,10 +353,10 @@ describe("wardrobe facets", () => {
     expect(result.rows).toEqual([stock[0]]);
     expect([result.count, result.quantity]).toEqual([1, 2]);
     expect(result.facets.colors).toEqual([
-      { value: "@all", label: "All colors", count: 1, quantity: 2 },
-      { value: "Black", label: "Black", count: 1, quantity: 2 },
-      { value: "Red", label: "Red", count: 1, quantity: 2 },
-      { value: "White", label: "White", count: 1, quantity: 2 },
+      { value: "@all", label: "All colors", count: 1, quantity: 2, hex: null },
+      { value: "Black", label: "Black", count: 1, quantity: 2, hex: "#242428" },
+      { value: "Red", label: "Red", count: 1, quantity: 2, hex: "#B9323B" },
+      { value: "White", label: "White", count: 1, quantity: 2, hex: "#F5F5F3" },
     ]);
     expect(
       result.facets.makers.map(({ value, count, quantity }) => [
@@ -396,12 +396,14 @@ describe("wardrobe facets", () => {
       label: "Gray",
       count: 0,
       quantity: 0,
+      hex: "#808087",
     });
     expect(exact.facets.makers).toContainEqual({
       value: firstMaker.id,
       label: firstMaker.name,
       count: 0,
       quantity: 0,
+      hex: null,
     });
     const nearby = selectInventoryShelfRows(
       stock,
@@ -415,6 +417,7 @@ describe("wardrobe facets", () => {
       label: "Gray",
       count: 1,
       quantity: 4,
+      hex: "#808087",
     });
   });
   it("uses entry counts for mixed units and includes matching descendants", () => {
@@ -446,8 +449,20 @@ describe("wardrobe facets", () => {
       quantity: 0,
       facets: {
         categories: expect.arrayContaining([
-          { value: category.id, label: "Supplies", count: 2, quantity: 0 },
-          { value: child.id, label: "Hardware", count: 1, quantity: 2.5 },
+          {
+            value: category.id,
+            label: "Supplies",
+            count: 2,
+            quantity: 0,
+            hex: null,
+          },
+          {
+            value: child.id,
+            label: "Hardware",
+            count: 1,
+            quantity: 2.5,
+            hex: null,
+          },
         ]),
       },
     });

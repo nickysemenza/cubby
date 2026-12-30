@@ -8,7 +8,7 @@ import SwiftUI
 package struct ProductColorEditorSheet: View {
     private let productID: ProductCode
     private let productNote: String?
-    private let onSaved: @MainActor () -> Void
+    private let onSaved: @MainActor (ProductColorUndo?) -> Void
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
@@ -22,11 +22,12 @@ package struct ProductColorEditorSheet: View {
     /// - Parameters:
     ///   - initial: Color facts the caller already read; the sheet loads them when nil.
     ///   - productNote: Who else a change to only this product reaches.
+    ///   - onSaved: Gets what puts the change back, when it can be.
     package init(
         productID: ProductCode,
         initial: ProductColorOut? = nil,
         productNote: String? = nil,
-        onSaved: @escaping @MainActor () -> Void
+        onSaved: @escaping @MainActor (ProductColorUndo?) -> Void
     ) {
         self.productID = productID
         self.productNote = productNote
@@ -97,30 +98,37 @@ package struct ProductColorEditorSheet: View {
     }
 
     private func save() async {
-        guard let change = draft?.change else { return }
+        guard let draft, let change = draft.change else { return }
         await write { client in
             switch change {
             case .shared(let input, let clearsOwn):
-                try await client.setColor(input)
+                let color = try await client.setColor(input)
                 if let clearsOwn { try await client.setProductColor(clearsOwn) }
-            case .product(let input): try await client.setProductColor(input)
+                return ProductColorUndo(
+                    color: color, own: clearsOwn == nil ? nil : draft.saved.restoresOwn)
+            case .product(let input):
+                try await client.setProductColor(input)
+                return ProductColorUndo(own: draft.saved.restoresOwn)
             }
         }
     }
 
     private func clearOwn() async {
-        guard let input = draft?.clearOwn else { return }
-        await write { client in try await client.setProductColor(input) }
+        guard let draft else { return }
+        await write { client in
+            try await client.setProductColor(draft.clearOwn)
+            return ProductColorUndo(own: draft.saved.restoresOwn)
+        }
     }
 
-    private func write(_ operation: (CubbyClient) async throws -> Void) async {
+    private func write(_ operation: (CubbyClient) async throws -> ProductColorUndo?) async {
         guard !isSaving else { return }
         isSaving = true
         saveFailure = nil
         defer { isSaving = false }
         do {
-            try await operation(appModel.client)
-            onSaved()
+            let undo = try await operation(appModel.client)
+            onSaved(undo)
             dismiss()
         } catch {
             saveFailure = appModel.handleInlineError(error, context: "Save product color")

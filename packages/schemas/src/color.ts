@@ -116,6 +116,13 @@ export const productColorInput = z.strictObject({
   productId: productShortcode,
 });
 
+/** The families somebody said a product does not have. */
+const unsetFamilies = z.array(
+  z
+    .enum(["colorFamily", "secondaryColorFamily"])
+    .meta({ id: "ProductColorUnsetFamily" }),
+);
+
 export const productColorOut = z.object({
   productId: productShortcode,
   brand: pillBrand,
@@ -124,6 +131,7 @@ export const productColorOut = z.object({
   own: z
     .object({ ...ownShadeFields, family: productColorFamily.nullable() })
     .nullable(),
+  unset: unsetFamilies,
   /** The brand's color, else the shared word it resolves to. */
   record: colorRecord.nullable(),
   /** Live products sharing this brand and color name, including this one. */
@@ -142,6 +150,24 @@ export const setColorInput = z.strictObject({
 });
 export type SetColorInput = z.infer<typeof setColorInput>;
 
+/** The saved color. Only a save that changed something can be undone. */
+export const setColorOut = colorRecord
+  .extend({ changed: z.boolean() })
+  .meta({ id: "SavedColor" });
+
+export const undoColorInput = z.strictObject({
+  id: colorShortcode.describe("The color to put back, as its CLR-… code."),
+  savedAt: z.iso
+    .datetime()
+    .optional()
+    .describe("The updatedAt of the save to undo; a later change is kept."),
+});
+export const undoColorOut = z.object({
+  id: colorShortcode,
+  /** The restored color, or null when undoing removed it. */
+  color: colorRecord.nullable(),
+});
+
 export const deleteColorInput = z.strictObject({
   id: colorShortcode.describe("The color to delete, as its CLR-… code."),
 });
@@ -154,5 +180,10 @@ export const deleteColorOut = z.object({
 export const setProductColorInput = z.strictObject({
   productId: productShortcode,
   own: z.strictObject(ownShadeFields).nullable(),
+  unset: unsetFamilies
+    .optional()
+    .describe(
+      "With a null own: families the product is known not to have, as productColor returned them. Undo sends these back.",
+    ),
 });
 export type SetProductColorInput = z.infer<typeof setProductColorInput>;
