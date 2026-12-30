@@ -26,10 +26,11 @@ import { retryWithBackoff } from "../../src/lib/retry.ts";
 import { z } from "zod";
 
 import { savedCategorySuggestionsSql } from "../../src/domains/expense/server/repo/expense-category-suggestion-sql";
+import lexicalSearch from "../../lexical-search.json" with { type: "json" };
 import { derivedWriteOpSchema } from "../../src/server/db/derived-write-schema";
 import { ensureDbExtensions } from "./db-extensions";
 import { isLockContention } from "./lock-contention";
-import { ensureSearchIndexes } from "./search-indexes";
+import { assertSearchReady, ensureSearchIndexes } from "./search-indexes";
 import { refreshSearchTags } from "./search-tags-refresh";
 
 /** The committed, ordered migration series (`apps/web/drizzle`). */
@@ -1171,6 +1172,8 @@ async function main(): Promise<void> {
     console.log(
       `[db-migrate] ${values.target} database is current${values.through === undefined ? "" : ` through ${values.through}`}`,
     );
+    if (lexicalSearch.index)
+      await assertSearchReady(drizzle({ client: pool, paramsInErrors: true }));
   } catch (error) {
     primaryError = error;
     throw error;

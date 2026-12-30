@@ -39,6 +39,14 @@ const backgroundQueueConsumer = z
 const workerIdentity: typeof import("./worker-identity.json") = JSON.parse(
   readFileSync(new URL("./worker-identity.json", import.meta.url), "utf8"),
 );
+// The same bytes tell `db:migrate` which indexes production must have.
+const lexicalSearch = z
+  .object({ index: z.literal("lakebase").nullable() })
+  .parse(
+    JSON.parse(
+      readFileSync(new URL("./lexical-search.json", import.meta.url), "utf8"),
+    ),
+  );
 const identityName = <T extends object>(record: T) => {
   const names = Object.keys(record);
   const name = names[0];
@@ -148,6 +156,9 @@ const sharedWorkerEnv = {
     "183601884678-9rddrge4anct24rnbvqb5jm5q9fb8oqg.apps.googleusercontent.com",
   ),
   USDA_ACTIVE_RELEASE: bindings.text("2026-04"),
+  ...(lexicalSearch.index && {
+    LEXICAL_SEARCH_INDEX: bindings.text(lexicalSearch.index),
+  }),
   HYPERDRIVE: bindings.hyperdrive({
     id: "adc9757dfffd45bc94d5c2a66b2ad410",
   }),

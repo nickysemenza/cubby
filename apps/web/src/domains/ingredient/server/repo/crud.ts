@@ -429,7 +429,7 @@ export const findUnlinkedProductCandidates = async (
     .slice(0, PRODUCT_CANDIDATE_MAX_INGREDIENTS)
     .flatMap(({ id, name }) => {
       const eligible = lexicalEligibility("product", product.id, name);
-      // A name with no searchable token matches nothing rather than everything.
+      // A blank name matches nothing rather than everything.
       if (!eligible) return [];
       return [
         sql`(

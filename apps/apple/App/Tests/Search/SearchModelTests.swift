@@ -267,6 +267,7 @@ struct SearchModelTests {
                 ],
             ],
             "countsByKind": ["product": 1, "expense": 1, "inventory": 1],
+            "cappedKinds": [String](),
             "diagnostics": [
                 "totalMs": 2.0,
                 "readPolicy": "cached",
@@ -303,6 +304,7 @@ struct SearchModelTests {
                 ]
             ],
             "countsByKind": ["product": 1],
+            "cappedKinds": [String](),
             "diagnostics": [
                 "totalMs": 1.0,
                 "readPolicy": "cached",
@@ -356,6 +358,7 @@ struct SearchModelTests {
                 ]
             ],
             "countsByKind": ["product": 1],
+            "cappedKinds": [String](),
             "diagnostics": [
                 "totalMs": 2.0,
                 "readPolicy": "cached",

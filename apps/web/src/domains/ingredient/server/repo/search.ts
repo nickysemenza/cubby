@@ -68,10 +68,7 @@ import {
 } from "~/server/db/schema";
 import { loadIngredientRecipeEvidence } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
 import { listScaffold } from "~/server/generic/list/repo/list";
-import {
-  buildAnyPrefixTsQuery,
-  typoMatch,
-} from "~/server/generic/search/repo/search-lexical";
+import { buildAnyPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
 import { liveAliasSqlText } from "~/server/lib/live-row";
 import { nameOrAliasSql } from "~/server/lib/name-alias-match";
 
@@ -274,10 +271,7 @@ export const findLexicalIngredientCandidatesBatch = async (
                 WHERE ${notDeleted("sd")}
                   AND sd."entityKind" = ${searchableEntitySchema.enum.ingredient}
                   AND sd."entityId" = ${ingredient.id}
-                  AND (
-                    sd."searchVector" @@ to_tsquery('simple', ${anyPrefix})
-                    OR ${typoMatch(normalized)}
-                  )
+                  AND sd."searchVector" @@ to_tsquery('simple', ${anyPrefix})
               )`,
             ]
           : []),

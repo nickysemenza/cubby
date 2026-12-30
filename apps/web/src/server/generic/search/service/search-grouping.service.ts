@@ -20,7 +20,6 @@ import { searchEntityScope, searchScopeNarrowed } from "@cubby/schemas/search";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database } from "~/server/db";
 import { loadEntityScaffold } from "~/server/entity-kernel/plugins";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
@@ -30,30 +29,20 @@ import {
   executeSearchDocumentSql,
   loadProductGroupMembershipsByShortcode,
   resolveSearchCoverUrl,
-  searchDocumentKindsSql,
   searchEntitySql,
   searchGroupingProductIdSql,
   searchRequestedRows,
   unindexedSearchDocumentsSql,
 } from "~/server/generic/search/repo/search-document";
 import {
-  buildPrefixTsQuery,
   cleanSnippet,
-  fuzzyEntityKindSql,
-  documentMatchSql,
-  lexicalQuerySql,
-  matchClassificationSql,
+  describeLexicalMatch,
+  lexicalCandidatesSql,
+  matchFieldSql,
   matchSnippetSql,
-  nameTierSql,
-  snippetTextSql,
-  exactCodeMatch,
-  indexedSearchArrayMatch,
+  parseLexicalQuery,
   searchTerms,
   searchTermsSql,
-  textTierSql,
-  titlePrefixMatch,
-  titleTierSql,
-  typoMatch,
 } from "~/server/generic/search/repo/search-lexical";
 import { searchLocationPathCtes } from "~/server/generic/search/repo/search-location-path";
 import {
@@ -144,7 +133,12 @@ interface PreloadedProductProjection {
 }
 
 const groupedLexicalRowSchema = searchHitSchema
-  .omit({ imageUrl: true, fieldFacts: true })
+  .omit({
+    imageUrl: true,
+    fieldFacts: true,
+    matchKind: true,
+    matchReason: true,
+  })
   .extend({
     entityId: z.uuid(),
     groupProductId: z.uuid().nullable(),
@@ -169,6 +163,7 @@ const groupedLexicalRowSchema = searchHitSchema
 const groupedLexicalBatchSchema = z.object({
   hits: z.array(groupedLexicalRowSchema),
   countsByKind: groupedSearchOutSchema.shape.countsByKind,
+  cappedKinds: groupedSearchOutSchema.shape.cappedKinds,
   directCount: z.number().int().nonnegative(),
   fuzzyCount: z.number().int().nonnegative(),
   unindexedCount: z.number().int().nonnegative(),
@@ -176,37 +171,33 @@ const groupedLexicalBatchSchema = z.object({
 
 /**
  * Single-query grouped lexical retrieval: collapses duplicate product anchors
- * inside SQL, gates GiST trigram fuzzy matching behind direct hit counts, and
- * joins linked Product projections in the same round trip.
+ * inside SQL and joins linked Product projections in the same round trip.
  */
 async function findGroupedLexicalCandidates(
   db: Database,
   input: SearchQueryInput,
-  tsQuery: string,
-): Promise<{
-  countsByKind: Record<string, number>;
-  directCount: number;
-  fuzzyCount: number;
-  unindexedCount: number;
-  candidates: InternalSearchCandidate[];
-  preloadedProducts: Map<string, PreloadedProductProjection>;
-}> {
-  const normalized = normalizeSearchText(input.query);
-  if (!normalized || !tsQuery)
+): Promise<
+  Omit<z.output<typeof groupedLexicalBatchSchema>, "hits"> & {
+    candidates: InternalSearchCandidate[];
+    preloadedProducts: Map<string, PreloadedProductProjection>;
+  }
+> {
+  const query = parseLexicalQuery(input.query);
+  const entityKinds = searchEntityScope(input);
+  if (!query || entityKinds.length === 0)
     return {
       candidates: [],
       preloadedProducts: new Map(),
       countsByKind: {},
+      cappedKinds: [],
       directCount: 0,
       fuzzyCount: 0,
       unindexedCount: 0,
     };
-  const entityKinds = searchEntityScope(input);
   const groupingEnabled = !searchScopeNarrowed(input);
   const candidateLimit = groupingEnabled
     ? Math.min(Math.max(input.limit * 4, 32), MAX_GROUP_CANDIDATES)
     : input.limit;
-  const matchTerms = searchTermsSql(input.query);
   const anchorRole = "anchor";
   const activityRole = "activity";
   const productEntitySql = searchEntitySql("product");
@@ -216,8 +207,6 @@ async function findGroupedLexicalCandidates(
     3,
     Math.min(6, Math.floor(input.limit / 6)),
   );
-  const ftsLimit = Math.min(Math.max(candidateLimit * 20, 800), 2000);
-  const fuzzyLimit = Math.min(Math.max(input.limit * 2, 24), 60);
 
   const batch = await withTrace(
     TraceNames.service("search", "groupedLexical"),
@@ -226,103 +215,20 @@ async function findGroupedLexicalCandidates(
         db,
         groupedLexicalBatchSchema,
         sql`
-    WITH q AS (${lexicalQuerySql(input.query)}),
-    -- Single-pass index-driven UNION arms: project ranking columns directly from
-    -- each SearchDocument index scan and join Entity only for the final top-N rows.
-    prefix_hits AS MATERIALIZED (
-      SELECT sd.id, sd."entityId", sd."entityKind", sd."groupProductId", sd."groupRole", sd."updatedAt",
-        0::double precision AS tier,
-        ts_rank_cd(sd."searchVector", q.query)::double precision AS text_rank
-      FROM "SearchDocument" sd CROSS JOIN q
-      WHERE ${liveAliasSql("sd")}
-        AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${exactCodeMatch(normalized)}
-      UNION ALL
-      SELECT sd.id, sd."entityId", sd."entityKind", sd."groupProductId", sd."groupRole", sd."updatedAt",
-        (${titleTierSql(normalized)})::double precision AS tier,
-        ts_rank_cd(sd."searchVector", q.query)::double precision AS text_rank
-      FROM "SearchDocument" sd CROSS JOIN q
-      WHERE ${liveAliasSql("sd")}
-        AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${titlePrefixMatch(normalized)}
-      UNION ALL
-      SELECT sd.id, sd."entityId", sd."entityKind", sd."groupProductId", sd."groupRole", sd."updatedAt",
-        (${nameTierSql(normalized)})::double precision AS tier,
-        ts_rank_cd(sd."searchVector", q.query)::double precision AS text_rank
-      FROM "SearchDocument" sd CROSS JOIN q
-      WHERE ${liveAliasSql("sd")}
-        AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${indexedSearchArrayMatch(sql`sd.aliases || sd.keywords`, sql`sd."namePrefixVector"`, normalized)}
-    ),
-    fts_hits AS MATERIALIZED (
-      SELECT sd.id, sd."entityId", sd."entityKind", sd."groupProductId", sd."groupRole", sd."updatedAt",
-        ${textTierSql}::double precision AS tier,
-        ts_rank_cd(sd."searchVector", q.query)::double precision AS text_rank
-      FROM "SearchDocument" sd CROSS JOIN q
-      WHERE ${liveAliasSql("sd")}
-        AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${documentMatchSql}
-      ORDER BY tier ASC, text_rank DESC, sd."updatedAt" DESC
-      LIMIT ${ftsLimit}
-    ),
-    direct AS MATERIALIZED (
-      SELECT DISTINCT ON (id)
-        id, "entityId", "entityKind", "groupProductId", "groupRole", "updatedAt", tier, text_rank
-      FROM (
-        SELECT * FROM prefix_hits
-        UNION ALL
-        SELECT * FROM fts_hits
-      ) all_direct
-      ORDER BY id, tier ASC
-    ),
-    direct_counts AS (
-      SELECT "entityKind", count(*) AS count FROM direct GROUP BY "entityKind"
-    ),
+    WITH ${lexicalCandidatesSql(query, entityKinds, input.limit)},
     facets AS (
       SELECT coalesce(jsonb_object_agg("entityKind", count), '{}'::jsonb) AS "countsByKind",
         coalesce(sum(count), 0)::integer AS "directCount"
-      FROM direct_counts
+      FROM (SELECT "entityKind", count(*) AS count FROM direct GROUP BY 1) kinds
     ),
-    fuzzy AS (
-      SELECT sd.id, sd."entityId", sd."entityKind", sd."groupProductId", sd."groupRole", sd."updatedAt",
-        5::double precision AS tier,
-        0::double precision AS text_rank,
-        similarity(sd."normalizedText", ${normalized})::real AS sim_rank,
-        sd."normalizedText" <-> ${normalized} AS distance
-      FROM "SearchDocument" sd
-      WHERE (SELECT "directCount" FROM facets) < ${Math.min(input.limit, 12)}
-        AND ${liveAliasSql("sd")}
-        AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${fuzzyEntityKindSql(sql`sd."entityKind"`)}
-        AND ${typoMatch(normalized)}
-    ),
-    fuzzy_candidates AS (
-      SELECT id, "entityId", "entityKind", "groupProductId", "groupRole", "updatedAt", tier, text_rank, sim_rank
-      FROM fuzzy
-      ORDER BY distance
-      LIMIT ${fuzzyLimit}
-    ),
-    scored AS (
-      SELECT DISTINCT ON (c.id)
-        c.id, c."entityId", c."entityKind",
-        c."groupProductId", c."groupRole",
-        c.tier,
-        CASE
-          WHEN ${groupingEnabled ? sql`c."entityKind" = ${sourceTxEntitySql}` : sql`FALSE`} THEN 2
-          WHEN ${groupingEnabled ? sql`c."entityKind" = ${financialTxEntitySql}` : sql`FALSE`} THEN 1
-          ELSE 0
-        END AS kind_priority,
-        c.text_rank,
-        c.sim_rank,
-        c."updatedAt"
-      FROM (
-        SELECT id, "entityId", "entityKind", "groupProductId", "groupRole", "updatedAt", tier, text_rank, 0::real AS sim_rank
-        FROM direct
-        UNION ALL
-        SELECT id, "entityId", "entityKind", "groupProductId", "groupRole", "updatedAt", tier, text_rank, sim_rank
-        FROM fuzzy_candidates
-      ) c
-      ORDER BY c.id, c.tier ASC
+    prioritized AS (
+      SELECT scored.*,
+        ${
+          groupingEnabled
+            ? sql`CASE "entityKind" WHEN ${sourceTxEntitySql} THEN 2 WHEN ${financialTxEntitySql} THEN 1 ELSE 0 END`
+            : sql`0`
+        } AS kind_priority
+      FROM scored
     ),
     deduped AS (
       SELECT s.*,
@@ -349,7 +255,7 @@ async function findGroupedLexicalCandidates(
               )`
             : sql`1`
         } AS kind_rn
-      FROM scored s
+      FROM prioritized s
     ),
     ranked AS (
       SELECT *
@@ -390,7 +296,7 @@ async function findGroupedLexicalCandidates(
         prod_sd.facts AS "prodFacts",
         prod_sd."fieldFacts" AS "prodFieldFacts",
         prod_sd."placementSummary" AS "prodPlacementSummary",
-        ${matchClassificationSql(normalized)},
+        ${matchFieldSql(query)} AS "matchField",
         r.tier, r.kind_priority, r.text_rank, r.sim_rank, r."updatedAt", e."shortcode"
       FROM ranked r
       JOIN "SearchDocument" sd ON sd.id = r.id
@@ -400,7 +306,7 @@ async function findGroupedLexicalCandidates(
         AND prod_sd."entityId" = sd."groupProductId"
         AND ${liveAliasSql("prod_sd")}
       LEFT JOIN "Entity" prod_e ON prod_e.id = prod_sd."entityId"
-      CROSS JOIN q
+      JOIN q ON q.kind = sd."entityKind"
     ),
     hits AS (
       SELECT c."entityId", c.id, c."entityKind", c.title, c.subtitle, c."typeHint",
@@ -409,20 +315,19 @@ async function findGroupedLexicalCandidates(
         c."prodShortcode", c."prodTitle", c."prodSubtitle", c."prodTypeHint",
         c."prodEmoji", c."prodCoverImageKey", c."prodFacts", c."prodFieldFacts",
         c."prodPlacementSummary", c.tier, c.text_rank AS "textRank", c.sim_rank AS "trigramSimilarity",
-        c."matchKind", c."matchField", c."matchReason",
-        ${matchTerms} AS "matchTerms",
-        ${matchSnippetSql} AS "matchSnippet"
+        c."matchField",
+        ${searchTermsSql(input.query)} AS "matchTerms",
+        ${matchSnippetSql(query)} AS "matchSnippet"
       FROM classified c
-      CROSS JOIN q
-      ${snippetTextSql}
       ORDER BY c.tier, c.kind_priority, c.text_rank DESC, c.sim_rank DESC, c."updatedAt" DESC, c."shortcode" ASC
     )
     SELECT
       facets."countsByKind", facets."directCount",
-      (SELECT count(*)::integer FROM fuzzy) AS "fuzzyCount",
+      (SELECT coalesce(jsonb_agg("entityKind"), '[]'::jsonb) FROM capped) AS "cappedKinds",
+      (SELECT count(*)::integer FROM typos) AS "fuzzyCount",
       (SELECT coalesce(jsonb_agg(hits), '[]'::jsonb) FROM hits) AS hits,
       CASE
-        WHEN ${entityKinds.length === 1 ? sql`TRUE` : sql`facets."directCount" < 12`}
+        WHEN facets."directCount" = 0
           THEN ${unindexedSearchDocumentsSql(entityKinds)}
         ELSE 0
       END AS "unindexedCount"
@@ -431,7 +336,7 @@ async function findGroupedLexicalCandidates(
       );
       if (!result) throw new Error("Missing grouped search aggregate");
       span.setAttributes({
-        "search.query_length": normalized.length,
+        "search.query_length": query.normalized.length,
         "search.scope_count": entityKinds.length,
         "search.limit": input.limit,
         "search.candidate_count": result.hits.length,
@@ -442,7 +347,7 @@ async function findGroupedLexicalCandidates(
 
   const preloadedProducts = new Map<string, PreloadedProductProjection>();
   const candidates: InternalSearchCandidate[] = [];
-  const { hits, countsByKind, directCount, fuzzyCount, unindexedCount } = batch;
+  const { hits, ...counts } = batch;
   for (const row of hits) {
     const { fieldFacts } = row;
     const projected = fieldFacts !== null;
@@ -465,9 +370,8 @@ async function findGroupedLexicalCandidates(
         textRank: row.textRank,
         trigramSimilarity: row.trigramSimilarity,
       },
-      matchKind: row.matchKind,
       matchField: row.matchField,
-      matchReason: row.matchReason,
+      ...describeLexicalMatch(row.tier, row.matchField),
       matchTerms: row.matchTerms,
       matchSnippet: cleanSnippet(row.matchSnippet),
       projected,
@@ -495,14 +399,7 @@ async function findGroupedLexicalCandidates(
       });
     }
   }
-  return {
-    candidates,
-    preloadedProducts,
-    countsByKind,
-    directCount,
-    fuzzyCount,
-    unindexedCount,
-  };
+  return { ...counts, candidates, preloadedProducts };
 }
 
 async function loadCandidateRelations(
@@ -678,8 +575,12 @@ async function addCandidateImages(
   );
 }
 
-const matchRank = (hit: Pick<SearchHit, "matchKind">) =>
-  ({ exact: 0, prefix: 1, text: 2, fuzzy: 3, semantic: 4 })[hit.matchKind];
+/** Notes and photo captions rank below every name, whatever kind it names. */
+const matchRank = (hit: Pick<SearchHit, "matchKind" | "matchField">) =>
+  hit.matchKind === "text" &&
+  (hit.matchField === "body" || hit.matchField === "imageCaption")
+    ? 3
+    : { exact: 0, prefix: 1, text: 2, fuzzy: 4, semantic: 5 }[hit.matchKind];
 
 interface MutableProductGroup {
   kind: "product";
@@ -1011,16 +912,16 @@ export async function findGroupedSearchHits(
   input: SearchQueryInput,
 ): Promise<z.output<typeof groupedSearchOutSchema>> {
   const timings = new SearchTimings();
-  const tsQuery = buildPrefixTsQuery(input.query);
   const {
     candidates,
     preloadedProducts,
     countsByKind,
+    cappedKinds,
     directCount,
     fuzzyCount,
     unindexedCount,
   } = await timings.measure("sql", () =>
-    findGroupedLexicalCandidates(db, input, tsQuery),
+    findGroupedLexicalCandidates(db, input),
   );
   const selected = await timings.measure("grouping", () =>
     selectSearchGroups(db, candidates, input),
@@ -1034,10 +935,10 @@ export async function findGroupedSearchHits(
   return {
     groups,
     countsByKind,
+    cappedKinds,
     diagnostics: timings.diagnostics({
       readPolicy: "cached",
       parsedTerms: searchTerms(input.query),
-      tsQuery,
       directCount,
       fuzzyCount,
       usedFuzzy: fuzzyCount > 0,

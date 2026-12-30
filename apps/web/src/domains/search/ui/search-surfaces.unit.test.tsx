@@ -66,7 +66,8 @@ it("filters inspected results in inventory and toggles search timings", async ()
   client.setQueryData(search.grouped.queryKey({ query, limit: 50 }), {
     groups: [product, recipe],
     diagnostics,
-    countsByKind: { product: 5, recipe: 1 },
+    countsByKind: { product: 100, recipe: 1 },
+    cappedKinds: ["product"],
   });
   client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 24 }), {
     status: "ready",
@@ -99,7 +100,10 @@ it("filters inspected results in inventory and toggles search timings", async ()
   };
   document.addEventListener("keydown", shellShortcut);
   try {
-    expect(await screen.findByText("Showing 2 of 6 matches")).toBeVisible();
+    expect(await screen.findByText("Showing 2 of 101+ matches")).toBeVisible();
+    // A capped kind may have more; a complete one shows its exact count.
+    expect(screen.getByText("100+")).toBeVisible();
+    expect(screen.getByText("1", { selector: "span" })).toBeVisible();
     fireEvent.click(
       screen.getByRole("button", { name: "Inspect Sample soup" }),
     );
@@ -160,6 +164,7 @@ it.each([
         })),
       diagnostics: { ...diagnostics, returnedCount: count },
       countsByKind: { product: count },
+      cappedKinds: [],
     });
     client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 6 }), {
       status: "ready",
@@ -203,6 +208,7 @@ it("shows the capture receipt before a Purchase exists without requesting unrela
     groups: [],
     diagnostics,
     countsByKind: {},
+    cappedKinds: [],
   });
   client.setQueryData(
     work.captureConvergence.queryKey({
@@ -282,6 +288,7 @@ it("keeps direct image filenames visible while visual suggestions are collapsed"
     groups: [product],
     diagnostics,
     countsByKind: { image: 1, product: 1 },
+    cappedKinds: [],
   });
   client.setQueryData(
     search.grouped.queryKey({ query, entityKinds: ["image"], limit: 50 }),
@@ -296,6 +303,7 @@ it("keeps direct image filenames visible while visual suggestions are collapsed"
       ],
       diagnostics,
       countsByKind: { image: 2 },
+      cappedKinds: [],
     },
   );
   client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 24 }), {
@@ -358,6 +366,7 @@ it("hides a previous command result immediately when the query changes", () => {
     groups: [product],
     diagnostics,
     countsByKind: { product: 1 },
+    cappedKinds: [],
   });
   client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 6 }), {
     status: "ready",
@@ -396,7 +405,12 @@ it("loads image-scoped matches when Photos overrides another type scope", async 
   };
   client.setQueryData(
     search.grouped.queryKey({ query, entityKinds: ["product"], limit: 50 }),
-    { groups: [product], diagnostics, countsByKind: { product: 1 } },
+    {
+      groups: [product],
+      diagnostics,
+      countsByKind: { product: 1 },
+      cappedKinds: [],
+    },
   );
   client.setQueryData(
     search.grouped.queryKey({ query, entityKinds: ["image"], limit: 50 }),
@@ -411,6 +425,7 @@ it("loads image-scoped matches when Photos overrides another type scope", async 
       ],
       diagnostics,
       countsByKind: { image: 1 },
+      cappedKinds: [],
     },
   );
   client.setQueryData(

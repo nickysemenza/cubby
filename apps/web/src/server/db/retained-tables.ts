@@ -323,6 +323,10 @@ export const searchDocument = pgTable(
       .where(
         sql`${table.deletedAt} IS NULL AND ${table.namePrefixVector} IS NULL`,
       ),
+    // Full (non-partial): PostgreSQL never intersects two indexes that share a
+    // partial condition, and a search of several words intersects these.
+    index("SearchDocument_name_tags_gin_idx").using("gin", table.nameTags),
+    index("SearchDocument_note_tags_gin_idx").using("gin", table.noteTags),
     index("SearchDocument_normalized_gist_idx")
       .using("gist", sql`${table.normalizedText} gist_trgm_ops`)
       .where(

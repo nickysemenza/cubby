@@ -343,6 +343,8 @@ async function workerdHarnessOptions(
           // Keyless and deterministic like CI; a model peer, when present,
           // takes precedence over the Gateway transport anyway.
           AI_GATEWAY_API_KEY: "",
+          // The test PostgreSQL has no `lakebase_text`.
+          LEXICAL_SEARCH_INDEX: "",
           // A scripted Run settles in a test's time, not production's 10s poll.
           CUBBY_TEST_SETTLEMENT_POLL_MS: "25",
           ...(options.readCode && { CUBBY_PURCHASE_AGENT_READ_CODE: "1" }),

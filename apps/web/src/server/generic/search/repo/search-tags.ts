@@ -15,7 +15,7 @@ import { type SQL, sql } from "drizzle-orm";
  * of one name together. Weights name the source field: A title, B alias,
  * C keyword or body, D photo caption.
  */
-const TAG_PREFIX_CHARS = 12;
+export const TAG_PREFIX_CHARS = 12;
 /** Ranked twins of the tag indexes, built after deploy where `lakebase_text` exists. */
 export const NAME_TAGS_RANK_INDEX = "SearchDocument_name_tags_bm25_idx";
 export const NOTE_TAGS_RANK_INDEX = "SearchDocument_note_tags_bm25_idx";
@@ -39,11 +39,11 @@ const POSITIONED_NAMES = 255;
 const MAX_POSITION = 16_383;
 
 /** Every lexeme starts with this, whatever the family. */
-const tagKindSql = (kind: SQL): SQL => sql`('z' || lower(${kind}))`;
+export const tagKindSql = (kind: SQL): SQL => sql`('z' || lower(${kind}))`;
 
 const lowerSql = (value: SQL): SQL => sql`lower(${value} COLLATE "pg_c_utf8")`;
 /** The `x` lexeme of a name, or of the query it should equal. */
-const exactNameTagSql = (name: SQL): SQL =>
+export const exactNameTagSql = (name: SQL): SQL =>
   sql`('x' || left(md5(${lowerSql(name)}), 16))`;
 
 /**
@@ -54,7 +54,7 @@ const wordsSql = (value: SQL): SQL =>
   sql`regexp_split_to_table(${lowerSql(sql`left(${value}, ${TAG_SOURCE_CHARS})`)}, '[^[:alnum:]]+')`;
 
 /** NULL for an English stopword. */
-const englishStemSql = (word: SQL): SQL =>
+export const englishStemSql = (word: SQL): SQL =>
   sql`(ts_lexize('english_stem', ${word}))[1]`;
 
 /** PostgreSQL's English stopwords; `search-lexical` needs them to plan a query. */

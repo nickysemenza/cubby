@@ -198,6 +198,39 @@ only Neon ships. They are absent from `schema.ts`, local databases and CI, and
 `db:check` ignores them. Keep one `lakebase_bm25` index per column: a second one
 makes ranked queries fail.
 
+A ranked query names its index, so it fails if that index is missing. While
+`apps/web/lexical-search.json` selects `lakebase`, every production
+`db:migrate` ends by checking that the extension, all four indexes and every live
+document's tags are there, and stops the deploy before any Worker ships if not.
+Run the `--after-deploy` command above, then deploy again. `pnpm deploy:prod`
+does not run `db:migrate`, so it skips the check. Local databases and CI are
+never the production target and rank without Lakebase.
+
+If ranking misbehaves, set `index` to `null` in that file and deploy. Search then
+matches the same tags without Lakebase; nothing in the database needs to change.
+
+### Rolling back to the release before tag search
+
+The release that first stored tags still searches `searchVector` and
+`namePrefixVector`. The next one stopped updating `namePrefixVector`, so after a
+rollback edited documents would match their old aliases. Clear the column for
+documents saved since; that release checks a document directly while it is empty
+and fills it again on the next save:
+
+```sql
+UPDATE "SearchDocument" SET "namePrefixVector" = NULL
+WHERE "namePrefixVector" IS NOT NULL AND "updatedAt" >= '<time of the first tag search deploy>';
+```
+
+### Dropping `namePrefixVector`
+
+Merge the change that drops this column only after confirming that both `cubby`
+and `cubby-background` serve the tag search release and that its `--after-deploy`
+step finished, since that step is the last to repair tags. Nothing in the
+pipeline checks this: a deploy superseded by a newer push can apply its migrations and
+then skip its Workers, and a Worker from an earlier release fails to save or
+search once the column is gone.
+
 ## Snapshot investigation
 
 For Neon snapshot read-back through MCP, pass `finalize: false` explicitly to

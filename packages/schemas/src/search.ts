@@ -179,7 +179,6 @@ const searchDiagnosticsSchema = z.object({
   returnedCount: z.number().int().nonnegative(),
   unindexedCount: z.number().int().nonnegative().optional(),
   parsedTerms: z.array(z.string()).optional(),
-  tsQuery: z.string().optional(),
   stages: z.array(searchStageTimingSchema).default([]),
 });
 export type SearchDiagnostics = z.infer<typeof searchDiagnosticsSchema>;
@@ -336,8 +335,11 @@ const searchResultGroupsOut = z.array(searchResultGroupSchema);
 export const groupedSearchOutSchema = z.object({
   groups: searchResultGroupsOut,
   countsByKind: z.record(z.string(), z.number().int().nonnegative()),
+  /** Kinds with more matches than search read; their count is a minimum. */
+  cappedKinds: z.array(searchableEntitySchema),
   diagnostics: searchDiagnosticsSchema,
 });
+export type GroupedSearchOut = z.infer<typeof groupedSearchOutSchema>;
 
 /** Semantic results are separate so they cannot reorder lexical hits. */
 export const relatedSearchOutSchema = z.object({

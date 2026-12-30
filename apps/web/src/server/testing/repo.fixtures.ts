@@ -636,7 +636,10 @@ const FIXTURE_PAGE = { pageIndex: 0, pageSize: 100 };
 /** A complete Product list page, parsed to the public list row. */
 export const listProductsFixture = async (
   db: Database | DrizzleTransaction,
-  filters: ProductFilters & { ids?: readonly string[] },
+  filters: ProductFilters & {
+    ids?: readonly string[];
+    searchQuery?: string;
+  },
   sorts: ProductReadRequest["sorts"] = [],
   pagination: ProductReadRequest["pagination"] = FIXTURE_PAGE,
   readIntent: ProductReadRequest["readIntent"] = "page",

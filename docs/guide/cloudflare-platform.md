@@ -222,6 +222,7 @@ flowchart LR
 
 Neon PostgreSQL remains the source of truth for every record, attachment, and ownership edge. Vectorize (`cubby-embeddinggemma-2-512`) and AI Search (`cubby-documents`) act as rebuildable retrieval indexes: every candidate they return is verified against live PostgreSQL rows before it is rendered or ranked.
 
+- **Lexical search:** ⌘K, `/search` and list pages match the kind-tagged words in `SearchDocument.nameTags` and `noteTags` (`search-tags.ts`) and share one set of match tiers (`search-lexical.ts`): exact name, alias, starts-with, whole words, word starts, notes, photo captions, then typos. When `apps/web/lexical-search.json` selects `lakebase`, ⌘K reads each kind's best 100 documents from Neon's `lakebase_bm25` indexes, plus the names that hold every word whole. Pickers page through every match instead. Unset, as in local development and CI, it matches the same tags through GIN; that is also the production rollback, and it is slower for one- and two-letter queries. Lists always use GIN because they need every match.
 - **Text & semantic search (`embedding.sync`):** Singleton Pass (`key: default`, batch 64, quiet-hours aware) embeds `SearchDocument` rows via `DEFAULT_EMBEDDING_MODEL` (512d) into deterministic `<entityKind>:<entityId>` vectors with compare-and-set on `(title, body, imageText)` and tombstone cleanup. Interactive search, combobox fallback, and relatedness rails (`search.similar`) rerank candidates with `DEFAULT_RERANKER_MODEL` (falling back to cosine order when unavailable).
 - **Multimodal photo vectors (`photo-embedding.sync`):** Singleton Pass (`key: default`, batch 16, quiet-hours aware) embeds uploaded non-PDF `Image` renditions, including AVIF normalized through the Images binding, into distinct `photo:<imageId>` vectors (`{ entityType: "photo" }`) with compare-and-set on `(id, sha256)` and tombstone cleanup. Image identification queries `photo:<imageId>` first to jump directly to side-by-side verification, and `photo_inventory` adds a bounded visual similarity signal that cannot override exact external identifiers or explicit variant conflicts.
 - **PDF document search (`DOCS_SEARCH`) & `env.AI.toMarkdown()`:** `search.documents` queries Cloudflare AI Search (`cubby-documents`, dedicated uncached `cubby-ai-search` gateway, `chunk_size: 400` / `chunk_overlap: 15`, `trigram` keyword tokenizer + OCR over `cubby/documents/**`), passing hybrid RRF (`keyword_match_mode: "or"`, `retrieval.match_threshold: 0.4`), pre-retrieval `folder` range filtering, `reranking.match_threshold: 0.02` (`DEFAULT_RERANKER_MODEL`), `cache: { enabled: true, cache_threshold: "super_strict_match" }`, and optional `contextExpansion`, then enforces the `{R2_KEY_PREFIX}/documents/` prefix and resolves live `Image` and owning entity shortcodes from PostgreSQL (returning per-hit `scoringDetails`). R2 event notifications on `cubby/documents/` trigger best-effort incremental syncs via `env.DOCS_SEARCH.jobs.create()` (backed by a 30-minute scheduled `sync_interval`). Purchase-import Gmail relevance and `mail.read` convert PDF attachments to Markdown with `env.AI.toMarkdown()`, falling back to inline PDFs when Workers AI is unavailable.
@@ -229,7 +230,7 @@ Neon PostgreSQL remains the source of truth for every record, attachment, and ow
 ```mermaid
 flowchart TB
   subgraph Storage["Source of truth (Neon PostgreSQL & R2)"]
-    SD[("SearchDocument<br/>title, body, imageText, tsvector,<br/>embeddingTextHash, embeddedAt")]
+    SD[("SearchDocument<br/>title, body, imageText, tags,<br/>embeddingTextHash, embeddedAt")]
     IMG[("Image + EntityAttachment<br/>sha256, photoVectorHash,<br/>photoEmbeddedAt")]
     R2[("R2 MEDIA_BUCKET<br/>cubby/documents/** PDFs")]
   end
@@ -248,7 +249,7 @@ flowchart TB
   end
 
   subgraph Surfaces["Read surfaces (verified against live PostgreSQL)"]
-    LEX(["Search / Cmd+K / Combobox<br/>Lexical FTS + trigram + Vectorize ANN"])
+    LEX(["Search / Cmd+K / Combobox<br/>Lexical tags + trigram + Vectorize ANN"])
     REL(["Relatedness rails (search.similar)<br/>Vectorize queryById"])
     DOC(["PDF Search (search.documents)<br/>prefix guard + live Image & owner"])
     VIS(["Image ID & photo_inventory<br/>photo:&lt;id&gt; ANN → live Product<br/>→ vision compare / bounded score"])

@@ -86,8 +86,10 @@ describe("listScaffold", () => {
       expect(sql).toContain('"entityKind"');
       expect(sql).toContain('"name"');
       // Counts and later offset pages must see every lexical hit, unlike the
-      // intentionally capped global-command candidate query.
-      expect(sql).not.toContain("LIMIT");
+      // intentionally capped global-command candidate query. The one LIMIT only
+      // decides whether few enough rows matched to admit typos.
+      expect(sql?.match(/LIMIT/gu)).toHaveLength(1);
+      expect(sql).toContain("SELECT 1 FROM direct LIMIT");
     });
   });
 

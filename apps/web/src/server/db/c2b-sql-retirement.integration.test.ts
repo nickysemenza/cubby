@@ -11,14 +11,9 @@ import {
   withDecisionScopeRekey,
 } from "~/server/db/owned-columns";
 import { decision, runStep } from "~/server/db/schema";
-import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import {
-  createProductIdentityFixture,
-  makeProductInput,
-} from "~/server/testing/repo.fixtures";
 
-describe("Wave C2b SQL function retirement and SearchDocument prefix vector cutover", () => {
+describe("Wave C2b SQL function retirement", () => {
   const ctx = withTestDb();
 
   it("retires cubby_move_order_scope_keys and search_name_prefixes and installs column-backed prefix indexes", async () => {
@@ -62,73 +57,6 @@ describe("Wave C2b SQL function retirement and SearchDocument prefix vector cuto
       expect(idx.indexdef).toContain('"namePrefixVector"');
       expect(idx.indexdef).not.toContain("search_name_prefixes");
     }
-  });
-
-  it("maintains SearchDocument.namePrefixVector on writes and heals null/stale rows even when sourceHash is unchanged", async () => {
-    const product = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({
-        name: "Synthetic C2b Product",
-        aliases: ["Alpha.Prefix.Needle", "Beta.Prefix.Token"],
-      }),
-      ctx.actor,
-    );
-    await refreshSearchDocument(ctx.db, "product", product.entityId);
-
-    const entityKind = "product";
-    const checkParity = async () => {
-      const rows = await unwrapDb(ctx.db).execute<{
-        matches: boolean;
-        hasVector: boolean;
-      }>(
-        sql`
-          SELECT "namePrefixVector" IS NOT DISTINCT FROM (
-            WITH prefixes AS MATERIALIZED (
-              SELECT DISTINCT left(lower(value), 200) AS value
-              FROM unnest(aliases || keywords) AS n(value)
-              WHERE value IS NOT NULL AND value <> ''
-              LIMIT 1025
-            )
-            SELECT CASE WHEN count(*) > 1024 THEN NULL
-              ELSE array_to_tsvector(coalesce(array_agg(value), ARRAY[]::text[])) END
-            FROM prefixes
-          ) AS matches,
-                 "namePrefixVector" IS NOT NULL AS "hasVector"
-          FROM "SearchDocument"
-          WHERE "entityKind" = ${entityKind} AND "entityId" = ${product.entityId}::uuid
-        `,
-        "objects",
-      );
-      return rows[0];
-    };
-
-    expect(await checkParity()).toEqual({ matches: true, hasVector: true });
-
-    // Simulate a predecessor insert/update leaving namePrefixVector NULL or stale
-    // while sourceHash stays unchanged; refreshSearchDocument must heal it.
-    await unwrapDb(ctx.db).execute(
-      sql`
-        UPDATE "SearchDocument"
-        SET "namePrefixVector" = NULL
-        WHERE "entityKind" = ${entityKind} AND "entityId" = ${product.entityId}::uuid
-      `,
-    );
-    expect(await checkParity()).toEqual({ matches: false, hasVector: false });
-
-    await refreshSearchDocument(ctx.db, "product", product.entityId);
-    expect(await checkParity()).toEqual({ matches: true, hasVector: true });
-
-    await unwrapDb(ctx.db).execute(
-      sql`
-        UPDATE "SearchDocument"
-        SET "namePrefixVector" = ''::tsvector
-        WHERE "entityKind" = ${entityKind} AND "entityId" = ${product.entityId}::uuid
-      `,
-    );
-    expect(await checkParity()).toEqual({ matches: false, hasVector: true });
-
-    await refreshSearchDocument(ctx.db, "product", product.entityId);
-    expect(await checkParity()).toEqual({ matches: true, hasVector: true });
   });
 
   it("keeps Decision insert-only outside withDecisionScopeRekey and restricts allowed columns inside it", async () => {

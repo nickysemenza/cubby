@@ -285,7 +285,7 @@ interface LinkedEntityCandidate {
   subtitle: string | null;
 }
 
-/** Lexical prefix search ANDs every term (`buildPrefixTsQuery`), so a full
+/** Lexical search needs every word (`lexicalCandidatesSql`), so a full
  * product name rarely matches a short ingredient or plant; semantic
  * neighbours of the name carry the roster, and lexical hits on the name are
  * added when present. */

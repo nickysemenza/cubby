@@ -43,7 +43,7 @@ import {
 } from "~/server/db/helpers/core";
 import { retryTopLevelDeadlock } from "~/server/db/helpers/deadlock-retry";
 import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam, columnArrayParam } from "~/server/db/helpers/query";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   requested as requestedRecords,
   requestedRows as searchRequestedRowsLocal,
@@ -535,13 +535,6 @@ export async function countSearchCoverage(db: Database) {
   );
 }
 
-/** `kinds` as one array parameter against an aliased SearchDocument's entity kind. */
-export const searchDocumentKindsSql = (
-  alias: string,
-  kinds: readonly string[],
-): SQL =>
-  sql`${sql.identifier(alias)}."entityKind" = ANY(${columnArrayParam(kinds)})`;
-
 /** Internal query boundary for the search service's indexed retrieval SQL. */
 export async function executeSearchDocumentSql<Schema extends z.ZodType>(
   db: Database | DrizzleTransaction,
@@ -918,7 +911,7 @@ async function upsertSearchDocumentBatch(
         d."groupProductId", d."groupRole", d.emoji, d."coverImageKey",
         d.facts, d."fieldFacts", d."placementSummary",
         d."sourceHash", d."embeddingTextHash", d."searchVector",
-        d."namePrefixVector", d."nameTags", d."noteTags"
+        d."nameTags", d."noteTags"
       FROM "SearchDocument" d
       JOIN jsonb_to_recordset(${JSON.stringify(missing)}::jsonb)
         AS wanted("entityKind" text, "entityId" uuid)
@@ -930,7 +923,7 @@ async function upsertSearchDocumentBatch(
       aliases, keywords, body, "imageText", "normalizedText",
       "groupProductId", "groupRole", emoji, "coverImageKey",
       facts, "fieldFacts", "placementSummary",
-      "searchVector", "namePrefixVector", "nameTags", "noteTags",
+      "searchVector", "nameTags", "noteTags",
       "sourceHash", "embeddingTextHash"
     )
     SELECT input."entityKind", input."entityId", input.title,
@@ -939,7 +932,6 @@ async function upsertSearchDocumentBatch(
       input."groupProductId", input."groupRole", input.emoji, input."coverImageKey",
       coalesce(input.facts, ARRAY[]::text[]), input."fieldFacts", input."placementSummary",
       input."searchVector",
-      input."namePrefixVector",
       input."nameTags",
       input."noteTags",
       input."sourceHash",
@@ -951,17 +943,7 @@ async function upsertSearchDocumentBatch(
         ${weightedSearchVector(sql`concat_ws(' ', i.subtitle, array_to_string(i.aliases, ' '), array_to_string(i.keywords, ' '))`, "B")} ||
         ${weightedSearchVector(sql`i.body`, "C")} ||
         ${weightedSearchVector(sql`i."imageText"`, "D")}
-      ) AS "searchVector", (
-        WITH prefixes AS (
-          SELECT DISTINCT left(lower(value), 200) AS value
-          FROM unnest(i.aliases || i.keywords) AS n(value)
-          WHERE value IS NOT NULL AND value <> ''
-          LIMIT 1025
-        )
-        SELECT CASE WHEN count(*) > 1024 THEN NULL
-          ELSE array_to_tsvector(coalesce(array_agg(value), ARRAY[]::text[])) END
-        FROM prefixes
-      ) AS "namePrefixVector", name_tags."nameTags", note_tags."noteTags", false AS missing
+      ) AS "searchVector", name_tags."nameTags", note_tags."noteTags", false AS missing
       FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS i("entityKind" text, "entityId" uuid,
         title text, subtitle text, "typeHint" text, aliases text[], keywords text[], body text, "imageText" text,
         "normalizedText" text, "groupProductId" uuid, "groupRole" text, emoji text, "coverImageKey" text,
@@ -991,7 +973,6 @@ async function upsertSearchDocumentBatch(
         AND current_document."fieldFacts" IS NOT DISTINCT FROM input."fieldFacts"
         AND current_document."placementSummary" IS NOT DISTINCT FROM input."placementSummary"
         AND current_document."embeddingTextHash" IS NOT DISTINCT FROM input."embeddingTextHash"
-        AND current_document."namePrefixVector" IS NOT DISTINCT FROM input."namePrefixVector"
         AND current_document."nameTags" IS NOT DISTINCT FROM input."nameTags"
         AND current_document."noteTags" IS NOT DISTINCT FROM input."noteTags"
       FOR NO KEY UPDATE
@@ -1010,7 +991,6 @@ async function upsertSearchDocumentBatch(
       "fieldFacts" = EXCLUDED."fieldFacts",
       "placementSummary" = EXCLUDED."placementSummary",
       "searchVector" = EXCLUDED."searchVector",
-      "namePrefixVector" = EXCLUDED."namePrefixVector",
       "nameTags" = EXCLUDED."nameTags",
       "noteTags" = EXCLUDED."noteTags",
       "sourceHash" = EXCLUDED."sourceHash",
@@ -1032,7 +1012,6 @@ async function upsertSearchDocumentBatch(
       OR "SearchDocument"."fieldFacts" IS DISTINCT FROM EXCLUDED."fieldFacts"
       OR "SearchDocument"."placementSummary" IS DISTINCT FROM EXCLUDED."placementSummary"
       OR "SearchDocument"."embeddingTextHash" IS DISTINCT FROM EXCLUDED."embeddingTextHash"
-      OR "SearchDocument"."namePrefixVector" IS DISTINCT FROM EXCLUDED."namePrefixVector"
       OR "SearchDocument"."nameTags" IS DISTINCT FROM EXCLUDED."nameTags"
       OR "SearchDocument"."noteTags" IS DISTINCT FROM EXCLUDED."noteTags")
     RETURNING "entityKind", "entityId"
