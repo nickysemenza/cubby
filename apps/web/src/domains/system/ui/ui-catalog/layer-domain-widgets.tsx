@@ -289,6 +289,9 @@ function ExpenseSummaryStripSpecimen() {
       <Demo label="Ledger basis" stack>
         <ExpenseSummaryStrip summary={sample} basis="ledger" />
       </Demo>
+      <Demo label="Allocation basis" stack>
+        <ExpenseSummaryStrip summary={sample} basis="allocation" />
+      </Demo>
       <Demo label="Project basis" stack>
         <ExpenseSummaryStrip summary={sample} basis="project" />
       </Demo>

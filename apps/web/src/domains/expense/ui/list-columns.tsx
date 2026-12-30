@@ -39,6 +39,8 @@ import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
+import { expenseSummaryMetrics } from "./expense-summary-metrics";
+
 const columnHelper = createCubbyColumnHelper<ExpenseOut>();
 
 /** Match id-valued Vendor options against `row.vendorId`, not the displayed name. */
@@ -176,8 +178,12 @@ export function ExpenseLedgerSummary({
   const summary = summaryQuery.isPlaceholderData
     ? undefined
     : summaryQuery.data;
-  const prefix =
-    filters.projectId || filters.projectPresenceFilter ? "Allocated " : "";
+  const metrics = expenseSummaryMetrics(
+    summary,
+    filters.projectId || filters.projectPresenceFilter
+      ? "allocation"
+      : "ledger",
+  );
   const money = (value: number | undefined) =>
     value !== undefined ? (
       formatCurrency(value, 2, { fixedCents: true })
@@ -199,12 +205,12 @@ export function ExpenseLedgerSummary({
       <KeyNumbers
         layout="inline"
         label="Spend summary"
-        items={[
-          { label: `${prefix}Actual`, value: money(summary?.actual) },
-          { label: `${prefix}Committed`, value: money(summary?.committed) },
-          { label: `${prefix}Credits`, value: money(summary?.credits) },
-          { label: `${prefix}Net`, value: money(summary?.net) },
-        ]}
+        items={metrics.map(({ id, label, amount, tone }) => ({
+          id,
+          label,
+          value: money(amount),
+          tone,
+        }))}
       />
     </div>
   );
