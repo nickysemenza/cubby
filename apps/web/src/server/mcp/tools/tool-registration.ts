@@ -287,7 +287,6 @@ const TASK_HANDOFF_ACTIONS = new Set([
   "run.sweep",
   "run.start_repair",
   "run.start_investigation",
-  "run.queue_manual",
 ]);
 
 function resourceLinksForAction(

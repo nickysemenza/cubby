@@ -59,7 +59,6 @@ import {
   readUndoableWrites,
 } from "~/domains/retailer-capture/server/repo/repair-writes";
 import { runContract } from "~/domains/run/run.contract";
-import { configuredPublicManualRunner } from "~/domains/run/server/operations/research-pickup-handler";
 import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
 import {
   findActivePurchaseAgentGrant,
@@ -71,11 +70,6 @@ import {
   completeMemberSessionAssignment,
   readMemberSession,
 } from "~/domains/run/server/repo/member-session";
-import {
-  handBackPublicManualPickup,
-  queuePublicManualPickup,
-  readPublicManualCase,
-} from "~/domains/run/server/repo/research-pickup";
 import {
   loadAgentMcpAuth,
   ownsPrivatePurchaseRepair,
@@ -345,38 +339,6 @@ export const runHandlers = implementOperationDomain(runContract, {
           ? end
           : null,
     };
-  },
-  queueManual: async (context, { product, identity }) => {
-    const runner = configuredPublicManualRunner();
-    const runId =
-      runner && isDirectMember(context.actorContext)
-        ? await queuePublicManualPickup(
-            context.db,
-            context.actorContext,
-            runner,
-            product,
-            identity,
-          )
-        : null;
-    if (!runId)
-      throw createAppError(
-        "RUN_CONTROL_REFUSED",
-        "Manual pickup requires a direct member session, current runner permission and a confirmed product with an open manual gap.",
-      );
-    return { runId };
-  },
-  handBackManual: async (context, { runId }) => {
-    const actor = context.actorContext;
-    if (
-      !isDirectMember(actor) ||
-      (actor.channel !== "web" && actor.channel !== "mcp") ||
-      !(await handBackPublicManualPickup(context.db, actor.userId, runId))
-    )
-      throw createAppError(
-        "RUN_CONTROL_REFUSED",
-        "Only the owner can continue a pending manual search.",
-      );
-    return { runId };
   },
   startRepair: async (context, input) => {
     requireMemberControl(context.actorContext);
@@ -770,10 +732,6 @@ export const runHandlers = implementOperationDomain(runContract, {
               userId: context.auth.userId,
               ledgerPartyId: party.id,
             })
-          : undefined,
-      publicManual:
-        party && run.purpose === "background"
-          ? await readPublicManualCase(context.db, context.auth.userId, runId)
           : undefined,
     };
   },

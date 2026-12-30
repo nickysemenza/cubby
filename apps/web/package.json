@@ -80,7 +80,7 @@
     "db:import-parity": "SKIP_ENV_VALIDATION=1 vpx tooling/db/import-storage-parity.ts",
     "types:check": "node tooling/checks/worker-type-imports.ts --check",
     "build:cf": "vpx tooling/workerd/build-cf.ts",
-    "deploy:prebuilt": "node tooling/workerd/source-identity.ts --branch=main > .cloudflare/source-release.json && cf deploy --prebuilt --mode production --secrets-file .cloudflare/source-release.json --tag \"$(git rev-parse HEAD)\" --message \"$(git show -s --format=%s HEAD)${GITHUB_RUN_ID:+ | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID}\" && vpx tooling/workerd/upload-sentry-sourcemaps.ts",
+    "deploy:prebuilt": "vpx tooling/workerd/deploy-prebuilt.ts",
     "deploy:prod": "pnpm -w build && pnpm run deploy:prebuilt",
     "preview:cf": "vpx tooling/dev/index.ts preview",
     "usda:build": "vpx tooling/usda/cli.ts"

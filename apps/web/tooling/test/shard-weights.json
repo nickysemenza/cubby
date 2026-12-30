@@ -383,7 +383,6 @@
   "src/server/mcp/purchase-agent-transaction.integration.test.ts": 7.09,
   "src/server/mcp/purchase-split-delta.integration.test.ts": 2.94,
   "src/server/mcp/quality-refresh.integration.test.ts": 2.27,
-  "src/server/mcp/research-pickup.integration.test.ts": 4.43,
   "src/server/mcp/run-discovery-read.integration.test.ts": 4.91,
   "src/server/mcp/run-lifecycle.integration.test.ts": 2.54,
   "src/server/mcp/run-transcript.integration.test.ts": 2.73,

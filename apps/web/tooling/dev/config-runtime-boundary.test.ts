@@ -10,7 +10,8 @@ import {
 } from "node:fs";
 import { typeChecker } from "cubby/tooling/type-checker";
 import { isServerModule } from "../web-paths.ts";
-import { productionWorker } from "../../cloudflare.config.ts";
+import { backgroundWorker, productionWorker } from "../../cloudflare.config.ts";
+import { localWorker } from "./config.ts";
 import { durableSqlBinding } from "../../src/server/durable-sql-rpc.ts";
 import { test } from "vite-plus/test";
 import { cloudflare } from "@cloudflare/vite-plugin";
@@ -241,4 +242,96 @@ test("productionWorker preserves safety invariants, connection budget, and DO SQ
     [...durableSqlBinding.options].sort(),
     sqliteBindings.filter((name) => !excludedCredentialBindings.has(name)),
   );
+});
+
+test("backgroundWorker shares secrets/vars, hosts zero DOs, and cannot recurse", () => {
+  assert.equal(backgroundWorker.name, "cubby-background");
+  assert.equal(backgroundWorker.workersDev, false);
+  assert.equal(backgroundWorker.previewUrls, false);
+  assert.deepEqual(backgroundWorker.placement, productionWorker.placement);
+  assert.equal(
+    backgroundWorker.compatibilityDate,
+    productionWorker.compatibilityDate,
+  );
+  assert.deepEqual(
+    backgroundWorker.compatibilityFlags,
+    productionWorker.compatibilityFlags,
+  );
+  assert.deepEqual(backgroundWorker.limits, productionWorker.limits);
+  assert.deepEqual(
+    backgroundWorker.observability,
+    productionWorker.observability,
+  );
+  assert.equal("domains" in backgroundWorker, false);
+  assert.equal("routes" in backgroundWorker, false);
+  // MCP reaches it by route; it owns no cron or queue.
+  assert.deepEqual(
+    backgroundWorker.triggers.map((trigger) => trigger.type),
+    ["fetch"],
+  );
+  assert.equal("assets" in backgroundWorker, false);
+
+  // Zero Durable Object declarations or migrations on cubby-background; only
+  // PurchaseRunServices is exported for ctx.exports.
+  assert.deepEqual(backgroundWorker.exports, {
+    PurchaseRunServices: { type: "worker" },
+  });
+
+  // All DO bindings stay hosted on `cubby` and match productionWorker's bindings.
+  const prodDoBindings = Object.entries(productionWorker.env).filter(
+    ([, binding]) => binding.type === "durable-object",
+  );
+  const bgDoBindings = Object.entries(backgroundWorker.env).filter(
+    ([, binding]) => binding.type === "durable-object",
+  );
+  assert.deepEqual(bgDoBindings, prodDoBindings);
+  for (const [name, binding] of bgDoBindings) {
+    assert.equal(binding.type, "durable-object");
+    assert.equal(
+      binding.worker,
+      "cubby",
+      `${name} on cubby-background must point to cubby`,
+    );
+  }
+
+  // Shared Secrets Store bindings, release identity secrets, and shared plain vars match.
+  const workerSpecificEnvKeys = new Set([
+    "CUBBY_WORKER_NAME",
+    "BACKGROUND_WORKER",
+  ]);
+  for (const [key, binding] of Object.entries(productionWorker.env)) {
+    if (workerSpecificEnvKeys.has(key)) continue;
+    assert.deepEqual(
+      backgroundWorker.env[key as keyof typeof backgroundWorker.env],
+      binding,
+      `Shared binding ${key} drifted between cubby and cubby-background`,
+    );
+  }
+
+  // Worker identity, forwarding switch, and non-recursing service binding layout.
+  assert.deepEqual(productionWorker.env.CUBBY_WORKER_NAME, {
+    type: "text",
+    value: "cubby",
+  });
+  assert.deepEqual(backgroundWorker.env.CUBBY_WORKER_NAME, {
+    type: "text",
+    value: "cubby-background",
+  });
+  assert.deepEqual(productionWorker.env.BACKGROUND_WORKER, {
+    type: "worker",
+    worker: "cubby-background",
+  });
+  assert.equal("BACKGROUND_WORKER" in backgroundWorker.env, false);
+
+  // Single-worker local dev disables MCP forwarding and omits BACKGROUND_WORKER.
+  const dev = localWorker(productionWorker, {
+    id: "synthetic",
+    databaseUrl: "postgres://synthetic:synthetic@127.0.0.1:5432/cubby",
+    vars: {},
+  } as Parameters<typeof localWorker>[1]);
+  assert.equal("BACKGROUND_WORKER" in dev.env, false);
+  assert.deepEqual(dev.env.CUBBY_WORKER_NAME, {
+    type: "text",
+    value: "cubby-dev-synthetic",
+  });
 });

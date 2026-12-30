@@ -5,6 +5,11 @@ import { z } from "zod";
 
 import { createLogger } from "~/server/observability/log";
 import { annotateActiveSpan } from "~/server/observability/tracing";
+import {
+  CUBBY_BACKGROUND_WORKER_NAME,
+  isBackgroundWorker,
+  resolveWorkerName,
+} from "~/server/worker/worker-name";
 
 const forwardLog = createLogger("placed-forward");
 const MAX_CORRELATION_MESSAGE_IDS = 50;
@@ -12,8 +17,8 @@ const MAX_CORRELATION_MESSAGE_IDS = 50;
 /**
  * Placement applies to the default fetch handler, not queue or scheduled events:
  * https://developers.cloudflare.com/workers/configuration/placement/#placement-behavior
- * Background events re-enter that handler through the `BACKGROUND_WORKER` self
- * binding so their database round trips start next to Postgres.
+ * Queue batches enter `cubby-background` through the `BACKGROUND_WORKER`
+ * binding, so they run next to Postgres and away from page loads.
  */
 export const PLACED_PATH = "/__internal/background";
 // Sentry collects request headers; it always filters names containing "key".
@@ -22,6 +27,7 @@ const KEY_HEADER = "x-cubby-background-key";
 const PLACEMENT_HEADER = "x-cubby-placement";
 // Joins the caller's forwarding span/error with the placed callee invocation.
 export const FORWARD_ID_HEADER = "x-cubby-forward-id";
+const WORKER_HEADER = "x-cubby-worker";
 
 // Service binding requests carry no caller identity a public request cannot
 // forge, and the binding drops `props`, so the caller proves itself with a key
@@ -38,18 +44,11 @@ const placedQueueMessageSchema = z.object({
 });
 export type PlacedQueueMessage = z.infer<typeof placedQueueMessageSchema>;
 
-export const placedEventSchema = z.discriminatedUnion("event", [
-  z.object({
-    event: z.literal("queue"),
-    queue: z.string(),
-    messages: z.array(placedQueueMessageSchema),
-  }),
-  z.object({
-    event: z.literal("scheduled"),
-    cron: z.string(),
-    scheduledTime: z.number(),
-  }),
-]);
+export const placedEventSchema = z.object({
+  event: z.literal("queue"),
+  queue: z.string(),
+  messages: z.array(placedQueueMessageSchema),
+});
 export type PlacedEvent = z.infer<typeof placedEventSchema>;
 
 const placedQueueOutcomeSchema = z.discriminatedUnion("action", [
@@ -74,19 +73,13 @@ export const placedQueueReceiptSchema = z.object({
 
 /** Payload-free correlation fields for joining caller and placed callee logs/errors. */
 export function placedEventCorrelation(event: PlacedEvent) {
-  if (event.event === "queue") {
-    const messageIds = event.messages
-      .flatMap((message) => (message.id ? [message.id] : []))
-      .slice(0, MAX_CORRELATION_MESSAGE_IDS);
-    return {
-      queue: event.queue,
-      message_count: event.messages.length,
-      ...(messageIds.length > 0 ? { message_ids: messageIds } : {}),
-    };
-  }
+  const messageIds = event.messages
+    .flatMap((message) => (message.id ? [message.id] : []))
+    .slice(0, MAX_CORRELATION_MESSAGE_IDS);
   return {
-    cron: event.cron,
-    scheduled_time: event.scheduledTime,
+    queue: event.queue,
+    message_count: event.messages.length,
+    ...(messageIds.length > 0 ? { message_ids: messageIds } : {}),
   };
 }
 
@@ -163,10 +156,13 @@ export function captureForwardUnknownOutcome(
  * an in-place failure of the same event does.
  */
 export async function forwardToPlaced(env: Env, event: PlacedEvent) {
-  if (!env.BACKGROUND_WORKER) return null;
+  if (!env.BACKGROUND_WORKER || isBackgroundWorker(env)) return null;
   const startedAt = performance.now();
   const forwardId = crypto.randomUUID();
-  annotateActiveSpan({ "cubby.forward.id": forwardId });
+  annotateActiveSpan({
+    "cubby.forward.id": forwardId,
+    "cubby.forward.target": CUBBY_BACKGROUND_WORKER_NAME,
+  });
   let response: Response | undefined;
   try {
     const forwarded: Response = await env.BACKGROUND_WORKER.fetch(
@@ -218,10 +214,15 @@ export async function forwardToPlaced(env: Env, event: PlacedEvent) {
 }
 
 /** Reports where the placed callee ran and its forward correlation ID back to its caller. */
-export function withPlacement(request: Request, response: Response) {
+export function withPlacement(
+  request: Request,
+  response: Response,
+  env?: Pick<Partial<Env>, "CUBBY_WORKER_NAME">,
+) {
   const placement = request.headers.get("cf-placement");
   if (placement) response.headers.set(PLACEMENT_HEADER, placement);
   const forwardId = request.headers.get(FORWARD_ID_HEADER);
   if (forwardId) response.headers.set(FORWARD_ID_HEADER, forwardId);
+  if (env) response.headers.set(WORKER_HEADER, resolveWorkerName(env));
   return response;
 }

@@ -80,6 +80,7 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
     }),
     env: {
       ...env,
+      CUBBY_WORKER_NAME: bindings.text(name),
       // Values come from the launching process (devProcessEnvironment), so a
       // preview build holds no origin, port, migration, release or auth value
       // and serves any port without recompiling.

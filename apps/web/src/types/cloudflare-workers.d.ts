@@ -52,9 +52,6 @@ interface Env {
   APNS_KEY_ID?: string;
   APNS_TEAM_ID?: string;
   APNS_PRIVATE_KEY?: string;
-  PUBLIC_MANUAL_RUNNER_TOKEN?: string;
-  PUBLIC_MANUAL_CATALOG_BASE?: string;
-  PUBLIC_MANUAL_CATALOG_KEY?: string;
   HYPERDRIVE_STRONG_STATEMENT_TIMEOUT_MS: string;
   /** Local development and provider harness overrides. */
   DATABASE_URL?: string;

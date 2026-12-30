@@ -1,6 +1,8 @@
 # Cloudflare platform architecture
 
-Cubby runs as one Cloudflare Worker (`cubby`, placed in `aws:us-west-2` near Neon) serving the web app, operation API, MCP server, scheduled maintenance and queues. All bindings are declared in [`apps/web/cloudflare.config.ts`](../../apps/web/cloudflare.config.ts).
+Cubby runs as two Cloudflare Workers built from the same server bundle (both placed in `aws:us-west-2` near Neon): `cubby` serves the public web app, operation API, static assets, Durable Objects, cron triggers, and queue consumers; `cubby-background` runs the queue batches `cubby` hands it (`/__internal/background`) and serves MCP (`/api/mcp`) through its own route. All Durable Objects remain hosted on `cubby` (zero DO declarations or migrations on `cubby-background`), and both Workers share one binding/secrets definition in [`apps/web/cloudflare.config.ts`](../../apps/web/cloudflare.config.ts).
+
+The `/api/mcp*` route takes precedence over the custom domain on `cubby`, so MCP never passes through `cubby`. Remove the route and `cubby` serves MCP itself. Queue batches still go through `cubby`: [placement](https://developers.cloudflare.com/workers/configuration/placement/#placement-behavior) applies only to `fetch()` handlers, so the consumer hands each batch to `cubby-background` over a service binding. Deploys always publish `cubby-background` first, then `cubby`, then upload Sentry sourcemaps (`apps/web/tooling/workerd/deploy-prebuilt.ts`).
 
 ### Shared secrets
 

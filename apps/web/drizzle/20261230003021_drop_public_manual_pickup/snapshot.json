@@ -1,0 +1,165 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "6ab55140-088d-426b-a56e-ad79069ed57b",
+  "prevIds": [
+    "4f41d1de-38af-4974-a279-a7c26e3ff056"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "PublicManualPickup"
+      ],
+      "writes": [
+        "s|tbl|public.PublicManualPickup",
+        "n|tbl|public.PublicManualPickup",
+        "e|tbl|public.PublicManualPickup",
+        "n|rel|public.PublicManualPickup",
+        "n|type|public.PublicManualPickup"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "PublicManualPickupGrant"
+      ],
+      "writes": [
+        "s|tbl|public.PublicManualPickupGrant",
+        "n|tbl|public.PublicManualPickupGrant",
+        "e|tbl|public.PublicManualPickupGrant",
+        "n|rel|public.PublicManualPickupGrant",
+        "n|type|public.PublicManualPickupGrant"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"PublicManualPickup\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"PublicManualPickupGrant\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PublicManualPickup\",\"runId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PublicManualPickup\",\"userId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PublicManualPickup\",\"productId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PublicManualPickup\",\"brand\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PublicManualPickup\",\"model\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PublicManualPickup\",\"productUpdatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PublicManualPickup\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PublicManualPickup\",\"generation\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PublicManualPickup\",\"claim\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PublicManualPickup\",\"expiresAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PublicManualPickup\",\"evidenceUrl\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PublicManualPickup\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PublicManualPickupGrant\",\"userId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"PublicManualPickupGrant\",\"runner\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"PublicManualPickup_active_product_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"PublicManualPickup_claim_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"PublicManualPickup_owner_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"PublicManualPickupGrant_runner_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"PublicManualPickup\",\"PublicManualPickup_run_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"PublicManualPickup\",\"PublicManualPickup_user_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"PublicManualPickup\",\"PublicManualPickup_product_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"PublicManualPickupGrant\",\"PublicManualPickupGrant_user_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"PublicManualPickup\",\"PublicManualPickup_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"PublicManualPickupGrant\",\"PublicManualPickupGrant_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"PublicManualPickup\",\"PublicManualPickup_status_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"PublicManualPickup\",\"PublicManualPickup_lease_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"PublicManualPickup\",\"PublicManualPickup_evidence_check\"]"
+    }
+  ]
+}

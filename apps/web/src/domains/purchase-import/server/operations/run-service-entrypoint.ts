@@ -17,9 +17,6 @@ class PurchaseRunServicesEntrypoint
 }
 
 export const PurchaseRunServices = Sentry.withSentry(
-  (env: Env) => ({
-    ...workerSentryOptions(env),
-    initialScope: { tags: { service: "purchase-agent" } },
-  }),
+  (env: Env) => workerSentryOptions(env, { service: "purchase-agent" }),
   PurchaseRunServicesEntrypoint,
 );

@@ -14,6 +14,7 @@ import {
   type ObservedLogEntry,
 } from "~/server/observability/log";
 import { prepareWorkerSentryEvent } from "~/server/observability/sentry-event";
+import { resolveWorkerName } from "~/server/worker/worker-name";
 
 /** Share of Worker requests, queue and cron events traced in Sentry. */
 const WORKER_TRACE_SAMPLE_RATE = 0.05;
@@ -98,7 +99,10 @@ export function registerWorkerSentryLogObserver(): void {
  * The one Sentry configuration of the Worker: its handlers (`cf-server.ts`)
  * and the purchase agent's Durable Object share it.
  */
-export function workerSentryOptions(env: Env): Sentry.CloudflareOptions {
+export function workerSentryOptions(
+  env: Env,
+  extraTags?: Record<string, string>,
+): Sentry.CloudflareOptions {
   return {
     dsn: CUBBY_SENTRY_DSN,
     // The e2e harness identity (see `tests/e2e/support/e2e-worker-runtime.ts`) must
@@ -110,6 +114,12 @@ export function workerSentryOptions(env: Env): Sentry.CloudflareOptions {
     // production reporting (NODE_ENV stays "production" there)
     // because they access the production database.
     environment: resolveWorkerSentryEnvironment(env),
+    initialScope: {
+      tags: {
+        worker: resolveWorkerName(env),
+        ...extraTags,
+      },
+    },
     // Drops failures another owner handles, groups database failures by root
     // cause and deploy-hashed frames by chunk name.
     beforeSend: prepareWorkerSentryEvent,
