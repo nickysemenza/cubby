@@ -7,7 +7,7 @@ import {
   productShortcode,
   vendorShortcode,
 } from "../identifier-fields.js";
-import { wholeCentAmount } from "../money";
+import { settledMoney } from "../money";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import {
   defaultVal,
@@ -125,7 +125,7 @@ const { definition, readSchemas } = defineEntityModel({
           mobile: { slot: "trailing", priority: 0 },
         },
         validation: requiredVal(
-          wholeCentAmount
+          settledMoney
             .positive()
             .describe("Dollars asked for the whole `amount`, before tax."),
         ),

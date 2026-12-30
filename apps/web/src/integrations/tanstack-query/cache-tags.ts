@@ -532,6 +532,7 @@ export const ripple = {
   price: rippleTags([
     ["price"],
     ["product"],
+    ["ingredient"],
     ["vendor"],
     ["inventory"],
     ["location"],

@@ -80,6 +80,7 @@ export async function ingredientPricesReport(
       amountUnit: price.amountUnit,
       seenOn: price.seenOn,
       estimated: price.estimated,
+      total: sql<number>`count(*) OVER ()::int`,
     })
     .from(price)
     .innerJoin(
@@ -88,7 +89,8 @@ export async function ingredientPricesReport(
     )
     .leftJoin(vendor, and(eq(vendor.id, price.vendorId), notDeleted(vendor)))
     .where(and(eq(product.ingredientId, id), notDeleted(price)))
-    .orderBy(desc(price.seenOn), price.id);
+    .orderBy(desc(price.seenOn), price.id)
+    .limit(20);
   if (rows.length === 0) return [];
   return [
     {
@@ -103,7 +105,7 @@ export async function ingredientPricesReport(
           { text: row.estimated ? "Estimate" : (row.seller ?? "No seller") },
         ],
       })),
-      totalCount: rows.length,
+      totalCount: rows[0]?.total ?? 0,
       empty: "No prices recorded.",
     },
   ];

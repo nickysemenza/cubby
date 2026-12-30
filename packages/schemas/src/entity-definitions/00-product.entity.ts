@@ -12,7 +12,11 @@ import {
 } from "./field-policy";
 import { PRODUCT_OWNERSHIP_INPUTS } from "./ownership-inputs";
 import { storedProductOwnership } from "@cubby/schemas/inventory-ownership";
-import { PRODUCT_PRICING_INPUTS } from "./product-pricing-inputs";
+import {
+  CATEGORY_COLUMNS,
+  KIT_COMPONENTS,
+  PRODUCT_PRICING_INPUTS,
+} from "./product-pricing-inputs";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
@@ -3097,14 +3101,7 @@ Rules:
             table: "Product",
             match: { id: "id" },
             columns: ["price", "categoryId", "deletedAt"],
-            path: [
-              {
-                table: "EntityLink",
-                from: "fromEntityId",
-                to: "toEntityId",
-                where: { kind: "productComponent" },
-              },
-            ],
+            path: [KIT_COMPONENTS],
           },
 
           {
@@ -3206,13 +3203,7 @@ Rules:
             columns: ["deletedAt", "lifecycleDisposition"],
             path: [
               { table: "Expense", from: "purchaseId", to: "productId" },
-              {
-                table: "EntityLink",
-                from: "fromEntityId",
-                to: "toEntityId",
-                where: { kind: "productComponent" },
-                recursive: { maxDepth: 4 },
-              },
+              KIT_COMPONENTS,
             ],
           },
           {
@@ -3231,15 +3222,7 @@ Rules:
           {
             table: "Expense",
             match: { productId: "id" },
-            path: [
-              {
-                table: "EntityLink",
-                from: "fromEntityId",
-                to: "toEntityId",
-                where: { kind: "productComponent" },
-                recursive: { maxDepth: 4 },
-              },
-            ],
+            path: [KIT_COMPONENTS],
           },
           {
             table: "EntityLink",
@@ -3250,6 +3233,13 @@ Rules:
             table: "EntityLink",
             match: { toEntityId: "id" },
             where: { kind: "productComponent" },
+          },
+          // Moving a kit in or out of another kit changes what paid for its parts.
+          {
+            table: "EntityLink",
+            match: { fromEntityId: "id" },
+            where: { kind: "productComponent" },
+            path: [KIT_COMPONENTS],
           },
           {
             table: "EntityExternalId",
@@ -3262,6 +3252,16 @@ Rules:
             where: { kind: "purchaseProduct" },
           },
           { table: "ProductCategory", match: { id: "categoryId" } },
+          // A kit that becomes a service no longer counts as buying its parts.
+          {
+            table: "ProductCategory",
+            match: { id: "id" },
+            columns: CATEGORY_COLUMNS,
+            path: [
+              { table: "Product", from: "categoryId", to: "id" },
+              KIT_COMPONENTS,
+            ],
+          },
           {
             table: "Ingredient",
             match: { id: "ingredientId" },

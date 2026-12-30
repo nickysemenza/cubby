@@ -1,29 +1,37 @@
 import type { DerivedStoredInput } from "./definition/primitives";
 
-const COMPONENTS = {
+/** From a kit to its parts, and on to the parts of a kit inside it. */
+export const KIT_COMPONENTS = {
   table: "EntityLink",
   from: "fromEntityId",
   to: "toEntityId",
   where: { kind: "productComponent" },
-  // A kit inside a kit passes the change on to its own parts.
   recursive: { maxDepth: 4 },
 };
+const CONTAINING_KIT = {
+  table: "EntityLink",
+  from: "toEntityId",
+  to: "fromEntityId",
+  where: { kind: "productComponent" },
+};
 const PRICE_COLUMNS = ["price", "categoryId", "deletedAt"];
+// Triggers report physical column names, so money is `costMinor`.
 const EXPENSE_COLUMNS = [
-  "cost",
+  "costMinor",
   "purchaseId",
   "productQuantity",
+  "productQuantityUnit",
   "lineKind",
   "future",
   "date",
   "deletedAt",
 ];
-const CATEGORY_COLUMNS = ["parentId", "feature", "deletedAt"];
+export const CATEGORY_COLUMNS = ["parentId", "feature", "deletedAt"];
 
 /** Authoritative pricing reads, rooted at Product ids rather than rounded cache values. */
 export const PRODUCT_PRICING_INPUTS: DerivedStoredInput[] = [
   // A cancelled receipt stops funding the product and each kit component.
-  ...[[], [COMPONENTS]].map((suffix) => ({
+  ...[[], [KIT_COMPONENTS]].map((suffix) => ({
     table: "Purchase",
     match: { id: "id" },
     // The order's date picks which recorded price weighs each kit part.
@@ -39,15 +47,14 @@ export const PRODUCT_PRICING_INPUTS: DerivedStoredInput[] = [
   {
     table: "Price",
     match: { productId: "id" },
-    path: [
-      {
-        table: "EntityLink",
-        from: "toEntityId",
-        to: "fromEntityId",
-        where: { kind: "productComponent" },
-      },
-      COMPONENTS,
-    ],
+    path: [CONTAINING_KIT, KIT_COMPONENTS],
+  },
+  // A deleted or restored part changes what its siblings are weighed against.
+  {
+    table: "Product",
+    match: { id: "id" },
+    columns: ["deletedAt"],
+    path: [CONTAINING_KIT, KIT_COMPONENTS],
   },
   {
     table: "EntityLink",
@@ -71,25 +78,25 @@ export const PRODUCT_PRICING_INPUTS: DerivedStoredInput[] = [
     table: "EntityLink",
     match: { fromEntityId: "id" },
     where: { kind: "productComponent" },
-    path: [COMPONENTS],
+    path: [KIT_COMPONENTS],
   },
   {
     table: "Expense",
     match: { productId: "id" },
     columns: EXPENSE_COLUMNS,
-    path: [COMPONENTS],
+    path: [KIT_COMPONENTS],
   },
   {
     table: "Product",
     match: { id: "id" },
     columns: PRICE_COLUMNS,
-    path: [COMPONENTS],
+    path: [KIT_COMPONENTS],
   },
   {
     table: "ProductCategory",
     match: { id: "id" },
     columns: CATEGORY_COLUMNS,
-    path: [{ table: "Product", from: "categoryId", to: "id" }, COMPONENTS],
+    path: [{ table: "Product", from: "categoryId", to: "id" }, KIT_COMPONENTS],
   },
 ];
 

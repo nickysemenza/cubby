@@ -80,7 +80,10 @@ export const MAX_KIT_PROJECTION_DEPTH = 4;
  * directly uses the newest.
  *
  * The denominator counts live components only. A deleted component keeps a share
- * of its own, because what it cost stays answerable after it is deleted.
+ * while the kit splits by count, because what it cost stays answerable. Once the
+ * live parts are priced it has no weight to compare, so its share is NULL and
+ * the kit contributes neither cost nor units to it. The same holds for a kit
+ * with no live parts.
  */
 export const kitSharesText = (parentExpr: string) => `
   SELECT kw.*,
@@ -92,7 +95,7 @@ export const kitSharesText = (parentExpr: string) => `
              bool_and(kp."unitPrice" IS NOT NULL) FILTER (WHERE ${liveAliasSqlText("kc")}) OVER () AS "priced",
              kl."quantity"::numeric * CASE
                WHEN bool_and(kp."unitPrice" IS NOT NULL) FILTER (WHERE ${liveAliasSqlText("kc")}) OVER ()
-               THEN COALESCE(kp."unitPrice", 0) ELSE 1 END AS "weight"
+               THEN kp."unitPrice" ELSE 1 END AS "weight"
         FROM "EntityLink" kl
         JOIN "Product" kc ON kc."id" = kl."toEntityId"
         CROSS JOIN (
@@ -129,7 +132,7 @@ const kitAncestorStep = (costShares: boolean) => `SELECT ka.target,
       JOIN "Product" kparent
         ON kparent."id" = kpc."fromEntityId"
        AND ${liveAliasSqlText("kparent")}
-      ${costShares ? `JOIN LATERAL (${kitSharesText('kpc."fromEntityId"')}) ks ON ks."linkId" = kpc."id"` : ""}
+      ${costShares ? `JOIN LATERAL (${kitSharesText('kpc."fromEntityId"')}) ks ON ks."linkId" = kpc."id" AND ks."share" IS NOT NULL` : ""}
      WHERE ka.depth < ${MAX_KIT_PROJECTION_DEPTH}`;
 
 /**

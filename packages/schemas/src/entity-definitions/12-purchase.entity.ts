@@ -1639,7 +1639,7 @@ const { definition, readSchemas } = defineEntityModel({
             table: "DataException",
             match: { entityId: "id" },
             where: { entityKind: "purchase" },
-            columns: ["check", "state"],
+            columns: ["check"],
           },
         ],
       },

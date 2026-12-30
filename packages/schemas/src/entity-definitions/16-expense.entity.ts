@@ -1799,7 +1799,6 @@ Rules:
           table: "Expense",
           match: { purchaseId: "purchaseId" },
           columns: [
-            "cost",
             "costMinor",
             "costType",
             "economicRole",

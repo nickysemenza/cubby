@@ -1750,7 +1750,7 @@ const { definition, readSchemas } = defineEntityModel({
           {
             table: "SourceOrderObservation",
             match: { purchaseId: "id" },
-            columns: ["purchaseId", "sourceKind", "deletedAt"],
+            columns: ["purchaseId", "sourceKind"],
             path: [{ table: "Purchase", from: "id", to: "vendorId" }],
           },
           {

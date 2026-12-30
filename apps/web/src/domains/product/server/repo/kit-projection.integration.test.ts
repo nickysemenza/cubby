@@ -1,17 +1,18 @@
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
+import { taxonomyId } from "tooling/test/product-category-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { price, product } from "~/server/db/schema";
+import { expense, price, product } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { insertManyWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { drainStoredDerived } from "~/server/testing/background-queue";
+import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import {
   createInventoryFixture,
   createLocationFixture,
@@ -22,7 +23,10 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 import { kitValueReport } from "./kit-value";
 import { mergeProducts } from "./merge";
 import { loadExactEffectivePrices, loadProductPriceSum } from "./pricing";
-import { attachProductComponents } from "./product-components";
+import {
+  attachProductComponents,
+  detachProductComponents,
+} from "./product-components";
 
 // Failure modes: the split creates or loses money; one unpriced part skews the
 // others; a later or estimated price rewrites an old kit; a stored part price
@@ -179,6 +183,36 @@ describe("kit cost split", () => {
     expect(await costs(charger, tool)).toEqual([20, 80]);
   });
 
+  it("leaves a deleted part's own price alone when the kit cannot weigh it", async () => {
+    const [kit, tool, gone, emptied, only] = [
+      await add("kit"),
+      await add("tool"),
+      await add("gone"),
+      await add("emptied kit"),
+      await add("only part"),
+    ];
+    await kitOf(kit, [
+      [tool, 1],
+      [gone, 1],
+    ]);
+    await kitOf(emptied, [[only, 1]]);
+    await quote(tool, 80);
+    await buy(kit, 100);
+    await buy(emptied, 100);
+    await buy(gone, 50);
+    await getDb(ctx.db)
+      .update(product)
+      .set({ deletedAt: new Date() })
+      .where(inArray(product.id, [gone.id, only.id]));
+    expect(await costs(tool, gone, only)).toEqual([100, 50, null]);
+  });
+
+  it("refuses a price too large to read back", async () => {
+    await expect(quote(await add("tool"), 2_000_000_000_000)).rejects.toThrow(
+      /wire range/,
+    );
+  });
+
   it("refreshes stored part prices when a Price is added, edited, deleted or merged", async () => {
     const [kit, tool, bits, duplicate] = [
       await add("kit"),
@@ -193,10 +227,19 @@ describe("kit cost split", () => {
     await buy(kit, 100);
     /** What lists read: the published value, not a fresh calculation. */
     const stored = async (item: Seeded) => {
-      await drainStoredDerived(ctx.db);
+      await drainFixtureDerivedWrites(ctx.db);
       return loadProductPriceSum(ctx.db, eq(product.id, item.id));
     };
     expect(await stored(bits)).toBe(50);
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ cost: 20000n })
+      .where(eq(expense.productId, kit.id));
+    expect(await stored(bits)).toBe(100);
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ cost: 10000n })
+      .where(eq(expense.productId, kit.id));
 
     const toolPrice = await quote(tool, 75);
     await quote(duplicate, 25);
@@ -276,13 +319,29 @@ describe("kit cost split", () => {
         },
         ctx.actor,
       );
-    const gaps = async (item: Seeded) =>
-      (await loadDataQualities(ctx.db, "product", [item.id]))
+    /** The published score, so a missed refresh fails here. */
+    const gaps = async (item: Seeded) => {
+      await drainFixtureDerivedWrites(ctx.db);
+      return (await loadDataQualities(ctx.db, "product", [item.id], "stored"))
         .get(item.id)
         ?.gaps.map(({ check }) => check);
+    };
     expect(await gaps(part)).toContain("product_unpurchased");
     await buy(kit, 10);
     expect(await gaps(part)).not.toContain("product_unpurchased");
+    expect(await gaps(loose)).toContain("product_unpurchased");
+    // The unbought kit goes into a bought one, comes out, then goes back in
+    // before the bought kit is filed as a service.
+    await kitOf(kit, [[unbought, 1]]);
+    expect(await gaps(loose)).not.toContain("product_unpurchased");
+    await detachProductComponents(ctx.db, kit.id, [unbought.id], ctx.actor);
+    expect(await gaps(loose)).toContain("product_unpurchased");
+    await kitOf(kit, [[unbought, 1]]);
+    expect(await gaps(loose)).not.toContain("product_unpurchased");
+    await getDb(ctx.db)
+      .update(product)
+      .set({ categoryId: taxonomyId("services") })
+      .where(eq(product.id, kit.id));
     expect(await gaps(loose)).toContain("product_unpurchased");
   });
 });
