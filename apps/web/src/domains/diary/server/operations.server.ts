@@ -1,12 +1,12 @@
 import type { CoachingProgramOut } from "@cubby/schemas/coaching";
 import {
   diaryRecipeUsageLimit,
-  LEFTOVER_WINDOW_DAYS,
   RECENT_FOOD_WINDOW_DAYS,
   type DiaryTargets,
 } from "@cubby/schemas/diary";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import { LEFTOVER_WINDOW_DAYS } from "@cubby/schemas/values/client-constants";
 import type { z } from "zod";
 
 import { createPostgresCoachingRepository } from "~/domains/coaching/server/repo/coaching";

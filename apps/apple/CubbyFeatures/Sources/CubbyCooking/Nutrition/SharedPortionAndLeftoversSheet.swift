@@ -262,7 +262,7 @@ struct SharedPortionAndLeftoversSheet: View {
                     Section {
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                             Text(
-                                "No active cooked recipes from the last \(NutritionDiaryModel.leftoverWindowDays) days."
+                                "No active cooked recipes from the last \(SharedConstants.leftoverWindowDays) days."
                             )
                             .font(.subheadline.weight(.medium))
                             Text(

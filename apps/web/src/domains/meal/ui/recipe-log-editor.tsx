@@ -11,6 +11,7 @@ import type {
 import type { MealType } from "@cubby/schemas/meal-classification";
 import { hasKnownEstimate, withMacros } from "@cubby/schemas/nutrition";
 import { recipeServingsForRead } from "@cubby/schemas/recipe-shared";
+import { LEFTOVER_WINDOW_DAYS } from "@cubby/schemas/values/client-constants";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import {
   skipToken,
@@ -150,7 +151,7 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
   // A catalog pick may have no suggested row, even when another person cooked it.
   const recentMeals = useQuery({
     ...meal.getByDateRange.queryOptions({
-      from: shiftPlainDate(date, -21),
+      from: shiftPlainDate(date, -LEFTOVER_WINDOW_DAYS),
       to: date,
     }),
     enabled: discoverLatest,

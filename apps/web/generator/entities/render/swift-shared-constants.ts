@@ -54,6 +54,7 @@ import {
   COMPANION_DEVICE_SYNC_MS,
   FOOD_HISTORY_DAYS,
   HEALTH_RECENT_SYNC_DAYS,
+  LEFTOVER_WINDOW_DAYS,
   STALE_RUN_GRACE_MINUTES,
   DISTINCT_FROM_QUOTE_MAX,
   DISTINCT_FROM_URL_MAX,
@@ -415,6 +416,8 @@ ${Object.entries(APPLE_BACKGROUND_TASK_IDENTIFIERS)
         `    public static let staleRunGraceMinutes = ${STALE_RUN_GRACE_MINUTES}\n` +
         "    /// Days of direct Diary servings a food's history reads (`FOOD_HISTORY_DAYS`).\n" +
         `    public static let foodHistoryDays = ${FOOD_HISTORY_DAYS}\n` +
+        "    /// Days a cooked batch stays offered as leftovers (`LEFTOVER_WINDOW_DAYS`).\n" +
+        `    public static let leftoverWindowDays = ${LEFTOVER_WINDOW_DAYS}\n` +
         "    /// Recent days a new Health type uploads first (`HEALTH_RECENT_SYNC_DAYS`).\n" +
         `    public nonisolated static let healthRecentSyncDays = ${HEALTH_RECENT_SYNC_DAYS}\n` +
         "}\n\n" +

@@ -1041,5 +1041,3 @@ export const diaryFoodEditImpactOut = z
 
 /** The food logger's repeat list shows this many days before the logged day. */
 export const RECENT_FOOD_WINDOW_DAYS = 21;
-/** A batch older than this is not offered as leftovers. */
-export const LEFTOVER_WINDOW_DAYS = 21;

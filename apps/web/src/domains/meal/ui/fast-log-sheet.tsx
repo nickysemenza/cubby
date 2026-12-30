@@ -1,7 +1,4 @@
-import {
-  LEFTOVER_WINDOW_DAYS,
-  RECENT_FOOD_WINDOW_DAYS,
-} from "@cubby/schemas/diary";
+import { RECENT_FOOD_WINDOW_DAYS } from "@cubby/schemas/diary";
 import type {
   DiaryFoodDraft,
   DiaryLogInput,
@@ -31,6 +28,7 @@ import {
 } from "@cubby/schemas/meal-classification";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import type { productLookupUpcOut } from "@cubby/schemas/product";
+import { LEFTOVER_WINDOW_DAYS } from "@cubby/schemas/values/client-constants";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import {

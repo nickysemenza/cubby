@@ -6,6 +6,7 @@ import type {
   MealShortcode,
 } from "@cubby/schemas/identifiers";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
+import { LEFTOVER_WINDOW_DAYS } from "@cubby/schemas/values/client-constants";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -107,7 +108,7 @@ export function useMealPreparationController({
   });
   const sourceMealsQuery = useQuery({
     ...mealOperations.getByDateRange.queryOptions({
-      from: rangeStart,
+      from: shiftPlainDate(rangeAnchor, -LEFTOVER_WINDOW_DAYS),
       to: rangeAnchor,
     }),
     enabled: mealDate != null && sourcePickerOpen,
