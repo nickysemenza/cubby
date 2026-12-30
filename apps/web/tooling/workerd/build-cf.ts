@@ -19,7 +19,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { prepareWebArtifacts } from "cubby/tooling/ensure";
-import { joinMachineQueue } from "cubby/tooling/machine-queue";
+import { joinCheckQueue } from "cubby/tooling/machine-queue";
 import { runOrThrow } from "cubby/tooling/run";
 import { walkFiles } from "cubby/tooling/tree-digest";
 import { backgroundWorker } from "../../cloudflare.config.ts";
@@ -304,7 +304,7 @@ async function finalizeProductionOutput(): Promise<void> {
 async function buildCloudflare() {
   // Prepare before clearing the previous build. Vite shares the same marker.
   await prepareWebArtifacts("CUBBY_VITE_ENSURED");
-  joinMachineQueue("checks");
+  joinCheckQueue();
   // Under `vp run build-cf`, the `clean-worker` prerequisite already removed
   // `.cloudflare/output` and `.cloudflare/sourcemaps`; keep cleanup for direct
   // `build:cf` invocations outside the task graph.

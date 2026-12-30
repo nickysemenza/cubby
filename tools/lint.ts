@@ -4,7 +4,7 @@
 // (and `--full`) lints everything.
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { joinMachineQueue } from "./lib/machine-queue.ts";
+import { joinCheckQueue } from "./lib/machine-queue.ts";
 import { captureSyncChecked } from "./lib/run.ts";
 import { ROOT } from "./rust-fingerprint.ts";
 
@@ -75,7 +75,7 @@ function main(): number {
       ? `[lint] ${targets.length} ${scope} file(s) changed from main; CI lints everything`
       : `[lint] All ${scope} files`,
   );
-  joinMachineQueue("checks");
+  joinCheckQueue();
   const everything =
     scope === "web" ? ["apps/web"] : ["--ignore-pattern=apps/web/**", "."];
   const { error, status } = spawnSync(
