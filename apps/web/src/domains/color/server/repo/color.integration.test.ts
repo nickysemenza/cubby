@@ -430,6 +430,42 @@ describe("Colors", () => {
       expect((await productRow(item.id)).color).toBeNull();
     });
 
+    it("never asks for a deleted part name's color, or twice for one it knows", async () => {
+      const brand = await brandNamed("Synthetic Part Name");
+      const made = await setColor(
+        ctx.db,
+        {
+          name: "Playa Lid",
+          brandId: brand.shortcode,
+          family: "Pink",
+          hex: null,
+          source: "member",
+        },
+        ctx.actor,
+      );
+      await deleteColor(ctx.db, made.id, ctx.actor);
+      const learn = async (color: string, times = 1) => {
+        const item = await insertFieldsFixture(ctx.db, "product", {
+          name: "Synthetic Bin",
+          brandId: brand.id,
+          color,
+        });
+        const meaning = vi.fn<ColorPorts["meaning"]>(async () => ({
+          family: "Blue",
+          common: false,
+          hex: null,
+        }));
+        for (let i = 0; i < times; i += 1)
+          await learnProductColor(ctx.db, item.id, {
+            actor: systemActor(),
+            ports: ports({ meaning }),
+          });
+        return meaning.mock.calls.map(([, { name }]) => name);
+      };
+      expect(await learn("Playa Lid")).toEqual([]);
+      expect(await learn("Fog & Ember & Matte", 2)).toEqual(["Fog & Ember"]);
+    });
+
     it("learns a name again after an undo or a merge, not after a delete", async () => {
       const brand = await brandNamed("Synthetic Relearn");
       const other = await brandNamed("Synthetic Relearn Twin");

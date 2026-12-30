@@ -22,10 +22,10 @@ import {
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { isEqual, uniqBy } from "es-toolkit";
 
-import { withoutFinish } from "~/domains/color/server/policy/finish";
 import {
   colorNameKey,
   colorRowsFor,
+  plainColorName,
   resolveNamedColor,
   resolveProductColor,
   type ColorBook,
@@ -69,7 +69,7 @@ const colorRowOf = (
 
 /**
  * Two texts are one color of a brand when they reach the same entry, or would
- * once somebody describes it: "Matte Fog" and "Fog" are one color.
+ * once somebody describes it: "Matte Fog", "Fog Lid" and "Fog" are one color.
  */
 function sharedNameKey(
   book: ColorBook<ColorRow>,
@@ -79,7 +79,7 @@ function sharedNameKey(
   const row = colorRowOf(book, brandId, name);
   return row && row.brandId === brandId
     ? row.nameKey
-    : colorNameKey(withoutFinish(name)) || colorNameKey(name);
+    : colorNameKey(plainColorName(name)) || colorNameKey(name);
 }
 
 async function loadBrands(db: Database): Promise<Map<VendorId, Brand>> {

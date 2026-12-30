@@ -525,14 +525,52 @@ describe("unknownColorNames", () => {
     ["Black with Yellow Lid", []],
     ["Black with Clear Lid", []],
     ["Teal Handle", ["Teal"]],
-    ["Lid", ["Lid"]],
+    ["Lid", []],
+    ["Black with Lid", []],
+    ["Yellow Lid/Cover", []],
+    ["Lid (Playa)", ["Playa"]],
+    ["001 (TEAL)", ["TEAL"]],
+    ["Playa Lid & Ember Box", ["Playa", "Ember"]],
+    ["Playa & Ember & Matte", ["Playa & Ember"]],
+    ["(Playa) & (Ember)", ["Playa", "Ember"]],
     ["Green Gradations", []],
     ["Playa Gradient", ["Playa"]],
-    ["Ombre", ["Ombre"]],
+    ["Ombre", []],
     ["11100", []],
   ])("%s", (color, want) => {
     expect(unknownColorNames(colorBook([]), { brandId: brand, color })).toEqual(
       want,
     );
+  });
+
+  // An answer stored where the next lookup misses it is asked for forever.
+  it.each([
+    "Playa & Ember & Matte",
+    "Matte & Salt & Pepper",
+    "Salt & Pepper & Matte Lid",
+    "Salt & Pepper & Clear",
+    "(Playa) & (Ember)",
+    "Playa Lid & Ember Box",
+    "Playa and Ember (Matte Frame)",
+    "Matte Playa Lid (EP)",
+    "Playa (Ember/Fog) / Storm Lens",
+    "Satin, Playa on Ember",
+  ])("asks about %s once", (color) => {
+    const input = { brandId: brand, color };
+    const asked = unknownColorNames(colorBook([]), input);
+    expect(asked).not.toEqual([]);
+    const learned = colorBook(asked.map((name) => entry(name, "Blue")));
+    expect(unknownColorNames(learned, input)).toEqual([]);
+  });
+});
+
+describe("colorRowsFor", () => {
+  it("prefers a shared entry for the whole name to a brand's shorter one", () => {
+    expect(
+      resolve(
+        [word("Yellow Lid", "Gold"), entry("Yellow", "Orange")],
+        "Yellow Lid",
+      ),
+    ).toEqual(solid("Gold"));
   });
 });
