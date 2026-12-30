@@ -64,7 +64,7 @@ export const UI_CATALOG_LAYERS = [
     id: "domain-widgets",
     label: "Domain widgets",
     blurb:
-      "Today, Calendar, Money, Meals, Recipes and Garden surfaces from domains/*/ui.",
+      "Today, Calendar, Money, Meals, Recipes, Garden, analytics, Runs, Search and Sources surfaces from domains/*/ui.",
   },
 ] as const;
 
@@ -764,6 +764,185 @@ const SPECIMEN_SPECS = {
       {
         sourceFiles: ["domains/color/ui/color-swatch.tsx"],
         note: "The server resolves every shade; these only draw it. The name always sits beside the swatch.",
+      },
+    ],
+    [
+      "background-sync",
+      "SourceSyncCard and SyncDayStrip",
+      {
+        sourceFiles: ["domains/account/ui/source-sync-card.tsx"],
+      },
+    ],
+    [
+      "public-pages",
+      "Sign-in, legal and docs frames",
+      {
+        sourceFiles: [
+          "domains/auth/ui/auth-entry-frame.tsx",
+          "domains/legal/ui/legal-page.tsx",
+          "domains/docs/ui/components/prose.tsx",
+          "domains/shell/ui/brand-link.tsx",
+        ],
+      },
+    ],
+    [
+      "member-scope",
+      "Member toggle, cell and Household tag",
+      {
+        sourceFiles: ["domains/ledger-party/ui/member-scope.tsx"],
+      },
+    ],
+    [
+      "work-marks",
+      "Small work and status marks",
+      {
+        sourceFiles: [
+          "domains/task/ui/subtask-progress.tsx",
+          "domains/schedule/ui/schedule-counts.tsx",
+          "domains/project/ui/report/report-parts.tsx",
+          "domains/maintenance/ui/pending-button.tsx",
+        ],
+      },
+    ],
+    [
+      "analytics-chrome",
+      "Analytics toolbar, range and calculation",
+      {
+        sourceFiles: [
+          "domains/plot/ui/analytics-chrome.tsx",
+          "domains/plot/ui/calculation-disclosure.tsx",
+        ],
+      },
+    ],
+    [
+      "suggested-spend",
+      "Suggested-spend notes and series roles",
+      {
+        sourceFiles: [
+          "domains/expense/ui/suggested-spend.tsx",
+          "domains/plot/ui/plot-legend.tsx",
+        ],
+      },
+    ],
+    [
+      "spend-sparks",
+      "Trend sparks and month cohorts",
+      {
+        sourceFiles: [
+          "domains/finance/ui/spending-sparks.tsx",
+          "domains/plot/ui/month-cohorts.tsx",
+        ],
+      },
+    ],
+    [
+      "report-kit",
+      "ReportChart and ReportList",
+      {
+        sourceFiles: ["domains/plot/ui/outings/report-kit.tsx"],
+      },
+    ],
+    [
+      "plot-canvas",
+      "PlotCanvas",
+      {
+        sourceFiles: ["domains/plot/ui/plot-canvas.tsx"],
+      },
+    ],
+    [
+      "calendar-range-bar",
+      "CalendarRangeBar",
+      {
+        sourceFiles: ["domains/calendar/ui/calendar-range-bar.tsx"],
+      },
+    ],
+    [
+      "schedule-grid",
+      "ScheduleGrid",
+      {
+        sourceFiles: ["domains/schedule/ui/schedule-grid.tsx"],
+      },
+    ],
+    [
+      "experience-photo",
+      "Experience photo layout and field",
+      {
+        sourceFiles: ["domains/ranking/ui/products/experience-photo.tsx"],
+      },
+    ],
+    [
+      "rating-pieces",
+      "Rating candidates, targets and movement",
+      {
+        sourceFiles: [
+          "domains/ranking/ui/products/product-target.tsx",
+          "domains/ranking/ui/products/ratings-link.tsx",
+          "domains/ranking/ui/ranking-table-parts.tsx",
+        ],
+      },
+    ],
+    [
+      "run-detail",
+      "Run photos, steps and traces",
+      {
+        sourceFiles: [
+          "domains/run/ui/photo-run-photos.tsx",
+          "domains/run/ui/run-step-timeline.tsx",
+          "domains/run/ui/run-tracing.tsx",
+        ],
+      },
+    ],
+    [
+      "search-chrome",
+      "Search scopes and inspector",
+      {
+        sourceFiles: [
+          "domains/search/ui/search-scope-strip.tsx",
+          "domains/search/ui/search-inspector-pane.tsx",
+        ],
+      },
+    ],
+    [
+      "quality-values",
+      "Quality counts, percentages and codes",
+      {
+        sourceFiles: ["domains/system/ui/quality/shared.tsx"],
+      },
+    ],
+    [
+      "freshness-recovery",
+      "Snapshot freshness and recovery",
+      {
+        sourceFiles: [
+          "domains/system/ui/freshness-strip.tsx",
+          "domains/system/ui/recovery-detail.tsx",
+          "domains/system/ui/impact-ledger.tsx",
+        ],
+      },
+    ],
+    [
+      "source-tables",
+      "Source tables and household values",
+      {
+        sourceFiles: ["domains/system/ui/sources/paged-table.tsx"],
+      },
+    ],
+    [
+      "source-syncs",
+      "Shop, Parcel and Calendar syncs",
+      {
+        sourceFiles: [
+          "domains/system/ui/sources/shop-sync.tsx",
+          "domains/system/ui/sources/parcel-sync.tsx",
+          "domains/system/ui/sources/google-calendar-sync.tsx",
+          "domains/system/ui/sources/source-days-chart.tsx",
+        ],
+      },
+    ],
+    [
+      "intake-ledgers",
+      "Bank imports and attachment search",
+      {
+        sourceFiles: ["domains/system/ui/sources/intake-ledgers.tsx"],
       },
     ],
   ],
