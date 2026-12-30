@@ -28,8 +28,8 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-use crate::costing::ProductGraphs;
-use crate::food_mappings::WProductInput;
+use crate::costing::{ProductGraphs, ProductPricing};
+use crate::food_mappings::{WMeasuredPrice, WProductInput};
 use crate::reconcile::finite;
 use crate::{WAmount, WUnitMapping};
 
@@ -925,38 +925,78 @@ fn basis_per_package(
     by_weight().or_else(by_volume).and_then(positive)
 }
 
+/// Dollars a price puts on one whole package: `1 each = $2`, a container unit,
+/// or a price on exactly the label size. A per-gram rate prices consumption,
+/// not a package.
+fn package_price_for_amount(dollars: f64, per: &Measure, label: &ProductLabel) -> Option<f64> {
+    if !dollars.is_finite() || dollars < 0.0 {
+        return None;
+    }
+    let size = label.size.to_measure();
+    let unit = per.unit().normalize();
+    let packages = if unit == Unit::Each || container_noun(&unit).is_some() {
+        per.value()
+    } else if unit == size.unit().normalize()
+        && (per.value() - size.value()).abs() <= size.value() * PACKAGE_COUNT_EPSILON
+    {
+        1.0
+    } else {
+        return None;
+    };
+    finite(dollars / positive(packages)?)
+}
+
 /// Dollars a stored row puts on one whole package: `1 each = $2`, or a price on
 /// exactly the label size. A per-gram rate prices consumption, not a package.
 fn stored_package_price(mapping: &WUnitMapping, label: &ProductLabel) -> Option<f64> {
     let (a, b) = mapping.to_pair();
-    let size = label.size.to_measure();
     [(&a, &b), (&b, &a)].into_iter().find_map(|(money, per)| {
         if money.unit().kind() != MeasureKind::Money {
             return None;
         }
         let dollars =
             convert_measure_with_graph(money, MeasureKind::Money, &VOLUME_BRIDGE)?.value();
-        let unit = per.unit().normalize();
-        let packages = if unit == Unit::Each || container_noun(&unit).is_some() {
-            per.value()
-        } else if unit == size.unit().normalize()
-            && (per.value() - size.value()).abs() <= size.value() * PACKAGE_COUNT_EPSILON
-        {
-            1.0
-        } else {
-            return None;
-        };
-        finite(dollars / positive(packages)?)
+        package_price_for_amount(dollars, per, label)
     })
 }
 
-/// What one package of a product costs: its scalar price, or a price stored on
-/// the package, whichever is less.
+fn measured_package_price(mp: &WMeasuredPrice, label: &ProductLabel) -> Option<f64> {
+    if !mp.price.is_finite()
+        || mp.price < 0.0
+        || !mp.amount.value.is_finite()
+        || mp.amount.value <= 0.0
+        || mp
+            .amount
+            .upper_value
+            .is_some_and(|upper| !upper.is_finite() || upper <= 0.0)
+        || mp.amount.unit.trim().is_empty()
+    {
+        return None;
+    }
+    let per = mp.amount.to_measure();
+    if per.kind() == MeasureKind::Money {
+        return None;
+    }
+    package_price_for_amount(mp.price, &per, label)
+}
+
+/// What one package of a product costs: the first matching measured price
+/// (else the cheapest stored package price), compared against the scalar
+/// per-each price, whichever is less.
 fn package_price(product: &WProductInput, label: &ProductLabel) -> Option<f64> {
-    product
-        .unit_mappings
+    let measured = product
+        .measured_prices
         .iter()
-        .filter_map(|mapping| stored_package_price(mapping, label))
+        .find_map(|mp| measured_package_price(mp, label));
+    let non_each = measured.or_else(|| {
+        product
+            .unit_mappings
+            .iter()
+            .filter_map(|mapping| stored_package_price(mapping, label))
+            .min_by(f64::total_cmp)
+    });
+    non_each
+        .into_iter()
         .chain(product.price.and_then(finite))
         .min_by(f64::total_cmp)
 }
@@ -1714,13 +1754,16 @@ fn evaluate_against(
         })
         .filter(|most| shortfall.is_some_and(|least| *most > least + COVERAGE_EPSILON));
     let to_buy = shortfall_upper.or(shortfall);
-    let prices: Vec<Option<f64>> = products.iter().map(|p| p.product.price).collect();
+    let pricing: Vec<ProductPricing<'_>> = products
+        .iter()
+        .map(|p| ProductPricing::from_product(&p.product))
+        .collect();
     let estimated_cost = to_buy
         .filter(|sf| *sf > 0.0 && !basis_unit.is_empty())
         .and_then(|sf| {
             let target = [Measure::new(&basis_unit, sf)];
             graphs
-                .cheapest_money(&prices, &target, None)
+                .cheapest_money(&pricing, &target, None)
                 .map(|resolved| resolved.measure.value())
                 .and_then(finite)
         });
@@ -4121,5 +4164,103 @@ mod tests {
                 .iter()
                 .all(|g| g.status == WAvailabilityStatus::Ok)
         );
+    }
+
+    #[test]
+    fn measured_prices_drive_availability_consumption_and_package_price() {
+        let mp = |value: f64, unit: &str, price: f64| WMeasuredPrice {
+            amount: amt(value, unit),
+            price,
+        };
+
+        // 1. Rate-only measured price: prices consumption, not a whole package.
+        let mut rate_pack = tomato_pack(None, 0.0);
+        rate_pack.product.unit_mappings.truncate(1); // keep only `1 each = 200 g`
+        rate_pack.product.measured_prices = vec![mp(1.0, "lb", 4.53592)];
+        let rate_out = eval(group(
+            "tomatoes",
+            false,
+            vec![need(150.0, "g", 0)],
+            vec![rate_pack],
+        ));
+        assert!(close(rate_out.estimated_cost, 1.5));
+        assert_eq!(package(&rate_out).package_price, None);
+        assert_eq!(rate_out.checkout_cost, None);
+
+        // 2. Exact label size, container, or each measured price sets package_price & checkout_cost.
+        for (measured_price, expected_pkg) in [
+            (mp(200.0, "g", 2.50), 2.50),
+            (mp(1.0, "bag", 2.75), 2.75),
+            (mp(2.0, "can", 6.00), 3.00),
+            (mp(1.0, "each", 2.25), 2.25),
+            (mp(1.0, "bag", 0.0), 0.0),
+        ] {
+            let mut pack = tomato_pack(None, 0.0);
+            pack.product.unit_mappings.truncate(1);
+            pack.product.measured_prices = vec![measured_price];
+            let g = eval(group(
+                "tomatoes",
+                false,
+                vec![need(150.0, "g", 0)],
+                vec![pack],
+            ));
+            assert_eq!(package(&g).package_price, Some(expected_pkg));
+            assert_eq!(g.checkout_cost, Some(expected_pkg));
+        }
+
+        // 3. First matching measured price beats later saved measured prices and stored rows,
+        //    then compares against per-each (taking cheaper).
+        let make_preceded = |each_price: Option<f64>| {
+            let mut preceded = tomato_pack(each_price, 0.0);
+            preceded.product.unit_mappings[1] = mapping(1.0, "each", 1.0, "dollar");
+            preceded.product.measured_prices = vec![
+                mp(1.0, "lb", 9.0),  // rate only -> skipped for package_price
+                mp(1.0, "bag", 4.0), // first package match -> beats stored $1 and saved $3
+                mp(200.0, "g", 3.0),
+            ];
+            preceded
+        };
+        let g = eval(group(
+            "tomatoes",
+            false,
+            vec![need(150.0, "g", 0)],
+            vec![make_preceded(None)],
+        ));
+        assert_eq!(package(&g).package_price, Some(4.0));
+
+        let g_each = eval(group(
+            "tomatoes",
+            false,
+            vec![need(150.0, "g", 0)],
+            vec![make_preceded(Some(3.5))],
+        ));
+        assert_eq!(package(&g_each).package_price, Some(3.5));
+
+        // 4. Sibling products with different $/lb pick the cheaper product without leaking a
+        //    superseded stored money row across siblings.
+        let expensive_with_stale_stored = WAvailabilityProduct {
+            product: WProductInput {
+                id: "p-expensive".into(),
+                unit_mappings: vec![mapping(1.0, "lb", 1.0, "dollar")],
+                measured_prices: vec![mp(1.0, "lb", 6.0)],
+                ..Default::default()
+            },
+            on_hand: vec![],
+        };
+        let cheaper_measured = WAvailabilityProduct {
+            product: WProductInput {
+                id: "p-cheap".into(),
+                measured_prices: vec![mp(1.0, "lb", 4.0)],
+                ..Default::default()
+            },
+            on_hand: vec![],
+        };
+        let siblings = eval(group(
+            "produce",
+            false,
+            vec![need(1.0, "lb", 0)],
+            vec![expensive_with_stale_stored, cheaper_measured],
+        ));
+        assert!(close(siblings.estimated_cost, 4.0));
     }
 }

@@ -2559,6 +2559,7 @@ mod tests {
                 "products": [{
                     "id": "prod-tomato",
                     "price": null,
+                    "measured_prices": [],
                     "food": null,
                     "unit_mappings": [
                         {"a": {"value": 100, "unit": "g"}, "b": {"value": 1.0, "unit": "dollar"}},
@@ -2606,6 +2607,7 @@ mod tests {
                 "products": [{
                     "id": "prod-carrot",
                     "price": null,
+                    "measured_prices": [],
                     "unit_mappings": [],
                     "food": {
                         "fdc_id": 170393,
@@ -2651,6 +2653,7 @@ mod tests {
                 "products": [{
                     "id": "p1",
                     "price": null,
+                    "measured_prices": [],
                     "food": null,
                     "unit_mappings": [
                         {"a": {"value": 100, "unit": "g"}, "b": {"value": 2.0, "unit": "dollar"}}
@@ -2707,6 +2710,7 @@ mod tests {
                 "products": [{
                     "id": "bag-of-carrots",
                     "price": 3.99,
+                    "measured_prices": [],
                     "food": null,
                     "unit_mappings": [
                         {"a": {"value": 1, "unit": "each"}, "b": {"value": 2, "unit": "lb"}}
@@ -2743,6 +2747,7 @@ mod tests {
                     "id": "loose-onion",
                     "name": "Synthetic Yellow Onion, 1 Each",
                     "price": 0.99,
+                    "measured_prices": [],
                     "food": {
                         "fdc_id": 170000,
                         "portions": [
@@ -2789,7 +2794,7 @@ mod tests {
     #[test]
     fn printed_zero_and_supplement_keep_distinct_sources() {
         let products: Vec<WProductInput> = serde_json::from_value(serde_json::json!([{
-            "id":"synthetic-product", "price":null, "food":{
+            "id":"synthetic-product", "price":null, "measured_prices":[], "food":{
                 "fdc_id":1234, "data_type":"foundation_food", "portions":[],
                 "nutrients_per_100":[{"unit":"g fat","amount":5.0},{"unit":"g protein","amount":10.0}]
             },
@@ -2827,7 +2832,7 @@ mod tests {
     #[test]
     fn mapped_label_inferred_zero_retains_provenance() {
         let products: Vec<WProductInput> = serde_json::from_value(serde_json::json!([{
-            "id": "synthetic-product", "price": null, "food": null,
+            "id": "synthetic-product", "price": null, "measured_prices": [], "food": null,
             "unit_mappings": [{
                 "a": { "value": 100.0, "unit": "g" },
                 "b": { "value": 0.0, "unit": "g fat" },
@@ -2856,13 +2861,13 @@ mod tests {
     #[test]
     fn inferred_zero_measured_override_and_nested_opt_out() {
         let inferred = serde_json::json!({
-            "id":"synthetic-product", "price":null,"food":null,"unit_mappings":[{
+            "id":"synthetic-product", "price":null,"measured_prices":[],"food":null,"unit_mappings":[{
               "a":{"value":100,"unit":"g"},"b":{"value":0,"unit":"g fat"},
               "sourceMetadata":{"type":"product","productId":"synthetic-product","inferredZero":true}
             }]
         });
         let measured = serde_json::json!({
-            "id":"synthetic-measured", "price":null,"food":null,"unit_mappings":[{
+            "id":"synthetic-measured", "price":null,"measured_prices":[],"food":null,"unit_mappings":[{
               "a":{"value":100,"unit":"g"},"b":{"value":10,"unit":"g fat"},
               "sourceMetadata":{"type":"product","productId":"synthetic-measured"}
             }]
@@ -2927,6 +2932,7 @@ mod tests {
                 "products": [{
                     "id": "bag-rice",
                     "price": null,
+                    "measured_prices": [],
                     "food": null,
                     "unit_mappings": [
                         {"a": {"value": 100, "unit": "g"}, "b": {"value": 0.5, "unit": "dollar"}},
@@ -2995,9 +3001,9 @@ mod tests {
             "explain": false,
             "nutrient_targets": [{"code": "208", "unit": "kcal"}],
             "ingredients": [
-                {"id": "chicken", "products": [{"id": "p1", "price": null, "food": null, "unit_mappings": []}]},
-                {"id": "sauce", "products": [{"id": "p2", "price": null, "food": null, "unit_mappings": []}]},
-                {"id": "oil", "products": [{"id": "p3", "price": null, "food": null, "unit_mappings": [
+                {"id": "chicken", "products": [{"id": "p1", "price": null, "measured_prices": [], "food": null, "unit_mappings": []}]},
+                {"id": "sauce", "products": [{"id": "p2", "price": null, "measured_prices": [], "food": null, "unit_mappings": []}]},
+                {"id": "oil", "products": [{"id": "p3", "price": null, "measured_prices": [], "food": null, "unit_mappings": [
                     {"a": {"value": 100, "unit": "g"}, "b": {"value": 884.0, "unit": "kcal"}}
                 ]}]}
             ],
@@ -3032,6 +3038,7 @@ mod tests {
                 "products": [{
                     "id": "p-rice",
                     "price": null,
+                    "measured_prices": [],
                     "unit_mappings": [],
                     "food": {
                         "fdc_id": 168881,
@@ -3076,6 +3083,7 @@ mod tests {
                     "products": [{
                         "id": "p-dry-rice",
                         "price": 5.0,
+                        "measured_prices": [],
                         "unit_mappings": [
                             {"a": {"value": 1, "unit": "each"}, "b": {"value": 1000, "unit": "g"}},
                             {"a": {"value": 1, "unit": "cup"}, "b": {"value": 200, "unit": "g"}}
@@ -3103,6 +3111,7 @@ mod tests {
                     "products": [{
                         "id": "p-cooked-rice-density",
                         "price": null,
+                        "measured_prices": [],
                         "unit_mappings": [
                             {"a": {"value": 1, "unit": "cup"}, "b": {"value": 158, "unit": "g"}}
                         ],
@@ -3177,6 +3186,7 @@ mod tests {
                     "products": [{
                         "id": "p-raw-bacon",
                         "price": 8.0,
+                        "measured_prices": [],
                         "unit_mappings": [
                             {"a": {"value": 1, "unit": "each"}, "b": {"value": 454, "unit": "g"}}
                         ],
@@ -3194,6 +3204,7 @@ mod tests {
                     "products": [{
                         "id": "p-cooked-bacon",
                         "price": null,
+                        "measured_prices": [],
                         "unit_mappings": [],
                         "food": {
                             "fdc_id": 168323,
@@ -3245,6 +3256,7 @@ mod tests {
                 "products": [{
                     "id": "p-chicken",
                     "price": 10.0,
+                    "measured_prices": [],
                     "unit_mappings": [
                         {"a": {"value": 1, "unit": "each"}, "b": {"value": 1000, "unit": "g"}}
                     ],
@@ -3329,6 +3341,7 @@ mod tests {
                     "products": [{
                         "id": "p-rice",
                         "price": 4.0,
+                        "measured_prices": [],
                         "unit_mappings": [
                             {"a": {"value": 1, "unit": "each"}, "b": {"value": 1000, "unit": "g"}}
                         ],
@@ -3398,6 +3411,7 @@ mod tests {
                     "products": [{
                         "id": "p-spice",
                         "price": 5.0,
+                        "measured_prices": [],
                         "unit_mappings": [
                             {"a": {"value": 1, "unit": "each"}, "b": {"value": 100, "unit": "g"}}
                         ],
@@ -3480,6 +3494,7 @@ mod tests {
                     "products": [{
                         "id": "p-bay",
                         "price": 6.0,
+                        "measured_prices": [],
                         "unit_mappings": [
                             {"a": {"value": 1, "unit": "whole"}, "b": {"value": 2, "unit": "oz"}}
                         ],
@@ -3496,6 +3511,7 @@ mod tests {
                     "products": [{
                         "id": "p-bad",
                         "price": 2.0,
+                        "measured_prices": [],
                         "unit_mappings": [
                             {"a": {"value": 1, "unit": "g"}, "b": {"value": 50, "unit": "kcal"}}
                         ]
@@ -3556,6 +3572,7 @@ mod tests {
                     {
                         "id": "p-sr-legacy",
                         "price": null,
+                        "measured_prices": [],
                         "unit_mappings": [
                             {"a": {"value": 100, "unit": "ml"}, "b": {"value": 867, "unit": "kcal"}},
                             {"a": {"value": 1, "unit": "ml"}, "b": {"value": 0.9, "unit": "g"}}
