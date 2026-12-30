@@ -593,6 +593,32 @@ describe("productFromJsonLd", () => {
   });
 
   it.each([
+    ["the base model", "SYN-B2", { kind: "stated", price: 39 }],
+    ["another model", "SYN-W-B2", { kind: "stated", price: 42 }],
+    ["a SKU no offer has", "SYN-X", { kind: "unclear" }],
+    ["a SKU offered at two prices", "SYN-DUP", { kind: "unclear" }],
+    ["no SKU", undefined, { kind: "unclear" }],
+  ])("prices several models by the page's SKU: %s", (_label, sku, expected) => {
+    const offers = [
+      ["SYN-B1", "39.0"],
+      ["SYN-B2", "39.0"],
+      ["SYN-W-B2", "42.0"],
+      ["SYN-DUP", "50.0"],
+      ["SYN-DUP", "55.0"],
+    ].map(([code, price]) => ({
+      "@type": "Offer",
+      sku: code,
+      price,
+      priceCurrency: "USD",
+    }));
+    expect(
+      productFromJsonLd([
+        { "@type": "Product", name: "Synthetic Console", sku, offers },
+      ])?.priceState,
+    ).toEqual(expected);
+  });
+
+  it.each([
     [
       "unpriced lamp followed by priced bulb",
       [
