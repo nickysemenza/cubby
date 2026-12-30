@@ -46,7 +46,7 @@ export function ColorLabel({
   size?: "sm" | "md";
 }) {
   return (
-    <span className="inline-flex min-w-0 items-center gap-2">
+    <span className="inline-flex min-w-0 items-center gap-2 align-middle">
       <ColorSwatch color={color} size={size} />
       <span className="min-w-0">{color.name ?? color.families.join(", ")}</span>
     </span>
