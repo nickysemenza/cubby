@@ -37,7 +37,10 @@ test("imports an incomplete cookbook bundle, retries its staged photo, and prese
     ),
   ).toBeVisible();
   await page.getByRole("button", { name: "Import 1", exact: true }).click();
-  const imported = page.getByRole("link", { name: "Imported", exact: true });
+  const imported = page.getByRole("link", {
+    name: `Imported: ${name} carrots`,
+    exact: true,
+  });
   await expect(imported).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Retry photo", exact: true }),

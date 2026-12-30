@@ -19,7 +19,8 @@ test("calendar events open under their day in the floating inspector, edit in pl
   });
   await gotoAuthenticatedPage(page, "/calendar?date=2026-07-01");
 
-  const event = page.getByRole("button", { name: `${name}, All day` }).first();
+  const event = page.getByRole("button", { name, exact: true }).first();
+  await expect(event).toHaveAttribute("data-all-day", "true");
   await event.click();
   // The record opens as a level under its day: `Thursday, July 16 › task`.
   const inspector = page.getByRole("complementary", {
@@ -43,7 +44,7 @@ test("calendar events open under their day in the floating inspector, edit in pl
   await expect(editor).toHaveCount(0);
 
   const updatedEvent = page
-    .getByRole("button", { name: `${updatedName}, All day` })
+    .getByRole("button", { name: updatedName, exact: true })
     .first();
   await expect(updatedEvent).toBeVisible();
   // Esc steps back one level to the day, then closes.

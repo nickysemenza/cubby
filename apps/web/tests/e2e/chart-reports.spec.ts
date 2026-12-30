@@ -228,12 +228,14 @@ test.describe("Touch and narrow 375px chart journeys across both themes", () => 
       });
       await expectThemeAndNoHorizontalOverflow(page, theme);
 
-      await inspector.getByRole("tab", { name: "Rows" }).tap();
+      await inspector.getByRole("button", { name: "Rows", exact: true }).tap();
       await expect(
-        inspector.getByRole("tab", { name: "Rows" }),
-      ).toHaveAttribute("aria-selected", "true");
+        inspector.getByRole("button", { name: "Rows", exact: true }),
+      ).toHaveAttribute("aria-pressed", "true");
 
-      await inspector.getByRole("tab", { name: "Summary" }).tap();
+      await inspector
+        .getByRole("button", { name: "Summary", exact: true })
+        .tap();
       await inspector
         .getByRole("button", {
           name: new RegExp(dataset.categories.groceries.name),

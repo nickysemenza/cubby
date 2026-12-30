@@ -650,7 +650,7 @@ test("Hosted Explore stays embedded as a report changes", async ({ page }) => {
   const inspector = page.getByRole("region", {
     name: "Synchronized inspector",
   });
-  await inspector.getByRole("tab", { name: "Rows" }).click();
+  await inspector.getByRole("button", { name: "Rows", exact: true }).click();
   await expect(page).toHaveURL(/view=rows/);
   expect(new URL(page.url()).searchParams.getAll("nativeWorkspace")).toEqual([
     "explore",

@@ -201,7 +201,7 @@ test("Explore inspects contributing expense sources with keyboard row focus", as
   });
 
   // Switch to Rows ledger and inspect the synthetic groceries category.
-  await inspector.getByRole("tab", { name: "Rows" }).click();
+  await inspector.getByRole("button", { name: "Rows", exact: true }).click();
   const groceriesRow = inspector
     .locator("li")
     .filter({ hasText: dataset.categories.groceries.name })
@@ -257,7 +257,7 @@ test("Explore pivots multi-dimension breakdowns across URL reload", async ({
     page.getByRole("button", { name: "by Category › Vendor", exact: true }),
   ).toBeVisible();
 
-  await inspector.getByRole("tab", { name: "Pivot" }).click();
+  await inspector.getByRole("button", { name: "Pivot", exact: true }).click();
   await expect(page).toHaveURL(/view=pivot/);
   await expect(inspector).toContainText(dataset.categories.groceries.name, {
     timeout: 15_000,
