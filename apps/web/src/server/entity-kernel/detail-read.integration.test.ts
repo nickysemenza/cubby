@@ -174,8 +174,8 @@ describe("detail-read query deduplication and data-quality parity", () => {
     // Baseline dirty counts (with attachment): purchase=33, purchase quality=13,
     // meal=12 (11 without attachment + 1 embedded Image envelope), inventory=20.
     expect(dirtyPurchase.queryCount).toBeLessThanOrEqual(28);
-    // Product pricing adds one batched lookup for saved Prices.
-    expect(dirtyPurchaseQuality.queryCount).toBeLessThanOrEqual(11);
+    // Product pricing adds one batched lookup each for saved and measured Prices.
+    expect(dirtyPurchaseQuality.queryCount).toBeLessThanOrEqual(12);
     expect(dirtyMeal.queryCount).toBeLessThanOrEqual(9);
     expect(dirtyInventory.queryCount).toBeLessThanOrEqual(19);
 

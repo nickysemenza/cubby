@@ -442,6 +442,11 @@ const savedMeasuredRow = z.object({
   seller: z.string().nullable(),
 });
 
+const measuredPriceRows = z.object({
+  paid: z.array(paidMeasuredRow),
+  saved: z.array(savedMeasuredRow),
+});
+
 /**
  * Measured (non-`each`) prices per Product, paid first then best saved per unit
  * ordered by {@link SAVED_PRICE_ORDER}. Services always yield `[]`.
@@ -460,53 +465,55 @@ export const loadMeasuredPrices = async (
   );
   if (ids.length === 0) return result;
 
-  // One at a time: a write transaction calls this on a single connection.
-  const paidRaw = await unwrapDb(db).execute(
-    sql`
-      SELECT kpe."productId",
-             kpe."productQuantityUnit" AS unit,
-             sum(kpe."costMinor")::double precision AS "costMinor",
-             sum(kpe."productQuantity")::double precision AS quantity,
-             count(*)::int AS "receiptCount"
-        FROM "Expense" kpe
-       WHERE kpe."productId" = ANY(${uuidArrayParam(ids)})
-         AND ${sql.raw(PRICING_MEASURED_PREDICATES)}
-       GROUP BY kpe."productId", kpe."productQuantityUnit"`,
-    "objects",
-  );
-  const savedRaw = await unwrapDb(db).execute(
-    sql`
-      SELECT best."productId", best.id, best.price, best."amountValue",
-             best."amountUnit", best."estimated", best."seenOn", best.seller
-        FROM (
-          SELECT DISTINCT ON (spr."productId", spr."amountUnit")
-                 spr."productId",
-                 spr.shortcode AS id,
-                 (spr."priceMinor"::numeric / 100)::double precision AS price,
-                 spr."amountValue"::double precision AS "amountValue",
-                 spr."amountUnit" AS "amountUnit",
-                 spr."estimated",
-                 spr."seenOn"::text AS "seenOn",
-                 spr.id AS "rowId",
-                 (SELECT v.name FROM "Vendor" v WHERE v.id = spr."vendorId" AND ${notDeleted("v")}) AS seller
-            FROM "Price" spr
-           WHERE ${sql.raw(liveAliasSqlText("spr"))}
-             AND NOT ${sql.raw(serviceProductSqlText('spr."productId"'))}
-             AND spr."amountUnit" <> 'each'
-             AND spr."amountValue" > 0
-             AND spr."priceMinor" >= 0
-             AND spr."productId" = ANY(${uuidArrayParam(ids)})
-           ORDER BY spr."productId", spr."amountUnit", ${sql.raw(SAVED_PRICE_ORDER)}
-        ) best
-       ORDER BY best."productId", best."estimated", best."seenOn" DESC, best."rowId"`,
-    "objects",
+  // One query for both, because detail pages price their products live.
+  const [prices] = z.tuple([measuredPriceRows]).parse(
+    await unwrapDb(db).execute(
+      sql`
+      SELECT
+        (SELECT coalesce(json_agg(paid), '[]')
+           FROM (
+             SELECT kpe."productId",
+                    kpe."productQuantityUnit" AS unit,
+                    sum(kpe."costMinor")::double precision AS "costMinor",
+                    sum(kpe."productQuantity")::double precision AS quantity,
+                    count(*)::int AS "receiptCount"
+               FROM "Expense" kpe
+              WHERE kpe."productId" = ANY(${uuidArrayParam(ids)})
+                AND ${sql.raw(PRICING_MEASURED_PREDICATES)}
+              GROUP BY kpe."productId", kpe."productQuantityUnit"
+           ) paid) AS paid,
+        (SELECT coalesce(
+                  json_agg(best ORDER BY best."estimated", best."seenOn" DESC, best."rowId"),
+                  '[]')
+           FROM (
+             SELECT DISTINCT ON (spr."productId", spr."amountUnit")
+                    spr."productId",
+                    spr.shortcode AS id,
+                    (spr."priceMinor"::numeric / 100)::double precision AS price,
+                    spr."amountValue"::double precision AS "amountValue",
+                    spr."amountUnit" AS "amountUnit",
+                    spr."estimated",
+                    spr."seenOn"::text AS "seenOn",
+                    spr.id AS "rowId",
+                    (SELECT v.name FROM "Vendor" v WHERE v.id = spr."vendorId" AND ${notDeleted("v")}) AS seller
+               FROM "Price" spr
+              WHERE ${sql.raw(liveAliasSqlText("spr"))}
+                AND NOT ${sql.raw(serviceProductSqlText('spr."productId"'))}
+                AND spr."amountUnit" <> 'each'
+                AND spr."amountValue" > 0
+                AND spr."priceMinor" >= 0
+                AND spr."productId" = ANY(${uuidArrayParam(ids)})
+              ORDER BY spr."productId", spr."amountUnit", ${sql.raw(SAVED_PRICE_ORDER)}
+           ) best) AS saved`,
+      "objects",
+    ),
   );
 
   const paidTotals = new Map<
     ProductId,
     { costMinor: number; massLb: number; receiptCount: number }
   >();
-  for (const row of z.array(paidMeasuredRow).parse(paidRaw)) {
+  for (const row of prices.paid) {
     const massLb = wasm.mass_to_lb(row.quantity, row.unit);
     if (massLb === undefined || !Number.isFinite(massLb) || massLb <= 0)
       continue;
@@ -537,7 +544,7 @@ export const loadMeasuredPrices = async (
     }
   }
 
-  for (const row of z.array(savedMeasuredRow).parse(savedRaw)) {
+  for (const row of prices.saved) {
     result.get(row.productId)?.push({
       price: row.price,
       amount: { value: row.amountValue, unit: row.amountUnit },
