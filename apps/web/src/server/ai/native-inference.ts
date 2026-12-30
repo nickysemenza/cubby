@@ -10,6 +10,7 @@ import {
   providerFor,
   type SupportedDecisionModel,
 } from "@cubby/schemas/values/ai/models";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { Effect } from "effect";
 
 import type { UnparsedError } from "~/lib/error-utils";
@@ -19,7 +20,10 @@ import {
   type GatewayMetadata,
 } from "~/server/ai/gateway";
 import { wrapAiGatewayError } from "~/server/ai/gateway-error";
-import type { GatewayResponseInfo } from "~/server/ai/gateway-request";
+import {
+  LOCAL_FUNDING_REFUSAL_HEADER,
+  type GatewayResponseInfo,
+} from "~/server/ai/gateway-request";
 import { MIB } from "~/server/ai/policy/decision-choice";
 import type { ApplicationCacheStatus } from "~/server/ai/response-cache";
 import {
@@ -142,8 +146,7 @@ export async function sendNativeInference<Result, Answer>(args: {
       }
     : gatewayFetch(gatewayProvider, {
         funding,
-        beforePaidRequest: ctx.beforePaidRequest,
-        beforeIncludedRequest: ctx.beforeIncludedRequest,
+        beforeRequest: ctx.beforeRequest,
         collectPayload: feature.collectPayload,
         ...(feature.cache
           ? cachedCall({ metadata, force: ctx.force })
@@ -247,11 +250,28 @@ export async function sendNativeInference<Result, Answer>(args: {
           operation: ctx.operation,
           gatewayLogId: gateway?.gatewayLogId,
         });
-        const unsent = waitsForCapacity(thrown) && !gateway;
-        return (unsent ? Effect.void : recordUsage({ status: "failed" })).pipe(
-          Effect.andThen(annotate),
-          Effect.andThen(refused(failure)),
-        );
+        const localRefusal =
+          seen.refusal?.headers.get(LOCAL_FUNDING_REFUSAL_HEADER) === "1";
+        const unsent = (waitsForCapacity(thrown) && !gateway) || localRefusal;
+        return (
+          unsent
+            ? Effect.void
+            : recordUsage({
+                status: "failed",
+                httpStatus: seen.refusal?.status,
+                failure:
+                  feature.collectPayload === false
+                    ? seen.refusal
+                      ? `HTTP ${seen.refusal.status}`
+                      : undefined
+                    : seen.refusal
+                      ? `HTTP ${seen.refusal.status} ${seen.refusal.statusText}: ${seen.rawBody ?? ""}`.slice(
+                          0,
+                          800,
+                        )
+                      : getErrorMessage(thrown).slice(0, 800),
+              })
+        ).pipe(Effect.andThen(annotate), Effect.andThen(refused(failure)));
       }),
       Effect.tap(({ usage }) =>
         recordUsage({ status: "succeeded", ...usage }).pipe(

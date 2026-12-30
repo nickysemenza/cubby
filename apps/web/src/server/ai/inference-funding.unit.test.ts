@@ -37,8 +37,8 @@ describe("inference funding", () => {
     const send = gatewayFetchThrough({
       provider: "openai",
       funding: "subscription",
-      beforePaidRequest: async () => {
-        calls.push("paid admission");
+      beforeRequest: async ({ metered }) => {
+        if (metered) calls.push("paid admission");
       },
       testPeer: () => async (request) => {
         calls.push(
@@ -254,8 +254,8 @@ describe("inference funding", () => {
     const send = gatewayFetchThrough({
       provider: "openai",
       funding: "subscription",
-      beforePaidRequest: async () => {
-        calls.push("admit");
+      beforeRequest: async ({ metered }) => {
+        if (metered) calls.push("admit");
       },
       chatGpt: async () =>
         Response.json(
@@ -318,7 +318,7 @@ describe("inference funding", () => {
         gatewayFetchThrough({
           provider: funding === "openai_credit" ? "openai" : "anthropic",
           funding,
-          beforeCreditRequest: async () => {
+          beforeRequest: async () => {
             throw new Error("Synthetic workflow no longer current");
           },
           gateway: async () => {
@@ -348,7 +348,7 @@ describe("inference funding", () => {
       gatewayFetchThrough({
         provider: "openai",
         funding,
-        beforePaidRequest: async () => undefined,
+        beforeRequest: async () => undefined,
         beforePlanRequest: async () =>
           "ChatGPT plan budget reached: $2 of $2 standard cost",
         chatGpt: async () => {

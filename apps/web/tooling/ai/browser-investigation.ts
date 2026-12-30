@@ -368,8 +368,8 @@ export async function investigateFixture(
         mode: "pinned",
         funding: credit ? creditFunding : "subscription",
       },
-      beforePaidRequest: async () => {
-        throw new Error("Browser replay forbids paid inference");
+      beforeRequest: async ({ metered }) => {
+        if (metered) throw new Error("Browser replay forbids paid inference");
       },
       gateway: () => {
         throw new Error("No production gateway in this replay");

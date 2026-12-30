@@ -109,6 +109,8 @@ export interface AiGatewayEgressRpc {
     eventId: string,
     neurons: number,
   ): Promise<{ priorNeurons: number }>;
+  /** Read `day`'s (UTC `YYYY-MM-DD`) claimed Workers AI neurons without mutating the ledger. */
+  workersAiDailyNeurons(day: string): Promise<{ day: string; neurons: number }>;
   providerGateState(now?: number): Promise<ProviderGateState>;
   clearCooldowns(now?: number): Promise<ProviderGateState>;
 }

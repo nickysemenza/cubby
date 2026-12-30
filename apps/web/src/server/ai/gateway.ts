@@ -50,10 +50,8 @@ export interface GatewayCallOptions
     GatewayResponseObservers,
     Pick<
       GatewayFetchRoutes,
-      "beforePaidRequest" | "beforePlanRequest" | "funding" | "flex"
+      "beforeRequest" | "beforePlanRequest" | "funding" | "flex"
     > {
-  /** Recheck a private Run for every credit or connected plan attempt. */
-  beforeIncludedRequest?: () => Promise<void>;
   metadata: GatewayMetadata;
   priority?: GatewayControls["priority"];
   collectPayload?: boolean;
@@ -185,23 +183,15 @@ export function gatewayFetch(
           admission(async () => recordWorkflowSend({ provider })),
       }).then((response) => response && receivedGatewayResponse(response)),
     flex: opts.flex,
-    beforePaidRequest: (request) =>
+    beforeRequest: (context) =>
       admission(async () => {
         await assertWorkflowCurrent();
-        await opts.beforePaidRequest?.(request);
+        await opts.beforeRequest?.(context);
       }),
     beforePlanRequest: (request) =>
       admission(async () => {
         await assertWorkflowCurrent();
-        await opts.beforeIncludedRequest?.();
         return (await opts.beforePlanRequest?.(request)) ?? null;
-      }),
-    // Credits have no budget, but a workflow that lost its Job still must not
-    // transmit on them.
-    beforeCreditRequest: () =>
-      admission(async () => {
-        await assertWorkflowCurrent();
-        await opts.beforeIncludedRequest?.();
       }),
     testPeer: () => {
       const testGateway = getTestAiGateway();

@@ -163,12 +163,12 @@ describe("gatewayFetch provider transport", () => {
 describe("gatewayFetch transport selection", () => {
   // Disconnected subscription research must stop before API billing, and a
   // refused metered reservation must stop the physical gateway request.
-  it("refuses paid transmission before invoking the native gateway", async () => {
+  it("refuses metered transmission before invoking the native gateway", async () => {
     const runs = physicalRequests(new Response("{}"));
-    const beforePaidRequest = vi.fn(async () => {
+    const beforeRequest = vi.fn(async () => {
       throw new Error("Metered research allowance exhausted");
     });
-    const options = { metadata, beforePaidRequest };
+    const options = { metadata, beforeRequest };
 
     await expect(
       gatewayFetch("anthropic", options)(
@@ -182,7 +182,7 @@ describe("gatewayFetch transport selection", () => {
       ),
     ).rejects.toThrow(/allowance exhausted/);
 
-    expect(beforePaidRequest).toHaveBeenCalledOnce();
+    expect(beforeRequest).toHaveBeenCalledOnce();
     expect(runs).toHaveLength(0);
   });
 
@@ -190,11 +190,11 @@ describe("gatewayFetch transport selection", () => {
     "checks Run access before sending via %s",
     async (funding) => {
       const { runs, infer } = bindingWithPlan(true);
-      const beforeIncludedRequest = vi.fn(async () => {
+      const beforeRequest = vi.fn(async () => {
         throw new Error("Run cancelled");
       });
       await expect(
-        gatewayFetch("openai", { metadata, funding, beforeIncludedRequest })(
+        gatewayFetch("openai", { metadata, funding, beforeRequest })(
           `${gatewayBaseURL("openai")}/responses`,
           {
             method: "POST",
@@ -202,7 +202,7 @@ describe("gatewayFetch transport selection", () => {
           },
         ),
       ).rejects.toThrow("Run cancelled");
-      expect(beforeIncludedRequest).toHaveBeenCalledOnce();
+      expect(beforeRequest).toHaveBeenCalledOnce();
       expect(infer).not.toHaveBeenCalled();
       expect(runs).toHaveLength(0);
     },

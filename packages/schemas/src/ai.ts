@@ -49,6 +49,7 @@ import {
   rawPurchasedCategorySummary,
 } from "./product-category-fields";
 import { aiUsageTransport, type AiUsageTransport } from "./telemetry";
+import { aiFundingStatus } from "./mail-import-settings";
 import { usdaFoodListRow } from "./usda";
 
 export const optionalAiUnavailableSchema = z.object({
@@ -307,6 +308,8 @@ const aiUsageRecentFilters = z.object({
   provider: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
   feature: z.string().min(1).optional(),
+  /** Attributed AI routing ladder rung key (e.g. `chat:plan`, `text_decision:<model>`). */
+  rung: z.string().min(1).max(200).optional(),
   /** Case-insensitive substring of feature, model, or operation. */
   query: z.string().trim().min(1).optional(),
 });
@@ -531,6 +534,43 @@ export const aiRunUsageBenchmarksOut = z.object({
 export type AiRunUsageBenchmarkRow = z.infer<
   typeof aiRunUsageBenchmarkRowSchema
 >;
+
+export const aiLadderOverviewInput = z.object({
+  days: z.number().int().min(1).max(90).default(7),
+});
+
+const aiLadderRungHealthSchema = z.object({
+  ladderId: z.string(),
+  rungId: z.string(),
+  /** Raw `AiUsage` observations inside the window (retention-bounded). */
+  observedCalls: z.number().int().nonnegative(),
+  failedCalls: z.number().int().nonnegative(),
+  /** Exact 95th-percentile latency across raw observations, or null when none. */
+  p95DurationMs: z.number().nonnegative().nullable(),
+  /** Raw failed calls keyed by household day (`YYYY-MM-DD`). */
+  dailyFailedCalls: z.record(z.string(), z.number().int().nonnegative()),
+});
+
+export const aiLadderOverviewOut = z.object({
+  days: z.number().int().min(1).max(90),
+  /** Raw `AiUsage` retention horizon backing `health` (failure counts and p95 latency). */
+  rawRetentionDays: z.number().int().positive(),
+  /** Ordered ascending household days (`YYYY-MM-DD`) in the selected window. */
+  buckets: z.array(z.string()),
+  funding: aiFundingStatus,
+  workersAi: z.object({
+    day: z.string(),
+    neuronsUsed: z.number().nonnegative().nullable(),
+    dailyIncludedNeurons: z.number().positive(),
+    usdPerNeuron: z.number().nonnegative(),
+  }),
+  pricing: aiModelPricingOut,
+  benchmarks: z.array(aiRunUsageBenchmarkRowSchema),
+  summary: z.array(aiUsageSummaryRowSchema),
+  health: z.array(aiLadderRungHealthSchema),
+});
+export type AiLadderRungHealth = z.infer<typeof aiLadderRungHealthSchema>;
+export type AiLadderOverview = z.infer<typeof aiLadderOverviewOut>;
 
 const suggestionPurchaseEvidenceSchema = z
   .object({

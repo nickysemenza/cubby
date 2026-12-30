@@ -831,7 +831,8 @@ export class PurchaseImportRunAgent
       testModel: this.agentEnv.testModel,
       subscription: this.agentEnv.chatGptInference,
       transportPolicy: () => ({
-        beforePaidRequest: () => this.services().admitInference("paid"),
+        beforeRequest: ({ metered }) =>
+          metered ? this.services().admitInference("paid") : Promise.resolve(),
         beforeHostedSearchRequest: () =>
           this.services().admitInference("included_search"),
       }),

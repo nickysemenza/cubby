@@ -974,6 +974,14 @@ describe("Workers AI daily usage", () => {
     expect(await first.claimWorkersAiNeurons(today, "c", 1)).toEqual({
       priorNeurons: 150.250616,
     });
+    expect(await first.workersAiDailyNeurons(today)).toEqual({
+      day: today,
+      neurons: 151.250616,
+    });
+    expect(await first.workersAiDailyNeurons("2099-01-01")).toEqual({
+      day: "2099-01-01",
+      neurons: 0,
+    });
     await first.claimWorkersAiNeurons("2000-01-01", "past", 900);
     expect(
       await first.claimWorkersAiNeurons("2000-01-01", "past-retry", 1),

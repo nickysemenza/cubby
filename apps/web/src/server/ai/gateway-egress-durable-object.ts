@@ -440,6 +440,17 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     return { priorNeurons: priorMicroNeurons / MICRO_NEURONS_PER_NEURON };
   }
 
+  /** Read `day`'s (UTC `YYYY-MM-DD`) claimed Workers AI neurons without mutating the ledger. */
+  async workersAiDailyNeurons(day: string) {
+    const microNeurons =
+      this.db
+        .select({ microNeurons: workersAiDailyNeurons.microNeurons })
+        .from(workersAiDailyNeurons)
+        .where(eq(workersAiDailyNeurons.day, day))
+        .get()?.microNeurons ?? 0;
+    return { day, neurons: microNeurons / MICRO_NEURONS_PER_NEURON };
+  }
+
   async fetch(request: Request): Promise<Response> {
     const input = gatewayEgressInput.parse(await request.json());
     const { AI_GATEWAY_API_KEY: gatewayToken } = await withStoreSecrets(

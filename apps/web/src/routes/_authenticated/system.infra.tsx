@@ -6,7 +6,6 @@ import {
   infraSearchSchema,
 } from "~/domains/system/ui/infra-search";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
-import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
 import { webFetch } from "~/integrations/tanstack-query/generated/domains/webFetch.gen";
 import { pageTitle } from "~/lib/page-title";
 
@@ -29,16 +28,8 @@ export const Route = createFileRoute("/_authenticated/system/infra")({
       case "models":
       case "usage":
         void queryClient.prefetchQuery(
-          ai.usageSummary.queryOptions({ days: AI_USAGE_DEFAULT_DAYS }),
+          ai.ladderOverview.queryOptions({ days: AI_USAGE_DEFAULT_DAYS }),
         );
-        if (deps.view === "models") {
-          void queryClient.prefetchQuery(ai.modelPricing.queryOptions({}));
-          void queryClient.prefetchQuery(
-            ai.runUsageBenchmarks.queryOptions({ days: AI_USAGE_DEFAULT_DAYS }),
-          );
-        } else {
-          void queryClient.prefetchQuery(aiFunding.status.queryOptions({}));
-        }
         return;
       case "decisions":
         void queryClient.prefetchQuery(

@@ -352,7 +352,7 @@ async function fieldQuestionAnswer(
       runId,
       owner
         ? {
-            beforeIncludedRequest: async () => {
+            beforeRequest: async () => {
               if (await fieldWorkStopped(db, owner))
                 throw new WorkSupersededError();
             },

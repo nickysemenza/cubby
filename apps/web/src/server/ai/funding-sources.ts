@@ -4,6 +4,10 @@ import type {
   FundingRefusalSource,
 } from "@cubby/schemas/mail-import-settings";
 import { CREDIT_SOURCE_IDS } from "@cubby/schemas/values/ai/funding";
+import {
+  WORKERS_AI_DAILY_INCLUDED_NEURONS,
+  WORKERS_AI_USD_PER_NEURON,
+} from "@cubby/schemas/values/ai/pricing";
 import { mapRecord } from "@cubby/schemas/values/record";
 
 import { CUBBY_AI_GATEWAY_ID } from "~/server/ai/gateway-metadata";
@@ -86,6 +90,19 @@ export async function readGatewayRefusals(
   now = new Date(),
 ): Promise<FundingRefusals> {
   return (await egress()?.fundingRefusals(now.getTime())) ?? {};
+}
+
+/** Read today's (UTC) shared Workers AI neuron usage; `neuronsUsed` is null when DO storage is absent. */
+export async function readWorkersAiDailyNeurons(now = new Date()) {
+  const day = now.toISOString().slice(0, 10);
+  const stub = egress();
+  const claimed = stub ? await stub.workersAiDailyNeurons(day) : null;
+  return {
+    day,
+    neuronsUsed: claimed ? claimed.neurons : null,
+    dailyIncludedNeurons: WORKERS_AI_DAILY_INCLUDED_NEURONS,
+    usdPerNeuron: WORKERS_AI_USD_PER_NEURON,
+  };
 }
 
 export async function readAiFundingSources(ports: FundingStatusPorts = {}) {
