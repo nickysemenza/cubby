@@ -28,6 +28,20 @@ import { repositoryQueries as getDb } from "~/server/db/repository-access.bounda
 import { run } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
+/** Written only by earlier releases, which parked a controlled request before its first attempt. */
+export const LEGACY_CONTROLLED_MAIL_WAIT = "controlled_mail_queued";
+
+/**
+ * A queued discovery's place in line. Earlier releases saved none for a parked
+ * controlled request, so its creation stands in; a shared blank would leave two
+ * of them ordered by random id.
+ */
+export const admissionRequestedAtSql = () => sql<
+  string | null
+>`coalesce(${run.progress}->>'admissionRequestedAt',
+  CASE WHEN ${run.failureCode} = ${LEGACY_CONTROLLED_MAIL_WAIT}
+    THEN to_char(${run.createdAt}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END)`;
+
 const PASS_MEMBER_KEY = "memberRequestedAt";
 
 function firstStartAtSql(free: SQL, automatic: SQL): SQL {
@@ -217,7 +231,7 @@ async function readMailboxDiscoveryRuns(
         'admissionClass', ${run.progress}->'admissionClass',
         'admissionRecovery', ${run.progress}->'admissionRecovery',
         'databaseRetry', ${run.progress}->'databaseRetry',
-        'admissionRequestedAt', ${run.progress}->'admissionRequestedAt'))`,
+        'admissionRequestedAt', ${admissionRequestedAtSql()}))`,
     })
     .from(run)
     .where(
@@ -244,7 +258,7 @@ async function readMailboxDiscoveryRuns(
             or(
               and(
                 eq(run.status, runStatus.enum.paused),
-                eq(run.failureCode, "controlled_mail_queued"),
+                eq(run.failureCode, LEGACY_CONTROLLED_MAIL_WAIT),
               ),
               and(
                 eq(run.status, runStatus.enum.paused),
@@ -268,7 +282,10 @@ async function readMailboxDiscoveryRuns(
   });
 }
 
-/** Coalesce queued demand for the same discovery scope on this mailbox. */
+/**
+ * Coalesce queued demand for the same discovery scope on this mailbox. A
+ * controlled request is its own demand: it never stands in for another search.
+ */
 export async function findQueuedDiscoveryScope(
   db: Database,
   input: {
@@ -282,6 +299,7 @@ export async function findQueuedDiscoveryScope(
     (await readMailboxDiscoveryRuns(db, input)).find((owner) => {
       const scope = owner.progress?.discoveryScope;
       return (
+        !owner.controlled &&
         (broad ? owner.live : owner.status !== "running") &&
         (broad || owner.progress?.admissionClass === "automatic") &&
         (input.scope.kind === "query"
@@ -377,6 +395,21 @@ export async function mailDiscoveryActiveConflict(
   if (running.length <= 1 || running[0]?.id === input.runId) return null;
   const winner = running[0]!;
   return winner.live && broadScope(scopeOf(winner)) ? "broad_busy" : "capacity";
+}
+
+/** A place after every queued discovery, so requests made in one instant keep their order. */
+export async function mailDiscoveryLineBack(
+  db: Database,
+  input: { ledgerPartyId: string; mailboxId: string },
+  now = new Date(),
+): Promise<string> {
+  const latest = Math.max(
+    ...(await readMailboxDiscoveryRuns(db, input))
+      .map((owner) => Date.parse(owner.progress?.admissionRequestedAt ?? ""))
+      .filter(Number.isFinite),
+    now.getTime() - 1,
+  );
+  return new Date(latest + 1).toISOString();
 }
 
 /** Place `runId` at the front of this mailbox's admission queue. */

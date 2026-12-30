@@ -24,6 +24,8 @@ import {
   ledgerPartyShortcode,
   runShortcode,
   sha256HexSchema,
+  vendorAccountId,
+  vendorId,
 } from "./identifier-fields";
 import {
   importSourceIdentity,
@@ -276,8 +278,17 @@ export const mailboxDiscoveryInput = z.object({
     .default("classification_only"),
   mailboxId: z.string().min(1),
   scopedQueries: z.array(mailboxScopedQuery),
-  /** A member-selected Vendor uses only its searches and never the history lane. */
-  controlled: controlledMailDateRange.optional(),
+  /** Member-selected Vendors use only their searches and never the history lane. */
+  controlled: controlledMailDateRange
+    .extend({
+      /** Absent on older requests, whose Run names their one Vendor. */
+      vendorIds: z.array(vendorId).min(1).optional(),
+      /** Every selected Vendor each search key serves. */
+      queryVendors: z.record(z.string(), z.array(vendorId).min(1)).optional(),
+      /** The selection only. The Run holds no account slot, so requests can queue. */
+      vendorAccountId: vendorAccountId.optional(),
+    })
+    .optional(),
   /** A bounded member-triggered backfill step runs even when continuous history crawl is off. */
   backfillStep: z.literal(true).optional(),
 });

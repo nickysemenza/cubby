@@ -29,6 +29,7 @@ import {
   historyDisabledForRun,
   lockMailDiscoveryRunAdmission,
   mailDiscoveryActiveConflict,
+  LEGACY_CONTROLLED_MAIL_WAIT,
   mailDiscoveryAdmission,
   retainedMailDiscoveryScope,
 } from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
@@ -225,7 +226,9 @@ async function canLaunchMailDiscovery(
     owner.status !== "running" &&
     !(
       owner.status === "paused" &&
-      (owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT || historyParked)
+      (owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT ||
+        owner.failureCode === LEGACY_CONTROLLED_MAIL_WAIT ||
+        historyParked)
     )
   )
     return false;
@@ -287,13 +290,7 @@ async function launchMailDiscoveryRunActor(
     (owner.status === "running" ||
       (owner.status === "paused" &&
         owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT));
-  if (
-    input.automatic &&
-    !actorLive &&
-    !historyParked &&
-    currentAttempt > 0 &&
-    owner.failureCode !== "controlled_mail_queued"
-  )
+  if (input.automatic && !actorLive && !historyParked && currentAttempt > 0)
     return null;
   if (owner.status === "completed" && !(await runOwesWork(tx, input.runId))) {
     if (input.automatic) return null;
@@ -400,7 +397,12 @@ export async function launchWorkflowRun(
             ? {
                 admissionRequestedAt:
                   mailboxDiscoveryProgress.parse(owner.progress)
-                    .admissionRequestedAt ?? new Date().toISOString(),
+                    .admissionRequestedAt ??
+                  // An earlier release kept no place in line for this request.
+                  (owner.failureCode === LEGACY_CONTROLLED_MAIL_WAIT
+                    ? owner.createdAt
+                    : new Date()
+                  ).toISOString(),
               }
             : {}),
         }

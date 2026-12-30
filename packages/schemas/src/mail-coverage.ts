@@ -92,7 +92,6 @@ const mailCoverageMailbox = z.strictObject({
   memberName: z.string(),
   label: z.string(),
   enabled: z.boolean(),
-  resumeEnabled: z.boolean().nullable(),
   isSelf: z.boolean(),
   canControl: z.boolean(),
 });

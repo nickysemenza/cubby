@@ -152,7 +152,7 @@ export function SearchStatusCell({
   row: MailCoverageRow;
   mailbox?: MailCoverageMailbox;
 }) {
-  if (mailbox && !mailbox.enabled && mailbox.resumeEnabled === null) {
+  if (mailbox && !mailbox.enabled) {
     return <StatusText tone="warning">Import off</StatusText>;
   }
   const controlled = row.controlledRun;

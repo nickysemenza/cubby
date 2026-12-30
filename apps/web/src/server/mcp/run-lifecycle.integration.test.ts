@@ -520,15 +520,6 @@ describe("Mail import switch and discovery through MCP", () => {
         )
       ).isError,
     ).toBe(true);
-    expect(
-      (
-        await call(
-          "purchase_import",
-          { action: "resume_controlled_mail_import", input: { mailboxId } },
-          run.id,
-        )
-      ).isError,
-    ).toBe(true);
     expect(await getDb(ctx.db).select().from(appSettings)).toEqual([]);
   });
 });

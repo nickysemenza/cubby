@@ -50,7 +50,7 @@ function ControlledRunStatus({ row }: { row: MailCoverageRow }) {
       <EntityRefLink entity="run" id={controlled.id} />
       <span>
         {controlled.queued
-          ? "Waiting for active work"
+          ? "Waiting for this mailbox"
           : `Search ${mailCoverageLabel(controlled.status).toLowerCase()}`}
       </span>
       {controlled.phase ? (
@@ -158,14 +158,6 @@ function ControlledImportActions({
     mutationFn: () => purchaseImport.controlledMailImport.mutationOptions(),
     error: "Couldn't start controlled import",
   });
-  const resume = useActionMutation({
-    mutationFn: () =>
-      purchaseImport.resumeControlledMailImport.mutationOptions(),
-    success: isOther
-      ? `Restored ${mailbox.memberName}’s automatic Mail import`
-      : "Previous Mail import setting restored",
-    error: "Couldn't resume automatic Mail import",
-  });
 
   const alreadyRunning =
     row.controlledRun !== null &&
@@ -183,16 +175,6 @@ function ControlledImportActions({
       : isOther
         ? `Check matches in ${ownerFirstName}’s Gmail`
         : "Check Gmail matches";
-
-  const resumeLabel = resume.isPending
-    ? "Resuming…"
-    : mailbox.resumeEnabled
-      ? isOther
-        ? `Resume ${ownerFirstName}’s automatic import`
-        : "Resume automatic import"
-      : isOther
-        ? `Resume ${ownerFirstName}’s queued imports; keep automatic off`
-        : "Resume queued imports; keep automatic off";
 
   return (
     <>
@@ -226,8 +208,8 @@ function ControlledImportActions({
       ) : null}
 
       <p className="max-w-prose text-xs text-muted-foreground">
-        Scoped import runs next after active work finishes. Other automatic
-        imports on this mailbox pause until resumed.
+        Scoped import waits for this mailbox’s current search. Automatic imports
+        keep running.
       </p>
 
       <DateRangeShortcuts
@@ -324,36 +306,20 @@ function ControlledImportActions({
           {control.isPending
             ? "Starting import…"
             : isOther
-              ? `Import next from ${ownerFirstName}’s mailbox`
-              : "Import next"}
+              ? `Import from ${ownerFirstName}’s mailbox`
+              : "Import"}
         </Button>
-        {mailbox.resumeEnabled !== null ? (
-          <Button
-            type="button"
-            variant="outline"
-            disabled={resume.isPending || control.isPending}
-            onClick={() =>
-              resume.mutate({
-                mailboxId: row.mailboxId,
-                ...memberParam,
-              })
-            }
-          >
-            {resumeLabel}
-          </Button>
-        ) : null}
       </div>
 
       {control.error ? (
         <ErrorDisplay error={control.error} live="alert" />
       ) : null}
-      {resume.error ? <ErrorDisplay error={resume.error} live="alert" /> : null}
       {control.data && row.controlledRun?.id !== control.data.run ? (
         <output className="flex flex-wrap items-center gap-2 text-sm">
           <EntityRefLink entity="run" id={control.data.run} />
           <span>
             {control.data.state === "queued"
-              ? "Waiting for active work to finish. Follow the Run for search and import progress."
+              ? "Waiting for this mailbox’s current search. Follow the Run for search and import progress."
               : "Search and import started. Follow the Run for progress."}
           </span>
         </output>
@@ -374,12 +340,6 @@ export function ControlledMailImport({
   onDraftChange: (draft: ControlledMailDraft) => void;
 }) {
   const isOther = !mailbox.isSelf;
-  const importStatusLabel = mailbox.enabled
-    ? "on"
-    : mailbox.resumeEnabled !== null
-      ? "paused"
-      : "off";
-
   return (
     <section
       className="min-w-0 space-y-3 border-t border-border pt-4"
@@ -396,7 +356,7 @@ export function ControlledMailImport({
         </span>
         <span className="min-w-0 break-words">{mailbox.label}</span>
         <span className="text-xs text-muted-foreground">
-          Automatic import {importStatusLabel}
+          Automatic import {mailbox.enabled ? "on" : "off"}
         </span>
       </div>
 

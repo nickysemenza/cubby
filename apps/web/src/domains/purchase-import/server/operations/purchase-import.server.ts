@@ -146,11 +146,8 @@ export const purchaseImportHandlers = implementOperationDomain(
       previewMemberControlledMailMatches(context, input),
     controlledMailImport: (context, input) =>
       startMemberControlledMailImport(context, input),
-    resumeControlledMailImport: (context, input) =>
-      changeMailImport(context, { kind: "resume", ...input }),
     mailImport: (context, input) => mailImportStatusFor(context, input.member),
-    setMailImport: (context, input) =>
-      changeMailImport(context, { kind: "switch", ...input }),
+    setMailImport: (context, input) => changeMailImport(context, input),
     setHouseholdReceiptLookup: (context, input) =>
       changeHouseholdReceiptLookup(context, input),
     setMailHistory: (context, { enabled }) => setMailHistory(context, enabled),

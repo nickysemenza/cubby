@@ -95,23 +95,15 @@ import {
   prepareMemberImport,
   retainedMailFixture,
 } from "../operations/order-import.fixtures";
-import { reconcileSettledRun } from "../operations/run-review";
 import { startImportRunFixture } from "../service/import-run.fixtures";
 import { writeOutcomeReceipts } from "../service/run-outcome.fixtures";
-import {
-  retainedControlledMailIds,
-  waitForActiveMailboxImports,
-} from "./controlled-mail-import";
+import { retainedControlledMailIds } from "./controlled-mail-import";
 import {
   admitMailImport,
   importPendingEmails,
   startMailImport,
 } from "./mail-import-run";
-import {
-  readMailImportSettings,
-  resumeControlledMailImport,
-  setMailImport,
-} from "./mail-import-settings";
+import { readMailImportSettings, setMailImport } from "./mail-import-settings";
 import {
   MAIL_IMPORT_ATTEMPTS_PER_REVISION,
   MAIL_SOURCE_TRANSFER_OPERATION,
@@ -1857,7 +1849,7 @@ describe("mail research admission", () => {
     },
   );
 
-  it("transfers only selected Vendor sources from an unstarted mixed owner, preserving active work, old evidence and replay", async () => {
+  it("gives a controlled import only unheld Emails, leaving queued and active automatic imports to run", async () => {
     const { party, mail } = await source();
     const seller = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic Selected Seller",
@@ -1952,13 +1944,6 @@ describe("mail research admission", () => {
     const retained = await retainedControlledMailIds(ctx.db, control.id);
     expect(retained).not.toContain(settled.id);
     expect(retained).not.toContain(blocked.id);
-    const wait = () =>
-      waitForActiveMailboxImports(ctx.db, {
-        mailboxId: mail.mailboxId,
-        memberId: party.id,
-        controlRunId: control.id,
-      });
-    await expect(wait()).rejects.toThrow("active Mail import to finish");
     // A currently started coordinator retains its source even if admission is replayed.
     expect(
       await startMailImport(ctx.db, {
@@ -1975,11 +1960,6 @@ describe("mail research admission", () => {
       status: "running",
       coordinatorStartedAt: expect.any(Date),
     });
-    await getDb(ctx.db)
-      .update(run)
-      .set({ status: "completed" })
-      .where(eq(run.id, activeId));
-    await expect(wait()).resolves.toBeUndefined();
     const admission = {
       ...base,
       parentRunId: control.id,
@@ -1993,12 +1973,11 @@ describe("mail research admission", () => {
       ],
     };
     const admitted = await startMailImport(ctx.db, admission);
-    expect(admitted).toHaveLength(2);
     const children = await getDb(ctx.db)
       .select()
       .from(run)
       .where(eq(run.parentRunId, control.id));
-    expect(children).toHaveLength(2);
+    expect(children).toHaveLength(1);
     const controlledChild = children[0];
     if (!controlledChild) throw new Error("Synthetic controlled child missing");
     await expect(
@@ -2015,23 +1994,22 @@ describe("mail research admission", () => {
         { ...ctx.actor, runId: controlledChild.id },
       ),
     ).rejects.toThrow("it starts or ends with OR/AND");
-    expect(children.map((child) => child.vendorId)).toEqual([
-      seller.id,
-      seller.id,
-    ]);
-    const selectedRoster = (
-      await Promise.all(children.map((child) => frozenSources(child.id)))
-    ).flat();
-    expect(selectedRoster.map((source) => source.orderMailId).sort()).toEqual(
-      [mail.id, selected.id, fresh.id].sort(),
+    expect(admitted.map((item) => item.runId).sort()).toEqual(
+      [queuedId, controlledChild.id].sort(),
     );
+    expect(controlledChild.vendorId).toBe(seller.id);
+    expect(
+      (await frozenSources(controlledChild.id)).map(
+        (source) => source.orderMailId,
+      ),
+    ).toEqual([fresh.id]);
     expect(await frozenSources(queuedId)).toEqual(oldRoster);
     expect(
       await getDb(ctx.db)
         .select()
         .from(runOperation)
         .where(eq(runOperation.runId, queuedId)),
-    ).toEqual(expect.arrayContaining(oldEvidence));
+    ).toEqual(oldEvidence);
     expect(
       (
         await getDb(ctx.db)
@@ -2056,19 +2034,13 @@ describe("mail research admission", () => {
       .where(eq(run.id, queuedId));
     if (!oldOwner?.dispatchEventId)
       throw new Error("Synthetic original dispatch missing");
-    await expect(
-      canDispatchRunCoordinator(ctx.db, {
-        runId: queuedId,
-        eventId: oldOwner.dispatchEventId,
-      }),
-    ).rejects.toThrow("Automatic Mail import is paused");
-    for (const child of children) {
-      if (!child.dispatchEventId)
-        throw new Error("Synthetic controlled child dispatch missing");
+    for (const waiting of [oldOwner, controlledChild]) {
+      if (!waiting.dispatchEventId)
+        throw new Error("Synthetic import dispatch missing");
       expect(
         await canDispatchRunCoordinator(ctx.db, {
-          runId: child.id,
-          eventId: child.dispatchEventId,
+          runId: waiting.id,
+          eventId: waiting.dispatchEventId,
         }),
       ).toBe(true);
     }
@@ -2077,20 +2049,20 @@ describe("mail research admission", () => {
         .map((item) => item.runId)
         .sort(),
     ).toEqual(admitted.map((item) => item.runId).sort());
-    expect(await dispatches()).toHaveLength(4);
+    expect(await dispatches()).toHaveLength(3);
     const owned = await getDb(ctx.db)
       .select()
       .from(emailTable)
       .where(inArray(emailTable.orderMailId, [mail.id, selected.id, fresh.id]));
     expect(
-      owned
-        .map((email) => email.orderMailId)
-        .sort((a, b) => (a ?? "").localeCompare(b ?? "")),
+      new Map(owned.map((email) => [email.orderMailId, email.runId])),
     ).toEqual(
-      [mail.id, selected.id, fresh.id].sort((a, b) => a.localeCompare(b)),
+      new Map([
+        [mail.id, queuedId],
+        [selected.id, queuedId],
+        [fresh.id, controlledChild.id],
+      ]),
     );
-    for (const email of owned)
-      expect(children.map((child) => child.id)).toContain(email.runId);
     const preserved = await getDb(ctx.db)
       .select({ status: emailTable.status, runId: emailTable.runId })
       .from(emailTable)
@@ -2101,28 +2073,9 @@ describe("mail research admission", () => {
         { status: "unsettled", runId: null },
       ]),
     );
-    await getDb(ctx.db)
-      .update(run)
-      .set({ status: "completed" })
-      .where(eq(run.id, control.id));
-    await resumeControlledMailImport(ctx.db, mail.mailboxId);
     expect((await readMailImportSettings(ctx.db)).enabledMailboxes).toContain(
       mail.mailboxId,
     );
-    await settleMail(ctx.db, {
-      mail: foreign,
-      importRunId: queuedId,
-      status: "completed",
-      detail: "Synthetic unrelated lifecycle notice",
-    });
-    await expect(
-      reconcileSettledRun(ctx.db, {
-        runId: queuedId,
-        operationId: "settled:after-controlled-transfer",
-        generation: oldOwner.dispatchEventId,
-        sequence: 1,
-      }),
-    ).resolves.toMatchObject({ reconciled: true, status: "completed" });
   });
 
   it("refuses automatic admission when the sender is excluded while the member lock is held", async () => {

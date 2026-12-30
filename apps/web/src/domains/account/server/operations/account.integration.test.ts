@@ -1,4 +1,5 @@
 import {
+  deviceInstallId,
   parseEntityId,
   parseShortcodeFor,
   runEntityId,
@@ -33,6 +34,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { ledgerParty, run as runTable } from "~/server/db/schema";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
+import { memberSessionAgent } from "~/server/lib/member-actor";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 describe("cross-member household settings operations", () => {
@@ -396,7 +398,6 @@ describe("cross-member household settings operations", () => {
     expect(mailBefore.mailboxes[0]?.enabled).toBe(false);
 
     const mailAfter = await changeMailImport(req, {
-      kind: "switch",
       mailboxId: "sam-google-mailbox",
       enabled: true,
       member: otherShortcode,
@@ -425,7 +426,7 @@ describe("cross-member household settings operations", () => {
     }
   });
 
-  it("allows cross-member controlled mail import and resume for the member and their agent, stamps the Run with the owner, and refuses Runs and Cubby agents", async () => {
+  it("allows cross-member controlled mail import for the member and their agent, stamps the Run with the owner, and refuses Runs and Cubby agents", async () => {
     const { otherUserId, otherPartyId, otherShortcode } =
       await seedTwoLinkedMembers();
     const db = getDb(ctx.db);
@@ -523,21 +524,25 @@ describe("cross-member household settings operations", () => {
       expect(importBlocked.ok).toBe(false);
       if (importBlocked.ok) throw new Error("expected refusal");
       expect(importBlocked.error.message).toMatch(/directly|session/u);
-
-      const resumeBlocked =
-        await purchaseImportHandlers.operations.resumeControlledMailImport(
-          opReq({ mailboxId: otherMailboxId }, blocked),
-        );
-      expect(resumeBlocked.ok).toBe(false);
-      if (resumeBlocked.ok) throw new Error("expected refusal");
-      expect(resumeBlocked.error.message).toMatch(/directly|session/u);
     }
 
-    // Direct session can start controlledMailImport on another member's mailbox,
-    // and the resulting Run + actor belong to the mailbox owner.
+    // The Run belongs to the mailbox owner and still names the client that asked.
+    const deviceId = deviceInstallId.parse(crypto.randomUUID());
+    const viaClient = {
+      ...memberAgent,
+      actorContext: {
+        ...memberAgent.actorContext,
+        agentId: memberSessionAgent("synthetic-oauth-client"),
+        oauthClientId: "synthetic-oauth-client",
+        deviceInstallId: deviceId,
+      },
+    };
     const started =
       await purchaseImportHandlers.operations.controlledMailImport(
-        opReq({ mailboxId: otherMailboxId, vendorId: vendor.shortcode }),
+        opReq(
+          { mailboxId: otherMailboxId, vendorId: vendor.shortcode },
+          viaClient,
+        ),
       );
     expect(started.ok).toBe(true);
     if (!started.ok) throw new Error("expected controlledMailImport ok");
@@ -549,6 +554,9 @@ describe("cross-member household settings operations", () => {
         actorUserId: runTable.actorUserId,
         actorLedgerPartyShortcode: runTable.actorLedgerPartyShortcode,
         purpose: runTable.purpose,
+        channel: runTable.channel,
+        oauthClientId: runTable.oauthClientId,
+        deviceId: runTable.deviceId,
       })
       .from(runTable)
       .where(eq(runTable.shortcode, started.data.run));
@@ -558,18 +566,10 @@ describe("cross-member household settings operations", () => {
       actorUserId: otherUserId,
       actorLedgerPartyShortcode: otherShortcode,
       purpose: "mail_discovery",
+      channel: "mcp",
+      oauthClientId: "synthetic-oauth-client",
+      deviceId,
     });
-
-    // Direct session can resume the controlled-import pause for the other member's mailbox.
-    const resumed =
-      await purchaseImportHandlers.operations.resumeControlledMailImport(
-        opReq({ mailboxId: otherMailboxId }),
-      );
-    expect(resumed.ok).toBe(true);
-    if (!resumed.ok) throw new Error("expected resumeControlledMailImport ok");
-    expect(
-      resumed.data.mailboxes.some((m) => m.mailboxId === otherMailboxId),
-    ).toBe(true);
 
     // Direct session passes authorization for mailMatchPreview on another member's mailbox
     // (proceeding past member/mailbox checks into Gmail OAuth/vendor search).

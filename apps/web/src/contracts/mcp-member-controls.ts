@@ -12,7 +12,6 @@ const memberControls = new Set<string>([
   "run.commit_prepared",
   "purchase_import.promote_mail_discovery",
   "purchase_import.controlled_mail_import",
-  "purchase_import.resume_controlled_mail_import",
   "purchase_import.set_mail_import",
   "purchase_import.set_household_receipt_lookup",
   "purchase_import.email_import",

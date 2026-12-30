@@ -40,14 +40,16 @@ import { z } from "zod";
 
 import { recordDiscoveryEmailReceipt } from "~/domains/email/server/repo/discovery-email-audit";
 import { historyDeferredEmailSql } from "~/domains/email/server/repo/email-sql";
-import { launchQueuedControlledMailImport } from "~/domains/purchase-import/server/operations/gmail/controlled-import";
+import {
+  adoptLegacyControlledMailImports,
+  launchNextControlledMailImport,
+} from "~/domains/purchase-import/server/operations/gmail/controlled-import";
 import { settleDiscoveredCarrierNotice } from "~/domains/purchase-import/server/operations/mail-import-claim";
 import {
-  findControlledMailImport,
   controlledDeferredMailIds,
+  liveControlledQueryKeys,
   retainedControlledMailIds,
   CONTROLLED_MAIL_SOURCE_STATUSES,
-  waitForActiveMailboxImports,
 } from "~/domains/purchase-import/server/repo/controlled-mail-import";
 import {
   historicalMailDiscoverySql,
@@ -410,9 +412,17 @@ async function createDiscoveryPasses(
       (input.planning || input.frozen.backfillStep) &&
       allowHistoryQueries
     ) {
+      // A roster merge prunes unfinished searches it does not name, which
+      // would restart a controlled request already part-way through its pages.
+      const controlledKeys = await liveControlledQueryKeys(tx, identity);
       const merged = mergeMailboxQueries(
         coverage,
-        input.frozen.scopedQueries,
+        [
+          ...input.frozen.scopedQueries,
+          ...coverage.scoped.flatMap(({ key, query }) =>
+            controlledKeys.has(key) ? [{ key, query }] : [],
+          ),
+        ],
         input.frozen.backfillStep ? "selection" : "roster",
       );
       // Slim catch-up Runs carry no roster. Their successor reads this order.
@@ -643,7 +653,6 @@ async function trySkipZeroWorkNewMail(
     mailboxId: target.mailboxId,
   };
   const precheck = await transaction(async (tx) => {
-    if (await findControlledMailImport(tx, target.mailboxId)) return null;
     const { historyEnabledAt } = await readMailImportSettings(tx);
     const { coverage } = await loadGmailCursor(tx, identity);
     if (!coverage || coverage.history.pageToken) return null;
@@ -728,16 +737,14 @@ export async function startMailDiscovery(
   let started = 0;
   let running = 0;
   const requested = options.target;
+  // Until adopted, an older request holds its mailbox's line without a Pass.
+  if (!options.broad) await adoptLegacyControlledMailImports(transaction);
   const targets = await transaction(async (tx): Promise<GmailSyncTarget[]> => {
     if (!options.broad) {
       const settings = await readMailImportSettings(tx);
       // A scheduled sweep reads only mailboxes whose member switched Mail
-      // import on (or that hold a queued controlled import). Connecting Google
-      // alone never starts reading a mailbox.
-      const swept = new Set([
-        ...settings.enabledMailboxes,
-        ...settings.controlledPauses.map((pause) => pause.mailboxId),
-      ]);
+      // import on. Connecting Google alone never starts reading a mailbox.
+      const swept = new Set(settings.enabledMailboxes);
       const sweeps = (target: { mailboxId: string }) =>
         requested !== undefined || swept.has(target.mailboxId);
       if (settings.historyEnabledAt)
@@ -786,11 +793,6 @@ export async function startMailDiscovery(
       if (skipped) continue;
     }
     const count = await transaction(async (db) => {
-      if (await findControlledMailImport(db, target.mailboxId)) {
-        if (!options.broad)
-          await launchQueuedControlledMailImport(db, target.mailboxId);
-        return 0;
-      }
       const runIds = await createDiscoveryPasses(db, {
         ledgerPartyId: target.ledgerPartyId,
         // An inherited `runId` would make `ensureRun` return the caller's Run,
@@ -883,14 +885,6 @@ export async function advanceMailBackfill(
     .map(({ query }) => query);
   if (chosen.length === 0) {
     return { started: 0, running: 0, selectedQueries: [] };
-  }
-  if (await findControlledMailImport(db, target.mailboxId)) {
-    await launchQueuedControlledMailImport(db, target.mailboxId);
-    return {
-      started: 0,
-      running: 1,
-      selectedQueries: chosen.map((q) => q.query),
-    };
   }
   const runIds = await createDiscoveryPasses(db, {
     ledgerPartyId: target.ledgerPartyId,
@@ -1003,21 +997,6 @@ export async function reconcileHistoricalMailDiscovery(
     });
   }
   return null;
-}
-
-/** The page's one read of its Run; the list or save step reuses it. */
-async function beginMailDiscovery(
-  db: Database,
-  params: WorkflowRunParams,
-): Promise<ClaimedDiscovery | null> {
-  const claimed = await claimDiscovery(db, params);
-  if (claimed?.input.controlled && claimed.progress.pagesDone === 0)
-    await waitForActiveMailboxImports(db, {
-      mailboxId: claimed.input.mailboxId,
-      memberId: claimed.ledgerPartyId,
-      controlRunId: claimed.row.id,
-    });
-  return claimed;
 }
 
 /** Freeze only the next provider page; the mailbox baseline is already durable. */
@@ -1616,17 +1595,13 @@ async function continueMailDiscoveryFrom(
   previous: CompletedDiscovery & { ledgerPartyId: string },
   input: z.output<typeof mailboxDiscoveryInput>,
 ): Promise<boolean> {
-  const control = await findControlledMailImport(db, input.mailboxId);
-  if (control) {
-    await launchQueuedControlledMailImport(db, input.mailboxId);
-    return false;
-  }
-  // A selected Vendor finishes in this Run; it never fans out to the history lane.
-  if (input.controlled) return false;
   const target = {
     ledgerPartyId: previous.ledgerPartyId,
     mailboxId: input.mailboxId,
   };
+  await launchNextControlledMailImport(db, target);
+  // A selected Vendor finishes in this Run; it never fans out to the history lane.
+  if (input.controlled) return false;
   const scope = mailboxDiscoveryProgress.parse(
     previous.progress,
   ).discoveryScope;
@@ -1634,6 +1609,7 @@ async function continueMailDiscoveryFrom(
   const clientKey = `mailbox-continuation:${previous.id}`;
   const { coverage } = await loadGmailCursor(db, target);
   const { historyEnabledAt } = await readMailImportSettings(db);
+  const controlledKeys = await liveControlledQueryKeys(db, target);
   // A bounded step retains at most five exact queries. It never continues
   // into mailbox history or any other saved position, even when history is on.
   const scopedQueries = input.backfillStep
@@ -1647,7 +1623,7 @@ async function continueMailDiscoveryFrom(
       )
     : historyEnabledAt && coverage
       ? coverage.scoped
-          .filter((q) => !q.completed)
+          .filter((q) => !q.completed && !controlledKeys.has(q.key))
           .map(({ key, query }) => ({ key, query }))
       : [];
   if (
@@ -1727,7 +1703,8 @@ export async function advanceMailDiscoveryPage(
   claimed: Json | null,
   ports: DiscoveryPorts = {},
 ): Promise<{ done: boolean; cursor?: Json }> {
-  const begun = await beginMailDiscovery(db, params);
+  // The page's one read of its Run; the list or save step reuses it.
+  const begun = await claimDiscovery(db, params);
   if (!begun) return stopDiscoveryPage(db, params);
   const cursor = discoveryCursor.parse(
     claimed ?? {

@@ -6,18 +6,18 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   emailStatus,
+  MAIL_DISCOVERY_ADMISSION_WAIT,
   mailboxDiscoveryInput,
   type MailboxScopedPosition,
 } from "@cubby/schemas/mailbox-research";
+import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import {
   and,
   asc,
   desc,
   eq,
   gt,
-  exists,
   inArray,
-  isNotNull,
   isNull,
   ne,
   or,
@@ -26,30 +26,107 @@ import {
 import type { z } from "zod";
 
 import { historyDeferredEmailSql } from "~/domains/email/server/repo/email-sql";
+import {
+  admissionRequestedAtSql,
+  LEGACY_CONTROLLED_MAIL_WAIT,
+} from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
 import { vendorSearchTerms } from "~/domains/purchase-import/server/repo/gmail/vendor-identity";
-import { readMailImportSettings } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/domains/purchase-import/server/repo/mail-source-identity";
-import { nextMailCheck } from "~/lib/household-schedule";
+import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
 import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { email, orderMail, run, vendor } from "~/server/db/retained-tables";
-import { WorkDeferredError } from "~/server/errors/work-errors";
 
-type ControlledMailScope = z.infer<typeof mailboxDiscoveryInput> & {
-  vendorId: VendorId;
-};
+type DiscoveryInput = z.infer<typeof mailboxDiscoveryInput>;
+type ControlledScope = NonNullable<DiscoveryInput["controlled"]>;
+type ControlledMailScope = DiscoveryInput & { vendorId: VendorId };
 /** A new controlled scope never reopens a settled Email or a review stop. */
 export const CONTROLLED_MAIL_SOURCE_STATUSES = [
   emailStatus.enum.pending,
   emailStatus.enum.researching,
 ];
-export type ControlledMailRequest = Pick<
-  typeof run.$inferSelect,
-  "id" | "shortcode" | "status" | "failureCode" | "ledgerPartyId"
->;
+
+/**
+ * The Vendors a controlled request selected. A request for one Vendor names it
+ * on its Run, which follows Vendor merges; older requests froze nothing else.
+ */
+export const controlledVendorIds = (
+  request: Pick<typeof run.$inferSelect, "vendorId">,
+  controlled: ControlledScope,
+): VendorId[] =>
+  request.vendorId ? [request.vendorId] : (controlled.vendorIds ?? []);
+
+/** The frozen searches that serve one selected Vendor. */
+const controlledQueriesFor = (
+  request: Pick<typeof run.$inferSelect, "vendorId">,
+  input: DiscoveryInput,
+  vendorId: VendorId,
+) =>
+  request.vendorId
+    ? input.scopedQueries
+    : input.scopedQueries.filter((query) =>
+        input.controlled?.queryVendors?.[query.key]?.includes(vendorId),
+      );
+
+/** Controlled requests for any of these Vendors, alone or among several. */
+export const controlledRunSelectsVendorSql = (vendorIds: readonly VendorId[]) =>
+  or(
+    inArray(run.vendorId, [...vendorIds]),
+    and(
+      isNull(run.vendorId),
+      eq(run.trigger, "manual"),
+      sql`${run.input}->'controlled'->'vendorIds' ?| ${textArrayParam(vendorIds)}`,
+    ),
+  );
+
+export type ControlledSeller = { id: VendorId; terms: string[] };
+
+export async function readControlledSellers(
+  db: Database,
+  vendorIds: readonly VendorId[],
+): Promise<ControlledSeller[]> {
+  if (!vendorIds.length) return [];
+  const rows = await getDb(db)
+    .select({
+      id: vendor.id,
+      website: vendor.website,
+      orderEmailSenders: vendor.orderEmailSenders,
+    })
+    .from(vendor)
+    .where(and(inArray(vendor.id, [...vendorIds]), notDeleted(vendor)));
+  return rows.map((row) => ({ id: row.id, terms: vendorSearchTerms(row) }));
+}
+
+const senderMatchesTerm = (sender: string, term: string) =>
+  term.includes("@")
+    ? sender === term
+    : sender.endsWith(`@${term}`) || sender.endsWith(`.${term}`);
+
+/**
+ * The one selected Vendor an original belongs to. A request for one Vendor
+ * keeps every original no other Vendor claims. Among several, only recorded
+ * attribution or a sender exactly one of them uses proves it; the rest are
+ * null, because a child import must stay limited to one Vendor.
+ */
+export function provenControlledVendor(
+  selected: readonly VendorId[],
+  sellers: readonly ControlledSeller[],
+  source: { vendorId: string | null; sender: string | null },
+): VendorId | null {
+  if (source.vendorId)
+    return selected.find((id) => id === source.vendorId) ?? null;
+  if (selected.length === 1) return selected[0] ?? null;
+  const sender = senderAddress(source.sender);
+  if (!sender) return null;
+  const matches = sellers.filter(({ terms }) =>
+    terms.some((term) => senderMatchesTerm(sender, term)),
+  );
+  return matches.length === 1 ? matches[0]!.id : null;
+}
 
 type CompletedSearches = Map<string, Map<string, MailboxScopedPosition>>;
 type SearchReceipt = Pick<
@@ -65,7 +142,6 @@ export function completedControlledSearches(
   for (const row of rows) {
     const input = mailboxDiscoveryInput.safeParse(row.input);
     if (
-      !row.vendorId ||
       !row.ledgerPartyId ||
       row.status !== "completed" ||
       !input.success ||
@@ -74,21 +150,24 @@ export function completedControlledSearches(
       input.data.controlled.to
     )
       continue;
-    const key = `${row.vendorId}/${row.ledgerPartyId}/${input.data.mailboxId}`;
-    const queries = result.get(key) ?? new Map<string, MailboxScopedPosition>();
-    for (const query of input.data.scopedQueries) {
-      if (!queries.has(query.query))
-        queries.set(query.query, {
-          ...query,
-          pageToken: null,
-          completed: true,
-          completedAt: row.endedAt?.toISOString(),
-          ...(row.shortcode
-            ? { runId: runShortcode.parse(row.shortcode) }
-            : {}),
-        });
+    for (const vendorId of controlledVendorIds(row, input.data.controlled)) {
+      const key = `${vendorId}/${row.ledgerPartyId}/${input.data.mailboxId}`;
+      const queries =
+        result.get(key) ?? new Map<string, MailboxScopedPosition>();
+      for (const query of controlledQueriesFor(row, input.data, vendorId)) {
+        if (!queries.has(query.query))
+          queries.set(query.query, {
+            ...query,
+            pageToken: null,
+            completed: true,
+            completedAt: row.endedAt?.toISOString(),
+            ...(row.shortcode
+              ? { runId: runShortcode.parse(row.shortcode) }
+              : {}),
+          });
+      }
+      result.set(key, queries);
     }
-    result.set(key, queries);
   }
   return result;
 }
@@ -113,7 +192,7 @@ export async function readCompletedControlledSearches(
         and(
           eq(run.purpose, "mail_discovery"),
           eq(run.status, "completed"),
-          inArray(run.vendorId, [...vendorIds]),
+          controlledRunSelectsVendorSql(vendorIds),
           notDeleted(run),
         ),
       )
@@ -121,7 +200,7 @@ export async function readCompletedControlledSearches(
   );
 }
 
-/** The selected Vendor and frozen mailbox/search range follow the child's causal parent. */
+/** One child's Vendor, with only that Vendor's searches from its parent's frozen scope. */
 export async function controlledMailScopeForRun(
   db: Database,
   runId: RunId,
@@ -142,6 +221,7 @@ export async function controlledMailScopeForRun(
       // An ordinary parent's query roster is never this child's scope.
       input: sql<unknown>`CASE WHEN ${run.input}->'controlled' IS NOT NULL THEN ${run.input} END`,
       purpose: run.purpose,
+      vendorId: run.vendorId,
     })
     .from(run)
     .where(and(eq(run.id, owner.parentRunId), notDeleted(run)))
@@ -150,7 +230,15 @@ export async function controlledMailScopeForRun(
   return parent?.purpose === "mail_discovery" &&
     policy.success &&
     policy.data.controlled
-    ? { ...policy.data, vendorId: owner.vendorId }
+    ? {
+        ...policy.data,
+        vendorId: owner.vendorId,
+        scopedQueries: controlledQueriesFor(
+          parent,
+          policy.data,
+          owner.vendorId,
+        ),
+      }
     : null;
 }
 
@@ -161,31 +249,19 @@ async function controlledSelection(db: Database, runId: RunId) {
     .where(eq(run.id, runId))
     .limit(1);
   const policy = mailboxDiscoveryInput.safeParse(owner?.input);
-  if (
-    !owner?.vendorId ||
-    !owner.ledgerPartyId ||
-    !policy.success ||
-    !policy.data.controlled
-  )
+  if (!owner?.ledgerPartyId || !policy.success || !policy.data.controlled)
     return null;
-  const [seller] = await getDb(db)
-    .select()
-    .from(vendor)
-    .where(and(eq(vendor.id, owner.vendorId), notDeleted(vendor)))
-    .limit(1);
-  if (!seller) return null;
-  const terms = vendorSearchTerms(seller);
+  const vendorIds = controlledVendorIds(owner, policy.data.controlled);
+  const sellers = await readControlledSellers(db, vendorIds);
+  if (!sellers.length) return null;
   const { from, to } = policy.data.controlled;
   return {
-    owner: {
-      ...owner,
-      vendorId: owner.vendorId,
-      ledgerPartyId: owner.ledgerPartyId,
-    },
+    ledgerPartyId: owner.ledgerPartyId,
+    vendorIds,
     mailboxId: policy.data.mailboxId,
     from,
     to,
-    terms,
+    terms: [...new Set(sellers.flatMap((seller) => seller.terms))],
   };
 }
 
@@ -214,7 +290,7 @@ export async function retainedControlledMailIds(
 ): Promise<string[]> {
   const selection = await controlledSelection(db, runId);
   if (!selection) return [];
-  const { owner, mailboxId, from, to, terms } = selection;
+  const { ledgerPartyId, vendorIds, mailboxId, from, to, terms } = selection;
   const rows = await getDb(db)
     .select({ id: orderMail.id })
     .from(email)
@@ -227,7 +303,7 @@ export async function retainedControlledMailIds(
     )
     .where(
       and(
-        eq(email.ledgerPartyId, owner.ledgerPartyId),
+        eq(email.ledgerPartyId, ledgerPartyId),
         eq(email.mailboxId, mailboxId),
         eq(email.classification, "related"),
         or(
@@ -242,10 +318,10 @@ export async function retainedControlledMailIds(
         selectedDate(from, to),
         terms.length
           ? or(
-              eq(orderMail.vendorId, owner.vendorId),
+              inArray(orderMail.vendorId, vendorIds),
               and(isNull(orderMail.vendorId), controlledSenderMatches(terms)),
             )
-          : eq(orderMail.vendorId, owner.vendorId),
+          : inArray(orderMail.vendorId, vendorIds),
       ),
     );
   return rows.map(({ id }) => id);
@@ -259,7 +335,7 @@ export async function controlledDeferredMailIds(
 ): Promise<string[]> {
   const selection = await controlledSelection(db, runId);
   if (!selection || !selection.terms.length) return [];
-  const { owner, mailboxId, from, to, terms } = selection;
+  const { ledgerPartyId, mailboxId, from, to, terms } = selection;
   const rows = await getDb(db)
     .select({ id: email.messageId })
     .from(email)
@@ -267,7 +343,7 @@ export async function controlledDeferredMailIds(
       and(
         eq(email.provider, "gmail"),
         eq(email.mailboxId, mailboxId),
-        eq(email.ledgerPartyId, owner.ledgerPartyId),
+        eq(email.ledgerPartyId, ledgerPartyId),
         historyDeferredEmailSql(),
         selectedDate(from, to),
         after ? gt(email.messageId, after) : undefined,
@@ -279,124 +355,73 @@ export async function controlledDeferredMailIds(
   return rows.map(({ id }) => id);
 }
 
-/** The persisted member request also fences automatic discovery until its selected searches finish. */
-export async function findControlledMailImport(
+/**
+ * Searches unfinished controlled requests in this mailbox still own. The
+ * automatic roster neither prunes nor runs them.
+ */
+export async function liveControlledQueryKeys(
   db: Database,
-  mailboxId: string,
-): Promise<ControlledMailRequest | null> {
-  const [row] = await getDb(db)
-    .select()
+  input: { ledgerPartyId: string; mailboxId: string },
+): Promise<Set<string>> {
+  const rows = await getDb(db)
+    .select({ queries: sql<unknown>`${run.input}->'scopedQueries'` })
     .from(run)
     .where(
       and(
         eq(run.purpose, "mail_discovery"),
-        sql`${run.input}->>'mailboxId' = ${mailboxId}`,
+        eq(
+          run.ledgerPartyId,
+          parseEntityId("ledgerParty", input.ledgerPartyId),
+        ),
+        sql`${run.input}->>'mailboxId' = ${input.mailboxId}`,
         sql`${run.input}->'controlled' IS NOT NULL`,
-        inArray(run.status, ["running", "paused", "paused_auth"]),
+        inArray(run.status, [...ACTIVE_RUN_STATUSES]),
         isNull(run.retiredAt),
         notDeleted(run),
       ),
-    )
-    .orderBy(asc(run.createdAt), asc(run.id))
-    .limit(1);
-  return row ?? null;
+    );
+  return new Set(
+    rows.flatMap(({ queries }) =>
+      mailboxDiscoveryInput.shape.scopedQueries
+        .parse(queries)
+        .map(({ key }) => key),
+    ),
+  );
 }
 
-/** A control never interrupts an already started coordinator in this mailbox. */
-export async function waitForActiveMailboxImports(
+/**
+ * Controlled requests waiting for a mailbox, in line order: one mailbox's, or
+ * every one an earlier release parked outside the shared admission queue.
+ */
+export async function queuedControlledRuns(
   db: Database,
-  input: { mailboxId: string; memberId: string; controlRunId: RunId },
-): Promise<void> {
-  const [active] = await getDb(db)
+  scope: "legacy" | { ledgerPartyId: string; mailboxId: string },
+): Promise<RunId[]> {
+  const rows = await getDb(db)
     .select({ id: run.id })
     .from(run)
     .where(
       and(
-        eq(run.purpose, "mail_import"),
-        eq(run.ledgerPartyId, parseEntityId("ledgerParty", input.memberId)),
-        or(isNull(run.parentRunId), ne(run.parentRunId, input.controlRunId)),
-        eq(run.status, "running"),
-        isNotNull(run.coordinatorStartedAt),
-        notDeleted(run),
-        exists(
-          getDb(db)
-            .select({ id: email.id })
-            .from(email)
-            .where(
-              and(
-                eq(email.runId, run.id),
-                eq(email.mailboxId, input.mailboxId),
-                notDeleted(email),
+        eq(run.purpose, "mail_discovery"),
+        eq(run.status, "paused"),
+        scope === "legacy"
+          ? eq(run.failureCode, LEGACY_CONTROLLED_MAIL_WAIT)
+          : and(
+              inArray(run.failureCode, [
+                LEGACY_CONTROLLED_MAIL_WAIT,
+                MAIL_DISCOVERY_ADMISSION_WAIT,
+              ]),
+              eq(
+                run.ledgerPartyId,
+                parseEntityId("ledgerParty", scope.ledgerPartyId),
               ),
+              sql`${run.input}->>'mailboxId' = ${scope.mailboxId}`,
             ),
-        ),
+        sql`${run.input}->'controlled' IS NOT NULL`,
+        isNull(run.retiredAt),
+        notDeleted(run),
       ),
     )
-    .limit(1);
-  if (active)
-    throw new WorkDeferredError(
-      "Waiting for this mailbox's active Mail import to finish",
-      new Date(Date.now() + 15_000),
-      "provider_capacity",
-    );
-}
-
-/**
- * Queued automatic imports retain their existing Job and source roster while
- * the mailbox is paused. A controlled child's parent authorizes only its
- * selected sources; a started coordinator is never interrupted here.
- */
-export async function waitForMailImportPermission(
-  db: Database,
-  runId: RunId,
-): Promise<void> {
-  const [owner] = await getDb(db)
-    .select()
-    .from(run)
-    .where(eq(run.id, runId))
-    .limit(1);
-  if (
-    !owner ||
-    owner.purpose !== "mail_import" ||
-    owner.status !== "running" ||
-    owner.trigger !== "discovery" ||
-    owner.coordinatorStartedAt
-  )
-    return;
-  const [parent] = owner.parentRunId
-    ? await getDb(db)
-        .select({ controlled: sql<unknown>`${run.input}->'controlled'` })
-        .from(run)
-        .where(eq(run.id, owner.parentRunId))
-        .limit(1)
-    : [];
-  if (
-    mailboxDiscoveryInput.shape.controlled.safeParse(
-      parent?.controlled ?? undefined,
-    ).data
-  )
-    return;
-  const sources = await getDb(db)
-    .selectDistinct({ mailboxId: email.mailboxId })
-    .from(email)
-    .where(and(eq(email.runId, owner.id), notDeleted(email)));
-  const settings = await readMailImportSettings(db);
-  for (const source of sources) {
-    const control = await findControlledMailImport(db, source.mailboxId);
-    // The ordinary switch still governs new admission. A controlled request
-    // additionally pauses already queued imports until the member resumes it.
-    if (
-      !control &&
-      !settings.controlledPauses.some(
-        (pause) => pause.mailboxId === source.mailboxId,
-      )
-    )
-      continue;
-    throw new WorkDeferredError(
-      `Automatic Mail import is paused for mailbox ${source.mailboxId}`,
-      nextMailCheck(),
-      "provider_capacity",
-      "configuration",
-    );
-  }
+    .orderBy(asc(admissionRequestedAtSql()), asc(run.id));
+  return rows.map(({ id }) => id);
 }
