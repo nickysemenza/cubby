@@ -250,8 +250,8 @@ final class HouseholdPulseCoordinator {
             let readEpoch = registry.dismissalEpoch
             let running = await Self.runningActivities()
             guard isCurrent(session) else { return nil }
-            // Discard a stale ActivityKit snapshot taken before an ambiguous dismissal and re-read.
-            if registry.hasPendingAmbiguousDismissal, readEpoch < registry.dismissalEpoch {
+            // Discard a stale ActivityKit snapshot taken before a newer dismissal epoch and re-read.
+            if readEpoch < registry.dismissalEpoch {
                 continue
             }
             let reported = registry.pendingReport
