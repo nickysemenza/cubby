@@ -186,13 +186,18 @@ export async function updateShipmentWhere(
 
 /**
  * Caller holds the money lock and supplies the current row for each edit. A
- * member's edit records their decision; with `rulings`, as for every system
+ * member's edit records `values` as their decision, but not what is `derived`
+ * from them, which stays open to evidence. With `rulings`, as for every system
  * edit, the values are evidence and yield to what a member decided. Returns
  * how many Shipments changed.
  */
 export async function updateShipmentRows(
   tx: Database,
-  edits: readonly { row: ShipmentRow; values: ShipmentPatch }[],
+  edits: readonly {
+    row: ShipmentRow;
+    values: ShipmentPatch;
+    derived?: ShipmentPatch;
+  }[],
   actor: ActorContext,
   rulings?: ShipmentRulings,
 ): Promise<number> {
@@ -212,17 +217,17 @@ export async function updateShipmentRows(
   >();
   const sellerRefreshIds: string[] = [];
   const now = new Date();
-  for (const { row, values } of edits) {
+  for (const { row, values, derived } of edits) {
     const decided = evidence?.decided.get(row.id);
     const rejected = evidence?.rejected.has(row.id);
-    const entries = Object.entries(values).filter(
+    const entries = Object.entries({ ...derived, ...values }).filter(
       ([field, value]) =>
         value !== undefined &&
         !(isShipmentEditableColumn(field) && (rejected || decided?.has(field))),
     );
     if (!evidence)
       for (const [field, value] of entries)
-        if (isShipmentEditableColumn(field))
+        if (field in values && isShipmentEditableColumn(field))
           decisions.push({
             channel: "assignment",
             subject: `shipment:${row.id}`,

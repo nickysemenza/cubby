@@ -1743,7 +1743,14 @@ export async function editShipmentReferences(
         carrierId !== row.carrierId ||
         canonical(extraTrackingNumbers) !== canonical(row.extraTrackingNumbers)
       )
-        edits.push({ row, values: { carrierId, extraTrackingNumbers } });
+        edits.push({
+          row,
+          values: {
+            ...(carrier && { carrierId }),
+            ...(removed.size > 0 && { extraTrackingNumbers }),
+          },
+          derived: { extraTrackingNumbers },
+        });
     }
     if (!edits.length) return;
     await updateShipmentRows(tdb, edits, actor);
