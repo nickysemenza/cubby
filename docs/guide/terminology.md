@@ -119,8 +119,8 @@ USDAFood  ←(loose link, fdc_id/barcode)──  Product  ──(optional FK, in
     barcode scan); pricing comes from linked Expenses or saved **Price** records.
   - **Misc collection** — an opaque placeholder, name only, prefixed `misc:`.
 
-  A Product carries the unit mappings (`ProductUnitMapping`: an `a = b` amount
-  pair, stored as `aValue/aUnit/bValue/bUnit`) that drive cross-unit/price conversions. A Product may point to **one**
+  A Product carries physical unit mappings (`ProductUnitMapping`: an `a = b` amount
+  pair, stored as `aValue/aUnit/bValue/bUnit`) that drive cross-unit conversions; prices live in Price records and Expenses. A Product may point to **one**
   Ingredient (`product.ingredientId`) and may be loosely linked to **one** USDA
   food (`product.fdc_id`, else barcode resolution — `fdc_id` wins).
 

@@ -12,13 +12,14 @@ import {
   inventoryValuationBasis,
   loadPublishedInventoryValuations,
 } from "~/domains/inventory/server/repo/valuation";
+import { unitMappingColumns } from "~/domains/product/server/repo/unit-mappings";
 import { getRecipesForCosting } from "~/domains/recipe/server/repo/crud";
 import { loadRecipeCostingData } from "~/entity/hooks/load-recipe-costing-data";
 import { ingredient as ingredientOps } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
 import { computeRecipeCosting } from "~/lib/recipe-costing";
 import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { getDb } from "~/server/db/helpers/core";
-import { recipe } from "~/server/db/schema";
+import { productUnitMappings, recipe } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -257,16 +258,21 @@ describe("measured (by-weight / non-each) prices across recipe costing and inven
       makeProductInput({
         name: "Synthetic loose berries",
         ingredientId: ing.id,
-        unitMappings: [
-          {
-            a: { value: 1, unit: "lb" },
-            b: { value: 4, unit: "dollar" },
-            source: "manual",
-          },
-        ],
       }),
       ctx.actor,
     );
+    // Seed a legacy stored money row directly — the write API refuses new ones,
+    // while reading/replacing already-stored rows stays supported.
+    await getDb(ctx.db)
+      .insert(productUnitMappings)
+      .values({
+        productId: prod.entityId,
+        ...unitMappingColumns({
+          a: { value: 1, unit: "lb" },
+          b: { value: 4, unit: "dollar" },
+        }),
+        source: "manual",
+      });
     const rec = await createRecipeFixture(
       ctx.db,
       makeRecipeInput({

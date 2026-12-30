@@ -23,10 +23,7 @@ import type {
 } from "~/entity/editing/value-schema";
 import { entityMetadata } from "~/entity/metadata";
 import { householdLocalDate } from "~/lib/household-date";
-import {
-  isCanonicalPriceMapping,
-  isMoneyUnit,
-} from "~/lib/price-mapping-utils";
+import { isMoneyMapping, isMoneyUnit } from "~/lib/price-mapping-utils";
 import { wasm } from "~/lib/wasm";
 
 import { readRecordField, readReferenceField } from "../entity-references";
@@ -1050,25 +1047,24 @@ const productLabelNutritionValidate: NonNullable<
 };
 
 /**
- * "1 each = $X" duplicates per-each pricing (Expenses and saved Price records) —
- * forbidden as a conversion edge, same guard the retired `product-form.tsx`
- * ran through its zod resolver's `superRefine`. Other money mappings
- * ("1 quart = $4") stay legitimate conversion edges.
+ * Product unit conversions are physical only; prices (per-each, by-weight, or
+ * by-volume) belong in saved Price records. Flag every side that uses a money
+ * unit so the editor surfaces the error on the offending unit field.
  */
 const productUnitMappingsValidate: NonNullable<
   FieldOptions<"product">["validate"]
 > = ({ value }) => {
   const mappings = z.array(unitMappingInput).catch([]).parse(value);
   return mappings.flatMap((mapping, index) => {
-    if (!isCanonicalPriceMapping(mapping)) return [];
-    const moneySide = isMoneyUnit(mapping.b.unit) ? "b" : "a";
-    return [
-      {
-        field: `unitMappings.${index}.${moneySide}.unit`,
-        message: "Record a Price for the per-each price, not a conversion.",
-        source: "client" as const,
-      },
-    ];
+    if (!isMoneyMapping(mapping)) return [];
+    const moneySides = (["a", "b"] as const).filter((side) =>
+      isMoneyUnit(mapping[side].unit),
+    );
+    return moneySides.map((side) => ({
+      field: `unitMappings.${index}.${side}.unit`,
+      message: "Record a Price for this Product instead of a money conversion.",
+      source: "client" as const,
+    }));
   });
 };
 

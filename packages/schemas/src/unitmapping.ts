@@ -30,7 +30,9 @@ export const unitMappingInput = z
       .describe('left side of the pair, e.g. { value: 8, unit: "oz" }')
       .meta({ title: "From" }),
     b: mappingTargetAmount
-      .describe('right side of the pair, e.g. { value: 10, unit: "dollar" }')
+      .describe(
+        'right side of the pair, e.g. { value: 227, unit: "g" }; physical conversions only — record prices in Price',
+      )
       .meta({ title: "Equivalent to" }),
     source: z
       .string()
@@ -45,9 +47,7 @@ export type UnitMappingInput = z.infer<typeof unitMappingInput>;
 
 export const unitMappingWithMetadata = z.object({
   a: amount.describe('left side of the pair, e.g. { value: 8, unit: "oz" }'),
-  b: amount.describe(
-    'right side of the pair, e.g. { value: 10, unit: "dollar" }',
-  ),
+  b: amount.describe('right side of the pair, e.g. { value: 227, unit: "g" }'),
   source: z
     .string()
     .nullable()

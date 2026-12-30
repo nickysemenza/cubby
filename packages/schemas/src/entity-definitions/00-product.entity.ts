@@ -1681,6 +1681,8 @@ Rules:
           output: false,
           audit: false,
           key: "unitMappings",
+          description:
+            "Physical unit conversions only (e.g. 1 each = 16 oz, 1 cup = 120 g). Record prices in Price instead.",
           collection: { key: ["a"] },
           kind: "json",
           control: { kind: "specialized", renderer: "unit-mappings" },

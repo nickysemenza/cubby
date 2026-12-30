@@ -8,11 +8,11 @@ import {
   computeInventoryValuations,
   computePerUnitPrices,
   ingredientUnitPrices,
-  isCanonicalPriceMapping,
+  isMoneyMapping,
 } from "./price-mapping-utils";
 import { getAllUnitMappingsFromProduct } from "./unit-mapping-utils";
 
-describe("isCanonicalPriceMapping", () => {
+describe("isMoneyMapping", () => {
   const CASES: {
     name: string;
     mapping: {
@@ -38,12 +38,28 @@ describe("isCanonicalPriceMapping", () => {
       expected: true,
     },
     {
-      name: "per-measure money mapping (allowed as costing edge)",
+      name: "per-measure money mapping",
       mapping: {
         a: { value: 1, unit: "quart" },
         b: { value: 4, unit: "dollar" },
       },
-      expected: false,
+      expected: true,
+    },
+    {
+      name: "reversed per-measure money mapping",
+      mapping: {
+        a: { value: 7, unit: "dollar" },
+        b: { value: 1, unit: "lb" },
+      },
+      expected: true,
+    },
+    {
+      name: "cents money mapping",
+      mapping: {
+        a: { value: 1, unit: "medium" },
+        b: { value: 90, unit: "cents" },
+      },
+      expected: true,
     },
     {
       name: "multi-count money mapping",
@@ -51,7 +67,7 @@ describe("isCanonicalPriceMapping", () => {
         a: { value: 2, unit: "each" },
         b: { value: 8, unit: "dollar" },
       },
-      expected: false,
+      expected: true,
     },
     {
       name: "pure measurement conversion",
@@ -61,7 +77,7 @@ describe("isCanonicalPriceMapping", () => {
   ];
 
   it.each(CASES)("$name", ({ mapping, expected }) => {
-    expect(isCanonicalPriceMapping(mapping)).toBe(expected);
+    expect(isMoneyMapping(mapping)).toBe(expected);
   });
 });
 

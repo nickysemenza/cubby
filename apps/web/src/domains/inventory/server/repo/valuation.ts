@@ -7,7 +7,6 @@ import type {
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { inventoryAcquisitionValuationFacts } from "@cubby/schemas/inventory";
 import { inventoryValuationFacts } from "@cubby/schemas/inventory-fields";
-import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { round2 } from "@cubby/schemas/values/money";
 import { and, inArray, sql } from "drizzle-orm";
 import { groupBy, uniq } from "es-toolkit";
@@ -28,7 +27,7 @@ import {
 } from "~/domains/usda-food/server/repo/usda-helpers";
 import {
   computeInventoryValuations,
-  isMoneyUnit,
+  isMoneyMapping,
 } from "~/lib/price-mapping-utils";
 import { convertAmountsToPrice } from "~/lib/recipe-costing";
 import {
@@ -102,9 +101,6 @@ export async function loadPublishedInventoryValuations(
   );
 }
 
-const hasMoney = ({ a, b }: Pick<UnitMapping, "a" | "b">) =>
-  isMoneyUnit(a.unit) || isMoneyUnit(b.unit);
-
 const pricedLine = (
   line: PaidLine | undefined,
 ): line is PaidLine & {
@@ -174,7 +170,9 @@ export const priceInventoryGroup = (
 ): ValuationFacts[] => {
   const physical = {
     ...good,
-    unitMappings: good.unitMappings.filter((mapping) => !hasMoney(mapping)),
+    unitMappings: good.unitMappings.filter(
+      (mapping) => !isMoneyMapping(mapping),
+    ),
     measuredPrices: [],
   };
   const amounts = rows.map((row) => ({

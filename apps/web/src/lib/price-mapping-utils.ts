@@ -12,25 +12,18 @@ import { unitKindOrNull } from "~/lib/wasm";
 export const isMoneyUnit = (unit: string): boolean =>
   unitKindOrNull(unit) === "money";
 
-const isSingleEach = (a: Amount): boolean => a.value === 1 && a.unit === "each";
-
 /**
- * A canonical price mapping is "1 each <-> $X" (in either direction).
+ * True when either side of a unit mapping uses a money unit (`$`, `dollar`,
+ * `cent`, etc.).
  *
- * This is the ONE form that duplicates per-each pricing (Expenses and saved
- * Price records) — a canonical `1 each = $X` mapping is forbidden on write.
- * price), so it's forbidden in unit mappings and migrated to the column. Other
- * money mappings — per-measure prices like "1 quart = $4" for generic
- * ingredients that have no discrete "each" — are allowed: the scalar column
- * can't express them, so they legitimately live as conversion edges and feed
- * recipe costing directly.
+ * Product unit mappings are physical conversions only; per-each, by-weight, and
+ * by-volume prices belong in saved Price records (or Expenses), so any mapping
+ * with money on either side is refused on write.
  */
-export const isCanonicalPriceMapping = (mapping: {
-  a: Amount;
-  b: Amount;
-}): boolean =>
-  (isSingleEach(mapping.a) && isMoneyUnit(mapping.b.unit)) ||
-  (isSingleEach(mapping.b) && isMoneyUnit(mapping.a.unit));
+export const isMoneyMapping = (mapping: {
+  a: Pick<Amount, "unit">;
+  b: Pick<Amount, "unit">;
+}): boolean => isMoneyUnit(mapping.a.unit) || isMoneyUnit(mapping.b.unit);
 
 /**
  * Cents-rounded money, or `null` for a value the `real` valuation column must

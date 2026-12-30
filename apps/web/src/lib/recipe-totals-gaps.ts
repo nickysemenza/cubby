@@ -12,7 +12,8 @@ import { unitKindOrNull } from "~/lib/wasm";
  * most at once, so it ranks above adding individual mappings. The two price
  * variants are unit-aware — a per-each price costs a *count* line ("2 zucchini")
  * directly, but can't reach a *weight/volume* line ("1 tsp cumin"), which needs
- * a purchase mapping that bridges weight<->money (e.g. "4 oz = $5.99").
+ * a by-weight or by-volume Price (e.g. "$5.99 for 4 oz") or a physical
+ * conversion from `each`.
  */
 type IngredientTotalsGapKind =
   | "no-product"
@@ -246,9 +247,10 @@ const classifyKind = (acc: FixInputs): IngredientTotalsGapKind => {
   if (acc.missing.weight && !usdaLinked) return "link-usda";
 
   if (acc.missing.price) {
-    // A per-each price can't cost a weight/volume line; it needs a purchase
-    // mapping that bridges weight<->money. Same when a count line already has a
-    // price but still can't resolve (unit mismatch) — a bridging mapping helps.
+    // A per-each price can't cost a weight/volume line without a package size;
+    // it needs a by-weight/by-volume Price or a bridging physical conversion.
+    // Same when a count line already has a price but still can't resolve (unit
+    // mismatch).
     if (acc.lineKind === "weight" || acc.lineKind === "volume") {
       return "add-purchase-mapping";
     }
@@ -298,9 +300,9 @@ export const deriveRecipeTotalsGaps = (
   return gaps.sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind]);
 };
 
-/** Example package mapping to show, matched to how the recipe line measures. */
+/** Example Price to show, matched to how the recipe line measures. */
 const purchaseExample = (lineKind: LineKind): string =>
-  lineKind === "volume" ? "1 qt = $4.00" : "4 oz = $5.99";
+  lineKind === "volume" ? "$4.00 for 1 qt" : "$5.99 for 4 oz";
 
 /**
  * The prioritized suggestion copy for a gap, worded once for the coverage popover, the per-row
@@ -321,15 +323,12 @@ export const suggestionFor = (
       cta: "Link USDA",
     }))
     .with({ kind: "set-per-item-price" }, () => ({
-      // A count line could be a discrete item (priced per each) or something
-      // sold by weight ("1 clove" of a head of garlic) — so offer both rather
-      // than assert it's sold individually.
-      lead: "Record a Price (if sold individually) or add a purchase mapping.",
+      lead: "Record a Price for this Product.",
       cta: "Add price",
     }))
     .with({ kind: "add-purchase-mapping" }, (gap) => ({
-      lead: `No price path for this ${gap.lineKind} line. Add a purchase mapping (e.g. ${purchaseExample(gap.lineKind)}).`,
-      cta: "Add mapping",
+      lead: `No price path for this ${gap.lineKind} line. Record a Price (e.g. ${purchaseExample(gap.lineKind)}) or add a unit conversion.`,
+      cta: "Add price",
     }))
     .with({ kind: "add-weight-mapping" }, () => ({
       lead: "Add a weight mapping (e.g. 1 cup = 120 g) — or link a USDA food for portions.",

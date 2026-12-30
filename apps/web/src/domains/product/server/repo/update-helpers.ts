@@ -13,7 +13,7 @@ import { detachImagesFromEntity } from "~/domains/image/server/repo/image";
 import { lockProductIdentifierParents } from "~/domains/product/server/repo/identifier-locks";
 import { assertProductIdentifierIssuerSources } from "~/domains/product/server/repo/product-identifier-source";
 import { unitMappingColumns } from "~/domains/product/server/repo/unit-mappings";
-import { isCanonicalPriceMapping } from "~/lib/price-mapping-utils";
+import { isMoneyMapping } from "~/lib/price-mapping-utils";
 import { wasm } from "~/lib/wasm";
 import type { DrizzleTransaction } from "~/server/db";
 import {
@@ -75,23 +75,19 @@ export function productGalleryIntent(
 }
 
 /**
- * Reject a canonical "1 each <-> $X" price mapping in unit mappings.
+ * Reject any unit mapping with a money unit on either side.
  *
- * Per-each price is derived from Expenses or saved Price records (the canonical
- * costing edge is synthesized from it at read time), so a canonical row would
- * re-create the old "price is secretly a mapping" double-storage. We reject it
- * outright rather than silently relocating it (keeps submitted shape == returned
- * shape and surfaces conflicts). Per-measure money mappings (e.g. "1 quart = $4")
- * are allowed — a per-each Price can't express them. Applies to every write
- * path: form, MCP tools, imports.
+ * Product unit mappings are physical conversions only. Per-each, by-weight, and
+ * by-volume prices belong in saved Price records (or Expenses), which feed
+ * recipe costing and inventory valuation directly. Reject outright rather than
+ * silently relocating so submitted shape matches stored shape. Applies to every
+ * write path: form, MCP tools, imports.
  */
-export function assertNoCanonicalPriceMapping(
-  unitMappings: UnitMappingInput[],
-): void {
-  if (unitMappings.some(isCanonicalPriceMapping)) {
+export function assertNoMoneyMapping(unitMappings: UnitMappingInput[]): void {
+  if (unitMappings.some(isMoneyMapping)) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      "A '1 each = $X' mapping duplicates the per-each price. Record a Price for this Product instead.",
+      "Unit conversions are physical only and cannot include money. Record a Price for this Product instead.",
     );
   }
 }
@@ -99,8 +95,9 @@ export function assertNoCanonicalPriceMapping(
 /**
  * Reconcile a product's unit mappings against the desired set.
  * Mappings with no `id` are created, existing-but-absent ones are hard-deleted, and
- * matching ones are updated. Mappings stay measurement-only — per-each price is
- * derived from Expenses or Price records and is never written here.
+ * matching ones are updated. Mappings stay physical-only — prices (per-each,
+ * by-weight, or by-volume) live in Expenses or Price records and are never
+ * written here.
  *
  * It does NOT follow that mappings are valuation-neutral: inventory valuation
  * routes the amount to money THROUGH this graph, so a mapping edit changes
