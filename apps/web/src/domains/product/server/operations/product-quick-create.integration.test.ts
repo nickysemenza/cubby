@@ -31,7 +31,7 @@ describe("quickCreateProductWorkflow", () => {
     };
   };
 
-  it("saves the Product with null Product.price and an estimated Price rounded to cents on the household local date", async () => {
+  it("saves the Product and an estimated Price rounded to cents on the household local date", async () => {
     // 2026-07-23 02:30 UTC is still 2026-07-22 19:30 PDT in America/Los_Angeles.
     vi.useFakeTimers({
       now: new Date("2026-07-23T02:30:00.000Z"),
@@ -50,11 +50,10 @@ describe("quickCreateProductWorkflow", () => {
     });
 
     const [row] = await repositoryQueries(ctx.db)
-      .select({ id: product.id, price: product.price })
+      .select({ id: product.id })
       .from(product)
       .where(eq(product.shortcode, created.id));
     expect(row).toBeDefined();
-    expect(row?.price).toBeNull();
 
     const savedPrices = await repositoryQueries(ctx.db)
       .select()
@@ -85,10 +84,10 @@ describe("quickCreateProductWorkflow", () => {
       categoryId: null,
     });
     const [freeRow] = await repositoryQueries(ctx.db)
-      .select({ id: product.id, price: product.price })
+      .select({ id: product.id })
       .from(product)
       .where(eq(product.shortcode, free.id));
-    expect(freeRow?.price).toBeNull();
+    expect(freeRow).toBeDefined();
     const freePrices = await repositoryQueries(ctx.db)
       .select({ price: price.price, estimated: price.estimated })
       .from(price)
@@ -106,10 +105,10 @@ describe("quickCreateProductWorkflow", () => {
       categoryId: null,
     });
     const [unpricedRow] = await repositoryQueries(ctx.db)
-      .select({ id: product.id, price: product.price })
+      .select({ id: product.id })
       .from(product)
       .where(eq(product.shortcode, unpriced.id));
-    expect(unpricedRow?.price).toBeNull();
+    expect(unpricedRow).toBeDefined();
     const unpricedPrices = await repositoryQueries(ctx.db)
       .select({ id: price.id })
       .from(price)

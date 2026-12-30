@@ -1575,8 +1575,6 @@ Rules:
         },
         {
           key: "price",
-          // Kept until a follow-up PR drops Product.price; nothing reads or writes it.
-          column: { specialized: "real" },
           kind: "number",
           nullable: true,
           label: "Valuation price",

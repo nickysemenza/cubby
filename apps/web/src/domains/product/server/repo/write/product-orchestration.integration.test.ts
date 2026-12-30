@@ -88,7 +88,7 @@ describe("findOrCreateByUPC", () => {
     vi.useRealTimers();
   });
 
-  it("saves an estimated Price rounded to cents on the household local date and leaves Product.price null", async () => {
+  it("saves an estimated Price rounded to cents on the household local date", async () => {
     // 2026-07-23 02:30 UTC is 2026-07-22 in America/Los_Angeles.
     vi.useFakeTimers({
       now: new Date("2026-07-23T02:30:00.000Z"),
@@ -130,10 +130,10 @@ describe("findOrCreateByUPC", () => {
     expect(retried.product.id).toBe(created.product.id);
 
     const [row] = await repositoryQueries(ctx.db)
-      .select({ id: productTable.id, price: productTable.price })
+      .select({ id: productTable.id })
       .from(productTable)
       .where(eq(productTable.shortcode, created.product.id));
-    expect(row?.price).toBeNull();
+    expect(row).toBeDefined();
 
     const savedPrices = await repositoryQueries(ctx.db)
       .select()
@@ -173,10 +173,10 @@ describe("findOrCreateByUPC", () => {
         ctx.actor,
       );
       const [row] = await repositoryQueries(ctx.db)
-        .select({ id: productTable.id, price: productTable.price })
+        .select({ id: productTable.id })
         .from(productTable)
         .where(eq(productTable.shortcode, created.product.id));
-      expect(row?.price).toBeNull();
+      expect(row).toBeDefined();
       const savedPrices = await repositoryQueries(ctx.db)
         .select({ id: price.id })
         .from(price)
@@ -266,10 +266,10 @@ describe("findOrCreateByCode", () => {
     expect(a.product.brandName).toBe("Synthetic Book Press");
 
     const [row] = await repositoryQueries(ctx.db)
-      .select({ id: productTable.id, price: productTable.price })
+      .select({ id: productTable.id })
       .from(productTable)
       .where(eq(productTable.shortcode, a.product.id));
-    expect(row?.price).toBeNull();
+    expect(row).toBeDefined();
     const savedPrices = await repositoryQueries(ctx.db)
       .select()
       .from(price)

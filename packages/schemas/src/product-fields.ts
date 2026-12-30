@@ -60,9 +60,7 @@ export const productPricingOut = z.object({
   recordedPrice: productRecordedPrice.nullish(),
   effectivePrice: moneyNullable,
   // "derived" also covers a saved Price; installed clients read only these values.
-  // "explicit" is retired: it is only still read from a snapshot an older server
-  // wrote. Remove it with the Product.price column.
-  source: z.enum(["explicit", "derived", "none"]),
+  source: z.enum(["derived", "none"]),
   knownExpenseCount: z.number().int().nonnegative(),
   unknownExpenseCount: z.number().int().nonnegative(),
   // Sum of acquisition quantities, which are fractional for by-weight lines.
@@ -82,9 +80,6 @@ export const productPricingEvidence = productPricingOut.pick({
 export const productPriceFacts = z.object({
   value: moneyNullable,
   evidence: z.object({
-    // Always null. Written so a rolled-back server can still parse the
-    // snapshot; remove with the Product.price column.
-    manualPrice: moneyNullable.optional(),
     recordedPrice: productRecordedPrice.nullish(),
     service: z.boolean(),
     knownCost: z.number(),

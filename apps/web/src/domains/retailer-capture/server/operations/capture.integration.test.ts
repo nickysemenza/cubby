@@ -299,7 +299,7 @@ describe("Product capture pricing", () => {
       });
 
     // 1. Whole-cent price near UTC midnight: records cents on household local date,
-    //    leaves Product.price null, records seller and page link, and retry does not duplicate.
+    //    records seller and page link, and retry does not duplicate.
     vi.useFakeTimers({
       now: new Date("2026-07-23T02:30:00.000Z"),
       toFake: ["Date"],
@@ -328,10 +328,10 @@ describe("Product capture pricing", () => {
     expect(retryBody.entity?.shortcode).toBe(productCode);
 
     const [kettleRow] = await repositoryQueries(db)
-      .select({ id: product.id, price: product.price })
+      .select({ id: product.id })
       .from(product)
       .where(eq(product.shortcode, productCode));
-    expect(kettleRow?.price).toBeNull();
+    expect(kettleRow).toBeDefined();
     const kettlePrices = await repositoryQueries(db)
       .select()
       .from(price)
@@ -358,10 +358,10 @@ describe("Product capture pricing", () => {
     expect(freeRes.status).toBe(200);
     const freeBody = (await freeRes.json()) as BrowserClipOut;
     const [freeRow] = await repositoryQueries(db)
-      .select({ id: product.id, price: product.price })
+      .select({ id: product.id })
       .from(product)
       .where(eq(product.shortcode, freeBody.entity!.shortcode));
-    expect(freeRow?.price).toBeNull();
+    expect(freeRow).toBeDefined();
     expect(
       await repositoryQueries(db)
         .select({ price: price.price, estimated: price.estimated })
@@ -383,10 +383,10 @@ describe("Product capture pricing", () => {
       expect(res.status).toBe(200);
       const body = (await res.json()) as BrowserClipOut;
       const [row] = await repositoryQueries(db)
-        .select({ id: product.id, price: product.price })
+        .select({ id: product.id })
         .from(product)
         .where(eq(product.shortcode, body.entity!.shortcode));
-      expect(row?.price).toBeNull();
+      expect(row).toBeDefined();
       expect(
         await repositoryQueries(db)
           .select({ id: price.id })

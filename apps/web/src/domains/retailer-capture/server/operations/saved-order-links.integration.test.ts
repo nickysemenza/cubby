@@ -230,10 +230,10 @@ describe("adding the links and photos of a booked order's page", () => {
       const { productId } = await saved.line();
       expect(productId).not.toBeNull();
       const [created] = await q()
-        .select({ price: product.price })
+        .select({ id: product.id })
         .from(product)
         .where(eq(product.id, productId!));
-      expect(created?.price).toBeNull();
+      expect(created).toBeDefined();
       const savedPrices = await q()
         .select({ id: price.id })
         .from(price)

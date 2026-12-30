@@ -745,17 +745,19 @@ describe("Run state and recovery on the page", () => {
         successor: null,
       };
     };
+    // Counted from here, not from when the fixtures loaded: a slow run outlasts it.
+    const until = new Date(Date.now() + 38_000).toISOString();
     const run = makeRunDetail({
       publicId: id,
       purpose: "shop_sync",
       health: {
         ...syntheticEndedRunHealth,
         verdict: "held",
-        waitingOn: { cause: "quiet_hours", until: at(38), detail: "shop_sync" },
+        waitingOn: { cause: "quiet_hours", until, detail: "shop_sync" },
         heartbeatAgeS: 12,
         lastProgressAgeS: 240,
         lease: { executor: "shop_sync", deadline: at(-60), expired: true },
-        nextWakeAt: at(38),
+        nextWakeAt: until,
         wakeSource: "cron",
         cost: {
           micros: 420_000,
@@ -769,7 +771,7 @@ describe("Run state and recovery on the page", () => {
           label: "Shop · Synthetic Member",
           connected: true,
           status: "rate_limited",
-          blockedUntil: at(38),
+          blockedUntil: until,
           streak: 3,
           upstream429Count: 3,
           localDeferralCount: 2,
