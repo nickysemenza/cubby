@@ -21,6 +21,26 @@ export type ColorSource = z.infer<typeof colorSource>;
 export const COLOR_NAME_MAX = 120;
 const colorName = z.string().trim().min(1).max(COLOR_NAME_MAX);
 
+/** A swatch that needs more than one or two flat shades. */
+export const productColorDrawing = z
+  .object({
+    /** `clear`, `rainbow` and the prints name what to draw; `segments` lists three or four shades. */
+    kind: z.enum([
+      "clear",
+      "rainbow",
+      "segments",
+      "stripe",
+      "plaid",
+      "dots",
+      "leopard",
+      "snake",
+    ]),
+    /** Shades to draw with, the main one first. Empty for `clear` and `rainbow`. */
+    hexes: z.array(productSwatchHex).max(4),
+  })
+  .meta({ id: "ProductColorDrawing" });
+export type ProductColorDrawing = z.infer<typeof productColorDrawing>;
+
 /** The finished color every client draws (ADR 0040). */
 export const productColorFact = z
   .object({
@@ -31,6 +51,8 @@ export const productColorFact = z
     /** `solid` draws one shade, `split` two; `many` and `unknown` draw none. */
     pattern: z.enum(["solid", "split", "many", "unknown"]),
     hexes: z.array(productSwatchHex).max(2),
+    /** Replaces `pattern` and `hexes` when set. Older apps draw those instead. */
+    drawing: productColorDrawing.nullish(),
     /** Which level supplied the shade. */
     from: z.enum(["product", "brand", "word", "family"]).nullable(),
   })

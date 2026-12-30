@@ -80,7 +80,7 @@ enum KitchenSinkPrimitivesSection {
             title: "ColorSwatch & ColorLabel",
             files: ["Primitives/ColorSwatch.swift"],
             summary:
-                "A product color's shade beside its own name: solid, split in two, dashed when unknown, and text only for three or more colors."
+                "A product color's shade beside its own name: solid, split, dashed when unknown, and miniature drawings for clear, multicolor, multi-shade and patterned names."
         ) { ColorSwatchSpecimen(config: $0) },
         .nonVisual(
             "cubbyIcon",
@@ -409,23 +409,54 @@ private struct ColorSwatchSpecimen: View {
 
     /// Facts only arrive decoded, so the samples are written as the server sends them.
     private static let samples: [Sample] = {
-        func sample(_ id: String, _ pattern: String, _ families: String, _ hexes: String, from: String)
-            -> String
-        {
-            """
-            { "id": "\(id)", "color": { "name": "\(id)", "families": [\(families)],
-              "pattern": "\(pattern)", "hexes": [\(hexes)], "from": \(from) } }
-            """
+        func sample(
+            _ id: String, _ pattern: String, _ families: String, _ hexes: String,
+            drawing: String? = nil, from: String = "null"
+        ) -> String {
+            let drawingField = drawing.map { #", "drawing": \#($0)"# } ?? ""
+            return """
+                { "id": "\(id)", "color": { "name": "\(id)", "families": [\(families)],
+                  "pattern": "\(pattern)", "hexes": [\(hexes)]\(drawingField), "from": \(from) } }
+                """
+        }
+        func drawing(_ kind: String, _ hexes: String = "") -> String {
+            #"{ "kind": "\#(kind)", "hexes": [\#(hexes)] }"#
         }
         let json = [
             sample("Marine Blue", "solid", #""Blue""#, ##""#0078BF""##, from: #""brand""#),
             sample("Chalk", "solid", #""White""#, ##""#F5F5F3""##, from: #""family""#),
             sample("True Black", "solid", #""Black""#, ##""#1A1A1D""##, from: #""brand""#),
             sample(
-                "Black / Gold", "split", #""Black", "Gold""#, ##""#242428", "#B69542""##,
-                from: #""word""#),
-            sample("Driftwood", "unknown", "", "", from: "null"),
-            sample("Red / White / Blue", "many", #""Red", "White", "Blue""#, "", from: "null"),
+                "Black with Yellow Lid", "split", #""Black", "Yellow""#,
+                ##""#242428", "#E4BC39""##, from: #""word""#),
+            sample("Clear", "unknown", "", "", drawing: drawing("clear")),
+            sample(
+                "Black/White/Navy", "many", #""Black", "White", "Blue""#, "",
+                drawing: drawing("segments", ##""#242428", "#F5F5F3", "#273C60""##)),
+            sample(
+                "White, green, silver, navy", "many", #""White", "Green", "Silver", "Blue""#, "",
+                drawing: drawing("segments", ##""#F5F5F3", "#50804C", "#A7A9AD", "#273C60""##)),
+            sample("Multicolor", "unknown", "", "", drawing: drawing("rainbow")),
+            sample(
+                "Mint stripe", "unknown", #""Green""#, "",
+                drawing: drawing("stripe", ##""#9ED9B0", "#F5F5F3""##)),
+            sample(
+                "Black plaid", "unknown", #""Black""#, "",
+                drawing: drawing("plaid", ##""#242428", "#A7A9AD""##)),
+            sample(
+                "Pink with white dots", "unknown", #""Pink", "White""#, "",
+                drawing: drawing("dots", ##""#CF7596", "#F5F5F3""##)),
+            sample(
+                "White with dark dots", "unknown", #""White", "Black""#, "",
+                drawing: drawing("dots", ##""#F5F5F3", "#242428""##)),
+            sample(
+                "Leopard", "unknown", "", "",
+                drawing: drawing("leopard", ##""#D2A565", "#5B3A22""##)),
+            sample(
+                "Snake print", "unknown", "", "",
+                drawing: drawing("snake", ##""#D2A565", "#5B3A22""##)),
+            sample("Driftwood", "unknown", "", ""),
+            sample("Red / White / Blue", "many", #""Red", "White", "Blue""#, ""),
             sample(
                 "Heathered Dusty Rose With Undyed Cream Stripes", "split", #""Pink", "Cream""#,
                 ##""#CF7596", "#F4E7CE""##, from: #""product""#),
@@ -450,7 +481,7 @@ private struct ColorSwatchSpecimen: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            HStack(spacing: CubbyTokens.Space.sm) {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 ForEach(samples) { ColorSwatch($0.color, size: .large) }
             }
             Text("Tile · dot · large")

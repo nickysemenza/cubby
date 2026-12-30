@@ -12,6 +12,12 @@ import { minBy, uniqBy } from "es-toolkit";
 import type { ColorRow } from "~/server/db/tables/color";
 
 import { isSurfaceFinishOnly, withoutFinish } from "./finish";
+import {
+  drawingFor,
+  readDrawingWords,
+  segmentsDrawing,
+  type DrawingWords,
+} from "./swatch-drawing";
 
 type BookRow = Pick<ColorRow, "family" | "hex" | "brandId" | "nameKey">;
 
@@ -367,6 +373,27 @@ function splitName(
     : nameParts(book, brandId, statedText(book, brandId, color));
 }
 
+/**
+ * The colors a name states, and the print, see-through or multicolor word
+ * around them. A name with an entry of its own is that color, never a print.
+ */
+function readName(
+  book: ColorBook,
+  brandId: VendorId | null,
+  color: string | null,
+): { words: DrawingWords | null; parts: NamePart[] } {
+  const words =
+    color && !wholeNameShade(book, brandId, color)
+      ? readDrawingWords(color)
+      : null;
+  return {
+    words,
+    parts: words
+      ? words.colors.flatMap((name) => splitName(book, brandId, name))
+      : splitName(book, brandId, color),
+  };
+}
+
 type Resolved = Omit<ProductColorFact, "name">;
 
 /** One entry per part, in order; a part nobody can place is undefined. */
@@ -397,7 +424,15 @@ export function resolveNamedColor(
   book: ColorBook,
   { brandId, color }: Pick<ProductColorInputs, "brandId" | "color">,
 ): Resolved {
-  return shadesFact(splitName(book, brandId, color).map(({ shade }) => shade));
+  const { words, parts } = readName(book, brandId, color);
+  const shades = parts.map(({ shade }) => shade);
+  const fact = shadesFact(shades);
+  const drawing = words
+    ? drawingFor(words, shades)
+    : fact.pattern === "many"
+      ? segmentsDrawing(shades.flatMap((shade) => shade?.hex ?? []))
+      : null;
+  return drawing ? { ...fact, drawing } : fact;
 }
 
 /** The first color a name states: "Olive" of "Olive / White", else its text. */
@@ -405,7 +440,7 @@ export const mainColorName = (
   book: ColorBook,
   { brandId, color }: Pick<ProductColorInputs, "brandId" | "color">,
 ): string | null =>
-  splitName(book, brandId, color)[0]?.name ?? (color?.trim() || null);
+  readName(book, brandId, color).parts[0]?.name ?? (color?.trim() || null);
 
 /**
  * A color name without its finish, part word or bracketed note: its shortest
@@ -441,7 +476,8 @@ const maySayOneColor = (text: string) => {
         canAskAbout(piece) &&
         // "(Fog) and (Ember)" lists two notes.
         !/^[([]/u.test(piece) &&
-        (index === pieces.length - 1 || plainColorName(piece) === piece),
+        (index === pieces.length - 1 ||
+          plainColorName(piece) === withoutFinish(piece)),
     )
   );
 };
@@ -454,12 +490,12 @@ export function unknownColorNames(
   book: ColorBook,
   { brandId, color }: Pick<ProductColorInputs, "brandId" | "color">,
 ): string[] {
-  const parts = splitName(book, brandId, color);
+  const { words, parts } = readName(book, brandId, color);
   const unknown = parts.filter(({ shade }) => !shade);
   if (!color || unknown.length === 0) return [];
   const text = statedText(book, brandId, color);
   const names =
-    unknown.length === parts.length && maySayOneColor(text)
+    !words && unknown.length === parts.length && maySayOneColor(text)
       ? [text]
       : unknown.map(({ name }) => name).filter(canAskAbout);
   return uniqBy(names.map(plainColorName), colorNameKey);
@@ -527,7 +563,15 @@ export function resolveProductColor(
   const noColor = product.noColor && !product.colorFamily;
   // No main color is no color, whatever second one was left behind.
   if (noColor && !product.colorSwatchHex) return { name, ...shadesFact([]) };
-  const named = noColor ? [] : splitName(book, product.brandId, product.color);
+  const ownsColor =
+    product.colorFamily ||
+    product.secondaryColorFamily ||
+    product.colorSwatchHex ||
+    product.noSecondColor;
+  if (!ownsColor) return { name, ...resolveNamedColor(book, product) };
+  const named = noColor
+    ? []
+    : readName(book, product.brandId, product.color).parts;
   return {
     name,
     ...shadesFact(

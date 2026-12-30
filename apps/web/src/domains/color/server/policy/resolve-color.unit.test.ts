@@ -1,3 +1,4 @@
+import type { ProductColorDrawing } from "@cubby/schemas/color";
 import type { VendorId } from "@cubby/schemas/identifiers";
 import {
   standardProductSwatch,
@@ -64,6 +65,11 @@ const undrawn = (
   pattern: "many" | "unknown",
   ...families: ProductColorFamily[]
 ): Fact => ({ families, hexes: [], pattern, from: null });
+const drawn = (
+  fact: Fact,
+  kind: ProductColorDrawing["kind"],
+  ...hexes: string[]
+): Fact => ({ ...fact, drawing: { kind, hexes } });
 
 const cases: Case[] = [
   [
@@ -199,7 +205,13 @@ const cases: Case[] = [
     [],
     "Red, Orange, and Blue",
     {},
-    undrawn("many", "Red", "Orange", "Blue"),
+    drawn(
+      undrawn("many", "Red", "Orange", "Blue"),
+      "segments",
+      std("Red"),
+      std("Orange"),
+      std("Blue"),
+    ),
   ],
   [
     "the same color twice is solid",
@@ -306,7 +318,55 @@ const cases: Case[] = [
     split(["Cream", "Black"], ["#F5EFE0", std("Black")], null),
   ],
   ["lone Matte stays unknown", [], "Matte", {}, undrawn("unknown")],
-  ["lone Clear stays unknown", [], "Clear", {}, undrawn("unknown")],
+  ["Clear is see-through", [], "Clear", {}, drawn(undrawn("unknown"), "clear")],
+  [
+    "a described Clear keeps its own shade",
+    [word("Clear", "Blue", "#DDEEFF")],
+    "Clear",
+    {},
+    solid("Blue", "#DDEEFF", "word"),
+  ],
+  ["Assorted", [], "Assorted", {}, drawn(undrawn("unknown"), "rainbow")],
+  [
+    "a stripe draws the brand's shade over white",
+    [entry("Playa", "Beige", "#D8C4A0")],
+    "Playa Stripe",
+    {},
+    drawn(
+      solid("Beige", "#D8C4A0", "brand"),
+      "stripe",
+      "#D8C4A0",
+      std("White"),
+    ),
+  ],
+  [
+    "dots draw both named colors",
+    [],
+    "Pink with white dots",
+    {},
+    drawn(split(["Pink", "White"]), "dots", std("Pink"), std("White")),
+  ],
+  [
+    "a stripe of an unknown color stays unknown",
+    [],
+    "Playa Stripe",
+    {},
+    undrawn("unknown"),
+  ],
+  [
+    "a maker's color named after a print is that color",
+    [entry("Snake River Blue", "Blue", "#335577")],
+    "Snake River Blue",
+    {},
+    solid("Blue", "#335577", "brand"),
+  ],
+  [
+    "a product's own family beats the print",
+    [],
+    "Leopard",
+    { colorFamily: "Brown" },
+    solid("Brown"),
+  ],
   [
     "Clear and Green stays unknown (see-through not dropped)",
     [],
@@ -505,10 +565,14 @@ describe("unknownColorNames", () => {
     ["Matte Playa (11100)", ["Playa"]],
     ["Black / Playa", ["Playa"]],
     ["Salt & Pepper", ["Salt & Pepper"]],
+    ["Matte Salt & Pepper", ["Salt & Pepper"]],
     ["Fog / Ember", ["Fog", "Ember"]],
     ["Black / Gold", []],
     ["Clear", []],
     ["Matte", []],
+    ["Leopard", []],
+    ["Multicolor", []],
+    ["Playa Stripe", ["Playa"]],
     ["Clear and Green", []],
     ["Gloss, White", []],
     ["Gloss, Playa", ["Playa"]],

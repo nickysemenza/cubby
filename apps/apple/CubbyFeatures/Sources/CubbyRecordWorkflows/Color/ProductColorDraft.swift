@@ -152,6 +152,9 @@ nonisolated package extension ProductColorOut {
     /// Where the shown shade comes from, in a member's words.
     var shadeSource: String {
         if own != nil { return "This product only" }
+        if let drawingPhrase = color.resolvedDrawing?.sourcePhrase {
+            return drawingPhrase
+        }
         return switch color.from {
         case .product: "This product only"
         case .brand:
@@ -160,6 +163,17 @@ nonisolated package extension ProductColorOut {
         case .word: "Typical \(record?.name ?? colorName ?? "shade")"
         case .family: "Uses the family’s standard shade"
         case .unrecognized, nil: color.pattern == .many ? "Several colors" : "No shade yet"
+        }
+    }
+}
+
+nonisolated private extension ProductColorDrawing {
+    var sourcePhrase: String? {
+        switch kind {
+        case .clear: "See-through"
+        case .rainbow, .segments: "Several colors"
+        case .stripe, .plaid, .dots, .leopard, .snake: "Patterned"
+        case .unrecognized: nil
         }
     }
 }

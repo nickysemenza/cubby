@@ -168,7 +168,9 @@ package struct ProductColorForm: View {
             }
             Section {
                 HStack(spacing: CubbyTokens.Space.md) {
-                    if saved.color.pattern == .many, !draft.isDirty {
+                    if (saved.color.pattern == .many || saved.color.resolvedDrawing != nil),
+                        !draft.isDirty
+                    {
                         // The fields start on the first of its families, which is not the color.
                         ColorSwatch(saved.color, size: .large)
                     } else {

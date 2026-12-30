@@ -10,6 +10,7 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 import {
+  drawingSourceText,
   familiesText,
   isMixedName,
   MIXED_NAME,
@@ -49,7 +50,8 @@ function productShadeText(product: ProductColorOut): string {
   if (own) return "This product only";
   if (color.from === "brand")
     return `${sharedName(product)}, ${lowerFirst(shadeSourceText(record, color))}`;
-  if (color.from === "word") return `Typical ${record?.name ?? color.name}`;
+  if (color.from === "word" && !drawingSourceText(color.drawing))
+    return `Typical ${record?.name ?? color.name}`;
   return shadeSourceText(null, color);
 }
 
