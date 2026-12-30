@@ -48,6 +48,7 @@ export interface RerankerPorts {
   readonly fetchFor: (
     metadata: GatewayMetadata,
     observers: {
+      priority?: "interactive" | "background";
       onTransport?: (transport: "gateway" | "chatgpt") => void;
       onResponse?: (info: GatewayResponseInfo) => void;
     },
@@ -161,6 +162,7 @@ export async function rerankContexts(
 
     try {
       const response = await ports.fetchFor(metadata, {
+        priority: opts?.interactive ? "interactive" : "background",
         onTransport: (selected) => {
           transport = selected;
         },
