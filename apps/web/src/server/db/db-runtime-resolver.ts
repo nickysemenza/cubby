@@ -6,7 +6,7 @@ import type { RequestDbRole } from "./db-pg-tracing";
  * Worker ceiling: four for Postgres via HYPERDRIVE, leaving two slots for
  * subrequests (providers, Durable Objects, storage and telemetry).
  */
-const INTERACTIVE_CONNECTIONS = 4;
+export const INTERACTIVE_CONNECTIONS = 4;
 
 /**
  * One background invocation (a queue permit, the cron tick or a Durable Object
