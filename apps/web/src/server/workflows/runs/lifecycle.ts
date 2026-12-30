@@ -1163,7 +1163,7 @@ export function mailDiscoveryCheckpointSnapshot(progress: unknown): {
  * Compares two mail discovery step cursors in forward progress order:
  * negative if `next` is behind `current`, 0 if equivalent, positive if ahead.
  */
-export function compareMailDiscoveryCursor(
+function compareMailDiscoveryCursor(
   next: z.JSONType | null,
   current: z.JSONType | null,
 ): number {

@@ -1,5 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { runShortcode, userId } from "@cubby/schemas/identifiers";
+import { runEntityId, runShortcode, userId } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
 import { runCommand } from "@cubby/schemas/run-commands";
@@ -26,8 +26,9 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 import { callMcpTool, mcpTestPrincipal } from "../testing/mcp-test-utils";
 
 // Failure modes: lifecycle controls are unavailable; approval leaks through the
-// narrower surface; foreign Runs can be stopped; retries mutate settled attempts
-// or start duplicate successors instead of reusing their retained lineage.
+// narrower surface; delegated agents or non-members stop foreign Runs; retries
+// mutate settled attempts or start duplicate successors instead of reusing
+// their retained lineage.
 describe("Run lifecycle through MCP", () => {
   const ctx = withTestDb("mcp");
 
@@ -44,7 +45,7 @@ describe("Run lifecycle through MCP", () => {
   ) => {
     const base = requireActor(
       createTestRequestContext(ctx.db, {
-        auth: { userId: ctx.actor.userId },
+        auth: { userId: actor.userId ?? ctx.actor.userId },
       }),
     );
     const request = {
@@ -200,7 +201,7 @@ describe("Run lifecycle through MCP", () => {
     });
   });
 
-  it("refuses foreign ownership before changing a Run", async () => {
+  it("lets a sibling household member control a Run while refusing delegated Pi and non-members", async () => {
     const original = await prepare();
     const foreignUserId = userId.parse(crypto.randomUUID());
     await getDb(ctx.db).insert(user).values({
@@ -213,20 +214,49 @@ describe("Run lifecycle through MCP", () => {
       kind: "member",
       userId: foreignUserId,
     });
+    const outsiderUserId = userId.parse(crypto.randomUUID());
+    await getDb(ctx.db).insert(user).values({
+      id: outsiderUserId,
+      name: "Synthetic outsider",
+      email: "outsider@example.test",
+    });
     await getDb(ctx.db)
       .update(runTable)
       .set({ ledgerPartyId: foreign.id, actorUserId: foreignUserId })
       .where(eq(runTable.id, original.id));
-    expect((await call(original.shortcode, "cancel")).isError).toBe(true);
-    expect(
+    const readStatus = async () =>
       (
         await getDb(ctx.db)
           .select()
           .from(runTable)
           .where(eq(runTable.id, original.id))
           .limit(1)
-      )[0],
-    ).toMatchObject({ status: "running" });
+      )[0];
+    // A delegated Pi working on another Run and a login without a member link
+    // cannot stop another member's Run.
+    expect(
+      (
+        await call(original.shortcode, "cancel", {
+          agentId: "pi:synthetic",
+          runId: runEntityId.parse(crypto.randomUUID()),
+        })
+      ).isError,
+    ).toBe(true);
+    expect(
+      (await call(original.shortcode, "cancel", { userId: outsiderUserId }))
+        .isError,
+    ).toBe(true);
+    expect(await readStatus()).toMatchObject({ status: "running" });
+
+    // A sibling direct household member can control the Run (ADR 0044), while
+    // the Run keeps its original member ownership.
+    expect((await call(original.shortcode, "cancel")).isError).not.toBe(true);
+    expect(await readStatus()).toMatchObject({
+      status: "cancelled",
+      failureCode: "user_cancelled",
+      ledgerPartyId: foreign.id,
+      actorUserId: foreignUserId,
+    });
   });
 });
 

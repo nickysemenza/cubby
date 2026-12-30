@@ -796,14 +796,14 @@ export async function startMailDiscovery(
       const runIds = await createDiscoveryPasses(db, {
         ledgerPartyId: target.ledgerPartyId,
         // An inherited `runId` would make `ensureRun` return the caller's Run,
-        // and cross-member starts must run under the mailbox owner's userId.
+        // and cross-member starts must run under the mailbox owner's userId
+        // while keeping the caller's agent, client, device, and channel.
         actor: options.requestedBy
-          ? options.requestedBy.userId === target.userId
-            ? { ...options.requestedBy, runId: null }
-            : buildActorContext(
-                userId.parse(target.userId),
-                options.requestedBy.channel,
-              )
+          ? {
+              ...options.requestedBy,
+              userId: userId.parse(target.userId),
+              runId: null,
+            }
           : buildActorContext(userId.parse(target.userId), "system"),
         trigger: options.requestedBy ? "manual" : "scheduled",
         cause: options.requestedBy ? "member_request" : "scheduled",
@@ -888,13 +888,11 @@ export async function advanceMailBackfill(
   }
   const runIds = await createDiscoveryPasses(db, {
     ledgerPartyId: target.ledgerPartyId,
-    actor:
-      options.requestedBy.userId === target.userId
-        ? { ...options.requestedBy, runId: null }
-        : buildActorContext(
-            userId.parse(target.userId),
-            options.requestedBy.channel,
-          ),
+    actor: {
+      ...options.requestedBy,
+      userId: userId.parse(target.userId),
+      runId: null,
+    },
     trigger: "manual",
     cause: "member_request",
     notes: "Member-requested Gmail backfill step",

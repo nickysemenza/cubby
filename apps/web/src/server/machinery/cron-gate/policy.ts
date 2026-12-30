@@ -19,9 +19,9 @@ export const GATE_BASE_BACKOFF_MS = 60_000;
 /** Doubling stops after this many consecutive limits; `maxBackoffMs` caps first. */
 const MAX_BACKOFF_DOUBLINGS = 12;
 /** Minimum requeue delay for a deferred job (prevents hot loops on epoch-0/past dates). */
-export const DEFERRED_MIN_DELAY_SECONDS = 15;
+const DEFERRED_MIN_DELAY_SECONDS = 15;
 /** Cloudflare Queue maximum per-message delay (12 hours). */
-export const DEFERRED_MAX_DELAY_SECONDS = 43_200;
+const DEFERRED_MAX_DELAY_SECONDS = 43_200;
 
 /** The household quiet-hours end after `ms`, or null outside quiet hours. */
 export function quietHoursEndAt(ms: number): number | null {

@@ -13,6 +13,7 @@ import {
 import { runStepState } from "@cubby/schemas/run-step";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
+import { launchNextControlledMailImport } from "~/domains/purchase-import/server/operations/gmail/controlled-import";
 import {
   lockMailDiscoveryRunAdmission,
   mailDiscoveryLineFront,
@@ -161,8 +162,13 @@ export async function controlWorkflowRun(
     });
     return;
   }
-  await withTransactionDatabase(db, async (tx) => {
+  const wasRunning = await withTransactionDatabase(db, async (tx) => {
     const database = getDb(tx);
+    const [locked] = await database
+      .select({ status: runTable.status })
+      .from(runTable)
+      .where(eq(runTable.id, row.id))
+      .for("update");
     const [cancelled] = await database
       .update(runTable)
       .set({
@@ -209,11 +215,21 @@ export async function controlWorkflowRun(
           eq(runStep.state, runStepState.enum.running),
         ),
       );
+    return locked?.status === "running";
   });
   await recordRunProgress(db, row.id, "cancelled", MEMBER_CANCELLED_AI_WORK, {
     attempt: row.attempt,
     sequence: Number.MAX_SAFE_INTEGER,
   });
+  if (wasRunning && purpose === "mail_discovery" && row.ledgerPartyId) {
+    const discoveryInput = mailboxDiscoveryInput.safeParse(row.input).data;
+    if (discoveryInput) {
+      await launchNextControlledMailImport(db, {
+        ledgerPartyId: row.ledgerPartyId,
+        mailboxId: discoveryInput.mailboxId,
+      });
+    }
+  }
 }
 
 /**

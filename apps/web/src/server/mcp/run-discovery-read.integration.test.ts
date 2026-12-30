@@ -21,8 +21,9 @@ import { callMcpTool } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 // Failure modes: an owned Workflow Run incorrectly needs a coordinator session;
-// frozen scope disappears; foreign members read mailbox evidence; a readiness
-// read wakes or changes work.
+// frozen scope disappears; another member sees private mailbox evidence or
+// transcripts; delegated agents or non-members read another member's Run; a
+// readiness read wakes or changes work.
 // Missing historical query/policy fields must not prevent status reads or imply
 // a known full-mailbox, classification-only execution scope.
 describe("member discovery readiness through MCP", () => {
@@ -93,7 +94,7 @@ describe("member discovery readiness through MCP", () => {
     },
   );
 
-  it("reads frozen scope and checkpoints without execution and refuses foreign members", async () => {
+  it("reads frozen scope and checkpoints without execution, withholds mail evidence from sibling members, and refuses delegated Pi and non-members", async () => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic discovery owner",
       kind: "member",
@@ -263,12 +264,59 @@ describe("member discovery readiness through MCP", () => {
     const foreignContext = requireActor(
       createTestRequestContext(ctx.db, { auth: { userId: foreignUserId } }),
     );
+    // Sibling direct household member sees ordinary Run metadata with
+    // `mailDiscovery: null` (ADR 0044), while transcript stays owner-only.
+    const siblingSnapshot = await read(
+      "work_snapshot",
+      discovery.shortcode,
+      foreignContext,
+    );
+    expect(siblingSnapshot.isError).not.toBe(true);
+    expect(siblingSnapshot.structuredContent).toMatchObject({
+      runId: discovery.shortcode,
+      status: "running",
+      mailDiscovery: null,
+      mailReclassification: null,
+    });
+    expect(JSON.stringify(siblingSnapshot.structuredContent)).not.toContain(
+      mailboxId,
+    );
     expect(
-      (await read("work_snapshot", discovery.shortcode, foreignContext))
+      (await read("transcript", discovery.shortcode, foreignContext)).isError,
+    ).toBe(true);
+
+    // Delegated Pi and non-member logins are still refused.
+    const delegatedPiContext = {
+      ...foreignContext,
+      actorContext: {
+        ...foreignContext.actorContext,
+        agentId: "pi:synthetic",
+      },
+    };
+    expect(
+      (await read("work_snapshot", discovery.shortcode, delegatedPiContext))
         .isError,
     ).toBe(true);
     expect(
-      (await read("transcript", discovery.shortcode, foreignContext)).isError,
+      (await read("transcript", discovery.shortcode, delegatedPiContext))
+        .isError,
+    ).toBe(true);
+
+    const outsiderUserId = userId.parse("synthetic-outsider-discovery-user");
+    await getDb(ctx.db).insert(user).values({
+      id: outsiderUserId,
+      name: "Synthetic outsider discovery user",
+      email: "outsider-discovery@example.test",
+    });
+    const outsiderContext = requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: outsiderUserId } }),
+    );
+    expect(
+      (await read("work_snapshot", discovery.shortcode, outsiderContext))
+        .isError,
+    ).toBe(true);
+    expect(
+      (await read("transcript", discovery.shortcode, outsiderContext)).isError,
     ).toBe(true);
     expect(await getDb(ctx.db).select().from(run)).toEqual(beforeRuns);
     expect(await getDb(ctx.db).select().from(runOperation)).toEqual(

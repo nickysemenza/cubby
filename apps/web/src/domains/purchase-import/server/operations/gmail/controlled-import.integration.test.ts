@@ -3,6 +3,7 @@
  * Run slot or overtake each other; a request blocks automatic mail; a request
  * parked by an earlier release never starts, or its running Pass waits forever. */
 import {
+  productShortcode,
   runEntityId,
   vendorAccountShortcode,
   vendorShortcode,
@@ -19,11 +20,18 @@ import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { canDispatchRunCoordinator } from "~/domains/run/server/repo/run-control";
+import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
-import { account } from "~/server/db/auth.schema";
+import { account, user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { email, mailboxCursor, orderMail, run } from "~/server/db/schema";
+import {
+  email,
+  mailboxCursor,
+  orderMail,
+  purchase,
+  run,
+} from "~/server/db/schema";
 import {
   captureBackgroundQueue,
   withTestRunExecution,
@@ -32,11 +40,16 @@ import { controlWorkflowRun } from "~/server/workflows/runs/control";
 import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
 
 import type { GmailProvider } from "../../repo/gmail/types";
+import {
+  ImportSourceUnavailable,
+  loadImportScope,
+} from "../../repo/import-scope";
 import { startMailImport } from "../../repo/mail-import-run";
 import {
   setHistoricalMailImport,
   setMailImport,
 } from "../../repo/mail-import-settings";
+import { commitPurchaseImport, preparePurchaseImport } from "../import-orders";
 import { startControlledMailImport } from "./controlled-import";
 import {
   advanceMailDiscoveryPage,
@@ -97,7 +110,7 @@ describe("controlled Mail import queue", () => {
     getDb(ctx.db).select().from(run).where(eq(run.parentRunId, id));
 
   /** A mailbox holding one message per sender, answering each exact sender search. */
-  const gmail = (senders: Record<string, string>) => {
+  const gmail = (senders: Record<string, string>, recipient?: string) => {
     const searched: string[] = [];
     const provider: GmailProvider = {
       getProfile: async () => ({ historyId: "100" }),
@@ -116,6 +129,7 @@ describe("controlled Mail import queue", () => {
           mimeType: "text/plain",
           headers: [
             { name: "From", value: senders[id] ?? "" },
+            ...(recipient ? [{ name: "To", value: recipient }] : []),
             { name: "Subject", value: `Synthetic receipt ${id}` },
           ],
           body: {
@@ -368,6 +382,231 @@ describe("controlled Mail import queue", () => {
       purpose: step.purpose,
     });
     expect(["running", "completed"]).toContain((await readRun(next.id)).status);
+  });
+
+  it("immediately launches the next queued controlled discovery in FIFO order when the running head is cancelled", async () => {
+    await connectMailbox();
+    const shop = await seller("Synthetic Immediate Promotion Shop", [
+      "orders@promote-on-cancel.example.test",
+    ]);
+    const select = { vendorId: code(shop) };
+    const first = await request(select);
+    const second = await request(select);
+    const third = await request(select);
+    expect([first.state, second.state, third.state]).toEqual([
+      "running",
+      "queued",
+      "queued",
+    ]);
+
+    const queue = captureBackgroundQueue();
+    await controlWorkflowRun(
+      ctx.db,
+      ctx.actor,
+      { runPublicId: first.shortcode, action: "cancel" },
+      "mail_discovery",
+    );
+    expect(await readRun(first.id)).toMatchObject({ status: "cancelled" });
+    expect(await readRun(second.id)).toMatchObject({
+      status: "running",
+      failureCode: null,
+    });
+    expect(queue.runStep(second.id)).toMatchObject({
+      runId: second.id,
+      purpose: "mail_discovery",
+    });
+    expect(await readRun(third.id)).toMatchObject({
+      status: "paused",
+      failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+    });
+
+    await controlWorkflowRun(
+      ctx.db,
+      ctx.actor,
+      { runPublicId: second.shortcode, action: "cancel" },
+      "mail_discovery",
+    );
+    expect(await readRun(second.id)).toMatchObject({ status: "cancelled" });
+    expect(await readRun(third.id)).toMatchObject({
+      status: "running",
+      failureCode: null,
+    });
+    expect(queue.runStep(third.id)).toMatchObject({
+      runId: third.id,
+      purpose: "mail_discovery",
+    });
+  });
+
+  it("propagates selected vendorAccountId to child import scope and commits without slot collisions", async () => {
+    const party = await connectMailbox();
+    const [ownerUser] = await getDb(ctx.db)
+      .select({ email: user.email })
+      .from(user)
+      .where(eq(user.id, ctx.actor.userId))
+      .limit(1);
+    if (!ownerUser?.email) throw new Error("Synthetic member email missing");
+    await getDb(ctx.db)
+      .update(user)
+      .set({ emailVerified: true })
+      .where(eq(user.id, ctx.actor.userId));
+
+    const shop = await seller("Synthetic Scoped Account Shop", [
+      "orders@scoped-account.example.test",
+    ]);
+    const selectedAccount = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: shop.id,
+      ledgerPartyId: party.id,
+    });
+    const select = {
+      vendorAccountId: vendorAccountShortcode.parse(selectedAccount.shortcode),
+    };
+    const first = await request(select);
+    const second = await request(select);
+    expect([first.state, second.state]).toEqual(["running", "queued"]);
+
+    const seam = ports(
+      gmail(
+        { "from-scoped-account": "orders@scoped-account.example.test" },
+        ownerUser.email,
+      ).provider,
+    );
+    await finish(first.id, seam);
+
+    const [child] = await childrenOf(first.id);
+    if (!child) throw new Error("Expected child mail_import Run");
+    expect(child).toMatchObject({
+      purpose: "mail_import",
+      vendorId: shop.id,
+      vendorAccountId: null,
+    });
+    const scope = await loadImportScope(ctx.db, child.id, ctx.actor);
+    expect(scope.vendorAccountId).toBe(selectedAccount.id);
+
+    const [mailRow] = await getDb(ctx.db)
+      .select({
+        messageId: email.messageId,
+        checksum: email.checksum,
+        mailboxId: email.mailboxId,
+      })
+      .from(email)
+      .where(eq(email.messageId, "from-scoped-account"));
+    if (!mailRow) throw new Error("Expected retained Email row");
+    const good = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic scoped kettle",
+    });
+    const stableOrderId = "synthetic-scoped-order-1";
+    const attributionPort: DecisionPort = async () => ({
+      answers: {
+        selection: {
+          type: "choice",
+          choice: "c0",
+          confidence: 0.97,
+          probabilities: { c0: 0.97, c1: 0.015, c2: 0.015 },
+        },
+      },
+    });
+    const prepared = await preparePurchaseImport(
+      ctx.db,
+      {
+        _runExecution: {
+          runId: child.id,
+          operationId: "prepare:scoped-account",
+        },
+        orders: [
+          {
+            stableOrderId,
+            itemOperationId: "item:scoped-account",
+            vendorId: code(shop),
+            source: {
+              kind: "mail_message",
+              externalKey: `gmail:${mailRow.mailboxId}:${mailRow.messageId}`,
+              checksum: mailRow.checksum,
+            },
+            evidenceChecksum: mailRow.checksum,
+            extractionRevision: "synthetic-scoped@1",
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: "SCOPED-1001",
+                orderedAt: "2026-09-01",
+                merchant: "Synthetic Scoped Account Shop",
+                currency: "USD",
+                printedGrandTotal: 42,
+                lines: [
+                  {
+                    title: "Synthetic scoped kettle",
+                    amount: 42,
+                    quantity: 1,
+                    lineKind: "principal",
+                  },
+                ],
+                payments: [],
+              },
+            },
+            lineIds: ["scoped-kettle"],
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
+          },
+        ],
+      },
+      ctx.actor,
+      attributionPort,
+    );
+    const imported = await commitPurchaseImport(
+      ctx.db,
+      {
+        _runExecution: {
+          runId: child.id,
+          operationId: "commit:scoped-account",
+        },
+        prepareOperationId: prepared.operationId,
+        defaultTrade: "other",
+        resolutions: [
+          {
+            stableOrderId,
+            stableLineId: "scoped-kettle",
+            resolution: {
+              kind: "existing",
+              productId: productShortcode.parse(good.shortcode),
+            },
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const committedPurchaseId = imported.items[0]?.purchaseId;
+    expect(committedPurchaseId).toBeTruthy();
+    const [committedPurchase] = await getDb(ctx.db)
+      .select({ vendorAccountId: purchase.vendorAccountId })
+      .from(purchase)
+      .where(eq(purchase.shortcode, committedPurchaseId!));
+    expect(committedPurchase?.vendorAccountId).toBe(selectedAccount.id);
+
+    // Ownership is re-verified on the mailbox owner's ledgerPartyId.
+    const otherParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic other member",
+      kind: "member",
+    });
+    const foreignAccount = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: shop.id,
+      ledgerPartyId: otherParty.id,
+    });
+    const parentInput = mailboxDiscoveryInput.parse(first.input);
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        input: {
+          ...parentInput,
+          controlled: {
+            ...parentInput.controlled,
+            vendorAccountId: foreignAccount.id,
+          },
+        },
+      })
+      .where(eq(run.id, first.id));
+    await expect(loadImportScope(ctx.db, child.id, ctx.actor)).rejects.toThrow(
+      ImportSourceUnavailable,
+    );
   });
 
   /** The row an earlier release wrote: one Vendor, and only dates frozen. */
