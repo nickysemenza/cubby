@@ -1,0 +1,54 @@
+{
+  "cases": [
+    {
+      "label": "possible over budget",
+      "certain": 60,
+      "possible": 120,
+      "target": 100,
+      "budget": true,
+      "solid": 0.6,
+      "faded": 1,
+      "over": false
+    },
+    {
+      "label": "rough or planned only",
+      "certain": 0,
+      "possible": 60,
+      "target": 100,
+      "budget": true,
+      "solid": 0,
+      "faded": 0.6,
+      "over": false
+    },
+    {
+      "label": "certainly over budget",
+      "certain": 110,
+      "possible": 125,
+      "target": 100,
+      "budget": true,
+      "solid": 1,
+      "faded": 1,
+      "over": true
+    },
+    {
+      "label": "exact budget",
+      "certain": 100,
+      "possible": 100,
+      "target": 100,
+      "budget": true,
+      "solid": 1,
+      "faded": 1,
+      "over": false
+    },
+    {
+      "label": "past a minimum",
+      "certain": 110,
+      "possible": 110,
+      "target": 100,
+      "budget": false,
+      "solid": 1,
+      "faded": 1,
+      "over": false
+    }
+  ]
+}

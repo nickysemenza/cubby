@@ -168,7 +168,7 @@ struct NutrientTrendChart: View {
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
                 if day.isReviewedIncomplete {
-                    Text("Reviewed as incomplete")
+                    Text(SharedCopy.Nutrition.reviewedIncomplete)
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
@@ -195,15 +195,15 @@ struct NutrientTrendChart: View {
 
     private func legend(_ bars: [Bar]) -> some View {
         WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
-            swatch(trend.nutrient.fill, "Eaten")
+            swatch(trend.nutrient.fill, SharedCopy.Nutrition.eaten)
             if bars.contains(where: \.isProxy) {
-                swatch(trend.nutrient.fill.opacity(0.35), "Estimated from another source")
+                swatch(trend.nutrient.fill.opacity(0.35), SharedCopy.Nutrition.otherSource)
             }
             if bars.contains(where: { !$0.isProxy && $0.possible > $0.certain }) {
-                swatch(trend.nutrient.fill.opacity(0.5), "Upper end of a range")
+                swatch(trend.nutrient.fill.opacity(0.5), SharedCopy.Nutrition.upperRange)
             }
             if bars.contains(where: { $0.planned > $0.possible && $0.day.hasPlanned }) {
-                swatch(trend.nutrient.fill.opacity(0.2), "Planned")
+                swatch(trend.nutrient.fill.opacity(0.2), SharedCopy.Nutrition.planned)
             }
             if let goal = trend.goal {
                 let target = MeasuredText.label(
@@ -211,7 +211,7 @@ struct NutrientTrendChart: View {
                 swatch(CubbyTokens.positive, "Goal \(target)")
             }
             if bars.contains(where: { $0.isUnknown || $0.isPartial }) {
-                swatch(CubbyTokens.warning, "Some values missing")
+                swatch(CubbyTokens.warning, SharedCopy.Nutrition.someValuesMissing)
             }
         }
     }

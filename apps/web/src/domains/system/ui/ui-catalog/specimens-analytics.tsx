@@ -1,4 +1,6 @@
 import type { CalendarDayTotals } from "@cubby/schemas/calendar";
+import type { DiaryWeekOut } from "@cubby/schemas/diary";
+import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
 import type {
   PlotBucket,
   PlotQueryOutput,
@@ -13,13 +15,18 @@ import {
   SuggestedSpendNote,
 } from "~/domains/expense/ui/suggested-spend";
 import { SparkTrend } from "~/domains/finance/ui/spending-sparks";
+import { DiaryNutrientWeek } from "~/domains/meal/ui/diary-nutrient-week";
 import {
   AnalyticsRangeControls,
   AnalyticsToolbar,
 } from "~/domains/plot/ui/analytics-chrome";
 import { CalculationDisclosure } from "~/domains/plot/ui/calculation-disclosure";
 import { CohortBars, CohortSpark } from "~/domains/plot/ui/month-cohorts";
-import { ReportChart, ReportList } from "~/domains/plot/ui/outings/report-kit";
+import {
+  countStat,
+  ReportChart,
+  ReportList,
+} from "~/domains/plot/ui/outings/report-kit";
 import { PlotCanvas } from "~/domains/plot/ui/plot-canvas";
 import { buildExploreSearch } from "~/domains/plot/ui/plot-format";
 import {
@@ -32,6 +39,7 @@ import {
   type ScheduleRow,
 } from "~/domains/schedule/ui/schedule-grid";
 import { toggleInSet } from "~/lib/toggle-in-set";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Button } from "~/ui/primitives/button";
 
 import { useFixture } from "./sandbox-context";
@@ -209,6 +217,15 @@ function ReportKitSpecimen() {
   }));
   return (
     <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+      <KeyNumbers
+        layout="strip"
+        label="Sample outing totals"
+        className="lg:col-span-2"
+        items={[
+          countStat("Show sets", 12, "Across 3 outings"),
+          countStat("Festivals", 2, "Counted once each"),
+        ]}
+      />
       <ReportChart
         title="Outings by kind"
         rows={chartRows}
@@ -464,11 +481,76 @@ function ScheduleGridSpecimen() {
   );
 }
 
+function NutrientWeekSpecimen() {
+  const [selected, setSelected] = useState("2026-06-17");
+  const noNutrients = {
+    kcal: null,
+    protein: null,
+    carbs: null,
+    fat: null,
+    fiber: null,
+  };
+  const readings = [
+    null,
+    58,
+    { lower: 65, upper: 82, partial: false },
+    48,
+    null,
+    null,
+    null,
+  ];
+  const week: DiaryWeekOut = {
+    ledgerPartyId: ledgerPartyShortcode.parse("LPY-2D9F"),
+    from: "2026-06-15",
+    to: "2026-06-21",
+    today: "2026-06-19",
+    asOf: new Date("2026-06-19T16:00:00Z"),
+    nextTransitionAt: null,
+    days: readings.map((protein, index) => {
+      const eaten = index > 0 && index < 5 ? 1 : 0;
+      const planned = index === 2 || index === 5 ? 1 : 0;
+      return {
+        date: `2026-06-${15 + index}`,
+        status: eaten
+          ? planned
+            ? "partial"
+            : "logged"
+          : planned
+            ? "planned"
+            : "empty",
+        entries: eaten + planned,
+        eaten,
+        planned,
+        skipped: 0,
+        hasEstimates: false,
+        projectedHasEstimates: false,
+        nutrition: { ...noNutrients, protein },
+        projectedNutrition: {
+          ...noNutrients,
+          protein: planned ? 100 : protein,
+        },
+        mealTypes: [],
+        review: null,
+        targets: { kcal: 2200, protein: 85, carbs: null, fat: null },
+      };
+    }),
+  };
+  return (
+    <Demo label={`Selected day · ${selected}`} stack>
+      <DiaryNutrientWeek
+        weeks={[{ name: "Sample diner", week }]}
+        onSelect={setSelected}
+      />
+    </Demo>
+  );
+}
+
 export const analyticsSpecimens = {
   "analytics-chrome": AnalyticsChromeSpecimen,
   "suggested-spend": SuggestedSpendSpecimen,
   "spend-sparks": SpendSparksSpecimen,
   "report-kit": ReportKitSpecimen,
+  "nutrient-week": NutrientWeekSpecimen,
   "plot-canvas": PlotCanvasSpecimen,
   "calendar-range-bar": CalendarRangeBarSpecimen,
   "schedule-grid": ScheduleGridSpecimen,

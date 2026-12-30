@@ -16,6 +16,7 @@ import {
 } from "./meal-contributions";
 import {
   amountRange,
+  DIARY_MACRO_FILL,
   headroomText,
   MEAL_MEASURE_ICONS,
   MEAL_MEASURES,
@@ -24,16 +25,9 @@ import {
   type GoalAssessment,
   type MealMeasure,
 } from "./meal-measurement";
+import { nutritionProgress } from "./nutrition-progress";
 
 const MACROS = ["kcal", "protein", "carbs", "fat", "fiber"] as const;
-
-const FILLS: Record<DiaryMacroKey, string> = {
-  kcal: "bg-primary",
-  protein: "bg-category-1",
-  carbs: "bg-category-2",
-  fat: "bg-category-3",
-  fiber: "bg-category-4",
-};
 
 /** A goal's standing when the headroom beside it leaves it open; unknown goals share one note. */
 const goalText = (goal: GoalAssessment | null) =>
@@ -90,37 +84,37 @@ function BudgetProgress({
 }) {
   const target = row.target;
   if (target == null || target <= 0) return null;
-  const progress = (value: number | null | undefined) =>
-    Math.min(100, Math.max(0, ((value ?? 0) / target) * 100));
+  const certain = row.actualEvidence.supportedLower ?? 0;
+  const observed = hasPlans ? row.projected : row.actual;
+  const possible = hasKnownEstimate(observed)
+    ? (observed.upper ?? observed.lower)
+    : certain;
+  const { solid, faded, over } = nutritionProgress(
+    certain,
+    possible,
+    target,
+    row.key !== "protein" && row.key !== "fiber",
+  );
   return (
     <div
       aria-hidden="true"
-      className="relative my-1 h-1 overflow-hidden rounded-full bg-well"
+      className="relative my-1 h-1.5 overflow-hidden rounded-full bg-border"
     >
-      {hasPlans && hasKnownEstimate(row.projected) ? (
+      {faded > solid ? (
         <div
-          className={cn("absolute inset-y-0 left-0 opacity-25", FILLS[row.key])}
-          style={{
-            width:
-              progress(
-                row.projectedEvidence.fullySupported
-                  ? (row.projected.upper ?? row.projected.lower)
-                  : row.projectedEvidence.supportedLower,
-              ) + "%",
-          }}
-        />
-      ) : null}
-      {row.actualEvidence.fullySupported &&
-      hasKnownEstimate(row.actual) &&
-      row.actual.upper != null ? (
-        <div
-          className={cn("absolute inset-y-0 left-0 opacity-50", FILLS[row.key])}
-          style={{ width: progress(row.actual.upper) + "%" }}
+          className={cn(
+            "absolute inset-y-0 left-0 rounded-full opacity-[0.32]",
+            DIARY_MACRO_FILL[row.key],
+          )}
+          style={{ width: `${faded * 100}%` }}
         />
       ) : null}
       <div
-        className={cn("absolute inset-y-0 left-0", FILLS[row.key])}
-        style={{ width: progress(row.actualEvidence.supportedLower) + "%" }}
+        className={cn(
+          "absolute inset-y-0 left-0 rounded-full",
+          over ? "bg-urgency-surface" : DIARY_MACRO_FILL[row.key],
+        )}
+        style={{ width: `${solid * 100}%` }}
       />
     </div>
   );

@@ -1,3 +1,4 @@
+import type { DiaryMacroKey } from "@cubby/schemas/diary";
 import type { MealPreparationYieldBasis } from "@cubby/schemas/meal";
 import {
   hasKnownEstimate,
@@ -15,6 +16,14 @@ import { FatIcon } from "~/ui/icons/fat.gen";
 import { FiberIcon } from "~/ui/icons/fiber.gen";
 import { MoneyIcon } from "~/ui/icons/money.gen";
 import { ProteinIcon } from "~/ui/icons/protein.gen";
+
+export const DIARY_MACRO_FILL: Record<DiaryMacroKey, string> = {
+  kcal: "bg-primary",
+  protein: "bg-category-1",
+  carbs: "bg-category-2",
+  fat: "bg-category-3",
+  fiber: "bg-category-4",
+};
 
 export function hasMissingAlternatives(estimate: MeasureEstimate): boolean {
   const coverage = estimateCoverage(estimate);

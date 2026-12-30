@@ -103,7 +103,8 @@ struct DiaryBudgetStrip: View {
             if let goal = DiaryNutrient.calories.goal(in: progress.target) {
                 NutrientProgressBar(
                     consumed: progress.consumed.calories, shown: shown.calories, goal: goal,
-                    fill: DiaryNutrient.calories.fill)
+                    fill: DiaryNutrient.calories.fill,
+                    certainLower: progress.certainConsumed[.calories, default: 0])
             }
         } else {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
@@ -259,7 +260,8 @@ struct DiaryBudgetStrip: View {
             if let goal = DiaryNutrient.calories.goal(in: item.target) {
                 NutrientProgressBar(
                     consumed: item.consumed.calories, shown: item.projected.calories, goal: goal,
-                    fill: DiaryNutrient.calories.fill)
+                    fill: DiaryNutrient.calories.fill,
+                    certainLower: item.certainConsumed[.calories, default: 0])
             }
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 Text(
@@ -351,7 +353,8 @@ private struct DiaryMacroTiles: View {
             if let goal, let target {
                 NutrientProgressBar(
                     consumed: progress.consumed[nutrient], shown: shown[nutrient], goal: goal,
-                    fill: nutrient.fill)
+                    fill: nutrient.fill,
+                    certainLower: progress.certainConsumed[nutrient, default: 0])
                 Text("of \(MeasuredText.label(target, style: nutrient.style))")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -367,6 +370,22 @@ private struct DiaryMacroTiles: View {
     }
 }
 
+nonisolated struct NutrientProgressPresentation {
+    let solid: Double
+    let faded: Double
+    let over: Bool
+
+    init(certain: Double, possible: Double, goal: NutrientGoal) {
+        let target = goal.target
+        func fraction(_ value: Double) -> Double {
+            target > 0 ? min(max(value / target, 0), 1) : 0
+        }
+        solid = fraction(certain)
+        faded = fraction(max(certain, possible))
+        over = target > 0 && GoalProgress(intake: MeasuredAmount(known: certain), goal: goal).isOver
+    }
+}
+
 /// Solid fill for what is certainly eaten, and a muted extension for what is planned or what the
 /// upper end of the range could add.
 struct NutrientProgressBar: View {
@@ -374,32 +393,50 @@ struct NutrientProgressBar: View {
     let shown: MeasuredAmount
     let goal: NutrientGoal
     let fill: Color
-
-    private func fraction(_ value: Double?) -> Double {
-        guard let value, goal.target > 0 else { return 0 }
-        return min(max(value / goal.target, 0), 1)
-    }
+    var certainLower: Double?
 
     var body: some View {
-        let certain = fraction(consumed.total?.lower)
-        let possible = fraction(shown.total?.upper)
-        let isOver = GoalProgress(intake: shown, goal: goal).isOver
+        let progress = NutrientProgressPresentation(
+            certain: certainLower ?? consumed.factualTotal?.lower ?? 0,
+            possible: shown.total?.upper ?? 0, goal: goal)
         Capsule()
             .fill(CubbyTokens.hairline)
             .overlay {
                 GeometryReader { proxy in
-                    if possible > certain {
+                    if progress.faded > progress.solid {
                         Capsule()
                             .fill(fill.opacity(0.32))
-                            .frame(width: proxy.size.width * possible)
+                            .frame(width: proxy.size.width * progress.faded)
                     }
                     Capsule()
-                        .fill(isOver ? CubbyTokens.urgency : fill)
-                        .frame(width: proxy.size.width * certain)
+                        .fill(progress.over ? CubbyTokens.urgency : fill)
+                        .frame(width: proxy.size.width * progress.solid)
                 }
             }
             .frame(height: 6)
             .accessibilityHidden(true)
+    }
+}
+
+package struct DiaryBudgetEvidenceSpecimen: View {
+    package init() {}
+
+    package var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text("Eaten 60–80 kcal · With planned 95 kcal")
+                NutrientProgressBar(
+                    consumed: MeasuredAmount(MeasuredBounds(lower: 60, upper: 80)),
+                    shown: MeasuredAmount(known: 95), goal: .budget(100), fill: DiaryNutrient.calories.fill)
+            }
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text("Eaten 110–125 kcal · Budget 100 kcal")
+                let eaten = MeasuredAmount(MeasuredBounds(lower: 110, upper: 125))
+                NutrientProgressBar(
+                    consumed: eaten, shown: eaten, goal: .budget(100), fill: DiaryNutrient.calories.fill)
+            }
+        }
+        .font(.cubbyData)
     }
 }
 

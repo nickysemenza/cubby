@@ -346,6 +346,7 @@ struct NutritionDayProgress: Sendable {
     let loggedCount: Int
     let assumedCount: Int
     let plannedCount: Int
+    var certainConsumed: [DiaryNutrient: Double] = [:]
 
     var hasPlannedItems: Bool { plannedCount > 0 }
 
@@ -374,6 +375,7 @@ struct NutritionDayProgress: Sendable {
         var loggedCount = 0
         var assumedCount = 0
         var plannedCount = 0
+        var certainConsumed: [DiaryNutrient: Double] = [:]
 
         for food in person.foods {
             switch food.diaryState {
@@ -385,6 +387,14 @@ struct NutritionDayProgress: Sendable {
                 plannedCount += 1
             case .skipped:
                 break
+            }
+            guard food.diaryState == .logged || food.diaryState == .assumed,
+                !food.isEstimate, let totals = food.totals, totals.stale != true
+            else { continue }
+            for nutrient in DiaryNutrient.allCases {
+                if let lower = nutrient.amount(in: totals).factualTotal?.lower {
+                    certainConsumed[nutrient, default: 0] += lower
+                }
             }
         }
 
@@ -402,7 +412,8 @@ struct NutritionDayProgress: Sendable {
         return NutritionDayProgress(
             personID: personID, personName: personName,
             consumed: consumed, projected: projected,
-            target: target, loggedCount: loggedCount, assumedCount: assumedCount, plannedCount: plannedCount)
+            target: target, loggedCount: loggedCount, assumedCount: assumedCount, plannedCount: plannedCount,
+            certainConsumed: certainConsumed)
     }
 }
 
