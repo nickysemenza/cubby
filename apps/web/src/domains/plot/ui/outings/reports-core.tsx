@@ -22,12 +22,10 @@ import {
   type ActivityDay,
 } from "~/ui/data-ink/activity-calendar-card";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 
 import { DumbbellChart } from "./dumbbell-chart";
-import {
-  HowCalculatedDisclosure,
-  OutingStatStrip,
-} from "./how-calculated-disclosure";
+import { HowCalculatedDisclosure } from "./how-calculated-disclosure";
 import { MatrixHeatmapChart } from "./matrix-heatmap-chart";
 import {
   countStat,
@@ -147,7 +145,9 @@ export function YearInMusicView({
 
   return (
     <div className="space-y-4">
-      <OutingStatStrip
+      <KeyNumbers
+        layout="strip"
+        label="Live music totals"
         items={[
           countStat("Shows", summary.showsCount),
           countStat("Festivals", summary.festivalsCount, "Counted once each"),
@@ -335,7 +335,9 @@ export function FestivalRecapView({
         </div>
       </div>
 
-      <OutingStatStrip
+      <KeyNumbers
+        layout="strip"
+        label="Festival attendance totals"
         items={[
           countStat(
             "Sets recorded",
@@ -551,13 +553,15 @@ export function ArtistHistoryView({
         ))}
       </div>
 
-      <OutingStatStrip
+      <KeyNumbers
+        layout="strip"
+        label="Performance counts"
         items={[
           countStat("Total sets", summary.totalSets),
           {
             label: "Solo / Joint",
             value: `${formatCount(summary.soloSets)} / ${formatCount(summary.jointBillSets)}`,
-            detail: "1 set per joint bill",
+            context: "1 set per joint bill",
           },
           {
             label: "Live / DJ / Comedy",
@@ -716,7 +720,9 @@ export function OurTasteView({
 
   return (
     <div className="space-y-4">
-      <OutingStatStrip
+      <KeyNumbers
+        layout="strip"
+        label="Shared attendance totals"
         items={[
           countStat("Shared sets", overlap.sharedSetsCount),
           countStat(
@@ -890,7 +896,9 @@ export function WorthItView({
 
   return (
     <div className="space-y-4">
-      <OutingStatStrip
+      <KeyNumbers
+        layout="strip"
+        label="Ticket costs"
         items={[
           countStat(
             "Priced & rated",
@@ -1021,7 +1029,9 @@ export function PlacesView({
   const { summary } = report;
   return (
     <div className="space-y-4">
-      <OutingStatStrip
+      <KeyNumbers
+        layout="strip"
+        label="Venue visit totals"
         items={[
           countStat("Total visits", summary.totalVisits),
           countStat(

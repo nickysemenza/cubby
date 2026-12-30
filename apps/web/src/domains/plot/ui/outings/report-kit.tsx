@@ -29,8 +29,8 @@ export const formatMonth = (value: string) =>
 export const countStat = (
   label: string,
   count: number,
-  detail?: ReactNode,
-) => ({ label, value: formatCount(count), detail });
+  context?: ReactNode,
+) => ({ label, value: formatCount(count), context });
 
 /** Palette slot (0-based) as a legend color. */
 export const paletteColor = (tokens: ChartTokens, slot: number) =>
