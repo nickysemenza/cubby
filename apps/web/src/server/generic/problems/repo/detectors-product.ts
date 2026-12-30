@@ -43,6 +43,7 @@ import { isUnknownBrandName } from "~/lib/brand-name-utils";
 import { householdLocalDate } from "~/lib/household-date";
 import { toolTimelineConflict, UNKNOWN_OWNERSHIP } from "~/lib/tool-timeline";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
+import { unitKindOrNull } from "~/lib/wasm";
 import type { Database } from "~/server/db";
 import {
   productBrandNameSql,
@@ -525,9 +526,9 @@ export const findLinkedProductIds = async (
  *   - `>= 2x` between the cheapest and dearest unit cost
  *   - `>= 0.75` distinct-price fraction, which is what separates weight-sold
  *     goods from packaged ones whose price drifted (see the schema doc)
- * Products that already carry a unit mapping or a Price for a measured amount
- * are excluded: either IS the fix, so keeping them would make the section
- * permanently red.
+ * Products that already carry a unit mapping or a by-weight Price are
+ * excluded: either IS the fix, so keeping them would make the section
+ * permanently red. A by-volume Price is not: it cannot price a weight alone.
  */
 export const findWeightSoldProducts = async (
   db: Database,
@@ -541,6 +542,7 @@ export const findWeightSoldProducts = async (
     lowUnitCost: number;
     highUnitCost: number;
     ingredientId: string | null;
+    priceUnits: string[];
   }>(sql`
     WITH priced_lines AS (
       SELECT
@@ -578,7 +580,11 @@ export const findWeightSoldProducts = async (
       round(s.distinct_count::numeric / s.line_count, 2)::float8 AS "distinctPriceFraction",
       s.low_unit_cost::float8 AS "lowUnitCost",
       s.high_unit_cost::float8 AS "highUnitCost",
-      i."shortcode" AS "ingredientId"
+      i."shortcode" AS "ingredientId",
+      ARRAY(
+        SELECT DISTINCT pr."amountUnit" FROM ${price} pr
+        WHERE pr."productId" = p.id AND ${notDeleted("pr")}
+      ) AS "priceUnits"
     FROM spread s
     INNER JOIN ${product} p ON p.id = s.product_id AND ${notDeleted("p")}
     LEFT JOIN ${ingredient} i
@@ -591,16 +597,13 @@ export const findWeightSoldProducts = async (
         SELECT 1 FROM ${productUnitMappings} m
         WHERE m."productId" = p.id AND ${notDeleted("m")}
       )
-      AND NOT EXISTS (
-        SELECT 1 FROM ${price} pr
-        WHERE pr."productId" = p.id
-          AND pr."amountUnit" <> 'each'
-          AND ${notDeleted("pr")}
-      )
     ORDER BY s.line_count DESC, p."name" ASC
   `);
 
-  return res.rows.map((row) => ({
+  const unfixed = res.rows.filter(
+    (row) => !row.priceUnits.some((unit) => unitKindOrNull(unit) === "weight"),
+  );
+  return unfixed.map((row) => ({
     id: parseShortcodeFor("product", row.id),
     name: row.name,
     brandName: row.brandName,

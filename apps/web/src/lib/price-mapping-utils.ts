@@ -25,7 +25,7 @@ export const isMoneyMapping = (mapping: {
   b: Pick<Amount, "unit">;
 }): boolean => isMoneyUnit(mapping.a.unit) || isMoneyUnit(mapping.b.unit);
 
-type MappingPair = Pick<UnitMapping, "a" | "b"> & { id?: string };
+type MappingPair = Pick<UnitMapping, "a" | "b" | "source"> & { id?: string };
 
 const sameAmount = (left: Amount, right: Amount): boolean =>
   left.value === right.value && left.unit === right.unit;
@@ -33,7 +33,8 @@ const sameAmount = (left: Amount, right: Amount): boolean =>
 /**
  * Indexes of the money mappings a write would add or change. Updates send the
  * whole set, and a restored or merged product can still hold an old money row,
- * so an untouched one passes or no other conversion could be edited.
+ * so an untouched one passes or no other conversion could be edited. `source`
+ * counts as a change: a label-nutrition source stops the row from pricing.
  */
 export const addedMoneyMappings = (
   next: readonly MappingPair[],
@@ -45,6 +46,7 @@ export const addedMoneyMappings = (
       (row) =>
         row.id !== undefined &&
         row.id === mapping.id &&
+        row.source === mapping.source &&
         sameAmount(row.a, mapping.a) &&
         sameAmount(row.b, mapping.b),
     )

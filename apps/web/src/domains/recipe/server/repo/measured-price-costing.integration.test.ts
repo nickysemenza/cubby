@@ -296,6 +296,9 @@ describe("measured (by-weight / non-each) prices across recipe costing and inven
       saveMappings([{ ...stored, b: { value: 5, unit: "dollar" } }]),
     ).rejects.toThrow(refusal);
     await expect(
+      saveMappings([{ ...stored, source: "label nutrition" }]),
+    ).rejects.toThrow(refusal);
+    await expect(
       saveMappings([stored, { ...legacy, source: null }]),
     ).rejects.toThrow(refusal);
     const rec = await createRecipeFixture(

@@ -122,6 +122,7 @@ export async function syncProductUnitMappings(
       id: row.id,
       a: { value: row.aValue, unit: row.aUnit },
       b: { value: row.bValue, unit: row.bUnit },
+      source: row.source,
     })),
   );
 

@@ -132,8 +132,7 @@ export const derivedProblemQueries = [
         { label: "Keep a 2x or wider spread in unit cost" },
         { label: "Keep those whose prices rarely repeat" },
         {
-          label:
-            "Exclude products with a unit mapping or a Price for a measured amount",
+          label: "Exclude products with a unit mapping or a by-weight Price",
         },
       ],
     },
