@@ -71,7 +71,13 @@ const backgroundWorkerName = "cubby-background";
 // background/MCP Worker (`cubby-background`), both built from the same bundle.
 const sharedWorkerRuntime = {
   compatibilityDate: "2026-09-19",
-  compatibilityFlags: ["nodejs_compat", "enable_request_signal"],
+  compatibilityFlags: [
+    "nodejs_compat",
+    "enable_request_signal",
+    // Compiles a module when it is first imported. The older registry compiled
+    // every uploaded module at startup and kept their source in the heap.
+    "new_module_registry",
+  ],
   entrypoint: "src/server/worker/cf-server.ts",
   // The custom domain on `cubby` is the only production origin.
   workersDev: false,
