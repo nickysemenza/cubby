@@ -239,7 +239,14 @@ function renderDesktopCell<TItem extends RowData>(
         ? { ...restingCell, floatingRail: railHost }
         : restingCell
     : restingCell;
-  const rendered = flexRender(cell.column.columnDef.cell, cell.getContext());
+  const loaded = cell.getContext().table.options.meta?.loadedColumns;
+  const pending =
+    loaded !== undefined &&
+    !loaded.has(cell.column.id) &&
+    !["identity", "image", "selection"].includes(column.entityColumnRole ?? "");
+  const rendered = pending
+    ? null
+    : flexRender(cell.column.columnDef.cell, cell.getContext());
   const cellKey = tableCellKey(cell.row.id, cell.column.id);
   const activateCellFromPointer = (
     event: PointerEvent<HTMLTableCellElement>,
@@ -249,7 +256,15 @@ function renderDesktopCell<TItem extends RowData>(
     if (!railPopupOpen(event.currentTarget)) activity.activateCell(cellKey);
   };
   let body: ReactNode;
-  if (column.isStructuralColumn) {
+  if (pending) {
+    body = column.isStructuralColumn ? null : (
+      <span
+        aria-busy="true"
+        className="block h-2 w-2/3 rounded-xs bg-muted"
+        data-cell-pending=""
+      />
+    );
+  } else if (column.isStructuralColumn) {
     // Selection and action controls carry no field value, explanation or
     // proposals; avoid `truncate` so wide hover quick actions never clip.
     body = <span className="relative block">{rendered}</span>;

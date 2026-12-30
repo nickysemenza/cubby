@@ -56,6 +56,8 @@ export function useRowContextMenu<TItem extends RowData>(
   const onContextMenu = (event: MouseEvent<HTMLElement>) => {
     if (event.defaultPrevented || !items || coarse || keepsNativeMenu(event))
       return;
+    // The row's actions read fields that are still loading.
+    if (table.options.meta?.loadedColumns) return;
     if (!(event.target instanceof Element)) return;
     const owner = event.currentTarget.querySelector("table");
     if (!owner || event.target.closest("table") !== owner) return;

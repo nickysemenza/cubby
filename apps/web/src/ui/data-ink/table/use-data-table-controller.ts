@@ -212,7 +212,8 @@ export function useDataTableController<TItem extends RowData>({
     table,
     tableContainerRef,
     fitScope,
-    hydrated,
+    // Rows on their way in or out would fit the columns to the wrong values.
+    hydrated && !isTransitioning,
   );
   // Automatic omissions are presentation only: do not feed them to the list
   // query. Include hidden columns here so they can return as the pane widens.

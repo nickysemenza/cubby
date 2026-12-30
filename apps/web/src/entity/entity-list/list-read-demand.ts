@@ -26,7 +26,48 @@ export type ListReadProjection = {
   nesting?: "flat";
   /** Opt-in server-side group folding for the web Products list table. */
   foldGroups?: true;
+  /** What a table reads first, while the whole projection loads. */
+  lead?: ListReadLead;
 };
+
+export type ListReadLead = {
+  /** The fields of each column it draws; the other columns wait. */
+  columns: Readonly<Record<string, readonly string[]>>;
+  /** Fields the rows need whichever columns show. */
+  fields?: readonly string[];
+};
+
+/**
+ * The first page of a list with only its lead columns. It asks for the same
+ * rows in the same order as `input`, and for nothing that spans the whole list.
+ */
+export function leadListInput<Input extends { fields?: string[] }>(
+  queryClient: QueryClient,
+  entity: Entity,
+  { columns, fields = [] }: ListReadLead,
+  input: Input,
+  visibility: Readonly<Record<string, boolean>>,
+) {
+  return {
+    ...input,
+    fields: [
+      ...new Set([
+        "id",
+        entityMetadata(queryClient, entity).summary.titleField,
+        "displayCover",
+        "machinery",
+        ...fields,
+        ...Object.entries(columns).flatMap(([column, reads]) =>
+          visibility[column] === false ? [] : reads,
+        ),
+      ]),
+    ].sort(),
+    includeCount: false,
+    includeTotals: false,
+    includeSummaries: false,
+    includeActions: false,
+  };
+}
 
 /** Shared by the eager loader and mounted roster; visibility never changes membership. */
 export const declaredListReadProjection: ListReadProjection = (
@@ -45,12 +86,14 @@ export function specialistListReadProjection({
   always = [],
   nesting,
   foldGroups,
+  lead,
   whenShown = {},
   whenRevealed = {},
 }: {
   always?: readonly string[];
   nesting?: "flat";
   foldGroups?: true;
+  lead?: ListReadLead;
   /** Composed columns shown by default; declared columns use display.readFields. */
   whenShown?: Readonly<Record<string, readonly string[]>>;
   whenRevealed?: Readonly<Record<string, readonly string[]>>;
@@ -76,5 +119,6 @@ export function specialistListReadProjection({
   };
   projection.nesting = nesting;
   projection.foldGroups = foldGroups;
+  projection.lead = lead;
   return projection;
 }

@@ -60,6 +60,8 @@ export type ListQueryOptionsFn<
   resultMembership?: ListResultMembership;
   includeCount?: boolean;
   includeTotals?: boolean;
+  includeSummaries?: boolean;
+  includeActions?: boolean;
   fields?: string[];
 }) => ListQueryPlan<TData, TPage>;
 

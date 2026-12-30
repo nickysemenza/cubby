@@ -47,6 +47,7 @@ import {
   listTreeBatches,
 } from "~/entity/entity-list/list-nesting";
 import {
+  leadListInput,
   listReadNeedsCount,
   listReadVisibility,
   type ListReadProjection,
@@ -848,6 +849,25 @@ export function useEntityList<
         : queryOptions,
     [queryOptions, requestedFields, selectedQueryOptions],
   );
+  const lead = readProjection?.lead;
+  const leadQueryOptions = useMemo(():
+    | ListQueryOptionsFn<TFilters, TRow>
+    | undefined => {
+    if (!lead || !requestedFields || !selectedQueryOptions || summaryOnly)
+      return undefined;
+    return (params) =>
+      selectedQueryOptions(
+        leadListInput(queryClient, entity, lead, params, listVisibility),
+      );
+  }, [
+    entity,
+    lead,
+    listVisibility,
+    queryClient,
+    requestedFields,
+    selectedQueryOptions,
+    summaryOnly,
+  ]);
   const [resultMembership, setResultMembership] =
     useState<ListResultMembership>("known");
   const primarySearchKey = metadata.summary.primarySearch?.key;
@@ -859,6 +879,7 @@ export function useEntityList<
   const effectiveFoldGroups = foldsGroups(foldGroups, groupBy);
   const infiniteResult = useInfiniteTableList<TFilters, TRow>({
     queryOptions: pageQueryOptions,
+    leadQueryOptions: groupBy?.length ? undefined : leadQueryOptions,
     buildFilters: effectiveBuildFilters,
     tableState,
     groupBy,
@@ -876,6 +897,7 @@ export function useEntityList<
 
   const {
     data,
+    rowsPhase,
     totalCount,
     sums,
     groups,
@@ -1317,7 +1339,8 @@ export function useEntityList<
   const availableRowIds = useMemo(
     () =>
       collectAvailableRowIds({
-        tableData,
+        // A new query clears the selection, though its old rows stay visible.
+        tableData: rowsPhase === "previous" ? [] : tableData,
         getRowId,
         getSubRows,
         rowActionsGuard,
@@ -1334,6 +1357,7 @@ export function useEntityList<
       getRowId,
       getSubRows,
       rowActionsGuard,
+      rowsPhase,
       tableData,
       treeChildren.loadedIdsByLeader,
       matchingSelection,
@@ -1395,8 +1419,19 @@ export function useEntityList<
     () => (autoHiddenKey ? autoHiddenKey.split("\0") : undefined),
     [autoHiddenKey],
   );
+  const loadedColumns = useMemo(
+    () =>
+      new Set([
+        metadata.summary.titleField,
+        ...Object.keys(lead?.columns ?? {}),
+      ]),
+    [lead, metadata.summary.titleField],
+  );
   const table = useTableConfig({
-    valueChangeScope: selectionScope,
+    // Columns that fill in after the lead read are not changed values.
+    valueChangeScope:
+      rowsPhase === "current" ? selectionScope : `${rowsPhase} rows`,
+    loadedColumns: rowsPhase === "lead" ? loadedColumns : undefined,
     data: tableData,
     columns: allColumns,
     tableState,

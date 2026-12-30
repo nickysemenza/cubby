@@ -213,6 +213,11 @@ export interface CubbyTableMeta {
   rowContentVersion?: unknown;
   /** Semantic server scope, including filters not represented by table controls. */
   valueChangeScope?: string;
+  /**
+   * Set while rows hold only some of their columns: the ones that can be drawn.
+   * The other cells draw a placeholder, and row commands wait.
+   */
+  loadedColumns?: ReadonlySet<string>;
   /** Code-defined layout a "Customized" badge and "Restore default" compare against. */
   defaultLayout?: CubbyDefaultTableLayout;
   /**

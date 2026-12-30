@@ -221,6 +221,102 @@ describe("useInfiniteTableList", () => {
     );
   });
 
+  it("shows a new query's old rows, then its lead rows, then its page", async () => {
+    const gates = new Map<
+      string,
+      PromiseWithResolvers<ListQueryResponse<TestRow>>
+    >();
+    const plan =
+      (read: "whole" | "lead") =>
+      ({ filters, groupBy }: { filters: TestFilters; groupBy?: unknown }) => {
+        const gate = Promise.withResolvers<ListQueryResponse<TestRow>>();
+        const name = `${read}:${filters.scope}`;
+        return {
+          queryKey: [
+            "operation",
+            "entity.list",
+            { entity: "product", input: { filters, groupBy, fields: [read] } },
+          ],
+          execute: () => {
+            gates.set(name, gate);
+            return gate.promise;
+          },
+        };
+      };
+    const queryOptions = plan("whole");
+    const leadQueryOptions = plan("lead");
+    const answer = async (name: string, id: string) => {
+      await waitFor(() => expect(gates.has(name)).toBe(true));
+      await act(async () => {
+        const answered = page(id, 0, 2);
+        answered.meta.sums = { cost: 5 };
+        gates.get(name)!.resolve(answered);
+      });
+    };
+    const { result, rerender } = renderHook(
+      ({ scope, groupBy }: { scope: string; groupBy?: { key: string }[] }) =>
+        useInfiniteTableList<TestFilters, TestRow>({
+          queryOptions,
+          leadQueryOptions,
+          buildFilters: () => ({ scope }),
+          tableState,
+          groupBy,
+        }),
+      {
+        initialProps: { scope: "old" } as {
+          scope: string;
+          groupBy?: { key: string }[];
+        },
+        wrapper: createWrapper(),
+      },
+    );
+    await answer("whole:old", "old");
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        rowsPhase: "current",
+        data: [{ id: "old" }],
+        isLoading: false,
+      }),
+    );
+
+    rerender({ scope: "new" });
+    // Old rows are only a picture: nothing counts, pages or acts on them.
+    expect(result.current).toMatchObject({
+      rowsPhase: "previous",
+      data: [{ id: "old" }],
+      isLoading: true,
+      pages: undefined,
+      totalCount: undefined,
+      sums: undefined,
+      infiniteScroll: { isTransitioning: true, hasNextPage: false },
+    });
+
+    await answer("lead:new", "new");
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        rowsPhase: "lead",
+        data: [{ id: "new" }],
+        isLoading: true,
+        sums: undefined,
+        infiniteScroll: { isTransitioning: true, hasNextPage: false },
+      }),
+    );
+
+    await answer("whole:new", "new");
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        rowsPhase: "current",
+        isLoading: false,
+        sums: { cost: 5 },
+        infiniteScroll: { isTransitioning: false, hasNextPage: true },
+      }),
+    );
+
+    // A grouped page reads its rows differently, so it starts empty.
+    rerender({ scope: "new", groupBy: [{ key: "phase" }] });
+    expect(result.current).toMatchObject({ rowsPhase: "current", data: [] });
+  });
+
   it("requests totals only on page 0, keeps them across later pages, and refreshes them on reload", async () => {
     let generation = 0;
     const requests: Array<{
