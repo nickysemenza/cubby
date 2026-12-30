@@ -68,5 +68,8 @@ export const STALE_RUN_GRACE_MINUTES = 15;
 /** The look-back of a food's direct Diary servings when a client names none. */
 export const FOOD_HISTORY_DAYS = 180;
 
+/** A cooked batch older than this is not offered as leftovers. */
+export const LEFTOVER_WINDOW_DAYS = 7;
+
 /** A newly connected Health type uploads this many recent days before older history. */
 export const HEALTH_RECENT_SYNC_DAYS = 30;

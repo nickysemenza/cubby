@@ -11,9 +11,6 @@ import Observation
 @MainActor
 @Observable
 final class NutritionDiaryModel {
-    /// Cooked batches older than this are not offered as leftovers.
-    static let leftoverWindowDays = 7
-
     enum DiaryScope: Hashable {
         case person(String)
         case both
@@ -384,18 +381,15 @@ final class NutritionDiaryModel {
     }
 
     private func refreshHistory(around anchorDay: String, generation expectedGeneration: Int) async {
-        guard let fromDay = NutritionFormat.shiftDay(anchorDay, by: -14) else { return }
+        guard let fromDay = NutritionFormat.shiftDay(anchorDay, by: -SharedConstants.leftoverWindowDays)
+        else { return }
         do {
             let page = try await client.list(
                 EntityCatalog[.meal], page: 1, pageSize: 100, sort: "-date",
                 filters: EntityFilterState(["from": [fromDay], "to": [anchorDay]]))
             try Task.checkCancellation()
             guard expectedGeneration == generation else { return }
-            let leftoverCutoff = NutritionFormat.shiftDay(anchorDay, by: -Self.leftoverWindowDays) ?? fromDay
-            let leftoverRows = page.items.filter { row in
-                (row.raw.recordValue("date")?.stringValue ?? "") >= leftoverCutoff
-            }
-            openPreparations = MealHistoryExtractor.recipePreparations(from: leftoverRows)
+            openPreparations = MealHistoryExtractor.recipePreparations(from: page.items)
             historyLoadedForDay = anchorDay
         } catch is CancellationError {
             // Ignored.
