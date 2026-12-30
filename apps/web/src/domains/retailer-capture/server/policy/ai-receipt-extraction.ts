@@ -470,10 +470,15 @@ function markupProductPrice(
       ? asArray(raw.offers).every((c) => collect(c, depth + 1, true))
       : !isOffer || prices.length > before;
   };
-  return asArray(node.offers).every((o) => collect(o, 0, true)) &&
-    prices.length > 0 &&
-    new Set(prices).size === 1
-    ? { kind: "stated", price: prices[0]! }
+  const offers = asArray(node.offers);
+  if (!offers.every((o) => collect(o, 0, true)) || !prices.length)
+    return { kind: "unclear" };
+  if (new Set(prices).size === 1) return { kind: "stated", price: prices[0]! };
+  // Offers of several models: the page's own SKU says which one it shows.
+  const sku = text(node.sku);
+  const shown = offers.filter((o) => isObject(o) && sku && text(o.sku) === sku);
+  return shown.length && shown.length < offers.length
+    ? markupProductPrice([{ ...node, offers: shown }])
     : { kind: "unclear" };
 }
 
