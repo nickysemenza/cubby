@@ -9,10 +9,6 @@ import {
   retryKernelWork,
 } from "~/domains/work/server/repo/kernel-diagnostics";
 import {
-  listStandingRules,
-  removeStandingRule,
-} from "~/domains/work/server/repo/standing-rules";
-import {
   readMemberRecordChecks,
   readMemberWorkCauses,
 } from "~/domains/work/server/service/work-queue-read";
@@ -95,32 +91,6 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
         "Sign in as a household member to see open checks.",
       );
     return readMemberRecordChecks(context.db, member.id, input.id);
-  },
-  standingRules: async (context) => {
-    const member = await context.currentParty();
-    if (!member)
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "Standing rules are available to household members.",
-      );
-    return { rules: await listStandingRules(context.db, member.id) };
-  },
-  removeStandingRule: async (context, input) => {
-    const actor = context.actorContext;
-    if (actor.runId || actor.agentId || actor.channel === "system")
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "A household member must remove a standing rule directly.",
-      );
-    const member = await context.currentParty();
-    if (!member)
-      throw createAppError(
-        "HOUSEHOLD_MEMBER_REQUIRED",
-        "A household member must remove a standing rule directly.",
-      );
-    return {
-      removed: await removeStandingRule(context.db, actor, member.id, input),
-    };
   },
   diagnostics: (context) =>
     readKernelDiagnostics(context.db, context.actorContext),

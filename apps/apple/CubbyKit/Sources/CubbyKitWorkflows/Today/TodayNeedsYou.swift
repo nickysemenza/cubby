@@ -47,26 +47,20 @@ extension CubbyClient {
     }
 
     /// Answers exactly `questionIds`, which must be open in the cluster and `domain`, with an
-    /// action each one offers. The server skips any that no longer qualify. With
-    /// `saveAsStandingRule`, a `classify_kind` answer also saves an active StandingRule.
+    /// action each one offers. The server skips any that no longer qualify.
     public func decideNeedsYouCluster(
         clusterKey: String,
         actionId: String,
         questionIds: [String],
-        domain: NeedsYouDomainFilter? = nil,
-        saveAsStandingRule: Bool = false,
-        ruleLabel: String? = nil
+        domain: NeedsYouDomainFilter? = nil
     ) async throws -> MachineryDecideClusterOutput {
         guard !questionIds.isEmpty else { throw NeedsYouEmptySelectionError() }
-        let label = ruleLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
         return try await native_machinery_decideCluster(
             body: .init(
                 clusterKey: clusterKey,
                 actionId: actionId,
                 questionIds: questionIds,
-                domain: domain?.rawValue,
-                saveAsStandingRule: saveAsStandingRule ? true : nil,
-                ruleLabel: saveAsStandingRule && label?.isEmpty == false ? label : nil))
+                domain: domain?.rawValue))
     }
 }
 
@@ -74,7 +68,7 @@ extension CubbyClient {
 /// stable property names, so a regenerated (renumbered) shared schema never breaks callers.
 public struct NeedsYouAction: Identifiable, Hashable, Sendable {
     public enum Kind: Hashable, Sendable {
-        case mapAccount, mergeSame, keepDistinct, setPurchaser, classifyKind, approveRule
+        case mapAccount, mergeSame, keepDistinct, setPurchaser, classifyKind
         case acknowledgeAlert, uploadEvidence, repairChoice, dismiss
         case other(String)
 
@@ -85,7 +79,6 @@ public struct NeedsYouAction: Identifiable, Hashable, Sendable {
             case "keep_distinct": self = .keepDistinct
             case "set_purchaser": self = .setPurchaser
             case "classify_kind": self = .classifyKind
-            case "approve_rule": self = .approveRule
             case "acknowledge_alert": self = .acknowledgeAlert
             case "upload_evidence": self = .uploadEvidence
             case "repair_choice": self = .repairChoice

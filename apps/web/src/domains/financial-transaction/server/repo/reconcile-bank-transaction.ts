@@ -21,7 +21,6 @@ import {
   sourceTransactionRecordDisposition,
   type SourceTransactionRecordDispositionReason,
 } from "@cubby/schemas/source-transaction-record-fields";
-import type { StandingRuleRecord } from "@cubby/schemas/standing-rule";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import {
   and,
@@ -76,7 +75,6 @@ import {
   resolveP2pTriageOutcome,
   resolvePriorityBankCreatePlan,
   resolveStatementKindTriageOutcome,
-  standingRuleIgnoreOutcome,
   weakerProofTier,
   type BankCardSuggestion,
   type BankCreatePlan,
@@ -109,11 +107,6 @@ import {
   type UpsertNeedsYouQuestionInput,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
-import { matchFinanceStandingRule } from "~/domains/standing-rules/server/policy/match-standing-rule";
-import {
-  loadActiveStandingRules,
-  recordStandingRuleHit,
-} from "~/domains/standing-rules/server/repo/standing-rules";
 import { resolveRawDescription } from "~/domains/transaction-import/server/policy/source-intake-plan";
 import { statementProviderAccountId } from "~/domains/transaction-import/server/policy/source-transaction-record-identity";
 import {
@@ -148,7 +141,6 @@ import {
   ledgerParty,
   searchDocument,
   sourceTransactionRecord,
-  spendingCategory,
   transactionImport,
   user,
   vendor,
@@ -227,11 +219,6 @@ export type ReconcileBankTransactionOptions = {
    * a new transaction or attaching elsewhere.
    */
   requireHistoricalAttach?: boolean;
-  /**
-   * Active finance StandingRules, loaded once by a caller that reconciles
-   * many rows; read per row otherwise.
-   */
-  standingRules?: readonly StandingRuleRecord[];
   aiTriage?: BankAiTriage;
   /**
    * The page prefetch from {@link loadBankReconcilePageCache}, shared by every
@@ -239,9 +226,9 @@ export type ReconcileBankTransactionOptions = {
    */
   pageCache?: BankReconcilePageCache;
   /**
-   * Book every row: one still held after rules and the fast model tier
-   * books at `proofTier: "assumed"` with a safe kind (raising one alert when
-   * large or a quiet missing fact when material), and a duplicate the
+   * Book every row: one still held after deterministic rules and the fast model
+   * tier books at `proofTier: "assumed"` with a safe kind (raising one alert
+   * when large or a quiet missing fact when material), and a duplicate the
    * judge cannot settle attaches to its closest fungible twin or books as an
    * assumed new charge. Nothing waits on a member.
    */
@@ -263,8 +250,7 @@ export type ReconcileBankTransactionResult =
         | "accepted_transaction_inactive"
         | "zero_amount"
         | "authorization_hold"
-        | "p2p_pass_through"
-        | "standing_rule_ignored";
+        | "p2p_pass_through";
     }
   | {
       kind: "needs_account";
@@ -1903,7 +1889,6 @@ async function ignoreStatementRecord(
     actor: ActorContext;
     reason: SourceTransactionRecordDispositionReason;
     note: string;
-    standingRule?: string;
     pageCache: BankReconcilePageCache | undefined;
   },
 ): Promise<void> {
@@ -1936,9 +1921,6 @@ async function ignoreStatementRecord(
         disposition: { from: owner.disposition, to: "ignored" },
         dispositionReason: { from: owner.dispositionReason, to: input.reason },
         dispositionNote: { from: owner.dispositionNote, to: input.note },
-        ...(input.standingRule
-          ? { standingRule: { from: null, to: input.standingRule } }
-          : {}),
       },
     }),
     dismissOpenNeedsYou(tx, record.id, pageCache),
@@ -2435,14 +2417,13 @@ type BankTriageContext = {
   direction: "inflow" | "outflow";
   clusterKey: string;
   /**
-   * Whether automatic steps (rules, payment-app handling, the model) may run:
+   * Whether automatic steps (payment-app handling, the model) may run:
    * no member kind, caller kind, historical attach-only pass or loan movement.
    */
   automatic: boolean;
   /** The model judge, only when automatic triage may run for this row. */
   triage: BankTriageJudge | undefined;
   budget: BankTriageBudget;
-  rule: StandingRuleRecord | null;
   /** The payment app of a stored-value account, when automatic. */
   p2pApp: PaymentAppVendorName | null;
 };
@@ -2603,11 +2584,7 @@ export function assumedBookingSignal(input: {
     metadata: {
       missingFact: {
         fact,
-        searchesTried: [
-          "active standing rules",
-          "statement category",
-          "merchant history",
-        ],
+        searchesTried: ["statement category", "merchant history"],
         supplier: "member",
         unblocksCount: 1,
         materialityMinor: Number(amount),
@@ -2777,16 +2754,14 @@ export async function settleAmbiguousDuplicate(
   };
 }
 
-/** The kind from a member Decision, an active rule, or the category rules. */
+/** The kind from a member Decision or the category rules. */
 async function baseCreatePlan(
   tx: Database,
   input: AttachOrCreateInput,
-  rule: StandingRuleRecord | null,
 ): Promise<BankCreatePlan> {
   const { record, resolvedAccount, accounts, observationDescription } = input;
   const priority = resolvePriorityBankCreatePlan({
     decisions: input.decisions,
-    rule,
     record,
     observationDescription,
     effectiveAmount: input.effectiveAmount,
@@ -2796,23 +2771,7 @@ async function baseCreatePlan(
     kindHint: input.options?.kindHint,
     allowSignKind: input.options?.allowSignKind,
   });
-  if (priority) {
-    const { spendingCategoryShortcode, ...plan } = priority;
-    if (spendingCategoryShortcode === undefined) return plan;
-    const [categoryRow] = spendingCategoryShortcode
-      ? await repositoryQueries(tx)
-          .select({ id: spendingCategory.id })
-          .from(spendingCategory)
-          .where(
-            and(
-              eq(spendingCategory.shortcode, spendingCategoryShortcode),
-              notDeleted(spendingCategory),
-            ),
-          )
-          .limit(1)
-      : [];
-    return { ...plan, spendingCategoryId: categoryRow?.id ?? null };
-  }
+  if (priority) return priority;
   const historyKind = await loadMerchantHistoryKind(
     tx,
     record.merchant,
@@ -2869,8 +2828,6 @@ async function triageHeldRow(
         ),
         effectiveAmount,
         bookAlways: input.options?.bookAlways === true,
-        accountShortcode: resolvedAccount.shortcode,
-        direction: context.direction,
       });
 
   if (outcome.kind === "no_answer") return null;
@@ -2890,7 +2847,6 @@ async function createBankTransaction(
   tx: Database,
   input: AttachOrCreateInput,
   plan: BankCreatePlan & { transactionKind: FinancialTransactionKind },
-  rule: StandingRuleRecord | null,
 ): Promise<
   Omit<Extract<ReconcileBankTransactionResult, { kind: "created" }>, "signals">
 > {
@@ -2918,16 +2874,11 @@ async function createBankTransaction(
         amount: input.effectiveAmount,
         ...fields,
         notes: plan.notes,
-        spendingCategoryId: plan.spendingCategoryId
-          ? parseEntityId("spendingCategory", plan.spendingCategoryId)
-          : null,
+        spendingCategoryId: null,
         itemizationExpectation: input.options?.itemizationExpectation ?? null,
       },
     ),
   );
-  if (rule && plan.kindSource === `standing_rule:${rule.shortcode}`) {
-    await recordStandingRuleHit(tx, rule.id);
-  }
 
   const nextOwnerAccountId = owner.accountId ?? resolvedAccount.id;
   const updatedAt = new Date();
@@ -3019,14 +2970,11 @@ async function createBankTransaction(
 
 /**
  * The automatic context for a row: its cluster, the model judge and budget
- * when triage may run, its active StandingRule, and its payment app. Nothing
- * automatic runs past a member's kind Decision, a caller's kind, a historical
- * attach-only pass, or a loan movement class.
+ * when triage may run, and its payment app. Nothing automatic runs past a
+ * member's kind Decision, a caller's kind, a historical attach-only pass, or
+ * a loan movement class.
  */
-async function bankTriageContext(
-  tx: Database,
-  input: AttachOrCreateInput,
-): Promise<BankTriageContext> {
+function bankTriageContext(input: AttachOrCreateInput): BankTriageContext {
   const { record, resolvedAccount, options } = input;
   const gate = evaluateBankTriageGate({
     decisions: input.decisions,
@@ -3045,37 +2993,17 @@ async function bankTriageContext(
     clusterKey: gate.clusterKey,
     triage: gate.automatic ? options?.aiTriage?.judge : undefined,
     budget: options?.aiTriage?.budget ?? {},
-    rule: gate.automatic
-      ? matchFinanceStandingRule(
-          options?.standingRules ??
-            (await loadActiveStandingRules(tx, "finance")),
-          {
-            accountId: resolvedAccount.shortcode,
-            accountKind: resolvedAccount.identity.kind,
-            source: record.source,
-            direction: gate.direction,
-            descriptor: input.observationDescription,
-            merchant: record.merchant,
-            category: record.sourceCategory,
-          },
-        )
-      : null,
     p2pApp: gate.p2pApp,
   };
 }
 
 /**
- * Where a row goes before any kind is chosen, read without writing: ignored by
- * its StandingRule, held as an unproven historical attach, attached to a proven
- * copy or its Tier 1 fungible twin, ignored as a payment-app pass-through, or
- * booked (after the duplicate judge when `ambiguous` lists candidates).
+ * Where a row goes before any kind is chosen, read without writing: held as an
+ * unproven historical attach, attached to a proven copy or its Tier 1 fungible
+ * twin, ignored as a payment-app pass-through, or booked (after the duplicate
+ * judge when `ambiguous` lists candidates).
  */
 type AttachOrCreateRoute =
-  | {
-      route: "standing_rule_ignore";
-      rule: StandingRuleRecord;
-      reason: SourceTransactionRecordDispositionReason;
-    }
   | { route: "ownership_conflict" }
   | {
       route: "attach";
@@ -3091,17 +3019,8 @@ async function routeAttachOrCreate(
   context: BankTriageContext,
 ): Promise<AttachOrCreateRoute> {
   const { record, owner, resolvedAccount, options } = input;
-  // Precedence: a member's kind Decision, then a loan movement class, then an
-  // active StandingRule, then the category rules, then the optional model.
-  const ignoredByRule = standingRuleIgnoreOutcome(context.rule);
-  if (ignoredByRule) {
-    return {
-      route: "standing_rule_ignore",
-      rule: ignoredByRule.rule,
-      reason: ignoredByRule.reason,
-    };
-  }
-
+  // Precedence: a member's kind Decision, then a loan movement class, then
+  // category rules, then the optional model.
   const dedupContext = await loadBankDedupContext(tx, {
     owner,
     observation: record,
@@ -3162,8 +3081,7 @@ async function attachOrCreateBankTransaction(
 ): Promise<ReconcileBankTransactionResult> {
   const { record, owner, resolvedAccount, options, actor } = input;
   const pageCache = options?.pageCache;
-  const context = await bankTriageContext(tx, input);
-  const { rule } = context;
+  const context = bankTriageContext(input);
   const route = await routeAttachOrCreate(tx, input, context);
 
   const attach = (
@@ -3185,18 +3103,6 @@ async function attachOrCreateBankTransaction(
     });
 
   switch (route.route) {
-    case "standing_rule_ignore":
-      await recordStandingRuleHit(tx, route.rule.id);
-      await ignoreStatementRecord(tx, {
-        record,
-        owner,
-        actor,
-        reason: route.reason,
-        note: `Ignored by standing rule ${route.rule.shortcode}.`,
-        standingRule: route.rule.shortcode,
-        pageCache,
-      });
-      return { kind: "skipped", reason: "standing_rule_ignored" };
     case "ownership_conflict":
       return {
         kind: "needs_review",
@@ -3234,7 +3140,7 @@ async function attachOrCreateBankTransaction(
   }
 
   const bookAlways = options?.bookAlways === true;
-  let plan = await baseCreatePlan(tx, input, rule);
+  let plan = await baseCreatePlan(tx, input);
 
   // The fast model tier. A row it cannot decide holds behind the record's
   // triage card, unless book-always books it below.
@@ -3288,12 +3194,11 @@ async function attachOrCreateBankTransaction(
     };
   }
   const proofTier = weakerProofTier(plan.proofTier, existenceTier);
-  const created = await createBankTransaction(
-    tx,
-    input,
-    { ...plan, proofTier, transactionKind: plan.createKind.transactionKind },
-    rule,
-  );
+  const created = await createBankTransaction(tx, input, {
+    ...plan,
+    proofTier,
+    transactionKind: plan.createKind.transactionKind,
+  });
 
   const signal = assumed
     ? assumedBookingSignal({
@@ -3685,7 +3590,6 @@ export async function collectBankReconcileAiPrompts(
   heads: readonly (BankReconcilePageHead & { ownershipConflict?: boolean })[],
   input: {
     accounts: readonly EnrichedAccount[];
-    standingRules: readonly StandingRuleRecord[];
   },
 ): Promise<BankTriagePrompts> {
   const prompts: BankTriagePrompts = {
@@ -3698,7 +3602,6 @@ export async function collectBankReconcileAiPrompts(
   for (const head of heads) {
     const options: ReconcileBankTransactionOptions = {
       preloadedAccounts: input.accounts,
-      standingRules: input.standingRules,
       requireHistoricalAttach: head.ownershipConflict,
       pageCache,
     };
@@ -3713,7 +3616,7 @@ export async function collectBankReconcileAiPrompts(
       options,
       actor: systemActor(),
     };
-    const context = await bankTriageContext(db, headInput);
+    const context = bankTriageContext(headInput);
     if (!context.automatic) continue;
     const route = await routeAttachOrCreate(db, headInput, context);
     if (route.route !== "book") continue;
@@ -3723,7 +3626,7 @@ export async function collectBankReconcileAiPrompts(
       );
       continue;
     }
-    const createPlan = await baseCreatePlan(db, headInput, context.rule);
+    const createPlan = await baseCreatePlan(db, headInput);
     if (createPlan.createKind.kind !== "hold") continue;
     if (context.p2pApp)
       prompts.p2pSubjects.push(

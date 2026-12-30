@@ -19,7 +19,6 @@ import {
   collectForeignPurchaseFxSnaps,
   snapForeignPurchasesFxInTransaction,
 } from "~/domains/fx/server/repo/fx-snap";
-import { loadActiveStandingRules } from "~/domains/standing-rules/server/repo/standing-rules";
 import {
   acceptStatementHistory,
   emptyBookingTally,
@@ -66,7 +65,6 @@ const SETTLED_SKIPS = new Set([
   "zero_amount",
   "not_a_purchase",
   "duplicate_of_other_source",
-  "standing_rule_ignored",
   "p2p_pass_through",
 ]);
 
@@ -130,7 +128,7 @@ const bookAlwaysFor = (input: Pick<DrainRunInput, "ai" | "bookAlways">) =>
 /**
  * Why the drain stops after a committed page, or null to enqueue the next
  * one. A spent budget stops a drain only when it does not book always: a
- * book-always drain degrades instead, settling the rest through standing
+ * book-always drain degrades instead, settling the rest through deterministic
  * rules, fungible duplicate pairing and the judge's cached answers, and
  * booking what remains at `assumed`.
  */
@@ -157,7 +155,6 @@ export type DrainPageDependencies = {
   readProgress: typeof readDrainProgress;
   saveRun: typeof saveDrainRun;
   snapshotLedger: typeof snapshotExpenseLedger;
-  loadRules: (db: Database) => ReturnType<typeof loadActiveStandingRules>;
   acceptPage: typeof acceptStatementHistory;
   judge: typeof createBankTriageJudge;
   /** Phase 1: the page's model questions, planned outside the money lock. */
@@ -181,7 +178,6 @@ const drainPageDependencies: DrainPageDependencies = {
   readProgress: readDrainProgress,
   saveRun: saveDrainRun,
   snapshotLedger: snapshotExpenseLedger,
-  loadRules: (db) => loadActiveStandingRules(db, "finance"),
   acceptPage: acceptStatementHistory,
   judge: createBankTriageJudge,
   planAiPrompts: planStatementHistoryAiPrompts,
@@ -322,7 +318,7 @@ async function resolveDrainPageAi(
   const prompts = await deps.planAiPrompts(
     db,
     drainPageSelector(input, progress),
-    { pageSize: AI_DRAIN_PAGE_SIZE, standingRules: await deps.loadRules(db) },
+    { pageSize: AI_DRAIN_PAGE_SIZE },
   );
   const preloaded = await deps.resolveAiPrompts(db, prompts, {
     maxCostMicros: input.maxCostMicros,
@@ -336,9 +332,8 @@ async function resolveDrainPageAi(
  * One statement history page in two phases. Phase 1 (AI drains only, see
  * {@link resolveDrainPageAi}) answers the page's fast-tier questions outside
  * the money lock, so the lock holds no model latency. Phase 2, under the
- * money lock: snapshot the live Expense ledger, accept the page with active
- * finance standing rules, book-always and the AI judge serving Phase 1's
- * answers from memory; on the last page close the cards the drain left
+ * money lock: snapshot the live Expense ledger, accept the page with
+ * book-always and the AI judge serving Phase 1's answers from memory; on the last page close the cards the drain left
  * stale; snapshot again and fold the counters (proof tiers and cards raised
  * included) into the Run in the same transaction. Phase 1's spend joins the
  * page's budget. A change to any guarded pre-existing Expense (by the page or
@@ -370,7 +365,6 @@ export async function executeDrainStatementHistoryPage(
       };
       const tally = emptyBookingTally();
       const options: HistoryReconcileOptions = {
-        standingRules: await deps.loadRules(tx),
         bookAlways: bookAlwaysFor(input),
         tally,
         ...(input.ai

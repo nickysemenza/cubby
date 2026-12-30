@@ -2,7 +2,6 @@ import { z } from "zod";
 
 import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { anyShortcodeSchema } from "./identifiers";
-import { standingRuleDraftSchema } from "./standing-rule";
 
 export const shortcodeEntitySchema = z.enum(shortcodeEntities);
 
@@ -35,7 +34,6 @@ export const needsYouActionKindSchema = z.enum([
   "keep_distinct",
   "set_purchaser",
   "classify_kind",
-  "approve_rule",
   "acknowledge_alert",
   "upload_evidence",
   "repair_choice",
@@ -70,14 +68,12 @@ export type NeedsYouActionWire = z.infer<typeof needsYouActionWireSchema>;
 
 /**
  * An AI recommendation stored in `NeedsYouQuestion.metadata.aiSuggestion`.
- * `actionId` names one of the card's offered actions; `proposedRule` is the
- * StandingRule a "Save as rule" answer would create.
+ * `actionId` names one of the card's offered actions.
  */
 export const needsYouAiSuggestionSchema = z.strictObject({
   actionId: z.string().min(1),
   confidence: z.number().min(0).max(1),
   rationale: z.string().min(1),
-  proposedRule: standingRuleDraftSchema.nullable().optional(),
 });
 export type NeedsYouAiSuggestion = z.infer<typeof needsYouAiSuggestionSchema>;
 

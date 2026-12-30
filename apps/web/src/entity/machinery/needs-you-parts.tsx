@@ -268,7 +268,7 @@ export function NeedsYouDetail({
 }
 
 /** `AI · 92%`: the recommendation's source and confidence. */
-export function AiConfidenceBadge({ confidence }: { confidence: number }) {
+function AiConfidenceBadge({ confidence }: { confidence: number }) {
   return (
     <Badge
       variant="plum"
@@ -283,8 +283,7 @@ export function AiConfidenceBadge({ confidence }: { confidence: number }) {
 
 /**
  * An AI recommendation on a Needs you card: the confidence badge, the action
- * it recommends, its rationale and, when answering would save one, the
- * proposed standing rule's label.
+ * it recommends, and its rationale.
  */
 export function AiSuggestionNote({
   suggestion,
@@ -318,28 +317,7 @@ export function AiSuggestionNote({
       <span className="min-w-0 basis-full sm:basis-auto">
         {suggestion.rationale}
       </span>
-      {suggestion.proposedRule ? (
-        <span className="min-w-0">
-          Rule:{" "}
-          <span className="text-foreground">
-            {suggestion.proposedRule.label}
-          </span>
-        </span>
-      ) : null}
     </div>
-  );
-}
-
-/** A standing rule's `RUL-…` code. Rules are not routed records, so no pill. */
-export function RuleCode({ code }: { code: string }) {
-  return (
-    <Badge
-      variant="slate"
-      size="sm"
-      className="font-mono tracking-normal tabular-nums"
-    >
-      {code}
-    </Badge>
   );
 }
 

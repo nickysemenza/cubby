@@ -172,7 +172,7 @@ export type NavSection = {
 
 /**
  * The desktop sidebar: each root over its links. A root's own web-only pages
- * (Work's Changes and Standing rules) come from its hub, not the manifest.
+ * (Work's Changes) come from its hub, not the manifest.
  */
 export const navSections: NavSection[] = navRoots.map((root) => {
   const own = new Set(

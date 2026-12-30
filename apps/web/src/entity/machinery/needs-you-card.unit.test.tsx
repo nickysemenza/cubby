@@ -82,17 +82,6 @@ const triage: NeedsYouQuestionWire = {
     actionId: "classify:account_transfer",
     confidence: 0.92,
     rationale: "Recurring move between two household accounts.",
-    proposedRule: {
-      label: "Synthetic transfers",
-      match: {
-        domain: "finance",
-        direction: "outflow",
-        field: "descriptor",
-        patternKind: "contains",
-        pattern: "synthetic transfer",
-      },
-      outcome: { domain: "finance", kind: "account_transfer" },
-    },
   },
   actions: [
     {
@@ -233,7 +222,6 @@ describe("NeedsYouCard", () => {
     expect(
       within(note).getByText("Recurring move between two household accounts."),
     ).toBeInTheDocument();
-    expect(within(note).getByText("Synthetic transfers")).toBeInTheDocument();
 
     const buttons = screen
       .getAllByRole("button")

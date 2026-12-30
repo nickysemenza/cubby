@@ -9,7 +9,6 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { createStandingRule } from "~/domains/standing-rules/server/repo/standing-rules";
 import { updateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -699,30 +698,6 @@ describe("spending category groupOnly", () => {
           spendingCategoryId: groupCode,
         },
       }),
-    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
-
-    // Standing rule finance outcome refuses groupOnly target.
-    await expect(
-      createStandingRule(
-        ctx.db,
-        {
-          label: "Blocked group rule",
-          priority: 100,
-          status: "active",
-          match: {
-            domain: "finance",
-            field: "merchant",
-            patternKind: "exact",
-            pattern: "synthetic merchant",
-          },
-          outcome: {
-            domain: "finance",
-            kind: "purchase",
-            spendingCategoryId: groupCode,
-          },
-        },
-        ctx.actor,
-      ),
     ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
 
     // Classification review preview refuses groupOnly targets.

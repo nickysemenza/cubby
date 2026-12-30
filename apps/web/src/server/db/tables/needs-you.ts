@@ -72,8 +72,8 @@ export function needsYouCandidates(
  *    several leave them null and list `metadata.candidates`, with one
  *    `merge_same` action per candidate carrying its secondary reference.
  * 3. `ambiguous_purchaser` — truly ambiguous purchaser on an order/email
- * 4. `triage_decision` — how to classify one record (kind, ignore, or approve
- *    a proposed StandingRule), usually with `metadata.aiSuggestion`
+ * 4. `triage_decision` — how to classify one record (kind or ignore),
+ *    usually with `metadata.aiSuggestion`
  * 5. `world_anomaly` — a real-world anomaly (`metadata.anomaly`) to acknowledge
  *
  * `urgency` splits the queue: `alert` rows drive badge counts; `missing_fact`

@@ -1,5 +1,3 @@
-import { spendingCategoryShortcode } from "@cubby/schemas/identifiers";
-import type { StandingRuleRecord } from "@cubby/schemas/standing-rule";
 import { describe, expect, it } from "vite-plus/test";
 
 import type {
@@ -19,6 +17,7 @@ import {
   evaluateBankTriageGate,
   extractBankIdentityDecisions,
   filterWindowDedupCandidates,
+  financeClusterKey,
   needsPriorMerchantPurchaseForFallback,
   otherHouseholdMemberNames,
   planAcceptedTransactionRefresh,
@@ -33,7 +32,6 @@ import {
   resolvePriorityBankCreatePlan,
   resolveStatementKindTriageOutcome,
   settleFungibleDuplicate,
-  standingRuleIgnoreOutcome,
   weakerProofTier,
   type AmbiguousDuplicateDecision,
   type BankAccountPolicyInfo,
@@ -158,34 +156,6 @@ function makeDecision(
     other: null,
     subject: `bank:${uuid(201)}`,
     value: null,
-    ...overrides,
-  };
-}
-
-function makeFinanceRule(
-  overrides: Partial<StandingRuleRecord> = {},
-): StandingRuleRecord {
-  return {
-    id: "RUL-SYN01",
-    shortcode: "RUL-SYN01",
-    domain: "finance",
-    status: "active",
-    source: "member",
-    priority: 100,
-    label: "Synthetic finance rule",
-    match: {
-      domain: "finance",
-      direction: "either",
-      field: "descriptor",
-      patternKind: "contains",
-      pattern: "harbor",
-    },
-    outcome: { domain: "finance", kind: "purchase" },
-    confidence: null,
-    hitCount: 0,
-    lastMatchedAt: null,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
     ...overrides,
   };
 }
@@ -945,7 +915,7 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
   });
 });
 
-describe("triage gate, standing-rule ignore, and post-dedup routing", () => {
+describe("triage gate, finance cluster keys, and post-dedup routing", () => {
   it("computes account names and other household members excluding self and non-member parties", () => {
     expect(bankAccountNames(VENMO_ACCOUNT)).toEqual([
       "Alex Venmo",
@@ -1010,29 +980,21 @@ describe("triage gate, standing-rule ignore, and post-dedup routing", () => {
     }
   });
 
-  it("extracts standing-rule ignore disposition with default reason fallback", () => {
-    expect(standingRuleIgnoreOutcome(null)).toBeNull();
-    expect(standingRuleIgnoreOutcome(makeFinanceRule())).toBeNull();
-
-    const ignoreRule = makeFinanceRule({
-      outcome: { domain: "finance", disposition: "ignored" },
-    });
-    expect(standingRuleIgnoreOutcome(ignoreRule)).toEqual({
-      rule: ignoreRule,
-      reason: "not_a_purchase",
-    });
-
-    const dupRule = makeFinanceRule({
-      outcome: {
-        domain: "finance",
-        disposition: "ignored",
-        dispositionReason: "duplicate_of_other_source",
-      },
-    });
-    expect(standingRuleIgnoreOutcome(dupRule)).toEqual({
-      rule: dupRule,
-      reason: "duplicate_of_other_source",
-    });
+  it("normalizes finance cluster keys across store numbers and punctuation", () => {
+    expect(
+      financeClusterKey({
+        accountShortcode: "FAC-AA22",
+        descriptor: "CORNER MARKET #0123",
+        direction: "outflow",
+      }),
+    ).toBe("finance:fac-aa22:corner-market:outflow");
+    expect(
+      financeClusterKey({
+        accountShortcode: "  ",
+        descriptor: "12345",
+        direction: "inflow",
+      }),
+    ).toBe("finance:unknown:unknown:inflow");
   });
 
   it("enforces requireHistoricalAttach and Tier 1 fungible settlement in resolveBankDedupRoute", () => {
@@ -1333,16 +1295,7 @@ describe("ambiguous duplicate settlement", () => {
 });
 
 describe("classification plans, AI triage outcomes, book-always fallback, and create fields", () => {
-  it("resolves priority create plans in strict precedence: member Decision > StandingRule > P2P member > null", () => {
-    const categoryCode = spendingCategoryShortcode.parse("SPC-AA22");
-    const rule = makeFinanceRule({
-      outcome: {
-        domain: "finance",
-        kind: "fee",
-        spendingCategoryId: categoryCode,
-      },
-    });
-
+  it("resolves priority create plans in strict precedence: member Decision > P2P member > null", () => {
     const basePriority = {
       record: { merchant: "Jordan Taylor" },
       observationDescription: 'Jordan Taylor "Shared groceries"',
@@ -1352,7 +1305,7 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
       movementClass: "standard" as const,
     };
 
-    // 1. Member Decision (latest-first) outranks StandingRule and P2P member match when sign-compatible.
+    // 1. Member Decision (latest-first) outranks P2P member match when sign-compatible.
     expect(
       resolvePriorityBankCreatePlan({
         ...basePriority,
@@ -1361,9 +1314,6 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
           makeDecision({ slot: "kind", value: "refund" }),
           makeDecision({ slot: "kind", value: "fee" }),
         ],
-        rule: makeFinanceRule({
-          outcome: { domain: "finance", kind: "adjustment" },
-        }),
       }),
     ).toEqual({
       createKind: { kind: "create", transactionKind: "refund" },
@@ -1372,24 +1322,12 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
       notes: null,
     });
 
-    // Wrong-sign StandingRule (fee on negative amount) or wrong-sign Decision (refund on positive amount)
-    // is skipped rather than applied.
-    expect(
-      resolvePriorityBankCreatePlan({
-        ...basePriority,
-        effectiveAmount: -5_000n,
-        decisions: [],
-        rule,
-        record: { merchant: "Sam Outside" },
-        observationDescription: 'Sam Outside "Credit"',
-      }),
-    ).toBeNull();
+    // Wrong-sign Decision (refund on positive amount, purchase on negative amount) is skipped.
     expect(
       resolvePriorityBankCreatePlan({
         ...basePriority,
         effectiveAmount: 5_000n,
         decisions: [makeDecision({ slot: "kind", value: "refund" })],
-        rule: null,
         record: { merchant: "Sam Outside" },
         observationDescription: 'Sam Outside "Charge"',
       }),
@@ -1399,13 +1337,13 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
         ...basePriority,
         effectiveAmount: -5_000n,
         decisions: [makeDecision({ slot: "kind", value: "purchase" })],
-        rule: null,
         record: { merchant: "Sam Outside" },
         observationDescription: 'Sam Outside "Credit"',
       }),
     ).toBeNull();
 
-    // 2. StandingRule outranks P2P member match, including after cleared/invalid latest kind decisions.
+    // 2. Household member P2P match books as proven account_transfer with app merchant override,
+    // including after cleared/invalid latest kind decisions.
     for (const decisions of [
       [],
       [
@@ -1418,30 +1356,18 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
       ],
     ]) {
       expect(
-        resolvePriorityBankCreatePlan({ ...basePriority, decisions, rule }),
+        resolvePriorityBankCreatePlan({
+          ...basePriority,
+          decisions,
+        }),
       ).toEqual({
-        createKind: { kind: "create", transactionKind: "fee" },
-        proofTier: "inferred",
-        kindSource: "standing_rule:RUL-SYN01",
-        notes: null,
-        spendingCategoryShortcode: categoryCode,
+        createKind: { kind: "create", transactionKind: "account_transfer" },
+        proofTier: "proven",
+        kindSource: "p2p_member_match",
+        notes: "Jordan Taylor — Shared groceries",
+        merchantOverride: "Venmo",
       });
     }
-
-    // 3. Household member P2P match books as proven account_transfer with app merchant override.
-    expect(
-      resolvePriorityBankCreatePlan({
-        ...basePriority,
-        decisions: [],
-        rule: null,
-      }),
-    ).toEqual({
-      createKind: { kind: "create", transactionKind: "account_transfer" },
-      proofTier: "proven",
-      kindSource: "p2p_member_match",
-      notes: "Jordan Taylor — Shared groceries",
-      merchantOverride: "Venmo",
-    });
 
     // Caller options or loan movement gate automatic P2P member matching off.
     for (const gated of [
@@ -1453,17 +1379,15 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
         resolvePriorityBankCreatePlan({
           ...basePriority,
           decisions: [],
-          rule: null,
           ...gated,
         }),
       ).toBeNull();
     }
 
-    // 4. Non-member returns null so category/history rules run.
+    // 3. Non-member returns null so category/history rules run.
     expect(
       resolvePriorityBankCreatePlan({
         decisions: [],
-        rule: null,
         record: { merchant: "Sam Outside" },
         observationDescription: 'Sam Outside "Concert"',
         effectiveAmount: 5_000n,
@@ -1664,8 +1588,6 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
         answer: null,
         effectiveAmount: 150_000n,
         bookAlways: false,
-        accountShortcode: CARD_ACCOUNT.shortcode,
-        direction: "outflow",
       }),
     ).toEqual({ kind: "no_answer" });
 
@@ -1680,8 +1602,6 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
         answer: overCapAnswer,
         effectiveAmount: 150_000n,
         bookAlways: false,
-        accountShortcode: CARD_ACCOUNT.shortcode,
-        direction: "outflow",
       }),
     ).toEqual({
       kind: "hold",
@@ -1689,18 +1609,6 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
       suggestion: {
         confidence: 0.95,
         rationale: "Large retail charge.",
-        proposedRule: {
-          label: "harbor hardware → purchase",
-          match: {
-            domain: "finance",
-            accountId: CARD_ACCOUNT.shortcode,
-            direction: "outflow",
-            field: "descriptor",
-            patternKind: "contains",
-            pattern: "harbor hardware",
-          },
-          outcome: { domain: "finance", kind: "purchase" },
-        },
       },
     });
 
@@ -1709,8 +1617,6 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
         answer: overCapAnswer,
         effectiveAmount: 150_000n,
         bookAlways: true,
-        accountShortcode: CARD_ACCOUNT.shortcode,
-        direction: "outflow",
       }),
     ).toEqual({
       kind: "plan",
@@ -1732,8 +1638,6 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
         },
         effectiveAmount: 2_000n,
         bookAlways: false,
-        accountShortcode: CARD_ACCOUNT.shortcode,
-        direction: "outflow",
       }),
     ).toEqual({
       kind: "hold",
@@ -1742,22 +1646,19 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
     });
 
     // Wrong-sign model answers (purchase/fee on negative, refund on positive) never auto-apply
-    // even with high confidence and bookAlways, and never propose a wrong-sign standing rule.
+    // even with high confidence and bookAlways.
     for (const bad of [
       {
         kind: "purchase" as const,
         effectiveAmount: -2_000n,
-        direction: "inflow" as const,
       },
       {
         kind: "fee" as const,
         effectiveAmount: -2_000n,
-        direction: "inflow" as const,
       },
       {
         kind: "refund" as const,
         effectiveAmount: 2_000n,
-        direction: "outflow" as const,
       },
     ]) {
       expect(
@@ -1770,8 +1671,6 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
           },
           effectiveAmount: bad.effectiveAmount,
           bookAlways: true,
-          accountShortcode: CARD_ACCOUNT.shortcode,
-          direction: bad.direction,
         }),
       ).toEqual({
         kind: "hold",

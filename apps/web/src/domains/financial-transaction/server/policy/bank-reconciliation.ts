@@ -9,14 +9,7 @@ import {
   type FinancialTransactionProofTier,
   type FinancialTransactionStatus,
 } from "@cubby/schemas/financial-transaction-fields";
-import type {
-  SourceTransactionRecordDispositionReason,
-  statementDateKind,
-} from "@cubby/schemas/source-transaction-record-fields";
-import type {
-  FinanceRuleOutcome,
-  StandingRuleRecord,
-} from "@cubby/schemas/standing-rule";
+import type { statementDateKind } from "@cubby/schemas/source-transaction-record-fields";
 import { z } from "zod";
 
 import {
@@ -56,7 +49,6 @@ import {
   POSTING_WINDOW_DAYS,
   withinPostingDateWindow,
 } from "~/domains/financial-transaction/server/policy/settlement-window";
-import { financeClusterKey } from "~/domains/standing-rules/server/policy/match-standing-rule";
 import type { StatementEffectiveMovement } from "~/domains/transaction-import/server/policy/statement-effective-movement";
 import {
   decideStatementKind,
@@ -715,21 +707,35 @@ export function evaluateBankTriageGate(input: {
   };
 }
 
+const CLUSTER_SLUG_MAX = 60;
+
 /**
- * Extracts an ignore-disposition outcome from a matched finance StandingRule,
- * or null when the rule does not ignore the row.
+ * Canonical comparison text: lowercase letters only, single-spaced. Digits
+ * and punctuation drop out so store numbers, phone numbers and card suffixes
+ * (`SHOP #0123`, `SHOP 0456`) collapse to one merchant.
  */
-export function standingRuleIgnoreOutcome(rule: StandingRuleRecord | null): {
-  rule: StandingRuleRecord;
-  reason: SourceTransactionRecordDispositionReason;
-} | null {
-  if (rule?.outcome.domain === "finance" && rule.outcome.disposition) {
-    return {
-      rule,
-      reason: rule.outcome.dispositionReason ?? "not_a_purchase",
-    };
-  }
-  return null;
+function normalizeClusterSlug(value: string): string {
+  const slug = value
+    .toLowerCase()
+    .replaceAll(/[^a-z]+/g, " ")
+    .trim()
+    .replaceAll(" ", "-")
+    .slice(0, CLUSTER_SLUG_MAX)
+    .replace(/-+$/, "");
+  return slug || "unknown";
+}
+
+/**
+ * Deterministic NeedsYou cluster key for one finance record:
+ * `finance:<account>:<normalizedMerchant>:<direction>`, all lowercase.
+ */
+export function financeClusterKey(input: {
+  accountShortcode: string;
+  descriptor: string;
+  direction: "inflow" | "outflow";
+}): string {
+  const account = input.accountShortcode.trim().toLowerCase() || "unknown";
+  return `finance:${account}:${normalizeClusterSlug(input.descriptor)}:${input.direction}`;
 }
 
 /**
@@ -948,7 +954,6 @@ export type BankCardSuggestion = {
   actionId: string;
   confidence: number;
   rationale: string;
-  proposedRule?: unknown;
 };
 
 export type AmbiguousDuplicateDecision =
@@ -1076,8 +1081,6 @@ export type BankCreatePlan = {
   notes: string | null;
   /** Payment-app Vendor override for person P2P rows so a person never becomes a Vendor. */
   merchantOverride?: string | null;
-  /** Optional spending category UUID from a matching StandingRule. */
-  spendingCategoryId?: string | null;
 };
 
 /** The weaker of two proof tiers. */
@@ -1148,9 +1151,7 @@ export function decideBankCreateKind(input: {
  * Evaluates high-precedence base create plans that settle without reading
  * merchant history:
  * 1. Explicit member `assignment:kind` Decision (`member_pinned`)
- * 2. Matched active finance `StandingRule` with `outcome.kind` (`inferred`,
- *    returning any `spendingCategoryShortcode` for the repo to resolve)
- * 3. Automatic stored-value payment-app counterparty matching another
+ * 2. Automatic stored-value payment-app counterparty matching another
  *    household member (`account_transfer`, `proven`, keeping `merchantOverride`
  *    on the payment app)
  * Returns null when classification must proceed to transfer/category/history
@@ -1158,7 +1159,6 @@ export function decideBankCreateKind(input: {
  */
 export function resolvePriorityBankCreatePlan(input: {
   decisions: readonly BankDecisionRecord[];
-  rule: StandingRuleRecord | null;
   record: { merchant: string | null };
   observationDescription: string;
   effectiveAmount: bigint;
@@ -1170,7 +1170,6 @@ export function resolvePriorityBankCreatePlan(input: {
 }):
   | (BankCreatePlan & {
       createKind: { kind: "create"; transactionKind: FinancialTransactionKind };
-      spendingCategoryShortcode?: FinanceRuleOutcome["spendingCategoryId"];
     })
   | null {
   const explicitKind = latestBankMemberKind(input.decisions);
@@ -1183,23 +1182,6 @@ export function resolvePriorityBankCreatePlan(input: {
       proofTier: "member_pinned",
       kindSource: null,
       notes: null,
-    };
-  }
-
-  const ruleOutcome =
-    input.rule?.outcome.domain === "finance" ? input.rule.outcome : null;
-  const ruleKind = ruleOutcome?.kind ?? null;
-  if (
-    input.rule &&
-    ruleKind &&
-    !hasKindSignViolation(ruleKind, input.effectiveAmount)
-  ) {
-    return {
-      createKind: { kind: "create", transactionKind: ruleKind },
-      proofTier: "inferred",
-      kindSource: `standing_rule:${input.rule.shortcode}`,
-      notes: null,
-      spendingCategoryShortcode: ruleOutcome?.spendingCategoryId ?? null,
     };
   }
 
@@ -1304,32 +1286,6 @@ export function resolveCategoryBankCreatePlan(input: {
   };
 }
 
-/** The StandingRule a confident kind answer proposes for its descriptor. */
-function proposedKindRule(
-  answer: TriageStatementKind,
-  input: {
-    accountId: string;
-    direction: "inflow" | "outflow";
-    kind: FinancialTransactionKind;
-  },
-) {
-  const pattern = answer.suggestedRulePattern?.trim().slice(0, 200);
-  return pattern
-    ? {
-        label: `${pattern} → ${input.kind.replaceAll("_", " ")}`.slice(0, 200),
-        match: {
-          domain: "finance" as const,
-          accountId: input.accountId,
-          direction: input.direction,
-          field: "descriptor" as const,
-          patternKind: "contains" as const,
-          pattern,
-        },
-        outcome: { domain: "finance" as const, kind: input.kind },
-      }
-    : null;
-}
-
 export type BankTriageOutcome =
   | { kind: "no_answer" }
   | { kind: "plan"; plan: BankCreatePlan }
@@ -1391,14 +1347,12 @@ export function resolveP2pTriageOutcome(input: {
 
 /**
  * Translates a model statement-kind answer into an auto-applied `inferred`
- * booking plan or a triage hold carrying the suggestion and proposed rule.
+ * booking plan or a triage hold carrying the suggestion.
  */
 export function resolveStatementKindTriageOutcome(input: {
   answer: TriageStatementKind | null;
   effectiveAmount: bigint;
   bookAlways: boolean;
-  accountShortcode: string;
-  direction: "inflow" | "outflow";
 }): BankTriageOutcome {
   const { answer } = input;
   if (!answer) return { kind: "no_answer" };
@@ -1434,13 +1388,6 @@ export function resolveStatementKindTriageOutcome(input: {
     suggestion: {
       confidence: answer.confidence,
       rationale: answer.rationale,
-      ...(suggestedKind && {
-        proposedRule: proposedKindRule(answer, {
-          accountId: input.accountShortcode,
-          direction: input.direction,
-          kind: suggestedKind,
-        }),
-      }),
     },
   };
 }

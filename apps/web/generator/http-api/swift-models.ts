@@ -64,7 +64,6 @@ const DOMAIN_BUCKETS: Readonly<Record<string, SwiftModelBucket>> = {
   recipe: "Domains3",
   meal: "Domains3",
   search: "Domains3",
-  standingRules: "Domains3",
   purchaseImport: "Domains3",
   dashboard: "Domains3",
   task: "Domains3",

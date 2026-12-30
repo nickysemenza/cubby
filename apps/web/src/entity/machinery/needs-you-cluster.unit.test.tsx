@@ -49,17 +49,6 @@ function makeQuestion(index: number): NeedsYouQuestionWire {
       actionId: "classify:account_transfer",
       confidence: 0.94,
       rationale: "Moves funds between household accounts.",
-      proposedRule: {
-        label: "Synthetic transfer rule",
-        match: {
-          domain: "finance",
-          direction: "outflow",
-          field: "descriptor",
-          patternKind: "contains",
-          pattern: "synthetic transfer",
-        },
-        outcome: { domain: "finance", kind: "account_transfer" },
-      },
     },
     actions: [
       {
@@ -181,7 +170,6 @@ describe("ClusterRecords", () => {
           applied: 50,
           skipped: 0,
           remaining: 1,
-          ruleShortcode: null,
         };
       },
       { domain: "finance", onRead: (input) => reads.push(input) },
@@ -213,11 +201,6 @@ describe("ClusterRecords", () => {
     expect(submit).toBeDisabled();
 
     await chooseAction("Transfer");
-    // Standing rule stays an explicit opt-in choice.
-    const saveRule = screen.getByRole("checkbox", {
-      name: "Save as standing rule",
-    });
-    expect(saveRule).toHaveAttribute("aria-checked", "false");
     expect(submit).toBeEnabled();
 
     fireEvent.click(submit);
@@ -238,7 +221,7 @@ describe("ClusterRecords", () => {
     expect(screen.queryByRole("button", { name: /Undo/i })).toBeNull();
   });
 
-  it("excludes unselected rows, states exact selected count, and saves a standing rule only when explicitly checked", async () => {
+  it("excludes unselected rows and states exact selected count", async () => {
     const items = [makeQuestion(1), makeQuestion(2), makeQuestion(3)];
     const writes: OperationWireValue[] = [];
 
@@ -250,7 +233,6 @@ describe("ClusterRecords", () => {
           applied: 2,
           skipped: 0,
           remaining: 1,
-          ruleShortcode: "RUL-AA22",
         };
       },
     );
@@ -260,23 +242,6 @@ describe("ClusterRecords", () => {
     fireEvent.click(screen.getByLabelText(`Select ${makeCode("STR", 3)}`));
 
     await chooseAction("Transfer");
-    const saveRuleCheckbox = screen.getByRole("checkbox", {
-      name: "Save as standing rule",
-    });
-    fireEvent.click(saveRuleCheckbox);
-    expect(saveRuleCheckbox).toHaveAttribute("aria-checked", "true");
-
-    // Changing the selection resets the standing-rule toggle back off.
-    fireEvent.click(screen.getByLabelText(`Select ${makeCode("STR", 2)}`));
-    expect(saveRuleCheckbox).toHaveAttribute("aria-checked", "false");
-    fireEvent.click(screen.getByLabelText(`Select ${makeCode("STR", 2)}`));
-    expect(saveRuleCheckbox).toHaveAttribute("aria-checked", "false");
-
-    // Opt back in explicitly for the two selected rows.
-    fireEvent.click(saveRuleCheckbox);
-    fireEvent.change(screen.getByLabelText("Rule name"), {
-      target: { value: "My explicit rule" },
-    });
 
     const submit = screen.getByRole("button", {
       name: "Apply to 2 selected questions",
@@ -290,17 +255,13 @@ describe("ClusterRecords", () => {
       clusterKey: CLUSTER_KEY,
       actionId: "classify:account_transfer",
       questionIds: [makeId(1), makeId(3)],
-      saveAsStandingRule: true,
-      ruleLabel: "My explicit rule",
     });
     expect(
-      await screen.findByText(
-        "Answered 2 questions · 1 left · saved rule RUL-AA22",
-      ),
+      await screen.findByText("Answered 2 questions · 1 left"),
     ).toBeVisible();
   });
 
-  it("keeps the answer, rule name and remaining selection when a question closes, and asks for the rule again", async () => {
+  it("keeps the answer and remaining selection when a question closes", async () => {
     const q1 = makeQuestion(1);
     const q2 = makeQuestion(2);
     let currentItems = [q1, q2];
@@ -319,7 +280,6 @@ describe("ClusterRecords", () => {
           applied: 1,
           skipped: 0,
           remaining: 0,
-          ruleShortcode: null,
         };
       },
       {
@@ -333,12 +293,6 @@ describe("ClusterRecords", () => {
       screen.getByRole("checkbox", { name: "Select all on page" }),
     );
     await chooseAction("Transfer");
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "Save as standing rule" }),
-    );
-    fireEvent.change(screen.getByLabelText("Rule name"), {
-      target: { value: "Keep my draft" },
-    });
 
     fireEvent.click(
       screen.getByRole("button", { name: "Apply to 2 selected questions" }),
@@ -347,18 +301,11 @@ describe("ClusterRecords", () => {
     expect(
       await screen.findByText("One question changed before submission"),
     ).toBeVisible();
-    // Refetch drops the closed row while preserving the user's draft and remaining selection.
+    // Refetch drops the closed row while preserving the user's answer and remaining selection.
     await waitFor(() => {
       expect(screen.queryByText("Classify synthetic row 1?")).toBeNull();
     });
     expect(screen.getByText("Classify synthetic row 2?")).toBeVisible();
-    // The rule was chosen for both rows, so it needs a fresh yes for one.
-    const saveRule = screen.getByRole("checkbox", {
-      name: "Save as standing rule",
-    });
-    expect(saveRule).toHaveAttribute("aria-checked", "false");
-    fireEvent.click(saveRule);
-    expect(screen.getByLabelText("Rule name")).toHaveValue("Keep my draft");
 
     const retrySubmit = screen.getByRole("button", {
       name: "Apply to 1 selected question",
@@ -374,8 +321,6 @@ describe("ClusterRecords", () => {
       actionId: "classify:account_transfer",
       questionIds: [q2.id],
       domain: "finance",
-      saveAsStandingRule: true,
-      ruleLabel: "Keep my draft",
     });
   });
 
@@ -400,9 +345,6 @@ describe("ClusterRecords", () => {
     );
     await chooseAction("Transfer");
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Save as standing rule" }),
-    );
-    fireEvent.click(
       screen.getByRole("button", { name: "Apply to 2 selected questions" }),
     );
 
@@ -413,9 +355,6 @@ describe("ClusterRecords", () => {
       screen.getByLabelText(`Select ${makeCode("STR", n)}`);
     expect(row(1)).toHaveAttribute("aria-checked", "false");
     expect(row(2)).toHaveAttribute("aria-checked", "true");
-    expect(
-      screen.getByRole("checkbox", { name: "Save as standing rule" }),
-    ).toHaveAttribute("aria-checked", "false");
 
     fireEvent.click(
       screen.getByRole("button", { name: "Apply to 1 selected question" }),
@@ -435,7 +374,6 @@ describe("ClusterRecords", () => {
           applied: questionIds.length,
           skipped: 0,
           remaining: items.length,
-          ruleShortcode: null,
         };
       },
     );
@@ -510,28 +448,6 @@ describe("ClusterRecords", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
-  it("suggests the AI's rule name only for the answer the AI picked", async () => {
-    serve(() => [makeQuestion(1)]);
-    fireEvent.click(
-      await screen.findByLabelText(`Select ${makeCode("STR", 1)}`),
-    );
-    const saveRule = () =>
-      fireEvent.click(
-        screen.getByRole("checkbox", { name: "Save as standing rule" }),
-      );
-    await chooseAction("Transfer");
-    saveRule();
-    const name = () => screen.getByLabelText("Rule name");
-    expect(name()).toHaveAttribute("placeholder", "Synthetic transfer rule");
-    fireEvent.change(name(), { target: { value: "Moves money" } });
-
-    await chooseAction("Purchase");
-    expect(screen.queryByLabelText("Rule name")).toBeNull();
-    saveRule();
-    expect(name()).toHaveAttribute("placeholder", "Optional");
-    expect(name()).toHaveValue("");
-  });
-
   it("refuses to call decideCluster when questionIds is empty", () => {
     const writes: OperationWireValue[] = [];
     harness = createBrowserTestHarness();
@@ -539,7 +455,7 @@ describe("ClusterRecords", () => {
       writes.push({ operation, input });
       return {
         ok: true,
-        data: { applied: 0, skipped: 0, remaining: 0, ruleShortcode: null },
+        data: { applied: 0, skipped: 0, remaining: 0 },
       };
     });
 

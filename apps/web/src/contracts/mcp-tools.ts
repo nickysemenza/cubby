@@ -73,7 +73,6 @@ import {
 } from "~/domains/recipe/recipe.contract";
 import { runContract } from "~/domains/run/run.contract";
 import { searchContract } from "~/domains/search/search.contract";
-import { standingRulesContract } from "~/domains/standing-rules/standing-rules.contract";
 import { sourceTransactionRecordContract } from "~/domains/transaction-import/source-transaction-record.contract";
 import {
   usdaFoodContract,
@@ -435,10 +434,6 @@ export const MCP_ACTION_OVERRIDES = {
   "auditLog.list": mcpActionOverride(auditLogContract.ops.list, {
     page: { items: "entries" },
   }),
-  "standingRules.previewClusters": mcpActionOverride(
-    standingRulesContract.ops.previewClusters,
-    { page: { items: "clusters" } },
-  ),
   "work.retailerShortlist": mcpActionOverride(
     workContract.ops.retailerShortlist,
     { page: { items: "retailers" } },

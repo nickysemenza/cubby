@@ -27,7 +27,6 @@ import { MoneyIcon } from "~/ui/icons/money.gen";
 import { PersonIcon } from "~/ui/icons/person.gen";
 import { PipelinesIcon } from "~/ui/icons/pipelines.gen";
 import { QualityIcon } from "~/ui/icons/quality.gen";
-import { RulesIcon } from "~/ui/icons/rules.gen";
 import { SchemaIcon } from "~/ui/icons/schema.gen";
 import { SecurityIcon } from "~/ui/icons/security.gen";
 import { ShoppingListIcon } from "~/ui/icons/shopping-list.gen";
@@ -114,12 +113,6 @@ export const HUBS: readonly Hub[] = [
         label: "Changes",
         name: "Changes",
         icon: HandledIcon,
-      },
-      {
-        to: "/work/standing-rules",
-        label: "Rules",
-        name: "Standing rules",
-        icon: RulesIcon,
       },
       ...workDestinationTabs,
     ],

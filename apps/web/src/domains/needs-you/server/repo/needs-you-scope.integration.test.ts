@@ -214,7 +214,6 @@ describe("Needs you scope", () => {
       skipped: 6,
       // 49 unselected plus the similar-answer card; not hidden or pantry.
       remaining: 50,
-      ruleShortcode: null,
     });
     expect((await snapshot(picked)).map(({ status }) => status)).toEqual([
       "dismissed",
@@ -461,5 +460,55 @@ describe("Needs you scope", () => {
       ),
     ).toMatchObject({ applied: 2, skipped: 0, remaining: 1 });
     expect(await snapshot([unselected!])).toEqual(before);
+  });
+
+  it("reads pre-existing questions with retired action kinds or extra aiSuggestion keys", async () => {
+    const mine = (
+      await createRepoEntity(ctx, "ledgerParty", {
+        name: "Synthetic legacy reader",
+        kind: "member",
+      })
+    ).entityId;
+
+    await seed([
+      {
+        clusterKey: "synthetic-legacy",
+        prompt: "Legacy question with retired fields",
+        actions: [
+          {
+            id: "retired-action",
+            label: "Retired",
+            kind: "retired_legacy_kind" as never,
+            payload: {},
+          },
+          DISMISS,
+        ],
+        metadata: {
+          aiSuggestion: {
+            actionId: "dismiss",
+            confidence: 0.9,
+            rationale: "Stored before schema contraction.",
+            retiredExtra: { label: "old payload" },
+          },
+        },
+      },
+    ]);
+
+    const list = await readNeedsYouQuestions(ctx.db, {
+      memberPartyId: mine,
+      clusterKey: "synthetic-legacy",
+    });
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0]).toMatchObject({
+      prompt: "Legacy question with retired fields",
+      actions: [
+        { id: "dismiss", kind: "dismiss", label: "Dismiss", standing: false },
+      ],
+      aiSuggestion: {
+        actionId: "dismiss",
+        confidence: 0.9,
+        rationale: "Stored before schema contraction.",
+      },
+    });
   });
 });

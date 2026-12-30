@@ -26,7 +26,6 @@ describe("hub tab rows", () => {
       "Needs you",
       "Research",
       "Changes",
-      "Standing rules",
       "Suggested categories",
       "Transaction imports",
       "Finance triage",

@@ -647,11 +647,6 @@ describe("MCP catalog schemas", () => {
       "finance.undo_split.splitId",
       // run_now takes the same Background Work md5 handle.
       "machinery.run_now.itemId",
-      // A StandingRule is a retained machinery table, not a kernel entity;
-      // its public `RUL-…` code is validated by `standingRuleShortcodeSchema`.
-      "machinery.approve.id",
-      "machinery.delete.id",
-      "machinery.update.id",
       // A Color is a lookup table, not a kernel entity; its public `CLR-…`
       // code is validated by `colorShortcode`.
       "machinery.delete_color.id",
