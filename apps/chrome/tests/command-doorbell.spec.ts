@@ -872,17 +872,24 @@ test("skips idle cubby-tasks commands/next while doorbell is healthy, polls imme
     mock.doorbell.setRejectStatus(400);
     mock.doorbell.connections[0]!.destroy();
     await expect.poll(() => mock.doorbell.connections.length).toBe(0);
+    // Observe the alarm independently of the read. A commands-only continuation
+    // can consume the read while the alarm is still waiting for the runner.
+    await waitForIdleRunner(harness);
     const pollsBeforeDisconnect = mock.callsTo("commands/next").length;
+    await fireAlarm(harness, "cubby-tasks");
+    await expect
+      .poll(() =>
+        mock
+          .callsTo("commands/next")
+          .slice(pollsBeforeDisconnect)
+          .some((call) => "evidence" in ((call.body as object) ?? {})),
+      )
+      .toBe(true);
+    await waitForIdleRunner(harness);
     queueReadCommand(mock, ORDER_TWO);
     await fireAlarm(harness, "cubby-tasks");
     await expect.poll(() => mock.results.length).toBe(2);
     expect(mock.results[1]?.outcome).toBe("completed");
-    expect(
-      mock
-        .callsTo("commands/next")
-        .slice(pollsBeforeDisconnect)
-        .some((call) => "evidence" in ((call.body as object) ?? {})),
-    ).toBe(true);
   } finally {
     await harness.cleanup();
   }

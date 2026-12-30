@@ -413,6 +413,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   );
 });
 
+// Passive page hints must not replace a failed manual save on the same page.
+const manualSaveErrors = new Set<number>();
+
 async function applyClipTabBadge(
   tabId: number,
   outcome: ClipResult,
@@ -540,9 +543,12 @@ chrome.contextMenus?.onClicked?.addListener((info, tab) => {
         read,
       });
     else return;
+    if (outcome.ok) manualSaveErrors.delete(tabId);
+    else manualSaveErrors.add(tabId);
     await applyClipTabBadge(tabId, outcome);
   }).catch(async (error: unknown) => {
     console.warn("Capture couldn’t save from the context menu.", error);
+    manualSaveErrors.add(tabId);
     await applyTabBadge(tabId, "problem");
   });
 });
@@ -570,6 +576,7 @@ async function refreshOfflineBadge(
     return false;
   }
   const known = await isKnownUrlOffline(config, url);
+  if (manualSaveErrors.has(tabId)) return known;
   if (known) {
     await applyTabBadge(tabId, "known", "In Cubby");
     return true;
@@ -772,7 +779,11 @@ async function onPageSettled(
   const decision = probeInspection.passiveDecision;
 
   if (decision.action !== "capture") {
-    if (decision.action === "suggest" && !isKnown) {
+    if (
+      decision.action === "suggest" &&
+      !isKnown &&
+      !manualSaveErrors.has(tabId)
+    ) {
       await applyTabBadge(
         tabId,
         "order",
@@ -969,6 +980,8 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.url !== undefined || changeInfo.status === "loading")
+    manualSaveErrors.delete(tabId);
   if (tab.incognito) {
     cancelSettling(tabId);
     void applyTabBadge(tabId, "clear").catch(() => {});
@@ -987,6 +1000,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   cancelSettling(tabId);
   tabGeneration.delete(tabId);
+  manualSaveErrors.delete(tabId);
   void syncPresence().catch(() => {});
 });
 
