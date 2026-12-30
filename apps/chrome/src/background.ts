@@ -74,7 +74,13 @@ import {
   showWait,
   type MemberWait,
 } from "./member-wait.ts";
-import { PageRead, READ_STOPPED, stopReading } from "./page-overlay.ts";
+import {
+  onReadingTabsChanged,
+  PageRead,
+  READ_STOPPED,
+  stopReading,
+} from "./page-overlay.ts";
+import { syncPresence } from "./tab-presence.ts";
 import {
   disconnectCommandDoorbell,
   isCommandDoorbellHealthy,
@@ -106,8 +112,6 @@ import type {
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
   activeGrantId,
-  evidencePaused,
-  effectiveTrackingOrigins,
   ensureDefaultConnection,
   isActiveGrant,
   newConnection,
@@ -305,30 +309,16 @@ chrome.runtime.onInstalled.addListener(startCapture);
 chrome.runtime.onStartup.addListener(startCapture);
 setupCaptureAlarms();
 
-// The default toolbar badge survives closing Capture. A tab's own saved or
-// suggested item takes priority until the tab clears its badge.
-let badgeRevision = 0;
-async function refreshCarrierBadge() {
-  const revision = ++badgeRevision;
-  await ensureRunnerReady();
-  const state = await readState();
-  const { config } = state;
-  const grantId = isActiveGrant(state, null) && config?.config.grant.id;
-  const automaticOrigins = config?.config.automaticSetup?.trackingOrigins;
-  const paused =
-    grantId &&
-    (
-      await Promise.all(
-        (await effectiveTrackingOrigins(automaticOrigins)).map((origin) =>
-          evidencePaused(grantId, origin),
-        ),
-      )
-    ).some(Boolean);
-  if (revision !== badgeRevision) return;
-  await chrome.action.setBadgeText({ text: paused ? "!" : "" });
-}
+// The default toolbar badge and tab-group presence survive closing Capture.
+// A tab's own saved or suggested item takes priority until that tab clears it.
 if (BROWSER_TARGET === "chrome") {
-  void refreshCarrierBadge().catch(() => {});
+  onReadingTabsChanged(() => void syncPresence().catch(() => {}));
+  chrome.tabGroups?.onRemoved?.addListener(() => {
+    void syncPresence().catch(() => {});
+  });
+  void ensureRunnerReady()
+    .then(() => syncPresence())
+    .catch(() => {});
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
     if ("connection" in changes || "config" in changes || "paused" in changes) {
@@ -340,12 +330,13 @@ if (BROWSER_TARGET === "chrome") {
         (key) =>
           key === "connection" ||
           key === "config" ||
+          key === "paused" ||
           key === "packagesPaused" ||
           key.startsWith("trackingChoice:") ||
           key.startsWith("evidencePause:"),
       )
     )
-      void refreshCarrierBadge().catch(() => {});
+      void syncPresence().catch(() => {});
   });
   onUpdateActivatingChange((activating) => {
     if (activating) disconnectCommandDoorbell();
@@ -997,6 +988,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   cancelSettling(tabId);
   tabGeneration.delete(tabId);
+  void syncPresence().catch(() => {});
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {

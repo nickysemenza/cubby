@@ -387,8 +387,10 @@ async function clipPayload(
     destination === "recipe" && !targets.targetRecipeId && request.onStep
       ? photos.flatMap((url) => bareUrl(url) ?? []).slice(0, 4)
       : [];
-  if (bundle.candidateImageUrls.length && !coverUrls.length)
+  if (bundle.candidateImageUrls.length && !coverUrls.length) {
     request.onStep?.("photos");
+    read?.setPhase("Saving photos…");
+  }
   const orderPart = order
     ? await orderFields(connection, bundle, inspection, request)
     : null;

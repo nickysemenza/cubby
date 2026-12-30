@@ -4,9 +4,26 @@ import { readState } from "./state.ts";
 
 /** Lives on after a worker that went away, then removes itself. */
 const OVERLAY_TTL_MS = 5_000;
+const DONE_TOAST_MS = 2_200;
 const REDRAW_MS = 500;
+const DEFAULT_READ_LABEL = "Cubby is reading this page";
 
 export const READ_STOPPED = "You stopped this. Nothing was saved.";
+
+type OverlayTone = "reading" | "waiting" | "done";
+type TabFaviconKind = "working" | "waiting";
+
+const svgDataUrl = (svg: string) =>
+  `data:image/svg+xml,${encodeURIComponent(svg)}`;
+
+const FAVICONS: Record<TabFaviconKind, string> = {
+  working: svgDataUrl(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="4" fill="#0d7d45"/><path d="M4.2 3.8l7.6 4.1-3.3 1-1.3 3.3-3-8.4Z" fill="#ffffff"/></svg>`,
+  ),
+  waiting: svgDataUrl(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="4" fill="#ce4907"/><path d="M8 4.2v4.6" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/><circle cx="8" cy="11.6" r="1.2" fill="#ffffff"/></svg>`,
+  ),
+};
 
 let styles: Promise<string> | undefined;
 const loadStyles = () =>
@@ -22,30 +39,132 @@ type Note = {
   ttlMs: number;
   silent?: boolean;
   stoppable?: boolean;
+  tone?: OverlayTone;
+  favicon?: TabFaviconKind;
+};
+type FaviconHandle = {
+  kind: TabFaviconKind;
+  link: HTMLLinkElement;
+  saved: HTMLLinkElement[];
+  restore(): void;
+};
+type OverlayHandle = {
+  says: string;
+  tone: OverlayTone;
+  stoppable: boolean;
+  favicon?: TabFaviconKind;
+  update(nextSays: string, nextTtlMs: number): void;
+  keep(nextTtlMs: number): void;
+  end(): void;
 };
 type World = {
-  cubbyOverlay?: { says: string; keep(): void; end(): void };
+  cubbyOverlay?: OverlayHandle;
+  cubbyFavicon?: FaviconHandle;
 };
 
 /**
- * Draws the overlay on the page at `url`, or keeps the one already there.
- * It hangs beside `body` with nothing in the light DOM, so no page read,
- * settling check or text comparison can meet it. Self-contained, to be
- * injected. True when the page has it.
+ * Draws the overlay on the page at `url`, or keeps/updates the one already
+ * there. It hangs beside `body` with nothing in the light DOM, so no page
+ * read, settling check or text comparison can meet it. Optional tab favicon
+ * swaps touch only `document.head` after probing `data:` image load so strict
+ * CSP pages keep their original icon untouched. Self-contained, to be injected.
  */
 function drawOverlay(
   css: string,
   url: string,
-  { says, ttlMs, silent, stoppable }: Note,
+  { says, ttlMs, silent, stoppable = false, tone = "reading", favicon }: Note,
+  faviconHref: string | null,
 ) {
   const bare = (href: string) => href.split("#")[0];
   if (bare(location.href) !== bare(url) || !document.body) return false;
   const world = globalThis as World;
-  if (world.cubbyOverlay?.says === says) {
-    world.cubbyOverlay.keep();
+
+  const restoreFavicon = () => {
+    const active = world.cubbyFavicon;
+    if (!active) return;
+    delete world.cubbyFavicon;
+    active.link.remove();
+    const head = document.head;
+    if (head) {
+      for (const node of active.saved) {
+        if (!node.isConnected) head.append(node);
+      }
+    }
+  };
+
+  const applyFavicon = (
+    kind: TabFaviconKind | undefined,
+    href: string | null,
+  ) => {
+    if (!kind || !href) {
+      restoreFavicon();
+      return;
+    }
+    if (
+      world.cubbyFavicon?.kind === kind &&
+      world.cubbyFavicon.link.isConnected
+    )
+      return;
+    const probe = new Image();
+    probe.addEventListener(
+      "load",
+      () => {
+        if (world.cubbyOverlay?.favicon !== kind) return;
+        const head = document.head;
+        if (!head) return;
+        const previous = world.cubbyFavicon;
+        const saved =
+          previous?.saved ??
+          [
+            ...head.querySelectorAll<HTMLLinkElement>(
+              'link[rel~="icon"], link[rel="shortcut icon"]',
+            ),
+          ].filter((el) => !el.hasAttribute("data-cubby-favicon"));
+        if (previous) {
+          previous.link.remove();
+        } else {
+          for (const node of saved) node.remove();
+        }
+        const link = document.createElement("link");
+        link.rel = "icon";
+        link.type = "image/svg+xml";
+        link.href = href;
+        link.setAttribute("data-cubby-favicon", "1");
+        head.append(link);
+        world.cubbyFavicon = {
+          kind,
+          link,
+          saved,
+          restore: restoreFavicon,
+        };
+      },
+      { once: true },
+    );
+    probe.src = href;
+  };
+
+  const existing = world.cubbyOverlay;
+  if (
+    existing &&
+    existing.tone === tone &&
+    existing.stoppable === stoppable &&
+    existing.favicon === favicon
+  ) {
+    if (existing.says !== says) existing.update(says, ttlMs);
+    else existing.keep(ttlMs);
+    applyFavicon(favicon, faviconHref);
     return true;
   }
-  world.cubbyOverlay?.end();
+
+  // Keep saved original favicons intact across tone transitions (e.g. reading -> waiting).
+  const preserveFavicon = Boolean(favicon && faviconHref);
+  if (existing) {
+    const keptFavicon = preserveFavicon ? world.cubbyFavicon : undefined;
+    if (keptFavicon) delete world.cubbyFavicon;
+    existing.end();
+    if (keptFavicon) world.cubbyFavicon = keptFavicon;
+  }
+
   const host = document.createElement("cubby-reading");
   const root = host.attachShadow({ mode: "closed" });
   const sheet = new CSSStyleSheet();
@@ -60,21 +179,47 @@ function drawOverlay(
   const frame = add(root, "div", "frame");
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
   frame.dataset["theme"] = dark ? "dark" : "light";
+  frame.dataset["tone"] = tone;
   frame.lang = "en";
   frame.dir = "ltr";
   const pill = add(frame, "div", "pill");
+  if (tone === "done") {
+    const ns = "http://www.w3.org/2000/svg";
+    const icon = document.createElementNS(ns, "svg");
+    icon.setAttribute("viewBox", "0 0 16 16");
+    icon.setAttribute("aria-hidden", "true");
+    icon.setAttribute("class", "check");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", "M3.5 8.4l2.8 2.8 6.2-6.4");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "2.1");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    icon.append(path);
+    pill.append(icon);
+  } else {
+    const dot = add(pill, "span", "dot");
+    dot.setAttribute("aria-hidden", "true");
+  }
   const text = add(pill, "p");
   let timer: ReturnType<typeof setTimeout>;
   const end = () => {
     clearTimeout(timer);
     host.remove();
     delete world.cubbyOverlay;
+    restoreFavicon();
   };
-  const keep = () => {
+  const keep = (nextTtlMs: number) => {
     clearTimeout(timer);
-    timer = setTimeout(end, ttlMs);
+    timer = setTimeout(end, nextTtlMs);
     // A page that replaces its document takes the overlay with it.
     if (!host.isConnected) document.documentElement.append(host);
+  };
+  const update = (nextSays: string, nextTtlMs: number) => {
+    handle.says = nextSays;
+    text.textContent = nextSays;
+    keep(nextTtlMs);
   };
   if (stoppable) {
     const stop = add(pill, "button");
@@ -88,22 +233,33 @@ function drawOverlay(
       chrome.runtime?.sendMessage({ type: "stop-reading" })?.catch(() => {});
     });
   }
-  world.cubbyOverlay = { says, keep, end };
-  keep();
+  const handle: OverlayHandle = {
+    says,
+    tone,
+    stoppable,
+    favicon,
+    update,
+    keep,
+    end,
+  };
+  world.cubbyOverlay = handle;
+  keep(ttlMs);
+  applyFavicon(favicon, faviconHref);
   // A live region speaks only what changes after it is there.
   if (!silent) text.role = "status";
-  setTimeout(() => (text.textContent = says));
+  setTimeout(() => (text.textContent = handle.says));
   return true;
 }
 
 async function draw(tabId: number, url: string, note: Note) {
   const css = await loadStyles();
+  const faviconHref = note.favicon ? FAVICONS[note.favicon] : null;
   const [frame] = await chrome.scripting
     .executeScript({
       target: { tabId },
       injectImmediately: true,
       func: drawOverlay,
-      args: [css, url, note],
+      args: [css, url, note, faviconHref],
     })
     // Not every page takes scripts: the blank one a tab starts on does not.
     .catch(() => []);
@@ -115,7 +271,11 @@ export const erase = (tabId: number, documentId?: string) =>
     .executeScript({
       target: { tabId, ...(documentId && { documentIds: [documentId] }) },
       injectImmediately: true,
-      func: () => (globalThis as World).cubbyOverlay?.end(),
+      func: () => {
+        const world = globalThis as World;
+        world.cubbyOverlay?.end();
+        world.cubbyFavicon?.restore();
+      },
     })
     .catch(() => []);
 
@@ -126,12 +286,40 @@ async function readableUrl(tabId: number) {
 }
 
 const reads = new Set<PageRead>();
+const readingListeners = new Set<() => void>();
+
+const notifyReadingChanged = () => {
+  for (const listener of readingListeners) listener();
+};
+
+/** Subscribe to active reading-tab changes (tab groups & toolbar badge). */
+export function onReadingTabsChanged(listener: () => void) {
+  readingListeners.add(listener);
+  return () => {
+    readingListeners.delete(listener);
+  };
+}
+
+/** Tab IDs currently being read by at least one live `PageRead`. */
+export function activeReadingTabs(): Set<number> {
+  const active = new Set<number>();
+  for (const read of reads) {
+    if (read.tabId !== undefined && !read.stopped && !read.over)
+      active.add(read.tabId);
+  }
+  return active;
+}
+
 const wanted = (tabId: number) =>
   [...reads].some((r) => r.tabId === tabId && !r.stopped && !r.over);
 
 /** Leaves a note on the page at `url` in `tabId`, unless Cubby reads there. */
 export const leaveNote = async (tabId: number, url: string, note: Note) =>
   wanted(tabId) ? null : draw(tabId, url, note);
+
+/** Shows a brief green confirmation pill once a wait clears on `tabId`. */
+export const flashDone = (tabId: number, url: string, says: string) =>
+  leaveNote(tabId, url, { says, ttlMs: DONE_TOAST_MS, tone: "done" });
 
 /** The document each tab's overlay is in, so removing it meets no later one. */
 const drawnIn = new Map<number, string | undefined>();
@@ -154,18 +342,32 @@ export class PageRead {
   stopped = false;
   over = false;
   tabId?: number;
+  #says = DEFAULT_READ_LABEL;
   #spoken = false;
   #timer?: ReturnType<typeof setInterval>;
 
   /** Keeps the overlay on `tabId`, also over the pages it goes on to. */
-  show(tabId: number) {
+  show(tabId: number, says?: string) {
     this.tabId = tabId;
+    if (says) this.#says = says;
+    const wasWanted = wanted(tabId);
     reads.add(this);
+    if (!wasWanted) notifyReadingChanged();
     const redraw = () =>
       void this.#draw(tabId).catch(() => (styles = undefined));
     this.#timer = setInterval(redraw, REDRAW_MS);
     redraw();
     return this;
+  }
+
+  /** Updates the live phase text shown in the pill without restarting it. */
+  setPhase(says: string) {
+    if (this.#says === says) return;
+    this.#says = says;
+    if (this.tabId !== undefined && !this.stopped && !this.over) {
+      const tabId = this.tabId;
+      void this.#draw(tabId).catch(() => (styles = undefined));
+    }
   }
 
   async #draw(tabId: number) {
@@ -174,10 +376,12 @@ export class PageRead {
     if (!wanted(tabId)) return;
     if (!url) return await remove(tabId);
     const frame = await draw(tabId, url, {
-      says: "Cubby is reading this page",
+      says: this.#says,
       ttlMs: OVERLAY_TTL_MS,
       silent: this.#spoken,
       stoppable: true,
+      tone: "reading",
+      favicon: "working",
     });
     if (!frame) return;
     this.#spoken = true;
@@ -188,18 +392,28 @@ export class PageRead {
   /** Takes Stop away first, so `stopped` is final. A stuck page may keep it. */
   async end() {
     clearInterval(this.#timer);
+    const hadTab = this.tabId;
     this.over = true;
-    if (this.tabId !== undefined && !wanted(this.tabId))
+    if (hadTab !== undefined && !wanted(hadTab)) {
+      notifyReadingChanged();
       await Promise.race([
-        remove(this.tabId),
+        remove(hadTab),
         new Promise((resolve) => setTimeout(resolve, 1_000)),
       ]);
+    }
     reads.delete(this);
   }
 }
 
 /** The member's Stop: whoever reads this tab finds out before it sends. */
 export function stopReading(tabId: number) {
-  for (const read of reads) if (read.tabId === tabId) read.stopped = true;
+  let changed = false;
+  for (const read of reads) {
+    if (read.tabId === tabId && !read.stopped) {
+      read.stopped = true;
+      changed = true;
+    }
+  }
+  if (changed && !wanted(tabId)) notifyReadingChanged();
   void remove(tabId);
 }
