@@ -31,8 +31,8 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import {
-  lexicalEligibility,
-  lexicalRelevance,
+  lexicalMatchSql,
+  lexicalRankSql,
 } from "~/server/generic/search/repo/search-lexical";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
@@ -428,13 +428,13 @@ export const findUnlinkedProductCandidates = async (
   const arms = distinct
     .slice(0, PRODUCT_CANDIDATE_MAX_INGREDIENTS)
     .flatMap(({ id, name }) => {
-      const eligible = lexicalEligibility("product", product.id, name);
+      const eligible = lexicalMatchSql("product", product.id, name);
       // A blank name matches nothing rather than everything.
       if (!eligible) return [];
       return [
         sql`(
           SELECT ${id}::text AS "key", ${product.shortcode} AS "shortcode", ${product.name} AS "name", ${productBrandNameSql(product.brandId)} AS "brandName",
-            row_number() OVER (ORDER BY ${lexicalRelevance("product", product.id, name)} ASC, ${product.name} ASC, ${product.shortcode} ASC) AS "rank"
+            row_number() OVER (ORDER BY ${lexicalRankSql("product", product.id, name)} ASC, ${product.name} ASC, ${product.shortcode} ASC) AS "rank"
           FROM ${product}
           WHERE ${and(notDeleted(product), isNull(product.ingredientId), eligible)}
           ORDER BY "rank"

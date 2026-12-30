@@ -58,7 +58,6 @@ import {
   type AnyColumn,
   and,
   asc,
-  desc,
   getTableColumns,
   getTableName,
   inArray,
@@ -124,8 +123,8 @@ import type { RepositoryReadSchema } from "~/server/generic/list/repo/list-read-
 import { withPageFields } from "~/server/generic/list/repo/page-fields";
 import { compileReadDemand } from "~/server/generic/list/repo/read-demand";
 import {
-  lexicalEligibility,
-  lexicalRelevance,
+  lexicalMatchSql,
+  lexicalRankSql,
 } from "~/server/generic/search/repo/search-lexical";
 import type { SearchReadPort } from "~/server/generic/search/repo/search-read-port";
 import {
@@ -1087,7 +1086,7 @@ export function listScaffold<
   const searchable = isSearchableEntity(entity);
   const searchCondition = (filters: object) =>
     searchable
-      ? lexicalEligibility(entity, table.id, searchQueryFromFilters(filters))
+      ? lexicalMatchSql(entity, table.id, searchQueryFromFilters(filters))
       : undefined;
   // A scored entity's `dataStatus`/`dataGap` filters and `dataQualityScore`
   // sort are declared by the manifest block, so they bind here for every
@@ -1913,10 +1912,7 @@ export function listScaffold<
           ...opts,
           leadingOrderBy:
             searchable && searchQuery !== undefined && sorts.length === 0
-              ? [
-                  asc(lexicalRelevance(entity, table.id, searchQuery)),
-                  desc(updatedAtSql(context)),
-                ]
+              ? [asc(lexicalRankSql(entity, table.id, searchQuery))]
               : undefined,
           resolve: (sort) =>
             scoreSort?.(sort) ?? scaffold.derivedSort(sort, context),

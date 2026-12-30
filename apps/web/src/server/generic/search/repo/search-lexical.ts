@@ -446,6 +446,29 @@ const typoSql = ({ normalized, words }: LexicalQuery): SQL => {
 /** Pages of one search must agree on its typos, however far they reach. */
 const PAGED_TYPOS = 200;
 
+const candidateColumnsSql = (alias: string): SQL =>
+  sql.join(
+    candidateColumns.map((column) => sql`${sql.identifier(alias)}.${column}`),
+    sql`, `,
+  );
+
+/** A CTE of the typos that top up a short `direct`. Reads `q` and `direct`. */
+const typosSql = (query: LexicalQuery, limit: number | undefined): SQL =>
+  sql`typos AS MATERIALIZED (
+      SELECT ${candidateColumnsSql("sd")}, ${TYPO_TIER}::double precision AS tier,
+        0::double precision AS text_rank,
+        similarity(sd."normalizedText", ${query.normalized}) AS sim_rank
+      FROM "SearchDocument" sd
+      WHERE (SELECT count(*) FROM direct) < ${Math.min(limit ?? FEW_MATCHES, FEW_MATCHES)}
+        AND ${notDeleted("sd")}
+        AND sd."entityKind" IN (SELECT kind FROM q)
+        ${limit === undefined ? sql`` : sql`AND ${fuzzyEntityKindSql(sql`sd."entityKind"`)}`}
+        AND ${typoSql(query)}
+        AND NOT EXISTS (SELECT 1 FROM direct WHERE direct.id = sd.id)
+      ORDER BY sd."normalizedText" <->>> ${query.normalized}, sd.id
+      LIMIT ${limit === undefined ? PAGED_TYPOS : Math.min(Math.max(limit * 2, 24), 60)}
+    )`;
+
 /**
  * CTEs ending in `scored`: every candidate once, with its tier and the two
  * ranks that order rows inside a tier. `direct` holds the matches that need no
@@ -465,12 +488,6 @@ export function lexicalCandidatesSql(
           query,
           Math.min(Math.max(limit, KIND_CANDIDATES), RANK_INDEX_LIMIT),
         );
-  const columns = (alias: string) =>
-    sql.join(
-      candidateColumns.map((column) => sql`${sql.identifier(alias)}.${column}`),
-      sql`, `,
-    );
-  const inKinds = sql`sd."entityKind" IN (SELECT kind FROM q)`;
   return sql`q AS MATERIALIZED (${lexicalQueriesSql(query, kinds)}),
     ${matched},
     direct AS MATERIALIZED (
@@ -478,27 +495,14 @@ export function lexicalCandidatesSql(
         SELECT * FROM matched WHERE tier IS NOT NULL
         ${
           isShortcodeCandidate(query.normalized)
-            ? sql`UNION ALL SELECT ${columns("sd")}, 0, 0 FROM "SearchDocument" sd
-              WHERE ${notDeleted("sd")} AND ${inKinds} AND ${exactCodeMatch(query.normalized)}`
+            ? sql`UNION ALL SELECT ${candidateColumnsSql("sd")}, 0, 0 FROM "SearchDocument" sd
+              WHERE ${notDeleted("sd")} AND sd."entityKind" IN (SELECT kind FROM q) AND ${exactCodeMatch(query.normalized)}`
             : sql``
         }
       ) found
       ORDER BY found.id, found.tier, found.text_rank DESC
     ),
-    typos AS MATERIALIZED (
-      SELECT ${columns("sd")}, ${TYPO_TIER}::double precision AS tier,
-        0::double precision AS text_rank,
-        similarity(sd."normalizedText", ${query.normalized}) AS sim_rank
-      FROM "SearchDocument" sd
-      WHERE (SELECT count(*) FROM direct) < ${Math.min(limit ?? FEW_MATCHES, FEW_MATCHES)}
-        AND ${notDeleted("sd")}
-        AND ${inKinds}
-        ${limit === undefined ? sql`` : sql`AND ${fuzzyEntityKindSql(sql`sd."entityKind"`)}`}
-        AND ${typoSql(query)}
-        AND NOT EXISTS (SELECT 1 FROM direct WHERE direct.id = sd.id)
-      ORDER BY sd."normalizedText" <->>> ${query.normalized}, sd.id
-      LIMIT ${limit === undefined ? PAGED_TYPOS : Math.min(Math.max(limit * 2, 24), 60)}
-    ),
+    ${typosSql(query, limit)},
     scored AS (
       SELECT *, 0::real AS sim_rank FROM direct
       UNION ALL
@@ -605,53 +609,50 @@ export const buildAnyPrefixTsQuery = (query: string): string =>
     .join(" | ");
 
 /**
- * Whether a list row matches. Unlike command search this reads every match,
- * because a row on page two is still part of the list's count and order. A
+ * Whether a list row matches: the rows `lexicalCandidatesSql` reaches without a
+ * limit, minus the ranks that counts, facets and selections have no use for. A
  * query of punctuation alone matches nothing; a blank one does not filter.
  */
-export const lexicalEligibility = (
+export const lexicalMatchSql = (
   entity: SearchableEntity,
   entityId: AnyColumn,
   query: string | undefined,
 ): SQL | undefined => {
   if (!query?.trim()) return undefined;
   const parsed = parseLexicalQuery(query);
-  if (!parsed) return sql`false`;
-  const document = sql`${notDeleted("sd")} AND sd."entityKind" = ${entity}`;
-  return sql`${entityId} IN (
-    WITH direct AS (
-      SELECT sd."entityId" FROM "SearchDocument" sd CROSS JOIN (${lexicalQueriesSql(parsed, [entity])}) q
-      WHERE ${document} AND ${eligibleSql(parsed)}
-      ${
-        isShortcodeCandidate(parsed.normalized)
-          ? sql`UNION SELECT sd."entityId" FROM "SearchDocument" sd WHERE ${document} AND ${exactCodeMatch(parsed.normalized)}`
-          : sql``
-      }
-    )
-    SELECT "entityId" FROM direct
-    UNION ALL
-    SELECT sd."entityId" FROM "SearchDocument" sd
-    WHERE (SELECT count(*) FROM (SELECT 1 FROM direct LIMIT ${FEW_MATCHES}) few) < ${FEW_MATCHES}
-      AND ${document} AND ${typoSql(parsed)}
-  )`;
+  return parsed
+    ? sql`${entityId} IN (
+        WITH q AS MATERIALIZED (${lexicalQueriesSql(parsed, [entity])}),
+        direct AS MATERIALIZED (
+          SELECT sd.id, sd."entityId"
+          FROM q JOIN "SearchDocument" sd ON sd."entityKind" = q.kind
+          WHERE ${notDeleted("sd")}
+            AND (${eligibleSql(parsed)} OR ${exactCodeMatch(parsed.normalized)})
+        ),
+        ${typosSql(parsed, undefined)}
+        SELECT "entityId" FROM direct UNION ALL SELECT "entityId" FROM typos
+      )`
+    : sql`false`;
 };
 
-/** One scalar relevance expression, in command search's tier order. */
-export const lexicalRelevance = (
+/**
+ * A matching row's position in global search, from 1. The subquery names no
+ * outer row, so PostgreSQL ranks once and then looks each row up by key.
+ */
+export const lexicalRankSql = (
   entity: SearchableEntity,
   entityId: AnyColumn,
   query: string,
 ): SQL => {
   const parsed = parseLexicalQuery(query);
-  if (!parsed) return sql`NULL::integer`;
-  return sql`(
-    SELECT coalesce(${tierSql(parsed)}, ${TYPO_TIER}) * 100
-      - similarity(sd."normalizedText", ${parsed.normalized})
-    FROM "SearchDocument" sd
-    CROSS JOIN (${lexicalQueriesSql(parsed, [entity])}) q
-    WHERE ${notDeleted("sd")}
-      AND sd."entityKind" = ${entity}
-      AND sd."entityId" = ${entityId}
-    LIMIT 1
-  )`;
+  return parsed
+    ? sql`((
+        WITH ${lexicalCandidatesSql(parsed, [entity], undefined)}
+        SELECT jsonb_object_agg("entityId", position) FROM (
+          SELECT "entityId", rank() OVER (
+            ORDER BY tier, text_rank DESC, sim_rank DESC, "updatedAt" DESC
+          ) AS position FROM scored
+        ) ranked
+      ) ->> ${entityId}::text)::integer`
+    : sql`NULL::integer`;
 };

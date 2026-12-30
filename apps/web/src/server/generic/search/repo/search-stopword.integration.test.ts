@@ -16,8 +16,8 @@ import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { product } from "~/server/db/schema";
 import {
-  lexicalEligibility,
-  lexicalRelevance,
+  lexicalMatchSql,
+  lexicalRankSql,
 } from "~/server/generic/search/repo/search-lexical";
 import { findGroupedSearchHits } from "~/server/generic/search/service/search-grouping.service";
 import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
@@ -130,10 +130,10 @@ describe("search with stopwords in a name", () => {
         .where(
           and(
             notDeleted(product),
-            lexicalEligibility("product", product.id, query),
+            lexicalMatchSql("product", product.id, query),
           ),
         )
-        .orderBy(lexicalRelevance("product", product.id, query))
+        .orderBy(lexicalRankSql("product", product.id, query))
     ).map((row) => row.name);
 
   it("finds maker spellings, colors and garment types in global search and both lists", async () => {
@@ -266,6 +266,15 @@ describe("search with stopwords in a name", () => {
       "Wool blanket",
     ]);
   });
+
+  it.each(["loom", "the loom", "wool", "cardigan", "blankt"])(
+    "lists rows in global search order for %s",
+    async (query) => {
+      const ranked = (await flatHits(query)).map((hit) => hit.title);
+      expect(ranked.length).toBeGreaterThan(0);
+      expect(await listed(query)).toEqual(ranked);
+    },
+  );
 
   it("names the field that matched", async () => {
     const reasons = async (query: string) =>
