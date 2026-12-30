@@ -32,7 +32,15 @@ test("reviews an Email's Purchase link from the Purchase's Emails section", asyn
     .filter({ has: page.getByText("Synthetic order receipt") });
   await expect(row.getByText("Suggested", { exact: true })).toBeVisible();
   const choose = async (action: string) => {
-    await row.getByRole("button", { name: "Row actions" }).click();
+    const menu = row.getByRole("button", { name: "Row actions" });
+    // After a reload the page unlocks before this section handles clicks.
+    await expect(async () => {
+      if ((await menu.getAttribute("aria-expanded")) !== "true")
+        await menu.click();
+      await expect(menu).toHaveAttribute("aria-expanded", "true", {
+        timeout: 1000,
+      });
+    }).toPass({ timeout: 15_000 });
     await page.getByRole("menuitem", { name: action }).click();
   };
 

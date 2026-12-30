@@ -6,7 +6,15 @@ import {
 } from "@cloudflare/build-output-utils";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  link,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -15,6 +23,7 @@ import { prepareWebArtifacts } from "cubby/tooling/ensure";
 import { joinMachineQueue } from "cubby/tooling/machine-queue";
 import { runOrThrow } from "cubby/tooling/run";
 import { walkFiles } from "cubby/tooling/tree-digest";
+import { backgroundWorker } from "../../cloudflare.config.ts";
 import { checkClientBundle } from "../checks/check-client-bundle.ts";
 import { checkServerClosure } from "../checks/check-server-closure.ts";
 import { resolveSentryCliPath } from "./sentry-cli-path.ts";
@@ -151,6 +160,77 @@ async function stripSourcemapsFromWorkerConfig(): Promise<void> {
   );
 }
 
+async function linkOrCopyFile(
+  source: string,
+  destination: string,
+): Promise<void> {
+  try {
+    await link(source, destination);
+  } catch (error) {
+    const code =
+      error instanceof Error && "code" in error ? String(error.code) : "";
+    if (code !== "EXDEV" && code !== "EPERM" && code !== "ENOTSUP") throw error;
+    await copyFile(source, destination);
+  }
+}
+
+/**
+ * Emit `workers/cubby-background` into Build Output Specification v1 by reusing
+ * the already-built, debug-ID-injected server bundle from `workers/default`.
+ * Hard links (not symlinks, which `readBuildOutput` rejects) avoid a second
+ * Vite/Rolldown build and share one Sentry sourcemap upload across both Workers.
+ */
+async function emitBackgroundWorkerOutput(): Promise<void> {
+  const startedAt = performance.now();
+  const output = await readBuildOutput(webRoot);
+  const defaultWorker = output.workers.default;
+  const manifest = defaultWorker.config.manifest;
+  if (!defaultWorker.bundleDir || !manifest) {
+    throw new Error(
+      `Missing default Worker bundle manifest at ${defaultWorker.configPath}`,
+    );
+  }
+  const sourceBundleDir = defaultWorker.bundleDir;
+  const targetBundleDir = getWorkerBundleDir(webRoot, backgroundWorker.name);
+  await rm(targetBundleDir, { recursive: true, force: true });
+  const modulePaths = Object.keys(manifest.modules);
+  const targetDirs = new Set(
+    modulePaths.map((modulePath) =>
+      path.dirname(path.join(targetBundleDir, modulePath)),
+    ),
+  );
+  await Promise.all(
+    [...targetDirs].map((dir) => mkdir(dir, { recursive: true })),
+  );
+  await runBatched(modulePaths, 64, async (modulePath) => {
+    await linkOrCopyFile(
+      path.join(sourceBundleDir, modulePath),
+      path.join(targetBundleDir, modulePath),
+    );
+  });
+  await writeWorkerConfig({
+    root: webRoot,
+    directoryName: backgroundWorker.name,
+    config: backgroundWorker,
+    manifest,
+  });
+  const verified = await readBuildOutput(webRoot);
+  const emitted = verified.workers[backgroundWorker.name];
+  if (!emitted || emitted.config.name !== backgroundWorker.name) {
+    throw new Error(
+      `Failed to verify emitted Build Output for Worker ${backgroundWorker.name}`,
+    );
+  }
+  if (emitted.assetsDir) {
+    throw new Error(
+      `Background Worker ${backgroundWorker.name} must not emit static assets`,
+    );
+  }
+  console.log(
+    `[build-cf] emitted ${backgroundWorker.name} reusing ${modulePaths.length} built modules in ${Math.round(performance.now() - startedAt)}ms`,
+  );
+}
+
 async function finalizeProductionOutput(): Promise<void> {
   const assetsDir = getWorkerAssetsDir(webRoot);
   const bundleDir = getWorkerBundleDir(webRoot);
@@ -217,6 +297,7 @@ async function finalizeProductionOutput(): Promise<void> {
     checkClientBundle(webRoot, false),
     serverClosureChecked,
   ]);
+  await emitBackgroundWorkerOutput();
 }
 
 async function buildCloudflare() {
