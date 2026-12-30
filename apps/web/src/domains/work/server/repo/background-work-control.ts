@@ -3,6 +3,7 @@ import { runStatus, type RunPurpose } from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 
 import { workflowRunControlledBy } from "~/domains/run/server/repo/control-scope";
+import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy-rules";
 import { readBackgroundWork } from "~/domains/work/server/repo/background-work-read";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -38,8 +39,10 @@ export async function runBackgroundWorkNow(
   const { rows } = await repositoryQueries(db).execute<{
     id: string;
     purpose: RunPurpose;
+    ownedByViewer: boolean;
   }>(sql`
-    SELECT r.id::text AS id, r.purpose::text AS purpose
+    SELECT r.id::text AS id, r.purpose::text AS purpose,
+      ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, actor.userId)} AS "ownedByViewer"
     FROM "Run" r
     LEFT JOIN "LedgerParty" party ON party.id = r."ledgerPartyId" AND ${notDeleted("party")}
     WHERE r.shortcode = ${item.run.id}
@@ -47,12 +50,18 @@ export async function runBackgroundWorkNow(
       AND r."retiredAt" IS NULL
       AND r."failureCode" IS NULL
       AND ${notDeleted("r")}
-      AND ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, actor.userId)}
+      AND ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, actor)}
     LIMIT 1`);
   const target = rows[0];
   if (!target) return refused;
   const purpose = hostedRunStepPurposeSchema.safeParse(target.purpose);
   if (!purpose.success) return refused;
+  if (
+    !target.ownedByViewer &&
+    runPurposePolicy(purpose.data).control !== "household"
+  ) {
+    return refused;
+  }
   const started = await enqueueBackgroundJob({
     version: BACKGROUND_JOB_MESSAGE_VERSION,
     kind: "run_step",

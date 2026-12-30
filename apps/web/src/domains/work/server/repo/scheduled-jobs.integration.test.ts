@@ -52,4 +52,12 @@ it("uses recorded settled runs as the failure denominator and preserves missing 
       { outcome: "failed", durationMs: 500 },
     ],
   });
+  const orphan = result.jobs.find((job) => job.key === "orphan-run-reconcile");
+  expect(orphan).toMatchObject({
+    cadence: "every_fifteen_minutes",
+    schedule: "Every 15 min, 7 AM–10:45 PM PT",
+  });
+  expect(orphan?.nextRunAt).not.toBeNull();
+  const nextRunMs = Date.parse(orphan!.nextRunAt!);
+  expect(nextRunMs % (15 * 60 * 1000)).toBe(0);
 });

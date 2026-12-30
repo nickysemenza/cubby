@@ -18,7 +18,10 @@ import { machinery } from "~/integrations/tanstack-query/generated/domains/machi
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
-import { DAYTIME_SYNC_PACE } from "~/lib/household-schedule";
+import {
+  DAYTIME_SYNC_PACE,
+  EVERY_FIFTEEN_MINUTES_PACE,
+} from "~/lib/household-schedule";
 import { formatCount } from "~/lib/number-format";
 import { InlineSparkCell } from "~/ui/data-ink/inline-spark-cell";
 import {
@@ -59,6 +62,7 @@ export const scheduledJobsQueryOptions = () =>
 const RUNNING_REFRESH_MS = 15_000;
 
 const CADENCE_ORDER: readonly ScheduledJobCadence[] = [
+  "every_fifteen_minutes",
   "every_two_hours",
   "twice_daily",
   "daily_upkeep",
@@ -67,6 +71,7 @@ const CADENCE_ORDER: readonly ScheduledJobCadence[] = [
 ];
 
 const CADENCE_TITLE = {
+  every_fifteen_minutes: EVERY_FIFTEEN_MINUTES_PACE,
   every_two_hours: DAYTIME_SYNC_PACE,
   twice_daily: "Twice daily",
   daily_upkeep: "Daily upkeep",

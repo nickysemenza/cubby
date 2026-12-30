@@ -238,7 +238,7 @@ export interface PurchaseAgentEnvironment {
   /** Retain a model response before Pi can apply its tool calls. */
   modelTurn(
     input: { generation: string; request: JSONType; recovery?: "unknown" },
-    send: () => Promise<Response>,
+    send: (signal?: AbortSignal) => Promise<Response>,
     signal: AbortSignal,
   ): Promise<Response>;
   /** The services of this object's Run. */

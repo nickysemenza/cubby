@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { householdDateTime } from "~/lib/household-date";
-import { nextMailCheck } from "~/lib/household-schedule";
+import {
+  EVERY_FIFTEEN_MINUTES_PACE,
+  nextMailCheck,
+  scheduleLabel,
+  scheduleWords,
+} from "~/lib/household-schedule";
 import {
   EVERY_FIFTEEN_MINUTES_JOB_KEYS,
   LIVE_SCHEDULED_JOB_DESCRIPTORS,
   LIVE_SCHEDULED_JOB_KEYS,
   LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE,
+  scheduledJobDescriptor,
   STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
 } from "~/lib/schedule-descriptors";
 import {
@@ -43,6 +49,7 @@ describe("CronGateDurableObjectImpl", () => {
     );
     expect(EVERY_FIFTEEN_MINUTES_JOB_KEYS).toEqual(["orphan-run-reconcile"]);
     expect(LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE).toEqual({
+      every_fifteen_minutes: ["orphan-run-reconcile"],
       every_two_hours: [
         "mailbox-discovery",
         "tracking-link-poll",
@@ -59,6 +66,13 @@ describe("CronGateDurableObjectImpl", () => {
       ],
       weekly_upkeep: ["derived-rebuild"],
     });
+    const orphanJob = scheduledJobDescriptor("orphan-run-reconcile");
+    expect(orphanJob.cadence).toBe("every_fifteen_minutes");
+    expect(scheduleWords(orphanJob)).toEqual({
+      pace: EVERY_FIFTEEN_MINUTES_PACE,
+      hours: "7 AM–10:45 PM PT",
+    });
+    expect(scheduleLabel(orphanJob)).toBe("Every 15 min, 7 AM–10:45 PM PT");
     for (const eventJob of STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS) {
       expect(LIVE_SCHEDULED_JOB_KEYS).not.toContain(eventJob.key);
     }

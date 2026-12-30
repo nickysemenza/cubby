@@ -29,6 +29,8 @@ const WEEKDAY_NAMES = [
 /** The household week, and so weekly upkeep, starts on this weekday. */
 const WEEK_START_DAY = 0;
 
+/** Minutes between daytime recovery sweeps (orphan Run reconciliation). */
+const DAYTIME_RECOVERY_INTERVAL_MINUTES = 15;
 /** Hours between daytime syncs, so Neon can scale to zero between them. */
 const DAYTIME_SYNC_INTERVAL_HOURS = 2;
 /** Twice-daily work runs when quiet hours end, then again at this hour. */
@@ -64,6 +66,7 @@ export function hourLabel(hour: number, minute = 0): string {
   return `${clock}${minutes} ${hour % 24 < 12 ? "AM" : "PM"}`;
 }
 
+export const EVERY_FIFTEEN_MINUTES_PACE = `Every ${DAYTIME_RECOVERY_INTERVAL_MINUTES} min`;
 export const DAYTIME_SYNC_PACE = `Every ${DAYTIME_SYNC_INTERVAL_HOURS} h`;
 export const QUIET_HOURS_LABEL = `${hourLabel(QUIET_HOURS_START)}–${hourLabel(QUIET_HOURS_END)} PT`;
 
@@ -79,6 +82,11 @@ export function scheduleWords(job: ScheduledCadence): {
 } {
   const morning = hourLabel(QUIET_HOURS_END, job.staggerMinutes);
   switch (job.cadence) {
+    case "every_fifteen_minutes":
+      return {
+        pace: EVERY_FIFTEEN_MINUTES_PACE,
+        hours: `${morning}–${hourLabel(QUIET_HOURS_START - 1, 60 - DAYTIME_RECOVERY_INTERVAL_MINUTES)} PT`,
+      };
     case "every_two_hours":
       return {
         pace: DAYTIME_SYNC_PACE,

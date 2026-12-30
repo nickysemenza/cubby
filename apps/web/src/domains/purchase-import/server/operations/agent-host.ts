@@ -180,14 +180,15 @@ function purchaseAgentEnvironment(
             ctx,
             runId,
             request,
-            async (warm) => {
+            async (warm, turnSignal) => {
               if (shouldYield())
                 throw refusedBeforeSending(new TurnBoundaryReached());
               // A missing URL can become available after a member reply.
               captureWarmed ||= warm();
-              return send();
+              return send(turnSignal);
             },
             fence,
+            { signal },
           );
         } catch (error) {
           if (error instanceof TurnBoundaryReached) continue;
