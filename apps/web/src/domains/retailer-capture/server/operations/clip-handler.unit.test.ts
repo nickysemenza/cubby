@@ -3375,7 +3375,7 @@ describe("round 2 containment", () => {
         pUnknown,
       );
       expect(out.preview?.summary).toContain(
-        "Cubby couldn’t tell which store this is",
+        "No store added: Cubby couldn’t tell which store this is",
       );
       expect(pUnknown.createStore).not.toHaveBeenCalled();
       expect(pUnknown.createProduct).not.toHaveBeenCalled();

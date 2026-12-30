@@ -25,7 +25,7 @@ function candidateNames(jsonLd: readonly unknown[]): string[] {
   const nodes = jsonLdNodes(jsonLd);
   const rawValues = [
     ...nodes
-      .filter((node) => typeIs(node, "Product"))
+      .filter((node) => typeIs(node, "Product") || typeIs(node, "ProductGroup"))
       .flatMap((node) => asArray(node.brand)),
     ...nodes
       .filter((node) => typeIs(node, "Offer") || typeIs(node, "AggregateOffer"))

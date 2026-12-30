@@ -338,7 +338,8 @@ test("a known product says so, and a possible match needs an explicit choice", a
     await popupFor(options, product);
     harness.mock.clipAnswers.push({
       preview: {
-        summary: "Synthetic Kettle · Cubby couldn’t tell which store this is",
+        summary:
+          "Synthetic Kettle · No store added: Cubby couldn’t tell which store this is",
       },
     });
     await answer.getByRole("button", { name: "Add store" }).click();
@@ -346,7 +347,7 @@ test("a known product says so, and a possible match needs an explicit choice", a
     expect(harness.mock.clips[0]!.targetProductId).toBe("PRD-SYN27");
     expect(harness.mock.clips[0]!.stagedMediaKeys).toBeUndefined();
     await expect(options.locator("#answer-note")).toContainText(
-      "Cubby couldn’t tell which store this is",
+      "No store added: Cubby couldn’t tell which store this is",
     );
     // Once healed, refreshed context clears lacksSeller and the button disappears.
     harness.mock.contexts.set(PRODUCT_URL, {
