@@ -24,6 +24,42 @@ const SEARCH_INDEXES: ReadonlyArray<
 ];
 
 /**
+ * Stop a deploy whose Workers would rank with indexes that are not there: a
+ * ranked query names its index and fails without it. `db:migrate` calls this
+ * for the production target only, so local databases and CI, which have no
+ * `lakebase_text`, never reach it.
+ */
+export async function assertSearchReady(
+  db: Pick<NodePgDatabase, "execute">,
+): Promise<void> {
+  const missing = async (problems: SQL) =>
+    (await db.execute<{ problem: string }>(problems)).rows.map(
+      (row) => row.problem,
+    );
+  const names = SEARCH_INDEXES.map(([name]) => sql`(${name})`);
+  const problems = await missing(sql`
+    SELECT 'extension lakebase_text' AS problem
+    WHERE NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'lakebase_text')
+    UNION ALL
+    SELECT 'index ' || wanted.name FROM (VALUES ${sql.join(names, sql`, `)}) AS wanted(name)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM pg_index
+      WHERE indexrelid = to_regclass(quote_ident(wanted.name)) AND indisvalid
+    )`);
+  problems.push(
+    ...(await missing(sql`
+      SELECT 'tags of some documents' AS problem WHERE EXISTS (
+        SELECT 1 FROM "SearchDocument"
+        WHERE "deletedAt" IS NULL AND ("nameTags" IS NULL OR "noteTags" IS NULL)
+      )`)),
+  );
+  if (problems.length)
+    throw new Error(
+      `Search is not ready to rank with Lakebase; missing: ${problems.join(", ")}. Run db:migrate --target=production --after-deploy, then deploy again.`,
+    );
+}
+
+/**
  * Build production's tag indexes beside live traffic. The BM25 ones need
  * `lakebase_text`, which only Neon ships, so no migration can declare them; a
  * production database without the extension fails here.

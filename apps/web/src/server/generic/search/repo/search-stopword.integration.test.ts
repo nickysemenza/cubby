@@ -216,10 +216,10 @@ describe("search with stopwords in a name", () => {
     // "down" is an English stopword and also a jacket filling.
     ["down jacket", ["Down puffer jacket"]],
     ["the who", ["The Who poster"]],
-    // "Wool blanket" holds its words in two fields. With two content words the
-    // apron is an ordinary trigram neighbour of either query.
-    ["wool the loom", branded],
-    ["the loom blan", branded],
+    // Two other words are left, so the stopword is dropped and each word may be
+    // in its own field.
+    ["wool the loom", ["Wool blanket"]],
+    ["the loom blan", ["Wool blanket"]],
     // "t" is a stopword, so English stemming never sees the plural.
     ["t shirt", ["Heather grey relaxed crew neck T-shirt"]],
     ["t shirts", ["Heather grey relaxed crew neck T-shirt"]],
@@ -237,33 +237,15 @@ describe("search with stopwords in a name", () => {
     "q.wren synthetic cardigan",
     "q wren synthetic cardigan",
     "synthetic q wren cardigan",
-  ])(
-    "ranks maker matches for %s before the fuzzy title match",
-    async (query) => {
-      const makerMatches = [
-        "Synthetic cotton cardigan",
-        "Synthetic linen cardigan",
-        "Synthetic wool cardigan",
-      ];
-      const fuzzyMatch = "Synthetic crew cardigan";
-      for (const search of [flatHits, groupedHits]) {
-        const hits = await search(query);
-        expect(
-          hits
-            .filter((hit) => hit.matchKind !== "fuzzy")
-            .map((hit) => hit.title)
-            .sort(),
-        ).toEqual(makerMatches);
-        expect(hits.at(-1)).toMatchObject({
-          title: fuzzyMatch,
-          matchKind: "fuzzy",
-        });
-      }
-      const list = await listed(query);
-      expect(list.slice(0, -1).sort()).toEqual(makerMatches);
-      expect(list.at(-1)).toEqual(fuzzyMatch);
-    },
-  );
+  ])("finds only the maker's cardigans for %s", async (query) => {
+    const makerMatches = [
+      "Synthetic cotton cardigan",
+      "Synthetic linen cardigan",
+      "Synthetic wool cardigan",
+    ];
+    for (const search of [flat, grouped, listed])
+      expect((await search(query)).sort()).toEqual(makerMatches);
+  });
 
   it("still matches a half-typed stopword", async () => {
     expect(await flat("the")).toEqual(
@@ -302,30 +284,42 @@ describe("search with stopwords in a name", () => {
     });
   });
 
-  it("labels notes and captions by the field holding the phrase", async () => {
+  it("matches notes and captions where the words sit together", async () => {
     await index([
       { name: "Shelf", body: "Stored beside the\nloom" },
       // The body ends with the stopword, so only the caption has the phrase.
       { name: "Poster", body: "Pinned by the", imageText: "beside the loom" },
+      { name: "Hamper", body: "brand: Notes on the\nkind: Loom" },
     ]);
-    for (const search of [
-      async () => await findLexicalSearchCandidates(ctx.db, input("the loom")),
-      async () =>
-        (await findGroupedSearchHits(ctx.db, input("the loom"))).groups.map(
-          (group) =>
-            group.kind === "product" ? group.bestMatch : group.primary,
+    const found = [...branded, "Poster", "Shelf"].sort();
+    expect((await listed("the loom")).sort()).toEqual(found);
+    for (const search of [flatHits, groupedHits]) {
+      const hits = await search("the loom");
+      expect(hits.map((hit) => hit.title).sort()).toEqual(found);
+      expect(
+        Object.fromEntries(
+          hits.map((hit) => [hit.title, [hit.matchField, hit.matchSnippet]]),
         ),
-    ]) {
-      const fields = Object.fromEntries(
-        (await search()).map((hit) => [hit.title, hit.matchField]),
-      );
-      expect(fields).toMatchObject({ Shelf: "body", Poster: "imageCaption" });
+      ).toMatchObject({
+        Shelf: ["body", "Stored beside the <<loom>>"],
+        Poster: ["imageCaption", "beside the <<loom>>"],
+      });
     }
   });
 
-  it.each(["-", "&", "!?"])("runs %j, which has no terms", async (query) => {
+  it.each(["-", "&", "!?"])("finds nothing for %j", async (query) => {
     for (const search of [flat, grouped, listed])
-      await expect(search(query)).resolves.toBeInstanceOf(Array);
+      expect(await search(query)).toEqual([]);
+  });
+
+  it("matches letters whose lowercase differs between languages", async () => {
+    await index([{ name: "İstanbul tea glass", notes: "From İZMİR" }]);
+    for (const query of ["İstanbul", "istanbul", "İSTANBUL TEA", "İzmir"])
+      for (const search of [flat, grouped, listed])
+        expect([query, await search(query)]).toEqual([
+          query,
+          ["İstanbul tea glass"],
+        ]);
   });
 
   it("treats query punctuation as text, not tsquery syntax", async () => {

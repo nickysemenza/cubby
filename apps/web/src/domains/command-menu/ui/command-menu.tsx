@@ -216,7 +216,7 @@ export function GlobalCommandMenu({
     isEmpty,
     error,
     retry,
-    countsByKind,
+    counts,
   } = useGlobalSearch(
     // A `/command` is composer input, never search text.
     !open || (!searchScope && search.trimStart().startsWith("/")) ? "" : search,
@@ -317,7 +317,7 @@ export function GlobalCommandMenu({
 
   const scopeCounts = useUnscopedCounts(
     trimmedSearch,
-    countsByKind,
+    counts,
     searchScope !== null,
   );
 

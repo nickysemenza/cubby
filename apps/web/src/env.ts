@@ -30,6 +30,9 @@ export const env = createEnv({
     AI_GATEWAY_API_KEY: z.string().min(1).optional(),
     GOOGLE_CLIENT_ID: z.string().min(1).optional(),
     GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
+    // How command search ranks candidates. Unset everywhere but production, where
+    // Neon has the `lakebase_text` extension; unsetting it there is the rollback.
+    LEXICAL_SEARCH_INDEX: z.enum(["lakebase"]).optional(),
     PORT: z.coerce.number().int().positive().optional(),
   },
 
@@ -55,6 +58,7 @@ export const env = createEnv({
     AI_GATEWAY_API_KEY: process.env.AI_GATEWAY_API_KEY,
     GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
     GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
+    LEXICAL_SEARCH_INDEX: process.env.LEXICAL_SEARCH_INDEX,
     PORT: process.env.PORT,
   },
 

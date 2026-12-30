@@ -54,7 +54,7 @@ There are no external API consumers to protect. Refactor, rearchitect, or break 
 - **Money and spending.** `Expense` is the single spend ledger. Contribution reports compare each member's outlay, transfers, and consumption, spending views split orders line by line, and cash-flow projections add planned expenses and project estimates.
 - **Projects, upkeep, and garden.** Track renovations, annual maintenance, task dependencies, and tool cost per use. Plan garden beds, track plantings from sowed to finished, and log dated notes and harvests with photos.
 - **Calendar, Reminders, and two-way CalDAV.** A 7-view calendar combines meals, tasks, expenses, and project spans. Two-way CalDAV, Apple Reminders (`VTODO` lists), and `webcal://` feeds run from a SQLite Durable Object so Calendar.app and Reminders.app never wake Neon.
-- **Multimodal search.** Global search combines PostgreSQL full-text and trigram matching with 512d EmbeddingGemma 2 text and photo vectors, BGE reranking, PDF AI Search, and visual photo similarity.
+- **Multimodal search.** Global search combines word-start, notes and typo matching in PostgreSQL (ranked by Neon's Lakebase BM25 index in production) with 512d EmbeddingGemma 2 text and photo vectors, BGE reranking, PDF AI Search, and visual photo similarity.
 - **Agents and MCP.** Pi, Claude Code and Codex share [playbooks](.agents/skills/) and MCP operations. Each session acts within its grants.
 
 ## Tenets

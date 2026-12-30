@@ -3,10 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createDatabase } from "~/server/db/database-runtime";
 import type { VectorStorePort } from "~/server/generic/embedding/service/semantic/vector-store";
-import {
-  buildPrefixTsQuery,
-  searchTerms,
-} from "~/server/generic/search/repo/search-lexical";
+import { searchTerms } from "~/server/generic/search/repo/search-lexical";
 
 import {
   findRelatedSearchCandidates,
@@ -51,7 +48,6 @@ describe("search query preparation", () => {
 
   it("normalizes terms and creates an ANDed prefix tsquery", () => {
     expect(searchTerms("  Blue   TARP! ")).toEqual(["blue", "tarp"]);
-    expect(buildPrefixTsQuery("Blue TARP")).toBe("blue:* & tarp:*");
   });
 });
 

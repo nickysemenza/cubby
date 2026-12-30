@@ -14,7 +14,6 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
-import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database } from "~/server/db";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { loadRecordEmojiReferences } from "~/server/entity-kernel/repo/entity-emoji";
@@ -40,26 +39,18 @@ import {
 import {
   executeSearchDocumentSql,
   resolveSearchCoverUrl,
-  searchDocumentKindsSql,
 } from "~/server/generic/search/repo/search-document";
 import {
-  buildPrefixTsQuery,
   cleanSnippet,
-  fuzzyEntityKindSql,
-  lexicalTierSql,
-  documentMatchSql,
-  lexicalQuerySql,
-  matchClassificationSql,
+  describeLexicalMatch,
+  lexicalCandidatesSql,
+  matchFieldSql,
   matchSnippetSql,
-  snippetTextSql,
-  exactCodeMatch,
-  indexedSearchArrayMatch,
+  parseLexicalQuery,
   searchMatchFieldSql,
   searchMatchKindSql,
   searchTerms,
   searchTermsSql,
-  titlePrefixMatch,
-  typoMatch,
 } from "~/server/generic/search/repo/search-lexical";
 import type {
   SearchFactLoader,
@@ -100,6 +91,7 @@ export type InternalSearchHit = SearchHit & {
 };
 type ServiceSearchQueryInput = Omit<SearchQueryInput, "limit"> & {
   limit?: number;
+  /** Set, even to 0, by callers that page: every page then has one order. */
   offset?: number;
 };
 
@@ -224,139 +216,72 @@ const hydrateHits = async (
 const publicHits = (hits: InternalSearchHit[]): SearchHit[] =>
   hits.map(({ entityId: _entityId, projected: _projected, ...hit }) => hit);
 
+const lexicalCandidateRowSchema = projectedCandidateRowSchema
+  .omit({ matchKind: true, matchReason: true })
+  .extend({ tier: z.number() });
+
 /** One indexed lexical candidate query; rank before applying the caller limit. */
 export async function findLexicalSearchCandidates(
   db: Database,
   input: ServiceSearchQueryInput,
   maxLimit = 200,
 ): Promise<InternalSearchCandidate[]> {
-  const normalized = normalizeSearchText(input.query);
-  const tsQuery = buildPrefixTsQuery(input.query);
-  if (!normalized || !tsQuery) return [];
-  const limit = Math.min(Math.max(input.limit ?? 5, 1), maxLimit);
-  const offset = Math.max(0, input.offset ?? 0);
-  const paged = input.offset !== undefined;
-  const fuzzyDirectThreshold = paged ? offset + limit : Math.min(limit, 12);
-  const ftsLimit = Math.min(Math.max((offset + limit) * 20, 600), 2000);
-  const fuzzyLimit = paged
-    ? Math.min((offset + limit) * 2, 200)
-    : Math.min(limit * 2, 60);
+  const query = parseLexicalQuery(input.query);
   const entityKinds = searchEntityScope(input);
-  const matchTerms = searchTermsSql(input.query);
-  // Bounded index-driven UNION arms: high-tier exact/prefix arms run first and
-  // short-circuit the full-text GIN arm whenever they already fill the requested
-  // window. The FTS arm is capped before `ts_rank_cd` and `Entity` joins, and
-  // GiST trigram fuzzy matching runs only when direct matches fall short.
-  const rows = await withTrace(
+  if (!query || entityKinds.length === 0) return [];
+  const limit = Math.min(Math.max(input.limit ?? 5, 1), maxLimit);
+  return withTrace(
     TraceNames.service("search", "lexicalCandidates"),
     async (span) => {
       const candidates = await executeSearchDocumentSql(
         db,
-        projectedCandidateRowSchema,
+        lexicalCandidateRowSchema,
         sql`
-    WITH q AS (${lexicalQuerySql(input.query)}),
-    prefix_hits AS MATERIALIZED (
-      SELECT sd.id
-      FROM "SearchDocument" sd
-      WHERE ${liveAliasSql("sd")}
-        AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${exactCodeMatch(normalized)}
-      UNION
-      SELECT sd.id
-      FROM "SearchDocument" sd
-      WHERE ${liveAliasSql("sd")}
-        AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${titlePrefixMatch(normalized)}
-      UNION
-      SELECT sd.id
-      FROM "SearchDocument" sd
-      WHERE ${liveAliasSql("sd")}
-        AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${indexedSearchArrayMatch(sql`sd.aliases || sd.keywords`, sql`sd."namePrefixVector"`, normalized)}
-    ),
-    fts_hits AS MATERIALIZED (
-      SELECT sd.id
-      FROM "SearchDocument" sd CROSS JOIN q
-      WHERE (SELECT count(*) FROM prefix_hits) < ${offset + limit}
-        AND ${liveAliasSql("sd")}
-        AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${documentMatchSql}
-      ORDER BY ts_rank_cd(sd."searchVector", q.query) DESC, sd."updatedAt" DESC
-      LIMIT ${ftsLimit}
-    ),
-    direct AS MATERIALIZED (
-      SELECT id FROM prefix_hits
-      UNION
-      SELECT id FROM fts_hits
-    ),
-    fuzzy AS (
-      SELECT sd.id
-      FROM "SearchDocument" sd
-      WHERE (SELECT count(*) FROM direct) < ${fuzzyDirectThreshold}
-        ${paged ? sql`` : sql`AND ${fuzzyEntityKindSql(sql`sd."entityKind"`)}`}
-        AND ${liveAliasSql("sd")}
-        AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND ${typoMatch(normalized)}
-      ORDER BY sd."normalizedText" <-> ${normalized}
-      LIMIT ${fuzzyLimit}
-    ),
-    candidates AS (
-      SELECT id FROM direct
-      UNION
-      SELECT id FROM fuzzy
-    ),
+    WITH ${lexicalCandidatesSql(query, entityKinds, input.offset === undefined ? limit : undefined)},
     ranked AS (
-      SELECT sd.id, sd."entityId", e."shortcode",
-        score.tier,
-        ts_rank_cd(sd."searchVector", q.query) AS text_rank,
-        CASE WHEN score.tier = 5 THEN similarity(sd."normalizedText", ${normalized}) ELSE 0::real END AS sim_rank,
-        sd."updatedAt"
-      FROM candidates
-      JOIN "SearchDocument" sd ON sd.id = candidates.id
-      JOIN "Entity" e ON e."id" = sd."entityId"
-      CROSS JOIN q
-      CROSS JOIN LATERAL (SELECT ${lexicalTierSql(normalized)} AS tier) score
-      ORDER BY tier, text_rank DESC, sim_rank DESC, sd."updatedAt" DESC, e."shortcode" ASC
-      LIMIT ${limit} OFFSET ${offset}
+      SELECT scored.*, e."shortcode"
+      FROM scored
+      JOIN "Entity" e ON e."id" = scored."entityId"
+      ORDER BY tier, text_rank DESC, sim_rank DESC, scored."updatedAt" DESC, e."shortcode" ASC
+      LIMIT ${limit} OFFSET ${input.offset ?? 0}
     ),
     classified AS (
       SELECT sd."entityId"::text AS "entityId", r."shortcode" AS id, sd."entityKind",
         sd.title, sd.subtitle, sd."typeHint",
         sd.emoji, sd."coverImageKey", sd.facts, sd."fieldFacts",
         sd."groupProductId"::text AS "groupProductId", sd."groupRole", sd."placementSummary",
-        sd.body, sd."imageText",
-        ${matchClassificationSql(normalized)},
-        r.tier, r.text_rank, r.sim_rank, r."updatedAt", r."shortcode"
+        sd.body, sd."imageText", ${matchFieldSql(query)} AS "matchField",
+        r.tier, r.text_rank, r.sim_rank, r."updatedAt"
       FROM ranked r
       JOIN "SearchDocument" sd ON sd.id = r.id
-      CROSS JOIN q
+      JOIN q ON q.kind = sd."entityKind"
     )
     SELECT c."entityId", c.id, c."entityKind", c.title, c.subtitle, c."typeHint",
       c.emoji, c."coverImageKey", c.facts, c."fieldFacts",
       c."groupProductId", c."groupRole", c."placementSummary",
-      c."matchKind", c."matchField", c."matchReason",
+      c."matchField", c.tier,
       jsonb_build_object('tier', c.tier, 'textRank', c.text_rank, 'trigramSimilarity', c.sim_rank) AS scores,
-      ${matchTerms} AS "matchTerms",
-      ${matchSnippetSql} AS "matchSnippet"
+      ${searchTermsSql(input.query)} AS "matchTerms",
+      ${matchSnippetSql(query)} AS "matchSnippet"
     FROM classified c
-    CROSS JOIN q
-    ${snippetTextSql}
-    ORDER BY c.tier, c.text_rank DESC, c.sim_rank DESC, c."updatedAt" DESC, c."shortcode" ASC
+    ORDER BY c.tier, c.text_rank DESC, c.sim_rank DESC, c."updatedAt" DESC, c.id ASC
   `,
       );
       span.setAttributes({
-        "search.query_length": normalized.length,
+        "search.query_length": query.normalized.length,
         "search.scope_count": entityKinds.length,
         "search.limit": limit,
         "search.candidate_count": candidates.length,
       });
-      return candidates.map((row) => ({
-        ...toInternalCandidate(row),
+      return candidates.map(({ tier, ...row }) => ({
+        ...toInternalCandidate({
+          ...row,
+          ...describeLexicalMatch(tier, row.matchField),
+        }),
         matchSnippet: cleanSnippet(row.matchSnippet),
       }));
     },
   );
-  return rows;
 }
 
 export async function findSearchHits(

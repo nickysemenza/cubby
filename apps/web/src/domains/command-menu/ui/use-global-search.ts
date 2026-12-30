@@ -10,6 +10,7 @@ import {
   useSettledQuery,
   withoutShownResults,
 } from "~/domains/search/ui/search-results";
+import type { SearchCounts } from "~/domains/search/ui/search-scope-strip";
 import { useMediaSearch } from "~/domains/search/ui/use-media-search";
 import {
   useSearchLaneTiming,
@@ -28,7 +29,7 @@ interface UseGlobalSearchResult {
   lexicalDiagnostics: SearchDiagnostics | null;
   relatedDiagnostics: SearchDiagnostics | null;
   laneMetrics: SearchLaneMetrics[];
-  countsByKind: Record<string, number> | undefined;
+  counts: SearchCounts | undefined;
   media: ReturnType<typeof useMediaSearch>;
   results: SearchResultGroup[] | undefined;
   relatedResults: SearchResultGroup[];
@@ -226,7 +227,7 @@ export function useGlobalSearch(
       media.photosMetrics,
       media.documentsMetrics,
     ],
-    countsByKind: currentLexical?.countsByKind,
+    counts: currentLexical,
     relatedResults,
     isRelatedLoading,
     relatedError: shouldSearchRelated ? related.error : null,

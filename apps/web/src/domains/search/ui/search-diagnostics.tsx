@@ -122,12 +122,6 @@ function LaneDetails({
                 <dd className="inline">{d.parsedTerms.join(" · ")}</dd>
               </div>
             )}
-            {d.tsQuery && (
-              <div>
-                <dt className="inline">tsQuery · </dt>
-                <dd className="inline">{d.tsQuery}</dd>
-              </div>
-            )}
             <div className="flex flex-wrap gap-x-3">
               {countFields.map(
                 (name) =>
