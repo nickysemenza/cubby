@@ -1,4 +1,5 @@
 import { amountFromColumns, amountToColumns } from "@cubby/schemas/codec";
+import type { ActorContext } from "@cubby/schemas/context";
 import type {
   PriceCreateInput,
   PriceUpdateData,
@@ -14,7 +15,7 @@ import {
   priceSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.price.gen";
 import { formatCurrency } from "~/lib/number-format";
-import type { DrizzleTransaction } from "~/server/db";
+import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer, related } from "~/server/db/helpers/related";
@@ -155,6 +156,13 @@ const updatePrice = priceCrud.updateWriter(
   }),
   writerResult,
 );
+
+/** Save a price another write learned, such as a clipped page or a barcode match. */
+export const recordPrice = (
+  db: Database,
+  input: PriceCreateInput,
+  actor: ActorContext,
+) => createPrice.read([], db, input, actor);
 
 export const priceRepository = defineRepository("price", {
   schemas: priceSchemaBindings,

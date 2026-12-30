@@ -60,6 +60,7 @@ import {
 } from "@cubby/schemas/product-raw-read";
 import { productReadFacts } from "@cubby/schemas/product-read-fields";
 import { foodSummary } from "@cubby/schemas/usda-food";
+import { round2 } from "@cubby/schemas/values/money";
 import {
   and,
   asc,
@@ -91,6 +92,7 @@ import {
   locationBreadcrumb,
 } from "~/domains/location/server/repo/tree";
 import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
+import { recordPrice } from "~/domains/price/server/repo/price";
 import { categoryFeatureInSql } from "~/domains/product-category/server/repo/category-feature";
 import {
   resolveProductCategory,
@@ -131,6 +133,7 @@ import { serviceCategorySql } from "~/domains/product/server/repo/service-catego
 import { reconsiderRetainedImportProductsForProductsAfterCommit } from "~/domains/purchase-import/server/repo/retained-product-reconsideration-runner";
 import { resolveProductBrand } from "~/domains/vendor/server/repo/product-brand";
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
+import { householdLocalDate } from "~/lib/household-date";
 import { referenceName } from "~/lib/produce-reference";
 import {
   appendDecisions,
@@ -184,6 +187,7 @@ import { requestedRows } from "~/server/db/helpers/requested";
 import { mapImages } from "~/server/db/helpers/transform";
 import { acquireMoneyScope } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
+import { repositoryTransactionDatabase } from "~/server/db/repository-access.boundary";
 import {
   artist,
   cookbook,
@@ -733,12 +737,13 @@ export const productScaffold = listScaffold<
               ...saved,
               effectivePrice,
               source:
-                row.price !== null &&
-                !isServiceProductCategory(row.categorySummary)
-                  ? "explicit"
-                  : effectivePrice !== null
-                    ? "derived"
-                    : "none",
+                effectivePrice === null
+                  ? "none"
+                  : row.price !== null
+                    ? "explicit"
+                    : saved.derivedPrice === null && saved.recordedPrice
+                      ? "recorded"
+                      : "derived",
             } satisfies typeof saved;
             return [row.id, selected];
           }),
@@ -2812,7 +2817,8 @@ interface QuickCreateProductInput {
   model?: string | null;
   fdc_id?: number | null;
   ingredientId?: IngredientId | null;
-  price?: number | null;
+  /** What it is offered for. Saved as a Price, never on the Product. */
+  offer?: { price: number; estimated: boolean; note: string } | null;
   categoryId?: ProductCategoryId | null;
   shortcode?: string; // Optional shortcode from import (preserves sheet shortcodes)
   createdAt?: Date;
@@ -2831,8 +2837,19 @@ export const quickCreateProductRecord = async (
   db: Database,
   data: QuickCreateProductInput,
   actor: ActorContext,
-): Promise<{ output: RawProductOutput; entityId: ProductId }> =>
-  insertProductRecord(
+): Promise<{ output: RawProductOutput; entityId: ProductId }> => {
+  const { offer } = data;
+  if (offer)
+    return repositoryTransactionDatabase(db, async (tx) => {
+      const created = await quickCreateProductRecord(
+        tx,
+        { ...data, offer: null },
+        actor,
+      );
+      await recordOffer(tx, created.output.id, offer, actor);
+      return created;
+    });
+  return insertProductRecord(
     db,
     {
       name: data.name,
@@ -2842,7 +2859,6 @@ export const quickCreateProductRecord = async (
       model: data.model ?? null,
       expectedQuantity: data.expectedQuantity ?? null,
       ingredientId: data.ingredientId ?? null,
-      price: data.price ?? null,
       categoryId: data.categoryId ?? null,
       ...(data.shortcode ? { shortcode: data.shortcode } : {}),
       ...(data.createdAt ? { createdAt: data.createdAt } : {}),
@@ -2852,6 +2868,28 @@ export const quickCreateProductRecord = async (
     defaultProductCreateReads,
     undefined,
     "scan",
+  );
+};
+
+/** Barcode medians can land on half a cent; a Price holds whole cents. */
+export const recordOffer = (
+  db: Database,
+  productId: RawProductOutput["id"],
+  { price, ...offer }: NonNullable<QuickCreateProductInput["offer"]>,
+  actor: ActorContext,
+) =>
+  recordPrice(
+    db,
+    {
+      ...offer,
+      productId,
+      vendorId: null,
+      sourceUrl: null,
+      seenOn: householdLocalDate(),
+      price: round2(price),
+      amount: { value: 1, unit: "each" },
+    },
+    actor,
   );
 
 /**

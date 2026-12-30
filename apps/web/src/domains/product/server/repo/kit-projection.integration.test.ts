@@ -22,7 +22,7 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { kitValueReport } from "./kit-value";
 import { mergeProducts } from "./merge";
-import { loadExactEffectivePrices, loadProductPriceSum } from "./pricing";
+import { loadExactPaidPrices, loadProductPriceSum } from "./pricing";
 import {
   attachProductComponents,
   detachProductComponents,
@@ -91,9 +91,9 @@ describe("kit cost split", () => {
       }),
     ).item.id;
   const costs = async (...items: Seeded[]) => {
-    const prices = await loadExactEffectivePrices(
+    const prices = await loadExactPaidPrices(
       ctx.db,
-      items.map(({ id }) => ({ id, price: null })),
+      items.map(({ id }) => id),
     );
     return items.map(({ id }) => {
       const value = prices.get(id);

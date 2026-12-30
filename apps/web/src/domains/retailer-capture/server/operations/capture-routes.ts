@@ -14,6 +14,7 @@ import {
   QUIET_HOURS_END,
   QUIET_HOURS_START,
 } from "@cubby/schemas/values/client-constants";
+import { round2 } from "@cubby/schemas/values/money";
 import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 
 import {
@@ -35,6 +36,7 @@ import {
   findLiveRecipesBySourceUrls,
 } from "~/domains/recipe/server/repo/source-url";
 import { listTrackingSiteConfig } from "~/domains/shipment/server/repo/browser-carrier-target";
+import { householdLocalDate } from "~/lib/household-date";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import {
   PARCEL_REVIEW_FEATURE,
@@ -52,6 +54,7 @@ import {
   outingSet,
   outingSetArtist,
   place,
+  vendor,
 } from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -245,10 +248,9 @@ function clipPorts(
       return found.kind === "none" ? null : found;
     },
     createProduct: async (input) => {
-      const shortcode = await withGrantFence(db, grant, (tx) =>
-        kernelCreate(tx, actor, "product", {
+      const shortcode = await withGrantFence(db, grant, async (tx) => {
+        const created = await kernelCreate(tx, actor, "product", {
           name: input.name,
-          ...(input.price !== null ? { price: input.price } : {}),
           ...(input.asin
             ? {
                 externalIds: [
@@ -257,8 +259,25 @@ function clipPorts(
               }
             : {}),
           notes: `Clipped from ${input.sourceUrl}`,
-        }),
-      );
+        });
+        if (input.price !== null) {
+          const [seller] = input.vendorId
+            ? await repositoryQueries(tx)
+                .select({ shortcode: vendor.shortcode })
+                .from(vendor)
+                .where(eq(vendor.id, input.vendorId))
+            : [];
+          await kernelCreate(tx, actor, "price", {
+            productId: created,
+            vendorId: seller?.shortcode ?? null,
+            seenOn: householdLocalDate(),
+            price: round2(input.price),
+            amount: { value: 1, unit: "each" },
+            sourceUrl: input.sourceUrl,
+          });
+        }
+        return created;
+      });
       return { shortcode, name: input.name };
     },
     saveToWishlist: async ({

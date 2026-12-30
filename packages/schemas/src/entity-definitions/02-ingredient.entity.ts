@@ -1035,8 +1035,16 @@ const { definition, readSchemas } = defineEntityModel(
           },
           { table: "RecipeSectionIngredient", match: { ingredientId: "id" } },
           { table: "Product", match: { ingredientId: "id" } },
-          // Sibling unit prices: a linked Product's mappings and the Expense
-          // lines its derived price averages.
+          // Sibling unit prices: a linked Product's mappings, the Expense lines
+          // its derived price averages, and the Price saved when it has none.
+          {
+            table: "Price",
+            match: { productId: "id" },
+            path: [
+              { table: "Product", from: "id", to: "ingredientId" },
+              { table: "Ingredient", from: "id", to: "id" },
+            ],
+          },
           {
             table: "ProductUnitMapping",
             match: { productId: "id" },

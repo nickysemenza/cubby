@@ -20,6 +20,7 @@ export const fieldResolutionSourceSchema = z.object({
     "financialAccount",
     "ledgerParty",
     "outing",
+    "price",
   ]),
   entityId: z.string(),
   name: z.string().nullable(),

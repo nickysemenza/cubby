@@ -17,6 +17,10 @@ import { loadStoredInventoryOwnershipTraces } from "~/domains/inventory/server/r
 import { PRICING_OWN_PREDICATES } from "~/domains/product/server/repo/acquisition-lines";
 import { loadProductOwnershipTimelines } from "~/domains/product/server/repo/ownership";
 import {
+  loadSavedPrices,
+  type RecordedPrice,
+} from "~/domains/product/server/repo/pricing";
+import {
   loadAuthorizedObservationsForPurchases,
   loadPurchasersForPurchaseIds,
   loadSettlementsForPurchases,
@@ -232,6 +236,8 @@ export async function loadProductProvenance(
         canonicalShortcode,
         subject,
         productRow.price,
+        (await loadSavedPrices(context.db, [productUuid])).get(productUuid) ??
+          null,
         expenseRows,
         settlements,
       ),
@@ -597,6 +603,7 @@ function buildProductPriceFact(
   code: string,
   subject: EntityRef,
   catalogPrice: number | null,
+  savedPrice: RecordedPrice | null,
   expenseRows: ReadonlyArray<{
     shortcode: string;
     cost: bigint | null;
@@ -640,6 +647,23 @@ function buildProductPriceFact(
         status: "won",
         reason: "Manual valuation price",
         entityRef: subject,
+      }),
+    );
+  }
+  if (savedPrice) {
+    candidates.push(
+      makeCandidate({
+        idSeed: `${code}:price:saved:${savedPrice.id}`,
+        layerKey: "policy",
+        sourceLabel: savedPrice.seller
+          ? `Price at ${savedPrice.seller}`
+          : "Saved price",
+        value: formatDecimalDollars(savedPrice.price),
+        status: candidates.some((c) => c.status === "won")
+          ? "overridden"
+          : "won",
+        ...(savedPrice.estimated && { reason: "Estimate" }),
+        entityRef: { entityKind: "price", entityId: savedPrice.id },
       }),
     );
   }

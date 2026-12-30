@@ -46,6 +46,7 @@ export async function kernelCreate(
   entity:
     | "vendorAccount"
     | "product"
+    | "price"
     | "wishlistItem"
     | "outing"
     | "place"

@@ -158,6 +158,8 @@ export type ClipPorts = {
   createProduct(input: {
     name: string;
     price: number | null;
+    /** The store, when the page resolved to exactly one. */
+    vendorId: VendorId | null;
     asin: string | null;
     sourceUrl: string;
   }): Promise<{ shortcode: string; name: string }>;
@@ -1358,6 +1360,7 @@ async function clipProduct(
     (await ports.createProduct({
       name: productName,
       price: extracted?.price ?? null,
+      vendorId: store.kind === "resolved" ? store.vendor.vendorId : null,
       asin: asin && /^[A-Z0-9]{10}$/u.test(asin) ? asin : null,
       sourceUrl: storeListingUrl,
     }));

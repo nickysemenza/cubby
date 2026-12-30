@@ -992,7 +992,6 @@ async function enrichLines(
               (() =>
                 kernelCreate(tx, actor, "product", {
                   name,
-                  ...(price !== null && { price }),
                   notes: `Linked from ${page.origin}${page.pathname}`,
                 })),
             url && listing === "saved" ? { vendorId, url, sku } : null,

@@ -1584,7 +1584,7 @@ Rules:
             evidence: { kind: "price" },
             ruleId: "product.effective-valuation-price",
             description:
-              "Valuation price uses an eligible manual item-price override or the Expense-derived item price. It is not applicable to services; their descriptive charge average is a separate Cost result.",
+              "Valuation price uses an eligible manual item-price override, the Expense-derived item price, or the best saved Price. It is not applicable to services; their descriptive charge average is a separate Cost result.",
             projections: {
               list: "price",
               detail: "price",
@@ -2620,6 +2620,7 @@ Rules:
         conversionCoverage: {
           compute: "product.conversionCoverage",
           inputs: [
+            ...PRODUCT_PRICING_INPUTS,
             {
               table: "Product",
               match: { id: "id" },
@@ -3153,7 +3154,6 @@ Rules:
           {
             table: "Price",
             match: { productId: "id" },
-            columns: ["deletedAt"],
           },
           {
             table: "ShipmentItem",

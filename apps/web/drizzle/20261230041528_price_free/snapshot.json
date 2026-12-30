@@ -1,0 +1,65 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "0831a0e6-b369-46a6-9a61-134af04ed0f2",
+  "prevIds": [
+    "e55f4926-b082-4ec7-aca6-182f678e85a3"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Price"
+      ],
+      "writes": [
+        "s|ck|public.Price.Price_priceMinor_positive",
+        "n|ck|public.Price.Price_priceMinor_positive",
+        "e|ck|public.Price.Price_priceMinor_positive",
+        "n|con|public.Price.Price_priceMinor_positive"
+      ],
+      "reads": [
+        "n|tbl|public.Price",
+        "n|sch|public",
+        "e|col|public.Price.priceMinor"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Price"
+      ],
+      "writes": [
+        "s|ck|public.Price.Price_priceMinor_nonnegative",
+        "n|ck|public.Price.Price_priceMinor_nonnegative",
+        "e|ck|public.Price.Price_priceMinor_nonnegative",
+        "n|con|public.Price.Price_priceMinor_nonnegative"
+      ],
+      "reads": [
+        "n|tbl|public.Price",
+        "n|sch|public",
+        "n|col|public.Price.priceMinor"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "Price_priceMinor_nonnegative",
+        "value": "\"priceMinor\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"Price\",\"Price_priceMinor_positive\"]"
+    }
+  ]
+}

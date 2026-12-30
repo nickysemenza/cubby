@@ -17,7 +17,8 @@ import { loadPrimaryGtins } from "~/domains/product/server/repo/gtin";
 import { foodLookupParamFromProduct } from "~/domains/product/server/repo/helpers";
 import {
   loadInventoryPaidLines,
-  loadExactEffectivePrices,
+  loadSavedPrices,
+  loadExactPaidPrices,
 } from "~/domains/product/server/repo/pricing";
 import { getProductUnitMappingsByProductIds } from "~/domains/product/server/repo/unit-mappings";
 import {
@@ -220,16 +221,17 @@ export const loadInventoryValuationFacts = async (
     .where(and(inArray(product.id, ids), notDeleted(product)));
   const paidLines = await loadInventoryPaidLines(db, ids);
   // Without a priced line for the product itself, the existing expense
-  // projection can only supply a kit share. Exclude manual replacement prices.
+  // projection can only supply a kit share.
   const directlyPriced = new Set(
     paidLines.filter(pricedLine).map((line) => line.productId),
   );
-  const kitShares = await loadExactEffectivePrices(
-    db,
-    products
-      .filter((p) => !directlyPriced.has(p.id))
-      .map(({ id }) => ({ id, price: null })),
-  );
+  const [kitShares, savedPrices] = await Promise.all([
+    loadExactPaidPrices(
+      db,
+      ids.filter((id) => !directlyPriced.has(id)),
+    ),
+    loadSavedPrices(db, ids),
+  ]);
   const mappings = await getProductUnitMappingsByProductIds(db, ids);
   const gtins =
     usdaClient && !isTransaction(db) ? await loadPrimaryGtins(db, ids) : null;
@@ -258,7 +260,7 @@ export const loadInventoryValuationFacts = async (
         labelNutrition: good.labelNutrition,
       },
       paidByProduct[good.id] ?? [],
-      good.price,
+      good.price ?? savedPrices.get(good.id)?.price ?? null,
       kitShares.get(good.id) ?? null,
     );
     group.forEach((row, index) => {

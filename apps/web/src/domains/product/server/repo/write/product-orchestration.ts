@@ -46,6 +46,7 @@ import { requestProductCoverLookup } from "~/domains/product/server/repo/cover-l
 import {
   readProduct,
   quickCreateProductRecord,
+  recordOffer,
   updateProduct,
 } from "~/domains/product/server/repo/crud";
 import { findProductByGtin } from "~/domains/product/server/repo/lookup";
@@ -95,7 +96,17 @@ type RawProductDetailWithSideEffects = RawProductDetail & {
   sideEffects: MutationSideEffects;
 };
 
-type UpcProductUpdate = Pick<ProductUpdateInput["data"], "brandId" | "price">;
+type UpcProductUpdate = Pick<ProductUpdateInput["data"], "brandId">;
+
+/** A median of current offers, so it is an estimate with no one seller. */
+const barcodeOffer = (price: number | null) =>
+  price === null || price <= 0
+    ? null
+    : {
+        price,
+        estimated: true,
+        note: "Typical price from the barcode lookup.",
+      };
 
 const resolveIngredientEntityId = async (
   db: Database,
@@ -265,22 +276,22 @@ export async function applyUpcDataWithSideEffects(
       lookupManufacturer,
     );
   }
-  // Product.price is an intentional replacement-price override. A known
-  // Expense-derived price is the household's actual purchase history, so a
-  // provider's advisory current offer must not displace it.
+  // Purchase history already beats a saved Price, and a Price the member saved
+  // is better evidence than a barcode median, so this fills only a blank.
+  let offer: ReturnType<typeof barcodeOffer> = null;
   if (lookup?.priceDollars != null) {
     // A pending display publication is not proof that purchase history has no
     // price. This write decision compares authoritative inputs instead.
     const prices = await loadEffectiveProductPricesById(services.db, [
       input.id,
     ]);
-    if (prices.get(input.id) == null) data.price = lookup.priceDollars;
+    if (prices.get(input.id) == null) offer = barcodeOffer(lookup.priceDollars);
   }
 
-  const priceChanged = data.price !== undefined;
   if (Object.keys(data).length > 0) {
     await services.product.updateProduct(input.id, data, actor);
   }
+  if (offer) await recordOffer(services.db, current.id, offer, actor);
 
   // PDF manuals share the images relation — a manual-only product still has
   // no displayable image and should get the UPC-lookup photo.
@@ -298,7 +309,7 @@ export async function applyUpcDataWithSideEffects(
 
   const result = await services.product.getProductByID(input.id);
   const ingredientId = result.ingredient?.id;
-  if (priceChanged && ingredientId) {
+  if (offer && ingredientId) {
     await services.recipeCosting.recomputeForIngredient(
       await resolveIngredientEntityId(services.db, ingredientId),
       {
@@ -478,7 +489,7 @@ export async function findOrCreateByUPC(
             db,
             {
               name: externalIdentity(upcLookup).name,
-              price: externalIdentity(upcLookup).price,
+              offer: barcodeOffer(externalIdentity(upcLookup).price),
               brandId,
               barcode: upc,
               expectedQuantity: null,
@@ -575,7 +586,7 @@ async function findOrCreateByISBN(
           ...(identity
             ? {
                 name: identity.name,
-                price: identity.price,
+                offer: barcodeOffer(identity.price),
                 brandId: await resolveProductBrandName(db, identity.brandName),
               }
             : {

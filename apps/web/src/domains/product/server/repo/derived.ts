@@ -46,7 +46,18 @@ const computeProductPrice: DerivedCompute = async (db, ids) => {
                   kind: "own",
                   ownership: { kind: "record" },
                 })
-              : fieldProvenance.parse({ kind: "computed" }),
+              : evidence.recordedPrice &&
+                  value !== null &&
+                  !evidence.knownUnitCount
+                ? fieldProvenance.parse({
+                    kind: "inherited",
+                    source: {
+                      entityKind: "price",
+                      entityId: evidence.recordedPrice.id,
+                      name: evidence.recordedPrice.seller,
+                    },
+                  })
+                : fieldProvenance.parse({ kind: "computed" }),
           evidence,
         },
       },
