@@ -130,6 +130,7 @@ function seededClient() {
   const lexical = {
     groups: family,
     countsByKind: { product: 3 },
+    cappedKinds: [],
     diagnostics: {
       totalMs: 1,
       returnedCount: 2,

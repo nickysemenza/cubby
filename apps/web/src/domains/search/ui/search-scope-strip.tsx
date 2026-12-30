@@ -1,4 +1,5 @@
 import {
+  type GroupedSearchOut,
   type SearchableEntity,
   searchableEntities,
 } from "@cubby/schemas/search";
@@ -29,13 +30,28 @@ const PINNED_SEARCH_SCOPES: readonly SearchableEntity[] = [
   "expense",
 ];
 
-export function searchScopeCounts(
-  countsByKind: Record<string, number>,
-): Map<SearchableEntity, number> {
-  const counts = new Map<SearchableEntity, number>();
+export type SearchCounts = Pick<
+  GroupedSearchOut,
+  "countsByKind" | "cappedKinds"
+>;
+/** `capped` means there may be more, so the count reads "100+". */
+export type SearchScopeCounts = ReadonlyMap<
+  SearchableEntity,
+  { count: number; capped: boolean }
+>;
+
+export function searchScopeCounts({
+  countsByKind,
+  cappedKinds,
+}: SearchCounts): SearchScopeCounts {
+  const counts = new Map<
+    SearchableEntity,
+    { count: number; capped: boolean }
+  >();
   for (const kind of searchableEntities) {
     const count = countsByKind[kind];
-    if (count !== undefined) counts.set(kind, count);
+    if (count !== undefined)
+      counts.set(kind, { count, capped: cappedKinds.includes(kind) });
   }
   return counts;
 }
@@ -52,7 +68,7 @@ export function buildVisibleSearchScopes({
   pinned = PINNED_SEARCH_SCOPES,
 }: {
   active: SearchableEntity | null;
-  counts: ReadonlyMap<SearchableEntity, number> | null;
+  counts: SearchScopeCounts | null;
   maxVisible?: number;
   pinned?: readonly SearchableEntity[];
 }): {
@@ -64,8 +80,8 @@ export function buildVisibleSearchScopes({
   );
   const matched = counts
     ? [...counts.entries()]
-        .filter(([, count]) => count > 0)
-        .sort(([kindA, countA], [kindB, countB]) => {
+        .filter(([, { count }]) => count > 0)
+        .sort(([kindA, { count: countA }], [kindB, { count: countB }]) => {
           if (countB !== countA) return countB - countA;
           const pinA = pinnedIndex.get(kindA) ?? 999;
           const pinB = pinnedIndex.get(kindB) ?? 999;
@@ -109,7 +125,7 @@ export function SearchScopeStrip({
   className,
 }: {
   active: SearchableEntity | null;
-  counts: ReadonlyMap<SearchableEntity, number> | null;
+  counts: SearchScopeCounts | null;
   onSelect: (scope: SearchableEntity | null) => void;
   maxVisible?: number;
   showOverflowMenu?: boolean;
@@ -177,7 +193,7 @@ export function SearchScopeStrip({
                 <EntityIcon entity={scope} className="size-3 shrink-0" />
               ) : null}
               <span>{label}</span>
-              {count !== null && count > 0 ? (
+              {count && count.count > 0 ? (
                 <span
                   className={cn(
                     "font-mono text-2xs tabular-nums",
@@ -186,7 +202,8 @@ export function SearchScopeStrip({
                       : "text-muted-foreground",
                   )}
                 >
-                  {count}
+                  {count.count}
+                  {count.capped ? "+" : null}
                 </span>
               ) : null}
             </button>

@@ -146,10 +146,7 @@ import { listScaffold } from "~/server/generic/list/repo/list";
 import { recipeListLabels } from "~/server/generic/list/repo/list-display-labels";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
-import {
-  buildAnyPrefixTsQuery,
-  typoMatch,
-} from "~/server/generic/search/repo/search-lexical";
+import { buildAnyPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
 import {
   resolveAllOrThrow,
   resolveAllPresent,
@@ -807,10 +804,7 @@ export const findLexicalRecipeCandidatesBatch = async (
                 WHERE ${notDeleted("sd")}
                   AND sd."entityKind" = ${searchableEntitySchema.enum.recipe}
                   AND sd."entityId" = ${recipe.id}
-                  AND (
-                    sd."searchVector" @@ to_tsquery('simple', ${anyPrefix})
-                    OR ${typoMatch(normalized)}
-                  )
+                  AND sd."searchVector" @@ to_tsquery('simple', ${anyPrefix})
               )`,
             ]
           : []),

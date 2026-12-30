@@ -6,7 +6,11 @@ import type {
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useMemo, useRef } from "react";
 
-import { searchScopeCounts } from "./search-scope-strip";
+import {
+  type SearchCounts,
+  type SearchScopeCounts,
+  searchScopeCounts,
+} from "./search-scope-strip";
 
 /**
  * What the command menu and full Search agree on: when a typed query is ready
@@ -43,22 +47,22 @@ export const searchRequest = (
  */
 export function useUnscopedCounts(
   query: string,
-  countsByKind: Record<string, number> | undefined,
+  unscoped: SearchCounts | undefined,
   scoped: boolean,
-): Map<SearchableEntity, number> | null {
+): SearchScopeCounts | null {
   const kept = useRef<{
     query: string;
-    counts: Map<SearchableEntity, number>;
+    counts: SearchScopeCounts;
   } | null>(null);
   return useMemo(() => {
     if (!query) return null;
-    if (!scoped && countsByKind) {
-      const counts = searchScopeCounts(countsByKind);
+    if (!scoped && unscoped) {
+      const counts = searchScopeCounts(unscoped);
       kept.current = { query, counts };
       return counts;
     }
     return kept.current?.query === query ? kept.current.counts : null;
-  }, [query, countsByKind, scoped]);
+  }, [query, unscoped, scoped]);
 }
 
 /**

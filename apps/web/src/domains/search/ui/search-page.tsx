@@ -86,7 +86,7 @@ import {
   withoutShownItems,
   withoutShownResults,
 } from "./search-results";
-import { SearchScopeStrip } from "./search-scope-strip";
+import { type SearchCounts, SearchScopeStrip } from "./search-scope-strip";
 import { SearchServiceNotice } from "./search-service-notice";
 import { useMediaSearch } from "./use-media-search";
 import {
@@ -145,7 +145,7 @@ function inventoryFilterOptions(
 function searchCountText(
   mode: SearchMode,
   shown: number,
-  countsByKind: Record<string, number> | undefined,
+  counts: SearchCounts | undefined,
   refreshing: boolean,
   photoCountNote?: string,
 ) {
@@ -153,11 +153,12 @@ function searchCountText(
     return mode === "all" ? "Updating direct matches…" : "Searching…";
   if (mode === "photos" && photoCountNote) return photoCountNote;
   if (mode === "all") {
-    const total = Object.values(countsByKind ?? {}).reduce(
+    const total = Object.values(counts?.countsByKind ?? {}).reduce(
       (sum, count) => sum + count,
       0,
     );
-    if (total > shown) return `Showing ${shown} of ${total} matches`;
+    if (total > shown)
+      return `Showing ${shown} of ${total}${counts?.cappedKinds.length ? "+" : ""} matches`;
   }
   const noun = {
     all: ["direct match", "direct matches"],
@@ -295,7 +296,7 @@ function useDirectPhotoResults({
   const totalDirect = photoQuery.data?.countsByKind.image ?? 0;
   const photoCountNote =
     active && totalDirect > scopedPhotos.length
-      ? `Showing ${scopedPhotos.length} of ${totalDirect} direct photos${suggestions.length ? ` · ${suggestions.length} similar suggestions` : ""}`
+      ? `Showing ${scopedPhotos.length} of ${totalDirect}${photoQuery.data?.cappedKinds.includes("image") ? "+" : ""} direct photos${suggestions.length ? ` · ${suggestions.length} similar suggestions` : ""}`
       : undefined;
   return {
     directPhotos,
@@ -448,13 +449,11 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
     if (mode === "all") return [...filteredPrimary, ...filteredRelated];
     return [];
   }, [mode, filteredPrimary, filteredRelated]);
-  const countsByKind =
-    !waitingForDraft && !primary.isPlaceholderData
-      ? primary.data?.countsByKind
-      : undefined;
+  const counts =
+    !waitingForDraft && !primary.isPlaceholderData ? primary.data : undefined;
   const scopeCounts = useUnscopedCounts(
     waitingForDraft ? "" : draft.trim(),
-    countsByKind,
+    counts,
     type !== "all",
   );
   const {
@@ -491,7 +490,7 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
     : searchCountText(
         mode,
         resultCounts[mode],
-        type === "all" ? countsByKind : undefined,
+        type === "all" ? counts : undefined,
         countIsPending(
           mode,
           mode === "photos" ? photoLoading : isInitialLoading || isRefreshing,
@@ -688,7 +687,7 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
           {timingsOn && (
             <SearchDiagnosticsBar
               lanes={laneMetrics}
-              countsByKind={countsByKind}
+              countsByKind={counts?.countsByKind}
             />
           )}
         </>

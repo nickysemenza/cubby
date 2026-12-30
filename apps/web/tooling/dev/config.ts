@@ -39,6 +39,8 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
     "HYPERDRIVE_CACHED",
     "HYPERDRIVE_BACKGROUND",
     "BACKGROUND_WORKER",
+    // Local PostgreSQL has no `lakebase_text`.
+    "LEXICAL_SEARCH_INDEX",
   ])
     delete env[key];
   for (const [key, value] of Object.entries(env)) {

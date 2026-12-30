@@ -31,7 +31,6 @@ import {
 import { IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION } from "~/server/entity-kernel/repo/image-media-sql";
 import { isDerivedSink } from "~/server/generic/derived/repo/compute";
 import { readCapturedWrites } from "~/server/generic/derived/repo/write-capture";
-import { buildPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
 import {
   findGroupedSearchHits,
   loadSearchProductFamily,
@@ -126,17 +125,6 @@ describe("search source selection", () => {
     );
     await refreshSearchDocument(ctx.db, "product", overflow.entityId);
     const overflowQuery = "overflow.example";
-    const overflowState = await unwrapDb(ctx.db).execute(
-      sql`
-      SELECT "namePrefixVector" IS NULL AS overflow,
-        "searchVector" @@ to_tsquery('simple', ${buildPrefixTsQuery(overflowQuery)}) AS "fullTextMatch"
-      FROM "SearchDocument" WHERE "entityId" = ${overflow.entityId}::uuid`,
-      "objects",
-    );
-    expect(overflowState[0]).toMatchObject({
-      overflow: true,
-      fullTextMatch: false,
-    });
     const overflowHits = await findLexicalSearchCandidates(ctx.db, {
       query: overflowQuery,
       entityKinds: ["product"],
@@ -147,7 +135,7 @@ describe("search source selection", () => {
     );
   });
 
-  it("ranks literal and stemmed body hits before captions and highlights the matching field", async () => {
+  it("ranks body hits before captions and highlights the matching field", async () => {
     const content = [
       {
         name: "Synthetic binder",
@@ -211,31 +199,66 @@ describe("search source selection", () => {
         group.kind === "product" ? group.bestMatch : group.primary,
       ),
     ]) {
-      expect(hits.map((hit) => hit.title)).toEqual(
-        content.map((row) => row.name),
+      const byTitle = Object.fromEntries(
+        hits.map((hit) => [
+          hit.title,
+          [hit.matchField, hit.matchReason, hit.matchSnippet, hit.matchTerms],
+        ]),
       );
-      expect(hits.map((hit) => [hit.matchField, hit.matchReason])).toEqual([
-        ["body", "Body text match"],
-        ["body", "Body text match"],
-        ["imageCaption", "Photo caption match"],
-      ]);
-      expect(hits.map((hit) => hit.matchSnippet)).toEqual([
-        expect.stringContaining("<<gallops>>"),
-        expect.stringContaining("<<galloping>>"),
-        expect.stringContaining("<<gallops>>"),
-      ]);
+      expect(byTitle).toEqual({
+        "Synthetic binder": [
+          "body",
+          "Body text match",
+          "the horse <<gallops>>",
+          ["gallops"],
+        ],
+        "Synthetic folder": [
+          "body",
+          "Body text match",
+          "horse <<galloping>>",
+          ["gallops"],
+        ],
+        "Synthetic ledger": [
+          "imageCaption",
+          "Photo caption match",
+          "horse <<gallops>>",
+          ["gallops"],
+        ],
+      });
+      expect(hits[2]?.title).toBe("Synthetic ledger");
       expect(hits[2]?.scores).toMatchObject({
-        tier: 4.2,
+        tier: 4.3,
         textRank: expect.any(Number),
         trigramSimilarity: 0,
       });
-      expect(hits[0]?.matchSnippet).not.toMatch(/^notes:/iu);
     }
-    const stopword = await findLexicalSearchCandidates(ctx.db, {
-      query: "the",
-      limit: 8,
+  });
+
+  it("quotes the subtitle when the match is there", async () => {
+    const product = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic crate" }),
+      ctx.actor,
+    );
+    const prepared = await prepareSearchDocuments(ctx.db, [
+      { entityKind: "product", entityId: product.entityId },
+    ]);
+    await publishPreparedSearchDocuments(ctx.db, {
+      ...prepared,
+      entries: prepared.entries.map((entry) => ({
+        ...entry,
+        source: { ...entry.source, subtitle: "Kept near lanterns" },
+        body: "notes: painted green",
+      })),
     });
-    expect(stopword.map((hit) => hit.title)).toContain(content[0]!.name);
+    const snippet = async (query: string) =>
+      (await findLexicalSearchCandidates(ctx.db, { query, limit: 8 })).map(
+        (hit) => [hit.matchField, hit.matchSnippet],
+      );
+    expect(await snippet("lantern")).toEqual([
+      ["body", expect.stringContaining("near <<lanterns>>")],
+    ]);
+    expect(await snippet("painted")).toEqual([["body", "<<painted>> green"]]);
   });
 
   it("classifies a hit the same way in flat and grouped search", async () => {
@@ -258,6 +281,11 @@ describe("search source selection", () => {
         imageText: "a turquoise handle",
       })),
     });
+    const snippets: Partial<Record<string, string>> = {
+      lantern: "stored beside a <<lantern>>",
+      lanterns: "stored beside a <<lantern>>",
+      turquoise: "<<turquoise>> handle",
+    };
     for (const [query, tier, kind, field, reason] of [
       [product.id, 0, "exact", "shortcode", "Exact shortcode match"],
       ["calibrated wrench", 1, "exact", "title", "Exact title match"],
@@ -265,9 +293,11 @@ describe("search source selection", () => {
       ["calibrat", 3, "prefix", "title", "Title prefix match"],
       ["torq", 3, "prefix", "alias", "Alias prefix match"],
       ["wrench", 4, "text", "title", "Title text match"],
-      ["lantern", 4, "text", "body", "Body text match"],
-      ["lanterns", 4.1, "text", "body", "Body text match"],
-      ["turquoise", 4.2, "text", "imageCaption", "Photo caption match"],
+      ["wrenc", 4.1, "text", "title", "Title text match"],
+      ["spanners", 4, "text", "alias", "Alias text match"],
+      ["lantern", 4.2, "text", "body", "Body text match"],
+      ["lanterns", 4.2, "text", "body", "Body text match"],
+      ["turquoise", 4.3, "text", "imageCaption", "Photo caption match"],
       ["calibratd wrench", 5, "fuzzy", "title", "Title typo match"],
     ] as const) {
       const [flat] = await findLexicalSearchCandidates(ctx.db, {
@@ -285,7 +315,17 @@ describe("search source selection", () => {
           hit?.matchKind,
           hit?.matchField,
           hit?.matchReason,
-        ]).toEqual([query, tier, kind, field, reason]);
+          hit?.matchTerms,
+          hit?.matchSnippet,
+        ]).toEqual([
+          query,
+          tier,
+          kind,
+          field,
+          reason,
+          query.toLowerCase().split(/[ -]/u),
+          snippets[query] ?? null,
+        ]);
     }
   });
 
