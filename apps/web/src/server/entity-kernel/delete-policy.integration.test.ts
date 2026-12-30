@@ -160,6 +160,7 @@ import {
   productUse,
   rankingComparison,
 } from "~/server/db/schema";
+import { color } from "~/server/db/tables/color";
 import {
   ENTITY_KERNEL_ENTITIES,
   type EntityKernelEntity,
@@ -1761,6 +1762,16 @@ async function seedDeletePolicyStagingRows(
             : {}),
           detailUrl: "https://shop.example.test/orders/syn-delete-policy",
           verifiedAt: new Date(),
+        });
+      await getDb(db)
+        .insert(color)
+        .values({
+          shortcode: "CLR-SYNDEL",
+          brandId: parseEntityId("vendor", account.vendorId),
+          name: "Synthetic Fog",
+          nameKey: "synthetic fog",
+          family: "Gray",
+          source: "member",
         });
       if (ids.productId) {
         await getDb(db)

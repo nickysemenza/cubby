@@ -7,7 +7,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { decideField } from "~/server/ai/policy/field-rules";
 
-import { garmentEvidenceValue, type GarmentPhoto } from "./garment-evidence";
+import {
+  corroboratedGarmentColor,
+  garmentEvidenceValue,
+  type GarmentPhoto,
+} from "./garment-evidence";
 
 const front: GarmentPhoto = {
   analysisId: "front-analysis",
@@ -28,159 +32,80 @@ const back: GarmentPhoto = {
   observation: { ...front.observation, view: "back" },
 };
 
-describe("garment field evidence", () => {
-  it("uses agreeing views for the exact type and requires the selected primary for secondary", () => {
-    const photos = [front, back];
-    expect(garmentEvidenceValue("garmentType", {}, photos)).toBe(
+describe("garment photo evidence", () => {
+  const primary = (
+    photos: readonly GarmentPhoto[],
+    row: Readonly<Record<string, unknown>> = {},
+  ) => corroboratedGarmentColor(row, photos)?.primary ?? null;
+  const seen = (
+    photo: GarmentPhoto,
+    observation: Partial<GarmentPhoto["observation"]>,
+  ): GarmentPhoto => ({
+    ...photo,
+    observation: { ...photo.observation, ...observation },
+  });
+
+  it("uses agreeing views for the exact type and color", () => {
+    expect(garmentEvidenceValue({}, [front, back])).toBe(
       "Spaghetti-strap tank",
     );
-    expect(garmentEvidenceValue("colorFamily", {}, photos)).toBe("Black");
-    expect(garmentEvidenceValue("secondaryColorFamily", {}, photos)).toBeNull();
-    expect(
-      garmentEvidenceValue(
-        "secondaryColorFamily",
-        { colorFamily: "Black" },
-        photos,
-      ),
-    ).toBe("White");
-    expect(
-      garmentEvidenceValue(
-        "secondaryColorFamily",
-        { colorFamily: "Navy" },
-        photos,
-      ),
-    ).toBeNull();
-    expect(
-      garmentEvidenceValue(
-        "colorFamily",
-        { secondaryColorFamily: "Black" },
-        photos,
-      ),
-    ).toBeNull();
+    expect(primary([front, back])).toBe("Black");
   });
 
   it("rejects repeated frames, difficult light, and conflicting primary colors", () => {
-    expect(
-      garmentEvidenceValue("colorFamily", {}, [
-        front,
-        { ...back, sourceHash: front.sourceHash },
-      ]),
-    ).toBeNull();
-    expect(
-      garmentEvidenceValue("colorFamily", {}, [
-        front,
-        {
-          ...back,
-          observation: { ...back.observation, colorUncertain: true },
-        },
-      ]),
-    ).toBeNull();
-    expect(
-      garmentEvidenceValue("colorFamily", {}, [
-        front,
-        {
-          ...back,
-          observation: { ...back.observation, primary: "Navy" },
-        },
-      ]),
-    ).toBeNull();
-    expect(
-      garmentEvidenceValue("secondaryColorFamily", { colorFamily: "Black" }, [
-        front,
-        {
-          ...back,
-          observation: { ...back.observation, secondary: null },
-        },
-      ]),
-    ).toBeNull();
+    for (const second of [
+      { ...back, sourceHash: front.sourceHash },
+      seen(back, { colorUncertain: true }),
+      seen(back, { primary: "Navy" }),
+    ])
+      expect(primary([front, second])).toBeNull();
   });
 
-  it("requires compatible garment identity in both supporting views and the saved facts", () => {
-    const dressFront: GarmentPhoto = {
-      ...front,
-      observation: { ...front.observation, type: "Dress", primary: "Blue" },
-    };
-    const secondView = (type: GarmentPhoto["observation"]["type"]) => ({
-      ...back,
-      observation: { ...dressFront.observation, view: "back" as const, type },
+  it("rejects color when two views disagree about the garment", () => {
+    const dressFront = seen(front, { type: "Dress", primary: "Blue" });
+    const dressBack = seen(dressFront, { view: "back" });
+    const second = (type: GarmentPhoto["observation"]["type"]) => ({
+      ...seen(dressBack, { type }),
+      sourceHash: "back",
     });
-    for (const [row, photos] of [
-      [{}, [dressFront, secondView("Shirt")]],
-      [{}, [dressFront, secondView(null)]],
-      [{ garmentType: "Boot" }, [dressFront, secondView("Dress")]],
-    ] as const) {
-      expect(garmentEvidenceValue("colorFamily", row, photos)).toBeNull();
-      expect(
-        garmentEvidenceValue(
-          "secondaryColorFamily",
-          { ...row, colorFamily: "Blue" },
-          photos,
-        ),
-      ).toBeNull();
-    }
+    expect(primary([dressFront, second("Shirt")])).toBeNull();
+    expect(primary([dressFront, second(null)])).toBeNull();
     expect(
-      garmentEvidenceValue("colorFamily", { garmentType: "Dress" }, [
-        dressFront,
-        secondView("Dress"),
-      ]),
+      primary([dressFront, second("Dress")], { garmentType: "Boot" }),
+    ).toBeNull();
+    expect(
+      primary([dressFront, second("Dress")], { garmentType: "Dress" }),
     ).toBe("Blue");
   });
 
   it("treats a literal colorway as a conflict check and still requires two views", () => {
-    expect(
-      garmentEvidenceValue("colorFamily", { color: "BLACK" }, [front]),
-    ).toBeNull();
-    expect(
-      garmentEvidenceValue("colorFamily", { color: "BLACK" }, [front, back]),
-    ).toBe("Black");
-    expect(
-      garmentEvidenceValue("colorFamily", { color: "Night Garden" }, [front]),
-    ).toBeNull();
-    expect(
-      garmentEvidenceValue("colorFamily", { color: "Navy" }, [front, back]),
-    ).toBeNull();
-    expect(
-      garmentEvidenceValue(
-        "secondaryColorFamily",
-        { colorFamily: "Black", color: "Black" },
-        [front],
-      ),
-    ).toBeNull();
+    expect(primary([front], { color: "BLACK" })).toBeNull();
+    expect(primary([front, back], { color: "BLACK" })).toBe("Black");
+    expect(primary([front, back], { color: "Navy" })).toBeNull();
   });
 
   it("keeps member assignments, explicit None, and an existing automatic fill", () => {
-    const value = garmentEvidenceValue("colorFamily", {}, [front, back]);
-    expect(value).toBe("Black");
+    const value = garmentEvidenceValue({}, [front, back]);
     const proposal = value
       ? { value, label: value, confidence: 1, runnerUp: null }
       : null;
     const inputs = {
       apply: "auto" as const,
       fillOnly: true,
+      personHolds: false,
       current: null,
       currentUndecided: true,
       vetoed: [],
       replaced: [],
       proposal,
     };
-    expect(decideField({ ...inputs, personHolds: false }).kind).toBe("write");
+    const kept = { current: "Dress", currentUndecided: false };
+    expect(decideField(inputs).kind).toBe("write");
     expect(decideField({ ...inputs, personHolds: true }).kind).toBe("keep");
-    expect(
-      decideField({
-        ...inputs,
-        personHolds: true,
-        current: "Navy",
-        currentUndecided: false,
-      }).kind,
-    ).toBe("keep");
-    expect(
-      decideField({
-        ...inputs,
-        personHolds: false,
-        current: "Navy",
-        currentUndecided: false,
-      }).kind,
-    ).toBe("keep");
+    expect(decideField({ ...inputs, personHolds: true, ...kept }).kind).toBe(
+      "keep",
+    );
+    expect(decideField({ ...inputs, ...kept }).kind).toBe("keep");
   });
 });
 

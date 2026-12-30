@@ -2,6 +2,7 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { garmentSearchTerms } from "@cubby/schemas/garment";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { productColorFamily } from "@cubby/schemas/product-color";
 import { sql, and, inArray, type SQLWrapper } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -32,38 +33,45 @@ import type {
 import { liveAliasSql } from "~/server/lib/live-row";
 import { wasm, wasmServerFormat } from "~/server/wasm";
 
-// The retailer colorway is a fallback for the primary apparel color.
-// Probe the latest assignment by slot so a release restores the fallback.
+/** From the first separator on: the second color of "Olive / White". */
+const SECOND_COLOR = String.raw`\s*(\mw/|[/&+,]|\m(and|with)\M).*$`;
+const FAMILY_WORDS = String.raw`\m(${[...productColorFamily.options, "Grey"].join("|")})\M`;
+
+// A maker's color name stays searchable. Once somebody decided what color the
+// garment is, only the family words in the name stop matching. A cleared second
+// color drops out of the name. Probe the latest assignment by slot so a release
+// restores them.
 function searchableColorwaySql(row: {
   id: SQLWrapper;
   categoryId: SQLWrapper;
   color: SQLWrapper;
   colorFamily: SQLWrapper;
+  secondaryColorFamily: SQLWrapper;
 }) {
-  const subjectPrefix = recordScopeKey("product", "");
+  const decided = (slot: "colorFamily" | "secondaryColorFamily") => sql`(
+    SELECT d.kind FROM "Decision" d
+    WHERE d.subject = ${recordScopeKey("product", "")} || ${row.id}::text
+      AND d.channel = ${"assignment"} AND d.slot = ${slot}
+    ORDER BY d.at DESC, d.id DESC
+    LIMIT 1
+  ) IN (${"set"}, ${"none"})`;
+  const kept = sql`CASE
+    WHEN ${row.secondaryColorFamily} IS NULL AND ${decided("secondaryColorFamily")}
+    THEN NULLIF(btrim(regexp_replace(${row.color}, ${SECOND_COLOR}, '', 'i')), '')
+    ELSE ${row.color}
+  END`;
   return sql<string | null>`CASE
     WHEN ${row.color} IS NOT NULL AND ${categoryFeatureSql(sql`${row.categoryId}`, "apparel")}
-    THEN CASE
-      WHEN ${row.colorFamily} IS NOT NULL THEN NULL
-      WHEN (
-        SELECT d.kind FROM "Decision" d
-        WHERE d.subject = ${subjectPrefix} || ${row.id}::text
-          AND d.channel = ${"assignment"} AND d.slot = ${"colorFamily"}
-        ORDER BY d.at DESC, d.id DESC
-        LIMIT 1
-      ) IN (${"set"}, ${"none"}) THEN NULL
-      ELSE ${row.color}
-    END
-    ELSE ${row.color}
+      AND (${row.colorFamily} IS NOT NULL OR ${decided("colorFamily")})
+    THEN NULLIF(btrim(regexp_replace(${kept}, ${FAMILY_WORDS}, ' ', 'gi'), ' /&+,-'), '')
+    ELSE ${kept}
   END`;
 }
 
 // Embedding text also supplies the lexical document body.
 export function productSearchBodyColorSql(row: typeof product) {
-  return sql<string | null>`COALESCE(
-    ${searchableColorwaySql(row)},
-    NULLIF(concat_ws(', ', ${row.colorFamily}, ${row.secondaryColorFamily}), '')
-  )`;
+  return sql<string | null>`NULLIF(concat_ws(', ',
+    ${searchableColorwaySql(row)}, ${row.colorFamily}, ${row.secondaryColorFamily}), '')`;
 }
 
 async function loadEmbeddingText(

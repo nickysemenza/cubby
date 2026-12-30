@@ -1,11 +1,9 @@
 import type { GarmentPhotoObservation } from "@cubby/schemas/image-processing";
 import { productColorFamily } from "@cubby/schemas/product-color";
 
-export const garmentDecisionFields = [
-  "colorFamily",
-  "secondaryColorFamily",
-  "garmentType",
-] as const;
+export const garmentDecisionFields = ["garmentType"] as const;
+/** What new photo evidence can settle. Its color goes to the brand's Color. */
+export const garmentPhotoFields = [...garmentDecisionFields, "color"] as const;
 export type GarmentDecisionField = (typeof garmentDecisionFields)[number];
 
 export function isGarmentDecisionField(
@@ -80,8 +78,6 @@ export function corroboratedGarmentColor(
   if (
     !primary ||
     (colorway && colorway !== primary) ||
-    (row.colorFamily != null && row.colorFamily !== primary) ||
-    row.secondaryColorFamily === primary ||
     colorPhotos.some(({ observation }) => observation.primary !== primary)
   )
     return null;
@@ -93,34 +89,16 @@ export function corroboratedGarmentColor(
     : null;
 }
 
+/** The garment type that independent views agree on. */
 export function garmentEvidenceValue(
-  field: GarmentDecisionField,
   row: Readonly<Record<string, unknown>>,
   photos: readonly GarmentPhoto[],
 ): string | null {
-  if (field === "garmentType") {
-    const type = matchingGarmentType(row, photos);
-    return type &&
-      independentViews(
-        photos.filter(({ observation }) => observation.type === type),
-      )
-      ? type
-      : null;
-  }
-
-  const color = corroboratedGarmentColor(row, photos);
-  if (!color) return null;
-  if (field === "colorFamily") {
-    return color.primary;
-  }
-
-  const secondary = color.supporting[0]?.observation.secondary;
-  return row.colorFamily === color.primary &&
-    secondary &&
-    secondary !== color.primary &&
-    color.colorPhotos.every(
-      ({ observation }) => observation.secondary === secondary,
+  const type = matchingGarmentType(row, photos);
+  return type &&
+    independentViews(
+      photos.filter(({ observation }) => observation.type === type),
     )
-    ? secondary
+    ? type
     : null;
 }

@@ -1,0 +1,124 @@
+import CubbyKit
+import Foundation
+import Testing
+
+@testable import CubbyRecordWorkflows
+
+/// What each choice in the color editor writes, and to which level.
+@Suite("Product color draft")
+struct ProductColorDraftTests {
+    private static let brand = #"{ "id": "VEN-2B01", "name": "Bramble", "displayImage": null }"#
+    private static let solid =
+        ##"{ "name": "Fern", "families": ["Green"], "pattern": "solid", "hexes": ["#3F6B45"], "from": "brand" }"##
+    private static let halves =
+        ##"{ "name": "Black / Gold", "families": ["Black", "Gold"], "pattern": "split", "hexes": ["#242428", "#B69542"], "from": "word" }"##
+
+    private func record(brand: String?, hex: String?) -> String {
+        """
+        { "id": "CLR-2C01", "name": "Fern",
+          "brand": \(brand.map { "{ \"id\": \"\($0)\", \"name\": \"Bramble\" }" } ?? "null"),
+          "family": "Green", "hex": \(hex.map { "\"\($0)\"" } ?? "null"),
+          "source": "photo", "updatedAt": "2026-04-01T10:00:00.000Z" }
+        """
+    }
+
+    private func facts(
+        brand: String = brand, color: String = solid, own: String = "null", record: String = "null"
+    ) throws -> ProductColorOut {
+        try JSONDecoder.cubby().decode(
+            ProductColorOut.self,
+            from: Data(
+                """
+                { "productId": "PRD-2C01", "brand": \(brand), "color": \(color), "own": \(own),
+                  "record": \(record), "productCount": 3,
+                  "families": [
+                    { "family": "Green", "hex": "#50804C" }, { "family": "Blue", "hex": "#4779AB" },
+                    { "family": "Black", "hex": "#242428" }, { "family": "Gold", "hex": "#B69542" }
+                  ] }
+                """.utf8))
+    }
+
+    @Test func editsTheBrandColorByDefaultAndKeepsItsExactShade() throws {
+        var draft = ProductColorDraft(
+            try facts(record: record(brand: "VEN-2B01", hex: "#3F6B45")))
+        #expect(draft.scope == .shared)
+        #expect(draft.change == nil)
+
+        draft.family = .blue
+        #expect(
+            draft.change
+                == .shared(
+                    SetColorInput(
+                        name: "Fern", brandId: "VEN-2B01", family: .blue, hex: .value("#3F6B45")),
+                    clearsOwn: nil))
+    }
+
+    @Test func aSharedWordLendsItsFamilyButNotItsShadeToTheBrand() throws {
+        var draft = ProductColorDraft(try facts(record: record(brand: nil, hex: "#3F6B45")))
+        #expect(draft.hex == nil)
+        #expect(draft.shownHexes == ["#3F6B45"])
+
+        draft.family = .blue
+        #expect(draft.shownHexes == ["#4779AB"])
+        #expect(
+            draft.change
+                == .shared(
+                    SetColorInput(name: "Fern", brandId: "VEN-2B01", family: .blue, hex: .value(nil)),
+                    clearsOwn: nil))
+    }
+
+    @Test func withoutABrandTheFirstChoiceEditsTheSharedWord() throws {
+        var draft = ProductColorDraft(
+            try facts(brand: "null", record: record(brand: nil, hex: "#3F6B45")))
+        draft.hex = "#446F4A"
+        #expect(
+            draft.change
+                == .shared(
+                    SetColorInput(name: "Fern", brandId: nil, family: .green, hex: .value("#446F4A")),
+                    clearsOwn: nil))
+    }
+
+    @Test func opensOnAProductsOwnShadeAndSwitchingLevelsDropsUnsavedValues() throws {
+        let own = ##"{ "family": "Green", "hex": "#7A9A7E", "secondaryFamily": null }"##
+        var draft = ProductColorDraft(
+            try facts(own: own, record: record(brand: "VEN-2B01", hex: "#3F6B45")))
+        #expect(draft.scope == .product)
+        #expect(draft.clearOwn == SetProductColorInput(productId: ProductCode("PRD-2C01"), own: nil))
+
+        draft.secondaryFamily = .gold
+        #expect(draft.shownHexes == ["#7A9A7E", "#B69542"])
+        #expect(
+            draft.change
+                == .product(
+                    SetProductColorInput(
+                        productId: ProductCode("PRD-2C01"),
+                        own: .init(family: .green, hex: "#7A9A7E", secondaryFamily: .gold))))
+
+        draft.select(.shared)
+        #expect(draft.hex == "#3F6B45")
+        #expect(draft.secondaryFamily == nil)
+        #expect(draft.change == nil)
+        draft.family = .blue
+        #expect(
+            draft.change
+                == .shared(
+                    SetColorInput(
+                        name: "Fern", brandId: "VEN-2B01", family: .blue, hex: .value("#3F6B45")),
+                    clearsOwn: draft.clearOwn))
+    }
+
+    @Test func aNameWithTwoColorsKeepsBothOnTheProductAndOneWhenShared() throws {
+        var draft = ProductColorDraft(try facts(color: Self.halves))
+        #expect(draft.saved.mixesNamedColors)
+        #expect(draft.scope == .shared)
+        #expect(draft.secondaryFamily == nil)
+        #expect(draft.change == nil)
+        #expect(draft.shownHexes == ["#242428", "#B69542"])
+        draft.hex = "#3F6B45"
+        #expect(draft.shownHexes == ["#3F6B45"])
+
+        draft.select(.product)
+        #expect(draft.secondaryFamily == .gold)
+        #expect(draft.shownHexes == ["#242428", "#B69542"])
+    }
+}

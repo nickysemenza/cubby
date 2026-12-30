@@ -8,11 +8,14 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { setColor } from "~/domains/color/server/repo/color";
 import {
   readProductGroup,
   readProductGroups,
   readProductVersions,
 } from "~/domains/product/server/repo/product-group-read";
+import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
+import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
 import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
@@ -57,6 +60,118 @@ function collectPlanNodes(
 
 describe("product.group multi-id read and Vendor key lookup", () => {
   const ctx = withTestDb();
+
+  it("draws one resolved color per product in catalog, group and versions", async () => {
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Quillmoor",
+    });
+    const category = await insertWithShortcode(ctx.db, "productCategory", {
+      name: "Synthetic Filament",
+    });
+    const tableId = crypto.randomUUID();
+    await getDb(ctx.db)
+      .insert(catalogTable)
+      .values({
+        id: tableId,
+        categoryId: category.id,
+        title: "Filament",
+        columns: [{ key: "color", label: "Color", kind: "text" }],
+      });
+    for (const [brandId, hex] of [
+      [null, "#112233"],
+      [brand.shortcode, "#445566"],
+    ] as const)
+      await setColor(
+        ctx.db,
+        {
+          name: "Harbor",
+          brandId,
+          family: "Blue",
+          hex,
+          source: "member",
+        },
+        ctx.actor,
+      );
+    const groupKey = crypto.randomUUID();
+    const add = async (name: string, color: string | null, cell?: string) => {
+      const item = await insertWithShortcode(ctx.db, "product", {
+        name,
+        color,
+        brandId: brand.id,
+        categoryId: category.id,
+      });
+      const cells = cell ? { color: { value: cell, from: "name" } } : {};
+      await getDb(ctx.db).execute(sql`
+        INSERT INTO "ProductCatalogEntry" ("productId", "groupKey", "factsHash", "tableId", "cellsHash", cells)
+        SELECT p.id, ${groupKey}::uuid, 'fixture-hash', ${tableId}::uuid, ${inputsHashSql}, ${JSON.stringify(cells)}::jsonb
+        FROM "Product" p WHERE p.id = ${item.id}::uuid
+      `);
+      return item;
+    };
+    const harbor = await add("Quillmoor PLA Matte A", "Harbor");
+    // Stated only in its name, as the table's own Color column recorded it.
+    const black = await add("Quillmoor PLA Matte B Black", null, "Black");
+    const expected = new Map([
+      [
+        harbor.shortcode,
+        {
+          name: "Harbor",
+          families: ["Blue"],
+          hexes: ["#445566"],
+          from: "brand",
+        },
+      ],
+      [
+        black.shortcode,
+        {
+          name: "Black",
+          families: ["Black"],
+          hexes: ["#242428"],
+          from: "family",
+        },
+      ],
+    ]);
+
+    const [table] = (await readProductCatalog(ctx.db, category.id)).tables;
+    expect(table).toMatchObject({
+      showColorColumn: true,
+      showFinishColumn: true,
+      specColumns: [],
+    });
+    const { groups } = await readProductVersions(ctx.db);
+    for (const rows of [table!.rows, groups[0]!.versions]) {
+      expect(rows).toHaveLength(2);
+      for (const row of rows)
+        expect(row.color).toMatchObject(expected.get(row.id)!);
+    }
+    expect(table!.rows.map(({ finish }) => finish)).toEqual(["Matte", "Matte"]);
+    const group = await readProductGroup(ctx.db, harbor.id);
+    expect(
+      group.members.find(({ id }) => id === harbor.shortcode)?.color,
+    ).toMatchObject(expected.get(harbor.shortcode)!);
+
+    // Somebody said it has no color, so its name no longer supplies one.
+    await appendDecisions(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "none",
+        subject: recordScopeKey("product", harbor.id),
+        field: "colorFamily",
+        value: null,
+      },
+    ]);
+    const blank = { name: "Harbor", families: [], hexes: [] };
+    const [after] = (await readProductCatalog(ctx.db, category.id)).tables;
+    const versions = (await readProductVersions(ctx.db)).groups[0]!.versions;
+    for (const rows of [
+      after!.rows,
+      versions,
+      (await readProductGroup(ctx.db, harbor.id)).members,
+    ])
+      expect(
+        rows.find(({ id }) => id === harbor.shortcode)?.color,
+      ).toMatchObject(blank);
+  });
 
   it("projects common facts, fresh catalog specs, and family prices from stored rows", async () => {
     const brand = await insertWithShortcode(ctx.db, "vendor", {

@@ -1,4 +1,4 @@
-import { globSync } from "node:fs";
+import { existsSync, globSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, it } from "vite-plus/test";
@@ -24,6 +24,10 @@ it("registers every ui/ component file exactly once", () => {
   expect(
     registered.filter((file, index) => registered.indexOf(file) !== index),
   ).toEqual([]);
+  // Domain components are chosen by hand, so only their paths can go stale.
+  const sources = UI_SPECIMENS.flatMap(({ sourceFiles = [] }) => sourceFiles);
+  expect(sources.filter((file) => !existsSync(join(src, file)))).toEqual([]);
+  expect(sources).toContain("domains/color/ui/color-swatch.tsx");
   expect(new Set(UI_SPECIMENS.map((specimen) => specimen.id)).size).toBe(
     UI_SPECIMENS.length,
   );

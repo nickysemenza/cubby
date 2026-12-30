@@ -13,7 +13,8 @@ import {
   vendorShortcode,
 } from "./identifier-fields";
 import { inventoryTag, inventoryTagGroup } from "./inventory-tags";
-import { productColorFamily, productSwatchHex } from "./product-color";
+import { productColorFact } from "./color";
+import { productColorFamily } from "./product-color";
 import { withNativeMeta } from "./values/native-schema-meta";
 
 const scope = z
@@ -99,7 +100,7 @@ const item = z
     colorway: z.string().nullable(),
     colorFamily: colorFamily.nullable(),
     secondaryColorFamily: colorFamily.nullable(),
-    colorSwatchHex: productSwatchHex.nullable(),
+    color: productColorFact,
     cover: z.object({ id: imageShortcode, url: z.url() }).nullable(),
     location: z.object({ id: locationShortcode, name: z.string() }),
     owner: owner.nullable(),

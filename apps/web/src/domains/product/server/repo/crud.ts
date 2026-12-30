@@ -2281,6 +2281,13 @@ export async function updateProduct<TOutput>(
           ? beforeProduct.secondaryColorFamily
           : columnData.secondaryColorFamily,
       );
+    // An own shade belongs to the family it was given with.
+    if (
+      columnData.colorFamily !== undefined &&
+      columnData.colorSwatchHex === undefined &&
+      columnData.colorFamily !== beforeProduct.colorFamily
+    )
+      updateData.colorSwatchHex = null;
     if (ingredientId !== undefined) updateData.ingredientId = ingredientId;
     return { desiredExternalIds, incomingGtin, updateData };
   };
@@ -3048,4 +3055,6 @@ export type ProductRepoUpdateData = Omit<
   ingredientId?: IngredientId | null;
   growsPlantId?: PlantId | null;
   categoryId?: ProductCategoryId | null;
+  /** Written only with the product's own color family, never by a client. */
+  colorSwatchHex?: string | null;
 };

@@ -1,0 +1,404 @@
+import type {
+  ColorTreeOut,
+  ProductColorOut,
+  SetProductColorInput,
+} from "@cubby/schemas/color";
+import type { ActorContext } from "@cubby/schemas/context";
+import { entityRefKey } from "@cubby/schemas/entity";
+import {
+  parseShortcodeFor,
+  type ProductId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
+import {
+  preferredImageUrl,
+  type ImageUrlSummary,
+} from "@cubby/schemas/image-summary";
+import {
+  productColorFamily,
+  standardProductSwatch,
+  type ProductColorFamily,
+} from "@cubby/schemas/product-color";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { groupBy, uniqBy } from "es-toolkit";
+
+import { withoutFinish } from "~/domains/color/server/policy/finish";
+import {
+  colorNameKey,
+  colorRowsFor,
+  resolveNamedColor,
+  resolveProductColor,
+  type ColorBook,
+} from "~/domains/color/server/policy/resolve-color";
+import { updateProduct } from "~/domains/product/server/repo/crud";
+import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
+import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
+import type { Database } from "~/server/db/database";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { product, vendor } from "~/server/db/schema";
+import type { ColorRow } from "~/server/db/tables/color";
+import {
+  resolvePublicEntityDisplayCovers,
+  resolvePublicEntityDisplayImages,
+} from "~/server/entity-kernel/repo/entity-display-image";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+import { loadColorBook, toColorRecord } from "./color";
+import { hasOwnColor, loadNoColor, productColorColumns } from "./color-inputs";
+
+const SAMPLE_PRODUCTS = 6;
+
+const familyShades = () =>
+  productColorFamily.options.map((family) => ({
+    family,
+    hex: standardProductSwatch(family),
+  }));
+
+type Brand = { id: VendorId; shortcode: string; name: string };
+
+/** The brand's own entry when it has one, else its shared word. */
+const colorRowOf = (
+  book: ColorBook<ColorRow>,
+  brandId: VendorId | null,
+  name: string,
+) => colorRowsFor(book, brandId, name)[0];
+
+/**
+ * Two texts are one color of a brand when they reach the same entry, or would
+ * once somebody describes it: "Matte Fog" and "Fog" are one color.
+ */
+function sharedNameKey(
+  book: ColorBook<ColorRow>,
+  brandId: VendorId | null,
+  name: string,
+): string {
+  const row = colorRowOf(book, brandId, name);
+  return row && row.brandId === brandId
+    ? row.nameKey
+    : colorNameKey(withoutFinish(name)) || colorNameKey(name);
+}
+
+async function loadBrands(db: Database): Promise<Map<VendorId, Brand>> {
+  const rows = await repositoryQueries(db)
+    .select({ id: vendor.id, shortcode: vendor.shortcode, name: vendor.name })
+    .from(vendor)
+    .where(notDeleted(vendor));
+  return new Map(rows.map((row) => [row.id, row]));
+}
+
+const pillBrand = (
+  brand: Brand,
+  images: ReadonlyMap<string, ImageUrlSummary>,
+) => ({
+  id: parseShortcodeFor("vendor", brand.shortcode),
+  name: brand.name,
+  displayImage: images.get(entityRefKey("vendor", brand.shortcode)) ?? null,
+});
+
+const brandImages = (db: Database, brands: readonly Brand[]) =>
+  resolvePublicEntityDisplayImages(
+    db,
+    brands.map(({ shortcode }) => ({
+      entityKind: "vendor" as const,
+      entityId: parseShortcodeFor("vendor", shortcode),
+    })),
+  );
+
+interface TreeGroup {
+  key: string;
+  brand: Brand | null;
+  row: ColorRow | undefined;
+  name: string;
+  products: TreeProduct[];
+}
+type TreeProduct = Awaited<ReturnType<typeof loadTreeProducts>>[number];
+
+/** Every live product that states a color, with its resolved one. */
+async function loadTreeProducts(db: Database, book: ColorBook<ColorRow>) {
+  const rows = await repositoryQueries(db)
+    .select({
+      id: product.id,
+      shortcode: product.shortcode,
+      name: product.name,
+      ...productColorColumns,
+      hasPhoto: sql<boolean>`EXISTS (
+        SELECT 1 FROM "EntityAttachment" attachment
+        WHERE attachment."entityId" = ${product.id}
+          AND attachment."entityKind" = ${"product"} AND ${notDeleted("attachment")})`,
+    })
+    .from(product)
+    .where(
+      and(
+        notDeleted(product),
+        or(
+          sql`btrim(${product.color}) <> ''`,
+          sql`${product.colorFamily} IS NOT NULL`,
+          sql`${product.colorSwatchHex} IS NOT NULL`,
+        ),
+      ),
+    )
+    .orderBy(product.name, product.id);
+  const noColor = await loadNoColor(
+    db,
+    rows.flatMap((row) => (row.color && !row.colorFamily ? [row.id] : [])),
+  );
+  return rows.map((row) => ({
+    ...row,
+    own: hasOwnColor(row),
+    fact: resolveProductColor(book, { ...row, ...noColor.get(row.id) }),
+  }));
+}
+
+/** One group per brand and color name in use, plus entries nothing uses. */
+function treeGroups(
+  book: ColorBook<ColorRow>,
+  products: readonly TreeProduct[],
+  brands: ReadonlyMap<VendorId, Brand>,
+): TreeGroup[] {
+  const groups = new Map<string, TreeGroup>();
+  const groupKey = (brand: Brand | null, nameKey: string) =>
+    `${brand?.shortcode ?? ""}:${nameKey}`;
+  for (const row of book.rows) {
+    const brand = row.brandId ? brands.get(row.brandId) : undefined;
+    if (!brand) continue;
+    const key = groupKey(brand, row.nameKey);
+    groups.set(key, { key, brand, row, name: row.name, products: [] });
+  }
+  for (const item of products) {
+    const name = item.color?.trim();
+    if (!name || !colorNameKey(name)) continue;
+    const brand = (item.brandId && brands.get(item.brandId)) || null;
+    const brandId = brand?.id ?? null;
+    const key = groupKey(brand, sharedNameKey(book, brandId, name));
+    const group = groups.get(key);
+    if (group) {
+      group.products.push(item);
+      continue;
+    }
+    const row = colorRowOf(book, brandId, name);
+    groups.set(key, {
+      key,
+      brand,
+      row: row?.brandId === brandId ? row : undefined,
+      name: row?.brandId === brandId ? row.name : name,
+      products: [item],
+    });
+  }
+  return [...groups.values()];
+}
+
+export async function readColorTree(
+  db: Database,
+  { family }: { family?: ProductColorFamily },
+): Promise<ColorTreeOut> {
+  const [book, brands] = await Promise.all([loadColorBook(db), loadBrands(db)]);
+  const products = await loadTreeProducts(db, book);
+  const colors = treeGroups(book, products, brands)
+    .map((group) => {
+      const brandId = group.brand?.id ?? null;
+      const shade = {
+        name: group.name,
+        ...resolveNamedColor(book, { brandId, color: group.name }),
+      };
+      const word = colorRowsFor(book, null, group.name)[0];
+      return {
+        ...group,
+        shade,
+        // A brand may use a shared word for another family; then it hangs from
+        // its own family instead.
+        word: word && word.family === shade.families[0] ? word : undefined,
+        samples: [...group.products]
+          .sort((a, b) => Number(b.hasPhoto) - Number(a.hasPhoto))
+          .slice(0, SAMPLE_PRODUCTS),
+      };
+    })
+    .filter(({ shade }) => !family || shade.families.includes(family))
+    .sort(
+      (a, b) =>
+        b.products.length - a.products.length || a.key.localeCompare(b.key),
+    );
+
+  const [images, covers] = await Promise.all([
+    brandImages(
+      db,
+      uniqBy(
+        colors.flatMap(({ brand }) => brand ?? []),
+        ({ id }) => id,
+      ),
+    ),
+    resolvePublicEntityDisplayCovers(
+      db,
+      colors.flatMap(({ samples }) =>
+        samples.map(({ shortcode }) => ({
+          entityKind: "product" as const,
+          entityId: parseShortcodeFor("product", shortcode),
+        })),
+      ),
+    ),
+  ]);
+  const usedWords = new Set(colors.flatMap(({ word }) => word?.id ?? []));
+  return {
+    families: familyShades().map((shade) => ({
+      ...shade,
+      count: products.filter(({ fact }) => fact.families.includes(shade.family))
+        .length,
+    })),
+    words: book.rows
+      .filter((row) => usedWords.has(row.id))
+      .map((row) => ({
+        ...toColorRecord(row, null),
+        shade: {
+          name: row.name,
+          ...resolveNamedColor(book, { brandId: null, color: row.name }),
+        },
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    colors: colors.map(
+      ({ key, brand, row, name, word, shade, products: all, samples }) => ({
+        record: row ? toColorRecord(row, row.brandId ? brand : null) : null,
+        key,
+        name,
+        brand: brand && pillBrand(brand, images),
+        wordId: word?.shortcode ?? null,
+        shade,
+        productCount: all.length,
+        ownCount: all.filter(({ own }) => own).length,
+        products: samples.map((item) => {
+          const id = parseShortcodeFor("product", item.shortcode);
+          const cover = covers.get(entityRefKey("product", id));
+          return {
+            id,
+            name: item.name,
+            photoUrl:
+              cover && cover.sourceClass !== "brand-mark"
+                ? preferredImageUrl(cover)
+                : null,
+            own: item.own,
+            color: item.fact,
+          };
+        }),
+      }),
+    ),
+  };
+}
+
+/** Live products of this brand (or of none) that use this color name. */
+async function countSharing(
+  db: Database,
+  book: ColorBook<ColorRow>,
+  brandId: VendorId | null,
+  name: string,
+): Promise<number> {
+  const rows = await repositoryQueries(db)
+    .select({ color: product.color, count: sql<number>`count(*)::int` })
+    .from(product)
+    .where(
+      and(
+        notDeleted(product),
+        brandId ? eq(product.brandId, brandId) : isNull(product.brandId),
+        sql`btrim(${product.color}) <> ''`,
+      ),
+    )
+    .groupBy(product.color);
+  const byKey = groupBy(rows, ({ color }) =>
+    sharedNameKey(book, brandId, color!),
+  );
+  return (byKey[sharedNameKey(book, brandId, name)] ?? []).reduce(
+    (sum, { count }) => sum + count,
+    0,
+  );
+}
+
+export async function readProductColor(
+  db: Database,
+  input: { productId: string },
+): Promise<ProductColorOut> {
+  const id = await resolveOrThrow(db, "product", input.productId);
+  const [book, [row], noColor] = await Promise.all([
+    loadColorBook(db),
+    repositoryQueries(db)
+      .select({
+        ...productColorColumns,
+        brand: {
+          id: vendor.id,
+          shortcode: vendor.shortcode,
+          name: vendor.name,
+        },
+      })
+      .from(product)
+      .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
+      .where(eq(product.id, id)),
+    loadNoColor(db, [id]),
+  ]);
+  if (!row) throw new Error("A resolved product has no row.");
+  const { brand } = row;
+  const name = row.color?.trim();
+  const record = name ? colorRowOf(book, row.brandId, name) : undefined;
+  const [images, productCount] = await Promise.all([
+    brandImages(db, brand ? [brand] : []),
+    name ? countSharing(db, book, row.brandId, name) : 1,
+  ]);
+  return {
+    productId: parseShortcodeFor("product", input.productId),
+    brand: brand && pillBrand(brand, images),
+    color: resolveProductColor(book, { ...row, ...noColor.get(id) }),
+    own: hasOwnColor(row)
+      ? {
+          family: productColorFamily.safeParse(row.colorFamily).data ?? null,
+          secondaryFamily:
+            productColorFamily.safeParse(row.secondaryColorFamily).data ?? null,
+          hex: row.colorSwatchHex,
+        }
+      : null,
+    record: record
+      ? toColorRecord(record, record.brandId ? brand : null)
+      : null,
+    productCount,
+    families: familyShades(),
+  };
+}
+
+const OWN_COLOR_FIELDS = [
+  "colorFamily",
+  "secondaryColorFamily",
+  "colorSwatchHex",
+] as const;
+
+/**
+ * Give one product its own shade through the ordinary product update, which
+ * audits it and holds it against Cubby's own fills. Null clears it and lets go
+ * of the hold, so the brand's color applies again.
+ */
+export async function setProductColor(
+  db: Database,
+  { productId, own }: SetProductColorInput,
+  actor: ActorContext,
+): Promise<ProductColorOut> {
+  const id: ProductId = await resolveOrThrow(db, "product", productId);
+  await withTransactionDatabase(db, async (tx) => {
+    const values = {
+      colorFamily: own?.family ?? null,
+      secondaryColorFamily:
+        own && own.secondaryFamily !== own.family ? own.secondaryFamily : null,
+      colorSwatchHex: own?.hex?.toUpperCase() ?? null,
+    };
+    await updateProduct(tx, id, values, actor, async (_tx, row) => row);
+    // The update records its own `none` for each cleared family; the later
+    // release is the one in force.
+    const decided = own ? (["colorSwatchHex"] as const) : OWN_COLOR_FIELDS;
+    await appendDecisions(
+      tx,
+      actor,
+      decided.map((field) => ({
+        channel: "assignment",
+        kind: own ? (values[field] ? "set" : "none") : "release",
+        subject: recordScopeKey("product", id),
+        field,
+        value: values[field],
+      })),
+    );
+  });
+  return readProductColor(db, { productId });
+}

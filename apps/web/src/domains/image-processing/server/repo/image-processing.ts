@@ -81,7 +81,7 @@ import { readConfirmedDescription } from "~/domains/image/server/repo/image-desc
 import { MAIL_UPLOAD_REASONS } from "~/domains/mail/server/repo/mail-attachment-uploads";
 import { advancePhotoRunsForImageWithRepair } from "~/domains/photo-import/server/repo/run/photo-run-advance";
 import { categoryFeatureSql } from "~/domains/product-category/server/repo/category-feature";
-import { garmentDecisionFields } from "~/domains/product/server/repo/garment-evidence";
+import { garmentPhotoFields } from "~/domains/product/server/repo/garment-evidence";
 import { readImageWorkRequester } from "~/domains/run/server/repo/execution-context";
 import type { DatabaseChanges } from "~/lib/doorbell";
 import { enqueueFieldFillAfterCommit } from "~/server/ai/fields/repo/field-decisions";
@@ -2866,7 +2866,7 @@ export async function queueGarmentPhotoFields(
   `);
   await Promise.all(
     rows.map(({ id }) =>
-      enqueueFieldFillAfterCommit(db, "product", id, garmentDecisionFields),
+      enqueueFieldFillAfterCommit(db, "product", id, garmentPhotoFields),
     ),
   );
 }

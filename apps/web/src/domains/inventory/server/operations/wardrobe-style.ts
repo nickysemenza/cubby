@@ -5,6 +5,7 @@ import type { z } from "zod";
 
 import {
   readAvailableWardrobeStock,
+  readWardrobeColors,
   wardrobeConflict,
 } from "~/domains/inventory/server/repo/wardrobe-read";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
@@ -38,6 +39,7 @@ export async function previewWardrobeStyle(
   const rows = await readAvailableWardrobeStock(db, [member.shortcode], {
     productCodes: codes,
   });
+  const colors = await readWardrobeColors(db, rows);
   const candidates = [
     ...new Map(
       rows.map((row) => [
@@ -47,7 +49,7 @@ export async function previewWardrobeStyle(
           name: row.name,
           brand: row.brand,
           garmentType: row.garmentType,
-          color: row.color ?? row.colorFamily,
+          color: colors.get(row.productId)?.words ?? null,
           cut: row.cut,
         },
       ]),

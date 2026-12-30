@@ -87,6 +87,38 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "Color.brandId",
+      from: "row:Color",
+      to: "vendor",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "A name's shade for this brand; products reach it through their own brand and color text.",
+      },
+      toEnd: {
+        role: "metadata",
+        label: "brand colors",
+        description: "What this brand's color names look like.",
+      },
+      order: 16,
+      onDelete: {
+        code: "soft-delete-brand-colors",
+        effect: "soft-delete",
+        description: "A brand's colors are deleted with it.",
+      },
+      onMerge: {
+        code: "fold-brand-colors",
+        effect: "move-dedupe",
+        description:
+          "Colors move to the surviving brand; when both name one, the better-sourced shade stays.",
+        handler: {
+          module: "~/domains/vendor/server/repo/vendor",
+          export: "vendorMergeEdgeHandlers",
+          member: "foldColors",
+        },
+      },
+    }),
+    fkEdge({
       column: "Purchase.vendorId",
       from: "purchase",
       to: "vendor",

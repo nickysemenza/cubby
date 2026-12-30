@@ -585,19 +585,32 @@ describe("mergeProducts", () => {
       expected: { ...garmentFacts, colorSwatchHex: null },
     },
     {
-      scenario: "shade that disagrees with its family",
+      scenario: "a donor shade that disagrees with its family",
       keeperFacts: {},
       donorFacts: garmentFacts,
       donorShade: "#FFFFFF",
-      expected: { ...garmentFacts, colorSwatchHex: null },
+      expected: { ...garmentFacts, colorSwatchHex: "#FFFFFF" },
     },
     {
-      scenario: "stale keeper shade",
+      scenario: "a keeper shade that disagrees with its family",
       keeperFacts: garmentFacts,
       keeperShade: "#FFFFFF",
       donorFacts: garmentFacts,
-      donorShade: "#FFFFFF",
-      expected: { ...garmentFacts, colorSwatchHex: null },
+      donorShade: blueShade,
+      expected: { ...garmentFacts, colorSwatchHex: "#FFFFFF" },
+    },
+    {
+      scenario: "a keeper with only a shade",
+      keeperFacts: {},
+      keeperShade: "#112233",
+      donorFacts: garmentFacts,
+      donorShade: blueShade,
+      expected: {
+        garmentType: "T-shirt",
+        colorFamily: null,
+        secondaryColorFamily: null,
+        colorSwatchHex: "#112233",
+      },
     },
     {
       scenario: "valid keeper shade",
@@ -682,7 +695,7 @@ describe("mergeProducts", () => {
         "Garment type": expected.garmentType ?? "—",
         "Color family": expected.colorFamily ?? "—",
         "Secondary color family": expected.secondaryColorFamily ?? "—",
-        "Photo shade": expected.colorSwatchHex ?? "—",
+        "Own shade": expected.colorSwatchHex ?? "—",
       });
 
       await mergeProducts(

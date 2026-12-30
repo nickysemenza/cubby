@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { colorFamilyShade, productColorFact } from "./color";
 import {
   productCategoryShortcode,
   productShortcode,
@@ -66,6 +67,10 @@ const catalogRowOutSchema = z.object({
   id: productShortcode,
   name: z.string(),
   brand: z.string().nullable(),
+  /** The product's color; null when it states none. */
+  color: productColorFact.nullable(),
+  /** Surface finish, such as Matte or Satin; null when it states none. */
+  finish: z.string().nullable(),
   size: z.string().nullable(),
   sizeSortValue: z.number().nullable(),
   /** Last paid price in USD dollars, or null when unknown. */
@@ -87,6 +92,11 @@ const catalogTableSectionOutSchema = z.object({
   title: z.string(),
   /** True when the generic Size column is shown alongside `specColumns`. */
   showSizeColumn: z.boolean(),
+  /** True when the built-in Color column is shown; it also allows grouping by color. */
+  showColorColumn: z.boolean(),
+  showFinishColumn: z.boolean(),
+  /** Families to filter by, matching any of a row's `color.families`. Empty when filtering would not help. */
+  colorFilter: z.array(colorFamilyShade),
   specColumns: z.array(
     catalogTableColumnSchema.extend({ align: z.enum(["start", "end"]) }),
   ),

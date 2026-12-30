@@ -201,7 +201,11 @@ describe("Inventory shelf reads", () => {
           colorFamily: "Black",
           secondaryColorFamily: "White",
           type: "Spaghetti-strap tank",
-          colorSwatchHex: expect.stringMatching(/^#[\da-f]{6}$/i),
+          color: {
+            name: "Navy",
+            families: ["Black", "White"],
+            pattern: "split",
+          },
           sharedImpact: {
             otherOwners: [{ id: other.shortcode }],
             otherOwnerQuantity: 2,

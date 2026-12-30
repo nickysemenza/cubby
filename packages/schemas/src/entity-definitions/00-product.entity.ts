@@ -94,9 +94,8 @@ const captureFields = [
   "model",
   "sizeSystem",
   "size",
+  // Families and shades are edited beside the color, through the color tools.
   "color",
-  "colorFamily",
-  "secondaryColorFamily",
   "garmentType",
   "fit",
   "materialComposition",
@@ -1173,13 +1172,18 @@ Rules:
           explanation: {
             ruleId: "product.color",
             description:
-              "The color or colorway identifying this exact product variant.",
+              "The maker's own name for this product's color. Its brand and this name decide the shade shown.",
             sourceDependencies: [{ path: "color", label: "Stored color" }],
           },
           kind: "text",
           nullable: true,
           control: { kind: "text", width: "half" },
-          display: { columnGroup: "Apparel", width: "sm", listHidden: true },
+          display: {
+            columnGroup: "Apparel",
+            width: "sm",
+            listHidden: true,
+            renderer: { detail: "product-color" },
+          },
           validation: clearableText,
         },
         {
@@ -1205,6 +1209,8 @@ Rules:
         {
           key: "colorFamily",
           column: true,
+          // Edited as one color, through the color tools.
+          bulk: false,
           kind: "enum",
           nullable: true,
           control: {
@@ -1217,13 +1223,12 @@ Rules:
               glyph: "shapes" as const,
             })),
             suggest: {
-              basis: ["categoryId", "color"],
-              apply: "auto",
-              fillOnly: true,
+              // A Product's own color, which overrides its brand's: Cubby
+              // never sets it. Listed so that a person's choice, None
+              // included, is recorded and a new color name is looked up.
+              basis: ["categoryId", "color", "brandId"],
+              apply: "offer",
               allowNone: true,
-              rules: [
-                "Fill only with corroborated evidence of the garment's main color.",
-              ],
             },
           },
           display: { columnGroup: "Apparel", listHidden: true },
@@ -1232,6 +1237,7 @@ Rules:
         {
           key: "secondaryColorFamily",
           column: true,
+          bulk: false,
           kind: "enum",
           nullable: true,
           control: {
@@ -1245,12 +1251,8 @@ Rules:
             })),
             suggest: {
               basis: ["categoryId", "colorFamily"],
-              apply: "auto",
-              fillOnly: true,
+              apply: "offer",
               allowNone: true,
-              rules: [
-                "Fill only for a distinct, substantial second garment color supported by independent photos.",
-              ],
             },
           },
           display: { columnGroup: "Apparel", listHidden: true },
@@ -1286,9 +1288,11 @@ Rules:
         {
           key: "colorSwatchHex",
           column: true,
-          label: "Photo shade",
+          label: "Own shade",
           kind: "text",
           nullable: true,
+          // Not editable as text, but setting a product's own color writes it.
+          audit: true,
           display: { list: false },
           validation: readOnly(productSwatchHex.nullable()),
         },

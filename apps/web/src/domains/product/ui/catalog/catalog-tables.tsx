@@ -13,6 +13,7 @@ import {
 } from "react";
 import { z } from "zod";
 
+import { ColorLabel, ColorSwatch } from "~/domains/color/ui/color-swatch";
 import {
   ComparisonFact,
   ComparisonGroupBand,
@@ -48,7 +49,9 @@ import {
   type CatalogSortKey,
   type CatalogSortState,
   type CatalogTablesProps,
+  COLOR_FILTER_KEY,
   allotCatalogRows,
+  canGroupByColor,
   countActiveFilters,
   filterAndSortCatalogTable,
   firstCatalogRows,
@@ -79,6 +82,9 @@ const GROUP_MEMBER_SURFACE_CLASS =
 const GROUP_RAIL_CELL_CLASS =
   "pl-3 shadow-[inset_3px_0_0_0_var(--hairline-strong)]";
 
+const ACTIVE_TOGGLE_CLASS =
+  "border-link/40 bg-link-surface font-medium text-link hover:border-link/60 hover:bg-link-surface hover:text-link";
+
 function UnknownCell() {
   return <span className="sr-only">not known</span>;
 }
@@ -92,7 +98,13 @@ function rowCountText(matching: number, total: number, filtered: boolean) {
 }
 
 /** A catalog entry at phone width: what it is, whose, how many, last price. */
-function catalogPhoneRow(entry: CatalogDisplayEntry): PhoneRow {
+function catalogPhoneRow(
+  entry: CatalogDisplayEntry,
+  {
+    showColorColumn,
+    showFinishColumn,
+  }: Pick<CatalogTableSectionOut, "showColorColumn" | "showFinishColumn">,
+): PhoneRow {
   if (entry.kind === "group")
     return {
       kind: "group",
@@ -103,6 +115,13 @@ function catalogPhoneRow(entry: CatalogDisplayEntry): PhoneRow {
   const { row } = entry;
   const detail = [
     { id: "brand", node: row.brand?.trim() },
+    {
+      id: "color",
+      node: showColorColumn && row.color && (
+        <ColorLabel color={row.color} size="sm" />
+      ),
+    },
+    { id: "finish", node: showFinishColumn && row.finish },
     { id: "size", node: row.size?.trim() },
     {
       id: "onHand",
@@ -158,12 +177,24 @@ function CatalogTableBlock({
   const [sort, setSort] = useState<CatalogSortState | null>(null);
   const mobile = useIsMobile();
   const [asTable, setAsTable] = useState(false);
+  const [byColor, setByColor] = useState(false);
 
-  const { showSizeColumn, specColumns, filterColumns } = table;
+  const {
+    showSizeColumn,
+    showColorColumn,
+    showFinishColumn,
+    colorFilter,
+    specColumns,
+    filterColumns,
+  } = table;
+  const shades = new Map<string, string[]>(
+    colorFilter.map(({ family, hex }) => [family, [hex]]),
+  );
+  const groupable = canGroupByColor(table);
   const activeFilterCount = countActiveFilters(filters);
   const processed = useMemo(
-    () => filterAndSortCatalogTable(table, filters, sort),
-    [table, filters, sort],
+    () => filterAndSortCatalogTable(table, filters, sort, groupable && byColor),
+    [table, filters, sort, groupable, byColor],
   );
   const entries =
     limit === undefined
@@ -184,7 +215,12 @@ function CatalogTableBlock({
   const cellPadding = photoSize === "large" ? "py-1.5" : "py-1";
   const interactive = onOpen != null;
   const totalColumnCount =
-    6 + Number(showSizeColumn) + Number(hasUnitPrice) + specColumns.length;
+    6 +
+    Number(showSizeColumn) +
+    Number(showColorColumn) +
+    Number(showFinishColumn) +
+    Number(hasUnitPrice) +
+    specColumns.length;
 
   const rowCellClick = (row: CatalogRowOut) =>
     interactive
@@ -225,6 +261,18 @@ function CatalogTableBlock({
   const brandSort = sortableColumn({
     column: "brand",
     label: "Brand",
+    sort,
+    onSort: handleSort,
+  });
+  const colorSort = sortableColumn({
+    column: "color",
+    label: "Color",
+    sort,
+    onSort: handleSort,
+  });
+  const finishSort = sortableColumn({
+    column: "finish",
+    label: "Finish",
     sort,
     onSort: handleSort,
   });
@@ -337,6 +385,47 @@ function CatalogTableBlock({
           <UnknownCell />
         ),
     },
+    ...(showColorColumn
+      ? [
+          {
+            id: "color",
+            header: colorSort.header,
+            headProps: colorSort.headProps,
+            cellProps: (entry: CatalogDisplayEntry) =>
+              entry.kind === "group"
+                ? null
+                : { className: cellPadding, onClick: rowCellClick(entry.row) },
+            cell: (entry: CatalogDisplayEntry) =>
+              entry.kind === "row" && entry.row.color ? (
+                <ColorLabel color={entry.row.color} />
+              ) : (
+                <UnknownCell />
+              ),
+          } satisfies StaticTableColumn<CatalogDisplayEntry>,
+        ]
+      : []),
+    ...(showFinishColumn
+      ? [
+          {
+            id: "finish",
+            header: finishSort.header,
+            headProps: finishSort.headProps,
+            cellProps: (entry: CatalogDisplayEntry) =>
+              entry.kind === "group"
+                ? null
+                : {
+                    className: cn("text-foreground-secondary", cellPadding),
+                    onClick: rowCellClick(entry.row),
+                  },
+            cell: (entry: CatalogDisplayEntry) =>
+              entry.kind === "row" && entry.row.finish ? (
+                entry.row.finish
+              ) : (
+                <UnknownCell />
+              ),
+          } satisfies StaticTableColumn<CatalogDisplayEntry>,
+        ]
+      : []),
     ...(showSizeColumn
       ? [
           {
@@ -386,8 +475,7 @@ function CatalogTableBlock({
             <ComparisonFact
               label={column.label}
               value={text}
-              brand={entry.row.brand}
-              name={entry.row.name}
+              color={entry.row.color}
             />
           ) : (
             <UnknownCell />
@@ -495,9 +583,33 @@ function CatalogTableBlock({
       {...sectionHeadingProps}
       className="max-w-full min-w-0"
     >
-      {filterColumns.length > 0 ? (
+      {filterColumns.length > 0 || colorFilter.length > 0 || groupable ? (
         <Stack gap="xs" className="max-w-full min-w-0">
           <Row align="start" wrap gap="md" className="max-w-full min-w-0">
+            {colorFilter.length > 0 ? (
+              <FilterChipGroup
+                label="Color"
+                options={colorFilter.map(({ family }) => family)}
+                selected={filters[COLOR_FILTER_KEY] ?? EMPTY_FILTER_SET}
+                onToggle={(family) =>
+                  setFilters((current) =>
+                    toggleCatalogFilter(current, COLOR_FILTER_KEY, family),
+                  )
+                }
+                formatLabel={(family) => (
+                  <>
+                    <ColorSwatch
+                      color={{
+                        pattern: "solid",
+                        hexes: shades.get(family) ?? [],
+                      }}
+                      size="sm"
+                    />
+                    {family}
+                  </>
+                )}
+              />
+            ) : null}
             {filterColumns.map((column) => (
               <FilterChipGroup
                 key={column.key}
@@ -511,6 +623,21 @@ function CatalogTableBlock({
                 }
               />
             ))}
+            {groupable ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-pressed={byColor}
+                onClick={() => setByColor((current) => !current)}
+                className={cn(
+                  "self-end sm:ms-auto",
+                  byColor && ACTIVE_TOGGLE_CLASS,
+                )}
+              >
+                Group by color
+              </Button>
+            ) : null}
           </Row>
           {activeFilterCount > 0 ? (
             <Row align="center" wrap gap="sm" className="min-w-0">
@@ -560,7 +687,7 @@ function CatalogTableBlock({
         ) : mobile && !asTable ? (
           <PhoneRows
             label={hideHeading ? "Catalog" : table.title}
-            rows={entries.map(catalogPhoneRow)}
+            rows={entries.map((entry) => catalogPhoneRow(entry, table))}
             onShowTable={() => setAsTable(true)}
           />
         ) : (

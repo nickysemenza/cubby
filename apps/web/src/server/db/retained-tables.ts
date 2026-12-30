@@ -36,6 +36,7 @@ export {
 export { needsYouQuestion } from "./tables/needs-you";
 export { projectReportDraft } from "./tables/project-report";
 export { utilityBill, utilityDay } from "./tables/utility";
+export { color } from "./tables/color";
 export { standingRule } from "./tables/standing-rules";
 import { type AiAnalysisRuntime } from "@cubby/schemas/ai";
 import {
