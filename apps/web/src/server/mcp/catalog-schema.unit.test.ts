@@ -432,9 +432,8 @@ describe("MCP catalog schemas", () => {
     expect(markCalendarDirty).toHaveBeenCalledTimes(1);
   });
 
-  it("records a possible write when output validation fails after the handler", async () => {
+  it("returns an error when output validation fails after the handler", async () => {
     const server = new McpServer({ name: "test", version: "1.0.0" });
-    const recordDatabaseWrite = vi.fn(async () => {});
     registerTestTool(
       server,
       {
@@ -445,7 +444,7 @@ describe("MCP catalog schemas", () => {
         run: async () =>
           fromAny<{ ok: boolean }, { ok: string }>({ ok: "invalid" }),
       },
-      observedMcpRuntime({ recordDatabaseWrite }),
+      observedMcpRuntime({}),
     );
 
     const result = await callMcpTool(
@@ -456,9 +455,6 @@ describe("MCP catalog schemas", () => {
     );
 
     expect(result.isError).toBe(true);
-    expect(recordDatabaseWrite).toHaveBeenCalledWith(
-      "write_with_invalid_output.run",
-    );
   });
 
   it("publishes concrete, mock-free input and output schemas for the live catalog", async () => {

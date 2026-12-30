@@ -1029,8 +1029,7 @@ async function readSourceRows(db: Database) {
 
 /**
  * The viewer's Google connections with every discovered calendar, plus other
- * members' connections with only their enabled calendars. Strictly read-only
- * so it runs on `HYPERDRIVE_CACHED` (`cubby_cached_read`).
+ * members' connections with only their enabled calendars. Strictly read-only.
  */
 export async function listGoogleCalendars(
   db: Database,

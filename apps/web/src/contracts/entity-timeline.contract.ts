@@ -22,5 +22,5 @@ export const entityTimelineContract = defineContract(
       observability: { entities: timelineEntities },
     }),
   },
-  { exposure: "view", readPolicy: "financialEntity" },
+  { exposure: "view" },
 );

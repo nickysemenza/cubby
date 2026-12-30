@@ -76,7 +76,6 @@ import {
 } from "~/server/generated/entity-relation-contracts.gen";
 import { previewOperation } from "~/server/generic/removal/repo/relation-preview";
 import type { Principal } from "~/server/http/authenticate";
-import { selectOperationContext } from "~/server/http/request-context";
 
 import {
   type BatchManyContext,
@@ -832,23 +831,20 @@ export const createKernelMcpActions = (
         const { context } = principal;
         const vendorMerge = previewVendorMergeInput.safeParse(raw);
         if (vendorMerge.success) {
-          const [{ db }, { previewVendorMerge }] = await Promise.all([
-            selectOperationContext(context, "strong"),
-            loadMcpKernelActionHooks(),
-          ]);
-          return previewVendorMerge(db, vendorMerge.data.operation.data);
+          const { previewVendorMerge } = await loadMcpKernelActionHooks();
+          return previewVendorMerge(
+            context.db,
+            vendorMerge.data.operation.data,
+          );
         }
         const ftxMerge = previewFinancialTransactionMergeInput.safeParse(raw);
         if (ftxMerge.success) {
-          const [{ db, actorContext }, { previewFinancialTransactionMerge }] =
-            await Promise.all([
-              selectOperationContext(context, "strong"),
-              loadMcpKernelActionHooks(),
-            ]);
+          const { previewFinancialTransactionMerge } =
+            await loadMcpKernelActionHooks();
           return previewFinancialTransactionMerge(
-            db,
+            context.db,
             ftxMerge.data.operation.data,
-            actorContext,
+            context.actorContext,
           );
         }
         const operation = previewOperationInput.safeParse(raw);

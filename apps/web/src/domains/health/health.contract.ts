@@ -64,5 +64,5 @@ export const healthContract = defineContract(
       note: "Stage a part of a large HealthKit series before committing its sample.",
     }),
   },
-  { exposure: "view", readPolicy: "strong", mcpToolGroup: "health" },
+  { exposure: "view", mcpToolGroup: "health" },
 );

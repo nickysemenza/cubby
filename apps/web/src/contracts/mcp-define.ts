@@ -122,8 +122,6 @@ export interface McpActionSpec<
    * Writes already have the longer write budget.
    */
   readonly modelBacked?: true;
-  /** Selects the authoritative database for queries that require current data. */
-  readonly readPolicy?: QueryContract["readPolicy"];
   /** A dedicated render tool's MCP Apps resource; never attach to data tools. */
   readonly uiResourceUri?: string;
   readonly batch?: McpBatchSpec<Projected>;

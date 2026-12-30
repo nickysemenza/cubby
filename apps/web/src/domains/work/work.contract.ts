@@ -44,7 +44,6 @@ export const workContract = defineContract(
         "Compact capture-to-settlement convergence receipt keyed by Run or capture externalKeys: returns captured, pending-reconcile, materialized, itemized, settled, cancelled-zero-net, and unresolved totals plus unresolvedExternalKeys in one readback (pass includeItems: true for per-order details).",
       input: captureConvergenceInput,
       output: captureConvergenceOut,
-      readPolicy: "strong",
       cache: {
         tags: [
           ["purchase"],

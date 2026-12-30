@@ -89,7 +89,8 @@ struct RecordPageContent: View {
         onAddPhoto: (() -> Void)? = nil,
         onEdit: (() -> Void)? = nil,
         onOpenConnections: @escaping () -> Void = {},
-        menu: RecordPageMenu
+        menu: RecordPageMenu,
+        preloadedLoads: RecordPageLoadStore? = nil
     ) {
         self.descriptor = descriptor
         self.row = row
@@ -112,7 +113,13 @@ struct RecordPageContent: View {
         self.onEdit = onEdit
         self.onOpenConnections = onOpenConnections
         self.menu = menu
-        _loads = State(initialValue: RecordPageLoadStore(descriptor: descriptor, recordID: row.id))
+        let initialLoads =
+            if let preloadedLoads, preloadedLoads.recordID == row.id {
+                preloadedLoads
+            } else {
+                RecordPageLoadStore(descriptor: descriptor, recordID: row.id)
+            }
+        _loads = State(initialValue: initialLoads)  // state-init-ok: keyed by `.id(row.id)` at caller
     }
 
     private var reportBatch: ReportBatchModel? { runReportBatch ?? loads.reportBatch }
@@ -325,7 +332,7 @@ struct RecordPageContent: View {
             // section that draws one is on screen: figures and open sections read them too.
             .task(id: row.id) {
                 loads.attach(client: appModel.client) { [appModel] in appModel.entityMutationRevision }
-                await loads.reportBatch?.hold()
+                await loads.reportBatch?.hold(preloaded: true)
             }
             // Closed evidence reports load once in their own batch beside the page: never blocking
             // figures or main content, never polling while closed, hidden when empty, catching up

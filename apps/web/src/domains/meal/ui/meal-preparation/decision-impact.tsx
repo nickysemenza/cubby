@@ -171,10 +171,9 @@ export function PreparationDecisionImpact(props: DecisionImpactProps) {
       isRefreshing={preparation.isFetching}
       loadFailed={preparation.isError}
       refresh={async () => {
-        const current = await meal.getPreparations.call(
-          { mealId: request.mealId },
-          { consistency: "strong" },
-        );
+        const current = await meal.getPreparations.call({
+          mealId: request.mealId,
+        });
         queryClient.setQueryData(options.queryKey, current);
         return current.preparations.find(
           (entry) => entry.mealRecipeId === request.mealRecipeId,

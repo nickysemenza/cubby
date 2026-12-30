@@ -516,7 +516,6 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
       const executor = createOperationExecutor({
         observe: (_def, _obs, run) => run(NOOP_TRACE_SPAN),
         markCalendarDirty,
-        recordDatabaseWrite: async () => undefined,
       });
 
       const attemptId = `e1-http-no-dup-effects-${crypto.randomUUID()}`;

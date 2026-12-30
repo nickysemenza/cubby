@@ -16,14 +16,12 @@ import type { QueryCachePolicy, RippleKey } from "~/contracts/cache-policy";
  * query's `cache` (tags, freshness profile) and a mutation's `invalidates`
  * (named fan-out rows). No React, no query client, no server code, and no
  * function of the input — a policy that must read the input at runtime lives in
- * `integrations/tanstack-query/operation-overrides.ts`. The one server-facing
- * hint is a query's `readPolicy: "strong"` (see `QueryContract`), a
- * data-freshness requirement. That is what lets ONE declaration feed the browser
- * catalog (typed per-domain modules, which resolve the cache data and
- * defaults every query's tags to `[domain, member]`), the server implementers
- * (`implementOperationDomain` / `implementSubscriptionDomain`), the operation
- * registry generator, and the shared HTTP operation route. Modules under
- * `~/contracts` may import only `zod`, `@cubby/*`, other contracts, and
+ * `integrations/tanstack-query/operation-overrides.ts`. That is what lets ONE
+ * declaration feed the browser catalog (typed per-domain modules, which resolve
+ * the cache data and defaults every query's tags to `[domain, member]`), the
+ * server implementers (`implementOperationDomain` / `implementSubscriptionDomain`),
+ * the operation registry generator, and the shared HTTP operation route. Modules
+ * under `~/contracts` may import only `zod`, `@cubby/*`, other contracts, and
  * generated entity artifacts; the registry generator enforces that boundary.
  */
 
@@ -31,16 +29,6 @@ interface OperationObservability {
   readonly entities?: readonly string[];
   readonly productPhases?: readonly string[];
 }
-
-/**
- * `strong` keeps a query on the authoritative adapter: money entry, settlement
- * and receiving decisions need current evidence. `financialEntity` is strong
- * only when the input's generic entity or report slot is financial
- * (`server/db/read-policy.ts`). A member policy overrides the contract default.
- * With neither policy declared, the query uses the caller's bounded-stale
- * context. Mutations always use the strong adapter.
- */
-export type QueryReadPolicy = "strong" | "financialEntity";
 
 /**
  * Which clients may invoke a query or mutation. Contracts own this decision,
@@ -67,8 +55,6 @@ export interface OperationContractDefaults {
   readonly exposure?: OperationExposure;
   /** MCP action group; defaults to the contract's domain converted to snake_case. */
   readonly mcpToolGroup?: string;
-  /** Default read policy for this contract's queries. */
-  readonly readPolicy?: QueryReadPolicy;
 }
 
 /**
@@ -127,7 +113,6 @@ export interface QueryContract<
   Output extends ParseableSchema = ParseableSchema,
 > extends OperationMember<Input, Output> {
   readonly kind: "query";
-  readonly readPolicy?: QueryReadPolicy;
   /** Browser cache tags and freshness profile; see `QueryCachePolicy`. */
   readonly cache?: QueryCachePolicy;
 }
@@ -178,7 +163,6 @@ export interface OperationContract<
   readonly ops: Ops;
   readonly exposure?: OperationExposure;
   readonly mcpToolGroup?: string;
-  readonly readPolicy?: QueryReadPolicy;
 }
 
 /** Member names whose kind is `query` or `mutation`. */
@@ -199,17 +183,6 @@ export const defineContract = <
   ops: Ops,
   defaults: OperationContractDefaults = {},
 ): OperationContract<Domain, Ops> => ({ domain, ops, ...defaults });
-
-/** A member's own read policy, else its contract's default; mutations have none. */
-export const declaredReadPolicy = (
-  contract: Pick<OperationContract, "readPolicy">,
-  member: OperationContractMember,
-): QueryReadPolicy | undefined =>
-  member.kind === "query"
-    ? member.modelBacked
-      ? "strong" // Model queries persist Answers and usage on cache misses.
-      : (member.readPolicy ?? contract.readPolicy)
-    : undefined;
 
 export const query = <
   Input extends ParseableSchema,

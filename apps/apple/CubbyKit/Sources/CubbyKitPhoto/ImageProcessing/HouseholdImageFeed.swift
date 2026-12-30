@@ -37,6 +37,61 @@ public struct ImageChanges: Equatable, Sendable {
     }
 }
 
+/// Non-image entity categories the server says changed on `household.changed`.
+/// `entities == nil` means an unknown gap where any entity category may have changed.
+public struct HouseholdEntityChanges: Equatable, Sendable {
+    /// Changed shortcodes per entity key (`nil` value means any record of that entity).
+    /// `nil` map means any entity may have changed (gap or unexplained reconnect).
+    public private(set) var entities: [EntityKey: Set<String>?]?
+    /// True when the publication carried only image-processing categories (`imageStatus`,
+    /// `imagePicture`, `imageJob`), matching web's `isImageProcessingOnlyChanges`.
+    public let isImageProcessingOnly: Bool
+
+    public static let unknown = HouseholdEntityChanges(entities: nil, isImageProcessingOnly: false)
+
+    public init(entities: [EntityKey: Set<String>?]?, isImageProcessingOnly: Bool = false) {
+        self.entities = entities
+        self.isImageProcessingOnly = isImageProcessingOnly
+    }
+
+    /// `changes` is a `household.changed` hint; `imageStatus` and `imagePicture` belong to
+    /// `ImageChanges`.
+    init(changes: [String: [String]?]) {
+        let categories = Array(changes.keys)
+        let imageOnly =
+            !categories.isEmpty
+            && categories.allSatisfy {
+                $0 == "imageStatus" || $0 == "imagePicture" || $0 == "imageJob"
+            }
+        var mapped: [EntityKey: Set<String>?] = [:]
+        for (category, ids) in changes {
+            guard category != "imageStatus", category != "imagePicture" else { continue }
+            guard let key = EntityKey(rawValue: category) else { continue }
+            mapped.updateValue(ids.map(Set.init), forKey: key)
+        }
+        self.init(entities: mapped, isImageProcessingOnly: imageOnly)
+    }
+
+    public var isEmpty: Bool { entities?.isEmpty == true }
+
+    /// Every `EntityKey` that should refresh: all keys on an unknown gap, else the named keys.
+    public var affectedKeys: Set<EntityKey> {
+        guard let entities else { return Set(EntityKey.allCases) }
+        return Set(entities.keys)
+    }
+}
+
+/// One decoded `household.changed` publication split into image work and entity invalidation.
+public struct HouseholdChanges: Equatable, Sendable {
+    public let images: ImageChanges?
+    public let entities: HouseholdEntityChanges?
+
+    public init(images: ImageChanges?, entities: HouseholdEntityChanges?) {
+        self.images = images
+        self.entities = entities
+    }
+}
+
 struct HouseholdFrame: Decodable, Sendable {
     let type: String
     let revision: String?
@@ -51,24 +106,42 @@ struct HouseholdFrame: Decodable, Sendable {
     }
 }
 
-/// Follows the household revision so a missed ring reads as "any image may have changed".
+/// Follows the household revision so a missed ring reads as "any image or entity may have changed".
 struct HouseholdImageCursor {
     private(set) var revision: String?
 
     mutating func receive(_ frame: HouseholdFrame) -> ImageChanges? {
+        receiveHousehold(frame).images
+    }
+
+    mutating func receiveHousehold(
+        _ frame: HouseholdFrame, isInitialAttempt: Bool = true
+    ) -> HouseholdChanges {
         let last = revision
         revision = frame.revision
+        // Only the very first connection attempt's greeting reuses freshly loaded screens without
+        // causing redundant cold-start reloads (matching web's `if (initial) return;`). If that
+        // first attempt failed or was interrupted before a greeting arrived (`isInitialAttempt ==
+        // false`), fall through to an unknown gap so already-open screens catch up.
+        if last == nil, frame.type == "greeting", isInitialAttempt {
+            return HouseholdChanges(images: .unknown, entities: nil)
+        }
         // A greeting names at most the one publication after `since`; a ring names its predecessor.
-        // The first one of all follows screens that loaded before anyone was listening.
         let gap = last == nil || (frame.type == "ring" && frame.previous != last)
-        guard !gap, let changes = frame.changes else { return .unknown }
+        guard !gap, let changes = frame.changes else {
+            return HouseholdChanges(images: .unknown, entities: .unknown)
+        }
         let images = ImageChanges(changes: changes)
-        return images.isEmpty ? nil : images
+        let entities = HouseholdEntityChanges(changes: changes)
+        return HouseholdChanges(
+            images: images.isEmpty ? nil : images,
+            entities: entities.isEmpty ? nil : entities
+        )
     }
 }
 
-/// One `household.changed` subscription for the signed-in, foreground app. It reports image work
-/// only: the app already knows about its own writes.
+/// One `household.changed` subscription for the signed-in, foreground app. Reports both image
+/// work (`ImageChanges`) and cross-device entity invalidations (`HouseholdEntityChanges`).
 public actor HouseholdImageFeed {
     public nonisolated let credentials: CredentialProvider
     private static let heartbeatInterval = Duration.seconds(30)
@@ -76,6 +149,7 @@ public actor HouseholdImageFeed {
     private let baseURL: URL
     private let identity: ClientIdentity
     private var cursor = HouseholdImageCursor()
+    private var hasAttemptedConnection = false
     private var greetedAt: ContinuousClock.Instant?
 
     public init(baseURL: URL, credentials: CredentialProvider, identity: ClientIdentity) {
@@ -89,11 +163,21 @@ public actor HouseholdImageFeed {
         onFailure: @escaping @Sendable (any Error) -> Void,
         onChange: @escaping @MainActor @Sendable (ImageChanges) -> Void
     ) async {
+        await run(onFailure: onFailure, onImageChange: onChange, onEntityChange: { _ in })
+    }
+
+    /// Runs until cancelled, reconnecting from the last revision seen and delivering both image
+    /// and non-image entity changes.
+    public func run(
+        onFailure: @escaping @Sendable (any Error) -> Void,
+        onImageChange: @escaping @MainActor @Sendable (ImageChanges) -> Void,
+        onEntityChange: @escaping @MainActor @Sendable (HouseholdEntityChanges) -> Void
+    ) async {
         var streak = CompanionReconnectStreak()
         while !Task.isCancelled {
             greetedAt = nil
             do {
-                try await subscribe(onChange: onChange)
+                try await subscribe(onImageChange: onImageChange, onEntityChange: onEntityChange)
             } catch {
                 guard !Task.isCancelled else { return }
                 if streak.record(error, greetedAt: greetedAt, now: .now) == .capture { onFailure(error) }
@@ -115,8 +199,11 @@ public actor HouseholdImageFeed {
     }
 
     private func subscribe(
-        onChange: @escaping @MainActor @Sendable (ImageChanges) -> Void
+        onImageChange: @escaping @MainActor @Sendable (ImageChanges) -> Void,
+        onEntityChange: @escaping @MainActor @Sendable (HouseholdEntityChanges) -> Void
     ) async throws {
+        let isInitialAttempt = !hasAttemptedConnection
+        hasAttemptedConnection = true
         let url = try AuthenticatedSocketSupport.socketURL(
             baseURL: baseURL, path: CompanionImageProcessingProtocol.doorbellPath,
             queryItems: [
@@ -139,7 +226,9 @@ public actor HouseholdImageFeed {
             defer { heartbeat.cancel() }
             while true {
                 try Task.checkCancellation()
-                if let changes = cursor.receive(frame) { await onChange(changes) }
+                let changes = cursor.receiveHousehold(frame, isInitialAttempt: isInitialAttempt)
+                if let images = changes.images { await onImageChange(images) }
+                if let entities = changes.entities { await onEntityChange(entities) }
                 frame = try await HouseholdFrame(socket.receive())
             }
         } onCancel: {

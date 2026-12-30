@@ -8,22 +8,12 @@ import { sql, type SQL } from "drizzle-orm";
 import { quantityVarianceSql } from "~/domains/product/server/repo/quantity-ledger";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { expenseAcquisitionSql } from "~/server/db/computed/expense-aggregate-sql";
-import {
-  DERIVED_BROAD_ENTITY_ID,
-  derivedWriteOpSchema,
-} from "~/server/db/derived-write-schema";
+import { DERIVED_BROAD_ENTITY_ID } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { derivedSink } from "~/server/generic/derived/repo/compute";
-
-const PRODUCT_LIST_FACTS_DIRTY_COMPUTES = sql`
-  'sweep:product.listFacts', 'product.listFacts',
-  'table:Product', 'table:Expense', 'table:Purchase',
-  'table:EntityExternalId', 'table:InventoryEntry',
-  'table:Location', 'table:EntityLink', 'table:ProductCategory'
-`;
 
 /**
  * Set-based computation of the list-fact columns on `"ProductReadSnapshot"`
@@ -195,119 +185,160 @@ export const productListFactsSink = derivedSink({
   },
 });
 
-const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
-  `'${DERIVED_BROAD_ENTITY_ID}'::uuid`,
-);
-const DERIVED_DELETE_OP_SQL = sqlEnumConstant(derivedWriteOpSchema, "delete");
+const DIRTY_PRODUCT_LIVE_OVERLAY_LIMIT = 250;
 
-// includes-deleted: newly soft-deleted child rows must still mark parent product list facts dirty
+const UUID_TEXT_REGEX =
+  "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+
+/**
+ * Bounded set of Product IDs invalidated by narrow pending child writes in
+ * `"DerivedDirtyTarget"`, covering both current foreign keys (including
+ * soft-deleted child rows) and pre-write `previous` foreign keys (reassignments
+ * and hard deletes). Evaluated once per query as an uncorrelated InitPlan.
+ */
+// includes-deleted: soft-deleted child rows must still invalidate parent product snapshot
+const narrowDirtyChildProductIdsSql = (): SQL => sql`
+  WITH child_targets AS MATERIALIZED (
+    SELECT c.compute, t."entityId", t.previous
+    FROM (VALUES
+      ('table:Expense'),
+      ('table:Purchase'),
+      ('table:EntityExternalId'),
+      ('table:InventoryEntry'),
+      ('table:Location'),
+      ('table:EntityLink')
+    ) AS c(compute)
+    CROSS JOIN LATERAL (
+      SELECT d."entityId", d.previous
+      FROM "DerivedDirtyTarget" d
+      WHERE d.compute = c.compute
+        AND d."entityId" <> ${DERIVED_BROAD_ENTITY_ID}::uuid
+      LIMIT ${DIRTY_PRODUCT_LIVE_OVERLAY_LIMIT + 1}
+    ) t
+  ), narrow_dirty AS MATERIALIZED (
+    SELECT ct.compute, ct."entityId", ct.previous
+    FROM child_targets ct
+    WHERE ct.compute IN (
+      SELECT compute
+      FROM child_targets
+      GROUP BY compute
+      HAVING count(*) <= ${DIRTY_PRODUCT_LIVE_OVERLAY_LIMIT}
+    )
+  ), resolved_ids AS MATERIALIZED (
+    (
+      SELECT e."productId" AS id
+      FROM narrow_dirty d
+      JOIN "Expense" e ON e.id = d."entityId"
+      WHERE d.compute = 'table:Expense' AND e."productId" IS NOT NULL
+      UNION
+      SELECT e."productId" AS id
+      FROM narrow_dirty d
+      JOIN "Expense" e ON e."purchaseId" = d."entityId"
+      WHERE EXISTS (SELECT 1 FROM narrow_dirty WHERE compute = 'table:Purchase')
+        AND d.compute = 'table:Purchase'
+        AND e."productId" IS NOT NULL
+      UNION
+      SELECT pei."entityId" AS id
+      FROM narrow_dirty d
+      JOIN "EntityExternalId" pei ON pei.id = d."entityId"
+      WHERE d.compute = 'table:EntityExternalId'
+        AND pei."entityKind" = ${sqlEnumConstant(entitySchema, entitySchema.enum.product)}
+      UNION
+      SELECT ie."productId" AS id
+      FROM narrow_dirty d
+      JOIN "InventoryEntry" ie ON ie.id = d."entityId"
+      WHERE d.compute = 'table:InventoryEntry' AND ie."productId" IS NOT NULL
+      UNION
+      SELECT l."productId" AS id
+      FROM narrow_dirty d
+      JOIN "Location" l ON l.id = d."entityId"
+      WHERE d.compute = 'table:Location' AND l."productId" IS NOT NULL
+      UNION
+      SELECT ie."productId" AS id
+      FROM narrow_dirty d
+      JOIN "InventoryEntry" ie ON ie."locationId" = d."entityId"
+      WHERE EXISTS (SELECT 1 FROM narrow_dirty WHERE compute = 'table:Location')
+        AND d.compute = 'table:Location'
+        AND ie."productId" IS NOT NULL
+      UNION
+      SELECT el."fromEntityId" AS id
+      FROM narrow_dirty d
+      JOIN "EntityLink" el ON el.id = d."entityId"
+      WHERE d.compute = 'table:EntityLink' AND el.kind = 'productComponent'
+      UNION
+      SELECT el."toEntityId" AS id
+      FROM narrow_dirty d
+      JOIN "EntityLink" el ON el.id = d."entityId"
+      WHERE d.compute = 'table:EntityLink' AND el.kind = 'productComponent'
+      UNION
+      SELECT NULLIF(val, '')::uuid AS id
+      FROM (
+        SELECT DISTINCT d.previous->'productId' AS vals
+        FROM narrow_dirty d
+        WHERE d.compute IN (
+          'table:Expense',
+          'table:InventoryEntry',
+          'table:Location'
+        )
+          AND jsonb_typeof(d.previous->'productId') = 'array'
+      ) prev
+      CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
+      WHERE val ~* ${UUID_TEXT_REGEX}
+      UNION
+      SELECT p.id
+      FROM (
+        SELECT DISTINCT d.previous->'entityId' AS vals
+        FROM narrow_dirty d
+        WHERE d.compute = 'table:EntityExternalId'
+          AND jsonb_typeof(d.previous->'entityId') = 'array'
+      ) prev
+      CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
+      JOIN "Product" p ON p.id = CASE
+        WHEN val ~* ${UUID_TEXT_REGEX}
+        THEN val::uuid END
+      UNION
+      SELECT p.id
+      FROM (
+        SELECT DISTINCT d.previous->'fromEntityId' AS vals
+        FROM narrow_dirty d
+        WHERE d.compute = 'table:EntityLink'
+          AND jsonb_typeof(d.previous->'fromEntityId') = 'array'
+        UNION
+        SELECT DISTINCT d.previous->'toEntityId' AS vals
+        FROM narrow_dirty d
+        WHERE d.compute = 'table:EntityLink'
+          AND jsonb_typeof(d.previous->'toEntityId') = 'array'
+      ) prev
+      CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
+      JOIN "Product" p ON p.id = CASE
+        WHEN val ~* ${UUID_TEXT_REGEX}
+        THEN val::uuid END
+    )
+    LIMIT ${DIRTY_PRODUCT_LIVE_OVERLAY_LIMIT + 1}
+  )
+  SELECT id
+  FROM resolved_ids
+  WHERE (SELECT count(*) <= ${DIRTY_PRODUCT_LIVE_OVERLAY_LIMIT} FROM resolved_ids)
+`;
+
+/**
+ * Bounded per-row dirty predicate scoped to `productIdSql`:
+ * 1. Direct O(1) PK probe on `"DerivedDirtyTarget"` for `table:Product` /
+ *    `product.listFacts` (never suppressed by child queue traffic).
+ * 2. Uncorrelated InitPlan `ARRAY(...)` over `narrowDirtyChildProductIdsSql()`,
+ *    covering narrow child mutations, reassignments, and hard deletes.
+ * Broad/sweep markers (`sweep:product.listFacts`, `DERIVED_BROAD_ENTITY_ID`),
+ * bulk child queues above `DIRTY_PRODUCT_LIVE_OVERLAY_LIMIT`, and category-wide
+ * changes intentionally serve the last good snapshot while background drain
+ * catches up.
+ */
 const productListFactsDirtySql = (productIdSql: SQL): SQL => sql`(
-  -- includes-deleted: soft-deleted child rows must still invalidate parent product snapshot
   EXISTS (
     SELECT 1 FROM "DerivedDirtyTarget" d
-    WHERE d.compute = 'sweep:product.listFacts'
-      OR (
-        d."entityId" = ${DERIVED_BROAD_ENTITY_ID_SQL}
-        AND d.compute IN (${PRODUCT_LIST_FACTS_DIRTY_COMPUTES})
-      )
-      OR (
-        d.compute IN ('table:Product', 'product.listFacts')
-        AND (
-          d."entityId" = ${productIdSql}
-          OR EXISTS (
-            SELECT 1 FROM "EntityLink" el
-            WHERE el."toEntityId" = ${productIdSql}
-              AND el.kind = 'productComponent'
-              AND ${notDeleted("el")}
-          )
-        )
-      )
-      OR (
-        d.compute = 'table:Expense'
-        AND (
-          -- includes-deleted: soft-deleted expense still dirties its product snapshot
-          EXISTS (
-            SELECT 1 FROM "Expense" e
-            WHERE e.id = d."entityId" AND e."productId" = ${productIdSql}
-          )
-          OR coalesce(d.previous->'productId', '[]'::jsonb) ? (${productIdSql})::text
-          OR EXISTS (
-            SELECT 1 FROM "EntityLink" el
-            WHERE el."toEntityId" = ${productIdSql}
-              AND el.kind = 'productComponent'
-              AND ${notDeleted("el")}
-          )
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:Purchase'
-        AND (
-          -- includes-deleted: soft-deleted purchase expense still dirties its product snapshot
-          EXISTS (
-            SELECT 1 FROM "Expense" e
-            WHERE e."purchaseId" = d."entityId" AND e."productId" = ${productIdSql}
-          )
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:EntityExternalId'
-        AND (
-          -- includes-deleted: soft-deleted external id still dirties its product snapshot
-          EXISTS (
-            SELECT 1 FROM "EntityExternalId" pei
-            WHERE pei.id = d."entityId" AND pei."entityId" = ${productIdSql}
-          )
-          OR coalesce(d.previous->'entityId', '[]'::jsonb) ? (${productIdSql})::text
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:InventoryEntry'
-        AND (
-          -- includes-deleted: soft-deleted inventory entry still dirties its product snapshot
-          EXISTS (
-            SELECT 1 FROM "InventoryEntry" ie
-            WHERE ie.id = d."entityId" AND ie."productId" = ${productIdSql}
-          )
-          OR coalesce(d.previous->'productId', '[]'::jsonb) ? (${productIdSql})::text
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:Location'
-        AND (
-          -- includes-deleted: soft-deleted location still dirties its product snapshot
-          EXISTS (
-            SELECT 1 FROM "Location" l
-            WHERE l.id = d."entityId" AND l."productId" = ${productIdSql}
-          )
-          -- includes-deleted: soft-deleted inventory location still dirties its product snapshot
-          OR EXISTS (
-            SELECT 1 FROM "InventoryEntry" ie
-            WHERE ie."locationId" = d."entityId" AND ie."productId" = ${productIdSql}
-          )
-          OR coalesce(d.previous->'productId', '[]'::jsonb) ? (${productIdSql})::text
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:EntityLink'
-        AND (
-          -- includes-deleted: soft-deleted component link still dirties its product snapshot
-          EXISTS (
-            SELECT 1 FROM "EntityLink" el
-            WHERE el.id = d."entityId"
-              AND (el."fromEntityId" = ${productIdSql} OR el."toEntityId" = ${productIdSql})
-          )
-          OR coalesce(d.previous->'fromEntityId', '[]'::jsonb) ? (${productIdSql})::text
-          OR coalesce(d.previous->'toEntityId', '[]'::jsonb) ? (${productIdSql})::text
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR d.compute = 'table:ProductCategory'
+    WHERE d.compute IN ('table:Product', 'product.listFacts')
+      AND d."entityId" = ${productIdSql}
   )
+  OR ${productIdSql} = ANY (ARRAY(${narrowDirtyChildProductIdsSql()}))
 )`;
 
 /**

@@ -576,7 +576,7 @@ public final class GenericEntityListModel {
         groupDimensions: [ListGroupDimension]? = nil,
         nested: Bool? = nil,
         searchLoader: EntityListSearchModel.PageLoader? = nil,
-        searchDebounceNanoseconds: UInt64 = 250_000_000
+        searchDebounceNanoseconds: UInt64 = EntityListSearchModel.defaultDebounceNanoseconds
     ) {
         self.descriptor = descriptor
         self.client = client
@@ -617,7 +617,7 @@ public final class GenericEntityListModel {
         client: CubbyClient,
         source: EntityListPageSource,
         view: ListView = .table,
-        searchDebounceNanoseconds: UInt64 = 250_000_000
+        searchDebounceNanoseconds: UInt64 = EntityListSearchModel.defaultDebounceNanoseconds
     ) {
         self.descriptor = descriptor
         self.client = client

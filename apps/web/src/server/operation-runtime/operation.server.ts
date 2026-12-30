@@ -3,7 +3,6 @@ import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import * as Sentry from "@sentry/tanstackstart-react";
 import { z } from "zod";
 
-import type { QueryReadPolicy } from "~/contracts/define";
 import {
   calendarFeedOrigin,
   scheduleCalendarFeedDirty,
@@ -30,18 +29,12 @@ import type {
   PublicOperationError,
   OperationResult,
 } from "~/lib/operation-result";
-import { isShellBadgeRead } from "~/lib/read-consistency";
 import { retryWithBackoff } from "~/lib/retry";
 import { getSourceRelease } from "~/server/cf-env";
 import { noteRequestOperation } from "~/server/db/db-observability";
-import {
-  recordDatabaseWrite,
-  registerFreshnessMember,
-  memberWriteCookie,
-} from "~/server/db/freshness/member-marker";
+import { setRequestMutationOrigin } from "~/server/db/freshness/member-marker";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { withOperationReadBudget } from "~/server/db/interactive-read-budget";
-import { inputReadPolicy } from "~/server/db/read-policy";
 import {
   AppError,
   appErrorFromUnknown,
@@ -70,7 +63,6 @@ import {
   bindWriteContext,
   actorSpanAttributes,
   type AuthenticatedRequestContext,
-  selectOperationContext,
 } from "~/server/http/request-context";
 import type { RequestOrigin, Workload } from "~/server/http/workload";
 import { withExternalOAuthMember } from "~/server/lib/external-oauth-member";
@@ -452,8 +444,7 @@ export async function withinBudget<T>(
 /**
  * One budget around a composite unit (an MCP batch, a delegated
  * transaction) whose inner calls run through the runner under an unbudgeted
- * principal. On expiry the possible write is recorded here, as the runner's
- * own overrun does, before `expired` answers with the deadline error.
+ * principal.
  */
 export function withinCompositeBudget<T>(options: {
   principal: Principal;
@@ -463,7 +454,6 @@ export function withinCompositeBudget<T>(options: {
   signal: AbortSignal;
   work: (unbudgeted: Principal, signal: AbortSignal) => Promise<T>;
   expired: (error: AppError) => T;
-  recordWrite?: (operation: string) => Promise<void>;
 }): Promise<T> {
   const unbudgeted: Principal = { ...options.principal, budget: null };
   return withinBudget(
@@ -476,8 +466,6 @@ export function withinCompositeBudget<T>(options: {
         operation: options.name,
         budgetMs,
       });
-      if (options.kind === "mutation")
-        await (options.recordWrite ?? recordDatabaseWrite)(options.name);
       return options.expired(deadlineExceededError(options.name, budgetMs));
     },
   );
@@ -554,13 +542,13 @@ export function resolveOperation<Kind extends OperationKind>(
   };
 }
 
-/** Bind the verified principal to the span, log/Sentry context, and freshness member. */
+/** Bind the verified principal to the span, log/Sentry context, and mutation origin. */
 export function enterOperationSpan(span: AppSpan, principal: Principal): void {
   const { auth, actorContext } = principal.context;
   const origin = mutationOrigin.safeParse(
     principal.context.headers.get(MUTATION_ORIGIN_HEADER),
   );
-  registerFreshnessMember(auth, origin.success ? origin.data : undefined);
+  setRequestMutationOrigin(origin.success ? origin.data : undefined);
   setLogContext({
     userId: actorContext.userId,
     channel: actorContext.channel,
@@ -605,15 +593,6 @@ export function operationFailure<TError>(
   return normalized;
 }
 
-/** Attach this member's write marker, when it has one, to a settled result. */
-export async function withReadMarker<Result extends { readMarker?: string }>(
-  result: Result,
-): Promise<Result> {
-  const readMarker = await memberWriteCookie();
-  if (readMarker) result.readMarker = readMarker;
-  return result;
-}
-
 export interface OperationExecutorRuntime {
   observe<Result>(
     definition: { readonly id: string; readonly kind: OperationKind },
@@ -621,8 +600,6 @@ export interface OperationExecutorRuntime {
     run: (span: AppSpan) => Promise<Result>,
   ): Promise<Result>;
   markCalendarDirty(reason: string, headers: Headers): void;
-  /** Best-effort post-write notification; failures never alter the response. */
-  recordDatabaseWrite?(operation: string): Promise<void>;
   /** Injected by tests that must not really wait between transient read retries. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
@@ -650,8 +627,6 @@ const operationEntityInputSchema = z.object({ entity: z.string() });
 const receiptInput = z.object({
   idempotencyKey: operationReceiptKey.optional(),
 });
-const reportSlotInputSchema = z.object({ slot: z.string() });
-const reportSlotsInputSchema = z.object({ slots: z.array(z.string()) });
 
 /**
  * An operation outside the generated registry that still runs the whole
@@ -673,7 +648,6 @@ export type RunOperationOptions<
   inputSchema: InputSchema;
   outputSchema: OutputSchema | OutputSchemaResolver<InputSchema, OutputSchema>;
   request: OperationRequest;
-  readPolicy?: QueryReadPolicy;
 
   workload?: Workload;
   external?: boolean;
@@ -709,13 +683,6 @@ function hasPendingImages(value: unknown): boolean {
     return false;
   const ids = value.pendingImageIds;
   return Array.isArray(ids) && ids.length > 0;
-}
-
-function readReportSlots(input: unknown) {
-  const single = reportSlotInputSchema.safeParse(input);
-  if (single.success) return [single.data.slot];
-  const multiple = reportSlotsInputSchema.safeParse(input);
-  return multiple.success ? multiple.data.slots : [];
 }
 
 /**
@@ -816,7 +783,6 @@ function parseValidatedOutput<OutputSchema extends ParseableSchema>(
 }
 
 export function createOperationExecutor(runtime: OperationExecutorRuntime) {
-  const recordWrite = runtime.recordDatabaseWrite ?? recordDatabaseWrite;
   return async function executeOperation<
     InputSchema extends ParseableSchema,
     OutputSchema extends ParseableSchema,
@@ -862,32 +828,9 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
             ? entityInput.data.entity
             : undefined;
         if (state.entity) span.setAttribute("cubby.entity", state.entity);
-        const readPolicy =
-          options.type !== "query" ||
-          options.request.modelBacked ||
-          options.readPolicy === "strong"
-            ? "strong"
-            : options.readPolicy === "financialEntity"
-              ? inputReadPolicy(state.entity, readReportSlots(input))
-              : isShellBadgeRead(definition.id, input)
-                ? "shell-badge"
-                : "context";
-        const context = await selectOperationContext(
-          principal.context,
-          readPolicy,
-        );
+        const context = principal.context;
         span.setAttributes({
           "cubby.request_origin": context.requestOrigin,
-          "cubby.read.consistency":
-            readPolicy === "strong"
-              ? "strong"
-              : context.readConsistency.consistency,
-          "cubby.read.reason":
-            readPolicy === "strong"
-              ? options.type === "mutation"
-                ? "mutation"
-                : "authoritative-operation"
-              : context.readConsistency.reason,
         });
 
         noteRequestOperation(definition.id, state.entity);
@@ -1107,8 +1050,6 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
           result,
           observedError: normalized.observedError,
         };
-      } finally {
-        if (state.mutationStarted) await recordWrite(definition.id);
       }
     };
 
@@ -1145,9 +1086,6 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
             budgetMs,
             requestId,
           });
-          // The work may commit after this answer: keep this member strong
-          // for that possible write now; the work records again when it ends.
-          if (state.mutationStarted) await recordWrite(definition.id);
           return {
             result: {
               ok: false as const,
@@ -1179,7 +1117,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
           ...(actor.runId && { runId: actor.runId }),
         });
       }
-      return withReadMarker(observed.result);
+      return observed.result;
     });
   };
 }

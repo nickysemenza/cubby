@@ -1,3 +1,4 @@
+import CubbyKitCore
 import Foundation
 import Testing
 
@@ -88,5 +89,80 @@ struct HouseholdImageFeedTests {
         #expect(changes == ImageChanges(status: ["IMG-A", "IMG-B"], pictures: ["IMG-B"]))
         changes.merge(.unknown)
         #expect(changes == .unknown)
+    }
+
+    @Test("First greeting sets revision baseline without invalidating entity screens")
+    func firstGreetingLeavesEntitiesAlone() throws {
+        var cursor = HouseholdImageCursor()
+        let greeting = try frame(#"{"type":"greeting","topic":"household.changed","revision":"r1"}"#)
+        let result = cursor.receiveHousehold(greeting, isInitialAttempt: true)
+        #expect(result.images == .unknown)
+        #expect(result.entities == nil)
+        #expect(cursor.revision == "r1")
+    }
+
+    @Test("A retried first greeting before any baseline invalidates entity screens to close outage gaps")
+    func retriedFirstGreetingInvalidatesEntities() throws {
+        var cursor = HouseholdImageCursor()
+        let greeting = try frame(#"{"type":"greeting","topic":"household.changed","revision":"r1"}"#)
+        let result = cursor.receiveHousehold(greeting, isInitialAttempt: false)
+        #expect(result.images == .unknown)
+        #expect(result.entities == .unknown)
+        #expect(cursor.revision == "r1")
+    }
+
+    @Test("Named entity rings deliver exact affected entity keys and distinguish image-only work")
+    func namedEntityRings() throws {
+        var cursor = try cursor(at: "r1")
+        let entityRing = cursor.receiveHousehold(
+            try frame(
+                #"""
+                {"type":"ring","revision":"r2","previous":"r1",
+                "changes":{"expense":["EXP-A"],"meal":null,"imagePicture":["IMG-B"]}}
+                """#))
+        #expect(entityRing.images == ImageChanges(status: [], pictures: ["IMG-B"]))
+        #expect(entityRing.entities?.affectedKeys == [.expense, .meal])
+        #expect(entityRing.entities?.isImageProcessingOnly == false)
+
+        let imageJobRing = cursor.receiveHousehold(
+            try frame(
+                #"""
+                {"type":"ring","revision":"r3","previous":"r2",
+                "changes":{"imageJob":["JOB-1"],"imageStatus":["IMG-A"]}}
+                """#))
+        #expect(imageJobRing.images == ImageChanges(status: ["IMG-A"], pictures: []))
+        #expect(imageJobRing.entities?.affectedKeys == [.imageJob])
+        #expect(imageJobRing.entities?.isImageProcessingOnly == true)
+
+        let imageOnlyRing = cursor.receiveHousehold(
+            try frame(
+                #"""
+                {"type":"ring","revision":"r4","previous":"r3",
+                "changes":{"imageStatus":["IMG-A"]}}
+                """#))
+        #expect(imageOnlyRing.images == ImageChanges(status: ["IMG-A"], pictures: []))
+        #expect(imageOnlyRing.entities == nil)
+    }
+
+    @Test("Skipped rings and reconnect gaps invalidate all entity keys; quiet reconnect does nothing")
+    func entityGapsAndQuietReconnect() throws {
+        var quiet = try cursor(at: "r1")
+        let quietResult = quiet.receiveHousehold(
+            try frame(#"{"type":"greeting","revision":"r1","changes":{}}"#))
+        #expect(quietResult.images == nil)
+        #expect(quietResult.entities == nil)
+
+        var oneMissed = try cursor(at: "r1")
+        let oneMissedResult = oneMissed.receiveHousehold(
+            try frame(#"{"type":"greeting","revision":"r2","changes":{"product":["PRD-1"]}}"#))
+        #expect(oneMissedResult.images == nil)
+        #expect(oneMissedResult.entities?.affectedKeys == [.product])
+
+        var unknownGap = try cursor(at: "r1")
+        let gapResult = unknownGap.receiveHousehold(
+            try frame(#"{"type":"greeting","revision":"r9"}"#))
+        #expect(gapResult.images == .unknown)
+        #expect(gapResult.entities == .unknown)
+        #expect(gapResult.entities?.affectedKeys == Set(EntityKey.allCases))
     }
 }

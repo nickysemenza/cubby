@@ -549,14 +549,7 @@ export class CalendarFeedDurableObject
       input: request.input,
     };
     try {
-      const { recordDatabaseWrite } =
-        await import("~/server/db/freshness/client");
-      let result;
-      try {
-        result = await this.execute(write, origin);
-      } finally {
-        await recordDatabaseWrite("caldav.write");
-      }
+      const result = await this.execute(write, origin);
       const { renderCalDavResources } = await import("../service/caldav-ics");
       const written: CalendarIdentity = {
         scope,

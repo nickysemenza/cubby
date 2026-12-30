@@ -262,7 +262,7 @@ export function useServerTreeChildren<TData extends { id: string }>({
       queryFn: ({ signal, client, queryKey }: QueryFunctionContext) =>
         plan.execute(
           signal,
-          client.getQueryState(queryKey)?.isInvalidated ? "strong" : undefined,
+          client.getQueryState(queryKey)?.isInvalidated === true,
         ),
     })),
     combine,
@@ -440,7 +440,7 @@ export function useServerTreeChildren<TData extends { id: string }>({
         { scope: "batch", parentId: batch.parentId, value: batch.value },
         0,
         { filters: { phase: ["active"] }, pageSize: LIST_BATCH_COMMAND_LIMIT },
-      ).execute(signal, "strong");
+      ).execute(signal);
       signal.throwIfAborted();
       if (
         page.meta.hasNextPage ||

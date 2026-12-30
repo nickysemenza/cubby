@@ -2,10 +2,8 @@ import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { z } from "zod";
 
 import {
-  declaredReadPolicy,
   type OperationContract,
   type OperationMemberName,
-  type QueryReadPolicy,
 } from "~/contracts/define";
 import type { OperationId } from "~/lib/operation-observability";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
@@ -24,7 +22,6 @@ type OperationDomainDescriptor = {
     readonly kind: UnaryOperationKind;
     readonly input: ParseableSchema;
     readonly output: ParseableSchema;
-    readonly readPolicy?: QueryReadPolicy;
     readonly modelBacked?: true;
     readonly openWorld?: true;
   };
@@ -142,7 +139,6 @@ function operationHandlerFor<Descriptor extends OperationDomainDescriptor>(
       inputSchema,
       outputSchema,
       request: options.request,
-      readPolicy: descriptor.definition.readPolicy,
       external:
         descriptor.definition.openWorld || descriptor.definition.modelBacked,
       run: (context, parsed, signal) => run({ ...context, signal }, parsed),
@@ -184,10 +180,7 @@ export function implementOperationDomain(
     operations[member] = operationHandlerFor(
       {
         id: operation.id,
-        definition: {
-          ...definition,
-          readPolicy: declaredReadPolicy(contract, definition),
-        },
+        definition,
       },
       entry,
     );

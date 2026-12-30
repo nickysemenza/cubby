@@ -169,10 +169,6 @@ const sharedWorkerEnv = {
     id: "adc9757dfffd45bc94d5c2a66b2ad410",
   }),
   HYPERDRIVE_STRONG_STATEMENT_TIMEOUT_MS: bindings.text("30000"),
-  HYPERDRIVE_CACHED: bindings.hyperdrive({
-    id: "427dd7a2876c4dccbe056d37fa7374ff",
-  }),
-  HYPERDRIVE_CACHED_STATEMENT_TIMEOUT_MS: bindings.text("30000"),
   HYPERDRIVE_BACKGROUND: bindings.hyperdrive({
     id: "ae175626356f4317bdfd88f2ce1faa8f",
   }),

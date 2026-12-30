@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
 
 import { useDelayedActive } from "~/lib/hooks/use-delayed-active";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { isShellBadgeKey } from "~/lib/read-consistency";
+import { isShellBadgeKey } from "~/lib/shell-badge-snapshot";
 
 import { Button } from "./button";
 import { Description } from "./description";

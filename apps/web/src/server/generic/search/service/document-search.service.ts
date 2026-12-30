@@ -136,7 +136,7 @@ export async function searchDocumentPdfs(
   const timings = new SearchTimings();
   const diagnostics = (candidateCount: number, returnedCount: number) =>
     timings.diagnostics({
-      readPolicy: "cached",
+      readPolicy: "strong",
       candidateCount,
       returnedCount,
     });

@@ -3,10 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { DatabaseRuntime } from "./database-runtime";
 import type { RequestDbRole } from "./db-pg-tracing";
-import {
-  DatabaseRuntimeResolver,
-  type RequestDatabaseRuntimeScope,
-} from "./db-runtime-resolver";
+import { DatabaseRuntimeResolver, type DbSession } from "./db-runtime-resolver";
 
 const databaseRuntime = (): DatabaseRuntime => {
   const client = drizzle.mock({
@@ -16,71 +13,13 @@ const databaseRuntime = (): DatabaseRuntime => {
 };
 
 describe("DatabaseRuntimeResolver", () => {
-  const resolverFor = (scope: RequestDatabaseRuntimeScope) => {
+  const resolverFor = (scope: DbSession) => {
     const calls: Array<{
       connectionString: string;
       maxConnections: number;
       role: RequestDbRole;
+      connectionTimeoutMs: number | undefined;
     }> = [];
-    const resolver = new DatabaseRuntimeResolver({
-      requestScope: () => scope,
-      moduleRuntime: () => undefined,
-      createRuntime: (connectionString, maxConnections, role) => {
-        calls.push({ connectionString, maxConnections, role });
-        return databaseRuntime();
-      },
-    });
-    return { calls, resolver };
-  };
-  const connections = {
-    strong: "postgresql://strong.example/cubby",
-    boundedStale: "postgresql://stale.example/cubby",
-  };
-
-  it.each([
-    [false, 2],
-    [true, 1],
-  ] as const)(
-    "routes both HTTP bindings independently with MCP=%s and a cached cap of %i",
-    (mcp, max) => {
-      const { calls, resolver } = resolverFor({
-        kind: "http",
-        connections: { ...connections, mcp },
-        runtimes: {},
-      });
-      expect(calls).toEqual([]);
-      const strong = resolver.resolve("strong");
-      expect(resolver.resolve("strong")).toBe(strong);
-      const stale = resolver.resolve("bounded-stale");
-      expect(resolver.resolve("bounded-stale")).toBe(stale);
-      expect(stale).not.toBe(strong);
-      expect(calls).toEqual([
-        {
-          connectionString: connections.strong,
-          maxConnections: 2,
-          role: "strong",
-        },
-        {
-          connectionString: connections.boundedStale,
-          maxConnections: max,
-          role: "bounded-stale",
-        },
-      ]);
-    },
-  );
-
-  it("shares one two-socket pool with a 10s connect timeout between both roles in a background invocation", () => {
-    const connectTimeouts: Array<number | undefined> = [];
-    const calls: Array<{
-      connectionString: string;
-      maxConnections: number;
-      role: RequestDbRole;
-    }> = [];
-    const scope: RequestDatabaseRuntimeScope = {
-      kind: "background",
-      connections,
-      runtimes: {},
-    };
     const resolver = new DatabaseRuntimeResolver({
       requestScope: () => scope,
       moduleRuntime: () => undefined,
@@ -92,31 +31,71 @@ describe("DatabaseRuntimeResolver", () => {
         _idle,
         connectionTimeoutMs,
       ) => {
-        calls.push({ connectionString, maxConnections, role });
-        connectTimeouts.push(connectionTimeoutMs);
+        calls.push({
+          connectionString,
+          maxConnections,
+          role,
+          connectionTimeoutMs,
+        });
         return databaseRuntime();
       },
     });
-    const stale = resolver.resolve("bounded-stale");
-    expect(resolver.resolve("strong")).toBe(stale);
+    return { calls, resolver };
+  };
+  const connections = {
+    connectionString: "postgresql://interactive.example/cubby",
+  };
+
+  it.each([
+    [false, undefined],
+    [true, 5_000],
+  ] as const)(
+    "lazily opens one four-socket interactive pool for HTTP requests with MCP=%s",
+    (mcp, expectedTimeout) => {
+      const { calls, resolver } = resolverFor({
+        kind: "http",
+        connections: { ...connections, mcp },
+      });
+      expect(calls).toEqual([]);
+      const runtime = resolver.resolve();
+      expect(resolver.resolve()).toBe(runtime);
+      expect(calls).toEqual([
+        {
+          connectionString: connections.connectionString,
+          maxConnections: 4,
+          role: "strong",
+          connectionTimeoutMs: expectedTimeout,
+        },
+      ]);
+    },
+  );
+
+  it("opens one two-socket bulkhead pool with a 10s connect timeout for background invocations", () => {
+    const { calls, resolver } = resolverFor({
+      kind: "background",
+      connections: {
+        connectionString: "postgresql://background.example/cubby",
+      },
+    });
+    const runtime = resolver.resolve();
+    expect(resolver.resolve()).toBe(runtime);
     expect(calls).toEqual([
       {
-        connectionString: connections.strong,
+        connectionString: "postgresql://background.example/cubby",
         maxConnections: 2,
-        role: "strong",
+        role: "background",
+        connectionTimeoutMs: 10_000,
       },
     ]);
-    expect(connectTimeouts).toEqual([10_000]);
   });
 
   it.each(["http", "background"] as const)(
     "applies a verified strong-login timeout only to HTTP pools in a %s scope",
     (kind) => {
       const timeouts: Array<number | undefined> = [];
-      const scope: RequestDatabaseRuntimeScope = {
+      const scope: DbSession = {
         kind,
-        connections: { ...connections, strongStatementTimeoutMs: 30_000 },
-        runtimes: {},
+        connections: { ...connections, statementTimeoutMs: 30_000 },
       };
       const resolver = new DatabaseRuntimeResolver({
         requestScope: () => scope,
@@ -134,7 +113,7 @@ describe("DatabaseRuntimeResolver", () => {
           return databaseRuntime();
         },
       });
-      resolver.resolve("strong");
+      resolver.resolve();
       expect(timeouts).toEqual([kind === "http" ? 30_000 : undefined]);
     },
   );
@@ -149,8 +128,7 @@ describe("DatabaseRuntimeResolver", () => {
       },
     });
 
-    expect(resolver.resolve("strong")).toBe(moduleRuntime);
-    expect(resolver.resolve("bounded-stale")).toBe(moduleRuntime);
+    expect(resolver.resolve()).toBe(moduleRuntime);
   });
 
   it("refuses unscoped Worker access", () => {
@@ -160,7 +138,7 @@ describe("DatabaseRuntimeResolver", () => {
       createRuntime: () => databaseRuntime(),
     });
 
-    expect(() => resolver.resolve("strong")).toThrow(
+    expect(() => resolver.resolve()).toThrow(
       "wrap the handler with withRequestDb()",
     );
   });

@@ -13,17 +13,12 @@ import {
   getShellBadgeActorScope,
   readShellBadgeSnapshot,
   subscribeShellBadgeActorScope,
-} from "~/lib/read-consistency";
+} from "~/lib/shell-badge-snapshot";
 import { StageGlyph } from "~/ui/domain/state-badge";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 
-import {
-  BadgeCount,
-  BadgeLink,
-  useBadgeMayBeStale,
-  type BadgeLinkProps,
-} from "./badge-link";
+import { BadgeCount, BadgeLink, type BadgeLinkProps } from "./badge-link";
 
 /**
  * A missed publication or refresh failure preserves the last count.
@@ -39,7 +34,6 @@ function useWorkNavStatus(useSessionSnapshot = false) {
     () => null,
   );
   const statusOptions = workQueue.status.queryOptions({});
-  const statusBehind = useBadgeMayBeStale(statusOptions.queryKey);
   const snapshot = useMemo(
     () =>
       useSessionSnapshot && actorScope
@@ -81,8 +75,7 @@ function useWorkNavStatus(useSessionSnapshot = false) {
     stuckUnavailable,
     behind:
       status.isError ||
-      (status.data !== undefined &&
-        (statusBehind || status.data.alertCount === null)),
+      (status.data !== undefined && status.data.alertCount === null),
   };
 }
 

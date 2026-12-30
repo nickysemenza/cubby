@@ -3,7 +3,6 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { productListReadProjection } from "~/domains/product/ui/list-read";
 import { entityListLoader } from "~/entity/entity-list-ssr";
-import { STRONG_READ_HEADER } from "~/lib/read-consistency";
 
 import { claimEarlyRead, EARLY_LIST_READS } from "./early-list-read";
 import { overrideOperationDispatch } from "./operation-call";
@@ -84,12 +83,7 @@ it("answers one identical read, and never one that must be fresh", async () => {
   expect(claimEarlyRead("/read", { body: "{}" })).toBeUndefined();
 
   start(Promise.resolve(rows));
-  expect(
-    claimEarlyRead("/read", {
-      body: "{}",
-      headers: { [STRONG_READ_HEADER]: "strong" },
-    }),
-  ).toBeUndefined();
+  expect(claimEarlyRead("/read", { body: "{}" }, true)).toBeUndefined();
 
   start(Promise.resolve(new Response("", { status: 503 })));
   expect(await claimEarlyRead("/read", { body: "{}" })).toBe(resent);

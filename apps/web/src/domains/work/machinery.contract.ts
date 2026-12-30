@@ -31,7 +31,6 @@ export const machineryContract = defineContract(
   {
     healthDigest: query({
       exposure: "capability",
-      readPolicy: "strong",
       input: z.strictObject({}),
       output: healthDigest,
       description:

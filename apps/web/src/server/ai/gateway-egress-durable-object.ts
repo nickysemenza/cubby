@@ -37,6 +37,7 @@ import {
   isByokJevEndpoint,
   gatewayEgressInput,
   type GatewayAdmission,
+  type GatewayPriority,
   type FundingRefusals,
 } from "~/server/ai/gateway-egress-contract";
 import { aiGatewayId, CF_ACCOUNT_ID } from "~/server/ai/gateway-metadata";
@@ -68,6 +69,8 @@ const {
   windowMs: WINDOW_MS,
   requestsPerWindow: REQUESTS_PER_WINDOW,
   unifiedMaxInFlight: UNIFIED_MAX_IN_FLIGHT,
+  interactiveRequestsPerWindowReserve: INTERACTIVE_REQUESTS_PER_WINDOW_RESERVE,
+  interactiveMaxInFlightReserve: INTERACTIVE_MAX_IN_FLIGHT_RESERVE,
   requestDeadlineMs: REQUEST_DEADLINE_MS,
 } = GATEWAY_EGRESS_LIMITS;
 
@@ -264,7 +267,9 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
 
   /**
    * `refusalBucket` is the credit funding refusal bucket that gates this
-   * admission, if any.
+   * admission, if any. Interactive callers draw from dedicated headroom above
+   * the background concurrency/window caps while still honoring all funding
+   * refusals and provider 429 cooldowns.
    */
   async admit(
     bucket: string,
@@ -272,6 +277,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     refusalBucket: string | undefined = isCreditBucket(bucket)
       ? bucket
       : undefined,
+    priority: GatewayPriority = "background",
   ): Promise<GatewayAdmission> {
     // No await between checking capacity and reserving the permit.
     this.db
@@ -305,12 +311,19 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     if (cooldown > now)
       return { kind: "wait", until: cooldown, providerRateLimit: true };
     if (bucket === WORKERS_AI_BUCKET) {
+      const interactive = priority === "interactive";
+      const maxInFlight =
+        UNIFIED_MAX_IN_FLIGHT +
+        (interactive ? INTERACTIVE_MAX_IN_FLIGHT_RESERVE : 0);
+      const maxStarts =
+        REQUESTS_PER_WINDOW +
+        (interactive ? INTERACTIVE_REQUESTS_PER_WINDOW_RESERVE : 0);
       const active = this.db
         .select({ count: count(), earliest: min(permits.deadline) })
         .from(permits)
         .where(eq(permits.bucket, bucket))
         .get()!;
-      if (active.count >= UNIFIED_MAX_IN_FLIGHT)
+      if (active.count >= maxInFlight)
         return {
           kind: "wait",
           until: Math.min(active.earliest ?? now, now + 1_000),
@@ -320,7 +333,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
         .from(starts)
         .where(eq(starts.bucket, bucket))
         .get()!;
-      if (recent.count >= REQUESTS_PER_WINDOW)
+      if (recent.count >= maxStarts)
         return { kind: "wait", until: (recent.earliest ?? now) + WINDOW_MS };
     }
     const token = crypto.randomUUID();
@@ -457,6 +470,8 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       );
     const source = credit;
     const refusalBucket = source && REFUSAL_BUCKETS[source];
+    const priority: GatewayPriority = input.controls.priority ?? "background";
+    const admitStartedAt = performance.now();
     const admitted = await this.admit(
       byokJev
         ? TYPESAFE_BUCKET
@@ -465,7 +480,9 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
           : WORKERS_AI_BUCKET,
       Date.now(),
       refusalBucket,
+      priority,
     );
+    const admitMs = Math.round(performance.now() - admitStartedAt);
     if (admitted.kind === "refused") {
       if (!credit)
         throw new Error("Unexpected funding refusal on non-credit route");
@@ -486,6 +503,8 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
             "x-cubby-admission-wait": admitted.providerRateLimit
               ? "rate_limit"
               : "true",
+            "x-cubby-egress-admit-ms": String(admitMs),
+            "x-cubby-egress-priority": priority,
           },
         },
       );
@@ -570,6 +589,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       // Require stored TypeSafe credentials; never spend Unified Billing credits.
       byokRequest?.init.headers.set("cf-aig-no-wholesale", "true");
       // The shared transport preserves credit aliases over native BYOK routes.
+      const providerStartedAt = performance.now();
       const response = byokRequest
         ? await fetch(byokRequest.url, byokRequest.init)
         : provider === "workers-ai"
@@ -586,9 +606,17 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
               request: outbound,
               controls,
             });
+      const providerMs = Math.round(performance.now() - providerStartedAt);
       if (!(response instanceof Response))
         throw new Error("AI Gateway returned no raw Response");
       controller.signal.throwIfAborted();
+      const withTimingHeaders = (sourceHeaders: Headers) => {
+        const headers = new Headers(sourceHeaders);
+        headers.set("x-cubby-egress-admit-ms", String(admitMs));
+        headers.set("x-cubby-egress-provider-ms", String(providerMs));
+        headers.set("x-cubby-egress-priority", priority);
+        return headers;
+      };
       // A stream can still end in a funding refusal after 2xx headers, so its
       // hold settles when it ends; any other 2xx is a complete answer.
       const streamed =
@@ -611,7 +639,11 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       }
       if (response.status === 429 || !response.body) {
         await finish(response.status, response.headers.get("retry-after"));
-        return response;
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: withTimingHeaders(response.headers),
+        });
       }
       const upstreamReader = response.body.getReader();
       reader = upstreamReader;
@@ -669,7 +701,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       return new Response(body, {
         status: response.status,
         statusText: response.statusText,
-        headers: response.headers,
+        headers: withTimingHeaders(response.headers),
       });
     } catch (error) {
       await finish(0, null);

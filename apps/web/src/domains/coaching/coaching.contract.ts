@@ -43,7 +43,6 @@ const COACHING_INVALIDATES = ["meal"] as const;
  * weekly check-in proposals/decisions, and historical nutrition MCP batch
  * operations.
  *
- * All queries run with `readPolicy: "strong"` on the authoritative database.
  * UI operations stay `exposure: "view"` (web + native Swift typed methods) and
  * `piRisk: "never"`. MCP capabilities expose read-only coaching/history
  * queries and owner-only historical batch replay.
@@ -198,7 +197,6 @@ export const coachingContract = defineContract(
   },
   {
     exposure: "view",
-    readPolicy: "strong",
     mcpToolGroup: "coaching",
   },
 );

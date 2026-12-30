@@ -3,7 +3,6 @@ import type { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import { afterResponse } from "~/server/cf-env";
-import { boundedStaleDb, db as strongDb } from "~/server/db";
 import type { Database } from "~/server/db/database";
 import { getDatabaseFreshnessPort } from "~/server/db/freshness/client";
 import { observabilitySnapshot } from "~/server/db/observability-schema";
@@ -21,15 +20,6 @@ type StoredSnapshot = {
   computedAt: string;
   dirty: boolean;
 };
-
-/**
- * Snapshot reads and writes must never use the bounded-stale cached pool:
- * `cubby_cached_read` is read-only (breaking snapshot upserts) and its 60s
- * query cache can return a stale Postgres row that masks a fresher DO copy.
- */
-function strongSnapshotDb(db: Database): Database {
-  return db === boundedStaleDb ? strongDb : db;
-}
 
 function parseComputedAtMs(computedAt: string): number {
   const ms = Date.parse(computedAt);
@@ -149,7 +139,7 @@ export async function readWithNightSnapshot<T>(
     nightMode &&
     !(preferSnapshot && forceRefresh && (options?.nightForceRefresh ?? true));
   const port = getDatabaseFreshnessPort();
-  const snapshotDb = db ? strongSnapshotDb(db) : undefined;
+  const snapshotDb = db;
 
   // Read durable Postgres and DatabaseFreshnessDO copies in parallel and keep
   // the fresher computedAt so a stale Postgres row never masks a newer DO copy.

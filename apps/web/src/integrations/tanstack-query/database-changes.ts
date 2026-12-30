@@ -7,16 +7,8 @@ import {
   type DatabaseChanges,
   type DoorbellGreeting,
 } from "~/lib/doorbell";
-import {
-  badgeFreshReadAfter,
-  badgeMayBeStale,
-  isShellBadgeKey,
-  isShellBadgeSnapshotKey,
-  noteBadgeWrite,
-  observeBadgeWriteCookie,
-  subscribeBadgeFreshness,
-} from "~/lib/read-consistency";
 import { reconnectDelay } from "~/lib/reconnect-backoff";
+import { invalidateShellBadgeSnapshots } from "~/lib/shell-badge-snapshot";
 import { showErrorToast } from "~/ui/primitives/error-details";
 
 import { localWriteCoverage } from "./mutation-origin";
@@ -38,7 +30,6 @@ const IMAGE_WORK_REREAD_MS = 5_000;
 
 /** One socket per authenticated shell; records still come from authoritative queries. */
 export function subscribeDatabaseChanges(client: QueryClient): () => void {
-  observeBadgeWriteCookie();
   let stopped = false;
   let socket: WebSocket | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -61,7 +52,6 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   const imageWork = new Set<Query>();
 
   let scheduled: ReturnType<typeof setTimeout> | undefined;
-  let badgeTimer: ReturnType<typeof setTimeout> | undefined;
   let lastImageWorkReread = -Infinity;
   let lastRecovery = Date.now();
 
@@ -102,29 +92,6 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     lastImageWorkReread = Date.now();
     for (const query of imageWork) pending.add(query);
     imageWork.clear();
-  }
-
-  function scheduleBadgeRefresh() {
-    if (badgeTimer !== undefined) clearTimeout(badgeTimer);
-    badgeTimer = undefined;
-    if (stopped) return;
-    const target = badgeFreshReadAfter();
-    if (target <= 0) return;
-    const delay = Math.max(0, target - Date.now()) + 50;
-    badgeTimer = setTimeout(() => {
-      badgeTimer = undefined;
-      if (stopped || document.visibilityState !== "visible") return;
-      void client.refetchQueries(
-        {
-          type: "active",
-          predicate: (query) =>
-            (isShellBadgeKey(query.queryKey) ||
-              isShellBadgeSnapshotKey(query.queryKey)) &&
-            badgeMayBeStale(query),
-        },
-        { cancelRefetch: false },
-      );
-    }, delay);
   }
 
   async function refresh() {
@@ -178,7 +145,7 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     if (initial) return;
     if (greeting?.changes && !Object.keys(greeting.changes).length) return;
     if (!greeting?.changes || !isImageProcessingOnlyChanges(greeting.changes))
-      noteBadgeWrite();
+      invalidateShellBadgeSnapshots();
     if (greeting?.changes) queueChanges(greeting.changes);
     else resync = true;
     requestRefresh();
@@ -234,7 +201,7 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
           !frame.changes ||
           !isImageProcessingOnlyChanges(frame.changes)
         )
-          noteBadgeWrite();
+          invalidateShellBadgeSnapshots();
         if (resync) {
           requestRefresh();
           return;
@@ -285,9 +252,6 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     }
     const away = hiddenAt === undefined ? 0 : Date.now() - hiddenAt;
     hiddenAt = undefined;
-    observeBadgeWriteCookie();
-    // A pending badge check can expire while hidden, even without another frame.
-    scheduleBadgeRefresh();
     if (verify || away >= RESUME_VERIFY_AFTER_MS) reconnect();
     else connect();
     verify = false;
@@ -319,8 +283,6 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
     resync = true;
     requestRefresh();
   }
-  const unsubscribeBadge = subscribeBadgeFreshness(scheduleBadgeRefresh);
-  scheduleBadgeRefresh();
   connect();
   window.addEventListener("online", online);
   window.addEventListener("pointerdown", catchUp, { passive: true });
@@ -330,10 +292,8 @@ export function subscribeDatabaseChanges(client: QueryClient): () => void {
   return () => {
     stopped = true;
     clearTimeout(greetingTimer);
-    unsubscribeBadge();
     if (retry !== undefined) clearTimeout(retry);
     if (scheduled !== undefined) clearTimeout(scheduled);
-    if (badgeTimer !== undefined) clearTimeout(badgeTimer);
     socket?.close();
     window.removeEventListener("online", online);
     window.removeEventListener("pointerdown", catchUp);

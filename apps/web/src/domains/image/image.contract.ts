@@ -38,7 +38,6 @@ export const imageContract = defineContract(
       invalidates: ["image"],
     }),
     readDocumentText: query({
-      readPolicy: "strong",
       exposure: "capability",
       description: `Read up to ${countLabel(PDF_MARKDOWN_MAX_CHARS, "character", { formatted: true })} of Markdown extracted from an uploaded PDF using its IMG shortcode. Conversion also makes the text available to the search index.`,
       input: getImageByIdSchema,

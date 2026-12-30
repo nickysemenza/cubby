@@ -161,8 +161,6 @@ export interface McpToolRegistrationRuntime {
   dispatchOperation?: typeof dispatchOperation;
   /** The kernel verbs' runner; tests observe its side effects. */
   executeOperation?: typeof executeOperation;
-  /** A composite unit's overrun write; tests observe it. */
-  recordDatabaseWrite?: (operation: string) => Promise<void>;
 }
 
 /**
@@ -1718,7 +1716,6 @@ function toolHandler(
                 kind: action.kind,
                 modelBacked: action.spec.modelBacked,
                 signal: call.signal,
-                recordWrite: runtime.recordDatabaseWrite,
                 work: async (unbudgeted, signal) => ({
                   ok: true,
                   value: await invoke({

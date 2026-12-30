@@ -80,5 +80,5 @@ export const sourceTransactionRecordContract = defineContract(
       output: findSourceTransactionRecordDriftOut,
     }),
   },
-  { exposure: "capability", mcpToolGroup: "finance", readPolicy: "strong" },
+  { exposure: "capability", mcpToolGroup: "finance" },
 );

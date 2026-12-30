@@ -392,8 +392,25 @@ public final class ReportBatchModel: PolledReadOwner {
 
     public func release() { poll.release() }
 
-    /// Keeps the batch fresh for the calling task's lifetime (a screen's `.task`).
-    public func hold() async { await poll.hold() }
+    /// Keeps the batch fresh for the calling task's lifetime (a screen's `.task`). When
+    /// `preloaded` is true, joins any in-flight initial read and skips a duplicate immediate
+    /// refresh if the batch is already loaded, healthy, and current for the latest mutation.
+    public func hold(preloaded: Bool = false) async {
+        if preloaded {
+            if isLoading {
+                await poll.waitForRead()
+                guard !Task.isCancelled else { return }
+            }
+            let skip =
+                isLoaded
+                && loadFailure == nil
+                && slotFailures.isEmpty
+                && isCurrentForLatestMutation
+            await poll.hold(skipInitialRefresh: skip)
+            return
+        }
+        await poll.hold()
+    }
 
     /// Starts the loop if a reader is waiting and none runs: after the record's status changes
     /// (a stopped run resumed) or an action ran.

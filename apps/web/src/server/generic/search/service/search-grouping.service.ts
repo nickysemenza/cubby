@@ -484,7 +484,7 @@ export async function findGroupedSearchHits(
     countsByKind,
     cappedKinds,
     diagnostics: timings.diagnostics({
-      readPolicy: "cached",
+      readPolicy: "strong",
       parsedTerms: searchTerms(input.query),
       directCount: counts.directCount,
       fuzzyCount: counts.fuzzyCount,

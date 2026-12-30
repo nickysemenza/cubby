@@ -262,10 +262,7 @@ describe("PortionSheet", () => {
     await waitFor(() =>
       expect(mutation).toHaveBeenCalledExactlyOnceWith(request, 1),
     );
-    expect(refresh).toHaveBeenCalledExactlyOnceWith(
-      { mealId: request.mealId },
-      { consistency: "strong" },
-    );
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ mealId: request.mealId });
   });
 
   it("sends its rendered save through the meal preparation operation contract", async () => {

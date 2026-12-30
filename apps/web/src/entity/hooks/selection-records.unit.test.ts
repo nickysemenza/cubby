@@ -16,8 +16,7 @@ describe("selected-record action admission", () => {
       calls.push(ids);
       return {
         queryKey: ["selection", ids],
-        execute: async (_signal, consistency) => {
-          expect(consistency).toBe("strong");
+        execute: async () => {
           return {
             items: [...ids].reverse().map((id) => ({ id })),
             meta: {

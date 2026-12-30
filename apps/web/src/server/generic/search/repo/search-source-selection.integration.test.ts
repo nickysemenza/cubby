@@ -207,7 +207,7 @@ describe("search source selection", () => {
     expect(scoped.groups).toHaveLength(1);
     expect(scoped.countsByKind).toEqual({ product: 3 });
     expect(scoped.diagnostics).toMatchObject({
-      readPolicy: "cached",
+      readPolicy: "strong",
       directCount: 3,
       fuzzyCount: 0,
       candidateCount: 1,

@@ -18,13 +18,10 @@ async function inRequest(
     await withInvocationDb("unused", run);
     return;
   }
-  await withRequestDb(
-    { strong: "unused", boundedStale: "unused" },
-    async () => {
-      await run();
-      return new Response(null);
-    },
-  );
+  await withRequestDb({ connectionString: "unused" }, async () => {
+    await run();
+    return new Response(null);
+  });
 }
 
 const member = {

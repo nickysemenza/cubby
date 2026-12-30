@@ -181,7 +181,6 @@ describe("MCP tool deadline", () => {
 
   it("tells the caller a timed-out write may have committed", async () => {
     const server = new McpServer({ name: "test", version: "1.0.0" });
-    const recordDatabaseWrite = vi.fn(async () => {});
     const markCalendarDirty = vi.fn();
     registerTestTool(
       server,
@@ -192,7 +191,7 @@ describe("MCP tool deadline", () => {
         output: z.object({ ok: z.boolean() }),
         run: () => new Promise<{ ok: boolean }>(() => {}),
       },
-      observedMcpRuntime({ markCalendarDirty, recordDatabaseWrite }),
+      observedMcpRuntime({ markCalendarDirty }),
     );
 
     const result = await withErrorReporting(
@@ -211,7 +210,6 @@ describe("MCP tool deadline", () => {
     expect(result._meta).toMatchObject({
       "cubby/error": { reason: "MCP_TOOL_DEADLINE_EXCEEDED", requestId: RAY },
     });
-    expect(recordDatabaseWrite).toHaveBeenCalledWith("slow_write.run");
     expect(markCalendarDirty).not.toHaveBeenCalled();
   });
 });
@@ -229,7 +227,6 @@ describe("MCP tool work that settles after its deadline", () => {
     process.on("unhandledRejection", unhandled);
     const sent = vi.spyOn(InMemoryTransport.prototype, "send");
     const capture = vi.fn(() => "sentry-event-late");
-    const recordDatabaseWrite = vi.fn(async () => {});
     let finish: { resolve(): void; reject(): void } | undefined;
     const server = new McpServer({ name: "test", version: "1.0.0" });
     registerTestTool(
@@ -248,7 +245,7 @@ describe("MCP tool work that settles after its deadline", () => {
             };
           }),
       },
-      observedMcpRuntime({ recordDatabaseWrite }),
+      observedMcpRuntime({}),
     );
 
     // The transports stay open through the late settle, so a second response
@@ -282,18 +279,15 @@ describe("MCP tool work that settles after its deadline", () => {
         message.id !== undefined &&
         callIds.includes(message.id),
     );
-    return { result, capture, recordDatabaseWrite, responses };
+    return { result, capture, responses };
   }
 
   it("ignores a handler that resolves after its timeout answer", async () => {
-    const { result, capture, recordDatabaseWrite, responses } =
-      await settleLate("resolve");
+    const { result, capture, responses } = await settleLate("resolve");
 
     expect(errorText(result)).toContain("late_write.run did not finish");
     expect(responses).toHaveLength(1);
     expect(capture).toHaveBeenCalledOnce();
-    // Once when the deadline answers, again when the abandoned write ends.
-    expect(recordDatabaseWrite).toHaveBeenCalledTimes(2);
     expect(unhandled).not.toHaveBeenCalled();
   });
 

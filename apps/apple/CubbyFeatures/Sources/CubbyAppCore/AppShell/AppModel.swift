@@ -862,6 +862,19 @@ package final class AppModel {
         Task { await browseCounts.load(client: client, host: host, force: true) }
     }
 
+    /// Applies cross-device entity changes from the `household.changed` doorbell so active views
+    /// refresh quietly and cached lists (including `NativeBrowserSession` lists) catch up on next view.
+    package func recordRemoteEntityChanges(_ changes: HouseholdEntityChanges) {
+        let keys = changes.affectedKeys
+        guard !keys.isEmpty else { return }
+        entityMutationKeys = keys
+        entityMutationRevision += 1
+        entityRevisions.record(keys)
+        if !changes.isImageProcessingOnly {
+            Task { await browseCounts.load(client: client, host: host, force: true) }
+        }
+    }
+
     /// The master switch: persists, answers Photos' participation prompt if it hasn't been answered
     /// yet, fans out to every gate (companion socket, library matching, background analysis), and
     /// mirrors the change onto this install's `Device` row.
@@ -1067,10 +1080,13 @@ package final class AppModel {
             imageFeed = feed
         }
         let changes = imageChanges
-        imageFeedTask = Task {
+        imageFeedTask = Task { [weak self] in
             await feed.run(
                 onFailure: { Diagnostics.report($0, context: "imageChanges.subscription") },
-                onChange: { changes.append($0) })
+                onImageChange: { changes.append($0) },
+                onEntityChange: { [weak self] entityChanges in
+                    self?.recordRemoteEntityChanges(entityChanges)
+                })
         }
     }
 

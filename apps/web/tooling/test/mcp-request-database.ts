@@ -10,7 +10,7 @@ import {
 const urls = new WeakMap<Database, string>();
 const request = new AsyncLocalStorage<{ handle: Database; strong: Database }>();
 
-/** Use the production root for request routing, including its bounded-stale peer. */
+/** Use the production root for request routing. */
 export function mcpFixtureRoot(handle: Database | null | undefined) {
   const active = request.getStore();
   return active && active.handle === handle ? active.strong : handle;
@@ -39,12 +39,9 @@ export async function withMcpRequestDatabase<T>(
   if (!url || !handle) return call();
   const { db, withRequestDb } = await import("../../src/server/db");
   let result!: T;
-  await withRequestDb(
-    { strong: url, boundedStale: url, mcp: true },
-    async () => {
-      result = await request.run({ handle, strong: db }, call);
-      return new Response(null);
-    },
-  );
+  await withRequestDb({ connectionString: url, mcp: true }, async () => {
+    result = await request.run({ handle, strong: db }, call);
+    return new Response(null);
+  });
   return result;
 }

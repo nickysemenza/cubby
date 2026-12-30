@@ -497,11 +497,7 @@ describe("MCP protocol smoke", () => {
         meta: { pageIndex: 0, pageSize: 10, totalCount: 0 },
       };
     });
-    const recordDatabaseWrite = vi.fn(async () => {});
-    const server = kernelServer(
-      runEntity,
-      observedMcpRuntime({ recordDatabaseWrite }),
-    );
+    const server = kernelServer(runEntity, observedMcpRuntime({}));
 
     // The tool boundary validates the injected kernel capability before it
     // dispatches. The executor is mocked here, so only that capability shape
@@ -532,7 +528,6 @@ describe("MCP protocol smoke", () => {
       nextCursor: null,
       totalCount: 0,
     });
-    expect(recordDatabaseWrite).not.toHaveBeenCalled();
   });
 
   const nullKernel = {
@@ -839,11 +834,7 @@ describe("MCP protocol smoke", () => {
         sideEffects: {},
       };
     });
-    const recordDatabaseWrite = vi.fn(async () => {});
-    const server = kernelServer(
-      runEntity,
-      observedMcpRuntime({ recordDatabaseWrite }),
-    );
+    const server = kernelServer(runEntity, observedMcpRuntime({}));
 
     const result = await callMcpTool(
       server,
@@ -872,12 +863,6 @@ describe("MCP protocol smoke", () => {
         { index: 2, status: "succeeded", reference: created.id },
       ],
     });
-    // Each command is its own single-command mutation, not one batch write.
-    expect(recordDatabaseWrite.mock.calls).toEqual([
-      ["entity.create"],
-      ["entity.create"],
-      ["entity.create"],
-    ]);
   });
 
   it("assigns per-item operation labels and suffixed idempotency keys to member-session commands", async () => {

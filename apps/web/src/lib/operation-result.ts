@@ -77,18 +77,16 @@ export type PublicStartValidationIssue = z.infer<
 >;
 export type PublicOperationError = z.infer<typeof publicOperationErrorSchema>;
 export type OperationResult<T> =
-  | { ok: true; data: T; readMarker?: string }
-  | { ok: false; error: PublicOperationError; readMarker?: string };
+  | { ok: true; data: T }
+  | { ok: false; error: PublicOperationError };
 
 export const operationResultSchema = z.discriminatedUnion("ok", [
   z.object({
     ok: z.literal(true),
     data: operationWireValueSchema,
-    readMarker: z.string().optional(),
   }),
   z.object({
     ok: z.literal(false),
     error: publicOperationErrorSchema,
-    readMarker: z.string().optional(),
   }),
 ]);

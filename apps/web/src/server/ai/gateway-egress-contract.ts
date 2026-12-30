@@ -22,8 +22,18 @@ export const GATEWAY_EGRESS_LIMITS = {
   windowMs: 60_000,
   requestsPerWindow: 180,
   unifiedMaxInFlight: 64,
+  /**
+   * Dedicated interactive headroom reserved inside the 200 RPM gateway margin
+   * so interactive ⌘K search embeddings are admitted immediately even when
+   * background sync/mail waves saturate the 180 RPM / 64 in-flight ceiling.
+   */
+  interactiveRequestsPerWindowReserve: 16,
+  interactiveMaxInFlightReserve: 8,
   requestDeadlineMs: 10 * 60_000,
 } as const;
+
+const gatewayPrioritySchema = z.enum(["interactive", "background"]);
+export type GatewayPriority = z.infer<typeof gatewayPrioritySchema>;
 
 // TypeSafe's organization-specific request/token rates are enforced upstream.
 // Share its 429 cooldown, not speculative concurrency or JSON-byte token caps.
@@ -38,6 +48,7 @@ export const gatewayEgressInput = z.object({
   query: z.record(z.string(), z.json()),
   controls: z.object({
     metadata: aiGatewayMetadataSchema,
+    priority: gatewayPrioritySchema.optional(),
     skipCache: z.boolean().optional(),
     cacheTtl: z.number().optional(),
     requestTimeoutMs: z.number().positive().optional(),
@@ -78,6 +89,7 @@ export interface AiGatewayEgressRpc {
     bucket: string,
     now?: number,
     refusalBucket?: string,
+    priority?: GatewayPriority,
   ): Promise<GatewayAdmission>;
   fundingRefusals(now?: number): Promise<FundingRefusals>;
   resetFundingRefusal(source?: FundingRefusalSource): Promise<void>;

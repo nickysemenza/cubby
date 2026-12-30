@@ -332,7 +332,7 @@ export function useInfiniteTableList<
       const options = pageOptions(pageParam);
       return options.execute(
         signal,
-        client.getQueryState(queryKey)?.isInvalidated ? "strong" : undefined,
+        client.getQueryState(queryKey)?.isInvalidated === true,
       );
     },
     initialPageParam: 0 satisfies InfinitePagePosition,

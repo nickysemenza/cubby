@@ -50,19 +50,10 @@ export function entityTimelineFor<E extends TimelineEntity>(
       const policy = operation.policy(wireInput);
       return queryOptions({
         queryKey: queryKeyFor(wireInput),
-        queryFn: async ({
-          signal,
-          client,
-          queryKey,
-        }): Promise<EntityTimelineOut> => {
+        queryFn: async ({ signal }): Promise<EntityTimelineOut> => {
           const result = await operation.call(
             parseEntityTimelineInput(entity, wireInput),
-            {
-              signal,
-              consistency: client.getQueryState(queryKey)?.isInvalidated
-                ? "strong"
-                : undefined,
-            },
+            { signal },
           );
           return getEntityTimelineOutputSchema(entity).parse(result);
         },

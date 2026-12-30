@@ -31,12 +31,18 @@ type DispatchItem = {
 };
 
 type DispatchResult = OperationResult<OperationWireValue>;
-type QueuedDispatchItem = { item: DispatchItem; headers: HeadersInit };
+type QueuedDispatchItem = {
+  item: DispatchItem;
+  headers: HeadersInit;
+  skipEarlyRead?: boolean;
+};
 
 export type OperationTransportOptions = {
   signal?: AbortSignal;
   headers: HeadersInit;
   batch?: boolean;
+  /** Do not reuse a document `<head>` early read (e.g. for an invalidated refetch). */
+  skipEarlyRead?: boolean;
 };
 
 /** How a request reaches `/api/operations`; SSR answers it in process. */
@@ -45,8 +51,10 @@ export type OperationFetch = (
   init: RequestInit,
 ) => Promise<Response>;
 
-const browserFetch: OperationFetch = (url, init) =>
-  claimEarlyRead(url, init) ?? fetch(url, init);
+const browserFetch =
+  (skipEarlyRead = false): OperationFetch =>
+  (url, init) =>
+    claimEarlyRead(url, init, skipEarlyRead) ?? fetch(url, init);
 
 const MAX_BATCH_ITEMS = 4;
 const BASE_QUERY_REQUESTS = 4;
@@ -228,7 +236,7 @@ export async function postOperation(
   item: DispatchItem,
   headersInit: HeadersInit,
   signal: AbortSignal | undefined,
-  fetchImpl: OperationFetch = browserFetch,
+  fetchImpl: OperationFetch = browserFetch(),
 ): Promise<DispatchResult> {
   const started = performance.now();
   const response = await send(
@@ -252,7 +260,7 @@ export async function streamOperation(
 ): Promise<AsyncIterable<DispatchResult>> {
   const started = performance.now();
   const response = await send(
-    browserFetch,
+    browserFetch(),
     browserOperationPath(item.operation),
     postInit(item, headersInit, signal),
     item.operation,
@@ -289,7 +297,7 @@ async function streamDispatch(
   const started = performance.now();
   const operation = batch.map(({ operation }) => operation).join(", ");
   const response = await send(
-    browserFetch,
+    browserFetch(),
     browserOperationPath(batch.map(({ operation }) => operation)),
     postInit({ batch }, headersInit, signal),
     operation,
@@ -389,11 +397,15 @@ function queryBatcherFor(headers: HeadersInit) {
           });
       },
       {
-        // Each operation can queue multiple statements on the Worker's two read sockets.
+        // Each operation can queue multiple statements on the Worker's four interactive sockets.
         max: MAX_BATCH_ITEMS,
         concurrency: MAX_QUERY_REQUESTS,
-        sendOne: ({ item, headers }, signal) =>
-          queryRequests.run(() => postOperation(item, headers, signal), signal),
+        sendOne: ({ item, headers, skipEarlyRead }, signal) =>
+          queryRequests.run(
+            () =>
+              postOperation(item, headers, signal, browserFetch(skipEarlyRead)),
+            signal,
+          ),
       },
     );
     queryBatchers.set(key, batcher);
@@ -419,7 +431,11 @@ export async function dispatchBrowserOperation(
   if (transport.batch !== false && !UNBATCHED_QUERY_OPERATIONS.has(operation)) {
     try {
       return await queryBatcherFor(transport.headers).load(
-        { item, headers: transport.headers },
+        {
+          item,
+          headers: transport.headers,
+          skipEarlyRead: transport.skipEarlyRead,
+        },
         signal,
       );
     } catch (error) {
@@ -427,7 +443,13 @@ export async function dispatchBrowserOperation(
     }
   }
   return queryRequests.run(
-    () => postOperation(item, transport.headers, signal),
+    () =>
+      postOperation(
+        item,
+        transport.headers,
+        signal,
+        browserFetch(transport.skipEarlyRead),
+      ),
     signal,
   );
 }

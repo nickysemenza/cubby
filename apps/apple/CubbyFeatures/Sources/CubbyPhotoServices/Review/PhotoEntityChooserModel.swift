@@ -91,7 +91,7 @@ package final class PhotoEntityChooserModel {
         client: CubbyClient,
         captureDates: [Date?],
         calendar: Calendar = Calendar(identifier: .gregorian),
-        searchDebounceNanoseconds: UInt64 = 250_000_000,
+        searchDebounceNanoseconds: UInt64 = EntityListSearchModel.defaultDebounceNanoseconds,
         loader: @escaping Loader
     ) {
         self.descriptor = descriptor

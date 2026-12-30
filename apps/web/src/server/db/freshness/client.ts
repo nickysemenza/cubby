@@ -4,8 +4,6 @@ import { createLogger } from "~/server/observability/log";
 
 import { requestMutationOrigin } from "./member-marker";
 
-export { recordDatabaseWrite } from "./member-marker";
-
 const log = createLogger("database-freshness");
 
 // The first RPC after a deploy cold-starts the Durable Object, measured at up

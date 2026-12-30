@@ -8,7 +8,6 @@ import {
   type OperationWireValue,
   operationWireValueSchema,
 } from "~/lib/operation-result";
-import { recordDatabaseWrite } from "~/server/db/freshness/member-marker";
 import { withErrorReporting } from "~/server/errors/report-error";
 import {
   type ObservedFailure,
@@ -29,7 +28,6 @@ import {
   type OperationExecutorRuntime,
   throwIfOperationAborted,
   withinBudget,
-  withReadMarker,
 } from "~/server/operation-runtime/operation.server";
 
 type StreamResult = OperationResult<OperationWireValue>;
@@ -38,20 +36,18 @@ export type WorkflowStream = ReadableStream<StreamResult>;
 
 export interface WorkflowStreamRuntime {
   observe: OperationExecutorRuntime["observe"];
-  recordDatabaseWrite: (operation: string) => Promise<void>;
 }
 
 const productionWorkflowStreamRuntime = {
   observe: observeOperation,
-  recordDatabaseWrite,
 } satisfies WorkflowStreamRuntime;
 
 /**
  * Run one stream under the principal the endpoint authenticated, with the
  * unary runner's lifecycle: channel observation, deadline budget, client-write
- * gate, staged normalization, write records and read markers. Each event is
- * a result envelope; the stream ends with a failure envelope or a data-less
- * success envelope carrying the final read marker.
+ * gate, and staged normalization. Each event is a result envelope; the stream
+ * ends with a failure envelope or a data-less success envelope marking clean
+ * completion.
  */
 export function workflowStream<InputSchema extends ParseableSchema, Event>(
   options: {
@@ -75,7 +71,6 @@ export function workflowStream<InputSchema extends ParseableSchema, Event>(
   const signal = AbortSignal.any([options.request.signal, cancelled.signal]);
   const workload = "import-stream";
   let stage: OperationStage = "context";
-  let mutationStarted = false;
   let failed = false;
   const failureContext = {
     operation: options.operation,
@@ -85,9 +80,8 @@ export function workflowStream<InputSchema extends ParseableSchema, Event>(
 
   return new ReadableStream({
     start(controller) {
-      const emit = async (result: StreamResult, activeSignal = signal) => {
-        const frame = await withReadMarker(result);
-        if (!activeSignal.aborted) controller.enqueue(frame);
+      const emit = (result: StreamResult, activeSignal = signal) => {
+        if (!activeSignal.aborted) controller.enqueue(result);
       };
       const pump = async (
         span: AppSpan,
@@ -101,10 +95,7 @@ export function workflowStream<InputSchema extends ParseableSchema, Event>(
           const input = options.inputSchema.parse(options.input);
 
           stage = "run";
-          mutationStarted = true;
           const events = await options.run(
-            // A fresh request context has one database handle, the
-            // authoritative one, so a stream needs no read-policy selection.
             principal.context,
             input,
             budgetSignal,
@@ -113,8 +104,7 @@ export function workflowStream<InputSchema extends ParseableSchema, Event>(
             throwIfOperationAborted(budgetSignal);
             stage = "output";
             const parsed = options.eventSchema.parse(event);
-            await runtime.recordDatabaseWrite(options.operation);
-            await emit(
+            emit(
               {
                 ok: true,
                 data: operationWireValueSchema.parse(parsed),
@@ -134,15 +124,8 @@ export function workflowStream<InputSchema extends ParseableSchema, Event>(
             requestId,
             failureContext,
           );
-          if (mutationStarted) {
-            await runtime.recordDatabaseWrite(options.operation);
-            mutationStarted = false;
-          }
           failed = true;
-          await emit(
-            { ok: false, error: normalized.publicError },
-            budgetSignal,
-          );
+          emit({ ok: false, error: normalized.publicError }, budgetSignal);
           return { observedError: normalized.observedError };
         }
       };
@@ -172,12 +155,8 @@ export function workflowStream<InputSchema extends ParseableSchema, Event>(
                 (span) => pump(span, budgetSignal),
               ),
             async (budgetMs) => {
-              if (mutationStarted) {
-                await runtime.recordDatabaseWrite(options.operation);
-                mutationStarted = false;
-              }
               failed = true;
-              await emit({
+              emit({
                 ok: false,
                 error: normalizeOperationError(
                   deadlineExceededError(options.operation, budgetMs),
@@ -191,22 +170,16 @@ export function workflowStream<InputSchema extends ParseableSchema, Event>(
           );
         } catch (error) {
           if (!signal.aborted) throw error;
-        } finally {
-          if (mutationStarted)
-            await runtime.recordDatabaseWrite(options.operation);
         }
-        // A completed stream ends with a data-less envelope carrying the
-        // marker for commits after the last progress event.
-        if (!failed && !signal.aborted)
-          await emit({ ok: true, data: undefined });
+        // A completed stream ends with a data-less envelope marking clean completion.
+        if (!failed && !signal.aborted) emit({ ok: true, data: undefined });
         if (!cancelled.signal.aborted) controller.close();
       }).catch((error) => {
         if (!cancelled.signal.aborted) controller.error(error);
       });
     },
-    async cancel(reason) {
+    cancel(reason) {
       cancelled.abort(reason);
-      if (mutationStarted) await runtime.recordDatabaseWrite(options.operation);
     },
   });
 }

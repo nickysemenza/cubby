@@ -249,7 +249,6 @@ function syncSeededImagesToQueryCache(
 
 type ImageWaiter = {
   refs: readonly EntityRef[];
-  strong: boolean;
   done: (images: EntityDisplayImageMap) => void;
   fail: (error: unknown) => void;
 };
@@ -264,13 +263,9 @@ function flushDisplayImages() {
   const unique = new Map<string, EntityRef>();
   for (const waiter of waiters)
     for (const ref of waiter.refs) unique.set(entityDisplayImageKey(ref), ref);
-  const strong = waiters.some((waiter) => waiter.strong);
   const readOf = new Map<string, Promise<EntityDisplayImageMap>>();
   for (const refs of chunk([...unique.values()], ID_CHUNK_SIZE)) {
-    const read = entityMedia.displayImages.call(
-      { refs },
-      strong ? { batch: false, consistency: "strong" } : { batch: false },
-    );
+    const read = entityMedia.displayImages.call({ refs }, { batch: false });
     for (const ref of refs) readOf.set(entityDisplayImageKey(ref), read);
   }
   for (const waiter of waiters) {
@@ -293,9 +288,9 @@ function flushDisplayImages() {
   }
 }
 
-function queueDisplayImages(refs: readonly EntityRef[], strong: boolean) {
+function queueDisplayImages(refs: readonly EntityRef[]) {
   return new Promise<EntityDisplayImageMap>((resolve, reject) => {
-    imageWaiters.push({ refs, strong, done: resolve, fail: reject });
+    imageWaiters.push({ refs, done: resolve, fail: reject });
     if (!imageFlushScheduled) {
       imageFlushScheduled = true;
       queueMicrotask(flushDisplayImages);
@@ -393,7 +388,7 @@ const coalescedDisplayImagesQueryOptions: EntityDisplayImagesQueryOptions = (
         }
       }
       if (missing.length === 0) return own;
-      const fetched = await queueDisplayImages(missing, strong);
+      const fetched = await queueDisplayImages(missing);
       const result: EntityDisplayImageMap = Object.assign(own, fetched);
       // Reconcile only refs that were satisfied from a provider seed before
       // awaiting: never let a late seed overwrite a cover freshly returned by
@@ -409,7 +404,7 @@ const coalescedDisplayImagesQueryOptions: EntityDisplayImagesQueryOptions = (
         }
       }
       if (removedSeeds.length > 0)
-        Object.assign(result, await queueDisplayImages(removedSeeds, true));
+        Object.assign(result, await queueDisplayImages(removedSeeds));
       return result;
     },
   };

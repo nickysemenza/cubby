@@ -41,10 +41,6 @@ export const createTestRequestContext = (
   const requestOrigin: RequestOrigin = "ui";
   return {
     ...crudServices,
-    readConsistency: {
-      consistency: "strong" as const,
-      reason: "single-database" as const,
-    },
     auth,
     currentParty: auth.userId
       ? async () => await currentParty(db, auth.userId)

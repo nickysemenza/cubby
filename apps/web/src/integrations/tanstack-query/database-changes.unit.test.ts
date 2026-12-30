@@ -3,11 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { ENTITY_ROOT_TAGS } from "~/contracts/cache-policy";
 import { MUTATION_ORIGIN_HEADER, type DatabaseChanges } from "~/lib/doorbell";
-import {
-  badgeFreshReadAfter,
-  noteBadgeRead,
-  noteBadgeWrite,
-} from "~/lib/read-consistency";
 
 import { entityRipple } from "./cache-tags";
 import { subscribeDatabaseChanges } from "./database-changes";
@@ -460,8 +455,6 @@ describe("household change invalidation", () => {
 
     const stop = subscribeDatabaseChanges(client);
     Socket.current.greet(initial, {});
-    vi.setSystemTime(Math.max(Date.now(), badgeFreshReadAfter()) + 1_000);
-    const badgeBefore = badgeFreshReadAfter();
 
     // Claim or describe completion rings imageJob + imageStatus only.
     Socket.current.ring({
@@ -470,7 +463,6 @@ describe("household change invalidation", () => {
     });
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(badgeFreshReadAfter()).toBe(badgeBefore);
     expect(productList.read).not.toHaveBeenCalled();
     expect(displayMedia.read).not.toHaveBeenCalled();
     expect(statusB.read).not.toHaveBeenCalled();
@@ -578,8 +570,6 @@ describe("household change invalidation", () => {
 
     const stop = subscribeDatabaseChanges(client);
     Socket.current.greet(initial, {});
-    vi.setSystemTime(Math.max(Date.now(), badgeFreshReadAfter()) + 1_000);
-    const badgeBefore = badgeFreshReadAfter();
 
     Socket.current.ring({
       imageJob: ["IPR-A3F2"],
@@ -588,7 +578,6 @@ describe("household change invalidation", () => {
     });
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(badgeFreshReadAfter()).toBe(badgeBefore);
     expect(listWithCover.read).toHaveBeenCalledTimes(1);
     expect(productDetailWithImage.read).toHaveBeenCalledTimes(1);
     expect(listWithoutImage.read).not.toHaveBeenCalled();
@@ -868,8 +857,6 @@ describe("household change invalidation", () => {
 
     const stop = subscribeDatabaseChanges(client);
     Socket.current.greet(initial, {});
-    vi.setSystemTime(Math.max(Date.now(), badgeFreshReadAfter()) + 1_000);
-    const badgeBefore = badgeFreshReadAfter();
 
     // Mixed ring carrying both ordinary and processing categories.
     Socket.current.ring({
@@ -878,7 +865,6 @@ describe("household change invalidation", () => {
       imageJob: ["IPR-A3F2"],
     });
     await vi.advanceTimersByTimeAsync(0);
-    expect(badgeFreshReadAfter()).toBeGreaterThan(badgeBefore);
     expect(productList.read).toHaveBeenCalledTimes(1);
     expect(statusA.read).toHaveBeenCalledTimes(1);
     expect(dashboard.read).toHaveBeenCalledTimes(1);
@@ -1047,38 +1033,6 @@ describe("household change invalidation", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(list.state.isInvalidated).toBe(true);
     stop();
-    client.clear();
-  });
-
-  it("catches up an overdue sidebar count once after a hidden timer expires", async () => {
-    vi.useFakeTimers();
-    stubBrowser("visible");
-    const client = new QueryClient();
-    const counts = cached(client, "dashboard.counts", {}, [["dashboard"]]);
-    const read = vi.fn(async () => {
-      noteBadgeRead(counts, Date.now());
-      return { retained: true };
-    });
-    const observer = new QueryObserver(client, {
-      queryKey: counts.queryKey,
-      staleTime: Infinity,
-      queryFn: read,
-    });
-    const unsubscribe = observer.subscribe(() => undefined);
-    const stop = subscribeDatabaseChanges(client);
-    Socket.current.greet(initial);
-    noteBadgeWrite();
-    Object.assign(document, { visibilityState: "hidden" });
-    document.dispatchEvent(new Event("visibilitychange"));
-    await vi.advanceTimersByTimeAsync(badgeFreshReadAfter() - Date.now() + 100);
-    expect(read).not.toHaveBeenCalled();
-    Object.assign(document, { visibilityState: "visible" });
-    document.dispatchEvent(new Event("visibilitychange"));
-    Socket.current.greet(initial, {});
-    await vi.advanceTimersByTimeAsync(200);
-    expect(read).toHaveBeenCalledTimes(1);
-    stop();
-    unsubscribe();
     client.clear();
   });
 

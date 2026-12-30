@@ -14,14 +14,9 @@ import {
   getShellBadgeActorScope,
   readShellBadgeSnapshot,
   subscribeShellBadgeActorScope,
-} from "~/lib/read-consistency";
+} from "~/lib/shell-badge-snapshot";
 
-import {
-  BadgeCount,
-  BadgeLink,
-  useBadgeMayBeStale,
-  type BadgeLinkProps,
-} from "./badge-link";
+import { BadgeCount, BadgeLink, type BadgeLinkProps } from "./badge-link";
 import type { NavItem } from "./nav-items";
 import { WorkBadgeLink } from "./work-nav-status";
 
@@ -67,14 +62,13 @@ export function useNavigationCounts(): NavigationCountFor {
         }
       : {}),
   });
-  const behind = useBadgeMayBeStale(options.queryKey);
   return useCallback(
     (item) => {
       if (!hydrated) return { count: undefined, stale: false };
       const count = navigationCount(data, item.entity);
-      return { count, stale: isError || (behind && count !== undefined) };
+      return { count, stale: isError };
     },
-    [hydrated, data, isError, behind],
+    [hydrated, data, isError],
   );
 }
 

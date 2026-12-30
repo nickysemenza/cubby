@@ -29,11 +29,11 @@ import {
   useHostedRecordsPage,
 } from "~/lib/native-workspace";
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
+import { parseSeededUserId, seedClientSession } from "~/lib/session-seed";
 import {
   notifyShellBadgeActorScope,
   setShellBadgeActorScope,
-} from "~/lib/read-consistency";
-import { parseSeededUserId, seedClientSession } from "~/lib/session-seed";
+} from "~/lib/shell-badge-snapshot";
 import { useNavAuthed } from "~/lib/use-nav-authed";
 import { ErrorDetailsDialogHost } from "~/ui/primitives/error-details-dialog";
 import { Toaster } from "~/ui/primitives/sonner";

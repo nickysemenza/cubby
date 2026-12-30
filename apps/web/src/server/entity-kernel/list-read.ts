@@ -13,6 +13,7 @@ import { z } from "zod";
 
 import type { ListEntity } from "~/entity/model/list-contracts";
 import { listReadRowSchema } from "~/entity/model/list-read-fields";
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { withListEntityMedia } from "~/server/entity-kernel/repo/entity-display-image";
 import { withRecordEmoji } from "~/server/entity-kernel/repo/entity-emoji";
 import {
@@ -59,6 +60,8 @@ export const listPageMeta = (
   metrics: page.metrics,
   batches: page.batches,
 });
+
+const FACET_CONCURRENCY = 4;
 
 const facetInputSchema = z.object({
   filters: z.record(z.string(), z.unknown()),
@@ -259,10 +262,10 @@ export function defineListOperations<
       const facets = await withTrace(
         "entity.list.facets",
         () =>
-          Promise.all(
-            [...new Set(input.facetIds)].map((id) =>
-              counter.countBy(context.db, filters, id),
-            ),
+          mapConcurrently(
+            [...new Set(input.facetIds)],
+            FACET_CONCURRENCY,
+            (id) => counter.countBy(context.db, filters, id),
           ),
         { "entity.kind": binding.entity },
       );

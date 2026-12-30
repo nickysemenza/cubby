@@ -56,3 +56,7 @@ live contract details in place.
 | [0043](0043-authored-wardrobe-records.md)                             | Wardrobe fit, wear and authored variant sets                                       |
 | [0044](0044-one-permission-set-per-member.md)                         | One permission set per member, in the app or through an agent                      |
 | [0045](0045-included-only-funding-and-unified-decision-ladders.md)    | Included-only chat funding and unified decision ladders                            |
+| [0046](0046-unified-database-session.md)                              | Unified database session and single interactive Hyperdrive pool                    |
+| [0047](0047-single-worker-and-lazy-entity-runtime.md)                 | Single Worker with structural lazy entity and table seams                          |
+| [0048](0048-health-archive-and-evidence-retention.md)                 | Private R2 health archive and evidence-preserving retention                        |
+| [0049](0049-catalog-replication-and-local-index.md)                   | Durable catalog replication for on-device search                                   |

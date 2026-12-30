@@ -9,7 +9,7 @@ import type { RelatednessInput } from "~/contracts/relatedness.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityMetadata } from "~/entity/metadata";
 import { supportsEntityGraph } from "~/entity/relationships/entity-relations";
-import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
+import { connectionsPreviewQueryOptions } from "~/entity/routing/detail-loader";
 import { formatCount } from "~/lib/number-format";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { OpenIcon } from "~/ui/icons/open.gen";
@@ -23,9 +23,6 @@ const RelatednessRail = lazy(() =>
   })),
 );
 
-/** Records each linked kind names; its "+N" opens the rest. */
-const PREVIEW_ROWS = 3;
-
 /**
  * The record's one connections read: a view per linked kind
  * (`entity:<kind>`). The connection map and the glance read it with these
@@ -37,16 +34,12 @@ export const connectionsPreviewOptions = (
   allowedDirectRelations?: readonly string[],
   allowedIndirectViews?: readonly string[],
 ) =>
-  entityGraph.connectedRecordsPreview.queryOptions({
-    source: { entityKind: entity, entityId: recordId },
-    limit: PREVIEW_ROWS,
-    ...(allowedDirectRelations === undefined
-      ? {}
-      : { allowedDirectRelations: [...allowedDirectRelations].sort() }),
-    ...(allowedIndirectViews === undefined
-      ? {}
-      : { allowedIndirectViews: [...allowedIndirectViews].sort() }),
-  });
+  connectionsPreviewQueryOptions(
+    entity,
+    recordId,
+    allowedDirectRelations,
+    allowedIndirectViews,
+  );
 
 export function GraphLink({
   entity,

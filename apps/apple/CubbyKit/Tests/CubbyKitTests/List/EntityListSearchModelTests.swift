@@ -54,24 +54,86 @@ struct EntityListSearchModelTests {
         #expect(model.phase == .idle)
     }
 
-    @Test func replacingAQueryImmediatelyHidesOlderRows() async {
+    @Test func defaultDebounceMatchesWeb120ms() {
+        #expect(EntityListSearchModel.defaultDebounceNanoseconds == 120_000_000)
+    }
+
+    @Test func replacingAQueryKeepsPreviousRowsUntilNewResultsLand() async {
+        let gate = Gate()
+        defer { gate.open() }
         let model = EntityListSearchModel(
             debounceNanoseconds: 1,
             sleeper: { _ in },
-            loader: { query, _ in Self.page(Self.row(query)) })
+            loader: { query, _ in
+                if query == "PRD-2D6R" { await gate.hold() }
+                return Self.page(Self.row(query))
+            })
 
         model.setQuery("old")
         await model.settled()
         #expect(model.phase == .loaded)
         #expect(model.rows.map(\.title) == ["old"])
+        #expect(model.loadedQuery == "old")
+        #expect(!model.isShowingPreviousRows)
 
         model.setQuery("PRD-2D6R")
 
-        #expect(model.rows.isEmpty)
+        // Previous rows remain visible (marked as previous, untotalled) while the new query loads.
+        #expect(model.rows.map(\.title) == ["old"])
+        #expect(model.isShowingPreviousRows)
+        #expect(model.summaryMeta == nil)
         #expect(model.phase == .debouncing || model.phase == .loading)
+
+        await gate.arrivals(1)
+        #expect(model.rows.map(\.title) == ["old"])
+        #expect(model.isShowingPreviousRows)
+        gate.open()
         await model.settled()
+
         #expect(model.phase == .loaded)
         #expect(model.rows.map(\.title) == ["PRD-2D6R"])
+        #expect(model.loadedQuery == "PRD-2D6R")
+        #expect(!model.isShowingPreviousRows)
+        #expect(model.summaryMeta != nil)
+    }
+
+    @Test func failedNewQueryClearsPreviousRowsAndStaleResponseCannotOverwriteNewerQuery() async {
+        let slowGate = Gate()
+        defer { slowGate.open() }
+        let model = EntityListSearchModel(
+            debounceNanoseconds: 1,
+            sleeper: { _ in },
+            loader: { query, _ in
+                if query == "broken" { throw TestFailure.failed }
+                if query == "slow" { await slowGate.hold() }
+                return Self.page(Self.row(query))
+            })
+
+        model.setQuery("old")
+        await model.settled()
+        #expect(model.rows.map(\.title) == ["old"])
+
+        // A failing new query clears the previous query's rows instead of keeping them as loaded.
+        model.setQuery("broken")
+        await model.settled()
+        #expect(model.phase == .failed("failed"))
+        #expect(model.rows.isEmpty)
+        #expect(model.loadedQuery == nil)
+        #expect(!model.isShowingPreviousRows)
+
+        // Superseding an in-flight slow query never lets the slow response overwrite the newer one.
+        model.setQuery("slow")
+        await slowGate.arrivals(1)
+        model.setQuery("fast")
+        await model.settled()
+        #expect(model.rows.map(\.title) == ["fast"])
+        #expect(model.loadedQuery == "fast")
+
+        slowGate.open()
+        await model.settled()
+        #expect(model.rows.map(\.title) == ["fast"])
+        #expect(model.loadedQuery == "fast")
+        #expect(!model.isShowingPreviousRows)
     }
 
     @Test func nextPageAppendsUniqueRowsAndKeepsPageOnFailure() async {

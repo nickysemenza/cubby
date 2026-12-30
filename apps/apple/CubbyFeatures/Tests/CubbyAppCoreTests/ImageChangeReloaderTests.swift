@@ -103,4 +103,26 @@ struct ImageChangeReloaderTests {
         #expect(judged.count == 2)
         #expect(judged.last == ImageChanges(status: [], pictures: ["IMG-B", "IMG-C"]))
     }
+
+    @Test("Remote household.changed entity invalidations bump only affected entity revisions")
+    func remoteEntityChangesBumpAffectedRevisions() {
+        let model = AppModel.preview(signedIn: true)
+        let beforeProducts = model.entityRevision(of: [.product])
+        let beforeExpenses = model.entityRevision(of: [.expense])
+        let beforeMutation = model.entityMutationRevision
+
+        model.recordRemoteEntityChanges(HouseholdEntityChanges(entities: [:]))
+        #expect(model.entityMutationRevision == beforeMutation)
+
+        model.recordRemoteEntityChanges(
+            HouseholdEntityChanges(entities: [.product: ["PRD-1"]]))
+        #expect(model.entityRevision(of: [.product]) == beforeProducts + 1)
+        #expect(model.entityRevision(of: [.expense]) == beforeExpenses)
+        #expect(model.entityMutationRevision == beforeMutation + 1)
+
+        model.recordRemoteEntityChanges(.unknown)
+        #expect(model.entityRevision(of: [.product]) == beforeProducts + 2)
+        #expect(model.entityRevision(of: [.expense]) == beforeExpenses + 1)
+        #expect(model.entityMutationRevision == beforeMutation + 2)
+    }
 }

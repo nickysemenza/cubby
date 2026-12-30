@@ -11,7 +11,6 @@ export const auditLogContract = defineContract(
   {
     // Audit activity reads live and bypasses the freshness RPC before PostgreSQL.
     since: query({
-      readPolicy: "strong",
       input: activitySinceInput,
       output: activitySince,
       description:

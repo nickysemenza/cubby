@@ -10,11 +10,15 @@ import Foundation
 /// All stored state is immutable and itself `Sendable` (`AsyncStream` and its `Continuation`
 /// both are), so the type needs no isolation of its own.
 public final class SearchDebouncer: Sendable {
+    /// Matches web's `LEXICAL_DEBOUNCE_MS = 120`: fast enough to feel instant without searching
+    /// every keystroke.
+    public static let defaultInterval: Duration = .milliseconds(120)
+
     private let stream: AsyncStream<String>
     private let continuation: AsyncStream<String>.Continuation
     private let interval: Duration
 
-    public init(interval: Duration = .milliseconds(250)) {
+    public init(interval: Duration = defaultInterval) {
         self.interval = interval
         (stream, continuation) = AsyncStream<String>.makeStream()
     }

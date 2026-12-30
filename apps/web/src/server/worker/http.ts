@@ -22,10 +22,7 @@ import {
   serverTimingHeader,
   withDatabaseRequestMetrics,
 } from "~/server/db/db-observability";
-import {
-  withMemberFreshness,
-  memberWriteCookie,
-} from "~/server/db/freshness/member-marker";
+import { withMemberFreshness } from "~/server/db/freshness/member-marker";
 import { withRequestDb } from "~/server/db/request-scope";
 import {
   reportServerError,
@@ -271,28 +268,17 @@ async function dispatchHttp(
   return withRequestDb(
     {
       mcp: classifyHttpWorkload(url.pathname) === "mcp",
-      strong: env.HYPERDRIVE.connectionString,
-      boundedStale: env.HYPERDRIVE_CACHED.connectionString,
-      strongStatementTimeoutMs:
+      connectionString: env.HYPERDRIVE.connectionString,
+      statementTimeoutMs:
         testDurationOverrideMs(env.CUBBY_TEST_STRONG_STATEMENT_TIMEOUT_MS) ??
         (Number(env.HYPERDRIVE_STRONG_STATEMENT_TIMEOUT_MS) || undefined),
-      boundedStaleStatementTimeoutMs: Number(
-        env.HYPERDRIVE_CACHED_STATEMENT_TIMEOUT_MS,
-      ),
       poolIdleTimeoutMs: testDurationOverrideMs(
         env.CUBBY_TEST_POOL_IDLE_TIMEOUT_MS,
       ),
     },
     () =>
       withMemberFreshness(() =>
-        withRequestMemo(async () => {
-          const response = await invokeApplication(request, url);
-          const cookie = await memberWriteCookie();
-          if (!cookie || response.status === 101) return response;
-          const marked = new Response(response.body, response);
-          marked.headers.append("set-cookie", cookie);
-          return marked;
-        }),
+        withRequestMemo(() => invokeApplication(request, url)),
       ),
   );
 }

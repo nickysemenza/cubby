@@ -40,12 +40,17 @@ const searchDefaults = {
 export const Route = createFileRoute("/_authenticated/recipes/$shortcode")({
   validateSearch: searchSchema,
   search: { middlewares: [stripSearchParams(searchDefaults)] },
-  loader: async ({ params, context, location }) => {
+  loader: async ({ params, context, location, abortController }) => {
     await Promise.all([
       ensureDetailRecord(
         context.queryClient,
         entityDetailFor("recipe").queryOptions(params.shortcode),
-        { entity: "recipe", shortcode: params.shortcode, href: location.href },
+        {
+          entity: "recipe",
+          shortcode: params.shortcode,
+          href: location.href,
+          signal: abortController.signal,
+        },
       ),
       ensureEntityMetadata(context.queryClient, "recipe"),
     ]);

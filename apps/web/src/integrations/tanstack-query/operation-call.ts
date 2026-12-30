@@ -18,11 +18,7 @@ import {
   type OperationWireValue,
   operationWireValueSchema,
 } from "~/lib/operation-result";
-import {
-  acceptMemberWriteCookie,
-  beginMemberWrite,
-  STRONG_READ_HEADER,
-} from "~/lib/read-consistency";
+import { invalidateShellBadgeSnapshots } from "~/lib/shell-badge-snapshot";
 
 import {
   dispatchBrowserOperation,
@@ -51,7 +47,6 @@ export function unwrapOperationResult<T>(
   createError: (error: PublicOperationError) => Error = (error) =>
     new OperationError(error),
 ): T {
-  acceptMemberWriteCookie(result.readMarker);
   if (!result.ok) throw createError(result.error);
   if (result.data === undefined) {
     throw createError({
@@ -66,8 +61,8 @@ export function unwrapOperationResult<T>(
 type ObservedOutcome = Parameters<typeof finishObservedOperation>[1];
 
 /**
- * Fence this member's reads around a household mutation or workflow stream,
- * including failures and abandoned calls that may already have committed.
+ * Observe an operation call and clear cached shell badge snapshots when a
+ * mutation or workflow stream starts or ends abnormally.
  */
 export function beginOperationCall(options: {
   operation: OperationId;
@@ -79,12 +74,12 @@ export function beginOperationCall(options: {
   const definition = operationDefinition(options.operation);
   const writes = definition.kind !== "query";
   const observed = beginObservedOperation({ ...options, transport: "start" });
-  if (writes) beginMemberWrite();
+  if (writes) invalidateShellBadgeSnapshots();
   return {
     headers: new Headers(operationHeaders(observed)),
     finish(outcome: ObservedOutcome, abandoned = false) {
       if (writes && (abandoned || outcome.error !== undefined))
-        beginMemberWrite();
+        invalidateShellBadgeSnapshots();
       finishObservedOperation(observed, outcome);
     },
   };
@@ -240,7 +235,8 @@ export type OperationCallOptions = {
   batch?: boolean;
   signal?: AbortSignal;
   speculative?: boolean;
-  consistency?: "strong";
+  /** Skip document `<head>` early-read reuse (e.g. for an invalidated refetch). */
+  skipEarlyRead?: boolean;
   /** Explicit Idempotency-Key header override for a mutating operation. */
   idempotencyKey?: string;
   /**
@@ -368,8 +364,6 @@ export function operationCall<Input, Output>(config: {
           speculative: options?.speculative,
           input: data,
           call: async (headers) => {
-            if (options?.consistency === "strong")
-              headers.set(STRONG_READ_HEADER, "strong");
             const effectiveKind =
               config.kind ?? registeredOperationKind(config.operation);
             const isMutation = effectiveKind === "mutation";
@@ -435,6 +429,7 @@ export function operationCall<Input, Output>(config: {
                     signal: options?.signal,
                     headers: new Headers(headers),
                     ...(options?.batch === false ? { batch: false } : {}),
+                    ...(options?.skipEarlyRead ? { skipEarlyRead: true } : {}),
                   });
               return unwrapOperationResult(
                 config.operation,

@@ -594,7 +594,7 @@ async function runQueueInvocation(
                     if (partitioned.r2Events.length > 0) {
                       const { handleR2EventNotifications } =
                         await import("~/domains/image/server/service/r2-event-handler");
-                      const wrote = await handleR2EventNotifications(
+                      await handleR2EventNotifications(
                         db,
                         partitioned.r2Events,
                         {
@@ -605,22 +605,11 @@ async function runQueueInvocation(
                           },
                         },
                       );
-                      if (wrote) {
-                        const { recordDatabaseWrite } =
-                          await import("~/server/db/freshness/client");
-                        await recordDatabaseWrite("kernel");
-                      }
                     }
 
                     if (dbV4Jobs.length > 0) {
-                      const [
-                        { executeBackgroundJobV4 },
-                        { recordDatabaseWrite },
-                      ] = await Promise.all([
-                        import("~/server/workflows/background-tasks/dispatch-v4"),
-                        import("~/server/db/freshness/client"),
-                      ]);
-                      let anySucceeded = false;
+                      const { executeBackgroundJobV4 } =
+                        await import("~/server/workflows/background-tasks/dispatch-v4");
                       for (const entry of dbV4Jobs) {
                         await withLogContext(
                           {
@@ -657,7 +646,6 @@ async function runQueueInvocation(
                                 return;
                               }
                               entry.message.ack();
-                              anySucceeded = true;
                             } catch (error) {
                               const unreported = unreportedReason(error);
                               const exhausted =
@@ -705,9 +693,6 @@ async function runQueueInvocation(
                             }
                           },
                         );
-                      }
-                      if (anySucceeded) {
-                        await recordDatabaseWrite("kernel");
                       }
                     }
                   },

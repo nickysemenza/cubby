@@ -36,17 +36,25 @@ import {
   extractSeededDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import { readRecordField } from "~/entity/entity-references";
-import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
+import {
+  entityMetadata,
+  peekEntityMetadata,
+  useEntityMetadata,
+} from "~/entity/metadata";
 import { rowDisplayCover } from "~/entity/model/row-display-cover";
+import { DetailPagePending } from "~/entity/navigation/route-pending";
 import type { DetailHeroActions } from "~/entity/page/entity-page-header";
-import { Page } from "~/entity/page/page";
+import { Page, usePageDetailContext } from "~/entity/page/page";
 import { readPathValue } from "~/entity/read-path";
+import type { ProvisionalDetailRow } from "~/entity/routing/detail-loader";
 import { isHostedRecords } from "~/lib/native-workspace/records";
 import { IconTile } from "~/ui/domain/icon-tile";
 import { KindTag, OptionGlyph } from "~/ui/domain/option-glyph";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { DetailSpecPlateLoading } from "~/ui/primitives/loading-skeletons";
 import { domainForEntity } from "~/ui/surfaces/domain-wayfinding";
+import { Panel } from "~/ui/surfaces/panel";
 
 import { actionVerbs, type ActionVerbId } from "../actions/action-verbs";
 import { EntityActionButtons } from "../actions/entity-actions";
@@ -234,6 +242,89 @@ function DetailIdentityMark<E extends GenericDetailEntity>({
       emoji={emoji}
       size={compact ? 16 : 24}
     />
+  );
+}
+
+function ProvisionalWorkspaceBody({ label }: { label: string }) {
+  const identity = usePageDetailContext()?.identity;
+  return (
+    <div className="record-workspace" data-provisional-detail="true">
+      {identity ? <div className="record-title">{identity}</div> : null}
+      <Panel tone="record" className="record-card-flush">
+        <DetailSpecPlateLoading label={label} showHeading={false} />
+      </Panel>
+    </div>
+  );
+}
+
+/**
+ * Provisional hero rendered during client-side navigation while authoritative
+ * `entity.detail` resolves in parallel with Wave 2 sidecars. Strictly omits
+ * all edit, action, and mutation controls until the authoritative record lands.
+ */
+export function ProvisionalEntityDetail<E extends GenericDetailEntity>({
+  entity,
+  provisional,
+  shortcode,
+}: {
+  entity: E;
+  provisional: ProvisionalDetailRow;
+  shortcode: string;
+}) {
+  const queryClient = useQueryClient();
+  const metadata = peekEntityMetadata(queryClient, entity);
+  const nativeWorkspace = useSearch({
+    from: "__root__",
+    select: (search) => search.nativeWorkspace,
+  });
+  if (!metadata) return <DetailPagePending />;
+  const { titleField } = metadata.summary;
+  const title =
+    readRecordField(provisional, titleField, z.string().catch("")) || shortcode;
+  const emoji = recordEmojiOf(entity, provisional);
+  const heroDisplayImage = emoji
+    ? undefined
+    : (rowDisplayCover(provisional).image ?? undefined);
+  // SAFETY: `headerStatus`, `detailWayfinding`, and `DetailIdentityMark` only
+  // read declared fields through null-safe helpers, returning `null`/`undefined`
+  // when a selected list projection omits them.
+  const partialRecord = provisional as DetailRecordOf<E>;
+  const status = headerStatus(queryClient, entity, partialRecord);
+  return (
+    <Page
+      variant="detail"
+      workspace
+      entity={entity}
+      wayfinding={
+        nativeWorkspace ? false : detailWayfinding(entity, partialRecord)
+      }
+      title={
+        <span className="flex min-w-0 items-center gap-2">
+          {(!heroDisplayImage || emoji) && (
+            <DetailIdentityMark
+              entity={entity}
+              record={partialRecord}
+              id={shortcode}
+              title={title}
+              emoji={emoji}
+            />
+          )}
+          <span
+            className={
+              entity === "product" ? "line-clamp-2 min-w-0" : "min-w-0"
+            }
+            title={title}
+          >
+            {title}
+          </span>
+        </span>
+      }
+      heroDisplayImage={heroDisplayImage}
+      heroNo={shortcode}
+      status={status}
+    >
+      <ProvisionalWorkspaceBody label={`Loading ${title} details…`} />
+    </Page>
   );
 }
 

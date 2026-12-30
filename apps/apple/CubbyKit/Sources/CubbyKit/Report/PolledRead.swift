@@ -139,8 +139,8 @@ final class PolledRead {
     }
 
     /// Retains until the calling task is cancelled, then releases.
-    func hold() async {
-        retain()
+    func hold(skipInitialRefresh: Bool = false) async {
+        retain(skipInitialRefresh: skipInitialRefresh)
         defer { release() }
         let (cancelled, continuation) = AsyncStream<Never>.makeStream()
         for await _ in cancelled {}

@@ -61,7 +61,6 @@ export const inventoryContract = defineContract(
       exposure: "view",
       input: wardrobe.wardrobeFitsInput,
       output: wardrobe.wardrobeFitsOut,
-      readPolicy: "strong",
       cache: { tags: [["inventory"], ["product"], ["ledgerParty"]] },
     }),
     setProductFit: mutation({
@@ -77,7 +76,6 @@ export const inventoryContract = defineContract(
       exposure: "view",
       input: wardrobe.wardrobeFitComparisonInput,
       output: wardrobe.wardrobeFitComparisonOut,
-      readPolicy: "strong",
       cache: { tags: [["inventory"], ["product"], ["ledgerParty"]] },
     }),
     logProductUse: mutation({
@@ -101,7 +99,6 @@ export const inventoryContract = defineContract(
       exposure: "view",
       input: wardrobe.wardrobeLooksInput,
       output: wardrobe.wardrobeLooksOut,
-      readPolicy: "strong",
       cache: { tags: [["inventory"], ["product"], ["ledgerParty"]] },
     }),
     saveWardrobeLook: mutation({
@@ -125,7 +122,6 @@ export const inventoryContract = defineContract(
       exposure: "view",
       input: wardrobe.wardrobeInsightsInput,
       output: wardrobe.wardrobeInsightsOut,
-      readPolicy: "strong",
       cache: { tags: [["inventory"], ["product"], ["ledgerParty"]] },
     }),
     wardrobeStylePreview: query({
@@ -133,7 +129,6 @@ export const inventoryContract = defineContract(
       exposure: "view",
       input: wardrobe.wardrobeStylePreviewInput,
       output: wardrobe.wardrobeStylePreviewOut,
-      readPolicy: "strong",
     }),
     styleWardrobe: mutation({
       note: "The member previews and consents to the exact styling request.",
@@ -147,7 +142,6 @@ export const inventoryContract = defineContract(
     inventoryShelf: query({
       native: { method: "inventoryShelf" },
       exposure: "view",
-      readPolicy: "strong",
       input: inventoryShelfInput,
       output: inventoryShelfOut,
       cache: {
@@ -191,7 +185,6 @@ export const inventoryContract = defineContract(
     }),
     receivingContext: query({
       native: { method: "inventoryReceivingContext" },
-      readPolicy: "strong",
       description:
         "Read the purchase and inventory context for a proposed receipt, including existing matching stock. This is a preview; use receive_expense only for items the member confirms arrived.",
       input: inventoryReceivingContextInput,

@@ -23,17 +23,11 @@ import {
 const database = createDatabase(() => {
   throw new Error("The operation unit test must not resolve a database");
 });
-const context = {
-  ...requireActor(
-    createTestRequestContext(database, {
-      auth: { userId: testUserId("operation-user") },
-    }),
-  ),
-  readConsistency: {
-    consistency: "bounded-stale" as const,
-    reason: "cached-policy" as const,
-  },
-};
+const context = requireActor(
+  createTestRequestContext(database, {
+    auth: { userId: testUserId("operation-user") },
+  }),
+);
 
 const setAttribute = vi.fn<AppSpan["setAttribute"]>();
 const setAttributes = vi.fn<AppSpan["setAttributes"]>();
@@ -46,13 +40,11 @@ const span: AppSpan = {
 };
 const markCalendarDirty =
   vi.fn<OperationExecutorRuntime["markCalendarDirty"]>();
-const recordDatabaseWrite = vi.fn(async () => undefined);
 const observedOperations: string[] = [];
 const inspections: ObservedResult[] = [];
 const sleep = vi.fn(async () => undefined);
 const runtime: OperationExecutorRuntime = {
   markCalendarDirty,
-  recordDatabaseWrite,
   sleep,
   observe: async (definition, observation, run) => {
     observedOperations.push(definition.id);
@@ -163,7 +155,7 @@ describe("executeOperation", () => {
     expect(run).toHaveBeenCalledOnce();
   });
 
-  it("records freshness when a mutation handler fails after partial work", async () => {
+  it("normalizes an error when a mutation handler fails after partial work", async () => {
     await expect(
       executeOperation({
         operation: "entity.mutate",
@@ -177,12 +169,9 @@ describe("executeOperation", () => {
         },
       }),
     ).resolves.toMatchObject({ ok: false });
-
-    expect(recordDatabaseWrite).toHaveBeenCalledOnce();
-    expect(recordDatabaseWrite).toHaveBeenCalledWith("entity.mutate");
   });
 
-  it("records freshness when mutation output validation fails", async () => {
+  it("reports INVALID_OUTPUT when mutation output validation fails", async () => {
     await expect(
       executeOperation({
         operation: "entity.mutate",
@@ -198,8 +187,6 @@ describe("executeOperation", () => {
       ok: false,
       error: { reason: "INVALID_OUTPUT" },
     });
-
-    expect(recordDatabaseWrite).toHaveBeenCalledOnce();
   });
 
   it("refuses an invalid receipt key before starting a mutation", async () => {
@@ -219,7 +206,6 @@ describe("executeOperation", () => {
       }),
     ).resolves.toMatchObject({ ok: false, error: { reason: "INVALID_INPUT" } });
     expect(run).not.toHaveBeenCalled();
-    expect(recordDatabaseWrite).not.toHaveBeenCalled();
     expect(attempt.principal.responseHeaders.has("cubby-operation-id")).toBe(
       false,
     );
@@ -332,18 +318,13 @@ describe("executeOperation", () => {
       run,
     });
     expect(run).toHaveBeenCalledWith(
-      expect.objectContaining({
-        readConsistency: {
-          consistency: "strong",
-          reason: "authoritative-operation",
-        },
-      }),
+      expect.objectContaining({ db: database }),
       {},
       expect.any(AbortSignal),
     );
   });
 
-  it("keeps a default query strong when request context carries the fresh marker decision", async () => {
+  it("passes the principal's database handle directly to default queries", async () => {
     const run = vi.fn(async () => ({ ok: true }));
 
     await executeOperation({
@@ -352,18 +333,7 @@ describe("executeOperation", () => {
       input: {},
       inputSchema: z.object({}),
       outputSchema: z.object({ ok: z.boolean() }),
-      request: request(
-        undefined,
-        browserPrincipal({
-          context: {
-            ...context,
-            readConsistency: {
-              consistency: "strong",
-              reason: "fresh-after-write",
-            },
-          },
-        }),
-      ),
+      request: request(),
       run,
     });
 
@@ -628,7 +598,6 @@ describe("executeOperation", () => {
     });
 
     expect(run).toHaveBeenCalledOnce();
-    expect(recordDatabaseWrite).not.toHaveBeenCalled();
   });
 
   it("throws cancellation before and after execution", async () => {

@@ -4,7 +4,6 @@ import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { STRONG_READ_HEADER } from "~/lib/read-consistency";
 import { runWithExecutionCtx } from "~/server/cf-env";
 import {
   createDatabase,
@@ -26,6 +25,14 @@ const deviceId = parseEntityId(
 const deviceInstallId = parseEntityId(
   "deviceInstall",
   "00000000-0000-4000-8000-000000000022",
+);
+const suppressedInstallId = parseEntityId(
+  "deviceInstall",
+  "00000000-0000-4000-8000-000000000023",
+);
+const retryInstallId = parseEntityId(
+  "deviceInstall",
+  "00000000-0000-4000-8000-000000000024",
 );
 const dialect = new PgDialect();
 
@@ -106,8 +113,8 @@ describe("resolveRequestDevice read-path decoupling", () => {
     expect(isDeviceLastSeenStale(null, now.getTime())).toBe(true);
   });
 
-  it("resolves live device ids via a plain SELECT on readDb without touching strongDb when lastSeenAt is fresh", async () => {
-    const readDb = makeExecuteDb(async () => ({
+  it("resolves live device ids via a plain SELECT without scheduling an UPDATE when lastSeenAt is fresh", async () => {
+    const database = makeExecuteDb(async () => ({
       rows: [
         {
           deviceId,
@@ -116,17 +123,15 @@ describe("resolveRequestDevice read-path decoupling", () => {
         },
       ],
     }));
-    const strongDb = makeExecuteDb(async () => ({ rows: [] }));
     const waitUntil: Promise<unknown>[] = [];
 
     const resolved = await runWithExecutionCtx(
       { waitUntil: (task) => waitUntil.push(task) },
       () =>
         resolveRequestDevice(
-          strongDb.database,
+          database.database,
           new Headers({ "x-cubby-device": "INSTALL-ABC" }),
           {
-            readDb: readDb.database,
             bumpLastSeen: true,
             now,
           },
@@ -134,30 +139,33 @@ describe("resolveRequestDevice read-path decoupling", () => {
     );
 
     expect(resolved).toEqual({ deviceId, deviceInstallId });
-    expect(readDb.queries).toHaveLength(1);
-    expect(readDb.queries[0]).toContain("SELECT");
-    expect(readDb.queries[0]).not.toMatch(/\bUPDATE\b|\bWITH\b/iu);
-    expect(strongDb.execute).not.toHaveBeenCalled();
+    expect(database.queries).toHaveLength(1);
+    expect(database.queries[0]).toContain("SELECT");
+    expect(database.queries[0]).not.toMatch(/\bUPDATE\b|\bWITH\b/iu);
     expect(waitUntil).toHaveLength(0);
   });
 
-  it("returns device ids synchronously and schedules a throttled afterResponse UPDATE on strongDb when stale", async () => {
-    const readDb = makeExecuteDb(async () => ({
-      rows: [
-        {
-          deviceId,
-          deviceInstallId,
-          lastSeenAt: "2026-05-01 11:50:00.000",
-        },
-      ],
-    }));
+  it("returns device ids synchronously and schedules a throttled afterResponse UPDATE when stale", async () => {
     let releaseUpdate!: () => void;
+    let updateSettled = false;
     const updateStarted = new Promise<void>((resolve) => {
       releaseUpdate = resolve;
     });
-    const strongDb = makeExecuteDb(async () => {
-      await updateStarted;
-      return { rows: [] };
+    const database = makeExecuteDb(async (sqlText) => {
+      if (sqlText.includes("UPDATE")) {
+        await updateStarted;
+        updateSettled = true;
+        return { rows: [] };
+      }
+      return {
+        rows: [
+          {
+            deviceId,
+            deviceInstallId,
+            lastSeenAt: "2026-05-01 11:50:00.000",
+          },
+        ],
+      };
     });
     const waitUntil: Promise<unknown>[] = [];
 
@@ -165,39 +173,152 @@ describe("resolveRequestDevice read-path decoupling", () => {
       { waitUntil: (task) => waitUntil.push(task) },
       () =>
         resolveRequestDevice(
-          strongDb.database,
+          database.database,
           new Headers({ "x-cubby-device": "install-stale" }),
           {
-            readDb: readDb.database,
             bumpLastSeen: true,
             now,
           },
         ),
     );
 
-    // Resolved immediately before the deferred strongDb write settles.
+    // Resolved immediately before the deferred write settles.
     expect(resolved).toEqual({ deviceId, deviceInstallId });
-    expect(readDb.queries).toHaveLength(1);
-    expect(readDb.queries[0]).not.toMatch(/\bUPDATE\b|\bWITH\b/iu);
+    expect(updateSettled).toBe(false);
+    expect(database.queries[0]).toContain("SELECT");
+    expect(database.queries[0]).not.toMatch(/\bUPDATE\b|\bWITH\b/iu);
     expect(waitUntil).toHaveLength(1);
 
     releaseUpdate();
     await Promise.all(waitUntil);
+    expect(updateSettled).toBe(true);
 
-    expect(strongDb.queries).toHaveLength(1);
-    expect(strongDb.queries[0]).toContain('UPDATE "DeviceInstall"');
-    expect(strongDb.queries[0]).toContain('di."lastSeenAt" <=');
-    const [query] = strongDb.execute.mock.calls;
-    if (!query) throw new Error("Expected a device touch");
-    expect(dialect.sqlToQuery(query[0]).params).toEqual([
+    expect(database.queries).toHaveLength(2);
+    expect(database.queries[1]).toContain('UPDATE "DeviceInstall"');
+    expect(database.queries[1]).toContain('di."lastSeenAt" <=');
+    const updateCall = database.execute.mock.calls[1];
+    if (!updateCall) throw new Error("Expected a device touch");
+    expect(dialect.sqlToQuery(updateCall[0]).params).toEqual([
       deviceInstallId,
       300_000,
     ]);
   });
 
-  it("falls back to strongDb on a bounded-stale miss and skips bumping when bumpLastSeen is false", async () => {
-    const readDb = makeExecuteDb(async () => ({ rows: [] }));
-    const strongDb = makeExecuteDb(async () => ({
+  it("suppresses duplicate in-isolate lastSeenAt writes within the 5-minute window while keeping authoritative SELECT lookups", async () => {
+    const database = makeExecuteDb(async (sqlText) => {
+      if (sqlText.includes("UPDATE")) return { rows: [] };
+      return {
+        rows: [
+          {
+            deviceId,
+            deviceInstallId: suppressedInstallId,
+            lastSeenAt: "2026-05-01 11:50:00.000",
+          },
+        ],
+      };
+    });
+    const waitUntil: Promise<unknown>[] = [];
+
+    // Two rapid requests within 5 minutes both run the authoritative SELECT,
+    // but only the first schedules an afterResponse UPDATE.
+    await runWithExecutionCtx(
+      { waitUntil: (task) => waitUntil.push(task) },
+      async () => {
+        await resolveRequestDevice(
+          database.database,
+          new Headers({ "x-cubby-device": "install-burst" }),
+          { bumpLastSeen: true, now },
+        );
+        await resolveRequestDevice(
+          database.database,
+          new Headers({ "x-cubby-device": "install-burst" }),
+          {
+            bumpLastSeen: true,
+            now: new Date(now.getTime() + 60_000),
+          },
+        );
+      },
+    );
+    await Promise.all(waitUntil);
+
+    expect(
+      database.queries.filter((query) => query.includes("SELECT")),
+    ).toHaveLength(2);
+    expect(
+      database.queries.filter((query) => query.includes("UPDATE")),
+    ).toHaveLength(1);
+
+    // Once the 5-minute throttle window passes, the next request schedules again.
+    waitUntil.length = 0;
+    await runWithExecutionCtx(
+      { waitUntil: (task) => waitUntil.push(task) },
+      () =>
+        resolveRequestDevice(
+          database.database,
+          new Headers({ "x-cubby-device": "install-burst" }),
+          {
+            bumpLastSeen: true,
+            now: new Date(now.getTime() + 5 * 60_000),
+          },
+        ),
+    );
+    await Promise.all(waitUntil);
+    expect(
+      database.queries.filter((query) => query.includes("UPDATE")),
+    ).toHaveLength(2);
+  });
+
+  it("allows retry when a deferred lastSeenAt UPDATE fails", async () => {
+    let failUpdate = true;
+    const database = makeExecuteDb(async (sqlText) => {
+      if (sqlText.includes("UPDATE")) {
+        if (failUpdate) {
+          failUpdate = false;
+          throw new Error("transient write failure");
+        }
+        return { rows: [] };
+      }
+      return {
+        rows: [
+          {
+            deviceId,
+            deviceInstallId: retryInstallId,
+            lastSeenAt: null,
+          },
+        ],
+      };
+    });
+    const waitUntil: Promise<unknown>[] = [];
+
+    await runWithExecutionCtx(
+      { waitUntil: (task) => waitUntil.push(task) },
+      () =>
+        resolveRequestDevice(
+          database.database,
+          new Headers({ "x-cubby-device": "install-retry" }),
+          { bumpLastSeen: true, now },
+        ),
+    );
+    await Promise.all(waitUntil);
+
+    waitUntil.length = 0;
+    await runWithExecutionCtx(
+      { waitUntil: (task) => waitUntil.push(task) },
+      () =>
+        resolveRequestDevice(
+          database.database,
+          new Headers({ "x-cubby-device": "install-retry" }),
+          { bumpLastSeen: true, now: new Date(now.getTime() + 10_000) },
+        ),
+    );
+    await Promise.all(waitUntil);
+    expect(
+      database.queries.filter((query) => query.includes("UPDATE")),
+    ).toHaveLength(2);
+  });
+
+  it("skips bumping when bumpLastSeen is false", async () => {
+    const database = makeExecuteDb(async () => ({
       rows: [{ deviceId, deviceInstallId, lastSeenAt: null }],
     }));
     const waitUntil: Promise<unknown>[] = [];
@@ -206,10 +327,9 @@ describe("resolveRequestDevice read-path decoupling", () => {
       { waitUntil: (task) => waitUntil.push(task) },
       () =>
         resolveRequestDevice(
-          strongDb.database,
+          database.database,
           new Headers({ "x-cubby-device": "install-fresh-reg" }),
           {
-            readDb: readDb.database,
             bumpLastSeen: false,
             now,
           },
@@ -217,36 +337,9 @@ describe("resolveRequestDevice read-path decoupling", () => {
     );
 
     expect(resolved).toEqual({ deviceId, deviceInstallId });
-    expect(readDb.queries).toHaveLength(1);
-    expect(strongDb.queries).toHaveLength(1);
-    expect(strongDb.queries[0]).toContain("SELECT");
-    expect(strongDb.queries[0]).not.toMatch(/\bUPDATE\b|\bWITH\b/iu);
+    expect(database.queries).toHaveLength(1);
+    expect(database.queries[0]).toContain("SELECT");
+    expect(database.queries[0]).not.toMatch(/\bUPDATE\b|\bWITH\b/iu);
     expect(waitUntil).toHaveLength(0);
-  });
-
-  it("uses plain SELECT directly on strongDb when strong read header is set", async () => {
-    const strongDb = makeExecuteDb(async () => ({
-      rows: [
-        {
-          deviceId,
-          deviceInstallId,
-          lastSeenAt: "2026-05-01 11:59:00.000",
-        },
-      ],
-    }));
-
-    const resolved = await resolveRequestDevice(
-      strongDb.database,
-      new Headers({
-        "x-cubby-device": "install-strong",
-        [STRONG_READ_HEADER]: "strong",
-      }),
-      { bumpLastSeen: true, now },
-    );
-
-    expect(resolved).toEqual({ deviceId, deviceInstallId });
-    expect(strongDb.queries).toHaveLength(1);
-    expect(strongDb.queries[0]).toContain("SELECT");
-    expect(strongDb.queries[0]).not.toMatch(/\bUPDATE\b|\bWITH\b/iu);
   });
 });

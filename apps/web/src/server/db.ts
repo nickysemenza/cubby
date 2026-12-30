@@ -142,12 +142,7 @@ const runtimeResolver = new DatabaseRuntimeResolver({
   createRuntime: createPoolRuntime,
 });
 
-export const db = createDatabase(() => runtimeResolver.resolve("strong"));
-
-/** Explicitly approved briefly stale reads use the request's stale binding. */
-export const boundedStaleDb = createDatabase(() =>
-  runtimeResolver.resolve("bounded-stale"),
-);
+export const db = createDatabase(() => runtimeResolver.resolve());
 
 /**
  * Better Auth needs Drizzle's query-builder methods at configuration time.

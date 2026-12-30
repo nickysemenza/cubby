@@ -43,7 +43,6 @@ export const entityGraphContract = defineContract(
   {
     trace: query({
       exposure: "capability",
-      readPolicy: "strong",
       input: traceInput,
       output: recordTrace,
       description:
@@ -129,6 +128,5 @@ export const entityGraphContract = defineContract(
   {
     exposure: "view",
     mcpToolGroup: "entity_graph_read",
-    readPolicy: "financialEntity",
   },
 );

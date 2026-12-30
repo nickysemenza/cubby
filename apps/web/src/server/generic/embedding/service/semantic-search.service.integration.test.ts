@@ -530,7 +530,7 @@ describe("semantic search background tasks", () => {
       status: "unavailable",
       results: [],
       diagnostics: {
-        readPolicy: "cached",
+        readPolicy: "strong",
         candidateCount: 0,
         returnedCount: 0,
         stages: [],
@@ -625,7 +625,7 @@ describe("semantic search background tasks", () => {
       },
     });
     expect(out.diagnostics).toMatchObject({
-      readPolicy: "cached",
+      readPolicy: "strong",
       candidateCount: 2,
       returnedCount: 1,
       stages: [{ name: "aiSearch" }, { name: "resolveDocuments" }],

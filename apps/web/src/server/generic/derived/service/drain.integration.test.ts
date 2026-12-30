@@ -9,7 +9,10 @@ import { derivedWriteOpSchema } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { readCapturedWrites } from "~/server/generic/derived/repo/write-capture";
-import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
+import {
+  drainDerivedWrites,
+  FENCE_SWEEP_HANDOFF_MS,
+} from "~/server/generic/derived/service/drain";
 import {
   readDerivedRecomputeStatus,
   recoverStrandedSweeps,
@@ -234,5 +237,77 @@ describe("derived write drain", () => {
       ],
       health: "warning",
     });
+  });
+
+  it("escalates an aged fenced declaration to a by-ID sweep instead of retaining all contributing rows", async () => {
+    const aged = await project("aged fence target");
+    const bystander = await project("aged fence bystander");
+    await drainAll();
+    expect(await read(aged.id)).toEqual({ estimate: 100, stale: false });
+    expect(await read(bystander.id)).toEqual({ estimate: 100, stale: false });
+
+    const baseCompute = derivedComputes["project.rollups"];
+    if (typeof baseCompute !== "function")
+      throw new Error("Expected the project rollup compute");
+    const prepared = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+
+    await change(aged.id, 200);
+    await change(bystander.id, 250);
+    // Age captured rows past FENCE_SWEEP_HANDOFF_MS to simulate sustained write contention.
+    const agedSeconds = Math.ceil(FENCE_SWEEP_HANDOFF_MS / 1_000) + 5;
+    await unwrapDb(ctx.db).execute(
+      sql`UPDATE "DerivedDirtyTarget"
+        SET "dirtyAt" = now() - make_interval(secs => ${agedSeconds})
+        WHERE compute = 'table:Project'`,
+    );
+
+    const draining = drainDerivedWrites(ctx.db, {
+      ...derivedComputes,
+      "project.rollups": async (db, ids) => {
+        const result = await baseCompute(db, ids);
+        prepared.resolve();
+        await resume.promise;
+        return result;
+      },
+    });
+    let outcome: Awaited<ReturnType<typeof drainDerivedWrites>>;
+    try {
+      await Promise.race([
+        prepared.promise,
+        draining.then(() => {
+          throw new Error("Drain finished before project.rollups paused");
+        }),
+      ]);
+      // Concurrent write advances only `aged`, fencing `project.rollups`.
+      await change(aged.id, 300);
+    } finally {
+      resume.resolve();
+      outcome = await draining;
+    }
+
+    // Aged fenced declaration escalates to a by-ID sweep, retiring unchanged `bystander`
+    // while preserving the concurrently advanced `aged` row for the next drain.
+    expect(outcome.fenced).toEqual([]);
+    expect(outcome.broad).toContain("project.rollups");
+    expect(outcome.drained).toBe(2);
+    expect(outcome.more).toBe(true);
+    expect(
+      queue.messages.some(
+        (message) =>
+          "kind" in message &&
+          message.kind === "derived_target_sweep" &&
+          "target" in message &&
+          message.target === "project.rollups",
+      ),
+    ).toBe(true);
+    const remaining = await readCapturedWrites(ctx.db, 100);
+    expect(remaining.map((row) => row.entityId)).toEqual([aged.id]);
+
+    // Running queued sweeps and follow-up drain converges both records cleanly.
+    await drainAll();
+    expect(await read(aged.id)).toEqual({ estimate: 300, stale: false });
+    expect(await read(bystander.id)).toEqual({ estimate: 250, stale: false });
+    expect(await readCapturedWrites(ctx.db, 100)).toEqual([]);
   });
 });

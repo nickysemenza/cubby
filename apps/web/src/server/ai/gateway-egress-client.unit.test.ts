@@ -198,3 +198,29 @@ it("declares the egress object's capacity wait with its own reason and time", as
     value: { reason: "rate_limit", until: new Date(retryAt) },
   });
 });
+
+it("forwards interactive priority controls to the egress durable object", async () => {
+  let received: unknown;
+  const response = await coordinatedGatewayRequest(
+    {
+      fetch: async (wire) => {
+        received = await wire.json();
+        return new Response("synthetic result", {
+          headers: {
+            "x-cubby-egress-admit-ms": "1",
+            "x-cubby-egress-provider-ms": "12",
+            "x-cubby-egress-priority": "interactive",
+          },
+        });
+      },
+    },
+    "workers-ai",
+    syntheticRequest(),
+    { ...controls, priority: "interactive" },
+  );
+  expect(await response.text()).toBe("synthetic result");
+  expect(received).toMatchObject({
+    provider: "workers-ai",
+    controls: { priority: "interactive" },
+  });
+});

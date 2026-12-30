@@ -362,6 +362,11 @@ package struct EntityListView: View {
         }
         .entityRowActionHost(rowActions)
         .entitySelectionHost(selection, descriptor: descriptor)
+        .onChange(of: isShowingPreviousSearchRows) { _, replacing in
+            if replacing, !selection.selectedIDs.isEmpty {
+                selection.selectedIDs = []
+            }
+        }
         #if os(iOS)
             .environment(\.editMode, $editMode)
             .onChange(of: editMode.isEditing) { _, editing in
@@ -421,8 +426,9 @@ package struct EntityListView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     let all = Set(visibleListRows.map(\.id))
                     Button(selection.selectedIDs == all && !all.isEmpty ? "Deselect All" : "Select All") {
-                        selection.selectedIDs = selection.selectedIDs == all ? [] : all
+                        selection.toggleSelectAll(in: model)
                     }
+                    .disabled(isShowingPreviousSearchRows || all.isEmpty)
                     .accessibilityIdentifier("browse.\(key.rawValue).select-all")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -490,38 +496,28 @@ package struct EntityListView: View {
         }
     #endif
 
-    /// The rows the visible list presents: search results while searching, else the base rows.
+    private var isShowingPreviousSearchRows: Bool {
+        EntitySelectionController.isReplacingSearchRows(in: model)
+    }
+
+    /// The rows the visible list presents for selection, copy, context-menu, and bulk actions:
+    /// empty while retained previous search rows are dimming behind a newer query.
     /// Folded Product group header rows cannot be bulk selected; expanded member rows are included.
     private var visibleListRows: [EntityRow] {
         guard let model else { return [] }
-        if model.isSearching { return model.searchModel?.rows ?? [] }
-        if model.nests {
-            let nodes =
-                model.visibleSections.map { sections in
-                    sections.filter { !$0.isParentGroup && !model.isCollapsed($0) }.flatMap {
-                        model.treeNodes(roots: $0.rows, batches: model.rootBatches(in: $0))
-                    }
-                }
-                ?? model.treeNodes(roots: model.visibleRows, batches: model.rootBatches(in: nil))
-            var seen = Set<String>()
-            return nodes.compactMap { node in
-                guard case .record(let row) = node.content, seen.insert(row.id).inserted else { return nil }
-                return row
-            }
-        }
-        let hidden = model.collapsedRowIDs
-        let base = hidden.isEmpty ? model.rows : model.rows.filter { !hidden.contains($0.id) }
-        return model.selectableRows(in: base)
+        return EntitySelectionController.actionableRows(in: model)
     }
 
     private var selectedRows: [EntityRow] {
-        visibleListRows.filter { selection.selectedIDs.contains($0.id) }
+        selection.selectedRows(in: model)
     }
 
     /// Selection applies to the List and Table presentations; Cards and specialist views keep
-    /// their own interaction.
+    /// their own interaction. Disabled while retained previous search rows are replacing.
     private var supportsSelection: Bool {
-        guard let model, model.view == .table, key.nativeActions.contains(.list) else { return false }
+        guard let model, model.view == .table, key.nativeActions.contains(.list),
+            !isShowingPreviousSearchRows
+        else { return false }
         return !ActionPlacement.selectionBar(entity: descriptor, rows: []).isEmpty
     }
 
@@ -531,6 +527,7 @@ package struct EntityListView: View {
     }
 
     private func beginSelection(_ row: EntityRow) {
+        guard !isShowingPreviousSearchRows else { return }
         selection.begin(with: row.id)
         #if os(iOS)
             editMode = .active
@@ -549,11 +546,15 @@ package struct EntityListView: View {
     private var selectionBar: some View {
         #if os(iOS)
             if selection.isSelecting {
-                EntitySelectionBar(descriptor: descriptor, rows: selectedRows, controller: selection)
+                EntitySelectionBar(
+                    descriptor: descriptor, rows: selectedRows, controller: selection,
+                    isDisabled: isShowingPreviousSearchRows)
             }
         #else
-            if selection.selectedIDs.count > 1 {
-                EntitySelectionBar(descriptor: descriptor, rows: selectedRows, controller: selection)
+            if !isShowingPreviousSearchRows, selectedRows.count > 1 {
+                EntitySelectionBar(
+                    descriptor: descriptor, rows: selectedRows, controller: selection,
+                    isDisabled: false)
             }
         #endif
     }
@@ -1397,7 +1398,18 @@ package struct EntityListView: View {
                     }
                 }
             } else {
+                let isReplacing = search.isShowingPreviousRows
                 populatedList(model)
+                    .opacity(isReplacing ? 0.55 : 1)
+                    .allowsHitTesting(!isReplacing)
+                    .disabled(isReplacing)
+                    .animation(.easeOut(duration: 0.15), value: isReplacing)
+                    .overlay(alignment: .top) {
+                        if isReplacing {
+                            LoadingIndicator(label: "Searching \(descriptor.plural)")
+                                .padding(.top, CubbyTokens.Space.xs)
+                        }
+                    }
             }
         } else {
             ContentUnavailableView("Search unavailable", systemImage: CubbyIcon.search.systemName)
@@ -1464,9 +1476,14 @@ package struct EntityListView: View {
         #if os(macOS)
             usesBrowseSelection
                 ? Binding(
-                    get: { appModel.navigator.selectedRecords[.browse] },
+                    get: {
+                        guard !isShowingPreviousSearchRows else { return nil }
+                        return appModel.navigator.selectedRecords[.browse]
+                    },
                     set: { record in
+                        guard !isShowingPreviousSearchRows else { return }
                         if let record {
+                            guard visibleListRows.contains(where: { $0.id == record.id }) else { return }
                             open(record)
                         } else {
                             appModel.navigator.selectRecord(nil, in: .browse)
@@ -1529,13 +1546,16 @@ package struct EntityListView: View {
         private var tableSelection: Binding<Set<String>> {
             Binding(
                 get: {
-                    selection.selectedIDs.count > 1
+                    guard !isShowingPreviousSearchRows else { return [] }
+                    let allowed = Set(visibleListRows.map(\.id))
+                    let current =
+                        selection.selectedIDs.count > 1
                         ? selection.selectedIDs : Set([singleTableSelection].compactMap { $0 })
+                    return current.intersection(allowed)
                 },
                 set: { ids in
-                    // Batch, branch status, and folded Product group header/status lines are not records.
-                    let ids = ids.filter { EntityTreeNode.isRecordID($0) && FoldedGroupRowID.isRecordID($0) }
-                    selection.selectedIDs = ids
+                    guard !isShowingPreviousSearchRows else { return }
+                    let ids = selection.applySelection(ids, in: model)
                     guard ids.count <= 1 else { return }
                     let id = ids.first
                     if usesBrowseSelection {
@@ -1567,11 +1587,19 @@ package struct EntityListView: View {
         }
     #endif
 
+    #if os(iOS)
+        private var listSelection: Binding<Set<String>> {
+            Binding(
+                get: { isShowingPreviousSearchRows ? [] : selection.selectedIDs },
+                set: { ids in _ = selection.applySelection(ids, in: model) })
+        }
+    #endif
+
     @ViewBuilder
     private func rowList(_ model: GenericEntityListModel) -> some View {
         #if os(iOS)
             // Multi-selection: Select from Controls or a row's menu, or a two-finger swipe.
-            List(selection: $selection.selectedIDs) { rows(model) }
+            List(selection: listSelection) { rows(model) }
                 .recordListStyle()
         #else
             macRowList(model)
@@ -1911,6 +1939,7 @@ package struct EntityListView: View {
                                     accessibilityIdentifier:
                                         "browse.\(key.rawValue).command.\(command.id).\(row.id)"
                                 ) {
+                                    guard !isShowingPreviousSearchRows else { return }
                                     rowActions.run(
                                         command, key: key, row: row, appModel: cellAppModel, openURL: openURL,
                                         select: { _ in })
@@ -2011,23 +2040,26 @@ package struct EntityListView: View {
                 .copyable(copyItems(tableSelection.wrappedValue, in: selectableTableRows))
                 .contextMenu(forSelectionType: String.self) { records in
                     let rows = selectableTableRows.filter { records.contains($0.id) }
-                    if rows.count == 1, let row = rows.first {
+                    if !isShowingPreviousSearchRows, rows.count == 1, let row = rows.first {
                         EntityRowContextMenu(
                             placement: ActionPlacement(entity: descriptor, row: row), key: key, row: row,
                             runner: rowActions)
-                    } else if rows.count > 1 {
+                    } else if !isShowingPreviousSearchRows, rows.count > 1 {
                         ForEach(ActionPlacement.selectionBar(entity: descriptor, rows: rows)) { action in
                             Button(action.label, systemImage: action.symbol.systemName) {
-                                selection.selectedIDs = records
-                                selection.run(action, descriptor: descriptor, rows: rows, appModel: appModel)
+                                guard !isShowingPreviousSearchRows else { return }
+                                _ = selection.applySelection(records, in: model)
+                                selection.run(action, descriptor: descriptor, in: model, appModel: appModel)
                             }
                             .disabled(!action.enabled)
                         }
                     }
                 } primaryAction: { records in
-                    guard let id = records.first,
+                    guard !isShowingPreviousSearchRows,
+                        let id = records.first,
                         EntityTreeNode.isRecordID(id),
-                        FoldedGroupRowID.isRecordID(id)
+                        FoldedGroupRowID.isRecordID(id),
+                        selectableTableRows.contains(where: { $0.id == id })
                     else { return }
                     // Double-click and Return land here, and only while the table has focus; the
                     // inspector's Open Dossier button takes no Return shortcut so it never steals
@@ -2668,6 +2700,7 @@ package struct EntityListView: View {
                     accessibilityHidden: true,
                     accessibilityIdentifier: "browse.\(key.rawValue).command.\(command.id).\(row.id)"
                 ) {
+                    guard !isShowingPreviousSearchRows else { return }
                     rowActions.run(
                         command, key: key, row: row, appModel: appModel, openURL: openURL, select: { _ in })
                 }
@@ -2697,8 +2730,9 @@ package struct EntityListView: View {
             }
             .accessibilityHint(command.map(RowCommandGlyph.hint) ?? "")
             .accessibilityActions {
-                if let command, command.enabled {
+                if !isShowingPreviousSearchRows, let command, command.enabled {
                     Button(command.label) {
+                        guard !isShowingPreviousSearchRows else { return }
                         rowActions.run(
                             command, key: key, row: row, appModel: appModel, openURL: openURL,
                             select: { _ in })

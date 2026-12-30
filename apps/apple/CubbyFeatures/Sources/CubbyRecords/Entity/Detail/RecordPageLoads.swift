@@ -7,6 +7,7 @@ import CubbyRecordUI
 import CubbyRecordWorkflows
 import Foundation
 import Observation
+import Synchronization
 
 /// One read's last answer and its latest error. A failed refresh keeps the answer.
 struct RecordPageRead<Value> {
@@ -64,6 +65,63 @@ final class RecordPageLoadStore {
     /// The store the page's report slots share with its figures. Nil on a Run.
     let reportBatches: ReportBatchStore?
     private let slotPlan: ReportSlotPlan
+    /// Tracks one in-flight shared initial secondary load so cancelling one caller never kills the
+    /// work while another caller is still awaiting it, and cancelling an older load never races
+    /// with or cancels a newer load.
+    nonisolated private final class SharedInitialLoad: Sendable {
+        let id: UUID
+        let key: [String]
+        let task: Task<Void, Never>
+        private let state = Mutex<(waiters: Set<UUID>, cancelled: Bool)>(([], false))
+
+        init(id: UUID, key: [String], task: Task<Void, Never>) {
+            self.id = id
+            self.key = key
+            self.task = task
+        }
+
+        /// Registers one caller and returns its waiter token, or `nil` if already cancelled.
+        func join() -> UUID? {
+            state.withLock { s in
+                guard !s.cancelled else { return nil }
+                let token = UUID()
+                s.waiters.insert(token)
+                return token
+            }
+        }
+
+        /// Unregisters `token` (idempotent). When cancelled and no waiters remain, cancels `task`
+        /// synchronously without hopping to `@MainActor`.
+        func leave(_ token: UUID, cancelled: Bool) {
+            let shouldCancel = state.withLock { s -> Bool in
+                guard s.waiters.remove(token) != nil else { return false }
+                if cancelled, s.waiters.isEmpty {
+                    s.cancelled = true
+                    return true
+                }
+                return false
+            }
+            if shouldCancel {
+                task.cancel()
+            }
+        }
+
+        func cancelAll() {
+            state.withLock { s in
+                s.cancelled = true
+                s.waiters.removeAll()
+            }
+            task.cancel()
+        }
+
+        var isCancelled: Bool {
+            state.withLock { $0.cancelled }
+        }
+    }
+
+    @ObservationIgnored private var completedInitialLoadKey: [String]?
+    @ObservationIgnored private var inFlightInitialLoad: SharedInitialLoad?
+    @ObservationIgnored private var loadEpoch = 0
 
     private static let bookkeepingFields: Set<String> = ["createdAt", "updatedAt"]
     /// Custom sections that read their first output themselves and report it back.
@@ -201,6 +259,39 @@ final class RecordPageLoadStore {
         await list.loadInitial()
     }
 
+    /// Preloads all row-independent page reads concurrently with `entity.detail`:
+    /// secondary sections/counts/charts/timeline/activity, the eager report batch, and the
+    /// closed-evidence report batch. Deferred (`loadOnOpen`) sections stay untouched.
+    func preload(
+        client: CubbyClient,
+        relationSections: [RelationSectionModel],
+        currentMutationRevision: (@MainActor () -> Int)? = nil
+    ) async {
+        attach(client: client, currentMutationRevision: currentMutationRevision)
+        await withDiscardingTaskGroup { group in
+            group.addTask {
+                await self.loadSecondary(
+                    client: client,
+                    relationSections: relationSections,
+                    replacing: true)
+            }
+            if let reportBatch {
+                group.addTask {
+                    await reportBatch.loadOnce()
+                }
+            }
+            if let closedEvidenceBatch {
+                group.addTask {
+                    await closedEvidenceBatch.loadOnce()
+                }
+            }
+        }
+    }
+
+    private func secondaryLoadKey(relationSections: [RelationSectionModel]) -> [String] {
+        [recordID] + relationSections.map { "\($0.recordID):\($0.id)" }
+    }
+
     /// Loads everything the page declares. `replacing` is the first load (or returning to the
     /// screen), when the page's report read is started by whoever holds `reportBatch` and already
     /// loaded activity pages are preserved; a refresh reads everything again.
@@ -211,6 +302,132 @@ final class RecordPageLoadStore {
         reportMutationRevision: Int? = nil
     ) async {
         attach(client: client)
+        if replacing {
+            guard !Task.isCancelled else { return }
+            let key = secondaryLoadKey(relationSections: relationSections)
+            if completedInitialLoadKey == key {
+                return
+            }
+            while !Task.isCancelled {
+                if completedInitialLoadKey == key {
+                    return
+                }
+                let shared: SharedInitialLoad
+                let token: UUID
+                let epoch: Int
+                if let active = inFlightInitialLoad, active.key == key, let joined = active.join() {
+                    shared = active
+                    token = joined
+                    epoch = loadEpoch
+                } else {
+                    if let previous = inFlightInitialLoad {
+                        previous.cancelAll()
+                        inFlightInitialLoad = nil
+                        if previous.key != key {
+                            loadEpoch += 1
+                        }
+                    }
+                    let currentEpoch = loadEpoch
+                    let loadID = UUID()
+                    let task = Task { [weak self] in
+                        guard let self else { return }
+                        await self.runSecondaryLoad(
+                            client: client,
+                            relationSections: relationSections,
+                            replacing: true,
+                            reportMutationRevision: reportMutationRevision
+                        )
+                        guard self.inFlightInitialLoad?.id == loadID else { return }
+                        let wasCancelled = self.inFlightInitialLoad?.isCancelled ?? true
+                        self.inFlightInitialLoad = nil
+                        if !wasCancelled,
+                            self.secondaryInitialLoadSucceeded(relationSections: relationSections)
+                        {
+                            self.completedInitialLoadKey = key
+                        }
+                    }
+                    shared = SharedInitialLoad(id: loadID, key: key, task: task)
+                    inFlightInitialLoad = shared
+                    guard let joined = shared.join() else { continue }
+                    token = joined
+                    epoch = currentEpoch
+                }
+
+                await withTaskCancellationHandler {
+                    await shared.task.waitUnlessCancelled()
+                } onCancel: {
+                    shared.leave(token, cancelled: true)
+                }
+                shared.leave(token, cancelled: Task.isCancelled)
+
+                if Task.isCancelled { return }
+                if completedInitialLoadKey == key { return }
+                // Retry if the shared load was cancelled externally under the same epoch; a
+                // non-cancelled network failure returns so callers see the error and a later
+                // appearance or retry can re-enter cleanly.
+                if shared.isCancelled, epoch == loadEpoch {
+                    continue
+                }
+                return
+            }
+            return
+        }
+        inFlightInitialLoad?.cancelAll()
+        inFlightInitialLoad = nil
+        loadEpoch += 1
+        await runSecondaryLoad(
+            client: client,
+            relationSections: relationSections,
+            replacing: false,
+            reportMutationRevision: reportMutationRevision
+        )
+    }
+
+    private func secondaryInitialLoadSucceeded(relationSections: [RelationSectionModel]) -> Bool {
+        guard !Task.isCancelled else { return false }
+        for section in relationSections {
+            guard section.list.phase == .loaded, section.list.refreshError == nil,
+                section.connectionError == nil
+            else { return false }
+        }
+        let deferred = deferredRunRelations
+        for (relation, list) in runRelations where !deferred.contains(relation) {
+            guard list.phase == .loaded, list.refreshError == nil else { return false }
+        }
+        for relation in countedRelations {
+            guard let read = relationCounts[relation], read.value != nil, read.error == nil else {
+                return false
+            }
+        }
+        for viewKey in keys("chart:") {
+            guard let read = charts[viewKey], read.value != nil, read.error == nil else {
+                return false
+            }
+        }
+        for viewKey in keys("records:") {
+            guard let read = recordViews[viewKey], read.value != nil, read.error == nil else {
+                return false
+            }
+        }
+        if declaresBody({ if case .timeline = $0 { true } else { false } }),
+            descriptor.key.nativeActions.contains(.timeline)
+        {
+            guard timeline.value != nil, timeline.error == nil else { return false }
+        }
+        if declaresBody({ if case .activity = $0 { true } else { false } }),
+            !descriptor.presentation.activityRelations.isEmpty
+        {
+            guard activity.value != nil, activity.error == nil else { return false }
+        }
+        return true
+    }
+
+    private func runSecondaryLoad(
+        client: CubbyClient,
+        relationSections: [RelationSectionModel],
+        replacing: Bool,
+        reportMutationRevision: Int?
+    ) async {
         if !replacing {
             // Hidden while empty, such a section has no view to read it again: draw it so it can.
             customLoads = customLoads.filter { $0.value.state == .ready && $0.value.count != 0 }
@@ -233,19 +450,36 @@ final class RecordPageLoadStore {
                 group.addTask { await Self.read(list, again: !replacing) }
             }
             for relation in countedRelations {
+                if replacing, let existing = relationCounts[relation], existing.value != nil,
+                    existing.error == nil
+                {
+                    continue
+                }
                 group.addTask { await self.loadRelationCount(relation, client: client) }
             }
             for viewKey in keys("chart:") {
+                if replacing, let existing = charts[viewKey], existing.value != nil,
+                    existing.error == nil
+                {
+                    continue
+                }
                 group.addTask { await self.loadChart(viewKey: viewKey, client: client) }
             }
             for viewKey in keys("records:") {
+                if replacing, let existing = recordViews[viewKey], existing.value != nil,
+                    existing.error == nil
+                {
+                    continue
+                }
                 group.addTask { await self.loadRecordsView(viewKey: viewKey, client: client) }
             }
-            if declaresBody({ if case .timeline = $0 { true } else { false } }) {
+            if declaresBody({ if case .timeline = $0 { true } else { false } }),
+                !replacing || timeline.value == nil || timeline.error != nil
+            {
                 group.addTask { await self.loadTimeline(client: client) }
             }
             if declaresBody({ if case .activity = $0 { true } else { false } }),
-                !replacing || activity.value == nil
+                !replacing || activity.value == nil || activity.error != nil
             {
                 group.addTask { await self.loadActivity(client: client) }
             }

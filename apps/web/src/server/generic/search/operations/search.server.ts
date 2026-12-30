@@ -18,7 +18,6 @@ import { repairSearchIndex } from "~/server/generic/search/service/search-index-
 import { loadSearchProductFamily } from "~/server/generic/search/service/search-product-family.service";
 import { findSearchHits } from "~/server/generic/search/service/search.service";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { selectOperationContext } from "~/server/http/request-context";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import { implementSubscriptionDomain } from "~/server/operation-runtime/subscription-domain.server";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
@@ -44,14 +43,9 @@ export async function requestEmbeddingRefreshWorkflow(
 const GLOBAL_RELATED_SEARCH_TIMEOUT_MS = 6_000;
 
 /**
- * Product-family, similarity, and PDF search reads ride the
- * read-only cached handle (`HYPERDRIVE_CACHED`). Query-embedding operations
- * (`related`, `relatedGrouped`, `photos`, `debug`, `global`) declare
- * `readPolicy: "strong"` because `embedQuery` files durable `Ask`/`Answer` rows;
- * `global` routes its lexical arm through `selectOperationContext(..., "context")`
- * so browser reads outside the fresh-after-write window use `HYPERDRIVE_CACHED`
- * while MCP callers and fresh post-write reads stay strong, and bounds its
- * optional semantic arm so slow embeddings degrade gracefully.
+ * Search operations share the request's unified `HYPERDRIVE` session.
+ * `global` bounds its optional semantic arm so slow embeddings degrade
+ * gracefully without blocking lexical results.
  */
 export const searchHandlers = implementOperationDomain(searchContract, {
   productFamily: async (context, input) =>
@@ -86,10 +80,9 @@ export const searchHandlers = implementOperationDomain(searchContract, {
     requestEmbeddingRefreshWorkflow(context.db, input),
   global: async (context, input) => {
     const { includeRelated, ...query } = input;
-    const { db: lexicalDb } = await selectOperationContext(context, "context");
     if (!includeRelated)
       return {
-        results: await findSearchHits(lexicalDb, query),
+        results: await findSearchHits(context.db, query),
         related: [],
         relatedStatus: "not_requested" as const,
       };
@@ -98,7 +91,7 @@ export const searchHandlers = implementOperationDomain(searchContract, {
       AbortSignal.timeout(GLOBAL_RELATED_SEARCH_TIMEOUT_MS),
     ]);
     const [results, related] = await Promise.all([
-      findSearchHits(lexicalDb, query),
+      findSearchHits(context.db, query),
       findRelatedSearchHits(context.db, query, undefined, relatedSignal).catch(
         (error: unknown) => {
           if (context.signal.aborted) throw error;
