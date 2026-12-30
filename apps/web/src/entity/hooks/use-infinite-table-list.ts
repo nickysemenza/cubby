@@ -10,7 +10,6 @@ import type {
 import {
   type QueryKey,
   useInfiniteQuery,
-  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useMemo, useRef } from "react";
@@ -40,8 +39,6 @@ interface UseInfiniteTableListOptions<
   TPage extends ListQueryResponse<TData> = ListQueryResponse<TData>,
 > {
   queryOptions: ListQueryOptionsFn<TFilters, TData, TPage>;
-  /** The first page with only its fast columns, shown until the whole page loads. */
-  leadQueryOptions?: ListQueryOptionsFn<TFilters, TData, TPage>;
   buildFilters: (tableState: TableStateReturn) => TFilters;
   /** Shared table state, owned by the caller (one instance per page). */
   tableState: TableStateReturn;
@@ -70,12 +67,6 @@ export interface InfiniteScrollControls {
   isTransitioning: boolean;
 }
 
-/**
- * What `data` holds: this query's own rows, the same rows with only their lead
- * columns, or the rows of the query it replaces.
- */
-export type ListRowsPhase = "current" | "lead" | "previous";
-
 /** Extra declared filters and a page size for one scoped read (a batch command). */
 export type ScopedPlanNarrowing = {
   /** Declared filter ids and their values (`phase: ["active"]`). */
@@ -90,7 +81,8 @@ interface UseInfiniteTableListReturn<
   /** Full page responses retain source-owned metadata, even for empty pages. */
   pages: readonly TPage[] | undefined;
   data: TData[];
-  rowsPhase: ListRowsPhase;
+  /** `data` is still the replaced query's rows, shown while this one loads. */
+  isPreviousData: boolean;
   totalCount: number | undefined;
   unresolvedCount?: number;
   /** Server-computed full-filtered-set column sums (footer totals). */
@@ -164,7 +156,6 @@ function useInfiniteTableListPlan<
   TPage extends ListQueryResponse<TData>,
 >({
   queryOptions,
-  leadQueryOptions,
   buildFilters,
   tableState,
   groupBy,
@@ -258,11 +249,6 @@ function useInfiniteTableListPlan<
     [pageInputFor, queryOptions],
   );
 
-  const leadOptions = useMemo(
-    () => leadQueryOptions?.(pageInputFor(0)),
-    [leadQueryOptions, pageInputFor],
-  );
-
   const infiniteQueryKey = useMemo(() => {
     const finiteQueryKey = firstPageOptions.queryKey;
     if (isOperationQueryKey(finiteQueryKey)) {
@@ -286,7 +272,6 @@ function useInfiniteTableListPlan<
 
   return {
     firstPageOptions,
-    leadOptions,
     pageOptions,
     scopedPlan,
     memberPlanFor,
@@ -311,7 +296,6 @@ export function useInfiniteTableList<
   const queryClient = useQueryClient();
   const {
     firstPageOptions,
-    leadOptions,
     pageOptions,
     scopedPlan,
     memberPlanFor,
@@ -336,7 +320,7 @@ export function useInfiniteTableList<
   } = useInfiniteQuery({
     queryKey: infiniteQueryKey,
     // Typing in the search box keeps the old rows on screen instead of
-    // blanking the table on each query. They are marked `previous` below, so
+    // blanking the table on each query. They are marked as previous below, so
     // nothing counts, selects or acts on them.
     placeholderData: (previous, previousQuery) =>
       sameRowShape(previousQuery?.queryKey, infiniteQueryKey)
@@ -367,29 +351,11 @@ export function useInfiniteTableList<
   const infiniteData = isPlaceholderData ? undefined : shownData;
   const isLoading = isPending || isPlaceholderData;
 
-  // The same rows with fewer columns, which the page reads much faster. The
-  // whole page stays the owner of the list: it replaces these once it arrives.
-  const { data: leadPage } = useQuery({
-    queryKey: leadOptions?.queryKey ?? ["no-lead-read"],
-    meta: leadOptions?.meta,
-    queryFn: ({ signal }) => {
-      if (!leadOptions) throw new Error("This list has no lead read");
-      return leadOptions.execute(signal);
-    },
-    enabled: leadOptions !== undefined && isLoading,
-  });
-  const lead = isLoading ? leadPage : undefined;
-  const rowsPhase: ListRowsPhase = lead
-    ? "lead"
-    : isPlaceholderData
-      ? "previous"
-      : "current";
-
   // Flatten all pages into a single array, with a row-identity backstop for an
   // overlapping or refetched page.
   const flatData = useMemo(
-    () => flattenUniquePageItems(lead ? [lead] : shownData?.pages),
-    [lead, shownData],
+    () => flattenUniquePageItems(shownData?.pages),
+    [shownData],
   );
 
   // Page 0 asks for whole-set totals while later pages omit them; keep the
@@ -523,7 +489,7 @@ export function useInfiniteTableList<
   return {
     pages: infiniteData?.pages,
     data: flatData,
-    rowsPhase,
+    isPreviousData: isPlaceholderData,
     totalCount,
     // Rows and aggregates come from the same query scope. A new scope has no
     // totals until its first page arrives; a same-key refresh retains both.

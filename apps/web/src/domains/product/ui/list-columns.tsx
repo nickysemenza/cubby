@@ -657,29 +657,23 @@ function ProductListHydration({
   onKitIds: (ids: string[]) => void;
   children: ReactNode;
 }) {
-  // Lead rows leave the count out. What hangs off a row waits for the whole
-  // page, so that it never competes with the page's own columns.
-  const complete = useMemo(
-    () => data.filter(({ fields }) => "componentCount" in fields),
-    [data],
-  );
   const kitIdsKey = useMemo(
     () =>
       uniq(
-        complete
+        data
           .filter(
             (product) => (fieldValueOf(product.fields.componentCount) ?? 0) > 0,
           )
           .map((product) => product.id),
       ).join(","),
-    [complete],
+    [data],
   );
   const stableKitIds = useMemo(
     () => (kitIdsKey ? kitIdsKey.split(",") : []),
     [kitIdsKey],
   );
   useEffect(() => onKitIds(stableKitIds), [onKitIds, stableKitIds]);
-  const ids = useMemo(() => uniq(complete.map((row) => row.id)), [complete]);
+  const ids = useMemo(() => uniq(data.map((row) => row.id)), [data]);
   return (
     <PaidPriceSeries ids={ids} rows={data}>
       {children}

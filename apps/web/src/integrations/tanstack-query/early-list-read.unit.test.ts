@@ -8,13 +8,9 @@ import { STRONG_READ_HEADER } from "~/lib/read-consistency";
 import { claimEarlyRead, EARLY_LIST_READS } from "./early-list-read";
 import { overrideOperationDispatch } from "./operation-call";
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
+afterEach(() => vi.unstubAllGlobals());
 
-it("sends exactly the reads the Products loader sends", async () => {
-  vi.stubEnv("SSR", false);
+it("sends exactly the read the Products loader sends", async () => {
   const sent: string[] = [];
   const restore = overrideOperationDispatch(async (operation, input) => {
     sent.push(JSON.stringify({ operation, input }));
@@ -32,15 +28,13 @@ it("sends exactly the reads the Products loader sends", async () => {
       deps: {},
       abortController: new AbortController(),
     });
-    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    await vi.waitFor(() => expect(sent).not.toHaveLength(0));
   } catch {
     // SILENT: the server path rejects with the stubbed error above.
   } finally {
     restore();
   }
-  expect(sent).toEqual(
-    EARLY_LIST_READS["/products"].map((read) => JSON.stringify(read)),
-  );
+  expect(sent[0]).toBe(JSON.stringify(EARLY_LIST_READS["/products"]));
 });
 
 it("sends exactly the read the Purchases loader sends", async () => {
@@ -64,9 +58,7 @@ it("sends exactly the read the Purchases loader sends", async () => {
   } finally {
     restore();
   }
-  expect(sent).toEqual(
-    EARLY_LIST_READS["/purchases"].map((read) => JSON.stringify(read)),
-  );
+  expect(sent[0]).toBe(JSON.stringify(EARLY_LIST_READS["/purchases"]));
 });
 
 it("answers one identical read, and never one that must be fresh", async () => {
@@ -74,14 +66,12 @@ it("answers one identical read, and never one that must be fresh", async () => {
   const resent = new Response("resent");
   const start = (response: Promise<Response>) =>
     vi.stubGlobal("window", {
-      __cubbyEarlyReads: [
-        {
-          url: "/read",
-          body: "{}",
-          at: performance.now(),
-          response,
-        },
-      ],
+      __cubbyEarlyRead: {
+        url: "/read",
+        body: "{}",
+        at: performance.now(),
+        response,
+      },
     });
   vi.stubGlobal(
     "fetch",

@@ -105,22 +105,20 @@ export function VirtualTableBody<TItem extends RowData>({
     unpaintedColumns,
     columnsKey,
   } = controller;
-  // Rows that hold only their lead columns are already the right rows.
-  const replacing = isTransitioning && !table.options.meta?.loadedColumns;
   // Dimming starts 120ms into a transition so a fast sort never flickers;
   // `inert` waits for the same moment so a quick sort or filter never kicks
   // keyboard focus out of the table to <body>.
   const [dimmed, setDimmed] = useState(false);
   useEffect(() => {
-    if (!replacing) {
+    if (!isTransitioning) {
       setDimmed(false);
       return;
     }
     const timer = setTimeout(() => setDimmed(true), 120);
     return () => clearTimeout(timer);
-  }, [replacing]);
+  }, [isTransitioning]);
   // The old rows leave their scroll position behind them.
-  const replacingRows = replacing && rows.length > 0;
+  const replacingRows = isTransitioning && rows.length > 0;
   useLayoutEffect(() => {
     if (!replacingRows) return;
     const pane = tableContainerRef.current;
@@ -472,7 +470,7 @@ export function VirtualTableBody<TItem extends RowData>({
       className={cn(
         "transition-opacity duration-(--brand-motion-fast) ease-cozy",
         // Delayed so a fast sort or filter never flickers.
-        replacing && "opacity-55 delay-120",
+        isTransitioning && "opacity-55 delay-120",
       )}
     >
       {/* One selection subscription for the body: memoized rows compare

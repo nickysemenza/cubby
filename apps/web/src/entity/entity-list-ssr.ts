@@ -18,7 +18,6 @@ import { listGroupingFor, PIVOT_VIEW_ID } from "./entity-list/list-grouping";
 import { listNested, listRootsScope } from "./entity-list/list-nesting";
 import {
   declaredListReadProjection,
-  leadListInput,
   listReadNeedsCount,
   listReadVisibility,
   type ListReadProjection,
@@ -183,11 +182,8 @@ export async function ensureEntityListSsr<E extends ListEntity>(options: {
           ),
         ];
   const speculative = options.preload === true;
-  const input = compileEntityListInput(
-    options.queryClient,
-    options.entity,
-    openingSearch,
-    {
+  const baseQuery = entityListFor(options.entity).browserInfiniteQueryOptions(
+    compileEntityListInput(options.queryClient, options.entity, openingSearch, {
       defaultSort,
       fields,
       includeCount,
@@ -201,11 +197,7 @@ export async function ensureEntityListSsr<E extends ListEntity>(options: {
         projection.foldGroups === true &&
         groupBy.length === 0,
       groupBy,
-    },
-  );
-  const list = entityListFor(options.entity);
-  const baseQuery = list.browserInfiniteQueryOptions(
-    input,
+    }),
     // Initial rendering must not hold the primary read behind the batch timer;
     // hover preloads stay batched and mark themselves speculative.
     speculative ? { speculative: true } : { batch: false },
@@ -225,33 +217,6 @@ export async function ensureEntityListSsr<E extends ListEntity>(options: {
     }
   };
   if (options.signal?.aborted) return;
-  // The mounted table shows these columns first. A hover preload and a
-  // server-rendered page only need the whole read.
-  if (
-    projection.lead &&
-    view === "table" &&
-    groupBy.length === 0 &&
-    !speculative &&
-    !import.meta.env.SSR &&
-    options.queryClient.getQueryData(query.queryKey) === undefined
-  ) {
-    const lead = list.selectedListQueryPlan({
-      ...input,
-      ...leadListInput(
-        options.queryClient,
-        options.entity,
-        projection.lead,
-        input,
-        listReadVisibility({}),
-      ),
-    });
-    // SILENT: the whole read below owns the list and reports its own failure.
-    void options.queryClient.prefetchQuery({
-      queryKey: lead.queryKey,
-      meta: lead.meta,
-      queryFn: ({ signal }) => lead.execute(signal),
-    });
-  }
   options.signal?.addEventListener("abort", cancelUnobserved, { once: true });
   const removeAbortListener = () =>
     options.signal?.removeEventListener("abort", cancelUnobserved);

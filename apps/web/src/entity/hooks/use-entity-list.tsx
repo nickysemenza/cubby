@@ -47,7 +47,6 @@ import {
   listTreeBatches,
 } from "~/entity/entity-list/list-nesting";
 import {
-  leadListInput,
   listReadNeedsCount,
   listReadVisibility,
   type ListReadProjection,
@@ -59,10 +58,7 @@ import {
 } from "~/entity/filter-manifest";
 import { loadSelectionRecords } from "~/entity/hooks/selection-records";
 import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-reference-filter-options";
-import {
-  type ListRowsPhase,
-  useInfiniteTableList,
-} from "~/entity/hooks/use-infinite-table-list";
+import { useInfiniteTableList } from "~/entity/hooks/use-infinite-table-list";
 import {
   foldedGroupRowKey,
   type LoadedFoldedMembers,
@@ -555,57 +551,9 @@ function buildTreeTableOptions<
   return undefined;
 }
 
-/** The read that draws a flat list's first columns, and which columns those are. */
-function useLeadRead<TFilters extends object, TRow extends BaseListRow>({
-  entity,
-  readProjection,
-  requestedFields,
-  listVisibility,
-  selectedQueryOptions,
-  groupBy,
-  summaryOnly,
-}: Pick<
-  UseEntityListOptions<TRow, TFilters, TRow>,
-  | "entity"
-  | "readProjection"
-  | "selectedQueryOptions"
-  | "groupBy"
-  | "summaryOnly"
-> & {
-  requestedFields: string[] | undefined;
-  listVisibility: Readonly<Record<string, boolean>>;
-}) {
-  const queryClient = useQueryClient();
-  const lead =
-    requestedFields && !groupBy?.length && !summaryOnly
-      ? readProjection?.lead
-      : undefined;
-  const leadQueryOptions = useMemo(():
-    | ListQueryOptionsFn<TFilters, TRow>
-    | undefined => {
-    if (!lead || !selectedQueryOptions) return undefined;
-    return (params) =>
-      selectedQueryOptions(
-        leadListInput(queryClient, entity, lead, params, listVisibility),
-      );
-  }, [entity, lead, listVisibility, queryClient, selectedQueryOptions]);
-  const { titleField } = useEntityMetadata(entity).summary;
-  const loadedColumns = useMemo(
-    () => new Set([titleField, ...Object.keys(lead?.columns ?? {})]),
-    [lead, titleField],
-  );
-  return { leadQueryOptions, loadedColumns };
-}
-
-/** Columns that fill in after the lead read are not changed values. */
-const rowsPhaseMeta = (
-  phase: ListRowsPhase,
-  scope: string,
-  loadedColumns: ReadonlySet<string>,
-) => ({
-  valueChangeScope: phase === "current" ? scope : `${phase} rows`,
-  loadedColumns: phase === "lead" ? loadedColumns : undefined,
-});
+/** Rows that replace another query's rows are not changed values. */
+const valueChangeScopeFor = (isPreviousData: boolean, scope: string) =>
+  isPreviousData ? "previous rows" : scope;
 
 /** A grouped list shows members in their own sections, so it never folds. */
 const foldsGroups = (
@@ -904,15 +852,6 @@ export function useEntityList<
         : queryOptions,
     [queryOptions, requestedFields, selectedQueryOptions],
   );
-  const { leadQueryOptions, loadedColumns } = useLeadRead({
-    entity,
-    readProjection,
-    requestedFields,
-    listVisibility,
-    selectedQueryOptions,
-    groupBy,
-    summaryOnly,
-  });
   const [resultMembership, setResultMembership] =
     useState<ListResultMembership>("known");
   const primarySearchKey = metadata.summary.primarySearch?.key;
@@ -924,7 +863,6 @@ export function useEntityList<
   const effectiveFoldGroups = foldsGroups(foldGroups, groupBy);
   const infiniteResult = useInfiniteTableList<TFilters, TRow>({
     queryOptions: pageQueryOptions,
-    leadQueryOptions,
     buildFilters: effectiveBuildFilters,
     tableState,
     groupBy,
@@ -942,7 +880,7 @@ export function useEntityList<
 
   const {
     data,
-    rowsPhase,
+    isPreviousData,
     totalCount,
     sums,
     groups,
@@ -1385,7 +1323,7 @@ export function useEntityList<
     () =>
       collectAvailableRowIds({
         // A new query clears the selection, though its old rows stay visible.
-        tableData: rowsPhase === "previous" ? [] : tableData,
+        tableData: isPreviousData ? [] : tableData,
         getRowId,
         getSubRows,
         rowActionsGuard,
@@ -1401,8 +1339,8 @@ export function useEntityList<
       effectiveFoldGroups,
       getRowId,
       getSubRows,
+      isPreviousData,
       rowActionsGuard,
-      rowsPhase,
       tableData,
       treeChildren.loadedIdsByLeader,
       matchingSelection,
@@ -1465,7 +1403,7 @@ export function useEntityList<
     [autoHiddenKey],
   );
   const table = useTableConfig({
-    ...rowsPhaseMeta(rowsPhase, selectionScope, loadedColumns),
+    valueChangeScope: valueChangeScopeFor(isPreviousData, selectionScope),
     data: tableData,
     columns: allColumns,
     tableState,

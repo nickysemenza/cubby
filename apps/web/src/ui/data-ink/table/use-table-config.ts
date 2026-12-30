@@ -81,8 +81,6 @@ interface UseTableConfigOptions<TData extends RowData> {
    */
   rowContentVersion?: unknown;
   valueChangeScope?: string;
-  /** Columns whose values have arrived; see `CubbyTableMeta`. */
-  loadedColumns?: CubbyTableMeta["loadedColumns"];
   /** All rows are loaded; see `CubbyTableMeta`. */
   completeLocalData?: boolean;
   /** Group by choices the column header menus offer; see `CubbyTableMeta`. */
@@ -134,7 +132,6 @@ export function useTableConfig<TData extends RowData>({
   filterFields,
   rowContentVersion,
   valueChangeScope,
-  loadedColumns,
   completeLocalData,
   grouping,
   sortFields,
@@ -258,7 +255,6 @@ export function useTableConfig<TData extends RowData>({
       ...(filterFields?.length ? { filterFields } : {}),
       ...(rowContentVersion !== undefined ? { rowContentVersion } : {}),
       ...(valueChangeScope !== undefined ? { valueChangeScope } : {}),
-      ...(loadedColumns ? { loadedColumns } : {}),
       ...(completeLocalData ? { completeLocalData } : {}),
       ...(grouping ? { grouping } : {}),
       ...(sortFields ? { sortFields } : {}),
@@ -337,7 +333,6 @@ export function useTableConfig<TData extends RowData>({
     filterFields,
     rowContentVersion,
     valueChangeScope,
-    loadedColumns,
     completeLocalData,
     grouping,
     sortFields,

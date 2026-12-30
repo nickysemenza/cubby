@@ -3,14 +3,6 @@ import { specialistListReadProjection } from "~/entity/entity-list/list-read-dem
 
 export const productListReadProjection = specialistListReadProjection({
   foldGroups: true,
-  lead: {
-    columns: {
-      brandName: ["brandId", "brandName"],
-      categoryId: ["category", "categoryId"],
-    },
-    // The name's second line.
-    fields: ["model"],
-  },
   always: [
     ...PRODUCT_DISCARD_READ_FIELDS,
     "cost",
