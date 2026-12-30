@@ -109,6 +109,15 @@ Record what you learn about one Vendor's orders or identifiers in that Vendor's
 Read [write and image rules](references/writes-and-images.md) when preparing a
 write, collision, batch, kit, replacement, or verification.
 
+## Missing manuals
+
+When asked to find a manual, prove the PDF belongs to this exact Product before attaching it.
+
+1. Read the Product with `entity_read.get` and `resultDetail: "full"`. Stop if a manual is already attached.
+2. Match the full model, including its suffix, on the manufacturer's support page. When a PDF covers a series, keep the publisher's link between the exact variant and the document. Support pages also list service guides and safety leaflets: open the PDF and confirm it holds operating instructions.
+3. Attach the publisher URL with `image.attach_file`, passing `sourcePageUrl`, `sourceAssetUrl`, a stable `idempotencyKey`, `expectedBytes`, `expectedSha256` and the current attachment count as `expectedImageCount`. Stop on drift.
+4. Read the Product back. Check the checksum, source links and original cover, then check the text with `image_read.read_document_text`. A saved PDF can still be unsearchable.
+
 ## Write safely
 
 Before enriching, check whether this Product has a merge candidate on the

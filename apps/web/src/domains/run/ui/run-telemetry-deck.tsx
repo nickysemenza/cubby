@@ -55,7 +55,6 @@ import {
   type TraceFilter,
 } from "./agent-transcript";
 import { RepairBrowserCommands } from "./browser-repair-run-detail";
-import { ResearchPickupControls } from "./research-pickup-controls";
 import { RunSystemLog, RunWorkStates } from "./run-activity";
 import { RunAnchorPrefix } from "./run-anchor";
 import type { AnnunciatorTileId } from "./run-annunciator";
@@ -1047,14 +1046,6 @@ function TelemetryContent({
         <RunImageJobsFold runId={record.id} />
 
         <RunDebugDrawer health={health} id={`${prefix}debug`} />
-
-        {record.purpose === "background" ? (
-          <Disclosure trace summary="Research pickup settings">
-            <div className="pt-2">
-              <ResearchPickupControls />
-            </div>
-          </Disclosure>
-        ) : null}
       </Stack>
     </div>
   );
