@@ -1,15 +1,10 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
+import type { ReactNode } from "react";
 
 import { CalendarFeedInspectorCard } from "~/domains/system/ui/developer-diagnostics";
-import { ImpactLedger } from "~/domains/system/ui/impact-ledger";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
-import { formatCompactCurrency, formatCount } from "~/lib/number-format";
-import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
-import { KeyNumbers } from "~/ui/domain/key-numbers";
-import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { QueryError } from "~/ui/primitives/error-display";
@@ -19,243 +14,19 @@ import { Stack } from "~/ui/surfaces/stack";
 import { FreshnessStrip, wakeTime } from "../freshness-strip";
 import { HistoryView } from "./history-view";
 import { BankBalanceSheet } from "./intake-ledgers";
-import { isBlockedGate } from "./provider-gate-model";
 import { OrderRecoveryInbox, PurchaseConvergence } from "./reconciliation";
-import {
-  sourceIdForDiagnosticKind,
-  sourceIdForFocusKey,
-  type SourceId,
-  type WorkDiagnosticsData,
-} from "./source-recovery-model";
-import { SourceTelemetry, sourceTelemetryPeriods } from "./source-telemetry";
+import type { SourceId } from "./source-recovery-model";
+import { SourcesOverviewTab } from "./sources-overview";
 import {
   type HistorySource,
   resolveHistorySource,
   type SourcesView,
 } from "./sources-search";
-import { UnifiedSourcesList } from "./unified-sources-list";
 
 type Meta = SourcesOverview["meta"];
-type Data = NonNullable<SourcesOverview["data"]>;
 
 const sourcesOverviewQueryOptions = () =>
   observability.sourcesOverview.queryOptions({});
-
-/** Filter diagnostics down to household-wide items not already hosted in a Source row. */
-function unmappedDiagnostics(
-  diagnostics: WorkDiagnosticsData,
-): WorkDiagnosticsData {
-  return {
-    ...diagnostics,
-    groups: diagnostics.groups.filter(
-      (group) =>
-        group.type === "integrity" ||
-        sourceIdForDiagnosticKind(group.kind) === null,
-    ),
-    failures: diagnostics.failures.filter(
-      (failure) =>
-        failure.target.type === "scope" ||
-        sourceIdForDiagnosticKind(failure.kind) === null,
-    ),
-  };
-}
-
-function hasUnmappedRecovery(
-  diagnostics: WorkDiagnosticsData,
-  nonSourceFocus: string | undefined,
-): boolean {
-  if (nonSourceFocus) return true;
-  if (diagnostics.groups.length > 0) return true;
-  if (diagnostics.otherMemberStuckWork) return true;
-  if (
-    !diagnostics.sources.runsAvailable ||
-    !diagnostics.sources.providersAvailable ||
-    diagnostics.sources.unavailableIntegrityChecks.length > 0
-  ) {
-    return true;
-  }
-  const recompute = diagnostics.derivedRecompute;
-  if (recompute && !recompute.available) return true;
-  return Boolean(
-    recompute &&
-    (recompute.health !== "ok" ||
-      recompute.pendingWrites > 0 ||
-      recompute.waitingSweeps > 0 ||
-      recompute.runningSweeps > 0 ||
-      (recompute.queuedSweeps ?? 0) > 0),
-  );
-}
-
-function SourcesOverviewTab({
-  data,
-  sourceStatuses,
-  diagnostics,
-  diagnosticsError,
-  diagnosticsErrorObj,
-  diagnosticsFetching,
-  onRefetchOverview,
-  onRefetchDiagnostics,
-  selectedSource,
-  focus,
-  onSelectSource,
-  onFocusChange,
-  onOpenView,
-}: {
-  data: Data;
-  sourceStatuses: SourcesOverview["sourceStatuses"];
-  diagnostics: WorkDiagnosticsData | undefined;
-  diagnosticsError: boolean;
-  diagnosticsErrorObj: unknown;
-  diagnosticsFetching: boolean;
-  onRefetchOverview: () => void;
-  onRefetchDiagnostics: () => void;
-  selectedSource?: string;
-  focus?: string;
-  onSelectSource?: (next: SourceId | null) => void;
-  onFocusChange?: (next: string | null) => void;
-  onOpenView?: (view: SourcesView) => void;
-}) {
-  const openGates = data.providerGates.filter(
-    (gate) => gate.status === "open",
-  ).length;
-  const blockedGates = data.providerGates.filter(isBlockedGate).length;
-  const disconnectedGates = data.providerGates.filter(
-    (gate) => gate.status === "disconnected",
-  ).length;
-  const gateContext = [
-    blockedGates > 0 ? `${formatCount(openGates)} open` : null,
-    disconnectedGates > 0
-      ? `${formatCount(disconnectedGates)} disconnected`
-      : null,
-    blockedGates === 0 && disconnectedGates === 0
-      ? `${formatCount(data.providerGates.length)} total gates`
-      : `${formatCount(data.providerGates.length)} total`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const recoveryCents = data.orderRecoveryInbox.reduce(
-    (sum, item) => sum + item.totalCents,
-    0,
-  );
-
-  const nonSourceFocus =
-    focus && sourceIdForFocusKey(focus) === null ? focus : undefined;
-  const otherRecovery = useMemo(
-    () => (diagnostics ? unmappedDiagnostics(diagnostics) : undefined),
-    [diagnostics],
-  );
-  const showOtherRecovery = Boolean(
-    otherRecovery && hasUnmappedRecovery(otherRecovery, nonSourceFocus),
-  );
-
-  const telemetryPeriods = useMemo(
-    () => sourceTelemetryPeriods(data.receiptHistory),
-    [data.receiptHistory],
-  );
-  const cursorPeriods = telemetryPeriods.length
-    ? telemetryPeriods
-    : (data.activityHistory?.map(({ day }) => day) ?? []);
-
-  return (
-    <SeriesCursorProvider periods={cursorPeriods}>
-      <Stack gap="lg">
-        <KeyNumbers
-          layout="strip"
-          label="Household sources summary"
-          items={[
-            {
-              id: "gates",
-              label: "Provider gates",
-              value:
-                blockedGates > 0
-                  ? `${formatCount(blockedGates)} blocked`
-                  : `${formatCount(openGates)} open`,
-              tone:
-                blockedGates > 0
-                  ? "warning"
-                  : openGates > 0
-                    ? "positive"
-                    : "muted",
-              context: gateContext,
-            },
-            {
-              id: "email-linked",
-              label: "Emails linked",
-              value: `${formatCount(data.globalEmailFunnel.linked)} / ${formatCount(data.globalEmailFunnel.related)}`,
-              tone: data.globalEmailFunnel.failed > 0 ? "warning" : undefined,
-              context: `${formatCount(data.globalEmailFunnel.failed)} failed · ${formatCount(data.mailImportQueue.readyToImport)} ready`,
-            },
-            {
-              id: "convergence",
-              label: "3-way matched",
-              value: `${formatCount(data.purchaseConvergence.threeWayMatched)} / ${formatCount(data.purchaseConvergence.total)}`,
-              context: `${formatCount(data.purchaseConvergence.missingEvidence)} missing evidence`,
-            },
-            {
-              id: "recovery",
-              label: "Order recovery",
-              value: formatCount(data.orderRecoveryInbox.length),
-              tone: data.orderRecoveryInbox.length > 0 ? "warning" : "positive",
-              context:
-                data.orderRecoveryInbox.length === 0
-                  ? "All leads matched"
-                  : recoveryCents > 0
-                    ? `${formatCompactCurrency(recoveryCents / 100)} recoverable value`
-                    : "Value unavailable",
-            },
-          ]}
-        />
-        {diagnosticsError && (!diagnostics || !showOtherRecovery) ? (
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>
-              {diagnostics
-                ? "Live Run and provider recovery refresh failed; showing retained diagnostics."
-                : "Live Run and provider recovery diagnostics are temporarily unavailable."}
-            </span>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={diagnosticsFetching}
-              onClick={onRefetchDiagnostics}
-            >
-              Retry recovery diagnostics
-            </Button>
-          </div>
-        ) : null}
-        <UnifiedSourcesList
-          data={data}
-          sourceStatuses={sourceStatuses}
-          diagnostics={diagnostics}
-          selectedSource={selectedSource}
-          focusKey={focus}
-          onSelectSource={onSelectSource}
-          onOpenView={onOpenView}
-          onRefetchOverview={onRefetchOverview}
-          onRefetchDiagnostics={onRefetchDiagnostics}
-        />
-        {showOtherRecovery && otherRecovery ? (
-          <ImpactLedger
-            title="Other household recovery"
-            data={otherRecovery}
-            now={Date.parse(otherRecovery.observedAt)}
-            isError={diagnosticsError}
-            error={diagnosticsErrorObj}
-            isFetching={diagnosticsFetching}
-            onRefetch={onRefetchDiagnostics}
-            focus={nonSourceFocus}
-            onFocusChange={onFocusChange}
-          />
-        ) : null}
-        {data.receiptHistory ? (
-          <SourceTelemetry
-            history={data.receiptHistory}
-            periods={telemetryPeriods}
-          />
-        ) : null}
-      </Stack>
-    </SeriesCursorProvider>
-  );
-}
 
 function ColdNight({ meta }: { meta: Meta }) {
   return (

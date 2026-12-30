@@ -466,8 +466,16 @@ function sourceRowNames(table: HTMLElement) {
     .map((button) => button.textContent?.trim());
 }
 
+/** Open a source's row and return its detail. */
+async function openSource(name: string) {
+  const table = await screen.findByRole("table", { name: "Sources" });
+  const toggle = within(table).getByRole("button", { name });
+  if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+  return screen.findByRole("region", { name: `${name} detail` });
+}
+
 describe("SourcesObservability", () => {
-  it("renders one unified Sources list and auto-expands failures, drift, cap warnings, and rate-limited delays with enforced limits", async () => {
+  it("renders one unified Sources list led by failures, cap warnings, and rate-limited delays, with their evidence one click away", async () => {
     serve(populated);
     renderConsole("overview");
 
@@ -486,8 +494,19 @@ describe("SourcesObservability", () => {
       screen.queryByRole("table", { name: "Provider gates" }),
     ).not.toBeInTheDocument();
 
-    // Shop is auto-expanded with its gate evidence, countdown, enforced rate limit, and private Settings link.
-    const shopDetail = screen.getByRole("region", { name: "Shop detail" });
+    // Problems lead, and say what is wrong without being opened.
+    expect(sourceRowNames(table).slice(0, 6).toSorted()).toEqual([
+      "Attachment search",
+      "Bank & card imports",
+      "Gmail",
+      "Messages",
+      "Parcel",
+      "Shop",
+    ]);
+    expect(screen.queryByRole("region", { name: /detail$/ })).toBeNull();
+
+    // Shop opens with its gate evidence, countdown, enforced rate limit, and private Settings link.
+    const shopDetail = await openSource("Shop");
     expect(shopDetail).toHaveTextContent("Shop · Fixture Member");
     expect(shopDetail).toHaveTextContent("Rate limited");
     expect(shopDetail.textContent).toMatch(/\(\+1[12] min( \d+ s)?\)/);
@@ -508,16 +527,16 @@ describe("SourcesObservability", () => {
       }),
     ).toBeInTheDocument();
 
-    // Gmail is auto-expanded with processing evidence without asking for a new login.
-    const gmailDetail = screen.getByRole("region", { name: "Gmail detail" });
+    // Gmail opens with processing evidence without asking for a new login.
+    const gmailDetail = await openSource("Gmail");
     expect(gmailDetail).toHaveTextContent("Gmail · Fixture Member");
     expect(gmailDetail).toHaveTextContent("Authorized");
     expect(
       within(gmailDetail).queryByRole("link", { name: /Reconnect Google/i }),
     ).toBeNull();
 
-    // Parcel is auto-expanded with cap warning and separate sync receipts.
-    const parcelDetail = screen.getByRole("region", { name: "Parcel detail" });
+    // Parcel opens with cap warning and separate sync receipts.
+    const parcelDetail = await openSource("Parcel");
     expect(parcelDetail).toHaveTextContent("holds 172 of 200 deliveries");
     expect(
       within(parcelDetail).getByRole("table", { name: "Recent Parcel syncs" }),
@@ -556,12 +575,10 @@ describe("SourcesObservability", () => {
     );
     renderConsole("overview");
 
-    const mail = await screen.findByRole("region", { name: "Gmail detail" });
+    const mail = await openSource("Gmail");
     expect(mail).toHaveTextContent("Processing failed");
     expect(mail).not.toHaveTextContent("0 failed");
-    const calendar = screen.getByRole("region", {
-      name: "Google Calendar detail",
-    });
+    const calendar = await openSource("Google Calendar");
     expect(calendar).toHaveTextContent("Google authorization required");
     expect(calendar).not.toHaveTextContent("0 calendars need");
   });
@@ -670,10 +687,8 @@ describe("SourcesObservability", () => {
     serve(calendarOnlyFailure, diagnostics);
     renderConsole("overview");
 
-    // Gmail auto-expands with affected Run links, verbatim diagnostic, and member boundary for other member's auth.
-    const gmailDetail = await screen.findByRole("region", {
-      name: "Gmail detail",
-    });
+    // Gmail opens with affected Run links, verbatim diagnostic, and member boundary for other member's auth.
+    const gmailDetail = await openSource("Gmail");
     expect(
       within(gmailDetail).getByRole("link", { name: "mail import run" }),
     ).toHaveAttribute("href", "/runs/RUN-MAIL1");
@@ -685,10 +700,8 @@ describe("SourcesObservability", () => {
       within(gmailDetail).queryByRole("link", { name: "Authorize agent" }),
     ).toBeNull();
 
-    // Google Calendar auto-expands with calendar-only failure and keeps Google auth intact.
-    const gcalDetail = screen.getByRole("region", {
-      name: "Google Calendar detail",
-    });
+    // Google Calendar opens with calendar-only failure and keeps Google auth intact.
+    const gcalDetail = await openSource("Google Calendar");
     expect(gcalDetail).toHaveTextContent(
       "Calendar sync hit a calendar-only error",
     );
@@ -782,7 +795,7 @@ describe("SourcesObservability", () => {
     });
 
     // Expired rate-limit block exposes Clear expired block.
-    const shopDetail = screen.getByRole("region", { name: "Shop detail" });
+    const shopDetail = await openSource("Shop");
     fireEvent.click(
       within(shopDetail).getByRole("button", { name: "Clear expired block" }),
     );
@@ -1000,11 +1013,11 @@ describe("SourcesObservability", () => {
       names.indexOf("Apple Health"),
     );
 
-    // Monarch is overdue and automatically expanded.
+    // Monarch is overdue and says so while closed.
     const monarchToggle = within(table).getByRole("button", {
       name: "Monarch",
     });
-    expect(monarchToggle).toHaveAttribute("aria-expanded", "true");
+    expect(monarchToggle).toHaveAttribute("aria-expanded", "false");
     const monarchRow = monarchToggle.closest("tr")!;
     const monarchCells = within(monarchRow).getAllByRole("cell");
     expect(monarchCells[0]).toHaveTextContent("Overdue by 3 days");
