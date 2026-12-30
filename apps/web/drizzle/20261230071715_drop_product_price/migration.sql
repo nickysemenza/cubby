@@ -26,5 +26,5 @@ BEGIN
 		RAISE EXCEPTION 'Refusing to drop Product.price: archived % row(s), expected %', copied_count, source_count;
 	END IF;
 END $$;--> statement-breakpoint
--- cubby:contract release 034756c7b2 stopped reading and writing Product.price; live rows are verified empty and non-null tombstones are archived above
+-- cubby:contract no release since 034756c7b2 uses the value, but its Worker still selects the column; Product reads may fail until the new Worker serves, and no field sweep may be running at merge
 ALTER TABLE "Product" DROP COLUMN "price";
