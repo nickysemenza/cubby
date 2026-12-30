@@ -1,0 +1,109 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "23a2fc6e-5b09-419f-bddf-7284ec619565",
+  "prevIds": [
+    "6c46acc8-3eb3-420f-9305-7703f9ae5cc2"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SearchDocument",
+        "SearchDocument_title_active_idx"
+      ],
+      "writes": [
+        "s|idx|public.SearchDocument_title_active_idx",
+        "n|idx|public.SearchDocument_title_active_idx",
+        "e|idx|public.SearchDocument_title_active_idx",
+        "n|rel|public.SearchDocument_title_active_idx"
+      ],
+      "reads": [
+        "e|tbl|public.SearchDocument",
+        "n|sch|public"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SearchDocument",
+        "SearchDocument_name_prefix_gin_idx"
+      ],
+      "writes": [
+        "s|idx|public.SearchDocument_name_prefix_gin_idx",
+        "n|idx|public.SearchDocument_name_prefix_gin_idx",
+        "e|idx|public.SearchDocument_name_prefix_gin_idx",
+        "n|rel|public.SearchDocument_name_prefix_gin_idx"
+      ],
+      "reads": [
+        "e|tbl|public.SearchDocument",
+        "n|sch|public",
+        "e|col|public.SearchDocument.namePrefixVector"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SearchDocument",
+        "SearchDocument_name_prefix_overflow_idx"
+      ],
+      "writes": [
+        "s|idx|public.SearchDocument_name_prefix_overflow_idx",
+        "n|idx|public.SearchDocument_name_prefix_overflow_idx",
+        "e|idx|public.SearchDocument_name_prefix_overflow_idx",
+        "n|rel|public.SearchDocument_name_prefix_overflow_idx"
+      ],
+      "reads": [
+        "e|tbl|public.SearchDocument",
+        "n|sch|public",
+        "e|col|public.SearchDocument.id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "namePrefixVector"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.namePrefixVector",
+        "n|col|public.SearchDocument.namePrefixVector",
+        "e|col|public.SearchDocument.namePrefixVector"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SearchDocument\",\"namePrefixVector\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SearchDocument_title_active_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SearchDocument_name_prefix_gin_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SearchDocument_name_prefix_overflow_idx\"]"
+    }
+  ]
+}

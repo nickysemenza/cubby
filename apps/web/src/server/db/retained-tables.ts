@@ -268,8 +268,6 @@ export const searchDocument = pgTable(
     imageText: text("imageText").notNull().default(""),
     normalizedText: text("normalizedText").notNull(),
     searchVector: pgTsVector("searchVector").notNull(),
-    /** Stored prefix tsvector of `aliases || keywords` (NULL on >1,024 distinct prefixes overflow or before backfill). */
-    namePrefixVector: pgTsVector("namePrefixVector"),
     /** Kind-tagged words of the names (`search-tags.ts`); NULL only on tombstones older than the column. */
     nameTags: pgTsVector("nameTags"),
     /** Kind-tagged words found only in the subtitle, body or photo captions. */
@@ -309,20 +307,9 @@ export const searchDocument = pgTable(
     uniqueIndex("SearchDocument_live_entity_key")
       .on(table.entityKind, table.entityId)
       .where(sql`${table.deletedAt} IS NULL`),
-    index("SearchDocument_title_active_idx")
-      .using("btree", sql`lower(${table.title}) text_pattern_ops`)
-      .where(sql`${table.deletedAt} IS NULL`),
     index("SearchDocument_vector_gin_idx")
       .using("gin", table.searchVector)
       .where(sql`${table.deletedAt} IS NULL`),
-    index("SearchDocument_name_prefix_gin_idx")
-      .using("gin", table.namePrefixVector)
-      .where(sql`${table.deletedAt} IS NULL`),
-    index("SearchDocument_name_prefix_overflow_idx")
-      .on(table.id)
-      .where(
-        sql`${table.deletedAt} IS NULL AND ${table.namePrefixVector} IS NULL`,
-      ),
     // Full (non-partial): PostgreSQL never intersects two indexes that share a
     // partial condition, and a search of several words intersects these.
     index("SearchDocument_name_tags_gin_idx").using("gin", table.nameTags),

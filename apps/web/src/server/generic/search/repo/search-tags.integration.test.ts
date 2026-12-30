@@ -1,5 +1,4 @@
 import { sql } from "drizzle-orm";
-import { refreshSearchTags } from "tooling/db/search-tags-refresh";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vite-plus/test";
 
@@ -80,26 +79,17 @@ it("keeps a phrase from spanning a long title and the first alias", async () => 
   expect(rows).toEqual([{ near: false }]);
 });
 
-it("restores missing and outdated tags from a refresh or the backfill alike", async () => {
+it("restores missing and outdated tags on a refresh", async () => {
   const id = await indexed();
-  const other = await indexed();
   const tags = await stored(id);
   const db = getDb(ctx.db);
   for (const wrong of [sql`NULL`, sql`'zproductzold:1A'::tsvector`]) {
-    const spoil = () =>
-      db.execute(
-        sql`UPDATE "SearchDocument" SET "nameTags" = ${wrong}, "noteTags" = ${wrong} WHERE "entityId" = ${id}::uuid`,
-      );
-    await spoil();
+    await db.execute(
+      sql`UPDATE "SearchDocument" SET "nameTags" = ${wrong}, "noteTags" = ${wrong} WHERE "entityId" = ${id}::uuid`,
+    );
     await refreshSearchDocument(ctx.db, "product", id);
     expect(await stored(id)).toEqual(tags);
-    await spoil();
-    // Only the document that differs is written.
-    expect(await refreshSearchTags(db)).toBe(1);
-    expect(await stored(id)).toEqual(tags);
   }
-  expect(await refreshSearchTags(db)).toBe(0);
-  expect((await stored(other))?.name).toBe(tags?.name);
 });
 
 it("cuts tags short of the tsvector limit instead of failing the save", async () => {

@@ -127,7 +127,7 @@ export const colorContract = defineContract(
     }),
     fillProductColors: mutation({
       description:
-        "Read missing colors from product names (clothing, filament and paint) and describe color names that have no entry yet. Proposes by default; with dryRun false it writes them and returns what it created, which undoColorFill takes back. It never brings back a deleted color.",
+        "Read missing colors from product names (clothing, filament and paint) and describe color names that have no entry yet, including those a product table shows for a product without a color of its own. Proposes by default; with dryRun false it writes them and returns what it created, which undoColorFill takes back. It never brings back a deleted color.",
       input: fillProductColorsInput,
       output: fillProductColorsOut,
       invalidates: COLOR_INVALIDATES,

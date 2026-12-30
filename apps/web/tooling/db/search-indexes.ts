@@ -32,13 +32,9 @@ const SEARCH_INDEXES: ReadonlyArray<
 export async function assertSearchReady(
   db: Pick<NodePgDatabase, "execute">,
 ): Promise<void> {
-  const missing = async (problems: SQL) =>
-    (await db.execute<{ problem: string }>(problems)).rows.map(
-      (row) => row.problem,
-    );
   const names = SEARCH_INDEXES.map(([name]) => sql`(${name})`);
-  const problems = await missing(sql`
-    SELECT 'extension lakebase_text' AS problem
+  const { rows } = await db.execute<{ missing: string }>(sql`
+    SELECT 'extension lakebase_text' AS missing
     WHERE NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'lakebase_text')
     UNION ALL
     SELECT 'index ' || wanted.name FROM (VALUES ${sql.join(names, sql`, `)}) AS wanted(name)
@@ -46,16 +42,9 @@ export async function assertSearchReady(
       SELECT 1 FROM pg_index
       WHERE indexrelid = to_regclass(quote_ident(wanted.name)) AND indisvalid
     )`);
-  problems.push(
-    ...(await missing(sql`
-      SELECT 'tags of some documents' AS problem WHERE EXISTS (
-        SELECT 1 FROM "SearchDocument"
-        WHERE "deletedAt" IS NULL AND ("nameTags" IS NULL OR "noteTags" IS NULL)
-      )`)),
-  );
-  if (problems.length)
+  if (rows.length)
     throw new Error(
-      `Search is not ready to rank with Lakebase; missing: ${problems.join(", ")}. Run db:migrate --target=production --after-deploy, then deploy again.`,
+      `Search is not ready to rank with Lakebase; missing: ${rows.map((row) => row.missing).join(", ")}. Run db:migrate --target=production --after-deploy, then deploy again.`,
     );
 }
 

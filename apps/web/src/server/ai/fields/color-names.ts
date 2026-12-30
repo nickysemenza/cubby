@@ -39,6 +39,7 @@ import {
   loadGarmentPhotoEvidence,
   measureGarmentSwatch,
 } from "~/domains/product/server/repo/garment-photo-evidence";
+import { loadTableColorText } from "~/domains/product/server/repo/table-color-text";
 import { assignmentsInForceByRecord } from "~/server/ai/fields/repo/field-decisions";
 import {
   modelAskSpecFor,
@@ -124,6 +125,8 @@ export interface ColorProduct {
   brandId: VendorId | null;
   brand: string | null;
   color: string | null;
+  /** What product tables show while its own color is blank. */
+  tableColor: string | null;
   colorFamily: string | null;
   secondaryColorFamily: string | null;
   colorSwatchHex: string | null;
@@ -139,7 +142,7 @@ export async function loadColorProducts(
   ids: readonly ProductId[],
 ): Promise<ColorProduct[]> {
   if (!ids.length) return [];
-  const [rows, held] = await Promise.all([
+  const [rows, held, tableColors] = await Promise.all([
     repositoryQueries(db)
       .select({
         id: product.id,
@@ -154,14 +157,20 @@ export async function loadColorProducts(
       .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
       .where(and(inArray(product.id, [...ids]), notDeleted(product))),
     assignmentsInForceByRecord(db, "product", ids, ["color"]),
+    loadTableColorText(db, ids),
   ]);
   return rows.map(({ category, ...row }) => ({
     ...row,
+    tableColor: tableColors.get(row.id) ?? null,
     category: category?.name ?? null,
     statesColor: statesColorInName(category),
     colorOpen: !row.color?.trim() && !held.has(row.id),
   }));
 }
+
+/** The color text shown for a product, whose names Cubby describes. */
+export const shownColorText = (item: ColorProduct) =>
+  item.color?.trim() || item.tableColor;
 
 /** A new entry for one name: the shared word, or one brand's own color. */
 export interface ColorPlan {
@@ -372,8 +381,9 @@ export async function learnProductColor(
     if (!filled) return;
     item.color = titled.color;
   }
-  if (!item.color?.trim()) return;
-  const { plans } = await planColors(db, book, item, options);
+  const color = shownColorText(item);
+  if (!color) return;
+  const { plans } = await planColors(db, book, { ...item, color }, options);
   for (const plan of plans) await createColor(db, plan, options.actor);
 }
 
