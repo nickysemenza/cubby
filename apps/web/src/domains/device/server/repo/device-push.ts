@@ -445,57 +445,23 @@ export async function registerDeliveryLiveActivity(
 }
 
 /**
- * Clear an install's delivery Live Activity tokens. Passing `sessionId` retires
- * that ended Activity, dropping its update token if the server still holds it,
- * and retains `pushToStartToken`; omitting it (sign-out) deletes the whole
- * registration row.
+ * Clear an install's delivery Live Activity registration row on sign-out.
+ * Individual ended Activities report through `registerDeliveryLiveActivity`
+ * with `activityToken: null` so their session ID is retired even before a row
+ * exists.
  */
 export async function clearDeliveryLiveActivity(
   db: Database,
   actor: ActorContext,
-  input: { sessionId?: string } | null,
 ) {
   if (!actor.deviceInstallId) return { registered: false };
-  await withTransactionDatabase(db, async (tx) => {
-    if (input?.sessionId) {
-      const [held] = await getDb(tx)
-        .select()
-        .from(deliveryLiveActivityRegistration)
-        .where(
-          and(
-            eq(
-              deliveryLiveActivityRegistration.deviceId,
-              actor.deviceInstallId!,
-            ),
-            eq(deliveryLiveActivityRegistration.userId, actor.userId),
-          ),
-        )
-        .for("update");
-      if (!held) return;
-      await getDb(tx)
-        .update(deliveryLiveActivityRegistration)
-        .set({
-          retiredSessionIds: retireSession(
-            held.retiredSessionIds,
-            input.sessionId,
-          ),
-          // A new generation discards the result of any push still in flight for this session.
-          ...(held.activitySessionId === input.sessionId
-            ? { ...IDLE_LIFECYCLE, generation: crypto.randomUUID() }
-            : {}),
-          updatedAt: new Date(),
-        })
-        .where(eq(deliveryLiveActivityRegistration.id, held.id));
-      return;
-    }
-    await getDb(tx)
-      .delete(deliveryLiveActivityRegistration)
-      .where(
-        and(
-          eq(deliveryLiveActivityRegistration.deviceId, actor.deviceInstallId!),
-          eq(deliveryLiveActivityRegistration.userId, actor.userId),
-        ),
-      );
-  });
+  await getDb(db)
+    .delete(deliveryLiveActivityRegistration)
+    .where(
+      and(
+        eq(deliveryLiveActivityRegistration.deviceId, actor.deviceInstallId),
+        eq(deliveryLiveActivityRegistration.userId, actor.userId),
+      ),
+    );
   return { registered: false };
 }

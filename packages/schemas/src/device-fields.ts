@@ -75,11 +75,6 @@ export type DeliveryLiveActivityRegisterInput = z.infer<
   typeof deliveryLiveActivityRegisterInput
 >;
 
-/** Clear delivery Live Activity push credentials for this install (e.g. sign-out). */
-export const deliveryLiveActivityClearInput = z.strictObject({
-  sessionId: z.string().min(1).max(128).optional(),
-});
-
 /** Semantic status tone for one row inside the delivery Live Activity. */
 const deliveryActivityStatusTone = z.enum([
   "active",

@@ -24,7 +24,7 @@ export const devicePushHandlers = implementOperationDomain(devicePushContract, {
       context.auth.sessionId,
       input,
     ),
-  clearDeliveryActivity: (context, input) =>
-    clearDeliveryLiveActivity(context.db, context.actorContext, input),
+  clearDeliveryActivity: (context) =>
+    clearDeliveryLiveActivity(context.db, context.actorContext),
   test: (context, input) => testDevicePush(context.db, input.deviceInstallId),
 });
