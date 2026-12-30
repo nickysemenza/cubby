@@ -759,6 +759,7 @@ function pageIndependent(call: Call) {
       evidence: { version: 1, action: "claim" },
       skipImages: true,
       productResearch: true,
+      researchHandoff: true,
     },
   });
   return true;
