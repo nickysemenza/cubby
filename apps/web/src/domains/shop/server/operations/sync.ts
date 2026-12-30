@@ -433,6 +433,7 @@ export async function startShopSync(
     }
     const createdId = await ensureRun(tx, actor, {
       ...ensureInput,
+      ledgerPartyId: party,
       execution: false,
     });
     await getDb(tx)

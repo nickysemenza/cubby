@@ -1,6 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
+  type LedgerPartyId,
   type RunId,
   type RunShortcode,
   type UserId,
@@ -97,6 +98,8 @@ export type EnsureRunInput = {
   /** Saved with the row, so a Run is never visible without its work. */
   input?: RunInput;
   progress?: RunProgress;
+  /** Target household member owning this Run when started on their behalf. */
+  ledgerPartyId?: LedgerPartyId;
   parentRunId?: RunId;
   cause?: RunCause;
 };
@@ -159,10 +162,14 @@ export async function ensureRun(
     trigger === "manual" ||
     trigger === "foreground";
   const snapshot = await actorSnapshot(database, actor.userId);
+  const ownedLedgerPartyId =
+    trigger === "ephemeral"
+      ? null
+      : (input.ledgerPartyId ?? snapshot.ledgerPartyId);
   if (input.parentRunId) {
     await assertRunParent(database, input.parentRunId, {
       actorUserId: actor.userId,
-      ledgerPartyId: snapshot.ledgerPartyId,
+      ledgerPartyId: ownedLedgerPartyId,
     });
   }
   const existingProgress = asProgressObject(input.progress);
@@ -190,7 +197,7 @@ export async function ensureRun(
     // thousands of decision passes never block a member's delete or merge
     // (`LEDGER_PARTY_*_EDGE_POLICY`); the actor snapshot still names who
     // started them.
-    ledgerPartyId: trigger === "ephemeral" ? null : snapshot.ledgerPartyId,
+    ledgerPartyId: ownedLedgerPartyId,
     actorUserId: actor.userId,
     actorName: snapshot.actorName,
     actorEmail: snapshot.actorEmail,

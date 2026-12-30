@@ -1,3 +1,4 @@
+import { buildActorContext } from "@cubby/schemas/context";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 
 import { readRun } from "~/domains/run/server/repo/ai-work-state";
@@ -47,12 +48,19 @@ export const shopHandlers = implementOperationDomain(shopContract, {
     return liveResult(account.getOrder(id));
   },
   syncNow: async (context, input) => {
-    const { party, account } = await memberShopAccount(context, input.member);
+    const { party, userId, account } = await memberShopAccount(
+      context,
+      input.member,
+    );
     if (!(await account.status()).connected)
       throw new Error("Connect Shop before starting a sync.");
+    const runActor =
+      userId && userId !== context.actorContext.userId
+        ? buildActorContext(userId, context.actorContext.channel)
+        : context.actorContext;
     const id = await startShopSync(
       context.db,
-      context.actorContext,
+      runActor,
       party.id,
       input.mode,
       false,

@@ -366,7 +366,7 @@ async function createDiscoveryPasses(
 ): Promise<RunId[]> {
   return withTransactionDatabase(db, async (tx) => {
     const identity = {
-      ledgerPartyId: input.ledgerPartyId,
+      ledgerPartyId: ledgerPartyId.parse(input.ledgerPartyId),
       mailboxId: input.frozen.mailboxId,
     };
     await lockMailDiscoveryAdmission(tx, identity);
@@ -493,6 +493,7 @@ async function createDiscoveryPasses(
           cause: input.cause,
           status: "completed",
           execution: false,
+          ledgerPartyId: ledgerPartyId.parse(input.ledgerPartyId),
           clientKey: input.clientKey,
           notes: input.notes,
           input: runFrozen,
@@ -534,6 +535,7 @@ async function createDiscoveryPasses(
       cause: input.cause,
       status: "running",
       execution: false,
+      ledgerPartyId: ledgerPartyId.parse(input.ledgerPartyId),
       ...(input.clientKey ? { clientKey: input.clientKey } : {}),
       notes: input.notes,
       input: runFrozen,
@@ -790,9 +792,15 @@ export async function startMailDiscovery(
       }
       const runIds = await createDiscoveryPasses(db, {
         ledgerPartyId: target.ledgerPartyId,
-        // An inherited `runId` would make `ensureRun` return the caller's Run.
+        // An inherited `runId` would make `ensureRun` return the caller's Run,
+        // and cross-member starts must run under the mailbox owner's userId.
         actor: options.requestedBy
-          ? { ...options.requestedBy, runId: null }
+          ? options.requestedBy.userId === target.userId
+            ? { ...options.requestedBy, runId: null }
+            : buildActorContext(
+                userId.parse(target.userId),
+                options.requestedBy.channel,
+              )
           : buildActorContext(userId.parse(target.userId), "system"),
         trigger: options.requestedBy ? "manual" : "scheduled",
         cause: options.requestedBy ? "member_request" : "scheduled",
@@ -882,7 +890,13 @@ export async function advanceMailBackfill(
   }
   const runIds = await createDiscoveryPasses(db, {
     ledgerPartyId: target.ledgerPartyId,
-    actor: { ...options.requestedBy, runId: null },
+    actor:
+      options.requestedBy.userId === target.userId
+        ? { ...options.requestedBy, runId: null }
+        : buildActorContext(
+            userId.parse(target.userId),
+            options.requestedBy.channel,
+          ),
     trigger: "manual",
     cause: "member_request",
     notes: "Member-requested Gmail backfill step",
