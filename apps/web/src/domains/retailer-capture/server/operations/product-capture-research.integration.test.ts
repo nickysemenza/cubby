@@ -902,6 +902,44 @@ describe("Capture Product research from a member’s accepted order", () => {
     ).toEqual({ accepted: false });
   });
 
+  it.each(["original", "recheck"])(
+    "does not remember an unproved alias on %s",
+    async (mode) => {
+      const { grant, action, next, command, runId } =
+        await stopAtRedirect(SUBDOMAIN);
+      expect(
+        await requestProductResearchAction(ctx.db, grant.member, action),
+      ).toEqual({ accepted: true });
+      const now = new Date();
+      const handoff = await claimProductResearchHandoff(ctx.db, grant, now);
+      if (!handoff) throw new Error("Missing handoff");
+      const later = new Date(now.getTime() + 10);
+      const result =
+        mode === "original"
+          ? await resumeProductResearchHandoff(
+              ctx.db,
+              grant,
+              handoff.id,
+              HISTORY,
+              later,
+            )
+          : await requestProductResearchAction(
+              ctx.db,
+              grant.member,
+              { runId, action: "retry" },
+              later,
+            );
+      expect(result.accepted).toBe(true);
+      expect(
+        productCaptureInput.parse((await load(runId)).input).handoff
+          ?.approvedOrigin,
+      ).toBeUndefined();
+      if (mode === "recheck")
+        await admitProductCaptureResearch(ctx.db, grant, later);
+      expect((await next()).url).toBe(command.url);
+    },
+  );
+
   it("offers approval for a verified same-store origin and keeps the requested path", async () => {
     const {
       grant,
@@ -1593,6 +1631,21 @@ describe("Capture Product research from a member’s accepted order", () => {
     expect(productCaptureInput.parse(fresh[0]?.input)).toMatchObject({
       retryOf: initial.id,
     });
+    await markChromeConnected(grant.grantId);
+    const retry = await next();
+    await reportBrowserCommandResult(ctx.db, grant, retry.id, {
+      outcome: "failed",
+      claimToken: retry.claimToken,
+      errorCode: "login_required",
+      errorMessage: "Sign in",
+    });
+    const retryId = parseShortcodeFor("run", retry.runShortcode);
+    const available = await readProductResearchActionAvailability(
+      ctx.db,
+      grant.member,
+      [retryId],
+    );
+    expect(available.get(retryId)?.actions[0]?.id).toBe("open_store");
   });
 
   it.each(["recent", "backlog"] as const)(

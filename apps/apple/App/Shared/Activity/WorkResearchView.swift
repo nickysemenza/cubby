@@ -285,7 +285,7 @@ private struct WorkResearchRowView: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    Image(isExpanded ? .chevronUp : .chevronDown)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
@@ -316,7 +316,7 @@ private struct WorkResearchRowView: View {
     }
 
     private var score: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(row.score.map { String($0) } ?? "—")
                 .font(.subheadline.monospacedDigit().weight(.semibold))
             Text("Quality").font(.caption2).foregroundStyle(.secondary)
@@ -361,7 +361,7 @@ private struct WorkResearchRowView: View {
 
     @ViewBuilder private var lastAttempt: some View {
         if let attempt = row.latestAttempt {
-            Text(attempt.at, format: .dateTime.month(.abbreviated).day().hour().minute())
+            Text(DatePresentation.absolute(attempt.at))
                 .font(.caption.monospacedDigit())
         } else {
             Text("None yet").font(.caption).foregroundStyle(.secondary)
@@ -413,15 +413,12 @@ private struct WorkResearchRowView: View {
                 detailGroup("Attempts") {
                     ForEach(row.attempts, id: \.self) { attempt in
                         NavigationLink(value: Route.entityDetail(.run, id: attempt.runId)) {
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                 HStack {
                                     Text(attempt.status.replacingOccurrences(of: "_", with: " ").capitalized)
                                     Spacer()
-                                    Text(
-                                        attempt.at,
-                                        format: .dateTime.month(.abbreviated).day().hour().minute()
-                                    )
-                                    .monospacedDigit()
+                                    Text(DatePresentation.absolute(attempt.at))
+                                        .monospacedDigit()
                                 }
                                 if let reason = attempt.reason {
                                     detailLine(reason.message, secondary: reason.code)
@@ -490,7 +487,7 @@ private struct WorkResearchRowView: View {
     }
 
     private func detailLine(_ title: String, secondary: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(title).font(.callout)
             Text(secondary).font(.caption).foregroundStyle(.secondary)
         }

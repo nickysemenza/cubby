@@ -98,6 +98,8 @@ type StoppedRow = Pick<
 const waitingForMember = (scope: ProductCaptureInput) =>
   scope.result === "sign_in" || scope.result === "challenge";
 const blockedBySite = (row: StoppedRow, scope: ProductCaptureInput) =>
+  !scope.retryOf &&
+  !scope.recoveryOf &&
   scope.result === "unresolved" &&
   (row.errorCode === "denied_domain" ||
     row.errorCode === "origin_not_approved" ||
@@ -203,13 +205,7 @@ async function handoffSource(
   scope: ProductCaptureInput,
   checks?: ActionReadChecks,
 ) {
-  if (
-    scope.resumeDismissed ||
-    scope.resumeRequestedAt ||
-    scope.recoveryOf ||
-    scope.retryOf
-  )
-    return null;
+  if (scope.resumeDismissed || scope.resumeRequestedAt) return null;
   if (waitingForMember(scope)) {
     const stop = await (checks?.latestStop(scope.accountId) ??
       latestProductCaptureStoreStop(
@@ -353,8 +349,6 @@ export async function readProductResearchActionAvailability(
     return scope &&
       !scope.resumeDismissed &&
       !scope.resumeRequestedAt &&
-      !scope.recoveryOf &&
-      !scope.retryOf &&
       (waitingForMember(scope) || blockedBySite(row, scope))
       ? [{ row, scope }]
       : [];
@@ -480,6 +474,7 @@ export function requestProductResearchAction(
             ? { ...scope, handoff }
             : {
                 ...scope,
+                handoff: undefined,
                 resumeRequestedAt: now.toISOString(),
               },
           updatedAt: now,
@@ -619,7 +614,14 @@ async function updateHandoff(
             input:
               change.kind === "claim"
                 ? { ...scope, handoff: { ...handoff, claimedAt: at } }
-                : { ...scope, resumeRequestedAt: at },
+                : {
+                    ...scope,
+                    handoff:
+                      new URL(change.url).origin === handoff.approvedOrigin
+                        ? handoff
+                        : undefined,
+                    resumeRequestedAt: at,
+                  },
             updatedAt: now,
           })
           .where(eq(run.id, row.id));

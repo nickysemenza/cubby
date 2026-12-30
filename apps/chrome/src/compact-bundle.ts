@@ -220,9 +220,11 @@ export function compactPageBundle(
         title,
       ) ||
       document.querySelector("form[name='signIn']") ||
-      [...document.querySelectorAll("input[type=password]")].some((input) =>
-        input.checkVisibility(),
-      )
+      [
+        ...document.querySelectorAll(
+          'input[type=password], input[autocomplete~="username" i], input[autocomplete~="one-time-code" i]',
+        ),
+      ].some((input) => input.checkVisibility())
     )
       return "login_required";
     // Address-bound probes use document metadata and visible markup only.

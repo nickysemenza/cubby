@@ -81,7 +81,7 @@ final class WorkResearchModel {
             hasLoaded = true
         } catch {
             guard requestID == request, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+            self.error = error.userMessage
         }
     }
 
@@ -115,7 +115,7 @@ final class WorkResearchModel {
             return true
         } catch {
             guard !Task.isCancelled, capturedSession == session else { return false }
-            actionError = error.localizedDescription
+            actionError = error.userMessage
             return false
         }
     }

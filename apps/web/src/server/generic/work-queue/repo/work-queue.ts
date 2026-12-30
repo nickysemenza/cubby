@@ -681,17 +681,11 @@ export async function readResearchPageWith(
         source.entity === null) &&
       source.reasons.some(({ check }) => check !== undefined),
   );
-  const candidates = await candidateUnion(
-    db,
-    sources,
-    {
-      memberPartyId,
-      memberOnly: true,
-      entityFilter,
-      researchPublishedOnly: input.view === "open",
-    },
-    false,
-  );
+  const candidates = await candidateUnion(db, sources, {
+    memberPartyId,
+    memberOnly: true,
+    researchPublishedOnly: input.view === "open",
+  });
   const relation = workRelation(candidates, {
     filters: and(
       entityFilter,

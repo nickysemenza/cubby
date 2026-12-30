@@ -230,3 +230,29 @@ it.each([
     expect(screen.queryByText("Showing latest 8 attempts")).toBeNull();
   },
 );
+
+it("names the site before approving a redirect on a collapsed row", async () => {
+  await page.viewport(375, 880);
+  harness = createBrowserTestHarness();
+  const row = rows[0]!;
+  render(
+    <ResearchTable
+      rows={[
+        {
+          ...row,
+          actions: [
+            { id: "approve_site", label: "Approve and open site", runId },
+          ],
+        },
+      ]}
+      actionState={null}
+      onAction={vi.fn()}
+    />,
+    { wrapper: harness.wrapper },
+  );
+  expect(
+    screen.getByRole("button", {
+      name: /Approve and open site.*catalog\.example/u,
+    }),
+  ).toBeVisible();
+});

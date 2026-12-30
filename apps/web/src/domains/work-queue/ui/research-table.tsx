@@ -165,6 +165,9 @@ function ResearchActions({
               onClick={() => onAction(row, request)}
             >
               {label}
+              {request.action === "approve_site" && row.handoff && (
+                <span className="wrap-anywhere">{row.handoff.host}</span>
+              )}
             </Button>
           ))}
         </div>

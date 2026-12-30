@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { setRepairWritesSwitch } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -175,6 +176,14 @@ describe("Work Research", () => {
         },
       });
     await publishQualityFixtures(ctx.db, "product");
+    expect(
+      (await read({ query: second.shortcode })).items[0]?.automatic,
+    ).not.toBe("eligible");
+    await setRepairWritesSwitch(
+      ctx.db,
+      { enabled: true, unattended: true },
+      party.id,
+    );
     const firstPage = await read({
       entity: "product",
       pageSize: 1,

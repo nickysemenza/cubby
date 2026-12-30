@@ -9,7 +9,7 @@ import type { Database } from "~/server/db";
 
 import { workQueueComposition } from "./work-queue-composition";
 
-export async function readWorkResearch(
+export function readWorkResearch(
   db: Database,
   member: CaptureMember,
   input: WorkResearchInput,
@@ -19,7 +19,7 @@ export async function readWorkResearch(
     db,
     member,
     input,
-    await workQueueComposition(),
+    workQueueComposition(),
     readActions,
   );
 }

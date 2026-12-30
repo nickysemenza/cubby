@@ -623,7 +623,8 @@ export async function eligiblePublicResearchProducts(
   member: CaptureMember,
   pageIds: readonly ProductId[],
 ): Promise<ReadonlySet<string>> {
-  if (!pageIds.length) return new Set();
+  if (!pageIds.length || !(await unattendedEnabled(db, member.ledgerPartyId)))
+    return new Set();
   const { rows } = await candidateRows(db, member, { pageIds, lane: "public" });
   const eligible = await eligibleCandidates(db, member, rows, false, "public");
   return new Set(eligible.map(({ shortcode }) => shortcode));

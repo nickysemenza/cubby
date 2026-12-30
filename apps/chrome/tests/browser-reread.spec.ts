@@ -4268,7 +4268,7 @@ test("Product research opens only an explicit handoff and resumes from its own t
     });
     await harness.serve(
       order,
-      '<title>Sign in</title><main><h1>Enter your email</h1><input type="email"></main>',
+      '<title>Store</title><main><h1>Enter your email</h1><input type="email" autocomplete="username"></main>',
     );
     await harness.serve(
       challengeProof,
