@@ -41,9 +41,11 @@ import {
   pageConflictCues,
   printsRefund,
   productFromJsonLd,
+  resolveClipProductPrice,
   type BrowserExtractedOuting,
   type LineLinks,
   type MarkupOrder,
+  type MarkupProduct,
 } from "../policy/ai-receipt-extraction";
 import { ClipRefusal } from "../policy/clip-refusal";
 import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
@@ -52,6 +54,7 @@ import { sameOrder } from "../policy/order-clip-route";
 import { foldTitle, itemsNamed } from "../policy/order-item-evidence";
 import { rowPrices } from "../policy/printed-order";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
+import { GrantFenceError } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
 import type { BrowserClipPageClass } from "./clip-ai";
 import type { BookingAuthority } from "./open-booking";
@@ -153,7 +156,13 @@ export type ClipPorts = {
     /** Exactly the store's own Vendor: SKU, MPN and variant ids. */
     exactVendorIds: readonly VendorId[];
   }): Promise<
-    | { shortcode: string; name: string; kind?: never }
+    | {
+        shortcode: string;
+        name: string;
+        variant?: string | null;
+        identifiers?: BrowserExtractedProduct["identifiers"];
+        kind?: never;
+      }
     | { kind: "ambiguous" }
     | null
   >;
@@ -1195,23 +1204,6 @@ async function attachSelectedCover(
   });
 }
 
-const inDollars = (product: BrowserExtractedProduct | null) =>
-  (product?.currency?.trim().toUpperCase() || "USD") === "USD";
-
-/**
- * A Price is stored in dollars, so an offer in another currency has none. A
- * page's 0 is a placeholder, not a gift; a member enters a free item by hand.
- */
-const dollarPrice = (product: BrowserExtractedProduct | null) => {
-  const price = product?.price;
-  return price != null &&
-    Number.isFinite(price) &&
-    price > 0 &&
-    inDollars(product)
-    ? price
-    : null;
-};
-
 /**
  * Refuses HTTP error / 404 pages before creating or updating a Product (or
  * recording listing evidence / attaching media). Only structured Product
@@ -1272,7 +1264,8 @@ const PRICE_NOTES = {
 
 /**
  * What the member is told of the price, for a Product already in Cubby. A price
- * that cannot be saved never costs them the photo they asked for.
+ * that cannot be saved never costs them the photo they asked for, except a
+ * revoked or invalid grant which always refuses the clip.
  */
 async function recordMatchedPrice(
   ports: ClipPorts,
@@ -1281,23 +1274,16 @@ async function recordMatchedPrice(
     Parameters<NonNullable<ClipPorts["recordProductPrice"]>>[0],
     "productShortcode"
   >,
-  readPagePrice: () => Promise<number | null>,
 ): Promise<string | null> {
   if (!existing || !ports.recordProductPrice) return null;
-  const record = (price: number | null) =>
-    ports.recordProductPrice!({
+  try {
+    const outcome = await ports.recordProductPrice({
       productShortcode: existing.shortcode,
       ...offer,
-      price,
     });
-  try {
-    let outcome = await record(offer.price);
-    if (outcome === "missing") {
-      const price = await readPagePrice();
-      if (price !== null) outcome = await record(price);
-    }
     return PRICE_NOTES[outcome];
   } catch (error) {
+    if (error instanceof GrantFenceError) throw error;
     clipLog.warn("Saved Product price failed", {
       productShortcode: existing.shortcode,
       error,
@@ -1350,6 +1336,39 @@ async function attachProductClipCovers(
   return { attachedMedia, coverFailed };
 }
 
+async function readResolvedProductPrice(
+  tier1: MarkupProduct | null,
+  reader: BrowserExtractedProduct | null,
+  isPublished: boolean,
+  readPage: () => Promise<BrowserExtractedProduct | null>,
+  existing: {
+    name: string;
+    variant?: string | null;
+    identifiers?: BrowserExtractedProduct["identifiers"];
+  } | null,
+  explicitTarget: boolean,
+): Promise<number | null> {
+  const effectiveReader =
+    isPublished && tier1?.priceState.kind === "silent"
+      ? await readPage().catch((error) => {
+          clipLog.warn("Silent markup price read failed", { error });
+          return null;
+        })
+      : reader;
+  return resolveClipProductPrice({
+    markup: tier1,
+    reader: effectiveReader,
+    matched: existing
+      ? {
+          name: existing.name,
+          variant: existing.variant,
+          identifiers: existing.identifiers,
+          explicitTarget,
+        }
+      : null,
+  });
+}
+
 async function clipProduct(
   { ports }: ClipContext,
   input: BrowserClipInput,
@@ -1366,12 +1385,8 @@ async function clipProduct(
       bundleOf({ ...input, canonicalUrl: storeCanonicalUrl }),
     );
   const isPublished = Boolean(tier1?.title && tier1.confidence === "high");
-  const extracted = isPublished ? tier1 : ((await readPage()) ?? tier1);
-  // Markup that names no single price leaves the one on screen to be read.
-  const readPagePrice = async () =>
-    isPublished && tier1?.price === null && inDollars(tier1)
-      ? dollarPrice(await readPage())
-      : null;
+  const reader = isPublished ? null : await readPage();
+  const extracted = isPublished ? tier1 : (reader ?? tier1);
   const identifiers = extracted?.identifiers ?? [];
   const asin =
     identifiers.find((identifier) => identifier.kind === "asin")?.value ??
@@ -1382,17 +1397,7 @@ async function clipProduct(
       ["sku", "mpn", "variant_id"].includes(identifier.kind),
     )?.value ?? null;
   const name = extracted?.title ?? input.title;
-  const extractedPrice = dollarPrice(extracted);
-  const summary = [
-    extracted?.brand,
-    name,
-    extracted?.variant,
-    extractedPrice !== null
-      ? formatCurrency(extractedPrice, 2, { fixedCents: true })
-      : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const initialPrice = resolveClipProductPrice({ markup: tier1, reader });
 
   const targetProductId: string | undefined = input.targetProductId;
   if (input.forceCreate && targetProductId) {
@@ -1401,7 +1406,7 @@ async function clipProduct(
       "forceCreate cannot be combined with a target entity id.",
     );
   }
-  assertNotErrorProductPage(input, tier1, extractedPrice, name);
+  assertNotErrorProductPage(input, tier1, initialPrice, name);
   const store = await ports.resolveStore(host);
   const existing = targetProductId
     ? { shortcode: targetProductId, name }
@@ -1421,7 +1426,25 @@ async function clipProduct(
       "conflict",
       "Several Products match this page. Pick a Product or explicitly create a new one.",
     );
-  assertAutoProductHasEvidence(input, existing, tier1, extractedPrice, sku);
+  assertAutoProductHasEvidence(input, existing, tier1, initialPrice, sku);
+  const resolvedPrice = await readResolvedProductPrice(
+    tier1,
+    reader,
+    isPublished,
+    readPage,
+    existing,
+    Boolean(targetProductId),
+  );
+  const summary = [
+    extracted?.brand,
+    name,
+    extracted?.variant,
+    resolvedPrice !== null
+      ? formatCurrency(resolvedPrice, 2, { fixedCents: true })
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const productName = [name, extracted?.variant]
     .filter(Boolean)
     .join(" — ")
@@ -1433,7 +1456,7 @@ async function clipProduct(
     input,
   );
   const offer = {
-    price: extractedPrice,
+    price: resolvedPrice,
     vendorId: store.kind === "resolved" ? store.vendor.vendorId : null,
     sourceUrl: storeListingUrl,
   };
@@ -1444,12 +1467,7 @@ async function clipProduct(
       asin: asin && /^[A-Z0-9]{10}$/u.test(asin) ? asin : null,
       ...offer,
     }));
-  const priceNote = await recordMatchedPrice(
-    ports,
-    existing,
-    offer,
-    readPagePrice,
-  );
+  const priceNote = await recordMatchedPrice(ports, existing, offer);
   if (store.kind === "resolved" && ports.recordProductEvidence) {
     await ports.recordProductEvidence({
       vendorId: store.vendor.vendorId,

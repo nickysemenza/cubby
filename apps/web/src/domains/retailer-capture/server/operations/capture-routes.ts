@@ -15,7 +15,7 @@ import {
   QUIET_HOURS_END,
   QUIET_HOURS_START,
 } from "@cubby/schemas/values/client-constants";
-import { round2, wholeCentToMinor } from "@cubby/schemas/values/money";
+import { wholeCentToMinor } from "@cubby/schemas/values/money";
 import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 
 import {
@@ -79,6 +79,7 @@ import {
 } from "~/server/http/request-context";
 import { createLogger } from "~/server/observability/log";
 
+import { positiveDollarPrice } from "../policy/ai-receipt-extraction";
 import { handleBrowserEvidence } from "../repo/browser-evidence";
 import { stageCapturedLabel } from "../repo/captured-label";
 import {
@@ -97,7 +98,7 @@ import { buildKnownIndex, knownIndexVersion } from "../repo/known-index";
 import { reserveBrowserMedia } from "../repo/media-reservations";
 import { readMemberPurchaseByShortcode } from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
-import { productPriceState } from "../repo/product-price";
+import { productMatchIdentity, productPriceState } from "../repo/product-price";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { reusedNumberHolds } from "../repo/receipt-hold";
 import { resolveStoreVendor } from "../repo/store-resolver";
@@ -182,7 +183,7 @@ function clipPorts(
       productId: productShortcode,
       vendorId: seller?.shortcode ?? null,
       seenOn: householdLocalDate(),
-      price: round2(page.price),
+      price: page.price,
       amount: { value: 1, unit: "each" },
       sourceUrl: page.sourceUrl,
     });
@@ -272,7 +273,16 @@ function clipPorts(
         ? null
         : found.kind === "ambiguous"
           ? { kind: "ambiguous" as const }
-          : { shortcode: found.shortcode, name: found.name };
+          : {
+              shortcode: found.shortcode,
+              name: found.name,
+              ...(await productMatchIdentity(
+                db,
+                member,
+                found.id,
+                exactVendorIds,
+              )),
+            };
     },
     createProduct: async (input) => {
       const shortcode = await withGrantFence(db, grant, async (tx) => {
@@ -287,8 +297,9 @@ function clipPorts(
             : {}),
           notes: `Clipped from ${input.sourceUrl}`,
         });
-        if (input.price !== null)
-          await savePrice(tx, created, { ...input, price: input.price });
+        const rounded = positiveDollarPrice(input.price);
+        if (rounded !== null)
+          await savePrice(tx, created, { ...input, price: rounded });
         return created;
       });
       return { shortcode, name: input.name };
@@ -298,15 +309,10 @@ function clipPorts(
         const id = await resolveLiveShortcode(tx, productShortcode, "product");
         if (!id) return "unchanged";
         const productId = parseEntityId("product", id);
-        // Two browsers hold different grants, so the Product orders them.
-        await repositoryQueries(tx)
-          .select({ id: product.id })
-          .from(product)
-          .where(eq(product.id, productId))
-          .for("update");
         const state = await productPriceState(tx, productId);
         if (state === "service") return "unchanged";
-        if (asked === null)
+        const rounded = positiveDollarPrice(asked);
+        if (rounded === null)
           return state === "missing" ? "missing" : "unchanged";
         const [seen] = await repositoryQueries(tx)
           .select({ id: price.id })
@@ -324,13 +330,13 @@ function clipPorts(
               eq(price.amountValue, 1),
               eq(price.amountUnit, "each"),
               eq(price.estimated, false),
-              eq(price.price, wholeCentToMinor(round2(asked))),
+              eq(price.price, wholeCentToMinor(rounded)),
               notDeleted(price),
             ),
           )
           .limit(1);
         if (seen) return "unchanged";
-        await savePrice(tx, productShortcode, { ...page, price: asked });
+        await savePrice(tx, productShortcode, { ...page, price: rounded });
         return "added";
       }),
     saveToWishlist: async ({

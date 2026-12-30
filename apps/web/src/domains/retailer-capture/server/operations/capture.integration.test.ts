@@ -342,9 +342,10 @@ describe("Product capture pricing", () => {
         .where(eq(price.productId, freeRow!.id)),
     ).toEqual([]);
 
-    // 3. Missing or invalid negative price saves no Price (never turns into $0).
+    // 3. Missing, sub-cent rounding to $0, or invalid negative price saves no Price.
     for (const [slug, title, badPrice] of [
       ["unpriced", "Synthetic Unpriced Tray", null],
+      ["subcent", "Synthetic Subcent Tray", 0.004],
       ["neg-tiny", "Synthetic Negative Tray", -0.001],
     ] as const) {
       const url = `https://${SHOP_HOST}/products/${slug}`;
@@ -392,21 +393,165 @@ describe("Product capture pricing", () => {
     };
     const added = [{ price: 2400n, vendorId: shop.id, sourceUrl: trayUrl }];
     expect(await clipTray(30, "EUR")).toEqual([]);
-    // The same dollars for a three-pack today are a different offer.
+    // The same dollars for a three-pack, a different unit, or an estimate today
+    // are different offers; dedupe distinguishes amount value, amount unit,
+    // estimated flag and (for an unknown seller) source URL.
     const [tray] = await repositoryQueries(db)
       .select({ id: product.id })
       .from(product)
       .where(eq(product.name, trayTitle));
-    await insert(db, "price", {
-      productId: tray!.id,
-      vendorId: shop.id,
-      seenOn: householdLocalDate(),
-      price: 2400n,
-      amountValue: 3,
-      amountUnit: "each",
+    for (const distinct of [
+      { amountValue: 3, amountUnit: "each", estimated: false },
+      { amountValue: 1, amountUnit: "lb", estimated: false },
+      { amountValue: 1, amountUnit: "each", estimated: true },
+    ] as const) {
+      await insert(db, "price", {
+        productId: tray!.id,
+        vendorId: shop.id,
+        seenOn: householdLocalDate(),
+        price: 2400n,
+        ...distinct,
+      });
+    }
+    const ownEach = () =>
+      repositoryQueries(db)
+        .select({
+          price: price.price,
+          vendorId: price.vendorId,
+          sourceUrl: price.sourceUrl,
+        })
+        .from(price)
+        .where(
+          and(
+            eq(price.productId, tray!.id),
+            eq(price.vendorId, shop.id),
+            eq(price.amountValue, 1),
+            eq(price.amountUnit, "each"),
+            eq(price.estimated, false),
+          ),
+        );
+    await clipTray(24, "USD");
+    expect(await ownEach()).toEqual(added);
+    await clipTray(24, "USD");
+    expect(await ownEach()).toEqual(added);
+
+    // Unknown seller: dedupe distinguishes sourceUrl.
+    const unknownA = "https://unknown.example.test/items/tray?ref=a";
+    const unknownB = "https://unknown.example.test/items/tray?ref=b";
+    extractedByUrl.set(unknownA, {
+      title: trayTitle,
+      price: 24,
+      currency: "USD",
     });
-    expect(await clipTray(24, "USD")).toEqual(added);
-    expect(await clipTray(24, "USD")).toEqual(added);
+    extractedByUrl.set(unknownB, {
+      title: trayTitle,
+      price: 24,
+      currency: "USD",
+    });
+    for (const url of [unknownA, unknownA, unknownB]) {
+      const res = await clipProductPage(url, trayTitle);
+      expect(res.status).toBe(200);
+    }
+    const unknownUrls = (
+      await repositoryQueries(db)
+        .select({ sourceUrl: price.sourceUrl })
+        .from(price)
+        .where(
+          and(
+            eq(price.productId, tray!.id),
+            eq(price.amountValue, 1),
+            eq(price.amountUnit, "each"),
+            eq(price.estimated, false),
+          ),
+        )
+    )
+      .map((row) => row.sourceUrl)
+      .filter((url): url is string =>
+        Boolean(url?.startsWith("https://unknown.example.test/")),
+      )
+      .toSorted((a, b) => a.localeCompare(b));
+    expect(unknownUrls).toEqual([unknownA, unknownB]);
+
+    // Auto-matched unpriced small variant: reader returning large SKU at $39
+    // must not price the small Product.
+    const shirtUrl = `https://${SHOP_HOST}/products/synthetic-shirt`;
+    const smallShirt = await insert(db, "product", {
+      name: "Synthetic Shirt — Small",
+      size: "Small",
+    });
+    const smallClipRes = await endpoint.clip.POST({
+      params: {},
+      request: new Request("https://cubby.example.test/api/capture/clip", {
+        method: "POST",
+        headers: {
+          cookie: `session=${actor.userId}`,
+          [BROWSER_INSTANCE_HEADER]: installationId,
+          origin: PINNED_CHROME_EXTENSION_ORIGIN,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          destination: "product",
+          pageUrl: shirtUrl,
+          title: "Synthetic Shirt",
+          targetProductId: smallShirt.shortcode,
+          jsonLd: [
+            {
+              "@type": "Product",
+              name: "Synthetic Shirt",
+              sku: "SHIRT-S",
+            },
+          ],
+        }),
+      }),
+    });
+    expect(smallClipRes.status).toBe(200);
+    const largeEndpoint = createCaptureHandlers(
+      captureDepsForDatabase(
+        db,
+        {
+          extractProduct: async () => ({
+            title: "Synthetic Shirt",
+            brand: null,
+            variant: "Large",
+            price: 39,
+            currency: "USD",
+            identifiers: [{ kind: "sku", value: "SHIRT-L" }],
+            confidence: "high",
+          }),
+        },
+        {
+          authenticateSession: async (req) =>
+            req.headers.get("cookie") === `session=${actor.userId}`
+              ? { userId: actor.userId }
+              : null,
+        },
+      ),
+    );
+    const autoMatchRes = await largeEndpoint.clip.POST({
+      params: {},
+      request: new Request("https://cubby.example.test/api/capture/clip", {
+        method: "POST",
+        headers: {
+          cookie: `session=${actor.userId}`,
+          [BROWSER_INSTANCE_HEADER]: installationId,
+          origin: PINNED_CHROME_EXTENSION_ORIGIN,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          destination: "product",
+          pageUrl: shirtUrl,
+          title: "Synthetic Shirt",
+          compactText: "Synthetic Shirt Large $39",
+        }),
+      }),
+    });
+    expect(autoMatchRes.status).toBe(200);
+    expect(
+      await repositoryQueries(db)
+        .select({ id: price.id })
+        .from(price)
+        .where(eq(price.productId, smallShirt.id)),
+    ).toEqual([]);
 
     // 4. If the Price write fails inside the transaction (e.g. out-of-range amount),
     //    the Product rolls back too so no Product is left without its Price.

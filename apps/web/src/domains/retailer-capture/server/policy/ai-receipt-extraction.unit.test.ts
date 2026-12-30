@@ -533,7 +533,7 @@ describe("JSON-LD outing extraction", () => {
 });
 
 describe("productFromJsonLd", () => {
-  it("gives a price only when every offer agrees, with its own currency", () => {
+  it("classifies markup pricing as stated, silent, or unclear", () => {
     const read = (offers: unknown, others: unknown[] = []) =>
       productFromJsonLd([
         { "@type": "Product", name: "Synthetic Shirt", offers },
@@ -547,8 +547,30 @@ describe("productFromJsonLd", () => {
     expect(read([offer("19.00"), offer("19")])).toMatchObject({
       price: 19,
       currency: "USD",
+      priceState: { kind: "stated", price: 19 },
     });
-    expect(read([offer("19.00"), offer("39.00")])?.price).toBeNull();
+    expect(
+      read({
+        "@type": "Offer",
+        priceSpecification: { price: 14.5, priceCurrency: "USD" },
+      }),
+    ).toMatchObject({
+      price: 14.5,
+      priceState: { kind: "stated", price: 14.5 },
+    });
+    expect(
+      productFromJsonLd([
+        {
+          "@type": "Product",
+          name: "Synthetic Canvas Tote",
+          brand: "Acme",
+          url: "https://shop.example.test/tote",
+        },
+      ]),
+    ).toMatchObject({ price: null, priceState: { kind: "silent" } });
+    expect(read([offer("19.00"), offer("39.00")])?.priceState).toEqual({
+      kind: "unclear",
+    });
     expect(
       read(offer("19.00"), [
         {
@@ -556,57 +578,114 @@ describe("productFromJsonLd", () => {
           name: "Synthetic Shirt - Large",
           offers: offer("39.00"),
         },
-      ])?.price,
-    ).toBeNull();
+      ])?.priceState,
+    ).toEqual({ kind: "unclear" });
     expect(
       read({
         "@type": "Offer",
         priceSpecification: { price: 2500, priceCurrency: "JPY" },
-      }),
-    ).toMatchObject({ price: 2500, currency: "JPY" });
-    expect(read([offer("19.00"), offer("19.00", "CAD")])?.currency).toBe(
-      "mixed",
-    );
+      })?.priceState,
+    ).toEqual({ kind: "unclear" });
+    expect(read([offer("19.00"), offer("19.00", "CAD")])?.priceState).toEqual({
+      kind: "unclear",
+    });
   });
 
-  it("keeps a $0 offer as free and drops negative or invalid offer prices to null", () => {
-    expect(
-      productFromJsonLd([
+  it.each([
+    [
+      "unpriced lamp followed by priced bulb",
+      [
+        { "@type": "Product", name: "Synthetic Lamp" },
+        {
+          "@type": "Product",
+          name: "Synthetic Bulb",
+          offers: { "@type": "Offer", price: "7.00", priceCurrency: "USD" },
+        },
+      ],
+    ],
+    [
+      "AggregateOffer JPY wrapping currency-less child offer",
+      [
+        {
+          "@type": "Product",
+          name: "Synthetic Kettle",
+          offers: {
+            "@type": "AggregateOffer",
+            priceCurrency: "JPY",
+            offers: [{ "@type": "Offer", price: 2500 }],
+          },
+        },
+      ],
+    ],
+    [
+      "direct price with foreign priceSpecification currency",
+      [
+        {
+          "@type": "Product",
+          name: "Synthetic Mug",
+          offers: {
+            "@type": "Offer",
+            price: "19.00",
+            priceSpecification: { priceCurrency: "EUR" },
+          },
+        },
+      ],
+    ],
+    [
+      "valid offer paired with unreadable offer",
+      [
+        {
+          "@type": "Product",
+          name: "Synthetic Mug",
+          offers: [
+            { "@type": "Offer", price: "19.00", priceCurrency: "USD" },
+            { "@type": "Offer", price: "TBD", priceCurrency: "USD" },
+          ],
+        },
+      ],
+    ],
+    [
+      "zero-dollar offer",
+      [
         {
           "@type": "Product",
           name: "Synthetic Free Guide",
           offers: { "@type": "Offer", price: "0.00", priceCurrency: "USD" },
         },
-      ]),
-    ).toMatchObject({
-      title: "Synthetic Free Guide",
-      price: 0,
-    });
-
-    expect(
-      productFromJsonLd([
+      ],
+    ],
+    [
+      "sub-cent offer rounding to $0",
+      [
+        {
+          "@type": "Product",
+          name: "Synthetic Washer",
+          offers: { "@type": "Offer", price: "0.004", priceCurrency: "USD" },
+        },
+      ],
+    ],
+    [
+      "untitled Product with USD offer",
+      [
+        {
+          "@type": "Product",
+          offers: { "@type": "Offer", price: "19.00", priceCurrency: "USD" },
+        },
+      ],
+    ],
+    [
+      "negative offer price",
+      [
         {
           "@type": "Product",
           name: "Synthetic Bad Price",
           offers: { "@type": "Offer", price: "-4.50", priceCurrency: "USD" },
         },
-      ]),
-    ).toMatchObject({
-      title: "Synthetic Bad Price",
-      price: null,
-    });
-
-    expect(
-      productFromJsonLd([
-        {
-          "@type": "Product",
-          name: "Synthetic Priced Mug",
-          offers: { "@type": "Offer", price: "14.99", priceCurrency: "USD" },
-        },
-      ]),
-    ).toMatchObject({
-      title: "Synthetic Priced Mug",
-      price: 14.99,
-    });
+      ],
+    ],
+  ])("marks unclear markup pricing for %s", (_label, docs) => {
+    const parsed = productFromJsonLd(docs);
+    expect(parsed?.price).toBeNull();
+    expect(parsed?.priceState).toEqual({ kind: "unclear" });
   });
 });
