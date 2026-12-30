@@ -110,6 +110,28 @@ struct PeriodSeriesTests {
 
 @Suite("Score and share wording")
 struct ScoreWordingTests {
+    private struct PointsVector: Decodable {
+        struct Case: Decodable {
+            let weight: Double
+            let totalWeight: Double
+            let out: String
+        }
+        let points: [Case]
+    }
+
+    /// Web runs the same vector in `score-contribution.unit.test.tsx`.
+    @Test func pointsMatchTheSharedVector() throws {
+        let root = (0..<6).reduce(URL(filePath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let vector = try JSONDecoder().decode(
+            PointsVector.self,
+            from: Data(contentsOf: root.appending(path: "packages/schemas/golden-vectors/score-points.json")))
+        #expect(!vector.points.isEmpty)
+        for item in vector.points {
+            let share = ScorePoints.share(weight: item.weight, totalWeight: item.totalWeight)
+            #expect(ScorePoints.text(share) == item.out)
+        }
+    }
+
     @Test func contributionsShareTheCountedChecks() {
         #expect(ScorePoints.contribution(.pass, weight: 1, totalWeight: 4) == "+25")
         #expect(ScorePoints.contribution(.gap, weight: 1, totalWeight: 4) == "0/25")
