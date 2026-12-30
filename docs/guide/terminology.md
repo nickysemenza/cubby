@@ -22,6 +22,9 @@ resolves concepts whose names differ across layers.
   bought or not. It never adds spend. An **estimate** is a Price worked out from
   something similar because nobody sells the Product alone. Once every part of a
   kit has a Price per `each`, the kit's cost is split in that proportion.
+- A **measured price** prices a Product by weight or another unit: what weighed
+  Expense lines paid per lb, then its saved Prices not per `each`. It prices
+  recipes but is never a unit conversion and never enters Product price totals.
 - An Expense's **line kind** is its receipt role. `principal` means merchandise
   or a service; tax, shipping, discount, fee, tip, and `other_adjustment` remain
   real productless spend lines rather than categories of merchandise.
