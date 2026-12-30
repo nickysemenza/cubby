@@ -148,7 +148,7 @@ export async function replaceDependencyEdges<E extends DependencyEntity>(
  * blocking id lookups for a set of entities, one query per direction (never
  * one query per entity). Live links only.
  */
-export async function dependencyIdsFor<E extends DependencyEntity>(
+async function dependencyIdsFor<E extends DependencyEntity>(
   db: Database,
   entity: E,
   ids: EntityId<E>[],

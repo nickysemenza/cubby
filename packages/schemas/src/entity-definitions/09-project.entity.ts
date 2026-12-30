@@ -985,7 +985,6 @@ Rules:
         validation: defaultVal(portfolioUrl, null),
       },
       {
-        audit: false,
         key: "blockedByIds",
         kind: "identifier",
         reference: { entity: "project", multiple: true },
