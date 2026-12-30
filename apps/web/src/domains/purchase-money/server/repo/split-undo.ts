@@ -10,8 +10,10 @@ import { uniq } from "es-toolkit";
 
 import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
 import { validateLiveInheritedPolicies } from "~/domains/expense/server/repo/inheritance-validation";
-import { syncChangedEffectivePrices } from "~/domains/product/server/repo/price-sync";
-import { loadEffectiveProductPricesById } from "~/domains/product/server/repo/pricing";
+import {
+  snapshotEffectivePrices,
+  syncChangedEffectivePrices,
+} from "~/domains/product/server/repo/price-sync";
 import {
   readSplitEvidence,
   splitReceipt,
@@ -152,7 +154,7 @@ export async function undoExpenseSplit(
         .map((line) => line.productId)
         .filter((id): id is ProductId => id !== null),
     );
-    const pricesBefore = await loadEffectiveProductPricesById(tx, productIds);
+    const pricesBefore = await snapshotEffectivePrices(tx, productIds);
     await deleteExpensesWithPurchaseEffects(tx, result.removedPartIds, actor);
     await restoreFoldedPurchases(tx, {
       purchaseIds: [],

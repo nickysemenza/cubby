@@ -128,8 +128,10 @@ import {
 } from "~/domains/ledger-party/server/repo/ledger-party-reference";
 import { recordPartyField } from "~/domains/ledger-party/server/repo/record-party";
 import { dismissNeedsYouForRecord } from "~/domains/needs-you/server/repo/needs-you";
-import { syncChangedEffectivePrices } from "~/domains/product/server/repo/price-sync";
-import { loadEffectiveProductPricesById } from "~/domains/product/server/repo/pricing";
+import {
+  snapshotEffectivePrices,
+  syncChangedEffectivePrices,
+} from "~/domains/product/server/repo/price-sync";
 import { hasCompleteCancellationOffsets } from "~/domains/purchase-money/server/policy/cancellation-offsets";
 import { checkPurchaseMergeSet } from "~/domains/purchase-money/server/policy/order-identity";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
@@ -2926,10 +2928,7 @@ export const splitExpense = async (
           ...preparedParts.map((part) => part.productId),
         ].filter((value): value is ProductId => value !== null),
       );
-      const pricesBefore = await loadEffectiveProductPricesById(
-        tx,
-        pricingCandidates,
-      );
+      const pricesBefore = await snapshotEffectivePrices(tx, pricingCandidates);
 
       const inserted: ExpenseId[] = [];
       const unitPart =

@@ -1618,6 +1618,10 @@ Rules:
                 label: "Best saved Price",
               },
               {
+                path: "storedEvidence.measuredPrices",
+                label: "Measured prices",
+              },
+              {
                 path: "storedEvidence.service",
                 label: "Service pricing policy",
               },
@@ -1654,7 +1658,7 @@ Rules:
           explanation: {
             ruleId: "product.descriptive-cost",
             description:
-              "Physical Cost follows the selected valuation price. Service Cost is the published average of positive actual charges, with its matching count and latest dated charge; it is not a monthly rate.",
+              "Physical Cost follows the selected valuation price, else the first measured price. Service Cost is the published average of positive actual charges, with its matching count and latest dated charge; it is not a monthly rate.",
             sourceDependencies: [
               {
                 path: "storedResult.chargeTotal",
@@ -3490,10 +3494,10 @@ Rules:
           module: "~/domains/product/server/repo/field-envelope",
           export: "projectProductFieldEnvelopes",
           dependencies: {
-            cost: ["price"],
-            unitPrice: ["price"],
-            unitPriceLabel: ["price"],
-            unitPriceDetailLabel: ["price"],
+            cost: ["price", "pricing"],
+            unitPrice: ["price", "pricing"],
+            unitPriceLabel: ["price", "pricing"],
+            unitPriceDetailLabel: ["price", "pricing"],
           },
         },
         repository: "~/domains/product/server/repo/repository",

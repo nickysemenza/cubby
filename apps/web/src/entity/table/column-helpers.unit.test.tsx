@@ -585,6 +585,76 @@ describe("canonical Product Cost", () => {
       /2 charges.*\$90.*not a monthly rate/,
     );
   });
+  it("labels paid and saved measured prices with provenance", () => {
+    const paidField = envelope.parse({
+      current,
+      result: {
+        kind: "cached",
+        computedAt: "2026-10-01T00:00:00Z",
+        freshness: "fresh",
+        decision: {
+          outcome: {
+            kind: "value",
+            value: {
+              kind: "measured",
+              amount: 6.99,
+              unit: "lb",
+              basis: "paid",
+              id: null,
+              seller: null,
+              seenOn: null,
+              estimated: false,
+              receiptCount: 9,
+            },
+          },
+          provenance: { kind: "computed" },
+        },
+      },
+    });
+    const view = render(<ProductCostValue envelope={paidField} />);
+    expect(
+      screen.getByRole("button", { name: "$6.99 / lb. Paid, 9 receipts" }),
+    ).toHaveTextContent("$6.99 / lb");
+
+    const savedSubCent = envelope.parse({
+      current,
+      result: {
+        kind: "cached",
+        computedAt: "2026-10-01T00:00:00Z",
+        freshness: "fresh",
+        decision: {
+          outcome: {
+            kind: "value",
+            value: {
+              kind: "measured",
+              amount: 0.003,
+              unit: "g",
+              basis: "saved",
+              id: "PRC-2345",
+              seller: "Synthetic Store",
+              seenOn: "2026-12-30",
+              estimated: true,
+              receiptCount: null,
+            },
+          },
+          provenance: {
+            kind: "inherited",
+            source: {
+              entityKind: "price",
+              entityId: "PRC-2345",
+              name: "Synthetic Store",
+            },
+          },
+        },
+      },
+    });
+    view.rerender(<ProductCostValue envelope={savedSubCent} />);
+    expect(
+      screen.getByRole("button", {
+        name: "$0.003 / g. Synthetic Store, Dec 30, estimate",
+      }),
+    ).toHaveTextContent("$0.003 / g");
+  });
   it("distinguishes a missing computation from a completed empty result", () => {
     const view = render(
       <>

@@ -4,6 +4,11 @@ import {
   fieldValueOf,
   type ReadableFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
+import {
+  productMeasuredPrice,
+  type ProductMeasuredPrice,
+} from "@cubby/schemas/product-fields";
+import { productReadFacts } from "@cubby/schemas/product-read-fields";
 import { z } from "zod";
 
 import { projectProductUnitPrices } from "~/domains/product/server/repo/list-enrichment";
@@ -11,7 +16,45 @@ import {
   buildFieldEnvelopeRow,
   type FieldEnvelopeProjector,
 } from "~/server/generic/derived/repo/envelope";
-import { currentReadFacts } from "~/server/generic/derived/repo/read-context";
+import {
+  currentReadFacts,
+  type StoredDerivedRead,
+} from "~/server/generic/derived/repo/read-context";
+
+const storedEvidenceMeasured = z.object({
+  measuredPrices: z.array(productMeasuredPrice).nullish(),
+});
+
+const rowPricingMeasured = z.object({
+  pricing: z
+    .object({
+      measuredPrices: z.array(productMeasuredPrice).nullish(),
+    })
+    .nullish(),
+});
+
+function readMeasuredPrices(
+  row: Record<string, unknown>,
+  stored: ReadonlyMap<string, StoredDerivedRead> | undefined,
+): ProductMeasuredPrice[] {
+  const priceRead = stored?.get("price");
+  if (priceRead?.resultExists && priceRead.evidence !== undefined) {
+    const parsed = storedEvidenceMeasured.safeParse(priceRead.evidence);
+    if (parsed.success && parsed.data.measuredPrices != null) {
+      return parsed.data.measuredPrices;
+    }
+  }
+  const readFacts = stored?.get("readFacts");
+  if (readFacts?.resultExists) {
+    const parsed = productReadFacts.safeParse(readFacts.value);
+    if (parsed.success) return parsed.data.pricing.measuredPrices ?? [];
+  }
+  const fromRow = rowPricingMeasured.safeParse(row);
+  if (fromRow.success && fromRow.data.pricing?.measuredPrices != null) {
+    return fromRow.data.pricing.measuredPrices;
+  }
+  return [];
+}
 
 /** Cost and unit-price reads share the selected valuation, even when price is not returned. */
 export function projectProductFieldEnvelopes({
@@ -50,8 +93,14 @@ export function projectProductFieldEnvelopes({
     throw new Error(
       "Product price projections require their selected valuation",
     );
+  const measuredPrices = readMeasuredPrices(row, stored);
   const selectedFields = currentReadFacts.parse(built.fields);
-  if (cost) selectedFields.cost = projectProductCost(price, cost);
+  if (cost)
+    selectedFields.cost = projectProductCost(
+      price,
+      cost,
+      measuredPrices[0] ?? null,
+    );
   let output = built;
   // Selected reads already bind unit quotes against the selected valuation.
   // Their omitted conversion inputs must not be reconstructed as a full row.
@@ -67,13 +116,15 @@ export function projectProductFieldEnvelopes({
   }
   if (needsUnitPrice) {
     const selectedPrice = z.number().nullable().parse(fieldValueOf(price));
+    const service =
+      price.result.kind !== "missing" &&
+      price.result.decision.outcome.kind === "empty" &&
+      price.result.decision.outcome.reason === "not_applicable";
     const units = projectProductUnitPrices({
       product: row,
       price: selectedPrice,
-      service:
-        price.result.kind !== "missing" &&
-        price.result.decision.outcome.kind === "empty" &&
-        price.result.decision.outcome.reason === "not_applicable",
+      measuredPrices: service ? [] : measuredPrices,
+      service,
     });
     output = { ...built, unitPriceMappings: units.unitPriceMappings };
     // This is a current computation over selected inputs, not the historical
@@ -105,10 +156,11 @@ export function projectProductFieldEnvelopes({
   return { ...output, fields: selectedFields };
 }
 
-/** Physical Cost has exactly the selected price snapshot and provenance. */
+/** Physical Cost has the selected valuation price, else the first measured price. */
 function projectProductCost(
   price: ReadableFieldEnvelope,
   serviceCost: ReadableFieldEnvelope,
+  measuredPrice: ProductMeasuredPrice | null,
 ): ReadableFieldEnvelope {
   const result = price.result;
   if (
@@ -125,21 +177,51 @@ function projectProductCost(
     result:
       result.kind === "missing"
         ? result
-        : {
-            ...result,
-            decision: {
-              ...result.decision,
-              outcome:
-                result.decision.outcome.kind === "empty"
-                  ? result.decision.outcome
-                  : {
-                      kind: "value",
-                      value: {
-                        kind: "item",
-                        amount: z.number().parse(result.decision.outcome.value),
-                      },
+        : result.decision.outcome.kind === "value"
+          ? {
+              ...result,
+              decision: {
+                ...result.decision,
+                outcome: {
+                  kind: "value",
+                  value: {
+                    kind: "item",
+                    amount: z.number().parse(result.decision.outcome.value),
+                  },
+                },
+              },
+            }
+          : measuredPrice
+            ? {
+                ...result,
+                decision: {
+                  outcome: {
+                    kind: "value",
+                    value: {
+                      kind: "measured",
+                      amount: measuredPrice.price / measuredPrice.amount.value,
+                      unit: measuredPrice.amount.unit,
+                      basis: measuredPrice.basis,
+                      id: measuredPrice.id,
+                      seller: measuredPrice.seller,
+                      seenOn: measuredPrice.seenOn,
+                      estimated: measuredPrice.estimated,
+                      receiptCount: measuredPrice.receiptCount,
                     },
-            },
-          },
+                  },
+                  provenance:
+                    measuredPrice.basis === "saved" && measuredPrice.id
+                      ? {
+                          kind: "inherited",
+                          source: {
+                            entityKind: "price",
+                            entityId: measuredPrice.id,
+                            name: measuredPrice.seller,
+                          },
+                        }
+                      : { kind: "computed" },
+                },
+              }
+            : result,
   };
 }

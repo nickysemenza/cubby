@@ -1,9 +1,14 @@
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
+import {
+  productMeasuredPrice,
+  type ProductMeasuredPrice,
+} from "@cubby/schemas/product-fields";
 import { rawProductList } from "@cubby/schemas/product-raw-read";
 import type {
   RawProductList,
   RawProductDetail,
 } from "@cubby/schemas/product-raw-read";
+import { z } from "zod";
 
 import { computePerUnitPrices } from "~/lib/price-mapping-utils";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
@@ -17,6 +22,8 @@ const unitPriceReadInput = rawProductList.pick({
   food: true,
   labelNutrition: true,
 });
+
+const measuredPricesSchema = z.array(productMeasuredPrice);
 
 type ProductUnitPriceProjection = Pick<
   RawProductDetail,
@@ -35,14 +42,16 @@ type ProductUnitPriceProjection = Pick<
 export function projectProductUnitPrices({
   product,
   price,
+  measuredPrices = [],
   service,
 }: {
   product: unknown;
   price: number | null;
+  measuredPrices?: readonly ProductMeasuredPrice[];
   service: boolean;
 }): ProductUnitPriceProjection {
   const [projection] = projectProductUnitPriceBatch([
-    { product, price, service },
+    { product, price, measuredPrices, service },
   ]);
   if (!projection) throw new Error("Product display batch omitted its input");
   return projection;
@@ -51,12 +60,13 @@ export function projectProductUnitPrices({
 export function projectProductUnitPriceBatch(
   requests: readonly Parameters<typeof projectProductUnitPrices>[0][],
 ): ProductUnitPriceProjection[] {
-  const displays = getProductDisplays(
-    requests.map(({ product, price }) => ({
-      ...unitPriceReadInput.parse(product),
-      price,
-    })),
-  );
+  const prepared = requests.map(({ product, price, measuredPrices = [] }) => ({
+    ...unitPriceReadInput.parse(product),
+    price,
+    // Carried here for engine wiring (`getProductDisplays` / `WProductInput.measured_prices`).
+    measuredPrices: measuredPricesSchema.parse(measuredPrices),
+  }));
+  const displays = getProductDisplays(prepared);
   return requests.map(({ service }, index) => {
     const display = displays[index];
     if (!display) throw new Error("Product display batch omitted its input");

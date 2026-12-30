@@ -1,3 +1,7 @@
+import type { ProductMeasuredPrice } from "@cubby/schemas/product-fields";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+
+import { formatCalendarDay } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 
 /**
@@ -27,3 +31,43 @@ export const formatPerUnitPrice = (natural: {
   unit: string;
 }): string =>
   `${formatUnitPrice(natural.price)}/${natural.unit === "each" ? "ea" : natural.unit}`;
+
+/**
+ * "$6.99 / lb", "$2.50 / lb", "$0.003 / g": per-1-unit measured price label
+ * for a product without a per-each valuation price.
+ */
+export const formatMeasuredRateLabel = (rate: number, unit: string): string =>
+  `${formatUnitPrice(rate)} / ${unit}`;
+
+export const formatMeasuredPriceLabel = (
+  measured: Pick<ProductMeasuredPrice, "price" | "amount">,
+): string =>
+  formatMeasuredRateLabel(
+    measured.price / measured.amount.value,
+    measured.amount.unit,
+  );
+
+/**
+ * Provenance summary for a measured price: "Paid, 9 receipts" or
+ * "Amazon, Dec 30" (with "estimate" when estimated).
+ */
+export const formatMeasuredPriceExplanation = (
+  measured: Pick<
+    ProductMeasuredPrice,
+    "basis" | "receiptCount" | "seller" | "seenOn" | "estimated"
+  >,
+): string => {
+  if (measured.basis === "paid") {
+    return `Paid, ${countLabel(measured.receiptCount ?? 1, "receipt")}`;
+  }
+  const parts: string[] = [];
+  if (measured.seller) parts.push(measured.seller);
+  if (measured.seenOn)
+    parts.push(formatCalendarDay(measured.seenOn, "monthDay"));
+  if (parts.length === 0) {
+    return measured.estimated ? "Saved price estimate" : "Saved price";
+  }
+  if (!measured.seller) parts.unshift("Saved price");
+  if (measured.estimated) parts.push("estimate");
+  return parts.join(", ");
+};

@@ -10,7 +10,10 @@ import {
   type RawIngredientWithFoodLean as IngredientWithFoodLeanOut,
 } from "@cubby/schemas/ingredient-raw-read";
 import type { ProductLabelNutrition } from "@cubby/schemas/nutrition";
-import type { ProductPackageForm } from "@cubby/schemas/product-fields";
+import type {
+  ProductMeasuredPrice,
+  ProductPackageForm,
+} from "@cubby/schemas/product-fields";
 import type { RawProductWithMappings as ProductWithMappings } from "@cubby/schemas/product-raw-read";
 import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
@@ -21,7 +24,10 @@ import type { z } from "zod";
 import { loadPrimaryGtins } from "~/domains/product/server/repo/gtin";
 import { foodLookupParamFromProduct } from "~/domains/product/server/repo/helpers";
 import { mapProductUnitMappings } from "~/domains/product/server/repo/mappers";
-import { storedProductPrice } from "~/domains/product/server/repo/pricing";
+import {
+  storedProductMeasuredPrices,
+  storedProductPrice,
+} from "~/domains/product/server/repo/pricing";
 import { serviceCategorySql } from "~/domains/product/server/repo/service-category";
 import {
   batchEnrichNestedItems,
@@ -90,7 +96,11 @@ type CostingProductLean = {
   packageForm: ProductPackageForm | null;
   categoryName: string | null;
   price: number | null;
-  pricing: { effectivePrice: number | null };
+  measuredPrices: ProductMeasuredPrice[];
+  pricing: {
+    effectivePrice: number | null;
+    measuredPrices: ProductMeasuredPrice[];
+  };
   unitMappings: ProductWithMappings["unitMappings"];
   labelNutrition: ProductLabelNutrition | null;
   fdc_id: number | null;
@@ -115,8 +125,16 @@ export type CostingIngredient = Omit<CostingIngredientLean, "product"> & {
   product: CostingProduct[];
 };
 
-type AvailabilityProductLean = Omit<CostingProductLean, "pricing"> &
-  Partial<Pick<CostingProductLean, "pricing">>;
+type AvailabilityProductLean = Omit<
+  CostingProductLean,
+  "pricing" | "measuredPrices"
+> & {
+  measuredPrices?: ProductMeasuredPrice[];
+  pricing?: {
+    effectivePrice: number | null;
+    measuredPrices?: ProductMeasuredPrice[] | null;
+  };
+};
 type AvailabilityProduct = AvailabilityProductLean & {
   food: FoodSummary | null;
 };
@@ -202,7 +220,9 @@ async function loadCostingProductsForIngredients(
       ),
     loadPrimaryGtins(db, productIds),
     priceNeededIds.length > 0
-      ? loadStoredDerived(db, "product", priceNeededIds, ["price"])
+      ? loadStoredDerived(db, "product", priceNeededIds, ["price"], {
+          includeEvidence: true,
+        })
       : Promise.resolve(new Map()),
     categoryIds.length > 0
       ? unwrapDb(db)
@@ -231,6 +251,12 @@ async function loadCostingProductsForIngredients(
           service: Boolean(row.service),
         })
       : null;
+    const measuredPrices = pricing
+      ? storedProductMeasuredPrices(storedPrices, {
+          id: row.id,
+          service: Boolean(row.service),
+        })
+      : [];
     const entry: AvailabilityProductLean = {
       id: shortcode,
       name: row.name,
@@ -239,6 +265,7 @@ async function loadCostingProductsForIngredients(
         ? (categoryNameById.get(row.categoryId) ?? null)
         : null,
       price: effectivePrice,
+      measuredPrices,
       unitMappings: mapProductUnitMappings(
         shortcode,
         mappingsByProduct[row.id] ?? [],
@@ -246,7 +273,7 @@ async function loadCostingProductsForIngredients(
       labelNutrition: row.labelNutrition,
       fdc_id: row.fdc_id,
       primaryGtin: gtins.get(row.id) ?? null,
-      ...(pricing ? { pricing: { effectivePrice } } : {}),
+      ...(pricing ? { pricing: { effectivePrice, measuredPrices } } : {}),
     };
     byIngredient.get(row.ingredientId)?.push(entry);
   }

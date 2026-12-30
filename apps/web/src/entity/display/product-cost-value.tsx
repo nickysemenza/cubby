@@ -3,6 +3,10 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import { formatCurrency } from "~/lib/number-format";
+import {
+  formatMeasuredPriceExplanation,
+  formatMeasuredRateLabel,
+} from "~/lib/unit-price-format";
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
 import { useCellSurface } from "~/ui/data-ink/table/cell-surface";
 import {
@@ -27,6 +31,17 @@ export function ProductCostValue({
   if (!cost) return <NoneValue />;
   if (cost.kind === "item")
     return formatCurrency(cost.amount, 2, { fixedCents });
+  if (cost.kind === "measured") {
+    const label = formatMeasuredRateLabel(cost.amount, cost.unit);
+    const explanation = formatMeasuredPriceExplanation(cost);
+    return (
+      <LazyTooltip content={explanation} side="top">
+        <button type="button" aria-label={`${label}. ${explanation}`}>
+          {label}
+        </button>
+      </LazyTooltip>
+    );
+  }
   const explanation = `${countLabel(cost.chargeCount, "charge")}. Latest dated charge: ${cost.latestCharge === null ? "not recorded" : formatCurrency(cost.latestCharge)}. Average of positive actual charges; not a monthly rate.`;
   return (
     <LazyTooltip content={explanation} side="top">

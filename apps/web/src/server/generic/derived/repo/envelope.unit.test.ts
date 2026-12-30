@@ -317,6 +317,81 @@ describe("canonical field reads", () => {
     });
   });
 
+  it("projects measured Cost when per-each price is empty while keeping price unset", () => {
+    const schema = withFieldEnvelopes(
+      z.object({
+        id: z.string(),
+        price: z.number().nullable(),
+        cost: z.unknown().nullable(),
+      }),
+      { price: null, cost: null },
+    );
+    const emptyPrice: StoredDerivedRead = {
+      value: null,
+      decision: {
+        outcome: { kind: "empty", reason: "unset" },
+        provenance: { kind: "computed" },
+      },
+      evidence: {
+        measuredPrices: [
+          {
+            price: 5,
+            amount: { value: 2, unit: "lb" },
+            basis: "saved",
+            id: "PRC-2345",
+            seller: "Synthetic Store",
+            seenOn: "2026-12-30",
+            estimated: false,
+            receiptCount: null,
+          },
+        ],
+      },
+      resultExists: true,
+      stale: false,
+      computedAt: "2026-04-12T00:00:00.000Z",
+    };
+    const projected = publicFieldEnvelopeRow(
+      schema,
+      "product",
+      { id: "PRD-EXAMPLE", price: null, cost: null },
+      {
+        raw: { price: null },
+        stored: new Map([["price", emptyPrice]]),
+      },
+    );
+    expect(projected.fields.price.result).toMatchObject({
+      kind: "cached",
+      decision: { outcome: { kind: "empty", reason: "unset" } },
+    });
+    expect(projected.fields.cost.result).toMatchObject({
+      kind: "cached",
+      decision: {
+        outcome: {
+          kind: "value",
+          value: {
+            kind: "measured",
+            amount: 2.5,
+            unit: "lb",
+            basis: "saved",
+            id: "PRC-2345",
+            seller: "Synthetic Store",
+            seenOn: "2026-12-30",
+            estimated: false,
+            receiptCount: null,
+          },
+        },
+        provenance: {
+          kind: "inherited",
+          source: {
+            entityKind: "price",
+            entityId: "PRC-2345",
+            name: "Synthetic Store",
+          },
+        },
+      },
+    });
+  });
+
   it("withholds unknown historical provenance after reset without inventing work", () => {
     const read = {
       ...cached({
