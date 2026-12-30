@@ -94,9 +94,8 @@ const captureFields = [
   "model",
   "sizeSystem",
   "size",
+  // Families and shades are edited beside the color, through the color tools.
   "color",
-  "colorFamily",
-  "secondaryColorFamily",
   "garmentType",
   "fit",
   "materialComposition",
@@ -1210,7 +1209,12 @@ Rules:
           kind: "text",
           nullable: true,
           control: { kind: "text", width: "half" },
-          display: { columnGroup: "Apparel", width: "sm", listHidden: true },
+          display: {
+            columnGroup: "Apparel",
+            width: "sm",
+            listHidden: true,
+            renderer: { detail: "product-color" },
+          },
           validation: clearableText,
         },
         {
@@ -1236,6 +1240,8 @@ Rules:
         {
           key: "colorFamily",
           column: true,
+          // Edited as one color, through the color tools.
+          bulk: false,
           kind: "enum",
           nullable: true,
           control: {
@@ -1248,13 +1254,12 @@ Rules:
               glyph: "shapes" as const,
             })),
             suggest: {
+              // A Product's own color, which overrides its brand's: Cubby
+              // never sets it. Listed so that a person's choice, None
+              // included, is recorded and a new color name is looked up.
               basis: ["categoryId", "color", "brandId"],
-              apply: "auto",
-              fillOnly: true,
+              apply: "offer",
               allowNone: true,
-              rules: [
-                "Fill only for a garment without a color name, with corroborated evidence of its main color. A color name is looked up instead.",
-              ],
             },
           },
           display: { columnGroup: "Apparel", listHidden: true },
@@ -1263,6 +1268,7 @@ Rules:
         {
           key: "secondaryColorFamily",
           column: true,
+          bulk: false,
           kind: "enum",
           nullable: true,
           control: {
@@ -1276,12 +1282,8 @@ Rules:
             })),
             suggest: {
               basis: ["categoryId", "colorFamily"],
-              apply: "auto",
-              fillOnly: true,
+              apply: "offer",
               allowNone: true,
-              rules: [
-                "Fill only for a garment without a color name, with a distinct, substantial second color supported by independent photos.",
-              ],
             },
           },
           display: { columnGroup: "Apparel", listHidden: true },

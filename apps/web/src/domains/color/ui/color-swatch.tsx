@@ -20,11 +20,12 @@ export function ColorSwatch({
     <span
       aria-hidden="true"
       className={cn(
-        "inline-block shrink-0 border border-hairline-strong",
+        // Dark needs the stronger edge, or a near-black shade melts into the page.
+        "inline-block shrink-0 border border-[light-dark(var(--hairline-strong),var(--input-border))]",
         size === "sm" && "size-3 rounded-full",
         size === "md" && "size-5.5 rounded-[5px]",
         size === "lg" && "size-10 rounded-md",
-        !first && "border-dashed",
+        !first && "border-dashed border-input-border",
         className,
       )}
       style={{
@@ -46,7 +47,7 @@ export function ColorLabel({
   size?: "sm" | "md";
 }) {
   return (
-    <span className="inline-flex min-w-0 items-center gap-2">
+    <span className="inline-flex min-w-0 items-center gap-2 align-middle">
       <ColorSwatch color={color} size={size} />
       <span className="min-w-0">{color.name ?? color.families.join(", ")}</span>
     </span>

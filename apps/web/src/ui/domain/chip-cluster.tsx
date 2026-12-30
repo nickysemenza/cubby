@@ -304,8 +304,8 @@ export function FilterChipGroup<Value extends string>({
   options: readonly Value[];
   selected: ReadonlySet<Value>;
   onToggle: (value: Value) => void;
-  /** Human-facing label for a raw option value — defaults to identity. */
-  formatLabel?: (value: Value) => string;
+  /** What a chip shows for its value; defaults to the value itself. */
+  formatLabel?: (value: Value) => ReactNode;
 }) {
   if (options.length === 0) return null;
 

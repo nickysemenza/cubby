@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { productColorFact } from "./color";
 import {
   productCategoryShortcode,
   productShortcode,
@@ -115,6 +116,8 @@ const productGroupMember = z.object({
   name: z.string(),
   imageUrl: z.string().nullable(),
   facts: productGroupFacts,
+  /** What the "Color" fact draws; null when it states none. */
+  color: productColorFact.nullable(),
   /** This Product's own counted units; null when unknown. */
   onHandUnits: z.number().nullable(),
   lastPaid: z

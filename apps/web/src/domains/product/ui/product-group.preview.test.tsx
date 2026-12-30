@@ -55,6 +55,7 @@ const groupMembers = [
     name: "Bramble Cold-Pressed Olive Oil 16 oz",
     imageUrl: samplePhoto("#4a7c59", "16 oz"),
     facts: { amount: { value: "16 oz", from: "size" as const } },
+    color: null,
     onHandUnits: 2,
     purchased: {
       knownUnitCount: 2,
@@ -78,6 +79,7 @@ const groupMembers = [
     name: "Bramble Cold-Pressed Olive Oil 32 oz",
     imageUrl: samplePhoto("#3a6347", "32 oz"),
     facts: { amount: { value: "32 oz", from: "size" as const } },
+    color: null,
     onHandUnits: 1,
     lastPaid: { date: "2026-05-03", price: 19.5, quantity: 1 },
     unitPrice: { price: 0.61, unit: "oz" as const, label: "$0.61/oz" },
@@ -87,6 +89,7 @@ const groupMembers = [
     name: "Bramble Cold-Pressed Olive Oil 64 oz",
     imageUrl: samplePhoto("#2a4a35", "64 oz"),
     facts: { amount: { value: "64 oz", from: "size" as const } },
+    color: null,
     onHandUnits: 0,
     lastPaid: { date: "2026-02-18", price: 33.99, quantity: 1 },
     unitPrice: { price: 0.53, unit: "oz" as const, label: "$0.53/oz" },

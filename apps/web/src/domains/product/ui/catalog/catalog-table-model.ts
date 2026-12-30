@@ -14,6 +14,10 @@ import {
   productCategoryShortcode,
   type ProductCategoryShortcode,
 } from "@cubby/schemas/identifiers";
+import {
+  productColorFamily,
+  type ProductColorFamily,
+} from "@cubby/schemas/product-color";
 
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
 import { compileFilterCodec, type FilterSpecCore } from "~/entity/filters";
@@ -74,6 +78,8 @@ export function firstCatalogRows(
 export type CatalogSortKey =
   | "name"
   | "brand"
+  | "color"
+  | "finish"
   | "size"
   | "lastPrice"
   | `spec:${string}`;
@@ -123,6 +129,23 @@ interface CatalogHomeSection {
 
 const SPEC_KEY_PREFIX = "spec:";
 
+/** The color families' place among a table's filters; no spec key has a colon. */
+export const COLOR_FILTER_KEY = "color:family";
+
+const paletteOrder = new Map<ProductColorFamily, number>(
+  productColorFamily.options.map((family, index) => [family, index]),
+);
+
+const mainFamily = (row: CatalogRowOut) => row.color?.families[0];
+
+/** True when color bands would bring at least two rows together. */
+export function canGroupByColor(table: CatalogTableSectionOut): boolean {
+  if (!table.showColorColumn) return false;
+  const families = table.rows.flatMap((row) => mainFamily(row) ?? []);
+  const distinct = new Set(families).size;
+  return distinct > 1 && distinct < families.length;
+}
+
 export function specSortKey(columnKey: string): CatalogSortKey {
   return `${SPEC_KEY_PREFIX}${columnKey}`;
 }
@@ -168,6 +191,7 @@ export function countActiveFilters(filters: CatalogFilterState): number {
  * Row matches when every filtered column has at least one selected value
  * matching the row's server-resolved filter option (or raw text when no
  * filter option mapping applies): OR within a column, AND across columns.
+ * A color matches by any of its families.
  */
 function rowMatchesFilters(
   row: CatalogRowOut,
@@ -175,6 +199,11 @@ function rowMatchesFilters(
 ): boolean {
   for (const [columnKey, selected] of Object.entries(filters)) {
     if (selected.size === 0) continue;
+    if (columnKey === COLOR_FILTER_KEY) {
+      if (!row.color?.families.some((family) => selected.has(family)))
+        return false;
+      continue;
+    }
     const cell = row.specs[columnKey];
     const matchValue = cell?.filterOption ?? cell?.text?.trim() ?? null;
     if (!matchValue) return false;
@@ -205,6 +234,22 @@ function sortComparableForRow(
     const trimmed = row.brand?.trim() ?? "";
     return trimmed
       ? { empty: false, numeric: null, text: trimmed }
+      : { empty: true };
+  }
+  if (key === "finish") {
+    return row.finish
+      ? { empty: false, numeric: null, text: row.finish }
+      : { empty: true };
+  }
+  if (key === "color") {
+    const family = mainFamily(row);
+    const text = row.color?.name ?? family;
+    return text
+      ? {
+          empty: false,
+          numeric: family ? (paletteOrder.get(family) ?? null) : null,
+          text,
+        }
       : { empty: true };
   }
   if (key === "size") {
@@ -283,10 +328,35 @@ export function shouldHideCatalogTableHeading(
   return tables.length === 1 && table.id === "other";
 }
 
+/** Bands by main color family in palette order; rows without one come last. */
+function colorBands(rows: readonly CatalogRowOut[]): CatalogDisplayEntry[] {
+  return [...productColorFamily.options, undefined].flatMap((family) => {
+    const members = rows.filter((row) => mainFamily(row) === family);
+    if (!members.length) return [];
+    return [
+      {
+        kind: "group" as const,
+        id: `${COLOR_FILTER_KEY}:${family ?? "other"}`,
+        title: family ?? "Other",
+        rowCount: members.length,
+      },
+      ...members.map((row, index) => ({
+        kind: "row" as const,
+        row,
+        inGroup: true,
+        isLastInGroup: index === members.length - 1,
+        groupEndsBeforeUngrouped: false,
+      })),
+    ];
+  });
+}
+
+/** Color bands replace the version bands and keep `sort` inside each. */
 export function filterAndSortCatalogTable(
   table: CatalogTableSectionOut,
   filters: CatalogFilterState,
   sort: CatalogSortState | null,
+  byColor = false,
 ): CatalogProcessedTable {
   const filtered = table.rows.filter((row) => rowMatchesFilters(row, filters));
 
@@ -298,13 +368,22 @@ export function filterAndSortCatalogTable(
     return {
       totalRowCount: table.rows.length,
       matchingRowCount: sorted.length,
-      entries: sorted.map((row) => ({
-        kind: "row",
-        row,
-        inGroup: false,
-        isLastInGroup: false,
-        groupEndsBeforeUngrouped: false,
-      })),
+      entries: byColor
+        ? colorBands(sorted)
+        : sorted.map((row) => ({
+            kind: "row",
+            row,
+            inGroup: false,
+            isLastInGroup: false,
+            groupEndsBeforeUngrouped: false,
+          })),
+    };
+  }
+  if (byColor) {
+    return {
+      totalRowCount: table.rows.length,
+      matchingRowCount: filtered.length,
+      entries: colorBands(filtered),
     };
   }
 
