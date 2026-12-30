@@ -4,7 +4,7 @@ import type { TaskId, TaskShortcode } from "@cubby/schemas/identifiers";
 import { rawTaskOut, type RawTaskOut } from "@cubby/schemas/work-raw-read";
 
 import { taskSchemaBindings } from "~/entity/generated/entity-schema-bindings.task.gen";
-import type { Database } from "~/server/db";
+import type { Database, DrizzleTransaction } from "~/server/db";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { task } from "~/server/db/schema";
 import {
@@ -56,6 +56,14 @@ export const updateTask = (
   actor: ActorContext,
   hooks?: TaskMutationHooks,
 ) => updater(hooks)(db, code, data, actor);
+
+/** An update inside a caller's transaction that reads its own result later. */
+export const moveTask = (
+  tx: DrizzleTransaction,
+  code: TaskShortcode,
+  data: TaskUpdateInput["data"],
+  actor: ActorContext,
+) => updater().withOutput(async () => undefined, tx, code, data, actor);
 
 export const deleteTasks = policyDelete("task");
 

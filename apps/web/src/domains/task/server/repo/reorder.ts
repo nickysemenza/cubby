@@ -7,10 +7,7 @@ import type { RawTaskOut } from "@cubby/schemas/work-raw-read";
 import { asc, desc, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import {
-  databaseForTransaction,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { withTransaction } from "~/server/db/helpers/core";
 import { batchUpdateWithCaseWhen } from "~/server/db/helpers/crud";
 import { task } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
@@ -19,7 +16,7 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import { readTasksByIds, updateTask } from "./crud";
+import { moveTask, readTasksByIds } from "./crud";
 import { taskScaffold } from "./lookup";
 
 /** The space left between two neighbors, so a later drop fits between them. */
@@ -76,15 +73,9 @@ export const reorderTasks = async (
         sortOrder: ranks[index]!.sortOrder,
       })),
     );
-    if (move) {
-      const { status, projectId, trade } = move.patch;
-      await updateTask(
-        databaseForTransaction(tx),
-        move.id,
-        { status, projectId, trade },
-        actor,
-      );
-    }
+    const { status, projectId, trade } = move?.patch ?? {};
+    if (move && [status, projectId, trade].some((value) => value !== undefined))
+      await moveTask(tx, move.id, { status, projectId, trade }, actor);
     if (!position) return rankedIds;
 
     const placed = await resolveOrThrow(tx, "task", position.id);
