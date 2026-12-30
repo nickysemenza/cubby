@@ -663,16 +663,14 @@ describe("Shipment retained evidence", () => {
     const saved = await snapshot(ctx.db);
     expect(saved).toEqual(singles);
     expect(saved.audits.length - before.audits.length).toBe(size - 1);
-    expect(saved.decisions).toHaveLength((size - 1) * 2);
+    expect(saved.decisions).toHaveLength(size - 1);
     for (const row of saved.shipments) {
       expect(row).toMatchObject({ carrierId: carrier.id, extras: [] });
       expect(
         saved.decisions
           .filter((d) => d.subject === `shipment:${row.id}`)
           .map((d) => d.field),
-      ).toEqual(
-        row.id === rows[0]!.id ? [] : ["carrierId", "extraTrackingNumbers"],
-      );
+      ).toEqual(row.id === rows[0]!.id ? [] : ["carrierId"]);
     }
   });
 

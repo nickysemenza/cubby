@@ -11,7 +11,10 @@ import {
   deletePurchases,
   mergePurchases,
 } from "~/domains/purchase/server/repo/purchase";
-import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
+import {
+  editShipmentReferences,
+  recordShipmentEvidence,
+} from "~/domains/shipment/server/repo/evidence";
 import { lockShipmentWrites } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import { hydrateAmazonParcelShipment } from "~/domains/shipment/server/repo/tracking-registrations";
@@ -35,6 +38,7 @@ describe("later evidence for a Shipment that changed", () => {
     input: {
       purchaseId?: ShortcodeFor<"purchase"> | null;
       purpose?: "incoming" | "return";
+      handoff?: string;
     } = {},
   ) =>
     recordShipmentEvidence(
@@ -56,7 +60,15 @@ describe("later evidence for a Shipment that changed", () => {
             carrierId: null,
             carrierName: null,
             trackingNumber: NUMBER,
-            extraTrackingNumbers: [],
+            extraTrackingNumbers: input.handoff
+              ? [
+                  {
+                    carrierId: null,
+                    carrierName: null,
+                    trackingNumber: input.handoff,
+                  },
+                ]
+              : [],
             purpose: input.purpose ?? "incoming",
             observations: [
               {
@@ -223,6 +235,51 @@ describe("later evidence for a Shipment that changed", () => {
     expect((await parcel()).name).toBe("Member's name");
     await rename("Source name");
     expect((await parcel()).name).toBe("Source name");
+  });
+
+  it("keeps a handoff number open to evidence until a member removes it", async () => {
+    const handoff = "HANDOFF-456";
+    const carrier = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic carrier",
+    });
+    await observe(1);
+    const shipmentId = parseShortcodeFor(
+      "shipment",
+      (await parcel()).shortcode,
+    );
+    await editShipmentReferences(
+      ctx.db,
+      [
+        {
+          shipmentId,
+          carrierId: parseShortcodeFor("vendor", carrier.shortcode),
+        },
+      ],
+      ctx.actor,
+    );
+    await observe(2, { handoff });
+    expect(await parcel()).toMatchObject({
+      carrierId: carrier.id,
+      extraTrackingNumbers: [{ trackingNumber: handoff }],
+    });
+
+    await editShipmentReferences(
+      ctx.db,
+      [
+        {
+          shipmentId,
+          extraTrackingNumbers: [
+            {
+              op: "remove",
+              key: { carrierId: null, trackingNumber: handoff },
+            },
+          ],
+        },
+      ],
+      ctx.actor,
+    );
+    await observe(3, { handoff });
+    expect((await parcel()).extraTrackingNumbers).toEqual([]);
   });
 
   it("refuses evidence for a Shipment a member rejected", async () => {
