@@ -10,13 +10,11 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { validatePredicateBaseline } from "./predicate-baseline.ts";
 import { EntityDeclarationError, SPEC_DIRECTORY } from "./source.ts";
-import {
-  DERIVED_GALLERY_EDGE_NOTE,
-  publicReadFieldSchemas,
-} from "@cubby/schemas/entity-definitions/definition";
+import { publicReadFieldSchemas } from "@cubby/schemas/entity-definitions/definition";
 import {
   declarationModules,
   declaredGalleryEntities,
+  isDeclarationObject,
   objectValue,
   type CompiledEntity,
   type DeclarationObject,
@@ -67,8 +65,9 @@ export const loadEntityDeclarationBundle = async (): Promise<{
           (edge: unknown) =>
             typeof edge === "object" &&
             edge !== null &&
-            "note" in edge &&
-            edge.note === DERIVED_GALLERY_EDGE_NOTE,
+            "storage" in edge &&
+            isDeclarationObject(edge.storage) &&
+            edge.storage.column === "EntityAttachment.entityId",
         )
       )
         declaredGalleryEntities.add(String(raw.key));

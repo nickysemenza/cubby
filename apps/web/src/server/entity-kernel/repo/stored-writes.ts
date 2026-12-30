@@ -1,15 +1,22 @@
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { EntityId } from "@cubby/schemas/identifiers";
 import type { ShortcodeFor } from "@cubby/schemas/values/shortcode";
-import type { z } from "zod";
+import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  resolveAllOrThrow,
+  resolveOrThrow,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { ShortcodeInsertValues } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 type StoredWriteFieldSpec = Readonly<{
   key: string;
   reference: ShortcodeEntity | null;
+  /** The two date columns a range field stores. */
+  range?: Readonly<{ start: string; end: string }>;
+  /** Not a column: a link set resolved to ids, for the entity's `relations`. */
+  links?: true;
 }>;
 
 type StoredWriteOperationSpec = Readonly<{
@@ -43,14 +50,43 @@ type ResolvedStoredValue<
   ? Exclude<Value, string> | EntityId<Reference>
   : Value;
 
-type ResolvedStoredValues<
+declare const LINK_SET: unique symbol;
+/** A value no column stores; only the entity's `relations.write` saves it. */
+type LinkSet<Value> = Value & { readonly [LINK_SET]?: true };
+
+/** The link sets among a write's values that `Saved` does not cover. */
+export type UnsavedLinks<Values, Saved> = {
+  [K in keyof Values]-?: typeof LINK_SET extends keyof NonNullable<Values[K]>
+    ? Exclude<K, Saved>
+    : never;
+}[keyof Values];
+
+type ColumnField<F> = F extends { range: object } | { links: true } ? never : F;
+
+/** The columns a write stores; link sets are separate. */
+type ResolvedStoredColumns<
   S extends z.ZodType,
   Fields extends readonly StoredWriteFieldSpec[],
 > = {
-  [F in Fields[number] as F["key"]]: ResolvedStoredValue<
+  [F in ColumnField<Fields[number]> as F["key"]]: ResolvedStoredValue<
     z.output<S>[F["key"] & keyof z.output<S>],
     F["reference"]
   >;
+} & {
+  [
+    F in Extract<Fields[number], { range: object }> as
+      | F["range"]["start"]
+      | F["range"]["end"]
+  ]: string | null | undefined;
+};
+
+type ResolvedStoredValues<
+  S extends z.ZodType,
+  Fields extends readonly StoredWriteFieldSpec[],
+> = ResolvedStoredColumns<S, Fields> & {
+  [F in Extract<Fields[number], { links: true }> as F["key"]]:
+    | LinkSet<EntityId<NonNullable<F["reference"]>>[]>
+    | undefined;
 };
 
 type ValidatedStoredWriteSpecs<Specs extends StoredWriteSpecMap> = {
@@ -58,7 +94,7 @@ type ValidatedStoredWriteSpecs<Specs extends StoredWriteSpecMap> = {
     ? Specs[E] extends EntityStoredWriteSpec
       ? {
           readonly create?: Specs[E]["create"] extends StoredWriteOperationSpec
-            ? ResolvedStoredValues<
+            ? ResolvedStoredColumns<
                 Specs[E]["create"]["schema"],
                 Specs[E]["create"]["fields"]
               > extends ShortcodeInsertValues<E>
@@ -66,7 +102,7 @@ type ValidatedStoredWriteSpecs<Specs extends StoredWriteSpecMap> = {
               : never
             : undefined;
           readonly update?: Specs[E]["update"] extends StoredWriteOperationSpec
-            ? ResolvedStoredValues<
+            ? ResolvedStoredColumns<
                 Specs[E]["update"]["schema"],
                 Specs[E]["update"]["fields"]
               > extends Partial<ShortcodeInsertValues<E>>
@@ -126,6 +162,10 @@ type EntityStoredWrites<Specs extends StoredWriteSpecMap> = {
     : never;
 };
 
+const rangeValue = z
+  .object({ start: z.string().nullish(), end: z.string().nullish() })
+  .nullable();
+
 const prepareStoredWriteValues = async (
   db: Database | DrizzleTransaction,
   spec: StoredWriteOperationSpec,
@@ -134,12 +174,24 @@ const prepareStoredWriteValues = async (
   // SAFETY: generated specs bind object write schemas whose parsed output is a record.
   const data = spec.schema.parse(input) as Record<string, unknown>;
   const values: Record<string, unknown> = {};
-  for (const field of spec.fields) {
-    const value = data[field.key];
-    values[field.key] =
-      field.reference === null || value === undefined || value === null
-        ? value
-        : await resolveOrThrow(db, field.reference, String(value));
+  for (const { key, reference, range, links } of spec.fields) {
+    const value = data[key];
+    if (range) {
+      const dates = value === undefined ? undefined : rangeValue.parse(value);
+      values[range.start] =
+        dates === undefined ? value : (dates?.start ?? null);
+      values[range.end] = dates === undefined ? value : (dates?.end ?? null);
+    } else if (reference === null || value === undefined || value === null) {
+      values[key] = value;
+    } else {
+      values[key] = links
+        ? await resolveAllOrThrow(
+            db,
+            reference,
+            z.array(z.string()).parse(value),
+          )
+        : await resolveOrThrow(db, reference, String(value));
+    }
   }
   return values;
 };

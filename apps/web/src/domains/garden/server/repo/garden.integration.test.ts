@@ -1,0 +1,121 @@
+import { gardenEntryCreateInput } from "@cubby/schemas/entity-contracts/gardenEntry";
+import { plantingCreateInput } from "@cubby/schemas/entity-contracts/planting";
+import { imageShortcode } from "@cubby/schemas/identifiers";
+import { eq } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+
+import { unwrapDb } from "~/server/db/helpers/core";
+import { auditLog, entityAttachment, gardenEntry } from "~/server/db/schema";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { entityCommandSchema } from "~/server/entity-kernel/contracts";
+import {
+  executeEntity,
+  executeEntityMutationRead,
+} from "~/server/entity-kernel/execute";
+import {
+  createImageFixture,
+  createLocationFixture,
+  createPlantFixture,
+  makeLocationInput,
+} from "~/server/testing/repo.fixtures";
+import { createTestRequestContext } from "~/server/testing/request-context";
+
+describe("garden entry writes", () => {
+  const ctx = withTestDb();
+  const context = () =>
+    entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+  const update = (id: string, data: Record<string, unknown>) =>
+    executeEntity(
+      context(),
+      entityCommandSchema.parse({
+        action: "update",
+        entity: "gardenEntry",
+        id,
+        data,
+      }),
+    );
+  const create = async (data: Record<string, unknown> = {}) => {
+    const bed = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: `Synthetic bed ${crypto.randomUUID()}` }),
+      ctx.actor,
+    );
+    return executeEntityMutationRead(
+      context(),
+      {
+        action: "create",
+        entity: "gardenEntry",
+        data: gardenEntryCreateInput.parse({
+          locationId: bed.id,
+          observedOn: "2026-10-06",
+          ...data,
+        }),
+      },
+      ["id"],
+    );
+  };
+  const entries = () => unwrapDb(ctx.db).select().from(gardenEntry);
+
+  it("refuses an unknown photo code and saves nothing else", async () => {
+    const unknown = imageShortcode.parse("IMG-ZZZZ");
+    await expect(create({ pendingImageIds: [unknown] })).rejects.toMatchObject({
+      reason: "IMAGE_NOT_FOUND",
+    });
+    expect(await entries()).toEqual([]);
+
+    const photo = await createImageFixture(ctx.db, "garden-entry-photo");
+    const { item } = await create({ pendingImageIds: [photo.shortcode] });
+    for (const edit of ["pendingImageIds", "removeImageIds", "imageOrder"])
+      await expect(
+        update(item.id, { notes: "Not saved", [edit]: [unknown] }),
+      ).rejects.toMatchObject({ reason: "IMAGE_NOT_FOUND" });
+    expect(await entries()).toMatchObject([{ notes: null }]);
+    expect(
+      await unwrapDb(ctx.db)
+        .select({
+          imageId: entityAttachment.imageId,
+          deletedAt: entityAttachment.deletedAt,
+        })
+        .from(entityAttachment),
+    ).toEqual([{ imageId: photo.id, deletedAt: null }]);
+  });
+
+  it("records a planting-only edit in history and as an update", async () => {
+    const crop = await createPlantFixture(
+      ctx.db,
+      { name: "Synthetic basil" },
+      ctx.actor,
+    );
+    const planting = await executeEntityMutationRead(
+      context(),
+      {
+        action: "create",
+        entity: "planting",
+        data: plantingCreateInput.parse({ plantId: crop.id }),
+      },
+      ["id"],
+    );
+    const { item } = await create();
+    const [before] = await entries();
+    await update(item.id, { plantingIds: [planting.item.id] });
+    // The same set again is not a change.
+    await update(item.id, { plantingIds: [planting.item.id] });
+    const [after] = await entries();
+    expect(after!.updatedAt.getTime()).toBeGreaterThan(
+      before!.updatedAt.getTime(),
+    );
+    const history = await unwrapDb(ctx.db)
+      .select({ action: auditLog.action, changes: auditLog.changes })
+      .from(auditLog)
+      .where(eq(auditLog.entityId, after!.id));
+    expect(history.filter(({ action }) => action === "update")).toEqual([
+      {
+        action: "update",
+        changes: { plantingIds: { from: [], to: [planting.item.id] } },
+      },
+    ]);
+  });
+});

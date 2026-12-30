@@ -2,6 +2,8 @@
  * Read bindings a declaration already implies. A scaffold adds the ones its
  * read schema carries instead of loading each by hand.
  */
+import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { and, asc, eq, getTableColumns, inArray } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
@@ -55,3 +57,17 @@ export const galleryReads = <R extends Row>(
     .fields(picked(schema, ["images"]), (row, loaded) => ({
       images: mapImages(loaded.get(row.id) ?? []),
     }));
+
+/** Lookups for every reference published beside its name (`plantId` with `plantName`). */
+export const namedReferences = (
+  entity: ShortcodeEntity,
+  schema: z.ZodObject,
+): NonNullable<ListReadOptions<Row>["references"]> =>
+  Object.fromEntries(
+    entityFieldModels[entity].fields.flatMap(({ key, reference }) => {
+      const name = key.replace(/Id$/, "Name");
+      return reference && !reference.multiple && name in schema.shape
+        ? [[key, { kind: "lookup" as const, missing: "null" as const, name }]]
+        : [];
+    }),
+  );

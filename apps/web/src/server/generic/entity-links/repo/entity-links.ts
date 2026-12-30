@@ -25,6 +25,10 @@ import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.bou
 import { entityIdentity, entityLink } from "~/server/db/retained-tables";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import {
+  type EntityRef,
+  lookupShortcodes,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /** `entityLink` or an alias of it. */
 type LinkTable = {
@@ -245,6 +249,37 @@ export async function replaceLinkSet(
   );
   return { added, removed };
 }
+
+/** A plain link set (no cycles to refuse) as the `relations` a write replaces. */
+export const linkRelations = <K extends string>(
+  key: K,
+  kind: EntityLinkKind,
+) => ({
+  read: async (
+    tx: DrizzleTransaction,
+    id: string,
+    data: { [P in K]?: readonly string[] },
+  ): Promise<{ [P in K]?: string[] }> => {
+    if (data[key] === undefined) return {};
+    const linked = (await linkedIds(tx, kind, "from", [id])).get(id) ?? [];
+    const entity = ENTITY_LINK_KINDS[kind].to;
+    const codes = await lookupShortcodes(
+      tx,
+      // SAFETY: every link of this kind ends at that entity.
+      linked.map((to) => ({ entity, id: to }) as EntityRef),
+    );
+    // SAFETY: the one key is `K`.
+    return { [key]: [...codes.values()].toSorted() } as { [P in K]: string[] };
+  },
+  write: async (
+    tx: DrizzleTransaction,
+    id: string,
+    data: { [P in K]?: readonly string[] },
+  ) => {
+    const to = data[key];
+    if (to !== undefined) await replaceLinkSet(tx, kind, id, to);
+  },
+});
 
 type LinkRow = {
   id: string;
