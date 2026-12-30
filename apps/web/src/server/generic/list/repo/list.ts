@@ -79,7 +79,7 @@ import type { ListReadRow } from "~/entity/model/list-read-fields";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { unwrapDb } from "~/server/db/helpers/core";
+import { readTogether, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditDateWhereConditions,
@@ -2091,34 +2091,36 @@ export function listScaffold<
       const context = (
         override.context ?? (await scaffold.context(db, scoped))
       ).withReader(request.reader);
-      // The page already runs rows and count in parallel. Run opt-in totals
-      // afterward so a two-connection Worker pool never queues a third checkout.
-      const page = await scaffold.list(db, scoped, {
-        orderBy: readDeclaration.orderBy?.(
-          listFilterValues.parse(request.filters),
-        ),
-        ...override,
-        context,
-        tieBreaker: readDeclaration.tieBreaker,
-        ...(request.readIntent === "count"
-          ? {}
-          : readRows(db, context, projection, "list")),
-        // Complete list envelopes may include fields with detail-only value bindings.
-        // Fetch their facts with the page without admitting those bindings.
-        envelopeFields:
-          request.projection === undefined
-            ? [...projection, ...options.readSchema.listEnvelopeKeys]
-            : projection,
-        storedKeys: plan.storedKeys(projection),
-        hydrate: (rows, selected, hydration, prefetched) =>
-          plan.read(db, rows, selected, hydration, "stored", prefetched),
-        prefetch: (ids, selected, stored) =>
-          plan.prefetch(db, ids, selected, "list", context, stored),
-      });
-      const summary =
-        request.readIntent !== "count" && request.includeTotals === true
-          ? await scaffold.totalSummary(db, request.filters, context)
-          : undefined;
+      const readPage = () =>
+        scaffold.list(db, scoped, {
+          orderBy: readDeclaration.orderBy?.(
+            listFilterValues.parse(request.filters),
+          ),
+          ...override,
+          context,
+          tieBreaker: readDeclaration.tieBreaker,
+          ...(request.readIntent === "count"
+            ? {}
+            : readRows(db, context, projection, "list")),
+          // Complete list envelopes may include fields with detail-only value bindings.
+          // Fetch their facts with the page without admitting those bindings.
+          envelopeFields:
+            request.projection === undefined
+              ? [...projection, ...options.readSchema.listEnvelopeKeys]
+              : projection,
+          storedKeys: plan.storedKeys(projection),
+          hydrate: (rows, selected, hydration, prefetched) =>
+            plan.read(db, rows, selected, hydration, "stored", prefetched),
+          prefetch: (ids, selected, stored) =>
+            plan.prefetch(db, ids, selected, "list", context, stored),
+        });
+      const [page, summary] = await readTogether(db, [
+        readPage,
+        async () =>
+          request.readIntent !== "count" && request.includeTotals === true
+            ? scaffold.totalSummary(db, request.filters, context)
+            : undefined,
+      ]);
       return summary === undefined ? page : { ...page, ...summary };
     },
 
@@ -2999,18 +3001,21 @@ export function listScaffold<
                   limit,
                   offset,
                 });
-              const [groupedPage, foldedMetricsPage] =
+              const [foldedPage, foldedMetricsPage] =
                 readIntent === "page" && activeFold
-                  ? [
-                      null,
-                      needsEvidenceMetrics ? await runGroupedQuery(0, 0) : null,
-                    ]
-                  : readIntent === "page" &&
-                      (group.length > 0 || needsEvidenceMetrics)
-                    ? [await runGroupedQuery(take, skip), null]
-                    : [null, null];
+                  ? await readTogether(db, [
+                      readFoldedPage,
+                      async () =>
+                        needsEvidenceMetrics ? runGroupedQuery(0, 0) : null,
+                    ])
+                  : [null, null];
+              const groupedPage =
+                readIntent === "page" &&
+                !activeFold &&
+                (group.length > 0 || needsEvidenceMetrics)
+                  ? await runGroupedQuery(take, skip)
+                  : null;
               if (groupedPage?.ids.length) prefetchPage(groupedPage.ids);
-              const foldMap = new Map<string, NonNullable<ListGroupFold>>();
               const result = groupedPage
                 ? {
                     count:
@@ -3028,16 +3033,8 @@ export function listScaffold<
                       count: await countFoldedLeaders(),
                       hasNextPage: false,
                     }
-                  : activeFold
-                    ? await readFoldedPage().then((folded) => {
-                        for (const [id, info] of folded.folds)
-                          foldMap.set(id, info);
-                        return {
-                          data: folded.data,
-                          count: folded.count,
-                          hasNextPage: folded.hasNextPage,
-                        };
-                      })
+                  : foldedPage
+                    ? foldedPage
                     : readIntent !== "count" && readLoadedPage
                       ? await readLoadedPage()
                       : !includeCount
@@ -3153,7 +3150,7 @@ export function listScaffold<
                 const hydrated = attachFoldMetadata(
                   data,
                   complete.data,
-                  foldMap,
+                  foldedPage?.folds ?? new Map(),
                   diffMap,
                 );
                 if (!parent)

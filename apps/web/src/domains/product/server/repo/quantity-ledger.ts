@@ -49,7 +49,7 @@ import {
   expensePackCountSql,
   expenseSignedPackCountSql,
 } from "~/server/db/computed/expense-aggregate-sql";
-import { unwrapDb } from "~/server/db/helpers/core";
+import { readTogether, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 /** Canonical read-time quantity ledger: known balance is acquired minus exited; unknown quantities stay explicit. */
@@ -230,12 +230,7 @@ export const loadProductQuantityProjections = async (
       ${sql.raw(QUANTITY_PROJECTION_FROM)}
      GROUP BY ka.target`;
 
-  const rows = projectionRows(
-    await unwrapDb(db).execute(query),
-    projectedQuantityRowSchema,
-  );
-
-  const locationRows = await unwrapDb(db)
+  const locations = unwrapDb(db)
     .select({
       productId: location.productId,
       locationCount: sql<number>`count(*)::int`,
@@ -249,6 +244,14 @@ export const loadProductQuantityProjections = async (
       ),
     )
     .groupBy(location.productId);
+  const [rows, locationRows] = await readTogether(db, [
+    async () =>
+      projectionRows(
+        await unwrapDb(db).execute(query),
+        projectedQuantityRowSchema,
+      ),
+    async () => locations,
+  ]);
   const locationCounts = new Map<ProductId, number>();
   for (const row of locationRows) {
     if (row.productId === null) continue;

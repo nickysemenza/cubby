@@ -18,6 +18,7 @@ import {
 import {
   databaseForTransaction,
   isTransaction,
+  readTogether,
   unwrapDb,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -58,7 +59,7 @@ export const loadProductStockFacts = async (
         ownershipExitExpensePredicate(),
       ),
     );
-  const rows = await unwrapDb(db)
+  const products = unwrapDb(db)
     .select({
       id: product.id,
       stockTracked: product.stockTracked,
@@ -75,17 +76,18 @@ export const loadProductStockFacts = async (
     .from(product)
     // A tombstoned Product's detail still explains its last stock.
     .where(sql`${product.id} = ANY(${uuidArrayParam([...ids])})`);
-  // Sequential: a transaction-bound client cannot run statements concurrently.
   const database = isTransaction(db) ? databaseForTransaction(db) : db;
-  const rowIds = rows.map((row) => row.id);
-  const placements = await loadProductPlacementFacts(database, rowIds);
-  const projections = await loadProductQuantityProjections(database, rowIds);
+  const [rows, projections, placements, inventories] = await readTogether(db, [
+    async () => products,
+    () => loadProductQuantityProjections(db, ids),
+    () => loadProductPlacementFacts(database, ids),
+    () => loadLiveProductInventoryAmounts(db, ids),
+  ]);
   const ownership = await loadProductOwnershipEvidenceBatch(
     database,
     rows,
     projections,
   );
-  const inventories = await loadLiveProductInventoryAmounts(db, rowIds);
   return new Map(
     rows.map((row) => {
       const ownershipEvidence = ownership.get(row.id);

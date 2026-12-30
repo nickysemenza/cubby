@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { PgTransactionConfig } from "drizzle-orm/pg-core";
 
+import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { mergeDatabaseChanges, type DatabaseChanges } from "~/lib/doorbell";
 import type { DrizzleClient, DrizzleTransaction } from "~/server/db";
 import type { Database } from "~/server/db/database";
@@ -389,6 +390,23 @@ export const boundTransaction = (
 ): DrizzleTransaction | undefined => {
   const client = getDb(db);
   return isTransaction(client) ? client : undefined;
+};
+
+/**
+ * Independent reads at once, or in turn on a transaction, whose one client
+ * cannot run statements concurrently.
+ */
+export const readTogether = async <const T extends readonly unknown[]>(
+  db: Database | DrizzleTransaction,
+  reads: { [K in keyof T]: () => Promise<T[K]> },
+): Promise<T> => {
+  const single = isTransaction(db) || boundTransaction(db) !== undefined;
+  // SAFETY: mapConcurrently returns one output per read, in the same order.
+  return (await mapConcurrently<() => Promise<unknown>, unknown>(
+    reads,
+    single ? 1 : reads.length,
+    (read) => read(),
+  )) as unknown as T;
 };
 
 export const parentTransactionDatabase = (
