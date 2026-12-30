@@ -393,7 +393,7 @@
   },
   {
     "web": ["ui/machinery/iridescent-proposal-frame"],
-    "only": "No shared Apple proposal frame yet"
+    "apple": ["CubbyDesignSystem/Machinery/IridescentProposalFrame"]
   },
   {
     "web": ["ui/machinery/record-value"],

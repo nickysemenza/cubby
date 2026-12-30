@@ -117,7 +117,7 @@ enum PurchaseReceipt {
                     parts.append("Unpriced share")
                 }
             }
-            if suggested { parts.append("Suggested") }
+            if suggested { parts.append(SharedCopy.Proposal.suggested) }
             if incomplete { parts.append("Allocation incomplete") }
             return parts.joined(separator: " · ")
         }
@@ -312,11 +312,7 @@ struct PurchaseReceiptLine: View {
             Label(label, icon: .info)
                 .padding(.horizontal, CubbyTokens.Space.sm)
                 .padding(.vertical, CubbyTokens.Space.xs)
-                .background(CubbyTokens.proposalSurface, in: .rect(cornerRadius: CubbyTokens.Radius.chip))
-                .overlay {
-                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip)
-                        .strokeBorder(CubbyTokens.proposalBorder, lineWidth: CubbyTokens.hairlineWidth)
-                }
+                .iridescentProposal(true, cornerRadius: CubbyTokens.Radius.chip)
         } else {
             Label(label, icon: .info)
                 .foregroundStyle(CubbyTokens.interaction)

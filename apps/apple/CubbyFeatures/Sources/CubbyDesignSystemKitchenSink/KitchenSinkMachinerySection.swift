@@ -21,6 +21,14 @@ enum KitchenSinkMachinerySection {
             summary:
                 "Capture tag chips, burst thumbnail strip, shutter control, and Review N → pill over a translucent tray."
         ) { CameraCaptureTraySpecimen(config: $0) },
+        .rendered(
+            "iridescentProposalFrame",
+            layer: .machinery,
+            title: "IridescentProposalFrame",
+            files: ["Machinery/IridescentProposalFrame.swift"],
+            summary:
+                "Quiet proposalSurface + 1pt proposalBorder frame with optional Suggested pill for unconfirmed proposals."
+        ) { IridescentProposalFrameSpecimen(config: $0) },
     ]
 }
 
@@ -141,5 +149,37 @@ private struct CameraCaptureTraySpecimen: View {
                 }
             }
         }
+    }
+}
+
+private struct IridescentProposalFrameSpecimen: View {
+    let config: KitchenSinkConfig
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            IridescentProposalFrame(active: true, showLabel: true) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    Text(
+                        config.worstCase
+                            ? "Suggested category allocation for synthetic household supply order"
+                            : "Household supplies"
+                    )
+                    .font(.subheadline.weight(.medium))
+                    Text("Unconfirmed proposal framed with proposalSurface, proposalBorder, and Suggested pill.")
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                .padding(CubbyTokens.Space.md)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            IridescentProposalFrame(active: false) {
+                Text("Confirmed or dismissed state renders as a plain sheet.")
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .padding(CubbyTokens.Space.md)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: config.worstCase ? .infinity : 420)
     }
 }

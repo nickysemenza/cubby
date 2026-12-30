@@ -324,14 +324,9 @@ extension NeedsYouMissingFact {
         return drop
     }
 
-    /// Who can supply the fact, in words.
+    /// Who can supply the fact, in words (`NEEDS_YOU_SUPPLIER_LABELS`).
     public var supplierLabel: String {
-        switch supplier {
-        case .member: "You"
-        case .connector: "A connected account"
-        case .document: "A document"
-        case .unrecognized(let raw): raw
-        }
+        SharedConstants.needsYouSupplierLabels[supplier.rawValue] ?? supplier.rawValue
     }
 }
 
