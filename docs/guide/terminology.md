@@ -667,7 +667,7 @@ One color name and the shade it stands for. A brand’s own color belongs to tha
 _Avoid_: swatch, colorway
 
 **Own color**:
-A family, second family or shade kept on one Product because that copy differs from its brand’s color, such as a faded shirt. It always wins, even when the shade looks like another family. “Use brand color” clears it. A member’s explicit None means the Product shows no color. Agreeing photos can fill an own color only while a garment has no color name; with a name, they improve the brand’s color instead.
+A family, second family or shade kept on one Product because that copy differs from its brand’s color, such as a faded shirt. It always wins, even when the shade looks like another family. “Use brand color” clears it. A member’s explicit None means the Product shows no color. Only a person sets one. Agreeing photos add a shade to the brand’s color instead.
 
 **Inventory tag**:
 A label on physical stock, visible to everyone who can see that entry. Product tags describe compatibility across copies. Inventory tags can describe a single copy. If one of three shirts needs both cleaning and tailoring, it counts once under each tag and the entry still holds three shirts. A tag on measured stock covers the whole entry. To discard leaves the item in stock until someone confirms disposal.
