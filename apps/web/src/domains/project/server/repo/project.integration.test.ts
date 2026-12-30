@@ -13,6 +13,7 @@ import {
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { listAuditLog } from "~/server/generic/audit-log/operations/audit-log.server";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 
 import { projectEstimateCoverage } from "./budget";
@@ -441,6 +442,37 @@ describe("project repository — ordinary writes", () => {
         limit: 10,
       })
     ).entries.map(({ changes }) => changes);
+
+  it("reads blocker history recorded as internal ids and as shortcodes alike", async () => {
+    const project = await createRepoEntity(ctx, "project", {
+      name: "Synthetic blocked",
+    });
+    const first = await createRepoEntity(ctx, "project", {
+      name: "Synthetic blocker one",
+    });
+    const second = await createRepoEntity(ctx, "project", {
+      name: "Synthetic blocker two",
+    });
+    // The writer this replaced recorded internal ids.
+    await logAuditEntry(ctx.db, ctx.actor, {
+      entityKind: "project",
+      entityId: project.entityId,
+      action: "update",
+      changes: {
+        blockedByIds: { from: [second.entityId], to: [first.entityId] },
+      },
+    });
+    const block = (blockedByIds: (typeof first.output.id)[]) =>
+      updateProject(ctx.db, project.output.id, { blockedByIds }, ctx.actor);
+    await block([first.output.id]);
+    // The same set again is not a change.
+    await block([first.output.id]);
+
+    expect(await history(project.output.id)).toEqual([
+      { blockedByIds: { from: [], to: [first.output.id] } },
+      { blockedByIds: { from: [second.output.id], to: [first.output.id] } },
+    ]);
+  });
 
   it("keeps both of two blocker edits made at once in history", async () => {
     const { output: project } = await createRepoEntity(ctx, "project", {

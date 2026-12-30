@@ -13,6 +13,7 @@ import {
   type WriteSource,
 } from "@cubby/schemas/context";
 import { entityRefKey } from "@cubby/schemas/entity";
+import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   entityManifest,
   shortcodeEntities,
@@ -120,7 +121,12 @@ const changeTargetEntity = (
   const relationship = declaration.relationships.find(
     (relation) => relation.key === field,
   );
-  return shortcodeEntities.find((entity) => entity === relationship?.target);
+  // A link set (`blockedByIds`) is no column or relationship key, only a field.
+  const target =
+    relationship?.target ??
+    entityFieldModels[entityKind].fields.find(({ key }) => key === field)
+      ?.reference?.entity;
+  return shortcodeEntities.find((entity) => entity === target);
 };
 
 function collectChangeRefs(
