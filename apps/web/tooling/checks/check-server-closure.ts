@@ -6,6 +6,8 @@
  * "Entry" is the static import closure loaded for every Worker invocation.
  * "Browser dispatch" adds the browser API adapter's static imports, before
  * loading a particular operation handler.
+ * "MCP catalog" adds what `/api/mcp` loads to authenticate a caller and answer
+ * discovery or `tools/list` from the build, without the MCP server.
  * "First request" is what the combined page path loads: the entry's static
  * imports, plus the server entry and router chunks it imports lazily, plus
  * everything those import statically. A route or helper that statically
@@ -39,6 +41,9 @@ const REQUEST_PATH_CHUNK =
   /(?:^|\/)assets\/(?:vendor\/@tanstack\/react-start\/dist\/default-entry\/esm\/server|router)\.js$/;
 const BROWSER_DISPATCH_CHUNK =
   /(?:^|\/)assets\/server\/operation-runtime\/browser-operation-dispatch\.js$/;
+// What `/api/mcp` imports to authenticate and answer a prebuilt catalog read.
+const MCP_CATALOG_CHUNK =
+  /(?:^|\/)assets\/server\/(?:http\/(?:routes\/api\/mcp|authenticate)|mcp\/(?:http-handler|auth))\.js$/;
 
 type Closure = { files: string[]; bytes: number };
 
@@ -64,6 +69,7 @@ type ClosureScope =
   | "entry"
   | "browserDispatch"
   | "firstRequest"
+  | "mcpCatalog"
   | keyof typeof ROOTED_CLOSURES;
 
 function listJs(root: string, directory = ""): string[] {
@@ -146,6 +152,7 @@ function measureServerClosure(sources: ReadonlyMap<string, string>) {
   const entry = traceImports(staticImports);
   const browserDispatch = traceImports(includeDynamic(BROWSER_DISPATCH_CHUNK));
   const parent = traceImports(includeDynamic(REQUEST_PATH_CHUNK));
+  const mcpCatalog = traceImports(includeDynamic(MCP_CATALOG_CHUNK));
   const rooted = {
     coordinatorServices: traceImports(
       staticImports,
@@ -158,7 +165,13 @@ function measureServerClosure(sources: ReadonlyMap<string, string>) {
     mcpServer: traceImports(staticImports, ROOTED_CLOSURES.mcpServer),
     lexicalSearch: traceImports(staticImports, ROOTED_CLOSURES.lexicalSearch),
   };
-  const graphs = { entry, browserDispatch, firstRequest: parent, ...rooted };
+  const graphs = {
+    entry,
+    browserDispatch,
+    firstRequest: parent,
+    mcpCatalog,
+    ...rooted,
+  };
 
   const chunkBytes = (file: string) => Buffer.byteLength(sources.get(file)!);
   const closure = (files: Iterable<string>): Closure => {
@@ -172,6 +185,7 @@ function measureServerClosure(sources: ReadonlyMap<string, string>) {
     entry: closure(entry.keys()),
     browserDispatch: closure(browserDispatch.keys()),
     firstRequest: closure(parent.keys()),
+    mcpCatalog: closure(mcpCatalog.keys()),
     coordinatorServices: closure(rooted.coordinatorServices.keys()),
     backgroundDispatch: closure(rooted.backgroundDispatch.keys()),
     mcpServer: closure(rooted.mcpServer.keys()),
@@ -221,6 +235,7 @@ function findBundledFaker(chunks: ReadonlyMap<string, string>): string[] {
  */
 const CLOSURE_BUDGETS: readonly { scope: ClosureScope; bytes: number }[] = [
   { scope: "entry", bytes: 1.2 * MB },
+  { scope: "mcpCatalog", bytes: 2.6 * MB },
 ];
 
 type ClosureBan = {
@@ -301,6 +316,11 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
     scope: "backgroundDispatch",
     label: "MCP server or tool registry",
     test: /(?:^|\/)apps\/web\/src\/server\/mcp\/(?:server|tool-bindings|kernel-actions)\.ts$/,
+  },
+  {
+    scope: "mcpCatalog",
+    label: "MCP server or SDK, or operation runtime",
+    test: /(?:^|\/)(?:apps\/web\/src\/server\/(?:mcp\/server|operation-runtime\/[^/]+)\.ts$|node_modules\/@modelcontextprotocol\/)/,
   },
   // A tool's binding (its contracts, or the entity kernel) loads on its call.
   {
@@ -414,6 +434,11 @@ function verifyServerChunks(
       `Sentry's debug ID snippet is still in ${snippet[0]}. It captures a stack trace in every module a cold isolate loads.`,
     );
   const report = measureServerClosure(chunks);
+  for (const name of ["mcp/http-handler", "mcp/auth", "http/authenticate"])
+    if (!report.mcpCatalog.files.includes(`assets/server/${name}.js`))
+      throw new Error(
+        `The MCP catalog path no longer reaches ${name}. Update MCP_CATALOG_CHUNK before measuring its closure.`,
+      );
   if (
     !report.browserDispatch.files.some((file) =>
       BROWSER_DISPATCH_CHUNK.test(file),
@@ -456,7 +481,7 @@ function finalizeClosureReport(
     `[check-server-closure] entry ${mb(report.entry.bytes)} (${report.entry.files.length} files), browser dispatch ${mb(report.browserDispatch.bytes)} (${report.browserDispatch.files.length} files), first request ${mb(report.firstRequest.bytes)} (${report.firstRequest.files.length} files), total ${mb(report.total.bytes)}`,
   );
   console.log(
-    `[check-server-closure] coordinator services ${mb(report.coordinatorServices.bytes)} (${report.coordinatorServices.files.length} files), background dispatch ${mb(report.backgroundDispatch.bytes)} (${report.backgroundDispatch.files.length} files), MCP server ${mb(report.mcpServer.bytes)} (${report.mcpServer.files.length} files), lexical search +${mb(report.lexicalSearch.bytes)} (${report.lexicalSearch.files.length} files)`,
+    `[check-server-closure] coordinator services ${mb(report.coordinatorServices.bytes)} (${report.coordinatorServices.files.length} files), background dispatch ${mb(report.backgroundDispatch.bytes)} (${report.backgroundDispatch.files.length} files), MCP catalog ${mb(report.mcpCatalog.bytes)} (${report.mcpCatalog.files.length} files), MCP server ${mb(report.mcpServer.bytes)} (${report.mcpServer.files.length} files), lexical search +${mb(report.lexicalSearch.bytes)} (${report.lexicalSearch.files.length} files)`,
   );
 }
 

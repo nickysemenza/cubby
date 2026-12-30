@@ -1,3 +1,3 @@
-// The Worker build replaces this module with the gzipped tools/list JSON.
-// In development use the live registrations, including after a hot reload.
+// The Worker build replaces this module with the gzipped head of the full
+// surface's `tools/list` result (`static-results-data`).
 export const packedToolList: string | undefined = undefined;
