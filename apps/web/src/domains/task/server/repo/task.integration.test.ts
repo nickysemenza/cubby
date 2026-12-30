@@ -1,5 +1,5 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
@@ -13,11 +13,12 @@ import {
 } from "vite-plus/test";
 
 import { updateProject } from "~/domains/project/server/repo/crud";
-import { reorderTasks, updateTask } from "~/domains/task/server/repo/crud";
+import { updateTask } from "~/domains/task/server/repo/crud";
+import { reorderTasks } from "~/domains/task/server/repo/reorder";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { task } from "~/server/db/schema";
+import { auditLog, task } from "~/server/db/schema";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 
@@ -102,6 +103,44 @@ describe("task repository — concurrent writes", () => {
     expect(
       results.find((result) => result.status === "rejected"),
     ).toMatchObject({ reason: { reason: "DEPENDENCY_CYCLE" } });
+  });
+});
+
+describe("task repository — history", () => {
+  const ctx = withTestDb();
+
+  it("records blockers by public code, and dates and finishing with them", async () => {
+    const { output: blocker } = await createRepoEntity(ctx, "task", {
+      trade: "other",
+      name: "Synthetic blocker",
+    });
+    const { output, entityId } = await createRepoEntity(ctx, "task", {
+      trade: "other",
+      name: "Synthetic blocked",
+    });
+    await updateTask(
+      ctx.db,
+      output.id,
+      {
+        blockedByIds: [blocker.id],
+        due: { start: "2026-01-05", end: null },
+        status: "done",
+        completedOn: "2026-01-04",
+      },
+      ctx.actor,
+    );
+    const [entry] = await getDb(ctx.db)
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .where(
+        and(eq(auditLog.entityId, entityId), eq(auditLog.action, "update")),
+      );
+    expect(entry?.changes).toMatchObject({
+      blockedByIds: { from: [], to: [blocker.id] },
+      due: { from: null, to: { start: "2026-01-05" } },
+      status: { to: "done" },
+      completedOn: { from: null, to: "2026-01-04" },
+    });
   });
 });
 

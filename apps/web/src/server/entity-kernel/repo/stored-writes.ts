@@ -192,7 +192,7 @@ const rangeValue = z
  * stored value, except that a create keeps one beside an `explicitIfSet` mode,
  * where the value itself decides.
  */
-function inheritedWrite(
+export function inheritedWrite(
   { explicitIfSet }: { explicitIfSet: boolean },
   value: unknown,
   sentMode: unknown,

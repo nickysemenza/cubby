@@ -1,9 +1,10 @@
 /**
- * Read bindings a declaration already implies: blocked-by links and an entity's
- * own photos. A scaffold spreads the ones its read schema carries instead of
- * loading each by hand.
+ * Read bindings a declaration already implies: effective values with their
+ * provenance, blocked-by links, and an entity's own photos. A scaffold spreads
+ * the ones its read schema carries instead of loading each by hand.
  */
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import {
   entityManifest,
   type ShortcodeEntity,
@@ -23,6 +24,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { mapImages } from "~/server/db/helpers/transform";
 import { entityAttachment, image } from "~/server/db/schema";
+import { loadInheritedFieldResolutions } from "~/server/generic/derived/repo/inherited-resolution";
 import {
   dependencyCodesFor,
   type DependencyEntity,
@@ -40,6 +42,30 @@ const readDatabase = (db: Database | DrizzleTransaction): Database =>
 /** The part of `schema` holding `keys`, for a value whose keys are data. */
 const picked = (schema: z.ZodObject, keys: readonly string[]) =>
   z.object(Object.fromEntries(keys.map((key) => [key, schema.shape[key]!])));
+
+/** `fieldResolutions`, and each inherited value that is not a reference. */
+export const inheritedReads = <R extends Row>(
+  bind: Bind<R>,
+  entity: ShortcodeEntity,
+  schema: z.ZodObject,
+) => {
+  const values = Object.entries(generatedEntityListFields[entity].inherit)
+    .filter(([, chain]) => chain.reference === null)
+    .map(([field]) => field);
+  return bind
+    .ids(({ db, ids }) => loadInheritedFieldResolutions(db, entity, ids))
+    .fields(picked(schema, [...values, "fieldResolutions"]), (row, loaded) => {
+      const resolutions = loaded.get(row.id);
+      if (!resolutions)
+        throw new Error(`${entity} ${row.id} has no inherited values`);
+      return {
+        ...Object.fromEntries(
+          values.map((field) => [field, resolutions[field]?.value ?? null]),
+        ),
+        fieldResolutions: resolutions,
+      };
+    });
+};
 
 /** `blockedByIds` and `blockingIds`. */
 export const dependencyReads = <R extends Row>(
@@ -101,8 +127,9 @@ const targetMayBeDeleted = (entity: ShortcodeEntity, column: string) => {
 
 /**
  * Lookups for every reference published beside its name (`plantId` with
- * `plantName`). A deleted target is still named where its edge allows one, and
- * where the field cannot read as empty.
+ * `plantName`). An inherited one reads its declared `via` path. A deleted
+ * target is still named where its edge allows one, and where the field cannot
+ * read as empty.
  */
 export const namedReferences = (
   entity: ShortcodeEntity,

@@ -10,7 +10,7 @@ import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-par
 import { createProductCategory } from "~/domains/product-category/server/repo/product-category";
 import { createProject } from "~/domains/project/server/repo/crud";
 import { createPurchase } from "~/domains/purchase/server/repo/purchase";
-import { createTask, createTaskRead } from "~/domains/task/server/repo/crud";
+import { createTask } from "~/domains/task/server/repo/crud";
 import { createVendor } from "~/domains/vendor/server/repo/vendor";
 import { createVendorAccount } from "~/domains/vendor-account/server/repo/vendor-account";
 
@@ -98,11 +98,7 @@ const IDENTITY_WRITERS = {
   ),
   project: identityWriter("project", createProject.read),
   purchase: identityWriter("purchase", createPurchase.read),
-  task: identityWriter(
-    "task",
-    (fields, db: Database, input: EntityInput<"task">, actor: ActorContext) =>
-      createTaskRead(db, input, actor, fields),
-  ),
+  task: identityWriter("task", createTask.read),
   vendor: identityWriter("vendor", createVendor.read),
   vendorAccount: identityWriter("vendorAccount", createVendorAccount.read),
 };

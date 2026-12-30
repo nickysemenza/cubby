@@ -34,9 +34,7 @@ const expenseList = listSlotsFrom(() =>
 const receive = lazyEntityActionModule(
   () => import("./receive-expense-action"),
 );
-const tracker = lazyEntityActionModule(
-  () => import("~/domains/task/ui/tracker-entity-actions"),
-);
+const tracker = lazyEntityActionModule(() => import("./mark-purchased-action"));
 
 export const plugin = defineEntityWebPlugin("expense")({
   detailSlots: {
