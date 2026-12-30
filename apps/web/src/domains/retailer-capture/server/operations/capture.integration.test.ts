@@ -25,7 +25,7 @@ import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixture
 import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
-import { withMoneyLock } from "~/server/db/money-lock";
+import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
@@ -1569,16 +1569,34 @@ describe("Seller healing, one Price at a time", () => {
       .from(price)
       .where(eq(price.productId, productId));
 
-  const editPrice = (db: Database, id: string, data: Record<string, unknown>) =>
+  const mutate = (db: Database, command: Record<string, unknown>) =>
     executeEntity(
       kernelContext(db, ctx.actor),
-      entityBrowserMutationCommandSchema.parse({
-        action: "update",
-        entity: "price",
-        id,
-        data,
-      }),
+      entityBrowserMutationCommandSchema.parse(command),
     );
+  const editPrice = (db: Database, id: string, data: Record<string, unknown>) =>
+    mutate(db, { action: "update", entity: "price", id, data });
+  /** Run `body` while the database refuses every update of this Price. */
+  const whileStuck = async (id: PriceId, body: () => Promise<void>) => {
+    const q = repositoryQueries(ctx.db);
+    await q.execute(
+      sql.raw(`CREATE FUNCTION refuse_synthetic_seller() RETURNS trigger
+      LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic refusal'; END $$`),
+    );
+    try {
+      await q.execute(
+        sql.raw(`CREATE TRIGGER refuse_synthetic_seller
+        BEFORE UPDATE ON "Price" FOR EACH ROW
+        WHEN (NEW.id = '${id}' AND NEW."vendorId" IS NOT NULL)
+        EXECUTE FUNCTION refuse_synthetic_seller()`),
+      );
+      await body();
+    } finally {
+      await q.execute(
+        sql.raw(`DROP FUNCTION refuse_synthetic_seller() CASCADE`),
+      );
+    }
+  };
   /** Until the clip is blocked on a row this transaction holds. */
   const clipWaitsFor = (tx: Database) =>
     vi.waitFor(
@@ -1601,10 +1619,13 @@ describe("Seller healing, one Price at a time", () => {
       name: "Synthetic Healing Member",
     });
     const installationId = crypto.randomUUID();
-    await resolveBrowserInstance(db, actor.userId, installationId, {
-      autoRegister: true,
-      deviceLabel: "Synthetic Chrome",
-    });
+    const registered = await resolveBrowserInstance(
+      db,
+      actor.userId,
+      installationId,
+      { autoRegister: true, deviceLabel: "Synthetic Chrome" },
+    );
+    if (registered.kind !== "active") throw new Error("No synthetic grant");
     const endpoint = createCaptureHandlers(
       captureDepsForDatabase(
         db,
@@ -1636,10 +1657,16 @@ describe("Seller healing, one Price at a time", () => {
       return response.json();
     };
     return {
+      grant: { grantId: registered.grant.id, member: registered.member },
       clip: async (
         target: { shortcode: string; name: string },
         dollars: string,
-        page: { pageUrl: string; canonicalUrl?: string },
+        page: {
+          pageUrl: string;
+          canonicalUrl?: string;
+          labelEvidenceComplete?: boolean;
+        },
+        listing: Record<string, unknown> = {},
       ) =>
         (await post(
           "clip",
@@ -1655,6 +1682,7 @@ describe("Seller healing, one Price at a time", () => {
                   price: dollars,
                   priceCurrency: "USD",
                 },
+                ...listing,
               },
             ],
             ...page,
@@ -1855,30 +1883,188 @@ describe("Seller healing, one Price at a time", () => {
       estimated: false,
       sourceUrl: "https://stubborn-works.test/p/jug",
     });
-    const q = repositoryQueries(db);
-    await q.execute(
-      sql.raw(`CREATE FUNCTION refuse_synthetic_seller() RETURNS trigger
-      LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic refusal'; END $$`),
-    );
-    try {
-      await q.execute(
-        sql.raw(`CREATE TRIGGER refuse_synthetic_seller
-        BEFORE UPDATE ON "Price" FOR EACH ROW WHEN (NEW.id = '${stuck.id}')
-        EXECUTE FUNCTION refuse_synthetic_seller()`),
-      );
+    await whileStuck(stuck.id, async () => {
       const out = await clip(mug, "20.00", {
         pageUrl: "https://stubborn-works.test/p/mug",
       });
       expect(out.stage).toBe("updated");
       expect(out.preview?.summary).not.toContain("Price added");
-    } finally {
-      await q.execute(
-        sql.raw(`DROP FUNCTION refuse_synthetic_seller() CASCADE`),
-      );
-    }
+    });
     expect(await pricesOf(mug.id)).toEqual([
       { id: stuck.id, vendorId: null, estimated: false },
     ]);
     expect(await sellerOf(willing.id)).toBe(store.id);
+  });
+
+  it("records the clipped price when the member changes the matching Price while the clip waits", async () => {
+    const { db } = ctx;
+    const { clip } = await browser();
+    const store = await insert(db, "vendor", {
+      name: "Shifting Works",
+      website: "https://shifting-works.test",
+    });
+    const other = await insert(db, "product", { name: "Synthetic Other Mug" });
+    const cases = [
+      { change: "estimated", data: { estimated: true } },
+      { change: "repriced", data: { price: 25 } },
+      { change: "repriced, and its fill fails", data: { price: 25 } },
+      { change: "moved", data: { productId: other.shortcode } },
+      { change: "deleted" },
+    ];
+    for (const [index, { change, data }] of cases.entries()) {
+      const mug = await insert(db, "product", {
+        name: `Synthetic Shifting Mug ${index}`,
+      });
+      const pageUrl = `https://shifting-works.test/p/${index}`;
+      const matching = await insert(db, "price", {
+        ...each,
+        productId: mug.id,
+        seenOn: "2026-06-01",
+        price: 2000n,
+        estimated: false,
+        sourceUrl: pageUrl,
+      });
+      const run = async () => {
+        let clipping!: Promise<BrowserClipOut>;
+        await withTransactionDatabase(db, async (tx) => {
+          // Deleting takes the money lock, so take it before the row.
+          await acquireMoneyLock(repositoryQueries(tx));
+          await editPrice(tx, matching.shortcode, { note: "Synthetic note" });
+          clipping = clip(mug, "20.00", { pageUrl });
+          await clipWaitsFor(tx);
+          await (data
+            ? editPrice(tx, matching.shortcode, data)
+            : mutate(tx, {
+                action: "delete",
+                entity: "price",
+                ids: [matching.shortcode],
+              }));
+        });
+        const out = await clipping;
+        expect({ change, summary: out.preview?.summary }).toEqual({
+          change,
+          summary: expect.stringContaining("Price added"),
+        });
+      };
+      await (change.endsWith("fails") ? whileStuck(matching.id, run) : run());
+      const recorded = await repositoryQueries(db)
+        .select({ vendorId: price.vendorId })
+        .from(price)
+        .where(
+          and(
+            eq(price.productId, mug.id),
+            eq(price.price, 2000n),
+            eq(price.estimated, false),
+            isNull(price.deletedAt),
+          ),
+        );
+      expect({ change, recorded }).toEqual({
+        change,
+        recorded: [{ vendorId: store.id }],
+      });
+    }
+  });
+
+  it("never deadlocks a nutrition label clip with a write that takes money before the key", async () => {
+    const { db } = ctx;
+    const { clip, grant } = await browser();
+    const oats = await insert(db, "product", { name: "Synthetic Oats" });
+    let clipping!: Promise<BrowserClipOut>;
+    await withMoneyLock(db, async (tx) => {
+      clipping = clip(
+        oats,
+        "4.00",
+        {
+          pageUrl: "https://label-works.test/p/oats",
+          labelEvidenceComplete: true,
+        },
+        {
+          gtin12: "012345678905",
+          nutrition: { servingSize: "35 g", calories: "120 kcal" },
+        },
+      );
+      await clipWaitsFor(tx);
+      await fenceGrant(tx, grant);
+    });
+    expect((await clipping).stage).toBe("updated");
+  });
+
+  it("leaves a Price alone when its host moves to another store while the clip waits", async () => {
+    const { db } = ctx;
+    const { clip } = await browser();
+    const before = await insert(db, "vendor", {
+      name: "Former Works",
+      website: "https://moving-works.test",
+    });
+    const mug = await insert(db, "product", { name: "Synthetic Moving Mug" });
+    const seen = await insert(db, "price", {
+      ...each,
+      productId: mug.id,
+      seenOn: "2026-06-01",
+      price: 2000n,
+      estimated: false,
+      sourceUrl: "https://moving-works.test/p/mug",
+    });
+    let clipping!: Promise<BrowserClipOut>;
+    await withMoneyLock(db, async (tx) => {
+      await editPrice(tx, seen.shortcode, { note: "Synthetic note" });
+      clipping = clip(mug, "20.00", {
+        pageUrl: "https://moving-works.test/p/mug",
+      });
+      await clipWaitsFor(tx);
+      await mutate(tx, {
+        action: "update",
+        entity: "vendor",
+        id: before.shortcode,
+        data: { website: "https://former-works.test" },
+      });
+      await insert(tx, "vendor", {
+        name: "Latter Works",
+        website: "https://moving-works.test",
+      });
+    });
+    await clipping;
+    expect(await pricesOf(mug.id)).toEqual([
+      { id: seen.id, vendorId: null, estimated: false },
+    ]);
+  });
+
+  it("adds no copy of a Price an earlier clip gave its seller, until the price changes", async () => {
+    const { db } = ctx;
+    const { clip } = await browser();
+    const store = await insert(db, "vendor", {
+      name: "Repeat Works",
+      website: "https://repeat-works.test",
+    });
+    const page = { pageUrl: "https://repeat-works.test/p/1" };
+    const real = { ...each, seenOn: "2026-06-01", estimated: false };
+    const mug = await insert(db, "product", { name: "Synthetic Repeat Mug" });
+    await insert(db, "price", {
+      ...real,
+      productId: mug.id,
+      price: 2000n,
+      sourceUrl: page.pageUrl,
+    });
+    await clip(mug, "20.00", page);
+    const again = await clip(mug, "20.00", page);
+    expect(again.preview?.summary).not.toContain("Price added");
+    expect(await pricesOf(mug.id)).toHaveLength(1);
+    // A changed price is news, and so is the old one coming back after it.
+    await clip(mug, "18.00", page);
+    expect(await pricesOf(mug.id)).toHaveLength(2);
+    await clip(mug, "20.00", page);
+    expect(await pricesOf(mug.id)).toHaveLength(3);
+
+    // One observed with its seller on an earlier date still gains today's.
+    const jug = await insert(db, "product", { name: "Synthetic Repeat Jug" });
+    await insert(db, "price", {
+      ...real,
+      productId: jug.id,
+      vendorId: store.id,
+      price: 2000n,
+      sourceUrl: page.pageUrl,
+    });
+    await clip(jug, "20.00", page);
+    expect(await pricesOf(jug.id)).toHaveLength(2);
   });
 });

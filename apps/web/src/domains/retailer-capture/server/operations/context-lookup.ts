@@ -394,9 +394,10 @@ async function productLacksSeller(
   member: CaptureMember,
   productId: ProductId,
   page: ProductQuery,
+  store?: StoreResolution,
 ): Promise<boolean> {
   const scope = page.url
-    ? await sellerScope(db, member, page.url, page.canonicalUrl)
+    ? await sellerScope(db, member, page.url, page.canonicalUrl, store)
     : null;
   if (!scope) return false;
   const rows = await repositoryQueries(db)
@@ -419,6 +420,7 @@ async function hydrateProductMemory(
     hasCover: boolean;
   },
   page: ProductQuery,
+  store?: StoreResolution,
 ): Promise<NonNullable<BrowserContextOut["product"]>> {
   const q = repositoryQueries(db);
   const productId = found.id;
@@ -450,7 +452,7 @@ async function hydrateProductMemory(
         ),
       ),
     productPriceState(db, productId),
-    productLacksSeller(db, member, productId, page),
+    productLacksSeller(db, member, productId, page, store),
   ]);
   return {
     shortcode: found.shortcode,
@@ -480,10 +482,12 @@ export async function matchProduct(
   member: CaptureMember,
   input: ProductQuery,
   scope: ProductMatchScope = NO_VENDOR,
+  /** The store of `input.url`, when already resolved. */
+  store?: StoreResolution,
 ): Promise<BrowserContextOut["product"]> {
   const found = await findProductMatch(db, member, input, scope);
   if (found.kind !== "matched") return null;
-  return hydrateProductMemory(db, member, found, input);
+  return hydrateProductMemory(db, member, found, input, store);
 }
 
 const FUZZY_PRODUCT_EXACT_MIN = 0.72;
@@ -970,10 +974,16 @@ export async function lookupContext(
   const [order, productMatch, recipeMatch, orderListDiff, recent] =
     await Promise.all([
       matchOrder(db, member, vendorIds, input),
-      matchProduct(db, member, input, {
-        vendorIds,
-        exactVendorIds: resolved ? [resolved.vendor.vendorId] : [],
-      }),
+      matchProduct(
+        db,
+        member,
+        input,
+        {
+          vendorIds,
+          exactVendorIds: resolved ? [resolved.vendor.vendorId] : [],
+        },
+        store,
+      ),
       matchRecipe(db, input),
       computeOrderListDiff(db, member, vendorIds, input.visibleOrderIds),
       recentTargets(db, member),

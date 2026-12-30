@@ -1,18 +1,23 @@
 import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
-import type { ProductId } from "@cubby/schemas/identifiers";
-import { and, eq, isNull, or, sql, type SQL } from "drizzle-orm";
+import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
+import { and, eq, isNull, not, or, sql, type SQL } from "drizzle-orm";
 
 import { loadProductPriceFacts } from "~/domains/product/server/repo/pricing";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer, related } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { auditLog, price, product } from "~/server/db/schema";
 
 import { vendorDomainsOf } from "../policy/browser-policy";
 import { claimsWholeHost, ownStoreDomain } from "../policy/domain-scope";
 import type { CaptureMember } from "./grants";
-import { resolveStoreVendor, type StoreVendor } from "./store-resolver";
+import {
+  resolveStoreVendor,
+  type StoreResolution,
+  type StoreVendor,
+} from "./store-resolver";
 
 /** Host of a plain http(s) URL without credentials when it passes `ownStoreDomain`. */
 function ownStorePageHost(pageUrl: string): string | null {
@@ -37,8 +42,9 @@ async function hostSeller(
   db: Database,
   member: CaptureMember,
   host: string,
+  known?: StoreResolution,
 ): Promise<{ vendor: StoreVendor | null } | null> {
-  const store = await resolveStoreVendor(db, member, host);
+  const store = known ?? (await resolveStoreVendor(db, member, host));
   if (store.kind === "unknown") return { vendor: null };
   return store.kind === "resolved" &&
     claimsWholeHost(host, {
@@ -53,16 +59,18 @@ async function hostSeller(
  * Whose seller-less Prices a clip of this page may fill: the page's host, plus
  * its canonical host when that is the same site and has the same seller. A
  * null `vendor` is a store the clip has yet to create. The "Add store" button
- * and the write both ask here, so they cannot disagree.
+ * and the write both ask here, so they cannot disagree. `known` is the page
+ * host's store when the caller has just resolved it.
  */
 export async function sellerScope(
   db: Database,
   member: CaptureMember,
   pageUrl: string,
   canonicalUrl: string | undefined,
+  known?: StoreResolution,
 ): Promise<{ vendor: StoreVendor | null; hosts: string[] } | null> {
   const host = ownStorePageHost(pageUrl);
-  const seller = host && (await hostSeller(db, member, host));
+  const seller = host && (await hostSeller(db, member, host, known));
   if (!host || !seller) return null;
   const canonical = canonicalUrl ? ownStorePageHost(canonicalUrl) : null;
   if (
@@ -99,6 +107,33 @@ export function sellerlessPriceFrom(hosts: readonly string[]): SQL | undefined {
         AND al."action" = ${"update"}
         AND al."changes"->'vendorId'->'to' = 'null'::jsonb
     )`,
+  );
+}
+
+/**
+ * A Price whose seller a clip filled in and that no later real Price from that
+ * seller has replaced: a clip has since seen it, so it is not news again.
+ */
+export function latestAndFilledByClip(vendorId: VendorId): SQL | undefined {
+  return and(
+    sql`EXISTS (
+      SELECT 1 FROM ${auditLog} al
+      WHERE al."entityKind" = ${"price"}
+        AND al."entityId" = ${price.id}
+        AND al."action" = ${"update"}
+        AND al."writeSource" = ${"capture"}
+        AND al."changes"->'vendorId'->'from' = 'null'::jsonb
+        AND al."changes"->'vendorId'->>'to' = ${vendorId}
+    )`,
+    not(
+      related(
+        price,
+        (later) => sql`${later.productId} = ${outer(price.productId)}
+          AND ${later.vendorId} = ${vendorId}
+          AND ${later.seenOn} > ${outer(price.seenOn)}
+          AND NOT ${later.estimated}`,
+      ).exists(),
+    ),
   );
 }
 

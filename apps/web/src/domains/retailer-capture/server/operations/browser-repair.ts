@@ -156,6 +156,7 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   repositoryAcquireExclusiveMoneyLock,
   repositoryQueries,
@@ -2958,6 +2959,8 @@ export async function saveBrowserRepairProposal(
   );
   return withTransaction(db, async (tx) => {
     const txDb = databaseForTransaction(tx);
+    // Money comes before the Run and the key, as in every other writer.
+    if (listing) await acquireMoneyLock(tx);
     const [lockedRun] = await tx
       .select({
         status: runTable.status,

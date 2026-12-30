@@ -79,6 +79,7 @@ import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contr
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { singularAttachmentImageIds } from "~/server/entity-kernel/repo/singular-attachment";
 import { AppError } from "~/server/errors/app-error";
+import { isLockContention } from "~/server/errors/db-errors";
 import {
   ledgerParty,
   project,
@@ -117,6 +118,7 @@ import { reserveBrowserMedia } from "../repo/media-reservations";
 import { readMemberPurchaseByShortcode } from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
 import {
+  latestAndFilledByClip,
   productPriceState,
   sellerlessPriceFrom,
   sellerScope,
@@ -274,50 +276,93 @@ async function releaseStagedMediaBestEffort(
 
 const MAX_FILLED_SELLERS = 20;
 
+type SellerFill = Parameters<NonNullable<ClipPorts["fillSellers"]>>[0];
+
+/** The hosts whose Prices belong to the store this clip resolved, if any. */
+async function fillScope(
+  db: Database,
+  member: CaptureMember,
+  input: SellerFill,
+) {
+  const scope = await sellerScope(
+    db,
+    member,
+    input.pageUrl ?? input.sourceUrl,
+    input.sourceUrl,
+  );
+  return scope?.vendor?.vendorId === input.vendorId
+    ? { seller: scope.vendor.vendorShortcode, hosts: scope.hosts }
+    : null;
+}
+
+/** The clipped Product's own Price, already saying what the page says. */
+const alreadySays = (input: SellerFill) => {
+  const asked = positiveDollarPrice(input.price);
+  return sql<boolean>`(${eq(product.shortcode, input.productShortcode)} AND ${
+    asked === null ? sql`false` : observedAt(asked)
+  })`;
+};
+
 /**
  * Fill one Price's seller in its own transaction, so a clip never holds two
- * Price rows. A failure costs only this Price; a dead grant refuses the clip.
+ * Price rows. Everything is decided under the locks: money first, which every
+ * Vendor edit takes, then the key, then the row. `alreadyPriced` is what the
+ * locked row says even when the fill then fails; it is undefined when the row
+ * was never read. A dead grant refuses the clip.
  */
 export async function fillPriceSeller(
   db: Database,
   grant: ActiveGrant,
   actor: ActorContext,
   priceShortcode: string,
-  seller: { vendorShortcode: string; hosts: readonly string[] },
-): Promise<void> {
+  input: SellerFill,
+): Promise<{ alreadyPriced?: boolean; error?: unknown }> {
+  const locked: { alreadyPriced?: boolean } = {};
   try {
-    await withGrantFence(db, grant, async (tx) => {
+    await withMoneyLock(db, async (tx) => {
+      await fenceGrant(tx, grant);
+      const scope = await fillScope(tx, grant.member, input);
       const q = repositoryQueries(tx);
       const row = eq(price.shortcode, priceShortcode);
-      // Lock first: the check then sees any edit this waited for, such as a
-      // member clearing the seller.
+      // Lock first: the next read then sees any edit this waited for, such as
+      // a member clearing the seller.
       await q
         .select({ id: price.id })
         .from(price)
         .where(row)
         .for("no key update");
-      const [unfilled] = await q
-        .select({ id: price.id })
+      const [current] = await q
+        .select({
+          alreadyPriced: sql<boolean>`(${alreadySays(input)} AND ${or(
+            isNull(price.vendorId),
+            eq(price.vendorId, input.vendorId),
+          )})`,
+          fillable: sql<boolean>`(${sellerlessPriceFrom(scope?.hosts ?? [])})`,
+        })
         .from(price)
-        .where(and(row, sellerlessPriceFrom(seller.hosts)));
-      if (!unfilled) return;
+        .innerJoin(product, eq(product.id, price.productId))
+        .where(and(row, notDeleted(price)));
+      locked.alreadyPriced = current?.alreadyPriced ?? false;
+      if (!scope || !current?.fillable) return;
       await executeEntity(
         kernelContext(tx, actor),
         entityBrowserMutationCommandSchema.parse({
           action: "update",
           entity: "price",
           id: priceShortcode,
-          data: { vendorId: seller.vendorShortcode },
+          data: { vendorId: scope.seller },
         }),
       );
     });
+    return locked;
   } catch (error) {
     if (error instanceof GrantFenceError) throw error;
     gapLog.warn("Failed to fill a Price's seller", {
       priceShortcode,
-      vendorShortcode: seller.vendorShortcode,
+      vendorId: input.vendorId,
       error,
     });
+    return { ...locked, error };
   }
 }
 
@@ -326,34 +371,30 @@ async function fillSellers(
   db: Database,
   grant: ActiveGrant,
   actor: ActorContext,
-  input: Parameters<NonNullable<ClipPorts["fillSellers"]>>[0],
+  input: SellerFill,
 ): Promise<boolean> {
-  const scope = await sellerScope(
-    db,
-    grant.member,
-    input.pageUrl ?? input.sourceUrl,
-    input.sourceUrl,
-  );
-  const seller = scope?.vendor;
-  if (!seller || seller.vendorId !== input.vendorId) return false;
-  const asked = positiveDollarPrice(input.price);
+  // Unlocked, so this only picks which Prices to try, and in what order.
+  const scope = await fillScope(db, grant.member, input);
+  if (!scope) return false;
   const own = sql<boolean>`${eq(product.shortcode, input.productShortcode)}`;
-  const alreadyPriced = sql<boolean>`(${own} AND ${
-    asked === null ? sql`false` : observedAt(asked)
-  })`;
+  const matches = alreadySays(input);
   const rows = await repositoryQueries(db)
-    .select({ shortcode: price.shortcode, alreadyPriced })
+    .select({ shortcode: price.shortcode, matches })
     .from(price)
     .innerJoin(product, eq(product.id, price.productId))
     .where(sellerlessPriceFrom(scope.hosts))
-    .orderBy(desc(alreadyPriced), desc(own), desc(price.seenOn), asc(price.id))
+    .orderBy(desc(matches), desc(own), desc(price.seenOn), asc(price.id))
     .limit(MAX_FILLED_SELLERS);
-  for (const row of rows)
-    await fillPriceSeller(db, grant, actor, row.shortcode, {
-      vendorShortcode: seller.vendorShortcode,
-      hosts: scope.hosts,
-    });
-  return rows.some((row) => row.alreadyPriced);
+  let alreadyPriced = false;
+  for (const row of rows) {
+    const fill = await fillPriceSeller(db, grant, actor, row.shortcode, input);
+    // Unread, a Price that seemed to match might still: adding could duplicate.
+    if (row.matches && fill.alreadyPriced === undefined) throw fill.error;
+    alreadyPriced ||= fill.alreadyPriced ?? false;
+    // The rest would wait as long; a later clip fills them.
+    if (fill.error && isLockContention(fill.error)) break;
+  }
+  return alreadyPriced;
 }
 
 /** A real price seen for one item, never an estimate that happens to agree. */
@@ -661,7 +702,10 @@ function clipPorts(
               page.vendorId
                 ? and(
                     eq(price.vendorId, page.vendorId),
-                    eq(price.seenOn, householdLocalDate()),
+                    or(
+                      eq(price.seenOn, householdLocalDate()),
+                      latestAndFilledByClip(page.vendorId),
+                    ),
                   )
                 : and(
                     isNull(price.vendorId),
@@ -681,9 +725,7 @@ function clipPorts(
       }),
     saveToWishlist: (input) => saveWishlistItem(db, grant, actor, input),
     reviewProductLabel: (shortcode, jsonLd) =>
-      withGrantFence(db, grant, (tx) =>
-        stageCapturedLabel(tx, shortcode, jsonLd),
-      ),
+      stageCapturedLabel(db, shortcode, jsonLd, (tx) => fenceGrant(tx, grant)),
     recordProductEvidence: async ({ vendorId, productShortcode, url, sku }) =>
       withGrantFence(db, grant, async (tx) => {
         const [row] = await repositoryQueries(tx)

@@ -51,10 +51,8 @@ import {
 } from "~/lib/import-recipe-normalizer";
 import { isPipeTableMetadata } from "~/lib/recipe-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  withTransaction,
-  withTransactionDatabase,
-} from "~/server/db/helpers/core";
+import { withTransaction } from "~/server/db/helpers/core";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { wasm } from "~/server/wasm";
 
@@ -1159,7 +1157,8 @@ export const cookbookRecipeToRecipeInput = async (
  * Upsert a scraped/imported recipe, keyed on name (the URL-scrape path).
  * `beforeWrite` runs first inside the write's own transaction, so a caller's
  * authorization fence (a revocable browser key) commits or rolls back with
- * the recipe.
+ * the recipe. The money lock the recipe write needs comes before that fence, as
+ * in every other fenced writer.
  */
 export const upsertImportRecipe = async (
   cr: ImportRecipe,
@@ -1172,7 +1171,7 @@ export const upsertImportRecipe = async (
   const recipeInput = await importRecipeToRecipeInput(cr, db, options);
   const { beforeWrite } = options;
   if (!beforeWrite) return await upsertRecipe(recipeInput, db, actor);
-  return await withTransactionDatabase(db, async (tx) => {
+  return await withMoneyLock(db, async (tx) => {
     await beforeWrite(tx);
     return upsertRecipe(recipeInput, tx, actor);
   });
