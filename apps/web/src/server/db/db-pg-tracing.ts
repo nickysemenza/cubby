@@ -2,7 +2,6 @@ import pg from "pg";
 
 import { getBackgroundQueue } from "~/server/cf-env";
 import { databaseStatementForTrace } from "~/server/db/db-query-telemetry";
-import { derivedCaptureTables } from "~/server/db/derived-capture";
 import { interactiveStatementTimeoutMs } from "~/server/db/interactive-read-budget";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -12,6 +11,7 @@ import {
   isTransientConnectionError,
   observeDatabaseWriteStatement,
 } from "~/server/errors/db-errors";
+import { generatedDerivedCaptureTables } from "~/server/generated/derived-capture-tables.gen";
 import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
@@ -699,11 +699,13 @@ const SESSION_END = /^\s*(?:commit|end|rollback|abort)\b/iu;
 const COMMIT = /^\s*(?:commit|end)\b/iu;
 const ROLLBACK_TO = /^\s*rollback(?:\s+(?:work|transaction))?\s+to\b/iu;
 
-let captureTables: ReadonlySet<string> | undefined;
+const captureTables: ReadonlySet<string> = new Set([
+  ...generatedDerivedCaptureTables,
+  "Entity",
+]);
 
 /** Whether `statement` writes a table the derived capture trigger watches. */
 const writesCapturedTable = (statement: string) => {
-  captureTables ??= new Set([...derivedCaptureTables().keys(), "Entity"]);
   for (const match of statement.matchAll(WRITE_TARGET))
     if (captureTables.has(match[1]!)) return true;
   return false;

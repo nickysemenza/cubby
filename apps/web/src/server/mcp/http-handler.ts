@@ -1,19 +1,34 @@
-import {
-  DEFAULT_MAX_REQUEST_BODY_SIZE,
-  readRequestBody,
-} from "@modelcontextprotocol/server";
 import * as Sentry from "@sentry/tanstackstart-react";
 import { type JSONType, z } from "zod";
 
 import { parseJsonAs } from "~/lib/parse-json-as";
 import { AppError } from "~/server/errors/app-error";
 import { withErrorReporting } from "~/server/errors/report-error";
+import { staticCatalogResponse } from "~/server/mcp/static-results";
 import { parseMcpTraceContext } from "~/server/mcp/trace-context";
 import { createLogger, setLogContext } from "~/server/observability/log";
 import { getRequestId } from "~/server/observability/tracing";
-import { normalizeOperationError } from "~/server/operation-runtime/operation.server";
 
 const log = createLogger("MCP");
+
+/** The MCP SDK's own request limit, held without loading the SDK. */
+const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
+
+/** The body as text, or null as soon as it is known to be over the limit. */
+async function readBoundedText(request: Request): Promise<string | null> {
+  if (Number(request.headers.get("content-length")) > MAX_REQUEST_BODY_BYTES)
+    return null;
+  if (!request.body) return "";
+  const decoder = new TextDecoder();
+  let received = 0;
+  let text = "";
+  for await (const chunk of request.body) {
+    received += chunk.byteLength;
+    if (received > MAX_REQUEST_BODY_BYTES) return null;
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
+}
 
 /** A POST body read once, for the SDK and for a failure's JSON-RPC id. */
 type McpRequestBody = {
@@ -57,21 +72,18 @@ export async function handleMcpHttpRequest(
       readBody: async () => {
         if (request.method !== "POST")
           return { request, parsedBody: undefined };
-        const read = await readRequestBody(
-          request,
-          DEFAULT_MAX_REQUEST_BODY_SIZE,
-        );
-        if (read.tooLarge)
+        const text = await readBoundedText(request);
+        if (text === null)
           throw new AppError({
             code: "BAD_REQUEST",
             reason: "MCP_REQUEST_TOO_LARGE",
-            message: `The MCP request body is over the ${DEFAULT_MAX_REQUEST_BODY_SIZE} byte limit`,
+            message: `The MCP request body is over the ${MAX_REQUEST_BODY_BYTES} byte limit`,
           });
         bodyRead = true;
         // The SDK answers an unparseable body with its own parse error.
-        parsedBody = parseJsonAs(z.json(), read.text);
+        parsedBody = parseJsonAs(z.json(), text);
         return {
-          request: new Request(request, { method: "POST", body: read.text }),
+          request: new Request(request, { method: "POST", body: text }),
           parsedBody,
         };
       },
@@ -162,6 +174,9 @@ async function jsonRpcFailure(failure: {
       ? `${tool}.${action}`
       : tool
     : jsonRpcMethod.safeParse(message).data?.method;
+  const { normalizeOperationError } =
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the operation runtime loads only to describe a failure.
+    await import("~/server/operation-runtime/operation.server");
   const detail = normalizeOperationError(
     error,
     authenticated ? "dispatch" : "context",
@@ -204,12 +219,6 @@ export async function serveMcpWithPrincipal(
   progress: McpRequestProgress,
   principal: import("~/server/http/authenticate").Principal,
 ): Promise<Response> {
-  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the MCP server and its auth load only for `/api/mcp` requests.
-  const { handleMcpRequest } = await import("~/server/mcp/server");
-  const { recordMcpToolCall } =
-    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the MCP server and its auth load only for `/api/mcp` requests.
-    await import("~/server/observability/analytics-engine");
-
   const { request: served, parsedBody } = await progress.readBody();
   const { actorContext } = principal.context;
   const runId = principal.delegation?.runId;
@@ -230,6 +239,16 @@ export async function serveMcpWithPrincipal(
   });
   Sentry.setUser({ id: actorContext.userId });
 
+  if (!principal.delegation?.scope) {
+    const catalog = await staticCatalogResponse(served, parsedBody);
+    if (catalog) return catalog;
+  }
+
+  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the MCP server loads only when a request is not a prebuilt catalog read.
+  const { handleMcpRequest } = await import("~/server/mcp/server");
+  const { recordMcpToolCall } =
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- loads with the MCP server.
+    await import("~/server/observability/analytics-engine");
   return await handleMcpRequest(
     served,
     parsedBody,
@@ -260,10 +279,12 @@ async function serveAuthenticatedMcp(
   request: Request,
   progress: McpRequestProgress,
 ): Promise<Response> {
-  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the MCP server and its auth load only for `/api/mcp` requests.
+  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- a caller with its own principal never authenticates a token.
   const { unauthorizedResponse } = await import("~/server/mcp/auth");
-  const { authenticate, isChallenge, MCP_AUTH } =
-    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the MCP server and its auth load only for `/api/mcp` requests.
+  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- a caller with its own principal never authenticates a token.
+  const { authenticate } = await import("~/server/mcp/authenticate");
+  const { isChallenge, MCP_AUTH } =
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- a caller with its own principal never authenticates a token.
     await import("~/server/http/authenticate");
 
   const principal = await authenticate(request, MCP_AUTH, {

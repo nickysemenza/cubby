@@ -6,11 +6,8 @@ import type { z } from "zod";
 import { resolveTargetMemberParty } from "~/domains/ledger-party/server/repo/target-member";
 import { requireChatGptPlan } from "~/server/ai/chatgpt/client";
 import type { ChatGptPlanRpc } from "~/server/ai/chatgpt/rpc";
-import {
-  API_AUTH,
-  authenticate,
-  isChallenge,
-} from "~/server/http/authenticate";
+import { API_AUTH, isChallenge } from "~/server/http/authenticate";
+import { authenticate } from "~/server/http/member-authenticate";
 import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 
 async function handle(

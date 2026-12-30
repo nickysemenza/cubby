@@ -7,8 +7,8 @@ import {
 } from "@modelcontextprotocol/server";
 import { type JSONType, z } from "zod";
 
+import { type McpServerSurface, staticToolList } from "../static-results";
 import { advertisedJsonSchema } from "./tool-json-schema";
-import { packedToolList } from "./tool-list-data";
 
 type JsonObject = Extract<JSONType, { [key: string]: JSONType }>;
 
@@ -130,9 +130,7 @@ function listedToolJson(
 }
 
 /** Build a listing from the live registry for development and the Worker build. */
-export async function compileToolList(
-  server: McpServer,
-): Promise<ListToolsResult> {
+async function compileToolList(server: McpServer): Promise<ListToolsResult> {
   const registeredTools = getRegisteredTools(server);
   const declared = declaredListings.get(server);
   await Promise.all(
@@ -155,23 +153,12 @@ export async function compileToolList(
  * runs on every call. Each response owns its parsed copy. */
 export function installMockStrippedListToolsHandler(
   server: McpServer,
-  options?: { onlyRegistered?: boolean; usePackedCatalog?: boolean },
+  surface: McpServerSurface,
 ): void {
   server.server.setRequestHandler("tools/list", async () => {
-    if (!packedToolList || options?.usePackedCatalog === false)
-      return compileToolList(server);
-    // Decode directly. Iterating the binary string creates a large temporary
-    // array alongside the uncompressed catalog in a busy isolate.
-    const bytes = Buffer.from(packedToolList, "base64");
-    const stream = new Response(bytes).body!.pipeThrough(
-      new DecompressionStream("gzip"),
-    );
-    const result: ListToolsResult = await new Response(stream).json();
-    if (!options?.onlyRegistered) return result;
-    const registered = getRegisteredTools(server);
-    return {
-      ...result,
-      tools: result.tools.filter((tool) => registered[tool.name]?.enabled),
-    };
+    const prebuilt = await staticToolList(surface);
+    if (!prebuilt) return compileToolList(server);
+    const { tools }: ListToolsResult = JSON.parse(prebuilt);
+    return { tools };
   });
 }

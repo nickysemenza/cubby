@@ -1,9 +1,9 @@
 import { getAuth } from "~/server/http/auth";
 import {
-  authenticate,
   isChallenge,
   NATIVE_SESSION_EXCHANGE_AUTH,
 } from "~/server/http/authenticate";
+import { authenticate } from "~/server/http/member-authenticate";
 
 /** Browser authority comes only from the supplied native credential, never an
  * ambient cookie from a different account. The signed token stays HttpOnly. */

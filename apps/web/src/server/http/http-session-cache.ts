@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { isAPIError } from "better-auth/api";
+import { z } from "zod";
 
 import { memoizeInRequest } from "~/server/http/request-memo";
 
@@ -22,6 +22,16 @@ type SessionReadOptions = {
 export type HttpSessionReader = (
   options: SessionReadOptions,
 ) => Promise<HttpSessionResult>;
+
+/**
+ * Better Auth names every API failure `APIError`. Its own `isAPIError` lives in
+ * the module that builds every auth endpoint, which an MCP request never needs.
+ */
+const apiFailure = z.object({
+  name: z.literal("APIError"),
+  status: z.unknown(),
+  body: z.object({ code: z.string() }),
+});
 
 const FAILED_TO_GET_SESSION = "FAILED_TO_GET_SESSION";
 const lookupCauses = new AsyncLocalStorage<{ cause?: unknown }>();
@@ -55,9 +65,9 @@ async function readSession<Result>(
   try {
     return await lookupCauses.run(slot, read);
   } catch (error) {
-    if (!isAPIError(error) || error.body?.code !== FAILED_TO_GET_SESSION)
-      throw error;
-    if (error.status === "UNAUTHORIZED")
+    const failure = apiFailure.safeParse(error).data;
+    if (failure?.body.code !== FAILED_TO_GET_SESSION) throw error;
+    if (failure.status === "UNAUTHORIZED")
       return { response: null, headers: new Headers() };
     throw new SessionLookupError("Session lookup failed", {
       cause: slot.cause ?? error,

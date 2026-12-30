@@ -1,7 +1,8 @@
-import {
-  BAGGAGE_META_KEY,
-  TRACEPARENT_META_KEY,
-} from "@modelcontextprotocol/server";
+import type * as Sdk from "@modelcontextprotocol/server";
+
+// The SDK owns these names; its types hold the copies equal without loading it.
+const BAGGAGE_META_KEY: typeof Sdk.BAGGAGE_META_KEY = "baggage";
+const TRACEPARENT_META_KEY: typeof Sdk.TRACEPARENT_META_KEY = "traceparent";
 
 const W3C_TRACEPARENT = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/u;
 const ALL_ZERO_TRACE_ID = "00000000000000000000000000000000";

@@ -2,11 +2,8 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 import { corpusId } from "~/domains/system/corpus";
 import { getCaptureCorpus } from "~/server/cf-env";
-import {
-  authenticate,
-  BROWSER_AUTH,
-  isChallenge,
-} from "~/server/http/authenticate";
+import { BROWSER_AUTH, isChallenge } from "~/server/http/authenticate";
+import { authenticate } from "~/server/http/member-authenticate";
 import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 
 const headers = {

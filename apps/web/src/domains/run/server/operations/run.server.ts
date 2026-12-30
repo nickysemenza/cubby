@@ -64,10 +64,7 @@ import {
 } from "~/domains/retailer-capture/server/repo/repair-writes";
 import { runContract } from "~/domains/run/run.contract";
 import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
-import {
-  findActivePurchaseAgentGrant,
-  PURCHASE_AGENT_OAUTH_CLIENT_ID,
-} from "~/domains/run/server/repo/agent-auth";
+import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import {
   startMemberSession,
@@ -118,6 +115,7 @@ import {
   type AuthenticatedRequestContext,
 } from "~/server/http/request-context";
 import { isDirectMember } from "~/server/lib/member-actor";
+import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/server/lib/purchase-agent-delegation";
 import { readExternalGateForRun } from "~/server/machinery/cron-gate/read-all";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import {

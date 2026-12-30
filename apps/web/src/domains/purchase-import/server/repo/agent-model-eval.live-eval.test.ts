@@ -22,10 +22,7 @@ import {
   startPhotoInventoryCoordinator,
   startPhotoInventoryRun,
 } from "~/domains/photo-import/server/repo/run/photo-run";
-import {
-  ensurePurchaseAgentOAuthClient,
-  PURCHASE_AGENT_OAUTH_CLIENT_ID,
-} from "~/domains/run/server/repo/agent-auth";
+import { ensurePurchaseAgentOAuthClient } from "~/domains/run/server/repo/agent-auth";
 import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
 import { formatCurrency } from "~/lib/number-format";
 import { sleep } from "~/lib/retry";
@@ -39,6 +36,7 @@ import {
   session,
 } from "~/server/db/schema";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/server/lib/purchase-agent-delegation";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   createImageFixture,

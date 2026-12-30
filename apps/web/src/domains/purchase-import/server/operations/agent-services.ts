@@ -46,10 +46,7 @@ import type {
 import { readRunEmailId } from "~/domains/purchase-import/server/repo/gmail/run-email";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import { isUnattended } from "~/domains/retailer-capture/server/policy/unattended-repair";
-import {
-  findActivePurchaseAgentGrant,
-  PURCHASE_AGENT_OAUTH_CLIENT_ID,
-} from "~/domains/run/server/repo/agent-auth";
+import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import { readRun } from "~/domains/run/server/repo/ai-work-state";
 import * as runOperationModule from "~/domains/run/server/repo/operation";
 import * as runControlModule from "~/domains/run/server/repo/run-control";
@@ -75,6 +72,7 @@ import { WorkSupersededError } from "~/server/errors/work-errors";
 import { assertNotInMaintenance } from "~/server/http/maintenance";
 import { memoizeInRequest, withRequestMemo } from "~/server/http/request-memo";
 import { withExternalOAuthMember } from "~/server/lib/external-oauth-member";
+import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/server/lib/purchase-agent-delegation";
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import { startOrResumeRunActor } from "~/server/workflows/runs/lifecycle";
 import { forwardMemberRunStep } from "~/server/workflows/runs/member-run-step";
@@ -579,27 +577,25 @@ export function runServicesFor(
         call.kind === "http" ? call.headers : undefined,
       );
       contextHeaders.set("origin", new URL(MCP_URL).origin);
-      const { createRequestContext, requireActor } =
+      const { createRequestContext } =
         // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- MCP ingress loads only when a Run calls a tool (#5075).
         await import("~/server/http/request-context");
       return withRequestMemo(async () => {
         await memoizeInRequest(`currentParty:strong:${auth.actorUserId}`, () =>
           Promise.resolve(auth.party),
         );
-        const context = requireActor(
-          await createRequestContext({
-            headers: contextHeaders,
-            actor: {
-              userId: auth.actorUserId,
-              sessionId: null,
-              channel: "mcp",
-              oauthClientId: PURCHASE_AGENT_OAUTH_CLIENT_ID,
-              runId,
-              agentId: `pi:${runId}:${model}`,
-              generation,
-            },
-          }),
-        );
+        const context = await createRequestContext({
+          headers: contextHeaders,
+          actor: {
+            userId: auth.actorUserId,
+            sessionId: null,
+            channel: "mcp",
+            oauthClientId: PURCHASE_AGENT_OAUTH_CLIENT_ID,
+            runId,
+            agentId: `pi:${runId}:${model}`,
+            generation,
+          },
+        });
         const principal = delegatedMcpPrincipal(context, contextHeaders, {
           runId,
           grantId,

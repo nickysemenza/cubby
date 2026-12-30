@@ -16,13 +16,13 @@ import { createAppError } from "~/server/errors/app-error";
 import {
   API_AUTH,
   type Authenticate,
-  authenticate,
   BROWSER_AUTH,
   type Channel,
   challengeError,
   isChallenge,
   type Principal,
 } from "~/server/http/authenticate";
+import { authenticate } from "~/server/http/member-authenticate";
 import { getRequestId, withTrace } from "~/server/observability/tracing";
 import {
   loadOperationHandler,

@@ -32,13 +32,11 @@ import {
   run as runTable,
 } from "~/server/db/schema";
 import type { ShortcodeGeneratorPort } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/server/lib/purchase-agent-delegation";
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 import { seedRunFinding } from "~/server/testing/run-finding.fixtures";
 
-import {
-  ensurePurchaseAgentOAuthClient,
-  PURCHASE_AGENT_OAUTH_CLIENT_ID,
-} from "./agent-auth";
+import { ensurePurchaseAgentOAuthClient } from "./agent-auth";
 import { loadRunDetail } from "./run-detail";
 import { workRunReviewOwners, workRunReviewRead } from "./work-owners";
 

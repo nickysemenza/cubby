@@ -5,7 +5,6 @@ import {
   clearPurchaseAgentOAuthCookie,
   findActivePurchaseAgentGrant,
   PURCHASE_AGENT_OAUTH_CALLBACK,
-  PURCHASE_AGENT_OAUTH_CLIENT_ID,
   PURCHASE_AGENT_OAUTH_COOKIE,
   purchaseAgentConnectionRedirect,
   readCookie,
@@ -15,11 +14,9 @@ import type { resumeAuthorizedRuns } from "~/domains/run/server/repo/run-control
 import { APP_ORIGIN, MCP_RESOURCE } from "~/lib/auth-constants";
 import type { Database } from "~/server/db";
 import { getAuth } from "~/server/http/auth";
-import {
-  createRequestContext,
-  requireActor,
-} from "~/server/http/request-context";
+import { requireSessionContext } from "~/server/http/session-request-context";
 import { getAuthSecret } from "~/server/lib/auth-configuration";
+import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/server/lib/purchase-agent-delegation";
 
 const tokenResponse = z.object({
   access_token: z.string().min(1),
@@ -49,9 +46,7 @@ export type CallbackDependencies = {
 
 const callbackDependencies: CallbackDependencies = {
   async getContext(request) {
-    const context = requireActor(
-      await createRequestContext({ headers: request.headers }),
-    );
+    const context = await requireSessionContext(request.headers);
     return { db: context.db, userId: context.auth.userId };
   },
   async exchangeCode(request, code, verifier) {

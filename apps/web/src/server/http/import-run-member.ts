@@ -1,14 +1,13 @@
-import { createRequestContext, requireActor } from "./request-context";
+import { sessionRequestContext } from "./session-request-context";
 
 export async function importRunMember(request: Request) {
-  const session = await createRequestContext({ headers: request.headers });
-  if (!session.auth.userId) {
+  const context = await sessionRequestContext(request.headers);
+  if (!context) {
     return Response.json(
       { error: "Sign in required" },
       { status: 401, headers: { "Cache-Control": "private, no-store" } },
     );
   }
-  const context = requireActor(session);
   const party = await context.currentParty();
   if (!party)
     return Response.json(

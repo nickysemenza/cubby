@@ -30,7 +30,7 @@ const defaultCachePath = path.join(
   "node_modules/.cache/cubby/mcp-catalogs.json",
 );
 
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const CACHE_SEED = `cubby-mcp-catalogs-v${CACHE_VERSION}`;
 
 const META_INPUT_FILES = [
@@ -47,11 +47,15 @@ const cacheEntrySchema = z.object({
   digest: z.string().min(1),
   files: z.array(z.string().min(1)).min(1),
   listing: z.string(),
+  results: z.string(),
   agent: z.string(),
 });
 
 interface McpCatalogData {
+  /** The gzipped head of the full `tools/list` result. */
   readonly listing: string;
+  /** `StaticMcpResults` as JSON. */
+  readonly results: string;
   readonly agent: string;
 }
 
@@ -167,6 +171,7 @@ function readCachedCatalogs(
   if (!currentDigest || currentDigest !== parsed.data.digest) return null;
   return {
     listing: parsed.data.listing,
+    results: parsed.data.results,
     agent: parsed.data.agent,
     fileCount: parsed.data.files.length,
   };
@@ -189,6 +194,7 @@ function writeCachedCatalogs(
       digest,
       files,
       listing: data.listing,
+      results: data.results,
       agent: data.agent,
     }),
   );
@@ -251,10 +257,11 @@ async function computeCatalogs(): Promise<ComputedMcpCatalogs> {
     const entry = (await import(
       pathToFileURL(path.join(outDir, "catalog-input.js")).href
     )) as {
-      catalogInput: () => Promise<{ listing: string; agent: string }>;
+      catalogInput: () => Promise<McpCatalogData>;
     };
-    const { listing, agent } = await entry.catalogInput();
+    const { listing, results, agent } = await entry.catalogInput();
     return {
+      results,
       listing: gzipSync(listing).toString("base64"),
       agent,
       files: [...loadedIds],
@@ -289,6 +296,7 @@ export async function resolveMcpCatalogs(
   writeCachedCatalogs(cachePath, root, trackedFiles, computed);
   return {
     listing: computed.listing,
+    results: computed.results,
     agent: computed.agent,
     cached: false,
     fileCount: trackedFiles.length,
@@ -388,7 +396,7 @@ export function precomputeMcpCatalogs(): Plugin {
           console.log(
             `[mcp-catalogs] cache hit (${elapsedMs} ms, ${cached.fileCount} tracked files)`,
           );
-          return { listing: cached.listing, agent: cached.agent };
+          return cached;
         }
       }
       // Run cache-miss / CUBBY_FRESH recomputation on a dedicated worker thread
@@ -399,7 +407,7 @@ export function precomputeMcpCatalogs(): Plugin {
       console.log(
         `[mcp-catalogs] ${resolved.cached ? "cache hit" : "computed"} (${elapsedMs} ms, ${resolved.fileCount} tracked files)`,
       );
-      return { listing: resolved.listing, agent: resolved.agent };
+      return resolved;
     })();
     return data;
   };
@@ -417,12 +425,16 @@ export function precomputeMcpCatalogs(): Plugin {
     },
     load: {
       filter: {
-        id: /\/src\/server\/mcp\/(?:agent-tool-catalog\.compile|tools\/tool-list-data)\.ts$/,
+        id: /\/src\/server\/mcp\/(?:agent-tool-catalog\.compile|static-results-data|tools\/tool-list-data)\.ts$/,
       },
       async handler(id) {
         if (id.endsWith("/src/server/mcp/agent-tool-catalog.compile.ts")) {
           const { agent } = await loadCatalogs();
           return `export function compileAgentToolCatalog(){return JSON.parse(${JSON.stringify(agent)})}`;
+        }
+        if (id.endsWith("/src/server/mcp/static-results-data.ts")) {
+          const { results } = await loadCatalogs();
+          return `export const staticMcpResults = ${results};`;
         }
         if (id.endsWith("/src/server/mcp/tools/tool-list-data.ts")) {
           const { listing } = await loadCatalogs();

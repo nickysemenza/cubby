@@ -26,12 +26,10 @@ import { ledgerParty, run as runTable } from "~/server/db/schema";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { listConnectedApps } from "~/server/http/oauth/oauth-consent";
 import { requireActor } from "~/server/http/request-context";
+import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/server/lib/purchase-agent-delegation";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import {
-  findActivePurchaseAgentGrant,
-  PURCHASE_AGENT_OAUTH_CLIENT_ID,
-} from "./agent-auth";
+import { findActivePurchaseAgentGrant } from "./agent-auth";
 import {
   loadAgentMcpAuth,
   pauseRunForAuthorization,

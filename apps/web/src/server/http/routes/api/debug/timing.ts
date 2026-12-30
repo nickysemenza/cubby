@@ -9,11 +9,8 @@ import {
   countProducts as countProductsRepo,
   pingDb,
 } from "~/server/entity-kernel/repo/debug";
-import {
-  authenticate,
-  BROWSER_AUTH,
-  isChallenge,
-} from "~/server/http/authenticate";
+import { BROWSER_AUTH, isChallenge } from "~/server/http/authenticate";
+import { authenticate } from "~/server/http/member-authenticate";
 import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 
 async function measure(

@@ -1,10 +1,16 @@
 import { userId } from "@cubby/schemas/identifiers";
 import { verifyJwsAccessToken } from "better-auth/oauth2";
+import { z } from "zod";
 
 import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
-import { loadMcpAuthHooks } from "~/server/entity-kernel/plugins";
-import { getAuth } from "~/server/http/auth";
+import { type Database, db } from "~/server/db";
+import { jwks } from "~/server/db/auth.schema";
+import { getDb } from "~/server/db/helpers/core";
 import { getAuthSecret } from "~/server/lib/auth-configuration";
+import {
+  PURCHASE_AGENT_OAUTH_CLIENT_ID,
+  verifyPurchaseAgentDelegation,
+} from "~/server/lib/purchase-agent-delegation";
 import { createLogger } from "~/server/observability/log";
 
 import {
@@ -25,6 +31,20 @@ const log = createLogger("mcp-auth");
  * `?key=<apiKey>` scheme this replaced.
  */
 
+const ROTATED_KEY_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
+
+const publicJwk = z.looseObject({
+  kty: z.string(),
+  crv: z.string().optional(),
+});
+
+/** Keys stored before the `alg` column carry their algorithm as a curve. */
+const ALG_BY_CURVE: ReadonlyMap<string, string> = new Map([
+  ["Ed25519", "EdDSA"],
+  ["P-256", "ES256"],
+  ["P-521", "ES512"],
+]);
+
 /**
  * Read our own JWKS in-process instead of over the network.
  *
@@ -34,8 +54,38 @@ const log = createLogger("mcp-auth");
  * Locally it works fine (a plain localhost fetch), so this only ever breaks
  * once deployed. Reading the key set directly is also simply better: no HTTP
  * round trip on the MCP hot path.
+ *
+ * It reads the table rather than `getAuth().api.getJwks()`, which would build
+ * the whole authorization server to run this one query. The rows publish as
+ * the `jwt` plugin's `/jwks` publishes them, including the 30 days a rotated
+ * key keeps verifying; `auth.integration.test.ts` holds the two equal.
  */
-const fetchJwks = () => getAuth().api.getJwks();
+export const fetchJwks = async (database: Database = db) => {
+  const rows = await getDb(database)
+    .select({
+      id: jwks.id,
+      publicKey: jwks.publicKey,
+      alg: jwks.alg,
+      expiresAt: jwks.expiresAt,
+    })
+    .from(jwks);
+  const now = Date.now();
+  return {
+    keys: rows
+      .filter(
+        ({ expiresAt }) =>
+          !expiresAt || expiresAt.getTime() + ROTATED_KEY_GRACE_MS > now,
+      )
+      .map(({ id, publicKey, alg }) => {
+        const key = publicJwk.parse(JSON.parse(publicKey));
+        return {
+          alg: alg ?? ALG_BY_CURVE.get(key.crv ?? "") ?? "EdDSA",
+          ...key,
+          kid: id,
+        };
+      }),
+  };
+};
 
 /**
  * Stable identity for better-auth's JWKS cache. Without it, a function-based
@@ -63,7 +113,7 @@ const verifyAccessToken: VerifyMcpAccessToken = async (token, options) =>
 const verifyStandardMcpToken = createMcpTokenVerifier({
   verifyAccessToken,
   verificationOptions: {
-    jwksFetch: fetchJwks,
+    jwksFetch: () => fetchJwks(),
     jwksCacheKey: JWKS_CACHE_KEY,
     verifyOptions: { issuer: OAUTH_ISSUER, audience: MCP_RESOURCE },
   },
@@ -75,8 +125,6 @@ export const verifyMcpToken = async (request: Request) => {
   const authorization = request.headers.get("authorization");
   if (authorization?.startsWith("Bearer ")) {
     const token = authorization.slice("Bearer ".length).trim();
-    const { PURCHASE_AGENT_OAUTH_CLIENT_ID, verifyPurchaseAgentDelegation } =
-      await loadMcpAuthHooks();
     const delegation = token
       ? await verifyPurchaseAgentDelegation(token, getAuthSecret())
       : null;

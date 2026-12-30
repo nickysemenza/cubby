@@ -12,10 +12,7 @@ import {
 import type { TestHarness } from "wrangler";
 
 import { setMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
-import {
-  ensurePurchaseAgentOAuthClient,
-  PURCHASE_AGENT_OAUTH_CLIENT_ID,
-} from "~/domains/run/server/repo/agent-auth";
+import { ensurePurchaseAgentOAuthClient } from "~/domains/run/server/repo/agent-auth";
 import { importReviewGap as runFinding } from "~/domains/run/server/repo/import-review-read";
 import { sleep } from "~/lib/retry";
 import { account } from "~/server/db/auth.schema";
@@ -28,6 +25,7 @@ import {
   runOperation,
   session,
 } from "~/server/db/schema";
+import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/server/lib/purchase-agent-delegation";
 
 type Db = TestDbContext["db"];
 
