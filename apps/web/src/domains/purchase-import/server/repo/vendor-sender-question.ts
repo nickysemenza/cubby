@@ -35,6 +35,7 @@ import {
   runOperation,
   vendor,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   needsYouQuestion,
   needsYouQuestionStatus,
@@ -64,7 +65,7 @@ export function vendorSenderDedupeKey(
 
 /**
  * Extracts a human display name from a From header such as
- * `"DICK'S Sporting Goods" <from@notifications.dcsg.com>`.
+ * `"Acme Gear" <orders@notifications.acme-gear.example>`.
  * Returns null for bare addresses or display names that are email addresses.
  */
 function extractSenderDisplayName(sender: string | null): string | null {
@@ -309,104 +310,6 @@ export async function dismissOpenVendorSenderQuestionsForSender(
   return rows.length;
 }
 
-/**
- * If an Email that was the primary record of an open `vendor_sender` question
- * settles, either re-point the question to another waiting unsettled Email from
- * the same sender or auto-dismiss it when none remain.
- */
-async function reconcileSettledPrimaryVendorSenderQuestion(
-  db: Database,
-  row: Pick<typeof email.$inferSelect, "id" | "ledgerPartyId" | "sender">,
-): Promise<void> {
-  const q = repositoryQueries(db);
-  const openForEmail = await q
-    .select({
-      id: needsYouQuestion.id,
-      metadata: needsYouQuestion.metadata,
-    })
-    .from(needsYouQuestion)
-    .where(
-      and(
-        eq(needsYouQuestion.kind, "vendor_sender"),
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        eq(needsYouQuestion.primaryEntity, "email"),
-        eq(needsYouQuestion.primaryEntityId, row.id),
-      ),
-    );
-  if (openForEmail.length === 0) return;
-
-  const validated = validateVendorSenderAddress(row.sender);
-  if (!validated) {
-    await q
-      .update(needsYouQuestion)
-      .set({
-        status: needsYouQuestionStatus.enum.dismissed,
-        updatedAt: new Date(),
-      })
-      .where(
-        inArray(
-          needsYouQuestion.id,
-          openForEmail.map((entry) => entry.id),
-        ),
-      );
-    return;
-  }
-
-  const waiting = await q
-    .select({
-      id: email.id,
-      shortcode: email.shortcode,
-      subject: email.subject,
-    })
-    .from(email)
-    .where(
-      and(
-        notDeleted(email),
-        eq(email.ledgerPartyId, row.ledgerPartyId),
-        eq(email.classification, "related"),
-        eq(email.status, "unsettled"),
-        ne(email.id, row.id),
-        sql`${senderAddressSql(email.sender)} = ${validated.address}`,
-      ),
-    )
-    .orderBy(asc(email.createdAt), asc(email.id));
-
-  if (waiting.length === 0) {
-    await dismissOpenVendorSenderQuestionsForSender(db, validated.address);
-    return;
-  }
-
-  const replacement = waiting[0]!;
-  for (const existing of openForEmail) {
-    const metadata = existing.metadata ?? {};
-    const existingMissingFact =
-      typeof metadata.missingFact === "object" && metadata.missingFact !== null
-        ? {
-            ...(metadata.missingFact as Record<string, unknown>),
-            unblocksCount: waiting.length,
-          }
-        : undefined;
-    await q
-      .update(needsYouQuestion)
-      .set({
-        primaryEntityId: replacement.id,
-        primaryShortcode: replacement.shortcode,
-        metadata: {
-          ...metadata,
-          emailSubject: replacement.subject,
-          ...(existingMissingFact ? { missingFact: existingMissingFact } : {}),
-        },
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(needsYouQuestion.id, existing.id),
-          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        ),
-      );
-  }
-}
-
 export type SyncVendorSenderContext = {
   settled: boolean;
   classification: MailboxClassification | null;
@@ -418,36 +321,205 @@ export type SyncVendorSenderContext = {
   explicitVendorId?: string | null;
 };
 
+type VendorSenderEligibilityEmailRow = Pick<
+  typeof email.$inferSelect,
+  | "id"
+  | "shortcode"
+  | "ledgerPartyId"
+  | "mailboxId"
+  | "messageId"
+  | "checksum"
+  | "sender"
+  | "subject"
+  | "status"
+>;
+
+export type VendorSenderEligibilityFailureReason =
+  | "email_missing"
+  | "email_checksum_mismatch"
+  | "email_not_missing_sender_hold"
+  | "email_has_purchaser_hold"
+  | "invalid_sender_address"
+  | "sender_mismatch"
+  | "sender_excluded"
+  | "sender_shared"
+  | "sender_disputed"
+  | "sender_already_verified"
+  | "sender_domain_proven"
+  | "claim_has_proven_sender"
+  | "candidate_mismatch_or_ambiguous";
+
+type VendorSenderEligibilityResult =
+  | {
+      eligible: true;
+      address: string;
+      domain: string;
+      candidate: CandidateVendorRow;
+    }
+  | {
+      eligible: false;
+      reason: VendorSenderEligibilityFailureReason;
+      address?: string;
+    };
+
 /**
- * Trustworthy producer for typed `vendor_sender` Needs You questions.
- *
- * Opens or refreshes a question ONLY when:
- * - the Email is an unsettled, related, unlinked, non-link-only `identity_ambiguity`
- *   hold (not `purchaser` or `purchase_link`),
- * - the sender is a valid, distinct, non-broadcast, non-free-mail, unmapped address
- *   with no website-domain sender proof, and
- * - a single live, eligible `Vendor` candidate is validated.
- *
- * Respects `NeedsYouQuestion_dedupeKey_uidx`: never duplicates an open proposal
- * and never re-opens a member-answered or dismissed proposal.
+ * Loads an Email's live link state and checksum-bound outcome judgment for the
+ * shared `vendor_sender` eligibility predicate.
  */
-export async function syncVendorSenderNeedsYouForEmail(
+async function loadVendorSenderEmailContext(
   db: Database,
   row: Pick<
     typeof email.$inferSelect,
     | "id"
-    | "shortcode"
-    | "ledgerPartyId"
-    | "mailboxId"
-    | "messageId"
     | "checksum"
-    | "sender"
-    | "subject"
     | "status"
+    | "classification"
+    | "attributedVendorId"
+    | "funnelAccepted"
+    | "funnelLinked"
   >,
+  explicitVendorId?: string | null,
+): Promise<SyncVendorSenderContext> {
+  const q = repositoryQueries(db);
+  const links = await q
+    .select({ kind: emailPurchaseLink.kind })
+    .from(emailPurchaseLink)
+    .where(eq(emailPurchaseLink.emailId, row.id));
+  const accepted =
+    Boolean(row.funnelAccepted) ||
+    links.some((link) => link.kind === emailLinkEvidenceKind.enum.accepted);
+  const linked =
+    Boolean(row.funnelLinked) ||
+    links.some((link) => link.kind === emailLinkEvidenceKind.enum.linked);
+  const hasSuggestedLink = links.some(
+    (link) => link.kind === emailLinkEvidenceKind.enum.suggested,
+  );
+  const settled =
+    row.status === "completed" ||
+    row.status === "excluded" ||
+    row.status === "deleted" ||
+    linked;
+
+  let recordedJudgment: MailOutcomeJudgment | undefined;
+  let recordedAt: Date | null = null;
+  if (row.checksum) {
+    const [latestOutcomeRow] = await q
+      .select({
+        completedAt: runOperation.completedAt,
+        result: runOperation.result,
+      })
+      .from(runOperation)
+      .where(
+        and(
+          eq(runOperation.kind, "target_outcome"),
+          eq(runOperation.state, runStatus.enum.completed),
+          eq(runOperation.targetEntityKind, "email"),
+          eq(runOperation.targetEntityId, row.id),
+          sql`${runOperation.result} #>> '{mailOutcome,checksum}' = ${row.checksum}`,
+        ),
+      )
+      .orderBy(
+        sql`${runOperation.completedAt} DESC NULLS LAST`,
+        desc(runOperation.id),
+      )
+      .limit(1);
+
+    const parsedOutcomeJudgment =
+      latestOutcomeRow?.result &&
+      typeof latestOutcomeRow.result === "object" &&
+      "mailOutcome" in latestOutcomeRow.result &&
+      typeof latestOutcomeRow.result.mailOutcome === "object" &&
+      latestOutcomeRow.result.mailOutcome !== null &&
+      "judgment" in latestOutcomeRow.result.mailOutcome
+        ? mailImportOutcome.safeParse(
+            latestOutcomeRow.result.mailOutcome.judgment,
+          )
+        : null;
+    if (parsedOutcomeJudgment?.success) {
+      recordedJudgment = parsedOutcomeJudgment.data;
+      recordedAt = latestOutcomeRow?.completedAt ?? null;
+    }
+  }
+
+  // Respect a newer member outcome decision for this checksum (matching `currentMailJudgment`).
+  const outcomeSlots = row.checksum
+    ? [`outcome:${row.checksum}`, "outcome"]
+    : ["outcome"];
+  const decisionRows = await q
+    .select({
+      slot: decision.slot,
+      kind: decision.kind,
+      value: decision.value,
+      at: decision.at,
+    })
+    .from(decision)
+    .where(
+      and(
+        eq(decision.subject, `email:${row.id}`),
+        eq(decision.channel, "assignment"),
+        inArray(decision.slot, outcomeSlots),
+      ),
+    )
+    .orderBy(desc(decision.at), desc(decision.id));
+  const latestBySlot = new Map<string, (typeof decisionRows)[number]>();
+  for (const entry of decisionRows) {
+    if (!latestBySlot.has(entry.slot)) latestBySlot.set(entry.slot, entry);
+  }
+  const checksumDecision = row.checksum
+    ? latestBySlot.get(`outcome:${row.checksum}`)
+    : undefined;
+  const chosenDecision = checksumDecision ?? latestBySlot.get("outcome");
+  let judgment = recordedJudgment;
+  if (
+    chosenDecision?.kind === "set" &&
+    !(checksumDecision && recordedAt && chosenDecision.at < recordedAt)
+  ) {
+    const parsedDecision = mailImportOutcome.safeParse(chosenDecision.value);
+    if (parsedDecision.success) {
+      judgment = parsedDecision.data;
+    }
+  }
+
+  return {
+    settled,
+    classification: row.classification,
+    linked,
+    accepted,
+    hasSuggestedLink,
+    judgment,
+    attributedVendorId: row.attributedVendorId,
+    explicitVendorId,
+  };
+}
+
+/**
+ * Single full eligibility predicate shared across:
+ * 1. `vendor_sender` question creation (`syncVendorSenderNeedsYouForEmail`),
+ * 2. replacement-email selection when a primary Email settles or changes, and
+ * 3. `confirm_vendor_sender` confirmation in `answer-needs-you.ts`.
+ */
+async function evaluateVendorSenderEmailEligibility(
+  db: Database,
+  row: VendorSenderEligibilityEmailRow,
   context: SyncVendorSenderContext,
-): Promise<NeedsYouQuestionRow | null> {
+  options?: {
+    expectedChecksum?: string | null;
+    expectedSender?: string | null;
+    expectedVendorId?: VendorId | null;
+  },
+): Promise<VendorSenderEligibilityResult> {
+  if (options?.expectedChecksum !== undefined) {
+    if (
+      !options.expectedChecksum ||
+      !row.checksum ||
+      row.checksum !== options.expectedChecksum
+    ) {
+      return { eligible: false, reason: "email_checksum_mismatch" };
+    }
+  }
+
   const isMissingSenderHoldCandidate =
+    row.status === "unsettled" &&
     !context.settled &&
     context.classification === "related" &&
     !context.linked &&
@@ -458,31 +530,56 @@ export async function syncVendorSenderNeedsYouForEmail(
     !context.judgment.question;
 
   if (!isMissingSenderHoldCandidate) {
-    if (context.settled || context.linked || context.accepted) {
-      await reconcileSettledPrimaryVendorSenderQuestion(db, row);
-    }
-    return null;
+    return { eligible: false, reason: "email_not_missing_sender_hold" };
+  }
+
+  const [purchaserHold] = await repositoryQueries(db)
+    .select({ id: needsYouQuestion.id })
+    .from(needsYouQuestion)
+    .where(
+      and(
+        eq(needsYouQuestion.kind, "ambiguous_purchaser"),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        eq(needsYouQuestion.primaryEntity, "email"),
+        eq(needsYouQuestion.primaryEntityId, row.id),
+      ),
+    )
+    .limit(1);
+  if (purchaserHold) {
+    return { eligible: false, reason: "email_has_purchaser_hold" };
   }
 
   const validated = validateVendorSenderAddress(row.sender);
-  if (!validated) return null;
+  if (!validated) {
+    return { eligible: false, reason: "invalid_sender_address" };
+  }
   const { address, domain } = validated;
+  if (options?.expectedSender && address !== options.expectedSender) {
+    return { eligible: false, reason: "sender_mismatch", address };
+  }
 
   const { attributions } = await readSenderAttributionContext(db, [address]);
   const [attribution] = attributions;
-  if (attribution && attribution.state !== "unmapped") {
-    await dismissOpenVendorSenderQuestionsForSender(db, address);
-    return null;
+  if (attribution?.state === "excluded") {
+    return { eligible: false, reason: "sender_excluded", address };
+  }
+  if (attribution?.state === "shared") {
+    return { eligible: false, reason: "sender_shared", address };
+  }
+  if (attribution?.state === "disputed") {
+    return { eligible: false, reason: "sender_disputed", address };
+  }
+  if (attribution?.state === "verified") {
+    return { eligible: false, reason: "sender_already_verified", address };
   }
 
   const proven = await senderProofVendor(db, row.sender);
   if (proven) {
-    await dismissOpenVendorSenderQuestionsForSender(db, address);
-    return null;
+    return { eligible: false, reason: "sender_domain_proven", address };
   }
 
   if (await hasProvenSenderClaimForChecksum(db, row)) {
-    return null;
+    return { eligible: false, reason: "claim_has_proven_sender", address };
   }
 
   const waitingOnVendorId =
@@ -500,21 +597,325 @@ export async function syncVendorSenderNeedsYouForEmail(
     waitingOnVendorId,
     attributedVendorId: context.attributedVendorId,
   });
-  if (!candidate) return null;
+  if (!candidate) {
+    return {
+      eligible: false,
+      reason: "candidate_mismatch_or_ambiguous",
+      address,
+    };
+  }
+  if (options?.expectedVendorId && candidate.id !== options.expectedVendorId) {
+    return {
+      eligible: false,
+      reason: "candidate_mismatch_or_ambiguous",
+      address,
+    };
+  }
 
-  const [waitingCountRow] = await repositoryQueries(db)
-    .select({ count: sql<number>`count(*)::int` })
+  return { eligible: true, address, domain, candidate };
+}
+
+/**
+ * Finds all other unsettled related Emails for the same member and sender that
+ * independently satisfy the full `vendor_sender` eligibility predicate for the
+ * exact candidate Vendor.
+ */
+async function findEligibleWaitingEmailsForVendorSender(
+  db: Database,
+  input: {
+    ledgerPartyId: typeof email.$inferSelect.ledgerPartyId;
+    excludeEmailId: typeof email.$inferSelect.id;
+    senderAddress: string;
+    vendorId: VendorId;
+  },
+): Promise<(typeof email.$inferSelect)[]> {
+  const candidates = await repositoryQueries(db)
+    .select()
     .from(email)
     .where(
       and(
         notDeleted(email),
-        eq(email.ledgerPartyId, row.ledgerPartyId),
+        eq(email.ledgerPartyId, input.ledgerPartyId),
         eq(email.classification, "related"),
         eq(email.status, "unsettled"),
-        sql`${senderAddressSql(email.sender)} = ${address}`,
+        ne(email.id, input.excludeEmailId),
+        sql`${senderAddressSql(email.sender)} = ${input.senderAddress}`,
+      ),
+    )
+    .orderBy(asc(email.createdAt), asc(email.id));
+
+  const eligible: (typeof email.$inferSelect)[] = [];
+  for (const candidateRow of candidates) {
+    const candidateContext = await loadVendorSenderEmailContext(
+      db,
+      candidateRow,
+    );
+    const result = await evaluateVendorSenderEmailEligibility(
+      db,
+      candidateRow,
+      candidateContext,
+      {
+        expectedSender: input.senderAddress,
+        expectedVendorId: input.vendorId,
+      },
+    );
+    if (result.eligible) {
+      eligible.push(candidateRow);
+    }
+  }
+  return eligible;
+}
+
+/**
+ * If an Email that was the primary record of an open `vendor_sender` question
+ * settles or is no longer eligible, either re-point the question to another
+ * Email that independently passes the full eligibility predicate for the same
+ * candidate Vendor, or auto-dismiss it when none remain.
+ */
+async function reconcilePrimaryVendorSenderQuestion(
+  db: Database,
+  row: Pick<typeof email.$inferSelect, "id" | "ledgerPartyId" | "sender">,
+): Promise<void> {
+  const q = repositoryQueries(db);
+  const openForEmail = await q
+    .select({
+      id: needsYouQuestion.id,
+      secondaryEntityId: needsYouQuestion.secondaryEntityId,
+      metadata: needsYouQuestion.metadata,
+    })
+    .from(needsYouQuestion)
+    .where(
+      and(
+        eq(needsYouQuestion.kind, "vendor_sender"),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        eq(needsYouQuestion.primaryEntity, "email"),
+        eq(needsYouQuestion.primaryEntityId, row.id),
       ),
     );
-  const unblocksCount = Math.max(1, waitingCountRow?.count ?? 1);
+  if (openForEmail.length === 0) return;
+
+  const fallbackSender = validateVendorSenderAddress(row.sender)?.address;
+  for (const existing of openForEmail) {
+    const metadata = existing.metadata ?? {};
+    const parsedSender =
+      typeof metadata.senderAddress === "string"
+        ? vendorEmailSender.safeParse(metadata.senderAddress)
+        : null;
+    const expectedSender = parsedSender?.success
+      ? parsedSender.data
+      : fallbackSender;
+    const expectedVendorId = existing.secondaryEntityId
+      ? parseEntityId("vendor", existing.secondaryEntityId)
+      : null;
+
+    if (!expectedSender || !expectedVendorId) {
+      await q
+        .update(needsYouQuestion)
+        .set({
+          status: needsYouQuestionStatus.enum.dismissed,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(needsYouQuestion.id, existing.id),
+            eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+          ),
+        );
+      continue;
+    }
+
+    const replacements = await findEligibleWaitingEmailsForVendorSender(db, {
+      ledgerPartyId: row.ledgerPartyId,
+      excludeEmailId: row.id,
+      senderAddress: expectedSender,
+      vendorId: expectedVendorId,
+    });
+
+    if (replacements.length === 0) {
+      await q
+        .update(needsYouQuestion)
+        .set({
+          status: needsYouQuestionStatus.enum.dismissed,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(needsYouQuestion.id, existing.id),
+            eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+          ),
+        );
+      continue;
+    }
+
+    const replacement = replacements[0]!;
+    const existingMissingFact =
+      typeof metadata.missingFact === "object" && metadata.missingFact !== null
+        ? {
+            ...(metadata.missingFact as Record<string, unknown>),
+            unblocksCount: replacements.length,
+          }
+        : undefined;
+    await q
+      .update(needsYouQuestion)
+      .set({
+        primaryEntityId: replacement.id,
+        primaryShortcode: replacement.shortcode,
+        metadata: {
+          ...metadata,
+          emailSubject: replacement.subject,
+          emailChecksum: replacement.checksum,
+          ...(existingMissingFact ? { missingFact: existingMissingFact } : {}),
+        },
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(needsYouQuestion.id, existing.id),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        ),
+      );
+  }
+}
+
+/**
+ * Revalidates an open `vendor_sender` question's primary Email immediately
+ * before `confirm_vendor_sender` applies a standing sender assignment, reusing
+ * the exact same eligibility predicate as question creation and replacement
+ * selection.
+ */
+export async function validateVendorSenderQuestionForConfirmation(
+  db: Database,
+  row: Pick<
+    NeedsYouQuestionRow,
+    | "primaryEntity"
+    | "primaryEntityId"
+    | "secondaryEntity"
+    | "secondaryEntityId"
+    | "secondaryShortcode"
+    | "metadata"
+  >,
+  input: {
+    sender: string;
+    vendorShortcode: string;
+    vendorEntityId?: string;
+  },
+): Promise<VendorSenderEligibilityResult> {
+  const q = repositoryQueries(db);
+  if (row.primaryEntity !== "email") {
+    return { eligible: false, reason: "email_missing" };
+  }
+  const metadataSender =
+    typeof row.metadata?.senderAddress === "string"
+      ? row.metadata.senderAddress
+      : null;
+  if (metadataSender && metadataSender !== input.sender) {
+    return {
+      eligible: false,
+      reason: "sender_mismatch",
+      address: input.sender,
+    };
+  }
+  if (!row.secondaryEntityId || row.secondaryEntity !== "vendor") {
+    return {
+      eligible: false,
+      reason: "candidate_mismatch_or_ambiguous",
+      address: input.sender,
+    };
+  }
+  const [targetVendor] = await q
+    .select({ id: vendor.id, shortcode: vendor.shortcode })
+    .from(vendor)
+    .where(and(eq(vendor.shortcode, input.vendorShortcode), notDeleted(vendor)))
+    .limit(1);
+  if (
+    !targetVendor ||
+    targetVendor.id !== row.secondaryEntityId ||
+    (row.secondaryShortcode &&
+      targetVendor.shortcode !== row.secondaryShortcode) ||
+    (input.vendorEntityId && targetVendor.id !== input.vendorEntityId)
+  ) {
+    return {
+      eligible: false,
+      reason: "candidate_mismatch_or_ambiguous",
+      address: input.sender,
+    };
+  }
+
+  const [emailRow] = await q
+    .select()
+    .from(email)
+    .where(
+      and(
+        eq(email.id, parseEntityId("email", row.primaryEntityId)),
+        notDeleted(email),
+      ),
+    )
+    .limit(1);
+  if (!emailRow) {
+    return { eligible: false, reason: "email_missing", address: input.sender };
+  }
+
+  const expectedChecksum =
+    typeof row.metadata?.emailChecksum === "string" &&
+    row.metadata.emailChecksum.length > 0
+      ? row.metadata.emailChecksum
+      : null;
+
+  const context = await loadVendorSenderEmailContext(db, emailRow);
+  return evaluateVendorSenderEmailEligibility(db, emailRow, context, {
+    expectedChecksum,
+    expectedSender: input.sender,
+    expectedVendorId: targetVendor.id,
+  });
+}
+
+/**
+ * Trustworthy producer for typed `vendor_sender` Needs You questions.
+ *
+ * Opens or refreshes a question ONLY when:
+ * - the Email is an unsettled, related, unlinked, non-link-only `identity_ambiguity`
+ *   hold (not `purchaser` or `purchase_link`),
+ * - the sender is a valid, distinct, non-broadcast, non-free-mail, unmapped address
+ *   with no website-domain sender proof, and
+ * - a single live, eligible `Vendor` candidate is validated.
+ *
+ * Respects `NeedsYouQuestion_dedupeKey_uidx`: never duplicates an open proposal
+ * and never re-opens a member-answered or dismissed proposal.
+ */
+export async function syncVendorSenderNeedsYouForEmail(
+  db: Database,
+  row: VendorSenderEligibilityEmailRow,
+  context: SyncVendorSenderContext,
+): Promise<NeedsYouQuestionRow | null> {
+  const eligibility = await evaluateVendorSenderEmailEligibility(
+    db,
+    row,
+    context,
+  );
+  if (!eligibility.eligible) {
+    if (
+      eligibility.address &&
+      (eligibility.reason === "sender_excluded" ||
+        eligibility.reason === "sender_shared" ||
+        eligibility.reason === "sender_disputed" ||
+        eligibility.reason === "sender_already_verified" ||
+        eligibility.reason === "sender_domain_proven")
+    ) {
+      await dismissOpenVendorSenderQuestionsForSender(db, eligibility.address);
+    } else {
+      await reconcilePrimaryVendorSenderQuestion(db, row);
+    }
+    return null;
+  }
+
+  const { address, candidate } = eligibility;
+  const otherEligible = await findEligibleWaitingEmailsForVendorSender(db, {
+    ledgerPartyId: row.ledgerPartyId,
+    excludeEmailId: row.id,
+    senderAddress: address,
+    vendorId: candidate.id,
+  });
+  const unblocksCount = 1 + otherEligible.length;
 
   return upsertNeedsYouQuestion(db, {
     dedupeKey: vendorSenderDedupeKey(address, candidate.id),
@@ -556,6 +957,7 @@ export async function syncVendorSenderNeedsYouForEmail(
       senderAddress: address,
       vendorName: candidate.name,
       emailSubject: row.subject,
+      emailChecksum: row.checksum,
       reason: `Order email from ${address} cannot be imported until this sender is confirmed for ${candidate.name}.`,
       missingFact: {
         fact: `Confirm whether ${address} sends order emails for ${candidate.name}.`,
@@ -587,72 +989,12 @@ export async function proposeVendorSenderQuestion(
     .from(email)
     .where(and(eq(email.id, id), notDeleted(email)))
     .limit(1);
-  if (!row || row.status !== "unsettled" || row.classification !== "related") {
-    return null;
-  }
+  if (!row) return null;
 
-  const links = await q
-    .select({ kind: emailPurchaseLink.kind })
-    .from(emailPurchaseLink)
-    .where(eq(emailPurchaseLink.emailId, row.id));
-  const accepted = links.some(
-    (link) => link.kind === emailLinkEvidenceKind.enum.accepted,
+  const context = await loadVendorSenderEmailContext(
+    db,
+    row,
+    input.candidateVendorId,
   );
-  const linked = links.some(
-    (link) => link.kind === emailLinkEvidenceKind.enum.linked,
-  );
-  const hasSuggestedLink = links.some(
-    (link) => link.kind === emailLinkEvidenceKind.enum.suggested,
-  );
-
-  // Read the Email's latest recorded unresolved judgment for its current checksum.
-  const [latestOutcomeRow] = await q
-    .select({ result: runOperation.result })
-    .from(runOperation)
-    .where(
-      and(
-        eq(runOperation.kind, "target_outcome"),
-        eq(runOperation.state, runStatus.enum.completed),
-        eq(runOperation.targetEntityKind, "email"),
-        eq(runOperation.targetEntityId, row.id),
-        sql`${runOperation.result} #>> '{mailOutcome,checksum}' = ${row.checksum}`,
-      ),
-    )
-    .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
-    .limit(1);
-
-  const parsedOutcomeJudgment =
-    latestOutcomeRow?.result &&
-    typeof latestOutcomeRow.result === "object" &&
-    "mailOutcome" in latestOutcomeRow.result &&
-    typeof latestOutcomeRow.result.mailOutcome === "object" &&
-    latestOutcomeRow.result.mailOutcome !== null &&
-    "judgment" in latestOutcomeRow.result.mailOutcome
-      ? mailImportOutcome.safeParse(
-          latestOutcomeRow.result.mailOutcome.judgment,
-        )
-      : null;
-
-  const rawJudgment: MailOutcomeJudgment | undefined =
-    parsedOutcomeJudgment?.success
-      ? parsedOutcomeJudgment.data
-      : row.latestOutcomeDetail?.category === "identity_ambiguity"
-        ? {
-            kind: "unresolved",
-            category: "identity_ambiguity",
-            reason: row.latestOutcomeDetail.reason ?? "Missing sender proof.",
-            waitingOn: null,
-          }
-        : undefined;
-
-  return syncVendorSenderNeedsYouForEmail(db, row, {
-    settled: false,
-    classification: "related",
-    linked,
-    accepted,
-    hasSuggestedLink,
-    judgment: rawJudgment,
-    attributedVendorId: row.attributedVendorId,
-    explicitVendorId: input.candidateVendorId,
-  });
+  return syncVendorSenderNeedsYouForEmail(db, row, context);
 }

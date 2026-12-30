@@ -4,6 +4,7 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import {
   answerNeedsYouCluster,
   answerNeedsYouQuestion,
@@ -12,6 +13,7 @@ import { upsertNeedsYouQuestion } from "~/domains/needs-you/server/repo/needs-yo
 import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
 import { settleMail } from "~/domains/purchase-import/server/operations/mail-tool";
 import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { purchaseImportHandlers } from "~/domains/purchase-import/server/operations/purchase-import.server";
 import {
   importPendingEmails,
   startMailImport,
@@ -27,17 +29,22 @@ import {
   vendorSenderDedupeKey,
 } from "~/domains/purchase-import/server/repo/vendor-sender-question";
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
+import { vendorHandlers } from "~/domains/vendor/server/operations.server";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   account,
   auditLog,
   email as emailTable,
+  emailPurchaseLink,
   run,
   runOperation,
   vendor as vendorTable,
 } from "~/server/db/schema";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
+import { createTestRequestContext } from "~/server/testing/request-context";
 import * as backgroundJobs from "~/server/worker/background-jobs";
 
 describe("typed vendor_sender Needs You questions and sender attribution undo", () => {
@@ -524,7 +531,7 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
       ),
     ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
 
-    // Rival keeps ownership and candidate remains unchanged; question stayed open.
+    // Rival keeps ownership, candidate remains unchanged, and stale question is closed.
     const [attribution] = await readSenderAttributions(ctx.db, [
       "orders@synth-conflict.example",
     ]);
@@ -532,11 +539,11 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
       state: "verified",
       vendorId: rival.output.id,
     });
-    const [stillOpen] = await getDb(ctx.db)
+    const [closedQuestion] = await getDb(ctx.db)
       .select({ status: needsYouQuestion.status })
       .from(needsYouQuestion)
       .where(eq(needsYouQuestion.id, question!.id));
-    expect(stillOpen?.status).toBe("open");
+    expect(closedQuestion?.status).toBe("dismissed");
   });
 
   it("dismisses without attaching the sender and never re-opens the dismissed pair while allowing another Vendor", async () => {
@@ -675,8 +682,10 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
       ),
     );
     expect(undoneFirst).toEqual({
+      operationId: firstReceipt.operationId,
       sender,
       restoredVendorIds: [alpha.entityId],
+      restoredVendorShortcodes: [parseShortcodeFor("vendor", alpha.output.id)],
       replayed: false,
     });
 
@@ -795,5 +804,695 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
         ),
       ),
     ).rejects.toMatchObject({ reason: "RECORD_WORK_STALE" });
+  });
+
+  it("auto-dismisses instead of re-pointing a settled primary Email to a purchaser-hold or different-vendor Email, and re-points only to an eligible same-vendor Email", async () => {
+    const { party, mailboxId } = await seedMemberAndMailbox("box-replace");
+    const vendorA = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Alpine Supply",
+      website: "https://alpine-supply.example",
+    });
+    await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Canyon Outfitters",
+      website: "https://canyon-outfitters.example",
+    });
+    const sharedSender = "orders@notifications.shared-courier.example";
+
+    // Primary Email E1: valid identity_ambiguity hold matching Vendor A via subject.
+    const primary = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-replace-primary",
+      sender: sharedSender,
+      subject: "Your Synthetic Alpine Supply order #4001",
+      checksum: "5".repeat(64),
+      claimSenderVendor: null,
+    });
+
+    // Unrelated Email E2: same sender & subject, but held for purchaser (NOT missing sender proof).
+    const purchaserMail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId: "msg-replace-purchaser",
+      sender: sharedSender,
+      subject: "Your Synthetic Alpine Supply order #4002",
+      receivedAt: new Date("2026-10-02T15:00:00Z"),
+      checksum: "6".repeat(64),
+      content: {
+        snippet: "Order confirmation",
+        bodyText: "Synthetic order #4002 total $60.00",
+        bodyHtml: null,
+      },
+    });
+    const [purchaserRun] = await startMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      mailboxId,
+      messageIds: [purchaserMail.id],
+    });
+    await settleMail(ctx.db, {
+      mail: purchaserMail,
+      importRunId: purchaserRun!.runId,
+      status: "unsettled",
+      detail: "Multiple household members could have placed this order.",
+      judgment: {
+        kind: "unresolved",
+        category: "member_decision",
+        reason: "Multiple household members could have placed this order.",
+        question: "purchaser",
+        waitingOn: null,
+      },
+    });
+
+    // Different-vendor Email E3: same sender, unresolved identity_ambiguity, but matches Vendor B.
+    await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-replace-other-vendor",
+      sender: sharedSender,
+      subject: "Your Synthetic Canyon Outfitters order #4003",
+      checksum: "7".repeat(64),
+      claimSenderVendor: null,
+    });
+
+    const [openForA] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, vendorA.entityId),
+        ),
+      );
+    expect(openForA).toBeDefined();
+    expect(openForA?.primaryEntityId).toBe(primary.emailRow.id);
+    expect(openForA?.metadata).toMatchObject({
+      emailChecksum: primary.emailRow.checksum,
+    });
+
+    // Settling primary E1 must NOT pick E2 (purchaser hold) or E3 (Vendor B): Q must auto-dismiss.
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed" })
+      .where(eq(emailTable.id, primary.emailRow.id));
+    await reconcileEmail(ctx.db, primary.emailRow.id);
+
+    const [afterSettleA] = await getDb(ctx.db)
+      .select({
+        status: needsYouQuestion.status,
+        primaryEntityId: needsYouQuestion.primaryEntityId,
+      })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, openForA!.id));
+    expect(afterSettleA?.status).toBe("dismissed");
+
+    // Positive control: when a second eligible same-vendor Email exists, settling the primary re-points to it.
+    const vendorC = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Harbor Gear",
+      website: "https://harbor-gear.example",
+    });
+    const harborSender = "orders@notifications.harbor-mailer.example";
+    const harbor1 = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-harbor-1",
+      sender: harborSender,
+      subject: "Your Synthetic Harbor Gear order #5001",
+      checksum: "8".repeat(64),
+      claimSenderVendor: null,
+    });
+    const harbor2 = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-harbor-2",
+      sender: harborSender,
+      subject: "Your Synthetic Harbor Gear order #5002",
+      checksum: "c".repeat(64),
+      claimSenderVendor: null,
+    });
+    const [openForC] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, vendorC.entityId),
+        ),
+      );
+    expect(openForC?.primaryEntityId).toBe(harbor2.emailRow.id);
+
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed" })
+      .where(eq(emailTable.id, harbor2.emailRow.id));
+    await reconcileEmail(ctx.db, harbor2.emailRow.id);
+
+    const [repointedC] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, openForC!.id));
+    expect(repointedC?.status).toBe("open");
+    expect(repointedC?.primaryEntityId).toBe(harbor1.emailRow.id);
+    expect(repointedC?.metadata).toMatchObject({
+      emailChecksum: harbor1.emailRow.checksum,
+      emailSubject: "Your Synthetic Harbor Gear order #5001",
+      missingFact: { unblocksCount: 1 },
+    });
+  });
+
+  it("rejects and closes a stale vendor_sender question without attaching the sender when Email checksum, hold, links, or candidate changed", async () => {
+    const { party, mailboxId } = await seedMemberAndMailbox("box-stale");
+
+    // 1. Checksum changed after question opened.
+    const sellerChecksum = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Checksum Merchant",
+    });
+    await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-stale-checksum",
+      sender: "Synthetic Checksum Merchant <orders@synth-checksum.example>",
+      subject: "Synthetic Checksum Merchant order #1",
+      checksum: "1".repeat(63) + "a",
+      claimSenderVendor: null,
+    });
+    const [qChecksum] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, sellerChecksum.entityId),
+        ),
+      );
+    expect(qChecksum).toBeDefined();
+    // Simulate a question opened against an earlier Email checksum before the Email refreshed.
+    await getDb(ctx.db)
+      .update(needsYouQuestion)
+      .set({
+        metadata: {
+          ...qChecksum!.metadata,
+          emailChecksum: "1".repeat(63) + "0",
+        },
+      })
+      .where(eq(needsYouQuestion.id, qChecksum!.id));
+    await expect(
+      answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        {
+          questionId: qChecksum!.id,
+          actionId: `confirm_vendor_sender:${sellerChecksum.entityId}`,
+        },
+        { memberPartyId: party.id },
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ status: needsYouQuestion.status })
+          .from(needsYouQuestion)
+          .where(eq(needsYouQuestion.id, qChecksum!.id))
+      )[0]?.status,
+    ).toBe("dismissed");
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ senders: vendorTable.orderEmailSenders })
+          .from(vendorTable)
+          .where(eq(vendorTable.id, sellerChecksum.entityId))
+      )[0]?.senders,
+    ).toEqual([]);
+
+    // 2. Hold changed (newer outcome is purchaser hold instead of identity_ambiguity).
+    const sellerHold = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Hold Merchant",
+    });
+    const mailHold = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-stale-hold",
+      sender: "Synthetic Hold Merchant <orders@synth-hold.example>",
+      subject: "Synthetic Hold Merchant order #2",
+      checksum: "2".repeat(63) + "a",
+      claimSenderVendor: null,
+    });
+    const [qHold] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, sellerHold.entityId),
+        ),
+      );
+    expect(qHold).toBeDefined();
+    await getDb(ctx.db)
+      .insert(runOperation)
+      .values({
+        runId: mailHold.runId,
+        operationId: "outcome:changed-to-purchaser",
+        kind: "target_outcome",
+        inputFingerprint: mailHold.emailRow.checksum,
+        state: "completed",
+        result: {
+          target: { entityKind: "email", entityId: mailHold.emailRow.id },
+          mailOutcome: {
+            checksum: mailHold.emailRow.checksum,
+            judgment: {
+              kind: "unresolved",
+              category: "member_decision",
+              reason: "Purchaser ambiguous now.",
+              question: "purchaser",
+              waitingOn: null,
+            },
+          },
+        },
+        completedAt: new Date(Date.now() + 60_000),
+      });
+    await expect(
+      answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        {
+          questionId: qHold!.id,
+          actionId: `confirm_vendor_sender:${sellerHold.entityId}`,
+        },
+        { memberPartyId: party.id },
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ status: needsYouQuestion.status })
+          .from(needsYouQuestion)
+          .where(eq(needsYouQuestion.id, qHold!.id))
+      )[0]?.status,
+    ).toBe("dismissed");
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ senders: vendorTable.orderEmailSenders })
+          .from(vendorTable)
+          .where(eq(vendorTable.id, sellerHold.entityId))
+      )[0]?.senders,
+    ).toEqual([]);
+
+    // 3. Links changed (Email became linked to a Purchase).
+    const sellerLink = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Link Merchant",
+    });
+    const mailLink = await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-stale-link",
+      sender: "Synthetic Link Merchant <orders@synth-link.example>",
+      subject: "Synthetic Link Merchant order #3",
+      checksum: "3".repeat(63) + "a",
+      claimSenderVendor: null,
+    });
+    const [qLink] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, sellerLink.entityId),
+        ),
+      );
+    expect(qLink).toBeDefined();
+    const linkedPurchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: sellerLink.entityId,
+    });
+    await getDb(ctx.db).insert(emailPurchaseLink).values({
+      emailId: mailLink.emailRow.id,
+      purchaseId: linkedPurchase.id,
+      kind: "linked",
+      source: "member",
+      ownerEligible: true,
+    });
+    await expect(
+      answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        {
+          questionId: qLink!.id,
+          actionId: `confirm_vendor_sender:${sellerLink.entityId}`,
+        },
+        { memberPartyId: party.id },
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ status: needsYouQuestion.status })
+          .from(needsYouQuestion)
+          .where(eq(needsYouQuestion.id, qLink!.id))
+      )[0]?.status,
+    ).toBe("dismissed");
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ senders: vendorTable.orderEmailSenders })
+          .from(vendorTable)
+          .where(eq(vendorTable.id, sellerLink.entityId))
+      )[0]?.senders,
+    ).toEqual([]);
+
+    // 4. Candidate changed (another Vendor now claims the sender's browserDomain).
+    const sellerCandidate = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Candidate Forge",
+    });
+    await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-stale-candidate",
+      sender: "Synthetic Candidate Forge <orders@synth-candidate.example>",
+      subject: "Synthetic Candidate Forge order #4",
+      checksum: "4".repeat(63) + "a",
+      claimSenderVendor: null,
+    });
+    const [qCandidate] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, sellerCandidate.entityId),
+        ),
+      );
+    expect(qCandidate).toBeDefined();
+    await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Competing Forge",
+      browserDomains: ["synth-candidate.example"],
+    });
+    await expect(
+      answerNeedsYouQuestion(
+        ctx.db,
+        ctx.actor,
+        {
+          questionId: qCandidate!.id,
+          actionId: `confirm_vendor_sender:${sellerCandidate.entityId}`,
+        },
+        { memberPartyId: party.id },
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ status: needsYouQuestion.status })
+          .from(needsYouQuestion)
+          .where(eq(needsYouQuestion.id, qCandidate!.id))
+      )[0]?.status,
+    ).toBe("dismissed");
+    expect(
+      (
+        await getDb(ctx.db)
+          .select({ senders: vendorTable.orderEmailSenders })
+          .from(vendorTable)
+          .where(eq(vendorTable.id, sellerCandidate.entityId))
+      )[0]?.senders,
+    ).toEqual([]);
+  });
+
+  it("rejects partial A->B receipts and unrelated sender audit entries, and undoes via the production member endpoint", async () => {
+    vi.spyOn(backgroundJobs, "enqueuePurchaseDiscovery").mockResolvedValue(
+      true,
+    );
+    vi.spyOn(backgroundJobs, "enqueueBackgroundJob").mockResolvedValue(true);
+
+    const { party, mailboxId } = await seedMemberAndMailbox("box-prod-undo");
+    const opReq = <T>(data: T) => {
+      const requestContext = requireActor(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      );
+      return {
+        data,
+        request: {
+          principal: systemPrincipal(requestContext),
+          signal: new AbortController().signal,
+          headers: new Headers(),
+        },
+      };
+    };
+
+    const vendorA = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Undo Origin",
+      orderEmailSenders: [],
+    });
+    const vendorB = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Undo Destination",
+      orderEmailSenders: [],
+    });
+    const sender = "orders@synth-move-undo.example";
+
+    // (a) A -> B reassignment: partial receipt (only B or only A) MUST be rejected; full receipt restores both.
+    await withTransaction(ctx.db, (tx) =>
+      setSenderAttribution(
+        tx,
+        {
+          sender,
+          vendorId: parseShortcodeFor("vendor", vendorA.output.id),
+          expectedVendorIds: [],
+        },
+        ctx.actor,
+      ),
+    );
+    const moveReceipt = await withTransaction(ctx.db, (tx) =>
+      setSenderAttribution(
+        tx,
+        {
+          sender,
+          vendorId: parseShortcodeFor("vendor", vendorB.output.id),
+          expectedVendorIds: [parseShortcodeFor("vendor", vendorA.output.id)],
+        },
+        ctx.actor,
+      ),
+    );
+    expect(moveReceipt.entries).toHaveLength(2);
+    expect(moveReceipt.fromVendorId).toBe(vendorA.entityId);
+    expect(moveReceipt.toVendorId).toBe(vendorB.entityId);
+    const onlyBKey = moveReceipt.entries.find(
+      (entry) => entry.vendorId === vendorB.entityId,
+    )!.auditEntryKey;
+    const onlyAKey = moveReceipt.entries.find(
+      (entry) => entry.vendorId === vendorA.entityId,
+    )!.auditEntryKey;
+
+    await expect(
+      withTransaction(ctx.db, (tx) =>
+        undoSenderAttribution(
+          tx,
+          { sender, auditEntryKeys: [onlyBKey] },
+          ctx.actor,
+        ),
+      ),
+    ).rejects.toMatchObject({ reason: "RECORD_WORK_STALE" });
+    await expect(
+      withTransaction(ctx.db, (tx) =>
+        undoSenderAttribution(
+          tx,
+          { sender, auditEntryKeys: [onlyAKey] },
+          ctx.actor,
+        ),
+      ),
+    ).rejects.toMatchObject({ reason: "RECORD_WORK_STALE" });
+
+    // Neither A nor B was corrupted by the rejected partial undo.
+    const stateBeforeFullUndo = await getDb(ctx.db)
+      .select({
+        id: vendorTable.id,
+        senders: vendorTable.orderEmailSenders,
+        policies: vendorTable.orderEmailSenderPolicies,
+      })
+      .from(vendorTable)
+      .where(inArray(vendorTable.id, [vendorA.entityId, vendorB.entityId]));
+    const beforeMap = new Map(stateBeforeFullUndo.map((r) => [r.id, r]));
+    expect(beforeMap.get(vendorA.entityId)).toMatchObject({
+      senders: [],
+      policies: { [sender]: "excluded" },
+    });
+    expect(beforeMap.get(vendorB.entityId)).toMatchObject({
+      senders: [sender],
+      policies: { [sender]: "confirmed" },
+    });
+
+    // (b) An audit entry for ANOTHER sender on B (which still contains `sender` in before/after arrays) MUST be rejected.
+    const unrelatedReceipt = await withTransaction(ctx.db, (tx) =>
+      setSenderAttribution(
+        tx,
+        {
+          sender: "unrelated@synth-move-undo.example",
+          vendorId: parseShortcodeFor("vendor", vendorB.output.id),
+          expectedVendorIds: [],
+        },
+        ctx.actor,
+      ),
+    );
+    await expect(
+      withTransaction(ctx.db, (tx) =>
+        undoSenderAttribution(
+          tx,
+          {
+            sender,
+            auditEntryKeys: unrelatedReceipt.entries.map(
+              (entry) => entry.auditEntryKey,
+            ),
+          },
+          ctx.actor,
+        ),
+      ),
+    ).rejects.toMatchObject({ reason: "RECORD_WORK_STALE" });
+
+    // Undo the unrelated sender cleanly via the production member endpoint (by operationId), then restore A->B atomically.
+    const undoneUnrelated =
+      await purchaseImportHandlers.operations.undoSenderAttribution(
+        opReq({ operationId: unrelatedReceipt.operationId }),
+      );
+    expect(undoneUnrelated.ok).toBe(true);
+
+    const undoneMove =
+      await purchaseImportHandlers.operations.undoSenderAttribution(
+        opReq({
+          sender,
+          operationId: moveReceipt.operationId,
+          auditEntryKeys: moveReceipt.entries.map((e) => e.auditEntryKey),
+        }),
+      );
+    expect(undoneMove.ok).toBe(true);
+    if (!undoneMove.ok) throw new Error("Expected undoSenderAttribution ok");
+    expect(undoneMove.data).toMatchObject({
+      operationId: moveReceipt.operationId,
+      sender,
+      replayed: false,
+    });
+    expect([...undoneMove.data.restoredVendorIds].sort()).toEqual(
+      [vendorA.output.id, vendorB.output.id].sort(),
+    );
+
+    const stateAfterFullUndo = await getDb(ctx.db)
+      .select({
+        id: vendorTable.id,
+        senders: vendorTable.orderEmailSenders,
+        policies: vendorTable.orderEmailSenderPolicies,
+      })
+      .from(vendorTable)
+      .where(inArray(vendorTable.id, [vendorA.entityId, vendorB.entityId]));
+    const afterMap = new Map(stateAfterFullUndo.map((r) => [r.id, r]));
+    expect(afterMap.get(vendorA.entityId)).toMatchObject({
+      senders: [sender],
+      policies: { [sender]: "confirmed" },
+    });
+    expect(afterMap.get(vendorB.entityId)).toMatchObject({
+      senders: [],
+      policies: {},
+    });
+
+    // (c) Real production member-facing undo path after confirming a `vendor_sender` Needs You question.
+    const sellerNeedsYou = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Member Undo Shop",
+      orderEmailSenders: [],
+    });
+    const needsYouSender = "orders@synth-ny-undo.example";
+    await settleUnresolvedIdentityEmail({
+      partyId: party.id,
+      mailboxId,
+      messageId: "msg-ny-undo-1",
+      sender: `Synthetic Member Undo Shop <${needsYouSender}>`,
+      subject: "Synthetic Member Undo Shop order #9001",
+      checksum: "e".repeat(64),
+      claimSenderVendor: null,
+    });
+    const [question] = await getDb(ctx.db)
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.secondaryEntityId, sellerNeedsYou.entityId),
+        ),
+      );
+    expect(question).toBeDefined();
+
+    await answerNeedsYouQuestion(
+      ctx.db,
+      ctx.actor,
+      {
+        questionId: question!.id,
+        actionId: `confirm_vendor_sender:${sellerNeedsYou.entityId}`,
+      },
+      { memberPartyId: party.id },
+    );
+
+    const [answeredRow] = await getDb(ctx.db)
+      .select({ metadata: needsYouQuestion.metadata })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, question!.id));
+    expect(answeredRow?.metadata?.senderAttributionUndo).toMatchObject({
+      sender: needsYouSender,
+      toVendorId: sellerNeedsYou.entityId,
+    });
+
+    const undoneViaEndpoint =
+      await purchaseImportHandlers.operations.undoSenderAttribution(
+        opReq({ questionId: question!.id }),
+      );
+    expect(undoneViaEndpoint.ok).toBe(true);
+    if (!undoneViaEndpoint.ok)
+      throw new Error("Expected questionId undo to succeed");
+    expect(undoneViaEndpoint.data).toMatchObject({
+      sender: needsYouSender,
+      restoredVendorIds: [sellerNeedsYou.output.id],
+      replayed: false,
+    });
+
+    const [restoredSeller] = await getDb(ctx.db)
+      .select({
+        senders: vendorTable.orderEmailSenders,
+        policies: vendorTable.orderEmailSenderPolicies,
+      })
+      .from(vendorTable)
+      .where(eq(vendorTable.id, sellerNeedsYou.entityId));
+    expect(restoredSeller).toEqual({ senders: [], policies: {} });
+
+    // Replaying the same questionId undo is idempotent.
+    const replayedViaEndpoint =
+      await purchaseImportHandlers.operations.undoSenderAttribution(
+        opReq({ questionId: question!.id }),
+      );
+    expect(replayedViaEndpoint.ok).toBe(true);
+    if (!replayedViaEndpoint.ok) throw new Error("Expected replay ok");
+    expect(replayedViaEndpoint.data.replayed).toBe(true);
+
+    // Stale mutation after vendor.setSender makes the production member undo reject with RECORD_WORK_STALE.
+    const setRes = await vendorHandlers.operations.setSender(
+      opReq({
+        sender: needsYouSender,
+        vendorId: parseShortcodeFor("vendor", sellerNeedsYou.output.id),
+        expectedVendorIds: [],
+      }),
+    );
+    expect(setRes.ok).toBe(true);
+    if (!setRes.ok) throw new Error("Expected vendor.setSender ok");
+    expect(setRes.data.operationId).toBeTruthy();
+    expect(setRes.data.auditEntryKeys).toHaveLength(1);
+
+    await vendorHandlers.operations.setSender(
+      opReq({
+        sender: "extra@synth-ny-undo.example",
+        vendorId: parseShortcodeFor("vendor", sellerNeedsYou.output.id),
+        expectedVendorIds: [],
+      }),
+    );
+
+    const staleUndo =
+      await purchaseImportHandlers.operations.undoSenderAttribution(
+        opReq({ operationId: setRes.data.operationId }),
+      );
+    expect(staleUndo.ok).toBe(false);
+    if (staleUndo.ok) throw new Error("Expected stale undo failure");
+    expect(staleUndo.error.reason).toBe("RECORD_WORK_STALE");
   });
 });

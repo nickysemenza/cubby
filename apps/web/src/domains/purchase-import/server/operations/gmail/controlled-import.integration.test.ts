@@ -609,6 +609,196 @@ describe("controlled Mail import queue", () => {
     );
   });
 
+  it("inherits and validates legacy parent Run.vendorAccountId when input.controlled.vendorAccountId is absent", async () => {
+    const party = await connectMailbox();
+    const [ownerUser] = await getDb(ctx.db)
+      .select({ email: user.email })
+      .from(user)
+      .where(eq(user.id, ctx.actor.userId))
+      .limit(1);
+    if (!ownerUser?.email) throw new Error("Synthetic member email missing");
+    await getDb(ctx.db)
+      .update(user)
+      .set({ emailVerified: true })
+      .where(eq(user.id, ctx.actor.userId));
+
+    const shop = await seller("Synthetic Legacy Account Shop", [
+      "orders@legacy-account.example.test",
+    ]);
+    const legacyAccount = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: shop.id,
+      ledgerPartyId: party.id,
+    });
+    const control = await request({ vendorId: code(shop) });
+    // Simulate a legacy discovery Run: Run.vendorAccountId is set on the column,
+    // while input.controlled has NO vendorAccountId.
+    await asEarlierRelease(control, {
+      attempt: 1,
+      status: "running",
+      vendorAccountId: legacyAccount.id,
+    });
+    const parentRow = await readRun(control.id);
+    expect(parentRow.vendorAccountId).toBe(legacyAccount.id);
+    expect(
+      mailboxDiscoveryInput.parse(parentRow.input).controlled?.vendorAccountId,
+    ).toBeUndefined();
+
+    const seam = ports(
+      gmail(
+        { "from-legacy-account": "orders@legacy-account.example.test" },
+        ownerUser.email,
+      ).provider,
+    );
+    await finish(control.id, seam);
+
+    const [child] = await childrenOf(control.id);
+    if (!child) throw new Error("Expected child mail_import Run");
+    expect(child).toMatchObject({
+      purpose: "mail_import",
+      vendorId: shop.id,
+      vendorAccountId: null,
+    });
+
+    const scope = await loadImportScope(ctx.db, child.id, ctx.actor);
+    expect(scope.vendorAccountId).toBe(legacyAccount.id);
+
+    const [mailRow] = await getDb(ctx.db)
+      .select({
+        messageId: email.messageId,
+        checksum: email.checksum,
+        mailboxId: email.mailboxId,
+      })
+      .from(email)
+      .where(eq(email.messageId, "from-legacy-account"));
+    if (!mailRow) throw new Error("Expected retained Email row");
+    const good = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic legacy lamp",
+    });
+    const stableOrderId = "synthetic-legacy-order-1";
+    const attributionPort: DecisionPort = async () => ({
+      answers: {
+        selection: {
+          type: "choice",
+          choice: "c0",
+          confidence: 0.97,
+          probabilities: { c0: 0.97, c1: 0.015, c2: 0.015 },
+        },
+      },
+    });
+    const prepared = await preparePurchaseImport(
+      ctx.db,
+      {
+        _runExecution: {
+          runId: child.id,
+          operationId: "prepare:legacy-account",
+        },
+        orders: [
+          {
+            stableOrderId,
+            itemOperationId: "item:legacy-account",
+            vendorId: code(shop),
+            source: {
+              kind: "mail_message",
+              externalKey: `gmail:${mailRow.mailboxId}:${mailRow.messageId}`,
+              checksum: mailRow.checksum,
+            },
+            evidenceChecksum: mailRow.checksum,
+            extractionRevision: "synthetic-legacy@1",
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: "LEGACY-2001",
+                orderedAt: "2026-09-02",
+                merchant: "Synthetic Legacy Account Shop",
+                currency: "USD",
+                printedGrandTotal: 29,
+                lines: [
+                  {
+                    title: "Synthetic legacy lamp",
+                    amount: 29,
+                    quantity: 1,
+                    lineKind: "principal",
+                  },
+                ],
+                payments: [],
+              },
+            },
+            lineIds: ["legacy-lamp"],
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
+          },
+        ],
+      },
+      ctx.actor,
+      attributionPort,
+    );
+    const imported = await commitPurchaseImport(
+      ctx.db,
+      {
+        _runExecution: {
+          runId: child.id,
+          operationId: "commit:legacy-account",
+        },
+        prepareOperationId: prepared.operationId,
+        defaultTrade: "other",
+        resolutions: [
+          {
+            stableOrderId,
+            stableLineId: "legacy-lamp",
+            resolution: {
+              kind: "existing",
+              productId: productShortcode.parse(good.shortcode),
+            },
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const committedPurchaseId = imported.items[0]?.purchaseId;
+    expect(committedPurchaseId).toBeTruthy();
+    const [committedPurchase] = await getDb(ctx.db)
+      .select({ vendorAccountId: purchase.vendorAccountId })
+      .from(purchase)
+      .where(eq(purchase.shortcode, committedPurchaseId!));
+    expect(committedPurchase?.vendorAccountId).toBe(legacyAccount.id);
+
+    // Ownership (ledgerPartyId) and vendorId are validated identically on legacy parent.vendorAccountId.
+    const otherShop = await seller("Synthetic Other Legacy Shop", [
+      "orders@other-legacy.example.test",
+    ]);
+    const wrongVendorAccount = await insertWithShortcode(
+      ctx.db,
+      "vendorAccount",
+      {
+        vendorId: otherShop.id,
+        ledgerPartyId: party.id,
+      },
+    );
+    await getDb(ctx.db)
+      .update(run)
+      .set({ vendorAccountId: wrongVendorAccount.id })
+      .where(eq(run.id, control.id));
+    await expect(loadImportScope(ctx.db, child.id, ctx.actor)).rejects.toThrow(
+      ImportSourceUnavailable,
+    );
+
+    const otherParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic legacy foreign member",
+      kind: "member",
+    });
+    const foreignAccount = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: shop.id,
+      ledgerPartyId: otherParty.id,
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ vendorAccountId: foreignAccount.id })
+      .where(eq(run.id, control.id));
+    await expect(loadImportScope(ctx.db, child.id, ctx.actor)).rejects.toThrow(
+      ImportSourceUnavailable,
+    );
+  });
+
   /** The row an earlier release wrote: one Vendor, and only dates frozen. */
   const asEarlierRelease = async (
     row: typeof run.$inferSelect,

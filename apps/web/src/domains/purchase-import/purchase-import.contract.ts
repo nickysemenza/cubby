@@ -66,6 +66,10 @@ import {
   reviewImportEvidenceOut,
 } from "@cubby/schemas/purchase-import";
 import { runStatus } from "@cubby/schemas/run-fields";
+import {
+  undoVendorSenderInput,
+  undoVendorSenderOut,
+} from "@cubby/schemas/vendor";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -343,6 +347,14 @@ export const purchaseImportContract = defineContract(
         failureCode: z.string().nullable(),
       }),
       invalidates: ["runOnly"],
+    }),
+    undoSenderAttribution: mutation({
+      description:
+        "Undo one sender-to-Vendor attribution change atomically across every affected Vendor using either the answered vendor_sender Needs you questionId or the attribution receipt (operationId and/or the complete auditEntryKeys for that operation). Refuses partial receipts, unrelated audit entries, or any affected Vendor edited afterward. Member sessions only.",
+      command: { label: "Undo sender attribution", confirmation: null },
+      input: undoVendorSenderInput,
+      output: undoVendorSenderOut,
+      invalidates: ["vendor", "email", "runOnly"],
     }),
   },
   { exposure: "capability" },

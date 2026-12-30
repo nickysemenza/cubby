@@ -1485,13 +1485,17 @@ async function assertLockedImportScope(
       "RUN_CONTROL_REFUSED",
       `Purchase import run is fenced in ${row.status}`,
     );
-  const liveVendorAccountId = await resolveImportScopeVendorAccountId(db, {
-    purpose: livePurpose,
-    ledgerPartyId: row.ledgerPartyId,
-    vendorId: row.vendorId,
-    vendorAccountId: row.vendorAccountId,
-    parentRunId: row.parentRunId,
-  });
+  const liveVendorAccountId = await resolveImportScopeVendorAccountId(
+    db,
+    {
+      purpose: livePurpose,
+      ledgerPartyId: row.ledgerPartyId,
+      vendorId: row.vendorId,
+      vendorAccountId: row.vendorAccountId,
+      parentRunId: row.parentRunId,
+    },
+    true,
+  );
   if (
     row.ledgerPartyId !== expected.ledgerPartyId ||
     liveVendorAccountId !== expected.vendorAccountId ||

@@ -62,8 +62,11 @@ export class ImportSourceUnavailable extends Error {}
  * Controlled discovery Runs store their selected `vendorAccountId` in
  * `input.controlled.vendorAccountId` rather than `Run.vendorAccountId` so
  * queued requests and sibling child imports never collide on
- * `Run_one_active_vendor_account_key`. Child `mail_import` Runs inherit that
- * selection here, verified live and owned by the mailbox owner's ledger party.
+ * `Run_one_active_vendor_account_key`. Earlier releases stored that selection
+ * on the parent discovery Run's `Run.vendorAccountId` column, so child
+ * `mail_import` Runs inherit `input.controlled.vendorAccountId` first and fall
+ * back to `parent.vendorAccountId` when absent, always verified live and owned
+ * by the mailbox owner's ledger party.
  */
 export async function resolveImportScopeVendorAccountId(
   db: Database,
@@ -74,12 +77,14 @@ export async function resolveImportScopeVendorAccountId(
     vendorAccountId: VendorAccountId | null;
     parentRunId: RunId | null;
   },
+  lock = false,
 ): Promise<VendorAccountId | null> {
   if (row.vendorAccountId) return row.vendorAccountId;
   if (row.purpose !== "mail_import" || !row.parentRunId) return null;
   const [parent] = await getDb(db)
     .select({
       controlledAccountId: sql<unknown>`${runTable.input}->'controlled'->>'vendorAccountId'`,
+      vendorAccountId: runTable.vendorAccountId,
     })
     .from(runTable)
     .where(
@@ -91,13 +96,14 @@ export async function resolveImportScopeVendorAccountId(
       ),
     )
     .limit(1);
-  if (parent?.controlledAccountId == null) return null;
-  const parsed = vendorAccountId.safeParse(parent.controlledAccountId);
+  const rawAccountId = parent?.controlledAccountId ?? parent?.vendorAccountId;
+  if (rawAccountId == null) return null;
+  const parsed = vendorAccountId.safeParse(rawAccountId);
   if (!parsed.success)
     throw new ImportSourceUnavailable(
       "Controlled mail import VendorAccount scope is invalid",
     );
-  const [owned] = await getDb(db)
+  const accountQuery = getDb(db)
     .select({ id: vendorAccount.id })
     .from(vendorAccount)
     .where(
@@ -109,6 +115,7 @@ export async function resolveImportScopeVendorAccountId(
       ),
     )
     .limit(1);
+  const [owned] = lock ? await accountQuery.for("share") : await accountQuery;
   if (!owned)
     throw new ImportSourceUnavailable(
       "Controlled mail import VendorAccount is not owned by this mailbox member",

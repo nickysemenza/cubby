@@ -621,6 +621,8 @@ describe("MCP catalog schemas", () => {
       // Email feedback names retained observations and uses replay-safe operation IDs.
       "purchase_import.review_email_evidence.id",
       "purchase_import.review_email_evidence.operationId",
+      "purchase_import.undo_sender_attribution.questionId",
+      "purchase_import.undo_sender_attribution.operationId",
       "purchase_import.review_import_evidence.id",
       "ai.apply_finance_category_suggestion.entityId",
       "ai_read.suggest_fields.entityId",

@@ -11,7 +11,7 @@ import { isNeedsYouBulkAnswer } from "@cubby/schemas/needs-you";
 import { sourceTransactionRecordDispositionReason } from "@cubby/schemas/source-transaction-record-fields";
 import { minorToMoney } from "@cubby/schemas/values/money";
 import { vendorEmailSender } from "@cubby/schemas/vendor-import-fields";
-import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
@@ -39,8 +39,14 @@ import { mergeProducts } from "~/domains/product/server/repo/merge";
 import {
   lockSenderAttributionAddress,
   setSenderAttribution,
+  undoSenderAttribution,
+  type UndoSenderAttributionResult,
 } from "~/domains/purchase-import/server/repo/sender-attribution";
-import { dismissOpenVendorSenderQuestionsForSender } from "~/domains/purchase-import/server/repo/vendor-sender-question";
+import {
+  dismissOpenVendorSenderQuestionsForSender,
+  validateVendorSenderQuestionForConfirmation,
+  type VendorSenderEligibilityFailureReason,
+} from "~/domains/purchase-import/server/repo/vendor-sender-question";
 import { reconcileSiblingSettlementReviews } from "~/domains/purchase-money/server/repo/duplicate-fold";
 import { recordExplicitLumpReplacement } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
@@ -48,12 +54,10 @@ import {
   openGroupedDuplicateSettlementReview,
   reconcilePurchaseOrder,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
-import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import { foldPurchasePair } from "~/domains/purchase/server/repo/purchase";
 import { waitsUnderHold } from "~/domains/retailer-capture/server/repo/receipt-hold";
 import { createTask } from "~/domains/task/server/repo/crud";
 import { updateSourceObservationJudgments } from "~/domains/transaction-import/server/repo/source-occurrence";
-import { broadcastSender, distinctSenderDomain } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -105,6 +109,12 @@ const confirmVendorSenderPayloadSchema = z.object({
   sender: vendorEmailSender,
   vendorId: vendorShortcode,
   vendorEntityId: z.string().min(1).optional(),
+});
+
+const storedSenderAttributionUndoSchema = z.object({
+  operationId: z.uuid(),
+  sender: vendorEmailSender,
+  auditEntryKeys: z.array(z.string().min(1)).min(1),
 });
 
 const pairPayloadSchema = z.object({
@@ -1096,57 +1106,105 @@ async function applyUploadEvidenceAction(
   return `Re-checked ${row.primaryShortcode} with the new evidence.`;
 }
 
-async function applyConfirmVendorSenderAction(
+function vendorSenderConfirmationRefusalMessage(
+  reason: VendorSenderEligibilityFailureReason,
+): string {
+  switch (reason) {
+    case "invalid_sender_address":
+      return "This sender address cannot be assigned to a single Vendor.";
+    case "sender_excluded":
+      return "This sender address is excluded and cannot be confirmed here.";
+    case "sender_shared":
+      return "This sender address serves multiple sellers and cannot be assigned to one Vendor.";
+    case "sender_disputed":
+      return "This sender address has conflicting ownership. Review sender coverage first.";
+    case "sender_already_verified":
+    case "sender_domain_proven":
+      return "This sender address is already attributed to a Vendor.";
+    case "email_checksum_mismatch":
+    case "email_missing":
+    case "email_not_missing_sender_hold":
+    case "email_has_purchaser_hold":
+    case "claim_has_proven_sender":
+    case "candidate_mismatch_or_ambiguous":
+    case "sender_mismatch":
+      return "The email evidence or candidate Vendor changed since this question opened. The stale question has been closed.";
+  }
+}
+
+async function validateConfirmVendorSenderBeforeAnswer(
   tx: Database,
-  actor: ActorContext,
   row: NeedsYouQuestionRow,
   action: NeedsYouQuestionAction,
-): Promise<string> {
+): Promise<
+  | { ok: true; payload: z.infer<typeof confirmVendorSenderPayloadSchema> }
+  | { ok: false; error: AppError }
+> {
   if (row.kind !== "vendor_sender") {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "Sender confirmation is only valid on a sender-verification question.",
     );
   }
-  const parsed = confirmVendorSenderPayloadSchema.parse(action.payload);
-  if (broadcastSender(parsed.sender) || !distinctSenderDomain(parsed.sender)) {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "This sender address cannot be assigned to a single Vendor.",
-    );
+  const q = repositoryQueries(tx);
+  const dismissStale = () =>
+    q
+      .update(needsYouQuestion)
+      .set({
+        status: needsYouQuestionStatus.enum.dismissed,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(needsYouQuestion.id, row.id),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        ),
+      );
+  const parsed = confirmVendorSenderPayloadSchema.safeParse(action.payload);
+  if (!parsed.success) {
+    await dismissStale();
+    return {
+      ok: false,
+      error: createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This sender confirmation payload is no longer valid. The stale question has been closed.",
+      ),
+    };
   }
-
   // Established lock order: address advisory lock first, then Vendor rows
   // sorted by `Vendor.id` inside `setSenderAttribution`.
-  await lockSenderAttributionAddress(tx, parsed.sender);
-  const [attribution] = await readSenderAttributions(tx, [parsed.sender]);
-  if (attribution?.state === "excluded") {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "This sender address is excluded and cannot be confirmed here.",
-    );
+  await lockSenderAttributionAddress(tx, parsed.data.sender);
+  const eligibility = await validateVendorSenderQuestionForConfirmation(
+    tx,
+    row,
+    {
+      sender: parsed.data.sender,
+      vendorShortcode: parsed.data.vendorId,
+      vendorEntityId: parsed.data.vendorEntityId,
+    },
+  );
+  if (!eligibility.eligible) {
+    await dismissStale();
+    return {
+      ok: false,
+      error: createAppError(
+        "CONSTRAINT_VIOLATION",
+        vendorSenderConfirmationRefusalMessage(eligibility.reason),
+      ),
+    };
   }
-  if (attribution?.state === "shared") {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "This sender address serves multiple sellers and cannot be assigned to one Vendor.",
-    );
-  }
-  if (attribution?.state === "disputed") {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "This sender address has conflicting ownership. Review sender coverage first.",
-    );
-  }
-  if (attribution?.state === "verified") {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "This sender address is already attributed to a Vendor.",
-    );
-  }
+  return { ok: true, payload: parsed.data };
+}
 
+async function applyConfirmVendorSenderAction(
+  tx: Database,
+  actor: ActorContext,
+  row: NeedsYouQuestionRow,
+  parsed: z.infer<typeof confirmVendorSenderPayloadSchema>,
+): Promise<string> {
+  let receipt;
   try {
-    await setSenderAttribution(
+    receipt = await setSenderAttribution(
       tx,
       {
         sender: parsed.sender,
@@ -1164,6 +1222,24 @@ async function applyConfirmVendorSenderAction(
         : "Sender attribution could not be updated.",
     );
   }
+
+  await repositoryQueries(tx)
+    .update(needsYouQuestion)
+    .set({
+      metadata: {
+        ...row.metadata,
+        senderAttributionUndo: {
+          operationId: receipt.operationId,
+          sender: receipt.sender,
+          auditEntryKeys: receipt.entries.map((entry) => entry.auditEntryKey),
+          affectedVendorIds: receipt.affectedVendorIds,
+          fromVendorId: receipt.fromVendorId,
+          toVendorId: receipt.toVendorId,
+        },
+      },
+      updatedAt: new Date(),
+    })
+    .where(eq(needsYouQuestion.id, row.id));
 
   await dismissOpenVendorSenderQuestionsForSender(tx, parsed.sender, {
     excludeId: row.id,
@@ -1190,6 +1266,135 @@ async function applyConfirmVendorSenderAction(
       ? row.metadata.vendorName
       : "Vendor");
   return `Confirmed ${parsed.sender} for ${vendorName}.`;
+}
+
+/**
+ * Undoes a confirmed `vendor_sender` Needs You answer through the dependency-checked
+ * `undoSenderAttribution` path using the receipt persisted on the answered question.
+ */
+export async function undoVendorSenderQuestionAnswer(
+  db: Database,
+  actor: ActorContext,
+  input: {
+    questionId: string;
+    memberPartyId: string | null;
+  },
+): Promise<UndoSenderAttributionResult> {
+  return withMoneyLock(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const [row] = await q
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.id, input.questionId),
+          eq(needsYouQuestion.kind, "vendor_sender"),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.answered),
+          or(
+            isNull(needsYouQuestion.memberPartyId),
+            input.memberPartyId
+              ? eq(needsYouQuestion.memberPartyId, input.memberPartyId)
+              : undefined,
+          ),
+        ),
+      )
+      .limit(1);
+    if (!row) {
+      throw createAppError(
+        "JOB_NOT_FOUND",
+        "Answered sender confirmation question was not found.",
+      );
+    }
+
+    const storedReceipt = storedSenderAttributionUndoSchema.safeParse(
+      row.metadata?.senderAttributionUndo,
+    );
+    if (!storedReceipt.success) {
+      throw createAppError(
+        "RECORD_WORK_STALE",
+        "This sender confirmation does not have a complete undo receipt.",
+      );
+    }
+
+    const undone = await undoSenderAttribution(
+      tx,
+      {
+        operationId: storedReceipt.data.operationId,
+        sender: storedReceipt.data.sender,
+        auditEntryKeys: storedReceipt.data.auditEntryKeys,
+      },
+      actor,
+    );
+
+    if (!undone.replayed) {
+      const existingUndo =
+        typeof row.metadata?.senderAttributionUndo === "object" &&
+        row.metadata.senderAttributionUndo !== null
+          ? (row.metadata.senderAttributionUndo as Record<string, unknown>)
+          : storedReceipt.data;
+      await q
+        .update(needsYouQuestion)
+        .set({
+          metadata: {
+            ...row.metadata,
+            senderAttributionUndo: {
+              ...existingUndo,
+              undoneAt: new Date().toISOString(),
+              undoneByUserId: actor.userId,
+            },
+          },
+          updatedAt: new Date(),
+        })
+        .where(eq(needsYouQuestion.id, row.id));
+
+      await publishBackgroundTasks(tx, [
+        {
+          kind: "maintenance.purchase-discovery",
+          wake: "repair",
+          requestedAt: new Date().toISOString(),
+        },
+      ]);
+    }
+
+    return undone;
+  });
+}
+
+async function answerConfirmVendorSenderAction(
+  tx: Database,
+  actor: ActorContext,
+  row: NeedsYouQuestionRow,
+  action: NeedsYouQuestionAction,
+): Promise<AnswerTransactionResult> {
+  const checked = await validateConfirmVendorSenderBeforeAnswer(
+    tx,
+    row,
+    action,
+  );
+  if (!checked.ok) return { error: checked.error };
+  const answered = await markNeedsYouAnswered(tx, {
+    id: row.id,
+    actionId: action.id,
+    userId: actor.userId,
+  });
+  if (!answered) {
+    throw createAppError(
+      "JOB_NOT_FOUND",
+      "This question has already been answered or dismissed.",
+    );
+  }
+  const notice = await applyConfirmVendorSenderAction(
+    tx,
+    actor,
+    row,
+    checked.payload,
+  );
+  return {
+    questionId: row.id,
+    actionId: action.id,
+    kind: action.kind,
+    notice,
+  };
 }
 
 async function applyDismissAction(
@@ -1308,6 +1513,10 @@ export async function answerNeedsYouQuestion(
 
       if (action.kind === "dismiss") {
         return applyDismissAction(tx, actor, row, action);
+      }
+
+      if (action.kind === "confirm_vendor_sender") {
+        return answerConfirmVendorSenderAction(tx, actor, row, action);
       }
 
       if (
@@ -1442,9 +1651,6 @@ export async function answerNeedsYouQuestion(
           break;
         case "upload_evidence":
           notice = await applyUploadEvidenceAction(tx, actor, row);
-          break;
-        case "confirm_vendor_sender":
-          notice = await applyConfirmVendorSenderAction(tx, actor, row, action);
           break;
         default: {
           const unreachable: never = action.kind;

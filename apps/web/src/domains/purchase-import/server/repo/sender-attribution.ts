@@ -1,5 +1,10 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type VendorId,
+  type VendorShortcode,
+} from "@cubby/schemas/identifiers";
 import type { SenderAttribution } from "@cubby/schemas/mail-coverage";
 import type { setVendorSenderInput } from "@cubby/schemas/vendor";
 import {
@@ -184,14 +189,27 @@ async function learnFromProof(
 
 type SenderAttributionAuditEntry = {
   vendorId: VendorId;
-  vendorShortcode: string;
+  vendorShortcode: VendorShortcode;
   auditEntryKey: string;
 };
 
 export type SenderAttributionReceipt = {
+  operationId: string;
   sender: string;
+  affectedVendorIds: VendorId[];
+  fromVendorId: VendorId | null;
+  toVendorId: VendorId | null;
   entries: SenderAttributionAuditEntry[];
 };
+
+const senderAttributionMetaSchema = z.strictObject({
+  kind: z.literal("sender_attribution"),
+  operationId: z.uuid(),
+  senderAddress: vendorEmailSender,
+  affectedVendorIds: z.array(z.uuid()).min(1),
+  fromVendorId: z.uuid().nullable(),
+  toVendorId: z.uuid().nullable(),
+});
 
 const senderAttributionChangeSchema = z.object({
   orderEmailSenders: z.object({
@@ -202,6 +220,10 @@ const senderAttributionChangeSchema = z.object({
     from: vendorEmailSenderPolicies,
     to: vendorEmailSenderPolicies,
   }),
+  senderAttribution: z.object({
+    from: z.null(),
+    to: senderAttributionMetaSchema,
+  }),
 });
 
 function canonicalPolicyEntries(
@@ -210,6 +232,54 @@ function canonicalPolicyEntries(
   return JSON.stringify(
     Object.entries(policies).sort(([a], [b]) => a.localeCompare(b)),
   );
+}
+
+function policiesWithoutSender(
+  policies: Record<string, "learned" | "confirmed" | "excluded">,
+  normalizedSender: string,
+): Record<string, "learned" | "confirmed" | "excluded"> {
+  const rest: Record<string, "learned" | "confirmed" | "excluded"> = {};
+  for (const [key, value] of Object.entries(policies)) {
+    if (senderAddress(key) !== normalizedSender) rest[key] = value;
+  }
+  return rest;
+}
+
+function matchesExactSenderDelta(input: {
+  sender: string;
+  isTarget: boolean;
+  sendersFrom: readonly string[];
+  sendersTo: readonly string[];
+  policiesFrom: Record<string, "learned" | "confirmed" | "excluded">;
+  policiesTo: Record<string, "learned" | "confirmed" | "excluded">;
+}): boolean {
+  const fromOthers = input.sendersFrom.filter(
+    (address) => senderAddress(address) !== input.sender,
+  );
+  const toOthers = input.sendersTo.filter(
+    (address) => senderAddress(address) !== input.sender,
+  );
+  if (JSON.stringify(fromOthers) !== JSON.stringify(toOthers)) return false;
+  if (
+    canonicalPolicyEntries(
+      policiesWithoutSender(input.policiesFrom, input.sender),
+    ) !==
+    canonicalPolicyEntries(
+      policiesWithoutSender(input.policiesTo, input.sender),
+    )
+  ) {
+    return false;
+  }
+  const hasInFrom = input.sendersFrom.some(
+    (address) => senderAddress(address) === input.sender,
+  );
+  const hasInTo = input.sendersTo.some(
+    (address) => senderAddress(address) === input.sender,
+  );
+  if (input.isTarget) {
+    return hasInTo && input.policiesTo[input.sender] === "confirmed";
+  }
+  return hasInFrom && !hasInTo && input.policiesTo[input.sender] === "excluded";
 }
 
 function staleSenderAttributionUndo(
@@ -260,11 +330,29 @@ export async function setSenderAttribution(
     ? rows.find((row) => row.shortcode === input.vendorId)
     : null;
   if (input.vendorId && !target) throw new Error("Vendor not found.");
-  const entries: SenderAttributionAuditEntry[] = [];
-  for (const row of rows.filter(
+  const affectedRows = rows.filter(
     (row) =>
       row.id === target?.id || owners.some((owner) => owner.id === row.id),
-  )) {
+  );
+  const operationId = crypto.randomUUID();
+  const affectedVendorIds = affectedRows
+    .map((row) => row.id)
+    .sort((a, b) => a.localeCompare(b));
+  const fromVendorIds = owners
+    .map((owner) => owner.id)
+    .sort((a, b) => a.localeCompare(b));
+  const fromVendorId = fromVendorIds.length === 1 ? fromVendorIds[0]! : null;
+  const toVendorId = target?.id ?? null;
+  const senderAttributionMeta = {
+    kind: "sender_attribution" as const,
+    operationId,
+    senderAddress: input.sender,
+    affectedVendorIds,
+    fromVendorId,
+    toVendorId,
+  };
+  const entries: SenderAttributionAuditEntry[] = [];
+  for (const row of affectedRows) {
     const previousPolicies = vendorEmailSenderPolicies.parse(
       row.orderEmailSenderPolicies,
     );
@@ -298,80 +386,150 @@ export async function setSenderAttribution(
           from: previousPolicies,
           to: nextPolicies,
         },
+        senderAttribution: {
+          from: null,
+          to: senderAttributionMeta,
+        },
       },
     });
     if (auditEntryKey) {
       entries.push({
         vendorId: row.id,
-        vendorShortcode: row.shortcode,
+        vendorShortcode: parseShortcodeFor("vendor", row.shortcode),
         auditEntryKey,
       });
     }
   }
   await recordChange(db, { kind: "source", categories: ["vendor", "email"] });
-  return { sender: input.sender, entries };
+  return {
+    operationId,
+    sender: input.sender,
+    affectedVendorIds,
+    fromVendorId,
+    toVendorId,
+    entries,
+  };
 }
 
+export type UndoSenderAttributionInput =
+  | {
+      sender: string;
+      auditEntryKeys: readonly string[];
+      operationId?: string;
+    }
+  | {
+      operationId: string;
+      sender?: string;
+      auditEntryKeys?: readonly string[];
+    };
+
+export type UndoSenderAttributionResult = {
+  operationId: string;
+  sender: string;
+  restoredVendorIds: VendorId[];
+  restoredVendorShortcodes: VendorShortcode[];
+  replayed: boolean;
+};
+
 /**
- * Dependency-checked undo for `setSenderAttribution`. Acquires locks in the
- * same order (address lock, then affected + currently owning Vendors sorted by
- * `Vendor.id`) and restores both `orderEmailSenders` and
- * `orderEmailSenderPolicies` only if no subsequent edit changed them.
+ * Dependency-checked undo for `setSenderAttribution`. Requires the complete
+ * set of audit entries belonging to one `operationId` and exact `senderAddress`
+ * delta match, acquires locks in the established order (address lock, then
+ * affected + currently owning Vendors sorted by `Vendor.id`), and restores
+ * both `orderEmailSenders` and `orderEmailSenderPolicies` atomically only if
+ * no subsequent edit changed any affected Vendor.
  */
 export async function undoSenderAttribution(
   db: Db,
-  input: {
-    sender: string;
-    auditEntryKeys: readonly string[];
-  },
+  input: UndoSenderAttributionInput,
   actor: ActorContext,
-): Promise<{
-  sender: string;
-  restoredVendorIds: VendorId[];
-  replayed: boolean;
-}> {
-  const normalizedSender = vendorEmailSender.parse(input.sender);
-  const requestedKeys = [...new Set(input.auditEntryKeys)];
-  if (requestedKeys.length === 0) {
+): Promise<UndoSenderAttributionResult> {
+  const client = unwrapDb(db);
+  const requestedOperationId = input.operationId
+    ? (() => {
+        const parsed = z.uuid().safeParse(input.operationId);
+        if (!parsed.success) throw staleSenderAttributionUndo();
+        return parsed.data;
+      })()
+    : null;
+  const requestedSender =
+    input.sender !== undefined ? vendorEmailSender.parse(input.sender) : null;
+  const requestedKeys = input.auditEntryKeys
+    ? [...new Set(input.auditEntryKeys)]
+    : null;
+
+  if (requestedKeys !== null && requestedKeys.length === 0) {
     throw staleSenderAttributionUndo(
       "No sender attribution audit entries were provided to undo.",
     );
   }
-  const decodedIds: string[] = [];
-  for (const key of requestedKeys) {
-    try {
-      decodedIds.push(z.uuid().parse(decodeAuditCursor(key).id));
-    } catch {
+  if (!requestedOperationId && !requestedKeys) {
+    throw staleSenderAttributionUndo(
+      "No sender attribution audit entries were provided to undo.",
+    );
+  }
+
+  let auditRows: Array<{
+    id: string;
+    createdAt: Date;
+    entityId: string;
+    changes: unknown;
+  }>;
+  if (requestedKeys) {
+    const decodedIds: string[] = [];
+    for (const key of requestedKeys) {
+      try {
+        decodedIds.push(z.uuid().parse(decodeAuditCursor(key).id));
+      } catch {
+        throw staleSenderAttributionUndo();
+      }
+    }
+    auditRows = await client
+      .select({
+        id: auditLog.id,
+        createdAt: auditLog.createdAt,
+        entityId: auditLog.entityId,
+        changes: auditLog.changes,
+      })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "vendor"),
+          eq(auditLog.action, "update"),
+          inArray(auditLog.id, decodedIds),
+        ),
+      );
+    const rowByKey = new Map(
+      auditRows.map((row) => [encodeAuditCursor(row), row]),
+    );
+    if (rowByKey.size !== requestedKeys.length) {
+      throw staleSenderAttributionUndo();
+    }
+    auditRows = requestedKeys.map((key) => rowByKey.get(key)!);
+  } else {
+    auditRows = await client
+      .select({
+        id: auditLog.id,
+        createdAt: auditLog.createdAt,
+        entityId: auditLog.entityId,
+        changes: auditLog.changes,
+      })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "vendor"),
+          eq(auditLog.action, "update"),
+          sql`${auditLog.changes}->'senderAttribution'->'to'->>'kind' = 'sender_attribution'`,
+          sql`${auditLog.changes}->'senderAttribution'->'to'->>'operationId' = ${requestedOperationId}`,
+        ),
+      );
+    if (auditRows.length === 0) {
       throw staleSenderAttributionUndo();
     }
   }
 
-  const client = unwrapDb(db);
-  await lockSenderAttributionAddress(db, normalizedSender);
-
-  const auditRows = await client
-    .select({
-      id: auditLog.id,
-      createdAt: auditLog.createdAt,
-      entityId: auditLog.entityId,
-      changes: auditLog.changes,
-    })
-    .from(auditLog)
-    .where(
-      and(
-        eq(auditLog.entityKind, "vendor"),
-        eq(auditLog.action, "update"),
-        inArray(auditLog.id, decodedIds),
-      ),
-    );
-  const rowByKey = new Map(
-    auditRows.map((row) => [encodeAuditCursor(row), row]),
-  );
-  if (rowByKey.size !== requestedKeys.length) {
-    throw staleSenderAttributionUndo();
-  }
-
   const parsedEntries: Array<{
+    id: string;
     key: string;
     vendorId: VendorId;
     sendersFrom: string[];
@@ -380,30 +538,59 @@ export async function undoSenderAttribution(
     policiesTo: Record<string, "learned" | "confirmed" | "excluded">;
   }> = [];
   const seenVendorIds = new Set<string>();
-  for (const key of requestedKeys) {
-    const entry = rowByKey.get(key);
-    if (!entry) throw staleSenderAttributionUndo();
-    const parsed = senderAttributionChangeSchema.safeParse(entry.changes);
+  let groupMeta: z.infer<typeof senderAttributionMetaSchema> | null = null;
+  let expectedVendorIdsKey: string | null = null;
+
+  for (const row of auditRows) {
+    const parsed = senderAttributionChangeSchema.safeParse(row.changes);
     if (!parsed.success) throw staleSenderAttributionUndo();
-    if (seenVendorIds.has(entry.entityId)) throw staleSenderAttributionUndo();
-    const touchesSender =
-      parsed.data.orderEmailSenders.from.some(
-        (address) => senderAddress(address) === normalizedSender,
-      ) ||
-      parsed.data.orderEmailSenders.to.some(
-        (address) => senderAddress(address) === normalizedSender,
-      ) ||
-      Object.keys(parsed.data.orderEmailSenderPolicies.from).some(
-        (address) => senderAddress(address) === normalizedSender,
-      ) ||
-      Object.keys(parsed.data.orderEmailSenderPolicies.to).some(
-        (address) => senderAddress(address) === normalizedSender,
-      );
-    if (!touchesSender) throw staleSenderAttributionUndo();
-    seenVendorIds.add(entry.entityId);
+    const meta = parsed.data.senderAttribution.to;
+    if (requestedOperationId && meta.operationId !== requestedOperationId) {
+      throw staleSenderAttributionUndo();
+    }
+    if (requestedSender && meta.senderAddress !== requestedSender) {
+      throw staleSenderAttributionUndo();
+    }
+    const sortedAffected = [...new Set(meta.affectedVendorIds)].sort((a, b) =>
+      a.localeCompare(b),
+    );
+    const affectedKey = JSON.stringify(sortedAffected);
+    if (!groupMeta) {
+      groupMeta = meta;
+      expectedVendorIdsKey = affectedKey;
+    } else if (
+      meta.operationId !== groupMeta.operationId ||
+      meta.senderAddress !== groupMeta.senderAddress ||
+      meta.fromVendorId !== groupMeta.fromVendorId ||
+      meta.toVendorId !== groupMeta.toVendorId ||
+      affectedKey !== expectedVendorIdsKey
+    ) {
+      throw staleSenderAttributionUndo();
+    }
+    if (
+      seenVendorIds.has(row.entityId) ||
+      !sortedAffected.includes(row.entityId)
+    ) {
+      throw staleSenderAttributionUndo();
+    }
+    const isTarget = row.entityId === meta.toVendorId;
+    if (
+      !matchesExactSenderDelta({
+        sender: meta.senderAddress,
+        isTarget,
+        sendersFrom: parsed.data.orderEmailSenders.from,
+        sendersTo: parsed.data.orderEmailSenders.to,
+        policiesFrom: parsed.data.orderEmailSenderPolicies.from,
+        policiesTo: parsed.data.orderEmailSenderPolicies.to,
+      })
+    ) {
+      throw staleSenderAttributionUndo();
+    }
+    seenVendorIds.add(row.entityId);
     parsedEntries.push({
-      key,
-      vendorId: parseEntityId("vendor", entry.entityId),
+      id: row.id,
+      key: encodeAuditCursor(row),
+      vendorId: parseEntityId("vendor", row.entityId),
       sendersFrom: parsed.data.orderEmailSenders.from,
       sendersTo: parsed.data.orderEmailSenders.to,
       policiesFrom: parsed.data.orderEmailSenderPolicies.from,
@@ -411,12 +598,50 @@ export async function undoSenderAttribution(
     });
   }
 
-  const targetVendorIds = parsedEntries
-    .map((entry) => entry.vendorId)
+  if (!groupMeta) throw staleSenderAttributionUndo();
+
+  const expectedVendorIds = [...new Set(groupMeta.affectedVendorIds)]
+    .map((id) => parseEntityId("vendor", id))
     .sort((a, b) => a.localeCompare(b));
+  if (
+    seenVendorIds.size !== expectedVendorIds.length ||
+    expectedVendorIds.some((id) => !seenVendorIds.has(id))
+  ) {
+    throw staleSenderAttributionUndo(
+      "Incomplete sender attribution receipt: every affected Vendor must be undone together.",
+    );
+  }
+
+  const normalizedSender = groupMeta.senderAddress;
+  const operationId = groupMeta.operationId;
+  await lockSenderAttributionAddress(db, normalizedSender);
+
+  // Verify the provided receipt matches the exact complete set of audit rows for this operationId.
+  const allGroupAuditRows = await client
+    .select({ id: auditLog.id })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.entityKind, "vendor"),
+        eq(auditLog.action, "update"),
+        sql`${auditLog.changes}->'senderAttribution'->'to'->>'kind' = 'sender_attribution'`,
+        sql`${auditLog.changes}->'senderAttribution'->'to'->>'operationId' = ${operationId}`,
+      ),
+    );
+  const entryIdSet = new Set(parsedEntries.map((entry) => entry.id));
+  if (
+    allGroupAuditRows.length !== parsedEntries.length ||
+    allGroupAuditRows.some((row) => !entryIdSet.has(row.id))
+  ) {
+    throw staleSenderAttributionUndo(
+      "Incomplete sender attribution receipt: every affected Vendor must be undone together.",
+    );
+  }
+
+  const targetVendorIds = expectedVendorIds;
   const priorUndos = await client
     .select({
-      undoneKey: sql<string>`${auditLog.changes}->'undoSenderAttribution'->>'to'`,
+      entityId: auditLog.entityId,
     })
     .from(auditLog)
     .where(
@@ -424,18 +649,27 @@ export async function undoSenderAttribution(
         eq(auditLog.entityKind, "vendor"),
         eq(auditLog.action, "update"),
         inArray(auditLog.entityId, targetVendorIds),
-        sql`${auditLog.changes}->'undoSenderAttribution'->>'to' = ANY(${textArrayParam(requestedKeys)})`,
+        sql`${auditLog.changes}->'undoSenderAttribution'->>'to' = ${operationId}`,
       ),
     );
-  const undoneKeys = new Set(priorUndos.map((row) => row.undoneKey));
-  if (undoneKeys.size === requestedKeys.length) {
+  const undoneVendorIds = new Set(priorUndos.map((row) => row.entityId));
+  if (undoneVendorIds.size === targetVendorIds.length) {
+    const shortcodeRows = await client
+      .select({ id: vendor.id, shortcode: vendor.shortcode })
+      .from(vendor)
+      .where(inArray(vendor.id, targetVendorIds))
+      .orderBy(vendor.id);
     return {
+      operationId,
       sender: normalizedSender,
       restoredVendorIds: targetVendorIds,
+      restoredVendorShortcodes: shortcodeRows.map((row) =>
+        parseShortcodeFor("vendor", row.shortcode),
+      ),
       replayed: true,
     };
   }
-  if (undoneKeys.size > 0) {
+  if (undoneVendorIds.size > 0) {
     throw staleSenderAttributionUndo();
   }
 
@@ -518,15 +752,19 @@ export async function undoSenderAttribution(
           from: currentPolicies,
           to: entry.policiesFrom,
         },
-        undoSenderAttribution: { from: null, to: entry.key },
+        undoSenderAttribution: { from: null, to: operationId },
       },
     });
   }
 
   await recordChange(db, { kind: "source", categories: ["vendor", "email"] });
   return {
+    operationId,
     sender: normalizedSender,
     restoredVendorIds: entriesInLockOrder.map((entry) => entry.vendorId),
+    restoredVendorShortcodes: entriesInLockOrder.map((entry) =>
+      parseShortcodeFor("vendor", vendorById.get(entry.vendorId)!.shortcode),
+    ),
     replayed: false,
   };
 }
