@@ -104,16 +104,22 @@ const nameTagsSql = (doc: {
     ) tag`,
   );
 
-/** One position per word: how often a note repeats a word says little. */
+/**
+ * One position per word: how often a note repeats a word says little. Words the
+ * names already carry are deleted in one pass, since testing each note word
+ * against the name tags takes many seconds on the longest documents.
+ */
 const noteTagsSql = (doc: {
   kind: SQL;
   nameTags: SQL;
   subtitle: SQL;
   body: SQL;
   imageText: SQL;
-}) =>
-  taggedSql(
-    sql`${tagKindSql(doc.kind)} || 'n' || note_word.stem || ':1' || note_word.weight`,
+}) => {
+  const nameWord = sql`${tagKindSql(doc.kind)} || 's'`;
+  const noteWord = sql`${tagKindSql(doc.kind)} || 'n'`;
+  return sql`ts_delete(${taggedSql(
+    sql`${noteWord} || note_word.stem || ':1' || note_word.weight`,
     sql`FROM (
       SELECT ${englishStemSql(sql`left(split.word, ${TAG_WORD_CHARS})`)} AS stem, min(note.weight) AS weight
       FROM (VALUES (concat_ws(' ', ${doc.subtitle}, ${doc.body}), 'C'), (${doc.imageText}, 'D')) AS note(value, weight)
@@ -121,9 +127,13 @@ const noteTagsSql = (doc: {
       WHERE split.word <> ''
       GROUP BY 1
     ) note_word
-    WHERE note_word.stem IS NOT NULL
-      AND ${tagKindSql(doc.kind)} || 's' || note_word.stem <> ALL (tsvector_to_array(${doc.nameTags}))`,
-  );
+    WHERE note_word.stem IS NOT NULL`,
+  )}, ARRAY(
+    SELECT ${noteWord} || substr(name_tag.lexeme, length(${nameWord}) + 1)
+    FROM unnest(tsvector_to_array(${doc.nameTags})) AS name_tag(lexeme)
+    WHERE starts_with(name_tag.lexeme, ${nameWord})
+  ))`;
+};
 
 /**
  * `name_tags."nameTags"` and `note_tags."noteTags"` for the document row
