@@ -106,7 +106,7 @@ export const scheduledJobs = z.object({
   }),
   /** When the last mail-check job ran (ISO timestamp), or null if never observed. */
   lastMailCheck: z.iso.datetime().nullable(),
-  /** The next 07:00 or 19:00 Pacific mail-check slot. */
+  /** The next mail discovery slot. */
   nextTickAt: z.iso.datetime(),
   /** The latest household maintenance Run. */
   maintenance: z

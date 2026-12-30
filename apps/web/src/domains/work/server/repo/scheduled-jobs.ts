@@ -381,7 +381,6 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     (gate?.sweeps ?? []).map((sweep) => [sweep.pool, sweep]),
   );
   const quietEnd = quietHoursEnd(now);
-  const nextTickAt = nextMailCheck(now);
   const staggerMs = (job: ScheduledJobDescriptor) =>
     job.staggerMinutes * 60_000;
   const weekStart = householdWeekStart(day);
@@ -404,7 +403,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     if (job.cadence === "event_driven") return null;
     if (job.cadence === "every_two_hours")
       return nextTwoHourTick(now).toISOString();
-    if (job.cadence === "twice_daily") return nextTickAt.toISOString();
+    if (job.cadence === "twice_daily") return nextMailCheck(now).toISOString();
     if (!gate) return null;
     const pending = staggeredUntil(job);
     if (pending !== null) return new Date(pending).toISOString();
@@ -592,7 +591,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
       endsAt: quietEnd?.toISOString() ?? null,
     },
     lastMailCheck,
-    nextTickAt: nextTickAt.toISOString(),
+    nextTickAt: nextTwoHourTick(now).toISOString(),
     maintenance: latestRun
       ? {
           runId: parseShortcodeFor("run", latestRun.shortcode),

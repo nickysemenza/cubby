@@ -211,16 +211,6 @@ export const HOLD_REASON_LABELS: Record<CoachingHoldReason, string> = {
   manual_mode: "Manual targets active",
 };
 
-/** Why targets are held and what releases them, for a client with room for a sentence. */
-export const HOLD_REASON_DETAILS: Record<CoachingHoldReason, string> = {
-  insufficient_history: `Keeping your current estimate steady until at least ${COACHING_MIN_HISTORY_DAYS} days of intake and weigh-ins are logged.`,
-  sparse_intake: `Keeping your current estimate steady until at least ${COACHING_MIN_VALID_INTAKE_DAYS} complete or fasting days are logged in the last ${COACHING_COVERAGE_WINDOW_DAYS} days.`,
-  sparse_weight: `Keeping your current estimate steady until at least ${COACHING_MIN_WEIGH_INS} weigh-ins span the last ${COACHING_COVERAGE_WINDOW_DAYS} days.`,
-  excessive_partial_days: `More than ${COACHING_MAX_PARTIAL_OR_UNCERTAIN_DAYS} recent days are marked partial or uncertain. Classify them to resume automatic updates.`,
-  manual_mode:
-    "Manual mode is on, so daily targets stay fixed until you edit them.",
-};
-
 export const coachingConfidenceSchema = z.enum([
   "none",
   "low",

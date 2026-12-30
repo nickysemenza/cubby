@@ -92,7 +92,7 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
     key: "oauth-client-prune",
     label: "OAuth client cleanup",
     description:
-      "Deletes self-registered OAuth clients that never reached consent within a day.",
+      "Deletes self-registered OAuth clients that never reached consent.",
     cadence: "twice_daily",
     carrier: "pass",
     quietHoursGated: true,

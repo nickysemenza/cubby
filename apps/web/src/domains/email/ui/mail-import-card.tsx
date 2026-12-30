@@ -54,7 +54,7 @@ const CHECKS = scheduleWords(scheduledJobDescriptor("mailbox-discovery"));
 /** Days of searches the History crawl's pace adds up. */
 const SEARCH_PACE_DAYS = 7;
 /** Discovery reads the mailbox several times a day, so a day without a read is late. */
-const CHECK_LATE_AFTER_MS = 24 * 3_600_000;
+const CHECK_LATE_AFTER_HOURS = 24;
 /** A crawl left on with searches to run has stalled once two days pass without one. */
 const CRAWL_STALLED_AFTER_MS = 48 * 3_600_000;
 
@@ -199,11 +199,11 @@ function MailImportSettingsBody({
           : displayNow !== undefined &&
               mailbox.lastCheckedAt !== null &&
               displayNow - Date.parse(mailbox.lastCheckedAt) >
-                CHECK_LATE_AFTER_MS
+                CHECK_LATE_AFTER_HOURS * 3_600_000
             ? {
                 label: "Quiet",
                 stage: "waiting",
-                reason: "Mailbox not read for over a day",
+                reason: `Mailbox not read for over ${CHECK_LATE_AFTER_HOURS} h`,
               }
             : // History searches move the same timestamp, so it cannot prove new mail is healthy.
               { label: "On", stage: "waiting" };

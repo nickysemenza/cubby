@@ -267,10 +267,11 @@ enum CoachingFormat {
         }
     }
 
-    static func holdReasonLabel(_ reason: CoachingHoldReason?) -> String {
-        guard let reason else { return "Keeping your current estimate steady." }
-        return SharedConstants.coachingHoldReasonDetails[reason.rawValue]
-            ?? reason.rawValue.replacingOccurrences(of: "_", with: " ").capitalized
+    /// The server's own `hold_reason` step, which names the exact condition that releases the hold.
+    static func holdReasonLabel(_ reason: CoachingHoldReason?, serverDetail: String?) -> String {
+        serverDetail
+            ?? reason.flatMap { SharedConstants.coachingHoldReasonLabels[$0.rawValue] }
+            ?? "Keeping your current estimate steady."
     }
 
     static func holdBadgeLabel(_ reason: CoachingHoldReason?) -> String {

@@ -2075,7 +2075,10 @@ export function buildCheckInProposal(params: {
   );
   const windowFrom = shiftPlainDate(checkInDate, -7);
   const windowTo = shiftPlainDate(checkInDate, -1);
-  const window14From = shiftPlainDate(checkInDate, -14);
+  const window14From = shiftPlainDate(
+    checkInDate,
+    -COACHING_COVERAGE_WINDOW_DAYS,
+  );
 
   const latest = causalSeries[causalSeries.length - 1] ?? null;
   const window7 = causalSeries.filter((d) => d.date >= windowFrom);

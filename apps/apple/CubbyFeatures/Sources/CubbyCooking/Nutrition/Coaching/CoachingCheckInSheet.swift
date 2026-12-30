@@ -445,9 +445,14 @@ package struct CoachingCheckInSheet: View {
 
             if proposal.isHeld {
                 WellInset {
-                    Label(CoachingFormat.holdReasonLabel(proposal.holdReason), icon: .paused)
-                        .font(.caption)
-                        .foregroundStyle(CubbyTokens.warningInk)
+                    Label(
+                        CoachingFormat.holdReasonLabel(
+                            proposal.holdReason,
+                            serverDetail: proposal.explanationSteps.first { $0.key == "hold_reason" }?.detail),
+                        icon: .paused
+                    )
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.warningInk)
                 }
             }
 

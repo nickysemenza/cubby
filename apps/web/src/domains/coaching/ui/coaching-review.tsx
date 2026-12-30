@@ -152,7 +152,7 @@ export function UncertainDaysReview({
     }),
   );
 
-  const listFrom = shiftPlainDate(asOfDate, -13);
+  const listFrom = shiftPlainDate(asOfDate, 1 - COACHING_COVERAGE_WINDOW_DAYS);
   const recentDaysQuery = useQuery({
     ...coaching.listDayReviews.queryOptions({
       memberId,

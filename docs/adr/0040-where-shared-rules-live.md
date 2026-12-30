@@ -23,6 +23,9 @@ Swift keeps rules that mix in live device state. The Health sync story is one:
 iPhone merges its running session with the reported run, and the wording depends
 on the current time.
 
+Copy follows the same rule. Text that states a schedule, limit or time window
+formats the constant that sets it, and never retypes the value.
+
 A rule written twice on purpose needs a file in
 `packages/schemas/golden-vectors` that both sides test. This covers calendar
 layout, record state badges, the Health sync story and the plain TypeScript
