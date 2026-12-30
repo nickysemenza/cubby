@@ -1188,7 +1188,7 @@ function similarAnswer(
     detail: name,
     actions: [
       primary("link-match", "Link this page", () =>
-        savePage(info, kind, targets, kind === "recipe" ? "enrich" : undefined),
+        savePage(info, kind, targets, "enrich"),
       ),
       {
         id: "save-new",

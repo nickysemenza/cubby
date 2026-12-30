@@ -275,6 +275,7 @@ describe("Product capture pricing", () => {
       pageUrl: string,
       title: string,
       targetProductId?: string,
+      intent?: "enrich",
     ) =>
       endpoint.clip.POST({
         params: {},
@@ -292,11 +293,12 @@ describe("Product capture pricing", () => {
             title,
             compactText: title,
             ...(targetProductId ? { targetProductId } : {}),
+            ...(intent ? { intent } : {}),
           }),
         }),
       });
 
-    // 1. Half-cent price near UTC midnight: rounds to cents on household local date,
+    // 1. Whole-cent price near UTC midnight: records cents on household local date,
     //    leaves Product.price null, records seller and page link, and retry does not duplicate.
     vi.useFakeTimers({
       now: new Date("2026-07-23T02:30:00.000Z"),
@@ -305,7 +307,7 @@ describe("Product capture pricing", () => {
     const kettleUrl = `https://${SHOP_HOST}/products/synthetic-kettle`;
     extractedByUrl.set(kettleUrl, {
       title: "Synthetic Stovetop Kettle",
-      price: 19.995,
+      price: 19.99,
     });
     const createdRes = await clipProductPage(
       kettleUrl,
@@ -338,7 +340,7 @@ describe("Product capture pricing", () => {
     expect(kettlePrices[0]).toMatchObject({
       vendorId: shop.id,
       seenOn: "2026-07-22",
-      price: 2000n,
+      price: 1999n,
       amountValue: 1,
       amountUnit: "each",
       estimated: false,
@@ -367,10 +369,12 @@ describe("Product capture pricing", () => {
         .where(eq(price.productId, freeRow!.id)),
     ).toEqual([]);
 
-    // 3. Missing, sub-cent rounding to $0, or invalid negative price saves no Price.
+    // 3. Missing, fractional-cent, or invalid negative price saves no Price.
     for (const [slug, title, badPrice] of [
       ["unpriced", "Synthetic Unpriced Tray", null],
       ["subcent", "Synthetic Subcent Tray", 0.004],
+      ["subcent-up", "Synthetic Subcent Up Tray", 0.009],
+      ["halfcent", "Synthetic Halfcent Tray", 19.995],
       ["neg-tiny", "Synthetic Negative Tray", -0.001],
     ] as const) {
       const url = `https://${SHOP_HOST}/products/${slug}`;
@@ -403,9 +407,15 @@ describe("Product capture pricing", () => {
       asked: number,
       currency: string,
       targetProductId?: string,
+      intent: "enrich" | null = targetProductId ? "enrich" : null,
     ) => {
       extractedByUrl.set(trayUrl, { title: trayTitle, price: asked, currency });
-      const res = await clipProductPage(trayUrl, trayTitle, targetProductId);
+      const res = await clipProductPage(
+        trayUrl,
+        trayTitle,
+        targetProductId,
+        intent ?? undefined,
+      );
       expect(res.status).toBe(200);
       const body = (await res.json()) as BrowserClipOut;
       expect(body.stage).toBe("updated");
@@ -427,6 +437,8 @@ describe("Product capture pricing", () => {
     };
     const added = [{ price: 2400n, vendorId: shop.id, sourceUrl: trayUrl }];
     expect(await clipTray(24, "USD")).toEqual([]);
+    // Automatic targetProductId without enrich intent (clipDirectMedia) never records a price.
+    expect(await clipTray(24, "USD", tray!.shortcode, null)).toEqual([]);
     expect(await clipTray(30, "EUR", tray!.shortcode)).toEqual([]);
     // The same dollars for a three-pack, a different unit, or an estimate today
     // are different offers; dedupe distinguishes amount value, amount unit,
@@ -461,7 +473,12 @@ describe("Product capture pricing", () => {
       currency: "USD",
     });
     for (const url of [unknownA, unknownA, unknownB]) {
-      const res = await clipProductPage(url, trayTitle, tray!.shortcode);
+      const res = await clipProductPage(
+        url,
+        trayTitle,
+        tray!.shortcode,
+        "enrich",
+      );
       expect(res.status).toBe(200);
     }
     const unknownUrls = (

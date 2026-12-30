@@ -445,6 +445,12 @@ async function clipPayload(
     ...(bundle.tables.length ? { tables: bundle.tables } : {}),
     // Parsed with JSON.parse in the page, so every entry is plain JSON.
     ...(jsonLd.length ? { jsonLd } : {}),
+    // Only a clip that may save a Product has a price to settle.
+    ...(bundle.pagePrice &&
+    (destination === "product" ||
+      (destination === "auto" && !order && inspection.kind !== "recipe"))
+      ? { pagePrice: bundle.pagePrice }
+      : {}),
     ...(bundle.labelEvidenceComplete && jsonLd.length && !order
       ? { labelEvidenceComplete: true as const }
       : {}),

@@ -1,9 +1,11 @@
+import { scrub_json_ld } from "@cubby/recipebridge/capture";
 import {
   browserClipInput,
   type BrowserClipInput,
   type BrowserEvidenceDocument,
 } from "@cubby/schemas/browser-companion";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { pagePrice } from "@cubby/schemas/values/page-price";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
@@ -1758,6 +1760,7 @@ describe("round 2 containment", () => {
           pageUrl: "https://shop.example.test/products/shirt",
           title: "Synthetic Shirt",
           targetProductId: parseShortcodeFor("product", "PRD-SHRT"),
+          intent: "enrich",
           stagedMediaKeys: [parseShortcodeFor("image", "IMG-SHRT")],
           jsonLd: [
             {
@@ -2022,6 +2025,7 @@ describe("round 2 containment", () => {
             input({
               ...silentTotePage,
               targetProductId: parseShortcodeFor("product", "PRD-T2TE"),
+              intent: "enrich",
             }),
             p,
           ),
@@ -2054,7 +2058,7 @@ describe("round 2 containment", () => {
           recordProductPrice: record,
         });
         const out = await run(
-          input({ ...silentTotePage, targetProductId }),
+          input({ ...silentTotePage, targetProductId, intent: "enrich" }),
           pTargeted,
         );
         expect(record.mock.calls.map(([call]) => call.price)).toEqual([39]);
@@ -2068,7 +2072,10 @@ describe("round 2 containment", () => {
           }),
           recordProductPrice: record,
         });
-        await run(input({ ...silentTotePage, targetProductId }), pOther);
+        await run(
+          input({ ...silentTotePage, targetProductId, intent: "enrich" }),
+          pOther,
+        );
         expect(record.mock.calls.map(([call]) => call.price)).toEqual([null]);
 
         // Differing offers never call the reader even on an explicit targetProductId.
@@ -2083,6 +2090,7 @@ describe("round 2 containment", () => {
             pageUrl: "https://shop.example.test/products/shirt",
             title: "Synthetic Shirt",
             targetProductId: parseShortcodeFor("product", "PRD-SHRT"),
+            intent: "enrich",
             jsonLd: [
               {
                 "@type": "Product",
@@ -2099,6 +2107,566 @@ describe("round 2 containment", () => {
         );
         expect(record.mock.calls.map(([call]) => call.price)).toEqual([null]);
         expect(pDiffTarget.extractProduct).not.toHaveBeenCalled();
+
+        // Right-clicking a photo picks the matched Product, not its price.
+        record.mockClear();
+        await run(input({ ...silentTotePage, targetProductId }), pTargeted);
+        expect(record).not.toHaveBeenCalled();
+      });
+
+      describe("from the raw page to the saved price", () => {
+        const PAGE = "https://shop.example.test/products/shirt";
+        const offer = (price: string, patch: object = {}) => ({
+          "@type": "Offer",
+          price,
+          priceCurrency: "USD",
+          ...patch,
+        });
+        const shirt = (offers: unknown, patch: object = {}) => ({
+          "@type": "Product",
+          name: "Synthetic Shirt",
+          offers,
+          ...patch,
+        });
+        /** Judges and scrubs the page's scripts as Capture does, then clips. */
+        const savedPrice = async (
+          scripts: readonly string[],
+          {
+            pageUrl = PAGE,
+            reader = {},
+          }: { pageUrl?: string; reader?: Parameters<typeof readerOf>[0] } = {},
+        ) => {
+          const documents = scripts.flatMap((script): unknown[] => {
+            try {
+              return [JSON.parse(script)];
+            } catch {
+              return [];
+            }
+          });
+          const p = ports({ extractProduct: readerOf(reader) });
+          const jsonLd = scrub_json_ld(documents.slice(0, 10), pageUrl);
+          await run(
+            browserClipInput.parse({
+              destination: "product",
+              pageUrl,
+              title: "Synthetic Shirt",
+              compactText: "Synthetic Shirt $39",
+              jsonLd,
+              pagePrice: pagePrice(pageUrl, scripts, jsonLd),
+            }),
+            p,
+          );
+          expect(p.createProduct).toHaveBeenCalledOnce();
+          return vi.mocked<ClipPorts["createProduct"]>(p.createProduct).mock
+            .calls[0]![0].price;
+        };
+        const raw = (...documents: unknown[]) =>
+          documents.map((document) => JSON.stringify(document));
+        const plain = shirt(offer("19.00"));
+
+        it.each<[string, string[], number | null, string?]>([
+          [
+            "an address that selects a variant the store has not rendered",
+            raw(
+              shirt(
+                [
+                  offer("19.00", { sku: "S", url: `${PAGE}?variant=111` }),
+                  offer("39.00", { sku: "L", url: `${PAGE}?variant=222` }),
+                ],
+                { sku: "S" },
+              ),
+            ),
+            null,
+            `${PAGE}?variant=222`,
+          ],
+          [
+            "the Product's SKU at an address that selects nothing",
+            raw(
+              shirt(
+                [
+                  offer("39.00", { sku: "S", url: `${PAGE}?variant=111` }),
+                  offer("42.00", { sku: "L", url: `${PAGE}?variant=222` }),
+                ],
+                { sku: "S" },
+              ),
+            ),
+            39,
+          ],
+          [
+            "an offer for another ASIN",
+            raw(shirt(offer("39.00", { url: "/dp/B000000002" }))),
+            null,
+            "https://shop.example.test/dp/B000000001",
+          ],
+          [
+            "the product listed again at another price",
+            raw(shirt(offer("19.00"), { sku: "A" }), {
+              "@type": "ItemList",
+              itemListElement: [
+                {
+                  "@type": "ListItem",
+                  item: shirt(offer("39.00"), { sku: "A" }),
+                },
+              ],
+            }),
+            null,
+          ],
+          [
+            "an untyped node repeating the offer's @id",
+            raw({
+              "@graph": [
+                shirt(offer("19.00", { "@id": "#offer", url: PAGE })),
+                { "@id": "#offer", price: "39.00", priceCurrency: "USD" },
+              ],
+            }),
+            null,
+          ],
+          [
+            "two kinds of specification",
+            raw(
+              shirt({
+                "@type": "Offer",
+                priceSpecification: [
+                  offer("19.00", { "@type": "PriceSpecification" }),
+                  offer("39.00", { "@type": "CompoundPriceSpecification" }),
+                ],
+              }),
+            ),
+            null,
+          ],
+          [
+            "no currency",
+            raw(shirt(offer("19.00", { priceCurrency: undefined }))),
+            null,
+          ],
+          ["CAD", raw(shirt(offer("19.00", { priceCurrency: "CAD" }))), null],
+          ["fractional cents", raw(shirt(offer("19.995"))), null],
+          [
+            "an expired price",
+            raw(shirt(offer("19.00", { priceValidUntil: "2020-01-01" }))),
+            null,
+          ],
+          ["a broken script beside a good one", [...raw(plain), "{"], null],
+          ["too many offers", raw(shirt(Array(201).fill(offer("19")))), null],
+          ["too many scripts", raw(...Array(11).fill(plain)), null],
+          ["one plain offer", raw(plain), 19],
+          [
+            "several offers at one price",
+            raw(shirt([offer("19.00"), offer("19")])),
+            19,
+          ],
+          [
+            "a range of one price",
+            raw(
+              shirt({
+                "@type": "AggregateOffer",
+                lowPrice: "19.00",
+                highPrice: "19.00",
+                priceCurrency: "USD",
+              }),
+            ),
+            19,
+          ],
+        ])("settles %s", async (_label, scripts, expected, pageUrl) => {
+          expect(await savedPrice(scripts, pageUrl ? { pageUrl } : {})).toBe(
+            expected,
+          );
+        });
+
+        // Pages that once saved a price of something other than the Product.
+        const at = (query: string, patch: object = {}) => ({
+          url: PAGE + query,
+          ...patch,
+        });
+        const listed = (item: unknown) => ({
+          "@type": "ItemList",
+          itemListElement: [{ "@type": "ListItem", item }],
+        });
+        const hat = { name: "Synthetic Hat" };
+        const small = { sku: "S", size: "Small" };
+        const pair = [
+          offer("19", { sku: "S", ...at("?variant=111") }),
+          offer("39", { sku: "L", ...at("?variant=222") }),
+        ];
+        const group = (a: object, b: object) => ({
+          "@type": "ProductGroup",
+          name: "Synthetic Shirt",
+          hasVariant: [
+            shirt(offer("19", at("?variant=111")), { ...a, size: "Small" }),
+            shirt(offer("39", at("?variant=222")), { ...b, size: "Large" }),
+          ],
+        });
+        const spec = (price: string, patch: object = {}) =>
+          offer(price, {
+            "@type": "UnitPriceSpecification",
+            "@id": "#spec",
+            ...patch,
+          });
+        it.each<[string, unknown[], string, number | null]>([
+          // Whose price it is.
+          ["selected", [shirt(pair, small)], "?variant=222", null],
+          [
+            "selected, rendered",
+            [shirt(pair, { sku: "L" })],
+            "?variant=222",
+            39,
+          ],
+          [
+            "SPA lone",
+            [shirt(offer("19", { sku: "111", ...at("") }), { sku: "111" })],
+            "?variant=222",
+            null,
+          ],
+          [
+            "explicit sku",
+            [shirt(offer("19", { sku: "RED", ...at("") }), { sku: "RED" })],
+            "?sku=BLUE",
+            null,
+          ],
+          ["itemlist only", [listed(shirt(offer("7"), hat))], "", null],
+          [
+            "related child",
+            [shirt(undefined, { isRelatedTo: shirt(offer("7"), hat) })],
+            "",
+            null,
+          ],
+          [
+            "group variants",
+            [group(small, { sku: "L" })],
+            "?variant=222",
+            null,
+          ],
+          ["group variants, bare", [group(small, { sku: "L" })], "", 19],
+          ["group repeated name", [group({}, {})], "?variant=222", null],
+          [
+            "bundle",
+            [
+              shirt(undefined, {
+                hasVariant: [shirt(offer("12"), { name: "Sample" })],
+              }),
+            ],
+            "",
+            null,
+          ],
+          ["service", [{ "@type": "Service", offers: offer("4") }], "", null],
+          [
+            "multi item",
+            [
+              shirt(
+                offer("19", {
+                  itemOffered: { "@type": "Product", ...hat, sku: "HAT" },
+                }),
+                { sku: "S" },
+              ),
+            ],
+            "",
+            null,
+          ],
+          [
+            "itemlist split",
+            [
+              listed(shirt(offer("7", at("")), hat)),
+              shirt(offer("39", { url: "/products/hat" })),
+            ],
+            "",
+            null,
+          ],
+          [
+            "itemlist duplicate",
+            [
+              shirt(offer("19", { sku: "S" }), small),
+              listed(shirt(offer("39", { sku: "L", url: "/other" }), small)),
+            ],
+            "",
+            null,
+          ],
+          // References.
+          [
+            "graph",
+            [
+              {
+                "@graph": [
+                  shirt({ "@id": "#shirt" }),
+                  offer("7", {
+                    "@id": "#hat",
+                    itemOffered: { "@type": "Product", ...hat },
+                  }),
+                ],
+              },
+            ],
+            "",
+            null,
+          ],
+          [
+            "graph split",
+            [
+              {
+                "@graph": [
+                  shirt({ "@id": "#offer" }, { "@id": "#product" }),
+                  offer("19", { "@id": `${PAGE}#offer`, ...at("") }),
+                ],
+              },
+            ],
+            "",
+            19,
+          ],
+          ...[
+            { "@id": "#offer", validForMemberTier: { name: "Plus" } },
+            { "@id": "#offer", eligibleQuantity: { minValue: 5 } },
+            { "@id": "#offer", price: 39, priceCurrency: "USD" },
+            offer("39", { "@id": `${PAGE}#offer`, url: "/sale" }),
+          ].map((twin): [string, unknown[], string, null] => [
+            `duplicate @id: ${Object.keys(twin)[1]}`,
+            [{ "@graph": [shirt(offer("19", { "@id": "#offer" })), twin] }],
+            "",
+            null,
+          ]),
+          [
+            "ref member",
+            [
+              shirt(offer("19", { priceSpecification: { "@id": "#spec" } })),
+              { "@id": "#spec", validForMemberTier: { "@id": "#plus" } },
+            ],
+            "",
+            null,
+          ],
+          // Specifications stay inside their offer.
+          [
+            "bare nested",
+            [
+              shirt(
+                [
+                  offer("19", { sku: "S", priceSpecification: spec("29") }),
+                  offer("39", { sku: "L" }),
+                ],
+                small,
+              ),
+            ],
+            "",
+            null,
+          ],
+          [
+            "bare specification",
+            [shirt(offer("19", { priceSpecification: spec("39") }), small)],
+            "",
+            null,
+          ],
+          // Choosing among several.
+          ...[
+            { "@id": "#large" },
+            {},
+            { "@id": "#retail", ...at("") },
+            { sku: "S" },
+            { gtin: "0012345678905" },
+          ].map((other): [string, unknown[], string, null] => [
+            `another offer known only by ${JSON.stringify(other)}`,
+            [shirt([offer("19", { sku: "S" }), offer("39", other)], small)],
+            "",
+            null,
+          ]),
+          [
+            "the Product's own offer, though out of stock",
+            [
+              shirt(
+                [
+                  offer("19", { sku: "S", availability: "OutOfStock" }),
+                  offer("39", { sku: "L", availability: "InStock" }),
+                ],
+                small,
+              ),
+            ],
+            "",
+            19,
+          ],
+          [
+            "a path that spells another offer's SKU",
+            [
+              shirt(
+                [offer("19", { sku: "ABC" }), offer("39", { sku: "SHIRT" })],
+                {
+                  sku: "ABC",
+                },
+              ),
+            ],
+            "",
+            19,
+          ],
+          ["an unknown parameter", [shirt(pair, small)], "?ref=L", 19],
+          // The address against the markup.
+          [
+            "repeated params",
+            [shirt(pair, small)],
+            "?variant=111&variant=222",
+            null,
+          ],
+          ["a plan", [shirt(pair, small)], "?variant=111&selling_plan=9", null],
+          ["stale size", [shirt(offer("19"), small)], "?size=Large", null],
+          ["page hash", [shirt(offer("19", at("#red")))], "#blue", null],
+          ["variant path", [shirt(offer("19", at("")))], "/blue/large", null],
+          ["path", [shirt(offer("9", at("/sample")))], "", null],
+          [
+            "another host",
+            [shirt(offer("9", { url: PAGE.replace("shop", "other") }))],
+            "",
+            null,
+          ],
+          [
+            "another page's Product",
+            [shirt(offer("19", at("")), { ...hat, url: "/products/hat" })],
+            "",
+            null,
+          ],
+          [
+            "address conflict",
+            [
+              shirt(
+                offer("19", {
+                  "@id": "/products/shirt?variant=111#offer",
+                  ...at(""),
+                }),
+              ),
+            ],
+            "?variant=222",
+            null,
+          ],
+          [
+            "subscription",
+            [shirt(offer("15", { name: "Monthly", ...at("?selling_plan=1") }))],
+            "",
+            null,
+          ],
+          [
+            "a unit's name",
+            [shirt(offer("2", { name: "Per pound" }))],
+            "",
+            null,
+          ],
+          [
+            "an untyped offer",
+            [shirt({ price: 19, priceCurrency: "USD", description: "Cotton" })],
+            "",
+            19,
+          ],
+          [
+            "a fragment @id at another variant's address",
+            [shirt(offer("19", { sku: "S" }), { ...small, "@id": "#product" })],
+            "?sku=L",
+            null,
+          ],
+          ["numbered options", [shirt(offer("19"))], "#93=49&144=168", null],
+          [
+            "an offer that repeats a title",
+            [
+              shirt(offer("19", { name: "Monthly Planner" }), {
+                name: "Monthly Planner",
+              }),
+            ],
+            "",
+            19,
+          ],
+          // Silent markup for one variant, at the address of another.
+          ["none SKU reader", [shirt(undefined, small)], "?sku=L", null],
+        ])(
+          "saves only the Product's own price: %s",
+          async (_label, documents, query, expected) => {
+            expect(
+              await savedPrice(raw(...documents), { pageUrl: PAGE + query }),
+            ).toBe(expected);
+          },
+        );
+
+        it("refuses a lone price for another ASIN", async () => {
+          const pageUrl = "https://market.example.test/dp/B000000002";
+          const priced = raw(
+            shirt(offer("19", { sku: "S" }), { asin: "B000000001" }),
+          );
+          expect(await savedPrice(priced, { pageUrl })).toBeNull();
+        });
+
+        it("trusts no reader over a price left in silent-judged markup", async () => {
+          const p = ports({ extractProduct: readerOf({}) });
+          await run(
+            browserClipInput.parse({
+              destination: "product",
+              pageUrl: PAGE,
+              title: "Synthetic Shirt",
+              jsonLd: [plain],
+              pagePrice: { kind: "none" },
+            }),
+            p,
+          );
+          expect(p.createProduct).toHaveBeenCalledWith(
+            expect.objectContaining({ price: null }),
+          );
+        });
+
+        it.each<[string, Parameters<typeof readerOf>[0], number | null]>([
+          ["the same product", { variant: "Small" }, 39],
+          [
+            "the title without its brand",
+            { title: "Acme Synthetic Shirt" },
+            39,
+          ],
+          ["another variant", { variant: "Large" }, null],
+          ["another brand", { brand: "Globex" }, null],
+          ["another product", { title: "Synthetic Hat" }, null],
+          [
+            "another SKU",
+            { identifiers: [{ kind: "sku", value: "SHIRT-L" }] },
+            null,
+          ],
+          ["no currency", { currency: null }, null],
+          ["fractional cents", { price: 38.995 }, null],
+        ])(
+          "takes the reader's price only for the product in silent markup: %s",
+          async (_label, reader, expected) => {
+            const silent = shirt(undefined, {
+              brand: "Acme",
+              size: "Small",
+              sku: "SHIRT-S",
+            });
+            expect(
+              await savedPrice(raw(silent), {
+                reader: { brand: "Acme", ...reader },
+              }),
+            ).toBe(expected);
+          },
+        );
+
+        it("takes no reader price when silent markup names several products", async () => {
+          expect(
+            await savedPrice(
+              raw(
+                shirt(undefined),
+                shirt(undefined, { name: "Synthetic Hat" }),
+              ),
+            ),
+          ).toBeNull();
+        });
+
+        it("leaves an older extension's priced page blank and refuses a loose verdict", async () => {
+          const page = {
+            destination: "product",
+            pageUrl: PAGE,
+            title: "Synthetic Shirt",
+            jsonLd: [plain],
+          };
+          const p = ports({ extractProduct: readerOf({}) });
+          await run(browserClipInput.parse(page), p);
+          expect(p.createProduct).toHaveBeenCalledWith(
+            expect.objectContaining({ price: null }),
+          );
+          for (const loose of [
+            { kind: "one" },
+            { kind: "one", usd: 0 },
+            { kind: "one", usd: 19.995 },
+            { kind: "one", usd: "19" },
+            { kind: "unclear", reason: "variant=222" },
+          ])
+            expect(
+              browserClipInput.safeParse({ ...page, pagePrice: loose }).success,
+            ).toBe(false);
+        });
       });
     });
 
