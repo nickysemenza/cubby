@@ -95,6 +95,7 @@ import {
   waitingTab,
 } from "./member-wait.ts";
 import { PageRead, READ_STOPPED } from "./page-overlay.ts";
+import { tuckTabInCubbyGroup } from "./tab-presence.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
   activeGrantId,
@@ -262,43 +263,6 @@ export function waitForLoad(
           finish(tab);
       })
       .catch(() => finish(null));
-  });
-}
-
-/**
- * Tucks a background capture tab into a single collapsed green "Cubby" tab
- * group in its window so background fetches never clutter the tab strip.
- */
-async function tuckTabInCubbyGroup(
-  tabId: number,
-  mayGroup?: (tabId: number) => boolean,
-) {
-  await navigator.locks.request("cubby-tab-group", async () => {
-    if (
-      typeof chrome.tabs.group !== "function" ||
-      typeof chrome.tabGroups?.query !== "function" ||
-      typeof chrome.tabGroups?.update !== "function"
-    )
-      return;
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      const existing = await chrome.tabGroups.query({
-        title: "Cubby",
-        ...(tab.windowId !== undefined ? { windowId: tab.windowId } : {}),
-      });
-      if (tab.active || (mayGroup && !mayGroup(tabId))) return;
-      const groupId = existing[0]?.id;
-      const assignedId = await chrome.tabs.group(
-        groupId !== undefined ? { tabIds: tabId, groupId } : { tabIds: tabId },
-      );
-      await chrome.tabGroups.update(assignedId, {
-        title: "Cubby",
-        color: "green",
-        collapsed: true,
-      });
-    } catch {
-      // Gracefully skip grouping where unsupported (e.g. headless or incognito).
-    }
   });
 }
 
@@ -1624,6 +1588,7 @@ async function stageObservedImages(
   phases?: BrowserCaptureMs["imagePhases"],
 ) {
   if (!rawImages.length) return [];
+  read.setPhase("Saving photos…");
   return stageEachImage(
     connection,
     rawImages,
@@ -1746,6 +1711,7 @@ async function showPanels(
   documentId: string,
   url: string,
   stillOurs: () => Promise<boolean>,
+  read?: PageRead,
 ) {
   const opened: string[] = [];
   // A panel can hold another, and a long list can load in parts.
@@ -1759,6 +1725,7 @@ async function showPanels(
       })
       .catch(() => []);
     if (!panels?.result?.opened.length) break;
+    read?.setPhase("Opening page details…");
     opened.push(...panels.result.opened);
     await waitForTabDom(
       tabId,
@@ -1772,6 +1739,7 @@ async function showPanels(
     );
   }
   if (!opened.length) return { opened, left: false };
+  read?.setPhase("Cubby is reading this page");
   const [now] = await chrome.scripting
     .executeScript({
       target: { tabId, documentIds: [documentId] },
@@ -1840,6 +1808,7 @@ async function prepareHiddenPage(
   command: ClaimedAgentCommand,
   pressed: string[] | undefined,
   stillOurs: () => Promise<boolean>,
+  read?: PageRead,
 ) {
   const { url } = settledTab;
   if (
@@ -1852,7 +1821,7 @@ async function prepareHiddenPage(
     return undefined;
   const panels = pressed
     ? { opened: pressed, left: false }
-    : await showPanels(tabId, documentId, url, stillOurs);
+    : await showPanels(tabId, documentId, url, stillOurs, read);
   if (panels.left) return panels;
   const permitted = await permittedGallery(
     tabId,
@@ -1949,6 +1918,7 @@ async function observeAgentPage(
         (await stillBound(command.url)) &&
         !read.stopped &&
         agentTab === guarded.tabId,
+      read,
     );
     if (panels?.left && agentTab === guarded.tabId) {
       await read.end();

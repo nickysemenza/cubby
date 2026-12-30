@@ -124,11 +124,15 @@ product-shaped path alone cannot establish a listing. Capture looks for
 an explicit Product URL in the page's structured markup. Pi can also
 read the destination to gather product evidence.
 
-While Cubby reads a page it opened, or one you save, the page carries a green
-frame and a **Stop reading** button. After a stop nothing more from the page is
-sent, and the tab stays open. The Run goes on; cancel it on its page in Cubby.
-A page Cubby may not read never carries the frame, apart from the note on a tab
-that waits for your sign-in.
+While Cubby reads a page it opened, or one you save, the page carries a soft
+green edge glow, a live phase pill with a **Stop reading** button, and a green
+working tab favicon. Background tabs stay tucked in a collapsed green
+**⏳ Cubby** tab group. After a stop nothing more from the page is sent, and
+the tab stays open. The Run goes on; cancel it on its page in Cubby. A page
+Cubby may not read never carries the reading frame, apart from the warm orange
+**⚠️ Cubby** alert group, orange tab icon, and wait pill on a tab that waits
+for your sign-in or security check. Once you pass the page, a brief green toast
+confirms Cubby is continuing.
 
 Commands have no general click, typing, form submission or arbitrary script
 action. Sign-in and challenges require the member.
