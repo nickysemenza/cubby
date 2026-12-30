@@ -414,11 +414,11 @@ struct DetailPhotoGallery: View {
 }
 
 /// The server supplies the path in ancestor order, including each navigation target.
-struct RecordBreadcrumb: View {
+package struct RecordBreadcrumb: View {
     @Environment(AppModel.self) private var app
     let links: [RecordReference]
 
-    init(row: EntityRow) {
+    package init(row: EntityRow) {
         links = (row.raw["breadcrumb"]?.arrayValue ?? []).compactMap { crumb in
             guard let key = crumb["entity"]?.stringValue.flatMap(EntityKey.init(rawValue:)),
                 let id = crumb["id"]?.stringValue, let name = crumb["name"]?.stringValue
@@ -427,7 +427,7 @@ struct RecordBreadcrumb: View {
         }
     }
 
-    var body: some View {
+    package var body: some View {
         if !links.isEmpty {
             WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                 ForEach(links, id: \.self) { link in

@@ -429,6 +429,11 @@ struct BudgetImpactPreview: Identifiable, Sendable {
 package struct NutritionPersonOption: Identifiable, Hashable, Sendable {
     package let id: String
     package let name: String
+
+    package init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
 }
 
 struct RecentFrequentFood: Identifiable, Hashable, Sendable {
