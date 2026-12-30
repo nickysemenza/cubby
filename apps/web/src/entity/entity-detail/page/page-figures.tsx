@@ -32,7 +32,7 @@ function FigureRetry({
   onRetry: () => void;
 }) {
   return (
-    <output className="relative z-10 inline-flex items-center gap-1.5 text-destructive">
+    <output className="relative z-10 inline-flex items-center gap-2 text-destructive">
       <span>{stale ? "Refresh failed" : "Couldn't load"}</span>
       <Button
         type="button"

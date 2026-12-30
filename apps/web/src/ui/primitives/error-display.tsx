@@ -49,10 +49,10 @@ export function ErrorDisplay({
   const opId = reason || code;
 
   return (
-    <div role={live} className={cn("flex items-start gap-2.5", className)}>
+    <div role={live} className={cn("flex items-start gap-3", className)}>
       <span
         aria-hidden
-        className="mt-1.5 size-2 shrink-0 rounded-full bg-destructive"
+        className="mt-2 size-2 shrink-0 rounded-full bg-destructive"
       />
       <div className="flex min-w-0 flex-col items-start gap-1">
         <span className="text-sm text-foreground">{headline}</span>

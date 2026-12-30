@@ -15,9 +15,9 @@ package enum CubbyTokens {
 
     /// The window and screen ground.
     package static let canvas = Color("Canvas")
-    /// A sidebar or edge region on the canvas (`Radius.tray`, 14pt). Never wraps inline sheets.
+    /// A sidebar or edge region on the canvas (`Radius.tray`, 16pt). Never wraps inline sheets.
     package static let tray = Color("Tray")
-    /// A flat sheet or card on the canvas, edged by a 1pt hairline (`Radius.sheet`, 14pt).
+    /// A flat sheet or card on the canvas, edged by a 1pt hairline (`Radius.sheet`, 12pt).
     package static let surface = Color("Surface")
     /// A recessed well inside a sheet, a fill with no stroke (`Radius.well`, 8pt).
     package static let well = Color("Inset")
@@ -71,10 +71,10 @@ package enum CubbyTokens {
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .black : .white
         }
     #endif
-    /// Citron: Needs You badges and live counts only, always with `signalInk`.
+    /// Persimmon: Needs You badges and live counts only, always with `signalInk`.
     package static let signal = Color("Signal")
     package static let signalInk = Color("SignalInk")
-    /// Terracotta: low-stock countdowns, overdue work and "now" lines.
+    /// Persimmon-terracotta: low-stock countdowns, overdue work and "now" lines.
     package static let urgency = Color("Urgency")
     package static let urgencySurface = Color("UrgencySurface")
 
@@ -91,7 +91,7 @@ package enum CubbyTokens {
     package static let infoSurface = Color("InfoSurface")
     package static let neutralStatus = Color("NeutralStatus")
 
-    /// Work state and progress. Needs You is citron with dark ink; the rest are condition hues.
+    /// Work state and progress. Needs You is persimmon with high-contrast ink; the rest are condition hues.
     package enum Work {
         package static let needs = CubbyTokens.signal
         package static let needsInk = Color("WorkNeedsInk")
@@ -132,14 +132,15 @@ package enum CubbyTokens {
 
     package static let hairlineWidth: CGFloat = 1
 
-    /// The 4/8/12/16/20/24 rhythm. Density never shrinks a phone target below 44pt.
+    /// The strict 4/8/12/16/24/32/48 rhythm. Density never shrinks a phone target below 44pt.
     package enum Space {
         package static let xs = CubbyMetrics.space1
         package static let sm = CubbyMetrics.space2
         package static let md = CubbyMetrics.space3
         package static let lg = CubbyMetrics.space4
-        package static let xl = CubbyMetrics.space5
-        package static let xxl = CubbyMetrics.space6
+        package static let xl = CubbyMetrics.space6
+        package static let xxl = CubbyMetrics.space8
+        package static let xxxl = CubbyMetrics.space12
     }
 
     #if os(iOS)
@@ -159,10 +160,10 @@ package enum CubbyTokens {
         package static let hitTarget: CGFloat = 44
     #endif
     /// Ink density, web's desktop metrics on Mac and the touch target on iOS. A control or text
-    /// input is at least `controlHeight` tall (30pt Mac, 44pt iOS); a list, table or checklist row
+    /// input is at least `controlHeight` tall (32pt Mac, 44pt iOS); a list, table or checklist row
     /// at least `rowHeight` (34pt Mac, 44pt iOS). Rows and controls grow with Dynamic Type.
     #if os(macOS)
-        package static let controlHeight: CGFloat = 30
+        package static let controlHeight: CGFloat = 32
         package static let rowHeight: CGFloat = 34
     #else
         package static let controlHeight: CGFloat = touchTarget

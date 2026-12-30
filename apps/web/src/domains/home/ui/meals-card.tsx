@@ -57,7 +57,7 @@ function MealsSection({
       }
       action={<Link to="/meals">Week plan</Link>}
     >
-      <Panel tone="default" flush className="px-3.5 py-1.5">
+      <Panel tone="default" flush className="px-4 py-2">
         {children}
       </Panel>
     </TodaySection>
@@ -114,7 +114,7 @@ function TodayMealsContent({
       ) : mealsQuery.data === undefined ? (
         <HomeRowsLoading label="Loading meals" rows={2} />
       ) : meals.length === 0 ? (
-        <EmptyState size="inline" className="py-1.5">
+        <EmptyState size="inline" className="py-2">
           Nothing planned this week. <Link to="/meals">Plan a meal</Link>.
         </EmptyState>
       ) : (
@@ -162,7 +162,7 @@ function TodayMealsContent({
           </DenseCellContext.Provider>
         </EntityDisplayImagesProvider>
       )}
-      <p className="flex flex-wrap items-center gap-1.5 border-t border-hairline-soft py-1.5 text-xs text-muted-foreground">
+      <p className="flex flex-wrap items-center gap-2 border-t border-hairline-soft py-2 text-xs text-muted-foreground">
         {/* Always present, so the meal verbs keep the trailing edge. */}
         <span className="me-auto">
           {later > 0 ? `${formatCount(later)} more this week` : null}

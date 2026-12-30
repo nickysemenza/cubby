@@ -95,7 +95,7 @@ function EventRow({
         search={{ date: day, day, record: formatCalendarRecord(item) }}
         className={cn(
           calendarEventClass,
-          "flex min-h-9 items-baseline gap-2 rounded-sm py-1.5 pr-2 text-xs hover:underline",
+          "flex min-h-9 items-baseline gap-2 rounded-chip py-2 pr-2 text-xs hover:underline",
         )}
         style={calendarEventStyle(item)}
         title={label}
@@ -110,9 +110,7 @@ function EventRow({
             {item.title}
           </span>
           {item.location && (
-            <span className="ms-1.5 text-muted-foreground">
-              {item.location}
-            </span>
+            <span className="ms-2 text-muted-foreground">{item.location}</span>
           )}
         </span>
         {ongoing && (

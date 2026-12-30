@@ -47,13 +47,13 @@ export function SidebarBuildPopover({
         title={`Build · ${metadata.branch}@${shortCommit}`}
         data-testid="build-metadata"
         className={cn(
-          "size-7 gap-1 px-[3px] text-muted-foreground hover:text-primary",
+          "size-8 gap-1 px-1 text-muted-foreground hover:text-primary",
           expanded && "lg:w-auto",
         )}
       >
         <GraphIcon aria-hidden className="size-4" />
         {expanded && (
-          <span className="hidden font-mono text-[11px] lg:inline">
+          <span className="hidden font-mono text-2xs lg:inline">
             {shortCommit}
           </span>
         )}
@@ -61,29 +61,31 @@ export function SidebarBuildPopover({
       <PopoverContent
         anchor={anchor}
         side="top"
-        sideOffset={9}
+        sideOffset={8}
         align="start"
-        alignOffset={3}
-        className="max-h-(--available-height) w-[266px] gap-0 overflow-y-auto rounded-[10px] p-3.5"
+        alignOffset={4}
+        className="max-h-(--available-height) w-[266px] gap-0 overflow-y-auto rounded-sheet p-4"
       >
-        <div className="mb-[3px] flex items-center justify-between">
-          <PopoverTitle className="text-[15px]">Cubby build</PopoverTitle>
+        <div className="mb-1 flex items-center justify-between">
+          <PopoverTitle className="text-base font-semibold">
+            Cubby build
+          </PopoverTitle>
           <PopoverPrimitive.Close
             render={<Button variant="ghost" size="icon" />}
             aria-label="Close build details"
-            className="size-7 text-muted-foreground"
+            className="size-8 text-muted-foreground"
           >
-            <CloseIcon aria-hidden className="size-3.5" />
+            <CloseIcon aria-hidden className="size-4" />
           </PopoverPrimitive.Close>
         </div>
         <dl>
-          <div className="flex items-center justify-between gap-2 border-b border-border py-1.5">
+          <div className="flex items-center justify-between gap-2 border-b border-border py-2">
             <dt className="text-muted-foreground">Branch</dt>
             <dd className="min-w-0 text-right font-mono text-xs wrap-anywhere">
               {metadata.branch}
             </dd>
           </div>
-          <div className="flex items-center justify-between gap-2 border-b border-border py-1.5">
+          <div className="flex items-center justify-between gap-2 border-b border-border py-2">
             <dt className="text-muted-foreground">Commit</dt>
             <dd className="font-mono text-xs">
               {commit ? (
@@ -102,7 +104,7 @@ export function SidebarBuildPopover({
             </dd>
           </div>
           {buildDate && (
-            <div className="flex items-center justify-between gap-2 border-b border-border py-1.5">
+            <div className="flex items-center justify-between gap-2 border-b border-border py-2">
               <dt className="text-muted-foreground">Built</dt>
               <dd>{buildDate}</dd>
             </div>
@@ -112,7 +114,7 @@ export function SidebarBuildPopover({
           <Button
             type="button"
             variant="ghost"
-            className="min-h-8 w-full justify-start gap-2 px-[9px]"
+            className="min-h-8 w-full justify-start gap-2 px-2"
             onClick={() => void copyTextWithToast(commit, "Copied commit SHA")}
           >
             <CopyIcon aria-hidden className="size-4" />
@@ -126,18 +128,18 @@ export function SidebarBuildPopover({
           target="_blank"
           rel="noopener noreferrer"
           aria-label="Open repository on GitHub"
-          className={cn(linkClass, "px-[9px] py-[5px]")}
+          className={cn(linkClass, "px-2 py-1")}
         >
-          Open repository <OpenIcon aria-hidden className="size-3.5" />
+          Open repository <OpenIcon aria-hidden className="size-3" />
         </a>
         {import.meta.env.DEV && (
           <a
             href="/cdn-cgi/local/explorer"
             target="_blank"
             rel="noopener noreferrer"
-            className={cn(linkClass, "px-[9px] py-[5px]")}
+            className={cn(linkClass, "px-2 py-1")}
           >
-            Local Explorer <OpenIcon aria-hidden className="size-3.5" />
+            Local Explorer <OpenIcon aria-hidden className="size-3" />
           </a>
         )}
       </PopoverContent>
@@ -154,7 +156,7 @@ export function AppFooter({ metadata }: { metadata: BuildMetadata }) {
         align="center"
         justify="between"
         gap="sm"
-        className="mx-auto w-full max-w-7xl px-4 py-1.5 font-mono text-2xs text-muted-foreground md:px-6"
+        className="mx-auto w-full max-w-7xl px-4 py-2 font-mono text-2xs text-muted-foreground md:px-6"
       >
         <Row align="center" gap="sm">
           <span data-testid="build-metadata">

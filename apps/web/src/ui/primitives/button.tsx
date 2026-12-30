@@ -6,7 +6,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 const ruled = "border-border active:opacity-90";
 
 const buttonVariants = cva(
-  "focus-visible:border-ring focus-visible:ring-ring/35 aria-invalid:ring-destructive/25 aria-invalid:border-destructive rounded-control border border-transparent bg-clip-padding text-sm font-medium focus-visible:ring-[2px] aria-invalid:ring-[2px] [&_svg:not([class*='size-'])]:size-3.5 inline-flex items-center justify-center whitespace-nowrap transition-colors duration-(--brand-motion-fast) ease-cozy disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none shrink-0 [&_svg]:shrink-0 outline-none group/button select-none",
+  "focus-visible:border-ring focus-visible:ring-ring/35 aria-invalid:ring-destructive/25 aria-invalid:border-destructive rounded-control border border-transparent bg-clip-padding text-sm font-medium focus-visible:ring-[2px] aria-invalid:ring-[2px] [&_svg:not([class*='size-'])]:size-4 inline-flex items-center justify-center whitespace-nowrap transition-colors duration-(--brand-motion-fast) ease-cozy disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none shrink-0 [&_svg]:shrink-0 outline-none group/button select-none",
   {
     variants: {
       variant: {
@@ -29,12 +29,12 @@ const buttonVariants = cva(
         // that same opacity dim with no transform. Compact table controls
         // (`sm`, `xs`, `icon-*`) keep the immediate opacity-only feedback.
         default:
-          "h-(--control-height) gap-1.5 px-2.5 text-sm has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3.5 transition-[color,background-color,border-color,transform,opacity] duration-(--brand-motion-fast) ease-cozy enabled:active:scale-[0.98] aria-disabled:active:scale-100 active:opacity-100 motion-reduce:active:scale-100 motion-reduce:active:opacity-90",
-        xs: "h-(--control-height-xs) gap-1 px-1.5 text-2xs has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 [&_svg:not([class*='size-'])]:size-2.5",
-        sm: "h-(--control-height-sm) gap-1 px-2 text-sm has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
-        lg: "h-10 gap-2 px-3.5 text-base [&_svg:not([class*='size-'])]:size-4 transition-[color,background-color,border-color,transform,opacity] duration-(--brand-motion-fast) ease-cozy enabled:active:scale-[0.98] aria-disabled:active:scale-100 active:opacity-100 motion-reduce:active:scale-100 motion-reduce:active:opacity-90",
-        icon: "size-(--control-height) [&_svg:not([class*='size-'])]:size-3.5",
-        "icon-xs": "size-(--control-height-xs) [&_svg:not([class*='size-'])]:size-2.5",
+          "h-(--control-height) gap-2 px-3 text-sm has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-4 transition-[color,background-color,border-color,transform,opacity] duration-(--brand-motion-fast) ease-cozy enabled:active:scale-[0.98] aria-disabled:active:scale-100 active:opacity-100 motion-reduce:active:scale-100 motion-reduce:active:opacity-90",
+        xs: "h-(--control-height-xs) gap-1 px-2 text-2xs has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 [&_svg:not([class*='size-'])]:size-3",
+        sm: "h-(--control-height-sm) gap-1 px-2 text-sm has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3",
+        lg: "h-10 gap-2 px-4 text-base [&_svg:not([class*='size-'])]:size-4 transition-[color,background-color,border-color,transform,opacity] duration-(--brand-motion-fast) ease-cozy enabled:active:scale-[0.98] aria-disabled:active:scale-100 active:opacity-100 motion-reduce:active:scale-100 motion-reduce:active:opacity-90",
+        icon: "size-(--control-height) [&_svg:not([class*='size-'])]:size-4",
+        "icon-xs": "size-(--control-height-xs) [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-(--control-height-sm) [&_svg:not([class*='size-'])]:size-3",
         "icon-lg": "size-10 [&_svg:not([class*='size-'])]:size-4",
       },

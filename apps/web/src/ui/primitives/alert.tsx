@@ -11,7 +11,7 @@ const alertVariants = cva(
     "has-[>[data-slot=alert-title]+[data-slot=alert-description]]:[&_svg]:translate-y-0.5",
     "rounded-sheet",
     "px-3",
-    "py-2.5",
+    "py-3",
     "has-[>svg]:gap-x-2.5",
   ],
   {

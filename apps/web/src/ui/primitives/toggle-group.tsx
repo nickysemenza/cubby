@@ -7,7 +7,7 @@ import { cn } from "cn";
 import * as React from "react";
 
 const toggleVariants = cva(
-  "text-muted-foreground aria-pressed:text-foreground data-[state=on]:text-foreground group/toggle inline-flex items-center justify-center gap-1.5 rounded-control text-xs font-medium whitespace-nowrap transition-colors duration-(--brand-motion-fast) ease-cozy outline-none hover:bg-fill-2 hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/25 aria-pressed:bg-fill-2 data-[state=on]:bg-fill-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+  "text-muted-foreground aria-pressed:text-foreground data-[state=on]:text-foreground group/toggle inline-flex items-center justify-center gap-2 rounded-control text-xs font-medium whitespace-nowrap transition-colors duration-(--brand-motion-fast) ease-cozy outline-none hover:bg-fill-2 hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/25 aria-pressed:bg-fill-2 data-[state=on]:bg-fill-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
   {
     variants: {
       variant: {
@@ -17,8 +17,8 @@ const toggleVariants = cva(
       },
       size: {
         default:
-          "h-(--control-height) min-w-(--control-height) px-2.5 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5",
-        sm: "h-(--control-height-sm) min-w-(--control-height-sm) px-2.5 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5",
+          "h-(--control-height) min-w-(--control-height) px-3 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5",
+        sm: "h-(--control-height-sm) min-w-(--control-height-sm) px-3 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5",
         lg: "h-10 min-w-10 px-3 text-sm has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
       },
     },

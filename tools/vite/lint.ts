@@ -638,6 +638,8 @@ export const lint: NonNullable<UserConfig["lint"]> = {
         "cubby/no-inline-rgba-shadow": "error",
         "cubby/no-hardcoded-color-class": "error",
         "cubby/no-sub-floor-text-size": "error",
+        "cubby/no-arbitrary-text-size": "error",
+        "cubby/no-arbitrary-spacing": "error",
         "cubby/no-undefined-money-class": "error",
         "react/forbid-elements": [
           "error",
@@ -677,6 +679,18 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       files: ["apps/web/src/ui/**/*.{ts,tsx}"],
       excludeFiles: [...TEST_FILES, "**/ui-catalog/**"],
       rules: { "cubby/no-viewport-grid-in-ui": "error" },
+    },
+    {
+      files: [
+        "apps/web/src/ui/primitives/**/*.{ts,tsx}",
+        "apps/web/src/ui/surfaces/**/*.{ts,tsx}",
+        "apps/web/src/domains/home/ui/**/*.{ts,tsx}",
+        "apps/web/src/domains/shell/ui/**/*.{ts,tsx}",
+        "apps/web/src/entity/navigation/**/*.{ts,tsx}",
+        "apps/web/src/entity/entity-detail/page/**/*.{ts,tsx}",
+      ],
+      excludeFiles: [...TEST_FILES, "**/*.gen.*"],
+      rules: { "cubby/strict-spacing-scale": "error" },
     },
     {
       // Primitives and Picker own the Base UI value controls.

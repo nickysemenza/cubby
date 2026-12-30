@@ -9,7 +9,7 @@ export function Demo({
   table.setColumnOrder([]);
   column.pin("start");
   return (
-    <div className="dark:bg-black h-4 w-4 shadow-[0_1px_2px_rgba(0,0,0,0.2)] bg-[#fff]">
+    <div className="dark:bg-black h-4 w-4 shadow-[0_1px_2px_rgba(0,0,0,0.2)] bg-[#fff] gap-[3px] text-[13px]">
       <kbd onClick={copy}>K</kbd>
     </div>
   );

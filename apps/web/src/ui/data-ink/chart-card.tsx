@@ -202,7 +202,7 @@ export function ChartRows({
                 <ChartSwatch
                   color={color}
                   pattern={row.pattern}
-                  className="mt-[3px]"
+                  className="mt-1"
                 />
                 <span className="min-w-0">
                   <span className="block leading-snug break-words">

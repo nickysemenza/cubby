@@ -97,7 +97,7 @@ export function SectionFrame({
         <div
           data-slot="section-frame-summary"
           className={cn(
-            "order-last min-w-0 basis-full truncate ps-4.5 text-xs text-muted-foreground tabular-nums empty:hidden",
+            "order-last min-w-0 basis-full truncate ps-4 text-xs text-muted-foreground tabular-nums empty:hidden",
             place === "main" &&
               "md:order-none md:flex-1 md:basis-0 md:ps-0 md:text-end",
           )}
@@ -120,7 +120,7 @@ export function SectionFrame({
       data-slot="section-frame-body"
       className={cn(
         "min-w-0 empty:hidden",
-        !untitled && (place === "main" ? "mt-2.5" : "mt-2"),
+        !untitled && (place === "main" ? "mt-3" : "mt-2"),
       )}
     >
       {failure ? (
@@ -146,9 +146,7 @@ export function SectionFrame({
         <DisclosureRoot state={{ ...fold, open }}>
           {untitled && fold.pinned ? null : heading}
           {!open && failure ? (
-            <div
-              className={cn("min-w-0", place === "main" ? "mt-2.5" : "mt-2")}
-            >
+            <div className={cn("min-w-0", place === "main" ? "mt-3" : "mt-2")}>
               <InlineLoadFailure
                 error={failure.error}
                 onRetry={failure.onRetry}

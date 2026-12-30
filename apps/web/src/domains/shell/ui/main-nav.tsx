@@ -54,7 +54,7 @@ export function MainNav({ onSearchClick }: { onSearchClick: () => void }) {
           <Link
             to="/auth/$authView"
             params={{ authView: "sign-in" }}
-            className="inline-flex min-h-11 items-center rounded-full px-2.5 text-sm font-medium text-foreground-strong transition-colors hover:bg-fill-2 md:min-h-8"
+            className="inline-flex min-h-11 items-center rounded-full px-3 text-sm font-medium text-foreground-strong transition-colors hover:bg-fill-2 md:min-h-8"
           >
             Sign In
           </Link>

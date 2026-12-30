@@ -14,7 +14,6 @@ import { HomeCard, HomeRowsLoading, TodaySection } from "./home-list";
 import { HomeMoney } from "./home-money";
 import { HomePantry } from "./home-pantry";
 import { TodayAttention } from "./house-card";
-import { HouseholdVitals } from "./household-vitals";
 import { TodayMeals } from "./meals-card";
 import { NeedsYouDigest } from "./needs-you";
 import { PinnedViews } from "./pinned-views";
@@ -37,7 +36,7 @@ function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
       canvas
       band={
         <PageBand className="max-md:pt-4 max-md:pb-0">
-          <header className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
+          <header className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
             <h1 className="heading-page leading-tight">
               {/* The loader's household-local day, so SSR and hydration print one title. */}
               {formatCalendarDay(asOf.meals.from, "weekdayLongMonthDay")}
@@ -59,10 +58,9 @@ function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
         </PageBand>
       }
     >
-      <HouseholdVitals />
-      <div className="@container/today mt-3 pb-6">
-        <div className="grid grid-cols-1 gap-x-5 gap-y-5 @min-[1000px]/today:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-          <div className="flex min-w-0 flex-col gap-5">
+      <div className="@container/today mt-4 pb-8">
+        <div className="grid grid-cols-1 gap-6 @min-[1000px]/today:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+          <div className="flex min-w-0 flex-col gap-6">
             <NeedsYouDigest />
             <TodaySection
               id="today-schedule"
@@ -79,9 +77,9 @@ function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
           </div>
           <aside
             aria-label="Household context"
-            className="flex min-w-0 flex-col gap-5"
+            className="flex min-w-0 flex-col gap-6"
           >
-            <div className="flex min-w-0 flex-col gap-1.5">
+            <div className="flex min-w-0 flex-col gap-3">
               <HomeCard>
                 <CubbyHandled />
               </HomeCard>

@@ -223,7 +223,7 @@ export function ProgressMeter({
         "flex max-w-full min-w-0",
         variant === "row"
           ? "items-center gap-2"
-          : "flex-col items-stretch gap-1.25",
+          : "flex-col items-stretch gap-1",
         className,
       )}
     >

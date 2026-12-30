@@ -121,7 +121,7 @@ export function PanelCrumbs({
   return (
     <div
       data-panel-crumbs=""
-      className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border bg-sheet ps-2 pe-1.5"
+      className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border bg-sheet ps-2 pe-2"
     >
       <nav aria-label="Panel path" className="min-w-0 flex-1">
         <ol className="flex min-w-0 items-center gap-0.5 text-xs">

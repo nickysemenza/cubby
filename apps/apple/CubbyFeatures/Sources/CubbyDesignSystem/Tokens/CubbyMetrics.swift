@@ -2,19 +2,20 @@
 import SwiftUI
 
 package enum CubbyMetrics {
-    static let radiusTray: CGFloat = 14
-    static let radiusSheet: CGFloat = 14
+    static let radiusTray: CGFloat = 16
+    static let radiusSheet: CGFloat = 12
     static let radiusWell: CGFloat = 8
     static let radiusControl: CGFloat = 8
-    static let radiusPanel: CGFloat = 14
+    static let radiusPanel: CGFloat = 12
     static let radiusChip: CGFloat = 4
     static let radiusPill: CGFloat = 999
     static let space1: CGFloat = 4
     static let space2: CGFloat = 8
     static let space3: CGFloat = 12
     static let space4: CGFloat = 16
-    static let space5: CGFloat = 20
     static let space6: CGFloat = 24
+    static let space8: CGFloat = 32
+    static let space12: CGFloat = 48
 
     /// Calendar heat lenses: the share of a lens hue mixed into Sheet at each step, lightest first.
     static let heatStepsLight: [Double] = [0.10, 0.22, 0.34, 0.46, 0.58]
@@ -195,7 +196,7 @@ package enum CubbyMetrics {
         ColorGroupDescriptor(
             id: "interaction",
             label: "Primary action, links and proposals",
-            rule: "One filled CTA per view; links are blue; proposals use a quiet 1px tinted border.",
+            rule: "One filled CTA per view; links are emerald; proposals use a quiet 1px tinted border.",
             roles: [
                 ColorRoleDescriptor(id: "interaction", assetName: "AccentColor"),
                 ColorRoleDescriptor(id: "on-accent", assetName: "OnAccent"),
@@ -260,8 +261,9 @@ package enum CubbyMetrics {
         MetricStep(id: "sm", value: space2),
         MetricStep(id: "md", value: space3),
         MetricStep(id: "lg", value: space4),
-        MetricStep(id: "xl", value: space5),
-        MetricStep(id: "xxl", value: space6),
+        MetricStep(id: "xl", value: space6),
+        MetricStep(id: "xxl", value: space8),
+        MetricStep(id: "xxxl", value: space12),
     ]
 
     package static let radiusSteps: [MetricStep] = [

@@ -121,7 +121,7 @@ function ProvenanceFacts({
   );
   const createdBy = origin ? writerOf(origin) : null;
   const createdByValue = createdBy ? (
-    <span className="inline-flex min-w-0 items-center gap-1.5">
+    <span className="inline-flex min-w-0 items-center gap-2">
       {createdBy === "Cubby" || createdBy === "Pi" || !origin?.user ? (
         <PersonAvatar id={createdBy} name={createdBy} size="compact" />
       ) : (
@@ -237,7 +237,7 @@ const RAIL_GAPS = 3;
 
 /** One numbered rail item the page's 1-9 keys reach. */
 const railItemClass =
-  "flex min-w-0 items-baseline gap-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "flex min-w-0 items-baseline gap-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function ItemNumber({ index }: { index: number }) {
   return index < 9 ? (
@@ -265,12 +265,12 @@ export function RailNeeds({ record }: { record: { id: string } }) {
     <section
       aria-labelledby={headingId}
       data-record-needs-rail
-      className="grid min-w-0 gap-1.5"
+      className="grid min-w-0 gap-2"
     >
       <h3 id={headingId} className={heading}>
         Needs you
         {count > 0 ? (
-          <span className="rounded-chip bg-signal px-1.5 font-mono text-2xs font-normal text-signal-ink tabular-nums">
+          <span className="rounded-chip bg-signal px-2 font-mono text-2xs font-normal text-signal-ink tabular-nums">
             {formatCount(count)}
           </span>
         ) : null}
@@ -279,7 +279,7 @@ export function RailNeeds({ record }: { record: { id: string } }) {
         <ErrorDisplay error={needs.error} title="Needs you" />
       ) : null}
       {count > 0 ? (
-        <ol className="grid min-w-0 gap-1.5">
+        <ol className="grid min-w-0 gap-2">
           {needs.questions.map((row, index) => (
             <li
               key={row.id}
@@ -337,7 +337,7 @@ export function RecordGapsSection({
     <section
       aria-labelledby={headingId}
       data-record-quality
-      className="grid min-w-0 gap-1.5"
+      className="grid min-w-0 gap-2"
     >
       <h3 id={headingId} className={heading}>
         Gaps
@@ -345,7 +345,7 @@ export function RecordGapsSection({
           {formatCount(gaps.length)}
         </span>
       </h3>
-      <ul className="grid min-w-0 gap-1.5">
+      <ul className="grid min-w-0 gap-2">
         {gaps.map((check, index) => {
           const hidden = !open && index >= RAIL_GAPS;
           return (

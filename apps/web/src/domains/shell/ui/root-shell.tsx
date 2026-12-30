@@ -205,7 +205,7 @@ function RootShell() {
               <main
                 id={mainContentId}
                 tabIndex={-1}
-                className="w-full flex-1 px-2 pt-4 pb-20 md:px-6 md:pb-4"
+                className="w-full flex-1 px-2 pt-4 pb-[calc(var(--app-chrome-bottom,4rem)+1rem)] md:px-6 md:pb-4"
               >
                 {routeContent}
               </main>

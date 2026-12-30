@@ -727,9 +727,7 @@ function LedgerPriorityCell({
       <LedgerRowLinks row={row} />
       {sourceSubtitle ? (
         <span
-          className={
-            drawnByPill ? "sr-only" : "text-[11px] text-muted-foreground"
-          }
+          className={drawnByPill ? "sr-only" : "text-2xs text-muted-foreground"}
         >
           {sourceSubtitle}
         </span>
@@ -775,11 +773,11 @@ function LedgerRowLinks({ row }: { row: ReportRecordRow }) {
   return (
     <>
       {row.time ? (
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-2xs text-muted-foreground">
           <ReportTimeDisplay time={row.time} />
         </span>
       ) : row.at ? (
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-2xs text-muted-foreground">
           <DateDisplay timestamp={row.at} stacked={false} />
         </span>
       ) : null}
@@ -790,7 +788,7 @@ function LedgerRowLinks({ row }: { row: ReportRecordRow }) {
           title={row.externalLink.hint}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-1 text-[11px] underline underline-offset-2"
+          className="inline-flex items-center gap-1 text-2xs underline underline-offset-2"
         >
           <span>{row.externalLink.label}</span>
           <ExternalLinkIcon aria-hidden className="size-3 shrink-0" />
@@ -842,7 +840,7 @@ function LedgerValueCell({
         {statusLabel ? (
           <span
             className={cn(
-              "shrink-0 text-[11px] leading-snug whitespace-nowrap",
+              "shrink-0 text-2xs leading-snug whitespace-nowrap",
               isUsed
                 ? "font-semibold text-positive"
                 : isBlocked
@@ -855,7 +853,7 @@ function LedgerValueCell({
         ) : null}
       </div>
       {isNextOnReset ? (
-        <span className="text-[11px] leading-snug font-semibold text-positive">
+        <span className="text-2xs leading-snug font-semibold text-positive">
           {previewingReset ? "Reset preview" : "Next on reset"}
         </span>
       ) : null}
@@ -1073,20 +1071,17 @@ function LedgerWhyCell({
       ) : null}
 
       {coverageSteps.map((step, index) => (
-        <p
-          key={coverageKeys[index]}
-          className="text-[11px] text-muted-foreground"
-        >
+        <p key={coverageKeys[index]} className="text-2xs text-muted-foreground">
           Showing {step.coverage!.shown} of {step.coverage!.total} inputs.
         </p>
       ))}
 
       {row.detail ? (
         <div className="grid min-w-0 gap-0.5 border-t border-border/60 pt-1.5">
-          <span className="text-[11px] font-medium text-muted-foreground">
+          <span className="text-2xs font-medium text-muted-foreground">
             {row.detail.label}
           </span>
-          <pre className="overflow-x-auto rounded-sm bg-muted/40 p-1.5 font-mono text-[11px] break-words whitespace-pre-wrap">
+          <pre className="overflow-x-auto rounded-sm bg-muted/40 p-1.5 font-mono text-2xs break-words whitespace-pre-wrap">
             {row.detail.text}
           </pre>
         </div>

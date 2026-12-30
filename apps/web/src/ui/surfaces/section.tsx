@@ -63,13 +63,13 @@ export function Section({
       data-slot="section-heading"
       className="flex flex-wrap items-center gap-x-3 border-b border-hairline-soft pb-(--section-heading-pad)"
     >
-      <div className="flex min-w-0 flex-1 basis-40 items-center gap-1.5">
+      <div className="flex min-w-0 flex-1 basis-40 items-center gap-2">
         {title != null && (
           <Heading
             id={titleId}
             className={cn(
               "flex min-w-0 font-semibold text-foreground",
-              compact ? "text-sm/4.5" : "text-base/4.5",
+              compact ? "text-sm/5" : "text-base/5",
               empty && "font-medium text-muted-foreground",
             )}
           >
@@ -81,20 +81,18 @@ export function Section({
           </Heading>
         )}
         {count != null && (
-          <span className="font-mono text-xs/4.5 text-muted-foreground tabular-nums">
+          <span className="font-mono text-xs/4 text-muted-foreground tabular-nums">
             {count}
           </span>
         )}
       </div>
       {actions != null && (
-        <div className="-my-1 flex max-w-full flex-wrap items-center gap-2 text-xs/4.5 text-muted-foreground [&>a]:inline-flex [&>a]:items-center [&>a]:hover:text-foreground [&>a]:hover:underline [&>a]:max-md:min-h-11">
+        <div className="-my-1 flex max-w-full flex-wrap items-center gap-2 text-xs/4 text-muted-foreground [&>a]:inline-flex [&>a]:items-center [&>a]:hover:text-foreground [&>a]:hover:underline [&>a]:max-md:min-h-11">
           {actions}
         </div>
       )}
       {caption != null && (
-        <p className="basis-full text-xs/4.5 text-muted-foreground">
-          {caption}
-        </p>
+        <p className="basis-full text-xs/4 text-muted-foreground">{caption}</p>
       )}
     </div>
   );

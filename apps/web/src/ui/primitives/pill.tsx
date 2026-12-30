@@ -4,7 +4,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "cn";
 
 const pillVariants = cva(
-  "inline-flex h-(--pill-height) max-w-full min-w-0 items-center gap-1 rounded-chip border px-1.5 py-0.5 text-(length:--pill-font-size) leading-4 font-medium",
+  "inline-flex h-(--pill-height) max-w-full min-w-0 items-center gap-1 rounded-chip border px-2 py-0.5 text-(length:--pill-font-size) leading-4 font-medium",
   {
     variants: {
       mode: {

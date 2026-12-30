@@ -75,7 +75,7 @@
     {
       "id": "interaction",
       "label": "Primary action, links and proposals",
-      "rule": "One filled CTA per view; links are blue; proposals use a quiet 1px tinted border.",
+      "rule": "One filled CTA per view; links are emerald; proposals use a quiet 1px tinted border.",
       "names": [
         "interaction",
         "interaction-hover",
@@ -139,14 +139,14 @@
     {
       "name": "tray",
       "token": "radius-tray",
-      "value": "14px",
-      "px": 14
+      "value": "16px",
+      "px": 16
     },
     {
       "name": "sheet",
       "token": "radius-sheet",
-      "value": "14px",
-      "px": 14
+      "value": "12px",
+      "px": 12
     },
     {
       "name": "well",
@@ -163,8 +163,8 @@
     {
       "name": "panel",
       "token": "radius-panel",
-      "value": "14px",
-      "px": 14
+      "value": "12px",
+      "px": 12
     },
     {
       "name": "chip",
@@ -206,15 +206,21 @@
     },
     {
       "name": "xl",
-      "token": "space-5",
-      "value": "20px",
-      "px": 20
-    },
-    {
-      "name": "xxl",
       "token": "space-6",
       "value": "24px",
       "px": 24
+    },
+    {
+      "name": "xxl",
+      "token": "space-8",
+      "value": "32px",
+      "px": 32
+    },
+    {
+      "name": "xxxl",
+      "token": "space-12",
+      "value": "48px",
+      "px": 48
     }
   ]
 }

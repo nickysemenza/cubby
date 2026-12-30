@@ -224,7 +224,7 @@ export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
       <Link
         to="/work"
         aria-label={`Background work: ${label}`}
-        className="flex min-w-0 items-center gap-1.5 rounded-well font-mono tabular-nums hover:text-foreground"
+        className="flex min-w-0 items-center gap-2 rounded-well font-mono tabular-nums hover:text-foreground"
       >
         <StageGlyph stage={active ? "working" : "ended"} />
         <span className="min-w-0 truncate">
