@@ -24,7 +24,10 @@ import { formatCurrency } from "~/lib/number-format";
 import { trimAmount, formatEstimate } from "~/lib/nutrition-format";
 import { usdaFoodSourceOf } from "~/lib/nutrition-provenance";
 import { safeConvertAmount } from "~/lib/recipe-costing";
-import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
+import {
+  getAllUnitMappingsFromProduct,
+  priceProductAmounts,
+} from "~/lib/unit-mapping-utils";
 import { Picker } from "~/ui/forms/picker";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -63,21 +66,31 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
     ),
     brandName: fieldValueOf(p.fields.brandName),
     price: fieldValueOf(p.fields.price),
+    measuredPrices: fieldValueOf(p.fields.pricing)?.measuredPrices ?? [],
     food: fieldValueOf(p.fields.food),
     unitMappings: p.unitMappings,
     labelNutrition: p.labelNutrition,
   }));
-  const rows = products.map((product) => ({
-    product,
-    evidence: productEvidence(product.labelNutrition, product.food),
-    mappings: getAllUnitMappingsFromProduct(product),
-  }));
-  const ratios = rows.map(({ product, evidence, mappings }) =>
+  const rows = products.map((product) => {
+    const evidence = productEvidence(product.labelNutrition, product.food);
+    const mappings = getAllUnitMappingsFromProduct(product);
+    const [costPer100Basis] = priceProductAmounts(product, [
+      { value: 100, unit: evidence.basis },
+    ]);
+    return {
+      product,
+      evidence,
+      mappings,
+      costPer100Basis: costPer100Basis ?? null,
+    };
+  });
+  const ratios = rows.map(({ product, evidence, mappings, costPer100Basis }) =>
     computeNutrientDensityFigures(
       evidence.nutrients,
       mappings,
       product.price,
       evidence.basis,
+      costPer100Basis,
     ),
   );
   const density = ratios.flatMap((r) =>
@@ -394,7 +407,7 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
             meta={products.length > 1 ? products.length : undefined}
           >
             <Stack gap="md">
-              {rows.map(({ product, evidence, mappings }) => {
+              {rows.map(({ product, evidence, mappings, costPer100Basis }) => {
                 const { food, labelNutrition } = product;
                 const calculation = calculateFoodAmount(amount, {
                   kind: "product",
@@ -451,6 +464,7 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
                           nutrients={evidence.nutrients}
                           mappings={mappings}
                           price={product.price}
+                          costPer100Basis={costPer100Basis}
                           mappingProduct={product}
                         />
                         <Disclosure keepFolded summary="Label and sources">

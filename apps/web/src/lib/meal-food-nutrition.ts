@@ -26,7 +26,10 @@ import {
 import { nutrientTargets, toWAmount, toWProductInput } from "./recipe-costing";
 import { wasm } from "./wasm";
 
-type NutritionProduct = Parameters<typeof toWProductInput>[0];
+type NutritionProduct = Omit<
+  Parameters<typeof toWProductInput>[0],
+  "measuredPrices"
+>;
 
 export type FoodAmountSource =
   | { kind: "product"; product: NutritionProduct }
@@ -67,7 +70,9 @@ export type FoodAmountCalculation = {
 };
 
 const toMappedProducts = (products: NutritionProduct[]): WProductInput[] =>
-  products.map(toWProductInput);
+  products.map((product) =>
+    toWProductInput({ ...product, measuredPrices: [] }),
+  );
 
 const mappedSource = (
   products: NutritionProduct[],
@@ -184,7 +189,7 @@ export function productFoodTotals(
 export function productServingGrams(product: NutritionProduct): number | null {
   return (
     wasm.product_serving_grams(
-      toWProductInput(product),
+      toWProductInput({ ...product, measuredPrices: [] }),
       product.labelNutrition?.servingGrams,
     ) ?? null
   );

@@ -13,24 +13,34 @@ import type { CollectionActionProps } from "~/entity/entity-detail/collection-ac
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import { productConversionCoverage } from "~/lib/conversion-coverage";
 import { productEvidence } from "~/lib/label-nutrition";
-import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
+import {
+  getAllUnitMappingsFromProduct,
+  getProductDisplayBatch,
+  priceProductAmounts,
+  type ProductMappingInput,
+} from "~/lib/unit-mapping-utils";
 import { Description } from "~/ui/primitives/description";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { LabelNutritionReview } from "./label-nutrition-review";
 import { productConversionDifferences } from "./product-conversion-differences";
 
-function productUnitMappings(
+function productMappingInput(
   product: Parameters<DetailSlotComponent<"product">>[0]["record"],
   food: ReturnType<typeof fieldValueOf<typeof product.fields.food>>,
   price: ReturnType<typeof fieldValueOf<typeof product.fields.price>>,
-) {
-  return getAllUnitMappingsFromProduct({
+  measuredPrices: NonNullable<
+    ReturnType<typeof fieldValueOf<typeof product.fields.pricing>>
+  >["measuredPrices"],
+): ProductMappingInput {
+  return {
     ...product,
     food,
     price,
-  });
+    measuredPrices: measuredPrices ?? [],
+  };
 }
 
 /**
@@ -45,12 +55,29 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
 }) => {
   const effectiveProductFood = fieldValueOf(product.fields.food);
   const effectiveProductPrice = fieldValueOf(product.fields.price);
+  const effectiveMeasuredPrices = fieldValueOf(
+    product.fields.pricing,
+  )?.measuredPrices;
   const effectiveProductBrandName = fieldValueOf(product.fields.brandName);
 
-  const mappings = useMemo(
+  const mappingInput = useMemo(
     () =>
-      productUnitMappings(product, effectiveProductFood, effectiveProductPrice),
-    [product, effectiveProductFood, effectiveProductPrice],
+      productMappingInput(
+        product,
+        effectiveProductFood,
+        effectiveProductPrice,
+        effectiveMeasuredPrices,
+      ),
+    [
+      product,
+      effectiveProductFood,
+      effectiveProductPrice,
+      effectiveMeasuredPrices,
+    ],
+  );
+  const mappings = useMemo(
+    () => getAllUnitMappingsFromProduct(mappingInput),
+    [mappingInput],
   );
   const labelNutrition: ProductLabelNutrition | null = product.labelNutrition;
   const usdaNutritionInfo = effectiveProductFood?.nutritionInfo ?? null;
@@ -59,6 +86,13 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
   const display = product.nutritionDisplay;
   const evidence = productEvidence(labelNutrition, effectiveProductFood);
   const { nutrients } = evidence;
+  const costPer100Basis = useMemo(
+    () =>
+      priceProductAmounts(mappingInput, [
+        { value: 100, unit: evidence.basis },
+      ])[0] ?? null,
+    [mappingInput, evidence.basis],
+  );
   if (!Object.keys(nutrients).length)
     return (
       <Stack gap="sm">
@@ -95,6 +129,7 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
         nutrients={nutrients}
         mappings={mappings}
         price={effectiveProductPrice}
+        costPer100Basis={costPer100Basis}
         mappingProduct={{
           id: product.id,
           name: product.name,
@@ -126,17 +161,29 @@ export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
 }) => {
   const food = fieldValueOf(product.fields.food);
   const price = fieldValueOf(product.fields.price);
-  const { mappings, differences } = useMemo(() => {
-    const mappings = productUnitMappings(product, food, price);
-    return {
-      mappings,
-      differences: productConversionDifferences(
-        product.unitMappings,
-        mappings,
+  const measuredPrices = fieldValueOf(product.fields.pricing)?.measuredPrices;
+  const { mappingInput, mappings, unitPrice, coverage, differences } =
+    useMemo(() => {
+      const mappingInput = productMappingInput(
+        product,
         food,
-      ),
-    };
-  }, [product, food, price]);
+        price,
+        measuredPrices,
+      );
+      const [display] = getProductDisplayBatch([mappingInput]);
+      const mappings = display?.unitPriceMappings ?? [];
+      return {
+        mappingInput,
+        mappings,
+        unitPrice: display?.unitPrice ?? null,
+        coverage: productConversionCoverage(mappingInput, undefined, mappings),
+        differences: productConversionDifferences(
+          product.unitMappings,
+          mappings,
+          food,
+        ),
+      };
+    }, [product, food, price, measuredPrices]);
   const feature = fieldValueOf(product.fields.categoryFeature);
   const isNonFood = feature !== null && feature !== "food";
   if (isNonFood && mappings.length === 0)
@@ -156,6 +203,9 @@ export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
         ))}
       <UnitCoveragePanel
         mappings={mappings}
+        prices={unitPrice}
+        coverage={coverage}
+        product={mappingInput}
         showCoverage={!isNonFood}
         servingAlias={{
           productId: product.id,

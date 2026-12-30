@@ -1,6 +1,7 @@
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 
-import type { BaseKind } from "~/lib/conversion-coverage";
+import type { BaseKind, ConversionCoverage } from "~/lib/conversion-coverage";
+import type { PerUnitPrices } from "~/lib/price-mapping-utils";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { ConversionCapabilities } from "./conversion-capabilities";
@@ -8,6 +9,10 @@ import { UnitPriceLine } from "./unit-price-line";
 
 interface UnitMappingDisplayProps {
   mappings: UnitMapping[];
+  /** Pre-computed coverage (honors measured prices and avoids pooling multi-product prices). */
+  coverage?: ConversionCoverage;
+  /** Pre-computed unit prices from `product_display_batch` (never pooled across products). */
+  prices?: PerUnitPrices | null;
   title?: string;
   /** Compact mode hides the conversion grid, showing only Convert button and count */
   compact?: boolean;
@@ -29,6 +34,8 @@ interface UnitMappingDisplayProps {
 
 export const UnitMappingDisplay: React.FC<UnitMappingDisplayProps> = ({
   mappings,
+  coverage,
+  prices,
   title = "Unit Conversions",
   compact = false,
   showCoverage = false,
@@ -42,13 +49,18 @@ export const UnitMappingDisplay: React.FC<UnitMappingDisplayProps> = ({
       <Stack gap="md">
         <ConversionCapabilities
           mappings={mappings}
+          coverage={coverage}
           compact={compact}
           showCoverage={showCoverage}
           showTier={showTier}
           kinds={kinds}
         />
         {showUnitPrice && (
-          <UnitPriceLine mappings={mappings} compact={compact} />
+          <UnitPriceLine
+            mappings={mappings}
+            prices={prices}
+            compact={compact}
+          />
         )}
       </Stack>
     </div>

@@ -14,6 +14,7 @@ const ingredientProductSummary = productWithMappingsOut.pick({
   name: true,
   brandName: true,
   price: true,
+  pricing: true,
   unitMappings: true,
   labelNutrition: true,
 });

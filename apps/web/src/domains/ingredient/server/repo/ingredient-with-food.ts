@@ -99,7 +99,6 @@ type CostingProductLean = {
   measuredPrices: ProductMeasuredPrice[];
   pricing: {
     effectivePrice: number | null;
-    measuredPrices: ProductMeasuredPrice[];
   };
   unitMappings: ProductWithMappings["unitMappings"];
   labelNutrition: ProductLabelNutrition | null;
@@ -125,14 +124,9 @@ export type CostingIngredient = Omit<CostingIngredientLean, "product"> & {
   product: CostingProduct[];
 };
 
-type AvailabilityProductLean = Omit<
-  CostingProductLean,
-  "pricing" | "measuredPrices"
-> & {
-  measuredPrices?: ProductMeasuredPrice[];
+type AvailabilityProductLean = Omit<CostingProductLean, "pricing"> & {
   pricing?: {
     effectivePrice: number | null;
-    measuredPrices?: ProductMeasuredPrice[] | null;
   };
 };
 type AvailabilityProduct = AvailabilityProductLean & {
@@ -273,7 +267,7 @@ async function loadCostingProductsForIngredients(
       labelNutrition: row.labelNutrition,
       fdc_id: row.fdc_id,
       primaryGtin: gtins.get(row.id) ?? null,
-      ...(pricing ? { pricing: { effectivePrice, measuredPrices } } : {}),
+      ...(pricing ? { pricing: { effectivePrice } } : {}),
     };
     byIngredient.get(row.ingredientId)?.push(entry);
   }

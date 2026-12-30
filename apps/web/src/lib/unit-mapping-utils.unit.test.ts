@@ -39,6 +39,7 @@ const promixProduct = (householdText: string) => ({
   food: brandedFood(householdText),
   labelNutrition: null,
   price: 39.99,
+  measuredPrices: [],
 });
 
 describe("createServingMapping bare-count guard (serving/whole conflation)", () => {

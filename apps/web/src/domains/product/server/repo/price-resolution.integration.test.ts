@@ -1032,6 +1032,7 @@ describe("Product valuation price resolution on canonical reads", () => {
       unit: "lb",
       basis: "paid",
       receiptCount: 4,
+      label: expect.stringMatching(/^\$\d+\.\d+ \/ lb$/),
     });
     expect(
       await loadProductPriceSum(
@@ -1055,7 +1056,6 @@ describe("Product valuation price resolution on canonical reads", () => {
     expect(costingIng?.product[0]?.price).toBeNull();
     expect(costingIng?.product[0]?.pricing.effectivePrice).toBeNull();
     expect(costingIng?.product[0]?.measuredPrices).toHaveLength(3);
-    expect(costingIng?.product[0]?.pricing.measuredPrices).toHaveLength(3);
 
     // Public ingredient.getManyByIDs envelope exposes measuredPrices on nested product.fields.pricing.
     const publicIngredients = await publicFieldEnvelopeRows({

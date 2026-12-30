@@ -1162,6 +1162,7 @@ function CatalogFoodAmounts({
     ...record,
     food: fieldValueOf(record.fields.food) ?? null,
     price: fieldValueOf(record.fields.price) ?? null,
+    measuredPrices: [],
   });
   const source = product
     ? { kind: "product" as const, product: toMappedProduct(product) }

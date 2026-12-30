@@ -32,7 +32,7 @@ type RecipeCostingData = {
  *
  * Fetches are batched and cached via React Query (`ensureQueryData`).
  */
-async function loadRecipeCostingData(
+export async function loadRecipeCostingData(
   recipes: readonly RecipeGraphRecipe[],
   queryClient: QueryClient,
   extraIngredientIds: readonly IngredientShortcode[] = [],
@@ -81,6 +81,8 @@ async function loadRecipeCostingData(
       naKinds: ing.naKinds,
       product: ing.product.map((product) => {
         const price = fieldValueOf(product.fields.price) ?? null;
+        const measuredPrices =
+          fieldValueOf(product.fields.pricing)?.measuredPrices ?? [];
         return {
           id: product.id,
           name: product.name,
@@ -90,6 +92,7 @@ async function loadRecipeCostingData(
           primaryGtin: fieldValueOf(product.fields.primaryGtin) ?? null,
           food: fieldValueOf(product.fields.food) ?? null,
           price,
+          measuredPrices,
         };
       }),
     })),
