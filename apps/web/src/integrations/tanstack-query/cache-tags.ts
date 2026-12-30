@@ -499,6 +499,10 @@ export const ripple = {
   /** A member's browser keys and capture defaults. */
   browserCompanion: exactRippleTags([["browserCompanion"]]),
 
+  accountMemberSettings: exactRippleTags([["account", "memberSettings"]]),
+  accountSessions: exactRippleTags([["account", "sessions"]]),
+  accountApiKeys: exactRippleTags([["account", "apiKeys"]]),
+
   /** Not an entity — the Problems page's own detector cards, resolved by a fix
    * that touched nothing else. */
   problems: rippleTags([["problems"]]),

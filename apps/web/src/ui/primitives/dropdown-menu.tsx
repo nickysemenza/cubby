@@ -114,7 +114,7 @@ function DropdownMenuLabel({
       data-slot="dropdown-menu-label"
       data-inset={inset || undefined}
       className={cn(
-        "text-muted-foreground px-2 py-1.5 text-xs font-medium data-[inset]:pl-8",
+        "text-muted-foreground px-2 py-1 text-xs font-medium data-[inset]:pl-8",
         className,
       )}
       {...props}
@@ -177,7 +177,7 @@ function DropdownMenuRadioItem({
       data-slot="dropdown-menu-radio-item"
       data-inset={inset || undefined}
       className={cn(
-        "relative flex min-h-7 cursor-default items-center gap-2 rounded-control py-1.5 pr-8 pl-2 text-xs outline-hidden select-none focus:bg-menu-focus focus:text-foreground focus:**:text-foreground data-[inset]:pl-8 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+        "relative flex min-h-7 cursor-default items-center gap-2 rounded-control py-1 pr-8 pl-2 text-xs outline-hidden select-none focus:bg-menu-focus focus:text-foreground focus:**:text-foreground data-[inset]:pl-8 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
         className
       )}
       {...props}

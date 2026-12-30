@@ -3,30 +3,68 @@ import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { round2 } from "@cubby/schemas/values/money";
 
 import { convertAmountsToPrice } from "~/lib/recipe-costing";
+import {
+  getProductDisplays,
+  type ProductMappingInput,
+} from "~/lib/unit-mapping-utils";
 import { unitKindOrNull } from "~/lib/wasm";
 
 export const isMoneyUnit = (unit: string): boolean =>
-  unitKindOrNull(unit) === "money";
-
-const isSingleEach = (a: Amount): boolean => a.value === 1 && a.unit === "each";
+  unitKindOrNull(unit.trim()) === "money";
 
 /**
- * A canonical price mapping is "1 each <-> $X" (in either direction).
+ * True when either side of a unit mapping uses a money unit (`$`, `dollar`,
+ * `cent`, etc.).
  *
- * This is the ONE form that duplicates per-each pricing (Expenses and saved
- * Price records) — a canonical `1 each = $X` mapping is forbidden on write.
- * price), so it's forbidden in unit mappings and migrated to the column. Other
- * money mappings — per-measure prices like "1 quart = $4" for generic
- * ingredients that have no discrete "each" — are allowed: the scalar column
- * can't express them, so they legitimately live as conversion edges and feed
- * recipe costing directly.
+ * Product unit mappings are physical conversions only; per-each, by-weight, and
+ * by-volume prices belong in saved Price records (or Expenses). See
+ * {@link partitionMoneyMappings} for what a write freezes or refuses.
  */
-export const isCanonicalPriceMapping = (mapping: {
-  a: Amount;
-  b: Amount;
-}): boolean =>
-  (isSingleEach(mapping.a) && isMoneyUnit(mapping.b.unit)) ||
-  (isSingleEach(mapping.b) && isMoneyUnit(mapping.a.unit));
+export const isMoneyMapping = (mapping: {
+  a: Pick<Amount, "unit">;
+  b: Pick<Amount, "unit">;
+}): boolean => isMoneyUnit(mapping.a.unit) || isMoneyUnit(mapping.b.unit);
+
+type MappingPair = Pick<UnitMapping, "a" | "b"> & { id?: string };
+
+const sameAmount = (left: Amount, right: Amount): boolean =>
+  left.value === right.value &&
+  left.unit === right.unit &&
+  left.upperValue === right.upperValue;
+
+/**
+ * Partition submitted unit mappings against stored rows under the physical-only
+ * rule. Stored money rows are frozen (matched by unique `id` with identical
+ * amounts and units): the server keeps them untouched without writing submitted
+ * fields like `source`, or deletes them when omitted. Any other money row is
+ * rejected; editing a stored money row into a physical one is allowed.
+ */
+export const partitionMoneyMappings = (
+  next: readonly MappingPair[],
+  stored: readonly MappingPair[],
+): { frozenIds: Set<string>; rejected: number[] } => {
+  const storedById = new Map(
+    stored.flatMap((row) => (row.id ? [[row.id, row] as const] : [])),
+  );
+  const idCount = new Map<string, number>();
+  for (const row of next)
+    if (row.id) idCount.set(row.id, (idCount.get(row.id) ?? 0) + 1);
+  const frozenIds = new Set<string>();
+  const rejected: number[] = [];
+  for (const [index, mapping] of next.entries()) {
+    if (!isMoneyMapping(mapping)) continue;
+    const existing = mapping.id ? storedById.get(mapping.id) : undefined;
+    if (
+      existing?.id &&
+      idCount.get(existing.id) === 1 &&
+      sameAmount(existing.a, mapping.a) &&
+      sameAmount(existing.b, mapping.b)
+    )
+      frozenIds.add(existing.id);
+    else rejected.push(index);
+  }
+  return { frozenIds, rejected };
+};
 
 /**
  * Cents-rounded money, or `null` for a value the `real` valuation column must
@@ -138,4 +176,45 @@ export const computePerUnitPrices = (
     }
   }
   return { natural, perGram: priceAt(PER_UNIT_BASES.length) };
+};
+
+const NATURAL_UNIT_RANK: Record<string, number> = {
+  oz: 0,
+  "fl oz": 1,
+  each: 2,
+};
+
+/**
+ * Comparable unit price for a multi-product ingredient, quoting each product
+ * in isolation via `product_display_batch` so two products' prices and
+ * conversions are never pooled.
+ */
+export const ingredientUnitPrices = (
+  products: readonly ProductMappingInput[],
+): PerUnitPrices => {
+  if (products.length === 0) return { natural: null, perGram: null };
+  const displays = getProductDisplays(products);
+  const priced = displays
+    .map((d) => d.unitPrice)
+    .filter((u) => u.natural !== null || u.perGram !== null);
+  if (priced.length === 0) return { natural: null, perGram: null };
+  const withPerGram = priced.filter(
+    (u): u is PerUnitPrices & { perGram: number } => u.perGram !== null,
+  );
+  if (withPerGram.length > 0) {
+    return withPerGram.reduce((best, cur) =>
+      cur.perGram < best.perGram ? cur : best,
+    );
+  }
+  const withNatural = priced.filter(
+    (u): u is PerUnitPrices & { natural: { unit: string; price: number } } =>
+      u.natural !== null,
+  );
+  if (withNatural.length === 0) return { natural: null, perGram: null };
+  return withNatural.reduce((best, cur) => {
+    const rankBest = NATURAL_UNIT_RANK[best.natural.unit] ?? 99;
+    const rankCur = NATURAL_UNIT_RANK[cur.natural.unit] ?? 99;
+    if (rankCur !== rankBest) return rankCur < rankBest ? cur : best;
+    return cur.natural.price < best.natural.price ? cur : best;
+  });
 };

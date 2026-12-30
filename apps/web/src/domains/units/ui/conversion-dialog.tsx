@@ -9,8 +9,12 @@ import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 
 import { AmountFieldGroup } from "~/domains/inventory/ui/amount-field-group";
-import type { BaseKind } from "~/lib/conversion-coverage";
+import type { BaseKind, ConversionCoverage } from "~/lib/conversion-coverage";
 import type { Result } from "~/lib/result-types";
+import {
+  priceProductAmounts,
+  type ProductMappingInput,
+} from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
 import { FormWrapper } from "~/ui/forms/form-utils";
 import { ConvertIcon } from "~/ui/icons/convert.gen";
@@ -41,6 +45,8 @@ type FormValues = z.infer<typeof formSchema>;
 
 interface ConversionDialogProps {
   mappings: UnitMapping[];
+  coverage?: ConversionCoverage;
+  product?: ProductMappingInput;
   /** Icon-only, no label — for dense table cells where the coverage icons lead. */
   compact?: boolean;
   /** Restrict the kinds shown (USDA passes USDA_KINDS to drop money). */
@@ -78,11 +84,15 @@ const formatConversionPath = (path: readonly WConversionStep[]): string => {
 
 function ConversionDialogContent({
   mappings,
+  coverage,
+  product,
   onClose,
   formId,
   kinds,
 }: {
   mappings: UnitMapping[];
+  coverage?: ConversionCoverage;
+  product?: ProductMappingInput;
   onClose: () => void;
   formId: string;
   kinds?: readonly BaseKind[];
@@ -142,6 +152,17 @@ function ConversionDialogContent({
             resultPaths[kind] = entry.path;
           }
         }
+        // Measured prices live outside the MeasureGraph, so resolve money via
+        // `price_product_amounts` when inspecting a single product.
+        if (product && effectiveKinds.includes("money")) {
+          const [dollars] = priceProductAmounts(product, [currentAmount]);
+          if (dollars != null) {
+            results.money = ok({ value: dollars, unit: "dollar" });
+            if (product.measuredPrices.length > 0) {
+              delete resultPaths.money;
+            }
+          }
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         for (const kind of effectiveKinds) {
@@ -152,7 +173,7 @@ function ConversionDialogContent({
       setConversions(results);
       setPaths(resultPaths);
     },
-    [mappings, effectiveKinds],
+    [mappings, effectiveKinds, product],
   );
 
   const watchedAmount = useWatch({ control: form.control, name: "amount" });
@@ -190,6 +211,7 @@ function ConversionDialogContent({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <ConversionCapabilitiesSummary
             mappings={filteredMappings}
+            coverage={coverage}
             kinds={kinds}
           />
 
@@ -272,6 +294,8 @@ function ConversionDialogContent({
 
 export function ConversionDialog({
   mappings,
+  coverage,
+  product,
   compact = false,
   kinds,
 }: ConversionDialogProps) {
@@ -315,6 +339,8 @@ export function ConversionDialog({
       {open && (
         <ConversionDialogContent
           mappings={mappings}
+          coverage={coverage}
+          product={product}
           formId={formId}
           onClose={() => setOpen(false)}
           kinds={kinds}

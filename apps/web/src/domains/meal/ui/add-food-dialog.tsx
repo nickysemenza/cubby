@@ -485,6 +485,7 @@ function useFoodAmount(
               ...product.data,
               food: fieldValueOf(product.data.fields.food) ?? null,
               price: fieldValueOf(product.data.fields.price) ?? null,
+              measuredPrices: [],
             },
           } as const)
         : draft.kind === "ingredient" && ingredient.data
@@ -496,6 +497,7 @@ function useFoodAmount(
                   ...nested,
                   food: fieldValueOf(nested.fields.food) ?? null,
                   price: fieldValueOf(nested.fields.price) ?? null,
+                  measuredPrices: [],
                 })),
               },
             } as const)

@@ -2,6 +2,12 @@ import type { IngredientApplicabilityKey } from "@cubby/schemas/codec";
 import { baseKind } from "@cubby/schemas/problems";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 
+import { isMoneyMapping } from "~/lib/price-mapping-utils";
+import {
+  getAllUnitMappingsFromProduct,
+  priceProductAmounts,
+  type ProductMappingInput,
+} from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
 
 /**
@@ -73,19 +79,11 @@ export interface ConversionCoverage {
 const isBaseKind = (value: string): value is BaseKind =>
   BASE_KINDS.some((kind) => kind === value);
 
-export function conversionCoverage(
-  mappings: UnitMapping[],
-  kinds: readonly BaseKind[] = BASE_KINDS,
-): ConversionCoverage {
-  // Build the MeasureGraph ONCE in Rust for all base-kind probes and island
-  // detection instead of 6–7 separate crossings.
-  const diagnostics = wasm.unit_graph_diagnostics(mappings, [...kinds]);
-  const pairs: CoveragePair[] = diagnostics.pairs.flatMap((p) =>
-    isBaseKind(p.from) && isBaseKind(p.to)
-      ? [{ from: p.from, to: p.to, success: p.success }]
-      : [],
-  );
-
+const coverageFromPairs = (
+  pairs: CoveragePair[],
+  kinds: readonly BaseKind[],
+  islands: readonly (readonly string[])[],
+): ConversionCoverage => {
   // A kind is "covered" (lit) if it's an endpoint of any working conversion —
   // i.e. the icons are exactly a summary of the green cells in the grid.
   const covered = new Set<BaseKind>();
@@ -110,5 +108,132 @@ export function conversionCoverage(
           ? "partial"
           : "none";
 
-  return { covered, kindsCovered, pairs, tier, islands: diagnostics.islands };
+  return { covered, kindsCovered, pairs, tier, islands };
+};
+
+/**
+ * Connected components over physical mappings only. Money edges (the
+ * synthesized `1 each = $price` edge or legacy stored money rows) are excluded
+ * so a money group is never reported as an island or offered as a bridge side.
+ */
+export function physicalUnitMappingIslands(
+  mappings: ReadonlyArray<
+    Pick<UnitMapping, "a" | "b"> & { source?: string | null }
+  >,
+): string[][] {
+  const physical = mappings.filter((mapping) => !isMoneyMapping(mapping));
+  if (physical.length === 0) return [];
+  return wasm.detect_unit_mapping_islands(physical);
+}
+
+export function conversionCoverage(
+  mappings: UnitMapping[],
+  kinds: readonly BaseKind[] = BASE_KINDS,
+): ConversionCoverage {
+  // Build the MeasureGraph ONCE in Rust for all base-kind probes and island
+  // detection instead of 6–7 separate crossings.
+  const diagnostics = wasm.unit_graph_diagnostics(mappings, [...kinds]);
+  const pairs: CoveragePair[] = diagnostics.pairs.flatMap((p) =>
+    isBaseKind(p.from) && isBaseKind(p.to)
+      ? [{ from: p.from, to: p.to, success: p.success }]
+      : [],
+  );
+  const islands = mappings.some(isMoneyMapping)
+    ? physicalUnitMappingIslands(mappings)
+    : diagnostics.islands;
+
+  return coverageFromPairs(pairs, kinds, islands);
+}
+
+const canConvertToCalories = (
+  unit: "g" | "ml",
+  mappings: UnitMapping[],
+): boolean => {
+  try {
+    const result = wasm.conv_amount_to_kind(mappings, "calories", {
+      value: 1,
+      unit,
+    });
+    return Number.isFinite(result.value);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Conversion coverage for a single product, including its measured prices via
+ * `price_product_amounts` (never by inserting measured prices into mappings).
+ */
+export function productConversionCoverage(
+  product: ProductMappingInput,
+  kinds: readonly BaseKind[] = BASE_KINDS,
+  effectiveMappings?: UnitMapping[],
+): ConversionCoverage {
+  const mappings = effectiveMappings ?? getAllUnitMappingsFromProduct(product);
+  const base = conversionCoverage(mappings, kinds);
+  if (!kinds.includes("money") || product.measuredPrices.length === 0) {
+    return base;
+  }
+  const [perGram, perMl] = priceProductAmounts(product, [
+    { value: 1, unit: "g" },
+    { value: 1, unit: "ml" },
+  ]);
+  const weightToMoney = perGram != null;
+  const volumeToMoney = perMl != null;
+  if (!weightToMoney && !volumeToMoney) return base;
+
+  const hasPair = (from: BaseKind, to: BaseKind) =>
+    base.pairs.some((p) => p.from === from && p.to === to && p.success);
+  const weightToCalories =
+    hasPair("weight", "calories") ||
+    (weightToMoney &&
+      !kinds.includes("weight") &&
+      canConvertToCalories("g", mappings));
+  const volumeToCalories =
+    hasPair("volume", "calories") ||
+    (volumeToMoney &&
+      !kinds.includes("volume") &&
+      canConvertToCalories("ml", mappings));
+  const moneyToCalories =
+    (weightToMoney && weightToCalories) || (volumeToMoney && volumeToCalories);
+
+  const pairs = base.pairs.map((pair) => {
+    if (pair.success) return pair;
+    if (pair.from === "weight" && pair.to === "money" && weightToMoney) {
+      return { ...pair, success: true };
+    }
+    if (pair.from === "volume" && pair.to === "money" && volumeToMoney) {
+      return { ...pair, success: true };
+    }
+    if (pair.from === "money" && pair.to === "calories" && moneyToCalories) {
+      return { ...pair, success: true };
+    }
+    return pair;
+  });
+
+  return coverageFromPairs(pairs, kinds, base.islands);
+}
+
+/**
+ * Conversion coverage across an ingredient's products without ever pooling two
+ * products' prices: each product's pairs are evaluated in its own graph and
+ * unioned by pair capability.
+ */
+export function ingredientConversionCoverage(
+  products: readonly ProductMappingInput[],
+  kinds: readonly BaseKind[] = BASE_KINDS,
+): ConversionCoverage {
+  if (products.length === 0) return conversionCoverage([], kinds);
+  if (products.length === 1) {
+    return productConversionCoverage(products[0]!, kinds);
+  }
+  const perProduct = products.map((product) =>
+    productConversionCoverage(product, kinds),
+  );
+  const first = perProduct[0]!;
+  const pairs = first.pairs.map((pair, index) => ({
+    ...pair,
+    success: perProduct.some((cov) => cov.pairs[index]?.success === true),
+  }));
+  return coverageFromPairs(pairs, kinds, []);
 }

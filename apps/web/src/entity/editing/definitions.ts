@@ -23,10 +23,7 @@ import type {
 } from "~/entity/editing/value-schema";
 import { entityMetadata } from "~/entity/metadata";
 import { householdLocalDate } from "~/lib/household-date";
-import {
-  isCanonicalPriceMapping,
-  isMoneyUnit,
-} from "~/lib/price-mapping-utils";
+import { isMoneyUnit, partitionMoneyMappings } from "~/lib/price-mapping-utils";
 import { wasm } from "~/lib/wasm";
 
 import { readRecordField, readReferenceField } from "../entity-references";
@@ -1050,26 +1047,27 @@ const productLabelNutritionValidate: NonNullable<
 };
 
 /**
- * "1 each = $X" duplicates per-each pricing (Expenses and saved Price records) —
- * forbidden as a conversion edge, same guard the retired `product-form.tsx`
- * ran through its zod resolver's `superRefine`. Other money mappings
- * ("1 quart = $4") stay legitimate conversion edges.
+ * Product unit conversions are physical only; prices (per-each, by-weight, or
+ * by-volume) belong in saved Price records. Flag every side that uses a money
+ * unit so the editor surfaces the error on the offending unit field. An
+ * untouched legacy row on the record being edited passes, as on the server.
  */
 const productUnitMappingsValidate: NonNullable<
   FieldOptions<"product">["validate"]
-> = ({ value }) => {
-  const mappings = z.array(unitMappingInput).catch([]).parse(value);
-  return mappings.flatMap((mapping, index) => {
-    if (!isCanonicalPriceMapping(mapping)) return [];
-    const moneySide = isMoneyUnit(mapping.b.unit) ? "b" : "a";
-    return [
-      {
-        field: `unitMappings.${index}.${moneySide}.unit`,
-        message: "Record a Price for the per-each price, not a conversion.",
+> = ({ value, record }) => {
+  const rows = z.array(unitMappingInput).catch([]);
+  const mappings = rows.parse(value);
+  const stored = record ? readRecordField(record, "unitMappings", rows) : [];
+  return partitionMoneyMappings(mappings, stored).rejected.flatMap((index) =>
+    (["a", "b"] as const)
+      .filter((side) => isMoneyUnit(mappings[index]?.[side].unit ?? ""))
+      .map((side) => ({
+        field: `unitMappings.${index}.${side}.unit`,
+        message:
+          "Record a Price for this Product instead of a money conversion.",
         source: "client" as const,
-      },
-    ];
-  });
+      })),
+  );
 };
 
 type EditHooksMap = { [E in EditableEntity]?: EntityEditHooks<E> };

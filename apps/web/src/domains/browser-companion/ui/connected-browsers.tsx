@@ -1,4 +1,5 @@
 import type { BrowserCompanionGrantSummary } from "@cubby/schemas/browser-companion";
+import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import type { ChromeBridgeStatus } from "@cubby/schemas/values/browser-bridge";
 import { useState } from "react";
 
@@ -18,6 +19,7 @@ import {
   grantMissingAllSitesAccess,
   isRecentlyActiveGrant,
   useRevokeBrowserGrant,
+  useRevokeMemberBrowserGrant,
 } from "./browser-companion-data";
 import { useChromeBridgeStatus } from "./chrome-bridge";
 
@@ -230,12 +232,25 @@ export function ConnectedBrowserList({
   grants,
   nowMs,
   currentGrantId,
+  member,
 }: {
   grants: readonly BrowserCompanionGrantSummary[];
   nowMs: number;
   currentGrantId: string | null;
+  member?: LedgerPartyShortcode;
 }) {
-  const revoke = useRevokeBrowserGrant();
+  const revokeSelf = useRevokeBrowserGrant();
+  const revokeMember = useRevokeMemberBrowserGrant();
+  const revokePending = member ? revokeMember.isPending : revokeSelf.isPending;
+  const revokingGrantId = member
+    ? revokeMember.variables?.grantId
+    : revokeSelf.variables?.grantId;
+  const revokeError = member ? revokeMember.error : revokeSelf.error;
+  const isRevokeError = member ? revokeMember.isError : revokeSelf.isError;
+  const handleRevoke = (grantId: string) => {
+    if (member) revokeMember.mutate({ grantId, member });
+    else revokeSelf.mutate({ grantId });
+  };
 
   const sortRecent = (
     a: BrowserCompanionGrantSummary,
@@ -278,10 +293,8 @@ export function ConnectedBrowserList({
               key={grant.id}
               grant={grant}
               isCurrent={grant.id === currentGrantId}
-              revoking={
-                revoke.isPending && revoke.variables?.grantId === grant.id
-              }
-              onRevoke={(grantId) => revoke.mutate({ grantId })}
+              revoking={revokePending && revokingGrantId === grant.id}
+              onRevoke={handleRevoke}
             />
           ))}
         </ul>
@@ -300,19 +313,17 @@ export function ConnectedBrowserList({
                 key={grant.id}
                 grant={grant}
                 isCurrent={grant.id === currentGrantId}
-                revoking={
-                  revoke.isPending && revoke.variables?.grantId === grant.id
-                }
-                onRevoke={(grantId) => revoke.mutate({ grantId })}
+                revoking={revokePending && revokingGrantId === grant.id}
+                onRevoke={handleRevoke}
               />
             ))}
           </ul>
         </Disclosure>
       ) : null}
-      {revoke.isError ? (
+      {isRevokeError ? (
         <ActionFailureNotice
           title="Couldn't disable the browser"
-          error={revoke.error}
+          error={revokeError}
         />
       ) : null}
     </Stack>

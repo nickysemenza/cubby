@@ -3,6 +3,7 @@ import {
   type IngredientId,
   expenseId,
   expenseShortcode,
+  priceShortcode,
   purchaseId,
   type ProductId,
   productId,
@@ -10,6 +11,8 @@ import {
 import { productPaidPrice } from "@cubby/schemas/product";
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import {
+  productMeasuredPrice,
+  type ProductMeasuredPrice,
   productPriceFacts,
   productRecordedPrice,
 } from "@cubby/schemas/product-fields";
@@ -27,6 +30,7 @@ import { z } from "zod";
 
 import {
   ACTUAL_PRINCIPAL_PRODUCT_LINES,
+  PRICING_MEASURED_PREDICATES,
   PRICING_OWN_PREDICATES,
   PRICING_PACK_COUNT,
   PRINCIPAL_PRODUCT_FACTS,
@@ -45,6 +49,10 @@ import {
   serviceProductSqlText,
 } from "~/domains/product/server/repo/service-category";
 import { formatCurrency } from "~/lib/number-format";
+import {
+  formatMeasuredPriceExplanation,
+  formatMeasuredPriceLabel,
+} from "~/lib/unit-price-format";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
@@ -55,6 +63,7 @@ import {
   type StoredDerivedRead,
 } from "~/server/generic/derived/repo/read";
 import { liveAliasSqlText } from "~/server/lib/live-row";
+import { wasm } from "~/server/wasm";
 
 export type ProductPricing = RawProductOutput["pricing"];
 
@@ -119,6 +128,7 @@ export const resolveProductPricing = (
     derivedPrice?: number | null;
   } = EMPTY_AGGREGATE,
   recorded: RecordedPrice | null = null,
+  measured: readonly ProductMeasuredPrice[] = [],
 ): ProductPricing => {
   const derivedPrice = aggregate.service
     ? null
@@ -129,15 +139,28 @@ export const resolveProductPricing = (
     aggregate.service || !recorded
       ? null
       : productRecordedPrice.parse(recorded);
+  const measuredPrices = aggregate.service
+    ? []
+    : z.array(productMeasuredPrice).parse(measured);
   const effectivePrice = aggregate.service
     ? null
     : (derivedPrice ?? recordedPrice?.price ?? null);
+  const firstMeasured =
+    aggregate.service || effectivePrice !== null
+      ? null
+      : (measuredPrices[0] ?? null);
   return {
     cost: {
       amount: effectivePrice,
-      label: effectivePrice === null ? null : formatCurrency(effectivePrice),
-      explanation:
-        "Item cost uses the Expense-derived unit price (including kit shares), then the best saved Price.",
+      label:
+        effectivePrice !== null
+          ? formatCurrency(effectivePrice)
+          : firstMeasured
+            ? formatMeasuredPriceLabel(firstMeasured)
+            : null,
+      explanation: firstMeasured
+        ? formatMeasuredPriceExplanation(firstMeasured)
+        : "Item cost uses the Expense-derived unit price (including kit shares), then the best saved Price.",
       chargeCount: 0,
       latestCharge: null,
     },
@@ -150,6 +173,7 @@ export const resolveProductPricing = (
     knownUnitCount: aggregate.knownUnitCount,
     partial:
       aggregate.knownExpenseCount > 0 && aggregate.unknownExpenseCount > 0,
+    measuredPrices,
   };
 };
 
@@ -399,6 +423,143 @@ export const loadSavedPrices = async (
   return new Map(rows.map(({ productId: id, ...price }) => [id, price]));
 };
 
+const paidMeasuredRow = z.object({
+  productId,
+  unit: z.string().min(1),
+  costMinor: z.number().positive(),
+  quantity: z.number().positive(),
+  receiptCount: z.number().int().positive(),
+});
+
+const savedMeasuredRow = z.object({
+  productId,
+  id: priceShortcode,
+  price: z.number().nonnegative(),
+  amountValue: z.number().positive(),
+  amountUnit: z.string().min(1),
+  estimated: z.boolean(),
+  seenOn: z.iso.date(),
+  seller: z.string().nullable(),
+});
+
+const measuredPriceRows = z.object({
+  paid: z.array(paidMeasuredRow),
+  saved: z.array(savedMeasuredRow),
+});
+
+/**
+ * Measured (non-`each`) prices per Product, paid first then best saved per unit
+ * ordered by {@link SAVED_PRICE_ORDER}. Services always yield `[]`.
+ *
+ * Paid: unrounded `sum(cost) / sum(mass in lb)` over the product's own weighed
+ * acquisition lines (same predicates as per-each, no kit projection).
+ * Saved: best live non-`each` `Price` per `amountUnit`, keeping original amount
+ * and price.
+ */
+export const loadMeasuredPrices = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly ProductId[],
+): Promise<Map<ProductId, ProductMeasuredPrice[]>> => {
+  const result = new Map<ProductId, ProductMeasuredPrice[]>(
+    ids.map((id) => [id, []]),
+  );
+  if (ids.length === 0) return result;
+
+  // One query for both, because detail pages price their products live.
+  const [prices] = z.tuple([measuredPriceRows]).parse(
+    await unwrapDb(db).execute(
+      sql`
+      SELECT
+        (SELECT coalesce(json_agg(paid), '[]')
+           FROM (
+             SELECT kpe."productId",
+                    kpe."productQuantityUnit" AS unit,
+                    sum(kpe."costMinor")::double precision AS "costMinor",
+                    sum(kpe."productQuantity")::double precision AS quantity,
+                    count(*)::int AS "receiptCount"
+               FROM "Expense" kpe
+              WHERE kpe."productId" = ANY(${uuidArrayParam(ids)})
+                AND ${sql.raw(PRICING_MEASURED_PREDICATES)}
+              GROUP BY kpe."productId", kpe."productQuantityUnit"
+           ) paid) AS paid,
+        (SELECT coalesce(
+                  json_agg(best ORDER BY best."estimated", best."seenOn" DESC, best."rowId"),
+                  '[]')
+           FROM (
+             SELECT DISTINCT ON (spr."productId", spr."amountUnit")
+                    spr."productId",
+                    spr.shortcode AS id,
+                    (spr."priceMinor"::numeric / 100)::double precision AS price,
+                    spr."amountValue"::double precision AS "amountValue",
+                    spr."amountUnit" AS "amountUnit",
+                    spr."estimated",
+                    spr."seenOn"::text AS "seenOn",
+                    spr.id AS "rowId",
+                    (SELECT v.name FROM "Vendor" v WHERE v.id = spr."vendorId" AND ${notDeleted("v")}) AS seller
+               FROM "Price" spr
+              WHERE ${sql.raw(liveAliasSqlText("spr"))}
+                AND NOT ${sql.raw(serviceProductSqlText('spr."productId"'))}
+                AND spr."amountUnit" <> 'each'
+                AND spr."amountValue" > 0
+                AND spr."priceMinor" >= 0
+                AND spr."productId" = ANY(${uuidArrayParam(ids)})
+              ORDER BY spr."productId", spr."amountUnit", ${sql.raw(SAVED_PRICE_ORDER)}
+           ) best) AS saved`,
+      "objects",
+    ),
+  );
+
+  const paidTotals = new Map<
+    ProductId,
+    { costMinor: number; massLb: number; receiptCount: number }
+  >();
+  for (const row of prices.paid) {
+    const massLb = wasm.mass_to_lb(row.quantity, row.unit);
+    if (massLb === undefined || !Number.isFinite(massLb) || massLb <= 0)
+      continue;
+    const current = paidTotals.get(row.productId) ?? {
+      costMinor: 0,
+      massLb: 0,
+      receiptCount: 0,
+    };
+    current.costMinor += row.costMinor;
+    current.massLb += massLb;
+    current.receiptCount += row.receiptCount;
+    paidTotals.set(row.productId, current);
+  }
+
+  for (const [id, total] of paidTotals) {
+    const rate = total.costMinor / 100 / total.massLb;
+    if (total.costMinor > 0 && total.massLb > 0 && Number.isFinite(rate)) {
+      result.get(id)?.push({
+        price: rate,
+        amount: { value: 1, unit: "lb" },
+        basis: "paid",
+        id: null,
+        seller: null,
+        seenOn: null,
+        estimated: false,
+        receiptCount: total.receiptCount,
+      });
+    }
+  }
+
+  for (const row of prices.saved) {
+    result.get(row.productId)?.push({
+      price: row.price,
+      amount: { value: row.amountValue, unit: row.amountUnit },
+      basis: "saved",
+      id: row.id,
+      seller: row.seller,
+      seenOn: row.seenOn,
+      estimated: row.estimated,
+      receiptCount: null,
+    });
+  }
+
+  return result;
+};
+
 /** Capture the same authoritative aggregate used to select the scalar price. */
 export const loadProductPriceFacts = async (
   db: Database | DrizzleTransaction,
@@ -409,6 +570,7 @@ export const loadProductPriceFacts = async (
     loadPricingAggregates(db, ids, {}),
     loadSavedPrices(db, ids),
   ]);
+  const measured = await loadMeasuredPrices(db, ids);
   return new Map(
     products.map((row) => {
       const { derivedPrice, ...aggregate } = aggregates.get(row.id) ?? {
@@ -430,6 +592,9 @@ export const loadProductPriceFacts = async (
               aggregate.service || !recorded
                 ? null
                 : productRecordedPrice.parse(recorded),
+            measuredPrices: aggregate.service
+              ? []
+              : (measured.get(row.id) ?? []),
           },
         }),
       ];
@@ -461,9 +626,10 @@ export const loadProductPricing = async (
   const ids = products.map((product) => product.id);
   if (ids.length === 0) return new Map();
 
-  const [aggregateById, savedById, charges] = await Promise.all([
+  const [aggregateById, savedById, measuredById, charges] = await Promise.all([
     loadPricingAggregates(db, ids, options),
     loadSavedPrices(db, ids),
+    loadMeasuredPrices(db, ids),
     unwrapDb(db).execute(
       sql`
       SELECT p."id" AS "productId",
@@ -497,6 +663,7 @@ export const loadProductPricing = async (
       const pricing = resolveProductPricing(
         aggregateById.get(product.id),
         savedById.get(product.id),
+        measuredById.get(product.id) ?? [],
       );
       const charge = chargeById.get(product.id);
       if (charge) {
@@ -535,17 +702,41 @@ export const loadExactPaidPrices = async (
   );
 };
 
-export const loadEffectiveProductPricesById = async (
+export type EffectivePriceSnapshot = {
+  value: number | null;
+  measuredPrices: ProductMeasuredPrice[];
+};
+
+export const loadEffectiveProductPriceSnapshotsById = async (
   db: Database | DrizzleTransaction,
   ids: readonly ProductId[],
-): Promise<Map<ProductId, number | null>> => {
+): Promise<Map<ProductId, EffectivePriceSnapshot>> => {
   if (ids.length === 0) return new Map();
   const rows = await unwrapDb(db)
     .select({ id: product.id })
     .from(product)
     .where(and(inArray(product.id, [...ids]), notDeleted(product)));
   const facts = await loadProductPriceFacts(db, rows);
-  return new Map(rows.map((row) => [row.id, facts.get(row.id)?.value ?? null]));
+  return new Map(
+    rows.map((row) => {
+      const fact = facts.get(row.id);
+      return [
+        row.id,
+        {
+          value: fact?.value ?? null,
+          measuredPrices: fact?.evidence.measuredPrices ?? [],
+        },
+      ];
+    }),
+  );
+};
+
+export const loadEffectiveProductPricesById = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly ProductId[],
+): Promise<Map<ProductId, number | null>> => {
+  const snapshots = await loadEffectiveProductPriceSnapshotsById(db, ids);
+  return new Map([...snapshots].map(([id, snapshot]) => [id, snapshot.value]));
 };
 
 /** Ingredient identities whose recipe costs depend on these Products. */
@@ -640,4 +831,30 @@ export function storedProductPrice(
     read.decision.provenance.kind !== "own"
     ? z.number().nullable().parse(read.value)
     : null;
+}
+
+const storedPriceEvidenceMeasured = z.object({
+  measuredPrices: z.array(productMeasuredPrice).nullish(),
+});
+
+/**
+ * Measured prices stored in the `product.price` publication evidence.
+ * Requires the caller to have opted into `includeEvidence: true` on
+ * `loadStoredDerived`, and reads evidence even when scalar `value` is null.
+ */
+export function storedProductMeasuredPrices(
+  stored: ReadonlyMap<string, ReadonlyMap<string, StoredDerivedRead>>,
+  row: Pick<typeof product.$inferSelect, "id"> & { service: boolean },
+): ProductMeasuredPrice[] {
+  if (row.service) return [];
+  const read = stored.get(row.id)?.get("price");
+  if (
+    !read?.resultExists ||
+    !read.decision?.provenance ||
+    read.decision.provenance.kind === "own"
+  ) {
+    return [];
+  }
+  const parsed = storedPriceEvidenceMeasured.safeParse(read.evidence);
+  return parsed.success ? (parsed.data.measuredPrices ?? []) : [];
 }

@@ -1,5 +1,6 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 
+import { isDirectMemberSession } from "~/domains/ledger-party/server/repo/target-member";
 import { parcelContract } from "~/domains/shipment/parcel.contract";
 import { createAppError } from "~/server/errors/app-error";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -22,20 +23,32 @@ import {
 } from "./parcel-sync";
 
 export const parcelHandlers = implementOperationDomain(parcelContract, {
-  status: async (context) => {
-    const { party, account } = await memberParcelAccount(context);
+  status: async (context, input) => {
+    const { party, account } = await memberParcelAccount(
+      context,
+      input?.ledgerPartyId,
+    );
     return memberParcelStatus(account, party.id);
   },
   connect: async (context, input) => {
-    const { party, account } = await memberParcelAccount(context);
+    const { party, account } = await memberParcelAccount(
+      context,
+      input.ledgerPartyId,
+    );
     return connectParcel(context.db, {
       ledgerPartyId: party.id,
       account,
       connect: input,
     });
   },
-  setHouseholdDefault: async (context, { isHouseholdDefault }) => {
-    const { party, account } = await memberParcelAccount(context);
+  setHouseholdDefault: async (
+    context,
+    { isHouseholdDefault, ledgerPartyId },
+  ) => {
+    const { party, account } = await memberParcelAccount(
+      context,
+      ledgerPartyId,
+    );
     return setParcelHouseholdDefault({
       ledgerPartyId: party.id,
       account,
@@ -55,7 +68,7 @@ export const parcelHandlers = implementOperationDomain(parcelContract, {
       );
     const target = member.id === party.id ? account : parcelAccount(member.id);
     const state = await target?.getAccountState();
-    if (!state || state.provider !== "parcel" || !state.connected)
+    if (!target || !state || state.provider !== "parcel" || !state.connected)
       throw createAppError(
         "PARCEL_NOT_CONNECTED",
         member.id === party.id
@@ -65,6 +78,8 @@ export const parcelHandlers = implementOperationDomain(parcelContract, {
     const [summary] = await runParcelSync(context.db, "manual", {
       ledgerPartyId: member.id,
     });
+    const returnTargetStatus =
+      member.id === party.id || isDirectMemberSession(context);
     return {
       summary: summary
         ? parcelSummaryOut(
@@ -72,17 +87,25 @@ export const parcelHandlers = implementOperationDomain(parcelContract, {
             parseShortcodeFor("ledgerParty", member.shortcode),
           )
         : null,
-      status: await memberParcelStatus(account, party.id),
+      status: returnTargetStatus
+        ? await memberParcelStatus(target, member.id)
+        : await memberParcelStatus(account, party.id),
     };
   },
-  clearRateLimit: async (context) => {
-    const { party, account } = await memberParcelAccount(context);
+  clearRateLimit: async (context, input) => {
+    const { party, account } = await memberParcelAccount(
+      context,
+      input?.ledgerPartyId,
+    );
     // The account object clears the gate and the cap pause in one transaction.
     await account.clearRateLimit();
     return memberParcelStatus(account, party.id);
   },
-  disconnect: async (context) => {
-    const { party, account } = await memberParcelAccount(context);
+  disconnect: async (context, input) => {
+    const { party, account } = await memberParcelAccount(
+      context,
+      input?.ledgerPartyId,
+    );
     return disconnectParcel(context.db, { ledgerPartyId: party.id, account });
   },
   registerShipment: async (context, { shipmentId }) => {

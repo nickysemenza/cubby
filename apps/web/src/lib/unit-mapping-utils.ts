@@ -1,9 +1,17 @@
-import type { WFoodInput, WFoodState, WUnitMapping } from "@cubby/recipebridge";
+import type {
+  WFoodInput,
+  WFoodState,
+  WMeasuredPrice,
+  WProductInput,
+  WUnitMapping,
+} from "@cubby/recipebridge";
+import type { Amount } from "@cubby/schemas/codec";
 import {
   type ProductShortcode,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import type { ProductLabelNutrition } from "@cubby/schemas/nutrition";
+import type { ProductMeasuredPrice } from "@cubby/schemas/product-fields";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import {
   type FoodSummary,
@@ -73,7 +81,7 @@ export const toWFoodInput = (food: FoodSummaryCompact): WFoodInput => {
  * objects — the WASM proxy's cached results are shared/readonly. The metadata
  * fallback is defensive: every edge this boundary emits carries it.
  */
-export const toUnitMapping = (m: ReadonlyDeep<WUnitMapping>): UnitMapping => ({
+const toUnitMapping = (m: ReadonlyDeep<WUnitMapping>): UnitMapping => ({
   a: { value: m.a.value, unit: m.a.unit },
   b: { value: m.b.value, unit: m.b.unit },
   source: m.source ?? null,
@@ -135,12 +143,21 @@ export const servingBasisUnit = (
     ? "ml"
     : "g";
 
+/** Map public/server measured prices onto the WASM engine's ordered input list. */
+const toWMeasuredPrices = (
+  measuredPrices: readonly ProductMeasuredPrice[],
+): WMeasuredPrice[] =>
+  measuredPrices.map((mp) => ({
+    amount: { value: mp.amount.value, unit: mp.amount.unit },
+    price: mp.price,
+  }));
+
 /**
- * The shared `{unit_mappings, food}` half of a WASM product-mapping input —
- * used by both `toWProductInput` (recipe-costing's batch WASM call) and
- * `getAllUnitMappingsFromProduct` (the product/ingredient detail pages' mapping
- * lists and coverage chips), so the two surfaces can't disagree about label
- * precedence.
+ * The shared `{unit_mappings, food, measured_prices}` half of a WASM
+ * product-mapping input — used by `toWProductInput` (recipe-costing's batch
+ * WASM call), `getAllUnitMappingsFromProduct`, `getProductDisplays`, and
+ * `priceProductAmounts`, so every surface agrees on label precedence and
+ * measured-price projection.
  *
  * Only verified same-formulation USDA nutrients can fill gaps in a label.
  * Preserve their original source on the mapping and keep serving distinct from each.
@@ -150,7 +167,9 @@ export const productWasmInputs = (product: {
   unitMappings: WUnitMapping[];
   food: FoodSummary | null;
   labelNutrition: ProductLabelNutrition | null;
+  measuredPrices: readonly ProductMeasuredPrice[];
 }): WProductInputLike => {
+  const measured_prices = toWMeasuredPrices(product.measuredPrices);
   const label = product.labelNutrition;
   const food = product.food ? toWFoodInput(product.food) : null;
   if (
@@ -162,7 +181,8 @@ export const productWasmInputs = (product: {
       (n) => n.amount !== 0,
     );
   }
-  if (!label) return { unit_mappings: product.unitMappings, food };
+  if (!label)
+    return { unit_mappings: product.unitMappings, food, measured_prices };
   const evidence = productEvidence(label, product.food);
   const filled = new Set(evidence.supplements.map(getNutrientUnitString));
   return {
@@ -188,6 +208,7 @@ export const productWasmInputs = (product: {
           food_state: null,
         }
       : null,
+    measured_prices,
   };
 };
 
@@ -195,17 +216,15 @@ export const productWasmInputs = (product: {
 type WProductInputLike = {
   unit_mappings: WUnitMapping[];
   food: WFoodInput | null;
+  measured_prices: WMeasuredPrice[];
 };
 
-/**
- * Gets all unit mappings from a product: stored measurement conversions, plus
- * conversions derived from food data (or a label nutrition override, which
- * supersedes it), plus the synthesized price edge.
- */
-export const getAllUnitMappingsFromProduct = (product: {
+/** Product fields required to cross into recipebridge mapping/display/pricing calls. */
+export type ProductMappingInput = {
   // All fields are required (not optional) on purpose: omitting one would
-  // silently drop a synthesized edge — e.g. a missing `price` computes "no
-  // cost" with no error. Required params make that a compile error instead.
+  // silently drop a synthesized edge or measured price — e.g. a missing
+  // `price` or `measuredPrices` computes "no cost" with no error. Required
+  // params make that a compile error instead.
   id: ProductShortcode;
   // Stored mappings are only forwarded to WASM, which treats `sourceMetadata`
   // as optional — so accept the metadata-less shape (`WUnitMapping`) too. This
@@ -215,14 +234,64 @@ export const getAllUnitMappingsFromProduct = (product: {
   food: FoodSummary | null;
   labelNutrition: ProductLabelNutrition | null;
   price: number | null;
-}): UnitMapping[] =>
+  measuredPrices: readonly ProductMeasuredPrice[];
+};
+
+const toProductWasmInput = (product: ProductMappingInput): WProductInput => ({
+  id: product.id,
+  price: product.price,
+  ...productWasmInputs(product),
+});
+
+/**
+ * Gets all unit mappings from a product: stored measurement conversions, plus
+ * conversions derived from food data (or a label nutrition override, which
+ * supersedes it), plus the synthesized per-each price edge. Measured prices
+ * are never emitted as mapping edges.
+ */
+export const getAllUnitMappingsFromProduct = (
+  product: ProductMappingInput,
+): UnitMapping[] =>
+  wasm.product_unit_mappings(toProductWasmInput(product)).map(toUnitMapping);
+
+/**
+ * Synthesize unit mappings and comparable per-unit prices for a batch of
+ * products in one WASM call, honoring each product's measured prices without
+ * pooling prices across products.
+ */
+export const getProductDisplays = (products: readonly ProductMappingInput[]) =>
   wasm
-    .product_unit_mappings({
-      id: product.id,
-      price: product.price,
-      ...productWasmInputs(product),
-    })
-    .map(toUnitMapping);
+    .product_display_batch(products.map(toProductWasmInput))
+    .map((display) => ({
+      unitPriceMappings: display.mappings.map(toUnitMapping),
+      unitPrice: {
+        natural: display.natural ?? null,
+        perGram: display.per_gram ?? null,
+      },
+    }));
+
+/**
+ * Price each amount for one product through the engine's money resolver
+ * (first convertible measured price, else stored money conversion, compared
+ * against per-each). Returns raw dollars or `null` per amount.
+ */
+export const priceProductAmounts = (
+  product: ProductMappingInput,
+  amounts: readonly Amount[],
+): (number | null)[] => {
+  if (amounts.length === 0) return [];
+  const results = wasm.price_product_amounts(
+    toProductWasmInput(product),
+    amounts.map((a) => ({
+      value: a.value,
+      unit: a.unit,
+      ...(a.upperValue != null ? { upper_value: a.upperValue } : {}),
+    })),
+  );
+  return results.map((value) =>
+    value != null && Number.isFinite(value) ? value : null,
+  );
+};
 
 /**
  * Aggregates unit mappings from all products for an entity with multiple products
@@ -236,6 +305,7 @@ export const getIngredientMappings = <
       food: FoodSummary | null;
       labelNutrition: ProductLabelNutrition | null;
       price: number | null;
+      measuredPrices: readonly ProductMeasuredPrice[];
     }>;
   },
 >(

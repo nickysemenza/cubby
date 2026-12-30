@@ -7,7 +7,6 @@ import type {
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { inventoryAcquisitionValuationFacts } from "@cubby/schemas/inventory";
 import { inventoryValuationFacts } from "@cubby/schemas/inventory-fields";
-import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { round2 } from "@cubby/schemas/values/money";
 import { and, inArray, sql } from "drizzle-orm";
 import { groupBy, uniq } from "es-toolkit";
@@ -17,6 +16,7 @@ import { loadPrimaryGtins } from "~/domains/product/server/repo/gtin";
 import { foodLookupParamFromProduct } from "~/domains/product/server/repo/helpers";
 import {
   loadInventoryPaidLines,
+  loadMeasuredPrices,
   loadSavedPrices,
   loadExactPaidPrices,
 } from "~/domains/product/server/repo/pricing";
@@ -27,10 +27,13 @@ import {
 } from "~/domains/usda-food/server/repo/usda-helpers";
 import {
   computeInventoryValuations,
-  isMoneyUnit,
+  isMoneyMapping,
 } from "~/lib/price-mapping-utils";
 import { convertAmountsToPrice } from "~/lib/recipe-costing";
-import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
+import {
+  getAllUnitMappingsFromProduct,
+  priceProductAmounts,
+} from "~/lib/unit-mapping-utils";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { isTransaction, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -97,9 +100,6 @@ export async function loadPublishedInventoryValuations(
     }),
   );
 }
-
-const hasMoney = ({ a, b }: Pick<UnitMapping, "a" | "b">) =>
-  isMoneyUnit(a.unit) || isMoneyUnit(b.unit);
 
 const pricedLine = (
   line: PaidLine | undefined,
@@ -170,7 +170,10 @@ export const priceInventoryGroup = (
 ): ValuationFacts[] => {
   const physical = {
     ...good,
-    unitMappings: good.unitMappings.filter((mapping) => !hasMoney(mapping)),
+    unitMappings: good.unitMappings.filter(
+      (mapping) => !isMoneyMapping(mapping),
+    ),
+    measuredPrices: [],
   };
   const amounts = rows.map((row) => ({
     value: row.amountValue,
@@ -181,14 +184,20 @@ export const priceInventoryGroup = (
     amounts,
     getAllUnitMappingsFromProduct({ ...physical, price: 1 }),
   );
-  const replacementValues = computeInventoryValuations(
-    amounts,
-    // A stored money mapping must not outvote the chosen price.
-    getAllUnitMappingsFromProduct({
-      ...(replacementPrice === null ? good : physical),
-      price: replacementPrice,
-    }),
-  );
+  // Per-each replacement stays on the physical graph; without a per-each price,
+  // price_product_amounts resolves measured prices (else stored money mappings).
+  const replacementValues =
+    replacementPrice !== null
+      ? computeInventoryValuations(
+          amounts,
+          getAllUnitMappingsFromProduct({
+            ...physical,
+            price: replacementPrice,
+          }),
+        )
+      : priceProductAmounts({ ...good, price: null }, amounts).map((value) =>
+          value != null && Number.isFinite(value) ? round2(value) : null,
+        );
   const average = paidLines.filter(pricedLine).reduce(
     (sum, line) => ({
       cost: sum.cost + line.cost,
@@ -288,6 +297,7 @@ export const loadInventoryValuationFacts = async (
     ),
     loadSavedPrices(db, ids),
   ]);
+  const measuredPrices = await loadMeasuredPrices(db, ids);
   const mappings = await getProductUnitMappingsByProductIds(db, ids);
   const gtins =
     usdaClient && !isTransaction(db) ? await loadPrimaryGtins(db, ids) : null;
@@ -317,6 +327,7 @@ export const loadInventoryValuationFacts = async (
         unitMappings: mappings[good.id] ?? [],
         food: good.food,
         labelNutrition: good.labelNutrition,
+        measuredPrices: measuredPrices.get(good.id) ?? [],
       },
       productPaidLines,
       replacementUnitPrice({

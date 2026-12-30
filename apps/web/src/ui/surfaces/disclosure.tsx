@@ -71,7 +71,7 @@ export function DisclosureTrigger({
   return (
     <Collapsible.Trigger
       className={cn(
-        "group/disclosure -my-1 flex min-h-11 min-w-0 items-center gap-1.5 rounded-sm py-1 text-left outline-none hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0",
+        "group/disclosure -my-1 flex min-h-11 min-w-0 items-center gap-1 rounded-sm py-1 text-left outline-none hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0",
         className,
       )}
     >
@@ -158,7 +158,7 @@ export function Disclosure({
   return (
     <DisclosureRoot state={state} className={cn("min-w-0", className)}>
       {summaryRow(<DisclosureTrigger>{summary}</DisclosureTrigger>)}
-      <DisclosureBody keepMounted={state.keepMounted} className="pt-1 pl-4.5">
+      <DisclosureBody keepMounted={state.keepMounted} className="pt-1 pl-4">
         {children}
       </DisclosureBody>
     </DisclosureRoot>

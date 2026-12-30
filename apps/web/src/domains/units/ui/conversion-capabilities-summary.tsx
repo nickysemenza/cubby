@@ -4,6 +4,7 @@ import { type ReactNode, useMemo } from "react";
 import {
   BASE_KINDS,
   type BaseKind,
+  type ConversionCoverage,
   type CoverageTier,
   conversionCoverage,
 } from "~/lib/conversion-coverage";
@@ -33,6 +34,7 @@ const TIER_TONE = {
 
 export function ConversionCapabilitiesSummary({
   mappings,
+  coverage: suppliedCoverage,
   compact = false,
   showCoverage = false,
   showTier = false,
@@ -40,6 +42,8 @@ export function ConversionCapabilitiesSummary({
   action,
 }: {
   mappings: UnitMapping[];
+  /** Pre-computed product/ingredient coverage (honors measured prices without pooling). */
+  coverage?: ConversionCoverage;
   compact?: boolean;
   showCoverage?: boolean;
   showTier?: boolean;
@@ -49,8 +53,10 @@ export function ConversionCapabilitiesSummary({
   const coverageKinds = kinds ?? BASE_KINDS;
   const needCoverage = !compact || showCoverage || showTier;
   const coverage = useMemo(
-    () => (needCoverage ? conversionCoverage(mappings, coverageKinds) : null),
-    [mappings, needCoverage, coverageKinds],
+    () =>
+      suppliedCoverage ??
+      (needCoverage ? conversionCoverage(mappings, coverageKinds) : null),
+    [suppliedCoverage, mappings, needCoverage, coverageKinds],
   );
 
   return (
@@ -58,14 +64,17 @@ export function ConversionCapabilitiesSummary({
       <Row align="center" justify="between">
         <Row align="center" gap="sm">
           {action}
-          {coverage && compact && showTier && mappings.length > 0 && (
-            <StatusText
-              tone={TIER_TONE[coverage.tier]}
-              className="text-xs font-medium"
-            >
-              {TIER_LABEL[coverage.tier]}
-            </StatusText>
-          )}
+          {coverage &&
+            compact &&
+            showTier &&
+            (mappings.length > 0 || coverage.kindsCovered > 0) && (
+              <StatusText
+                tone={TIER_TONE[coverage.tier]}
+                className="text-xs font-medium"
+              >
+                {TIER_LABEL[coverage.tier]}
+              </StatusText>
+            )}
           {coverage && compact && showCoverage && (
             <Row align="center" gap="tight">
               {coverageKinds.map((kind) => (

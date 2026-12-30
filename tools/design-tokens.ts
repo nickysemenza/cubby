@@ -174,7 +174,7 @@ const TOKEN_COLOR_GROUPS: readonly TokenColorGroupDef[] = [
   {
     id: "interaction",
     label: "Primary action, links and proposals",
-    rule: "One filled CTA per view; links are blue; proposals use a quiet 1px tinted border.",
+    rule: "One filled CTA per view; links are emerald; proposals use a quiet 1px tinted border.",
     roles: [
       "interaction",
       "interaction-hover",
@@ -240,8 +240,9 @@ const SPACE_STEPS = [
   ["sm", "space-2"],
   ["md", "space-3"],
   ["lg", "space-4"],
-  ["xl", "space-5"],
-  ["xxl", "space-6"],
+  ["xl", "space-6"],
+  ["xxl", "space-8"],
+  ["xxxl", "space-12"],
 ] as const;
 
 const RADIUS_STEPS = [

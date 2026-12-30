@@ -149,16 +149,24 @@ export const purchaseImportHandlers = implementOperationDomain(
     },
     resumeControlledMailImport: (context, input) =>
       changeMailImport(context, { kind: "resume", ...input }),
-    mailImport: (context) => mailImportStatusFor(context),
+    mailImport: (context, input) => mailImportStatusFor(context, input.member),
     setMailImport: (context, input) =>
       changeMailImport(context, { kind: "switch", ...input }),
     setHouseholdReceiptLookup: (context, input) =>
       changeHouseholdReceiptLookup(context, input),
     setMailHistory: (context, { enabled }) => setMailHistory(context, enabled),
     discoverMail: (context, input) =>
-      startMemberMailDiscovery(context, input.mailboxId, { broad: false }),
+      startMemberMailDiscovery(context, input.mailboxId, {
+        broad: false,
+        member: input.member,
+      }),
     advanceMailBackfill: (context, input) =>
-      advanceMemberMailBackfill(context, input.mailboxId, input.maxQueries),
+      advanceMemberMailBackfill(
+        context,
+        input.mailboxId,
+        input.maxQueries,
+        input.member,
+      ),
     crawlMailHistory: (context, input) =>
       startMemberMailDiscovery(context, input.mailboxId, { broad: true }),
     promoteMailDiscovery: (context, input) =>

@@ -172,7 +172,7 @@ import { approvedRawReference } from "./produce-reference";
 import { loadProductDisplay } from "./stock-facts";
 import { unitMappingColumns } from "./unit-mappings";
 import {
-  assertNoCanonicalPriceMapping,
+  assertNoMoneyMapping,
   ensureSlotPrimaries,
   externalIdsContainIsbn,
   foldGtinIntoExternalIds,
@@ -646,9 +646,8 @@ export async function createProvenProduct(
     ...columnData
   } = data;
 
-  // Per-each price is the scalar `productData.price` column; a canonical
-  // "1 each = $X" mapping would duplicate it (per-measure money mappings are OK).
-  if (unitMappings) assertNoCanonicalPriceMapping(unitMappings);
+  // Product unit mappings are physical only; prices belong in Price records.
+  if (unitMappings) assertNoMoneyMapping(unitMappings);
 
   const incomingGtin = resolvePrimaryProductCodeInput(barcode);
 
@@ -1173,7 +1172,6 @@ export async function updateProduct<TOutput>(
     beforeProduct: typeof product.$inferSelect,
     resolvedBrandId: VendorId | null | undefined,
   ) => {
-    if (unitMappings !== undefined) assertNoCanonicalPriceMapping(unitMappings);
     const { barcode, aliases, tags, ...columnData } = productData;
     const incomingGtin = resolvePrimaryProductCodeInput(barcode);
     const desiredExternalIds =

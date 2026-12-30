@@ -22,6 +22,9 @@ resolves concepts whose names differ across layers.
   bought or not. It never adds spend. An **estimate** is a Price worked out from
   something similar because nobody sells the Product alone. Once every part of a
   kit has a Price per `each`, the kit's cost is split in that proportion.
+- A **measured price** prices a Product by weight or another unit: what weighed
+  Expense lines paid per lb, then its saved Prices not per `each`. It prices
+  recipes but is never a unit conversion and never enters Product price totals.
 - An Expense's **line kind** is its receipt role. `principal` means merchandise
   or a service; tax, shipping, discount, fee, tip, and `other_adjustment` remain
   real productless spend lines rather than categories of merchandise.
@@ -116,8 +119,8 @@ USDAFood  ←(loose link, fdc_id/barcode)──  Product  ──(optional FK, in
     barcode scan); pricing comes from linked Expenses or saved **Price** records.
   - **Misc collection** — an opaque placeholder, name only, prefixed `misc:`.
 
-  A Product carries the unit mappings (`ProductUnitMapping`: an `a = b` amount
-  pair, stored as `aValue/aUnit/bValue/bUnit`) that drive cross-unit/price conversions. A Product may point to **one**
+  A Product carries physical unit mappings (`ProductUnitMapping`: an `a = b` amount
+  pair, stored as `aValue/aUnit/bValue/bUnit`) that drive cross-unit conversions; prices live in Price records and Expenses. A Product may point to **one**
   Ingredient (`product.ingredientId`) and may be loosely linked to **one** USDA
   food (`product.fdc_id`, else barcode resolution — `fdc_id` wins).
 

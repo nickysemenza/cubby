@@ -489,10 +489,10 @@ export function CategoryLinkedRecords({
                   "—"
                 );
               }),
-              col.money(
-                "Price",
-                (row) => fieldValueOf(row.fields.cost)?.amount,
-              ),
+              col.money("Price", (row) => {
+                const cost = fieldValueOf(row.fields.cost);
+                return cost && "amount" in cost ? cost.amount : null;
+              }),
             ]}
           />
         ),

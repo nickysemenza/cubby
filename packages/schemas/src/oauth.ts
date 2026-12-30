@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { dateTime } from "./codec";
+import { ledgerPartyShortcode } from "./identifier-fields";
 
-export const revokeConnectedAppInput = z.object({ consentId: z.string() });
+export const revokeConnectedAppInput = z.object({
+  consentId: z.string(),
+  member: ledgerPartyShortcode.optional(),
+});
 
 const connectedAppOut = z.object({
   consentId: z.string(),

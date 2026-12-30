@@ -76,7 +76,7 @@ function PantryLocations() {
           return (
             <li
               key={item.id}
-              className="flex min-h-(--table-row-height) min-w-0 items-center gap-2.5 border-b border-hairline-soft px-3.5 py-1 text-sm max-md:min-h-11"
+              className="flex min-h-(--table-row-height) min-w-0 items-center gap-2 border-b border-hairline-soft px-3 py-1 text-sm max-md:min-h-11"
             >
               <ChartSwatch color={color} />
               <span className="flex min-w-0 flex-1">
@@ -88,7 +88,7 @@ function PantryLocations() {
                 />
               </span>
               <span
-                className="flex shrink-0 items-center gap-1.5"
+                className="flex shrink-0 items-center gap-1"
                 title={`${percent}% of recorded inventory value`}
               >
                 <span
@@ -116,7 +116,7 @@ function PantryLocations() {
           );
         })}
       </ul>
-      <p className="flex items-center justify-between gap-3 bg-well px-3.5 py-2 text-xs text-muted-foreground">
+      <p className="flex items-center justify-between gap-3 bg-well px-3 py-2 text-xs text-muted-foreground">
         <span className="min-w-0">
           Recorded value on hand
           {partial ? (

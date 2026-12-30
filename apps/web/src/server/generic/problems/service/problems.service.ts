@@ -21,7 +21,12 @@ import { isMiscProduct } from "@cubby/schemas/values/constants";
 import { sum, uniq, uniqBy } from "es-toolkit";
 import { z } from "zod";
 
-import { conversionCoverage, gradedKinds } from "~/lib/conversion-coverage";
+import {
+  gradedKinds,
+  physicalUnitMappingIslands,
+  productConversionCoverage,
+} from "~/lib/conversion-coverage";
+import { isMoneyMapping } from "~/lib/price-mapping-utils";
 import type { Database } from "~/server/db";
 import {
   loadConversionCoverageHooks,
@@ -51,7 +56,6 @@ import { executeProblem } from "~/server/generic/problems/service/problem-execut
 import { countEntityFilter } from "~/server/generic/problems/service/problem-views.service";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { traceAll } from "~/server/observability/tracing";
-import { wasm } from "~/server/wasm";
 
 /**
  * Conversion coverage for products, in one scan: one USDA enrichment and one
@@ -61,11 +65,13 @@ import { wasm } from "~/server/wasm";
  *
  *   - partial coverage: an ingredient product with *some* signal whose
  *     effective graph (stored conversions + price edge + USDA edges) is graded
- *     against the ingredient's applicable kinds. Money in a unit mapping counts
- *     like a scalar price.
- *   - islands: stored mappings already split into 2+ components. Derived edges
- *     can only merge components, so a product connected on its stored mappings
- *     is never islanded; one bridged by USDA edges reports a single island.
+ *     against the ingredient's applicable kinds. Measured prices and stored
+ *     legacy money rows count toward money coverage.
+ *   - islands: stored physical mappings already split into 2+ components.
+ *     Money edges are excluded so a money group is never treated as an island
+ *     or offered as a conversion bridge. Derived physical edges can only merge
+ *     components, so a product connected on its stored physical mappings is
+ *     never islanded; one bridged by USDA edges reports a single island.
  */
 const computeProductConversionCoverage = async (
   db: Database,
@@ -80,16 +86,19 @@ const computeProductConversionCoverage = async (
       p.ingredientId != null &&
       isFood(p) &&
       (p.price != null ||
+        p.measuredPrices.length > 0 ||
         p.fdc_id != null ||
         p.primaryGtin != null ||
         p.unitMappings.length > 0),
   );
-  const islandedCandidates = products.filter(
-    (p) =>
-      p.unitMappings.length >= 2 &&
+  const islandedCandidates = products.filter((p) => {
+    const physical = p.unitMappings.filter((m) => !isMoneyMapping(m));
+    return (
+      physical.length >= 2 &&
       isFood(p) &&
-      wasm.detect_unit_mapping_islands(p.unitMappings).length >= 2,
-  );
+      physicalUnitMappingIslands(physical).length >= 2
+    );
+  });
   const { batchEnrichWithFood, foodLookupParamFromProduct } =
     await loadProblemServiceHooks();
   const enriched = await batchEnrichWithFood(
@@ -136,7 +145,14 @@ const computeProductConversionCoverage = async (
     }
     if (entry.product.ingredient == null) continue;
     const applicable = gradedKinds(entry.product.ingredient.naKinds);
-    const coverage = conversionCoverage(entry.effective, applicable);
+    const coverage = productConversionCoverage(
+      {
+        ...entry.product,
+        id: parseShortcodeFor("product", entry.product.shortcode),
+      },
+      applicable,
+      entry.effective,
+    );
     islandCountById.set(candidate.id, coverage.islands.length);
     update(candidate.id, {
       coverageTier: coverage.tier,
@@ -155,8 +171,7 @@ const computeProductConversionCoverage = async (
       candidate.id,
       entry?.effective
         ? {
-            islandCount: wasm.detect_unit_mapping_islands(entry.effective)
-              .length,
+            islandCount: physicalUnitMappingIslands(entry.effective).length,
           }
         : { status: "unavailable" },
     );
@@ -390,7 +405,7 @@ const presentCoverageExactRows = async (
     if (key === "ingredientsWithPartialCoverage")
       return ingredientWithPartialCoverageSchema.parse({
         ...card,
-        hasPrice: product.price != null,
+        hasPrice: product.price != null || product.measuredPrices.length > 0,
         hasUsdaLink: product.food != null || product.labelNutrition != null,
         usdaUnavailable: product.usdaUnavailable ?? false,
         ingredientId: parseShortcodeFor("ingredient", ingredient!),
@@ -404,12 +419,12 @@ const presentCoverageExactRows = async (
     return productWithIslandedMappingsSchema.parse({
       ...card,
       islandCount: coverage.islandCount,
-      islands: wasm
-        .detect_unit_mapping_islands(effective ?? product.unitMappings)
-        .map((units) => ({
-          units: units.slice(0, 3),
-          exampleUnit: units[0] ?? "unknown",
-        })),
+      islands: physicalUnitMappingIslands(
+        effective ?? product.unitMappings,
+      ).map((units) => ({
+        units: units.slice(0, 3),
+        exampleUnit: units[0] ?? "unknown",
+      })),
     });
   });
 };

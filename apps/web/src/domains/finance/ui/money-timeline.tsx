@@ -533,7 +533,7 @@ export function MoneyTimeline({
             </span>
             <div
               aria-hidden
-              className="pointer-events-none absolute inset-x-0 top-[18px] bottom-[32px] mr-3 ml-[64px]"
+              className="pointer-events-none absolute inset-x-0 top-[18px] bottom-[32px] mr-3 ml-16"
             >
               <div
                 className="absolute h-full border-l border-foreground/60"

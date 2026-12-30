@@ -36,6 +36,7 @@ pub fn product_serving_grams(
     let product = WProductInput {
         id: String::new(),
         price: None,
+        measured_prices: Vec::new(),
         name: None,
         package_form: None,
         formulation_id: None,

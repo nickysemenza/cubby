@@ -7,7 +7,10 @@ import type {
   SyncGoogleCalendarsOut,
   UpdateGoogleCalendarInput,
 } from "@cubby/schemas/calendar";
-import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import {
+  type LedgerPartyId,
+  parseShortcodeFor,
+} from "@cubby/schemas/identifiers";
 import { TZDate } from "@date-fns/tz";
 import {
   and,
@@ -1032,46 +1035,73 @@ async function readSourceRows(db: Database) {
 export async function listGoogleCalendars(
   db: Database,
   actorUserId: string,
+  options: { allowCrossMemberManage?: boolean } = {},
 ): Promise<ListGoogleCalendarsOut> {
+  const allowCrossMemberManage = options.allowCrossMemberManage === true;
   const now = new Date();
   const q = getDb(db);
-  const accounts = await q
-    .select({
-      id: account.id,
-      userId: account.userId,
-      scope: account.scope,
-      email: user.email,
-    })
-    .from(account)
-    .innerJoin(user, eq(user.id, account.userId))
-    .where(eq(account.providerId, "google"))
-    .orderBy(account.createdAt);
-  const sources = await readSourceRows(db);
+  const [accounts, sources, callerMemberId] = await Promise.all([
+    q
+      .select({
+        id: account.id,
+        userId: account.userId,
+        scope: account.scope,
+        email: user.email,
+        ledgerPartyShortcode: ledgerParty.shortcode,
+      })
+      .from(account)
+      .innerJoin(user, eq(user.id, account.userId))
+      .leftJoin(
+        ledgerParty,
+        and(
+          eq(ledgerParty.userId, account.userId),
+          eq(ledgerParty.kind, "member"),
+          notDeleted(ledgerParty),
+        ),
+      )
+      .where(eq(account.providerId, "google"))
+      .orderBy(account.createdAt),
+    readSourceRows(db),
+    allowCrossMemberManage ? memberIdForUser(db, actorUserId) : null,
+  ]);
+  const isHouseholdMember = callerMemberId !== null;
   const connections = accounts.flatMap((row) => {
     const own = row.userId === actorUserId;
+    const canEdit =
+      own ||
+      (allowCrossMemberManage &&
+        isHouseholdMember &&
+        row.ledgerPartyShortcode !== null);
     const accountSources = sources.filter(
       (entry) =>
         entry.source.accountId === row.id &&
-        (own
+        (canEdit
           ? entry.source.enabled || entry.source.unavailableAt === null
           : entry.source.enabled),
     );
-    if (!own && !accountSources.length) return [];
+    if (!canEdit && !accountSources.length) return [];
     return [
       {
-        accountId: row.id,
-        email: row.email ?? null,
-        canManage: own,
-        calendarScopeGranted: hasGoogleCalendarReadonlyScope(
-          (row.scope ?? "").split(/[,\s]+/).filter(Boolean),
-        ),
-        sources: accountSources.map((entry) => sourceOut(entry, now)),
+        own,
+        connection: {
+          accountId: row.id,
+          email: row.email ?? null,
+          ledgerPartyShortcode: row.ledgerPartyShortcode
+            ? parseShortcodeFor("ledgerParty", row.ledgerPartyShortcode)
+            : null,
+          canManage: own,
+          canEdit,
+          calendarScopeGranted: hasGoogleCalendarReadonlyScope(
+            (row.scope ?? "").split(/[,\s]+/).filter(Boolean),
+          ),
+          sources: accountSources.map((entry) => sourceOut(entry, now)),
+        },
       },
     ];
   });
   // The viewer's own connections lead.
-  connections.sort((a, b) => Number(b.canManage) - Number(a.canManage));
-  return { connections };
+  connections.sort((a, b) => Number(b.own) - Number(a.own));
+  return { connections: connections.map(({ connection }) => connection) };
 }
 
 /** The live household member a user is, when there is one. */
@@ -1102,15 +1132,17 @@ async function memberIdForUser(
  */
 export async function discoverGoogleCalendars(
   db: Database,
-  actorUserId: string,
+  targetUserId: string,
+  viewerUserId: string = targetUserId,
+  options: { allowCrossMemberManage?: boolean } = {},
 ): Promise<ListGoogleCalendarsOut> {
   const accounts = await getDb(db)
     .select({ id: account.id, scope: account.scope })
     .from(account)
     .where(
-      and(eq(account.providerId, "google"), eq(account.userId, actorUserId)),
+      and(eq(account.providerId, "google"), eq(account.userId, targetUserId)),
     );
-  const ownerMemberId = await memberIdForUser(db, actorUserId);
+  const ownerMemberId = await memberIdForUser(db, targetUserId);
   let discoveredAny = false;
   let lastFailure: { code: string; message: string } | null = null;
   for (const row of accounts) {
@@ -1213,7 +1245,7 @@ export async function discoverGoogleCalendars(
       lastFailure.message,
     );
   }
-  return listGoogleCalendars(db, actorUserId);
+  return listGoogleCalendars(db, viewerUserId, options);
 }
 
 /** Bump a source's revision so readers see the settings change. */
@@ -1229,14 +1261,16 @@ async function bumpRevision(db: Database, sourceId: string) {
 }
 
 /**
- * Enable a calendar or assign it to a member (`null` = shared). A member edits
- * only calendars on their own Google accounts. A newly enabled calendar that
- * never synced starts syncing.
+ * Enable a calendar or assign it to a member (`null` = shared). Changing
+ * another linked household member's Google account requires a direct household
+ * member session (`allowCrossMemberManage: true`). A newly enabled calendar
+ * that never synced starts syncing.
  */
 export async function updateGoogleCalendar(
   db: Database,
   actorUserId: string,
   input: UpdateGoogleCalendarInput,
+  options: { allowCrossMemberManage?: boolean } = {},
 ): Promise<ListGoogleCalendarsOut> {
   const [row] = await getDb(db)
     .select({ source: googleCalendarSource, ownerUserId: account.userId })
@@ -1252,11 +1286,24 @@ export async function updateGoogleCalendar(
   if (!row)
     throw createAppError("CONSTRAINT_VIOLATION", "Google calendar not found.");
   const { source } = row;
-  if (row.ownerUserId !== actorUserId)
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Only the member who connected this Google calendar can change it.",
-    );
+  if (row.ownerUserId !== actorUserId) {
+    if (!options.allowCrossMemberManage) {
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "A direct household member session is required to change another member's Google calendar.",
+      );
+    }
+    const [callerMemberId, ownerMemberId] = await Promise.all([
+      memberIdForUser(db, actorUserId),
+      row.ownerUserId ? memberIdForUser(db, row.ownerUserId) : null,
+    ]);
+    if (!callerMemberId || !ownerMemberId) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Only a household member can change another member's Google calendar.",
+      );
+    }
+  }
   let memberId: LedgerPartyId | null | undefined;
   if (input.memberId === null) memberId = null;
   else if (input.memberId !== undefined) {
@@ -1283,7 +1330,7 @@ export async function updateGoogleCalendar(
     await getDb(db)
       .delete(googleCalendarSource)
       .where(eq(googleCalendarSource.id, source.id));
-    return listGoogleCalendars(db, actorUserId);
+    return listGoogleCalendars(db, actorUserId, options);
   }
   await withTransactionDatabase(db, async (tx) => {
     await getDb(tx)
@@ -1306,7 +1353,7 @@ export async function updateGoogleCalendar(
       await syncGoogleCalendars(db, {
         trigger: "manual",
         sourceIds: [source.id],
-        userId: actorUserId,
+        userId: row.ownerUserId ?? actorUserId,
         budgetMs: 25_000,
       }).catch((error: unknown) =>
         log.warn("google_calendar_initial_sync_failed", {
@@ -1316,5 +1363,5 @@ export async function updateGoogleCalendar(
       );
     }
   }
-  return listGoogleCalendars(db, actorUserId);
+  return listGoogleCalendars(db, actorUserId, options);
 }

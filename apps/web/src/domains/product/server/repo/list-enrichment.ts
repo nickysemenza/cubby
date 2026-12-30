@@ -1,14 +1,20 @@
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
+import {
+  productMeasuredPrice,
+  type ProductMeasuredPrice,
+} from "@cubby/schemas/product-fields";
 import { rawProductList } from "@cubby/schemas/product-raw-read";
 import type {
   RawProductList,
   RawProductDetail,
 } from "@cubby/schemas/product-raw-read";
+import { z } from "zod";
 
-import { computePerUnitPrices } from "~/lib/price-mapping-utils";
-import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
+import {
+  getProductDisplays,
+  type ProductMappingInput,
+} from "~/lib/unit-mapping-utils";
 import { unitPriceLabel } from "~/server/generic/list/repo/list-display-labels";
-import { getProductDisplays } from "~/server/lib/product-display";
 
 // Nested categories are already public here; applicability comes from the selected price decision.
 const unitPriceReadInput = rawProductList.pick({
@@ -17,6 +23,8 @@ const unitPriceReadInput = rawProductList.pick({
   food: true,
   labelNutrition: true,
 });
+
+const measuredPricesSchema = z.array(productMeasuredPrice);
 
 type ProductUnitPriceProjection = Pick<
   RawProductDetail,
@@ -35,14 +43,16 @@ type ProductUnitPriceProjection = Pick<
 export function projectProductUnitPrices({
   product,
   price,
+  measuredPrices,
   service,
 }: {
   product: unknown;
   price: number | null;
+  measuredPrices: readonly ProductMeasuredPrice[];
   service: boolean;
 }): ProductUnitPriceProjection {
   const [projection] = projectProductUnitPriceBatch([
-    { product, price, service },
+    { product, price, measuredPrices, service },
   ]);
   if (!projection) throw new Error("Product display batch omitted its input");
   return projection;
@@ -51,12 +61,12 @@ export function projectProductUnitPrices({
 export function projectProductUnitPriceBatch(
   requests: readonly Parameters<typeof projectProductUnitPrices>[0][],
 ): ProductUnitPriceProjection[] {
-  const displays = getProductDisplays(
-    requests.map(({ product, price }) => ({
-      ...unitPriceReadInput.parse(product),
-      price,
-    })),
-  );
+  const prepared = requests.map(({ product, price, measuredPrices }) => ({
+    ...unitPriceReadInput.parse(product),
+    price,
+    measuredPrices: measuredPricesSchema.parse(measuredPrices),
+  }));
+  const displays = getProductDisplays(prepared);
   return requests.map(({ service }, index) => {
     const display = displays[index];
     if (!display) throw new Error("Product display batch omitted its input");
@@ -80,19 +90,24 @@ export function projectProductUnitPriceBatch(
   });
 }
 
-/** Detail labels and explanation evidence come from the same conversion graph. */
+/** Detail labels and explanation evidence come from the same product display batch. */
 export const productUnitPriceDetailFields = (
-  product: Parameters<typeof getAllUnitMappingsFromProduct>[0] &
+  product: Omit<ProductMappingInput, "measuredPrices"> &
     Pick<RawProductList, "category" | "pricing">,
 ): Pick<RawProductDetail, "unitPriceMappings" | "unitPriceDetailLabel"> => {
-  const unitPriceMappings = getAllUnitMappingsFromProduct({
-    ...product,
-    price: product.pricing.effectivePrice,
-  });
+  const service = isServiceProductCategory(product.category);
+  const [display] = getProductDisplays([
+    {
+      ...product,
+      price: product.pricing.effectivePrice,
+      measuredPrices: service ? [] : (product.pricing.measuredPrices ?? []),
+    },
+  ]);
+  if (!display) throw new Error("Product display batch omitted its input");
   return {
-    unitPriceMappings,
-    unitPriceDetailLabel: isServiceProductCategory(product.category)
+    unitPriceMappings: display.unitPriceMappings,
+    unitPriceDetailLabel: service
       ? "Not applicable—charges may cover different periods, usage, or seats. See Cost."
-      : unitPriceLabel(computePerUnitPrices(unitPriceMappings)),
+      : unitPriceLabel(display.unitPrice),
   };
 };

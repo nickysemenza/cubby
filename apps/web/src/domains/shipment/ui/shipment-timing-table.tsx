@@ -988,7 +988,7 @@ export function ShipmentContributingTable({
 
         {showExclusionChips && rowsData ? (
           <Row gap="xs" align="center" className="flex-wrap pt-1">
-            <span className="text-[11px] font-medium text-muted-foreground">
+            <span className="text-2xs font-medium text-muted-foreground">
               Exclusion reason:
             </span>
             {rowsData.exclusions.map((item) => {

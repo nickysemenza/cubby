@@ -11,7 +11,6 @@ import {
   machineryListFields,
   type RecordActor as KernelActor,
 } from "@cubby/schemas/field-provenance";
-import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { useQueryClient } from "@tanstack/react-query";
 import type { CellData } from "@tanstack/react-table";
 import { cn } from "cn";
@@ -19,6 +18,7 @@ import type { ReactNode } from "react";
 import { useCallback, useMemo, useRef } from "react";
 import { z } from "zod";
 
+import type { UnitMappingsCellValue } from "~/domains/units/ui/unit-mappings-column";
 import type { EntityActionSubject } from "~/entity/actions/entity-actions";
 import {
   createEntityDisplayColumns,
@@ -209,7 +209,7 @@ interface UseStandardColumnsOptions<TData extends BaseListRow> {
   /** Combined extra actions renderer for row actions */
   combinedExtraActions?: (row: TData) => ReactNode;
   /** Unit mappings map (id -> mappings), null if not used */
-  mappingsMap: Record<string, UnitMapping[]> | null;
+  mappingsMap: Record<string, UnitMappingsCellValue> | null;
   hasUnitMappings: boolean;
   /**
    * Width class for the standard name column. Defaults to auto (`min-w-0`).

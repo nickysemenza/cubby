@@ -1,4 +1,7 @@
-import { shortcodeSchema } from "@cubby/schemas/identifiers";
+import {
+  ledgerPartyShortcode,
+  shortcodeSchema,
+} from "@cubby/schemas/identifiers";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { shopRateLimitSource } from "@cubby/schemas/shop-fields";
 import { z } from "zod";
@@ -77,8 +80,12 @@ const liveRead = {
     }),
   ]),
 } as const;
+const targetMemberInput = z
+  .strictObject({ member: ledgerPartyShortcode.optional() })
+  .optional();
+
 const change = (note: string) =>
-  mutation({ input: z.undefined(), output: shopConnectionStatus, note });
+  mutation({ input: targetMemberInput, output: shopConnectionStatus, note });
 export const shopContract = defineContract(
   "shop",
   {
@@ -150,8 +157,8 @@ export const shopContract = defineContract(
     status: query({
       exposure: "capability",
       description:
-        "Read the calling member's Shop connection state and member-scoped sync health: connected, account email, current issue, rate-limit retryAfterMs, rate-limit counters, latest incremental and dated backfill windows, and active/paused/completed backfill progress including oldest order seen.",
-      input: z.undefined(),
+        "Read a household member's Shop connection state and member-scoped sync health (member is optional and direct-session only; omitted defaults to the calling member): connected, account email, current issue, rate-limit retryAfterMs, rate-limit counters, latest incremental and dated backfill windows, and active/paused/completed backfill progress including oldest order seen.",
+      input: targetMemberInput,
       output: shopConnectionStatus,
       cache: { profile: "live-status" },
     }),
@@ -159,7 +166,7 @@ export const shopContract = defineContract(
       exposure: "capability",
       openWorld: true,
       description:
-        "Start or join a shop_sync Run for incremental sync, full-history backfill (mode backfill without from), or dated historical backfill (mode backfill with from) for the connected member's Shop account. Returns the Run shortcode.",
+        "Start or join a shop_sync Run for incremental sync, full-history backfill (mode backfill without from), or dated historical backfill (mode backfill with from) for a connected member's Shop account (member is optional and direct-session only; omitted defaults to the calling member). Returns the Run shortcode.",
       command: {
         label: "Sync Shop now",
         confirmation: null,
@@ -169,6 +176,7 @@ export const shopContract = defineContract(
       input: z.object({
         mode: z.enum(["incremental", "backfill"]).default("incremental"),
         from: z.iso.date().optional(),
+        member: ledgerPartyShortcode.optional(),
       }),
       output: z.object({ run: shortcodeSchema("run") }),
     }),
@@ -188,12 +196,16 @@ export const shopContract = defineContract(
     clearRateLimit: change(
       "Settings shortcut to clear the member's Shop rate-limit gate; MCP uses maintenance.clearProviderGate",
     ),
-    startDevice: change(
-      "Interactive Shop OAuth device login flow; browser/native only",
-    ),
-    pollDevice: change(
-      "Interactive Shop OAuth device login flow; browser/native only",
-    ),
+    startDevice: mutation({
+      input: z.undefined(),
+      output: shopConnectionStatus,
+      note: "Interactive Shop OAuth device login flow; caller's own account only",
+    }),
+    pollDevice: mutation({
+      input: z.undefined(),
+      output: shopConnectionStatus,
+      note: "Interactive Shop OAuth device login flow; caller's own account only",
+    }),
     disconnect: change("Member account disconnect; browser/native only"),
   },
   { exposure: "view", mcpToolGroup: "shop_read" },

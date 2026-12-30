@@ -3,6 +3,7 @@ import {
   revokeBrowserCompanionGrantInput,
   revokeBrowserCompanionGrantOut,
 } from "@cubby/schemas/browser-companion";
+import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import type { CacheTag } from "~/contracts/cache-policy";
@@ -26,10 +27,27 @@ export const browserCompanionContract = defineContract(
       output: browserCompanionOverview,
       cache: { tags: OVERVIEW_TAGS, profile: "live-status" },
     }),
+    memberOverview: query({
+      exposure: "internal",
+      input: z
+        .strictObject({ member: ledgerPartyShortcode.optional() })
+        .optional(),
+      output: browserCompanionOverview,
+      cache: { tags: OVERVIEW_TAGS, profile: "live-status" },
+    }),
     revokeGrant: mutation({
       native: { method: "revokeBrowserCompanionGrant" },
       note: "Disables a browser installation; member-only management",
       input: revokeBrowserCompanionGrantInput,
+      output: revokeBrowserCompanionGrantOut,
+      invalidates: ["browserCompanion"],
+    }),
+    revokeMemberGrant: mutation({
+      exposure: "internal",
+      note: "Disables a household member's browser installation; direct member session only",
+      input: revokeBrowserCompanionGrantInput.extend({
+        member: ledgerPartyShortcode.optional(),
+      }),
       output: revokeBrowserCompanionGrantOut,
       invalidates: ["browserCompanion"],
     }),

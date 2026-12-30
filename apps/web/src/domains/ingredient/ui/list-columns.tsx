@@ -20,7 +20,12 @@ import {
 } from "~/entity/entity-media/entity-display-images";
 import { relationshipFieldProvenance } from "~/entity/fields/field-provenance";
 import { defineListOverride } from "~/entity/list-columns/types";
+import {
+  gradedKinds,
+  ingredientConversionCoverage,
+} from "~/lib/conversion-coverage";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
+import { measuredPricesOf } from "~/lib/unit-price-format";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -142,14 +147,23 @@ export const ingredientListOverride = defineListOverride<
     );
     const foodByProductId = useProductFoodSummaries(foodHydrationIds);
     const getMappings = useCallback(
-      (ingredient: IngredientListItem) =>
-        ingredientProducts(ingredient).flatMap((product) =>
-          getAllUnitMappingsFromProduct({
-            ...product,
-            price: fieldValueOf(product.fields.price),
-            food: foodByProductId[product.id] ?? null,
-          }),
-        ),
+      (ingredient: IngredientListItem) => {
+        const products = ingredientProducts(ingredient).map((product) => ({
+          ...product,
+          price: fieldValueOf(product.fields.price),
+          measuredPrices: measuredPricesOf(product.fields),
+          food: foodByProductId[product.id] ?? null,
+        }));
+        return {
+          mappings: products.flatMap((product) =>
+            getAllUnitMappingsFromProduct(product),
+          ),
+          coverage: ingredientConversionCoverage(
+            products,
+            gradedKinds(ingredient.naKinds),
+          ),
+        };
+      },
       [foodByProductId],
     );
 

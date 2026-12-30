@@ -1,3 +1,4 @@
+import { plainDate } from "./base-entity";
 import {
   productCategorySummary,
   rawProductCategorySummary,
@@ -25,9 +26,30 @@ export const productSummaryWithCover = productRefOut.extend({
   coverUrl: z.string().nullable(),
 });
 
+/** A measured (non-`each`) price on a Product: paid weighed rate or best saved Price per unit. */
+export const productMeasuredPrice = z.object({
+  price: z.number().nonnegative(),
+  amount: z.object({
+    value: z.number().positive(),
+    unit: z.string().min(1),
+  }),
+  basis: z.enum(["paid", "saved"]),
+  id: priceShortcode.nullable(),
+  seller: z.string().nullable(),
+  seenOn: plainDate.nullable(),
+  estimated: z.boolean(),
+  receiptCount: z.number().int().positive().nullable(),
+});
+export type ProductMeasuredPrice = z.infer<typeof productMeasuredPrice>;
+
 /** Descriptive Cost is separate from the derived numeric valuation price. */
 export const productCost = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("item"), amount: z.number() }),
+  z.object({
+    kind: z.literal("item"),
+    amount: z.number(),
+    /** Server-composed display text (`"$12.50"`). Absent on retained rows until backfilled. */
+    label: z.string().optional(),
+  }),
   z.object({
     kind: z.literal("service_charge"),
     amount: z.number(),
@@ -35,6 +57,22 @@ export const productCost = z.discriminatedUnion("kind", [
     latestCharge: moneyNullable,
     /** Absent on retained publications until their evidence is backfilled. */
     chargeTotal: z.number().optional(),
+    /** Server-composed display text (`"$65 / charge"`). Absent on retained rows until backfilled. */
+    label: z.string().optional(),
+  }),
+  z.object({
+    kind: z.literal("measured"),
+    /** Per-1-unit rate (`$/lb`, `$/g`); named `rate` so `cost.amount` readers never average or display it as an item price. */
+    rate: z.number().nonnegative(),
+    unit: z.string().min(1),
+    basis: z.enum(["paid", "saved"]),
+    id: priceShortcode.nullable(),
+    seller: z.string().nullable(),
+    seenOn: plainDate.nullable(),
+    estimated: z.boolean(),
+    receiptCount: z.number().int().positive().nullable(),
+    /** Server-composed display text (`"$6.99 / lb"`). Absent on retained rows until backfilled. */
+    label: z.string().optional(),
   }),
 ]);
 
@@ -66,6 +104,8 @@ export const productPricingOut = z.object({
   // Sum of acquisition quantities, which are fractional for by-weight lines.
   knownUnitCount: z.number().nonnegative(),
   partial: z.boolean(),
+  /** Paid weighed rate (first), then best saved non-`each` Price per unit. Absent on old publications. */
+  measuredPrices: z.array(productMeasuredPrice).nullish(),
 });
 
 /** Coverage evidence does not publish a second price or Cost result. */
@@ -74,6 +114,7 @@ export const productPricingEvidence = productPricingOut.pick({
   unknownExpenseCount: true,
   knownUnitCount: true,
   partial: true,
+  measuredPrices: true,
 });
 
 /** Private inputs captured with the scalar valuation-price publication. */
@@ -81,6 +122,7 @@ export const productPriceFacts = z.object({
   value: moneyNullable,
   evidence: z.object({
     recordedPrice: productRecordedPrice.nullish(),
+    measuredPrices: z.array(productMeasuredPrice).nullish(),
     service: z.boolean(),
     knownCost: z.number(),
     knownUnitCount: z.number(),

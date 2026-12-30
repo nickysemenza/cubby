@@ -571,8 +571,12 @@ export const productScaffold = listScaffold<
               id: row.id,
               category: row.categorySummary,
             });
+            const measuredPrices = isServiceProductCategory(row.categorySummary)
+              ? []
+              : (saved.measuredPrices ?? []);
             const selected = {
               ...saved,
+              measuredPrices,
               effectivePrice,
               source: effectivePrice === null ? "none" : "derived",
             } satisfies typeof saved;
@@ -659,6 +663,7 @@ export const productScaffold = listScaffold<
           prepared.map(({ seed, food, service }) => ({
             product: { ...seed, food },
             price: seed.pricing.effectivePrice,
+            measuredPrices: seed.pricing.measuredPrices ?? [],
             service,
           })),
         );

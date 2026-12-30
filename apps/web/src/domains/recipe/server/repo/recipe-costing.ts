@@ -224,7 +224,7 @@ export class RecipeCostingService {
     const ingredients = [...initialIngredients, ...derivedSources];
     const fingerprint = await sha256Hex(
       JSON.stringify([
-        "recipe-costing-input-v11",
+        "recipe-costing-input-v12",
         closure
           .map((recipe) => recipeWasmInput(recipe, getRecipeIngredientName))
           .sort((a, b) => a.id.localeCompare(b.id)),
@@ -239,6 +239,7 @@ export class RecipeCostingService {
               .map((product) => ({
                 id: product.id,
                 price: product.pricing.effectivePrice,
+                measuredPrices: product.measuredPrices,
                 unitMappings: product.unitMappings,
                 labelNutrition: product.labelNutrition,
                 food: foodLookupParamFromProduct(product),

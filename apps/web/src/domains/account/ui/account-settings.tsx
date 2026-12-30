@@ -16,11 +16,16 @@ import {
   unwrapAuth,
 } from "~/domains/account/ui/account-queries";
 import {
+  type SettingsMemberTarget,
+  UnlinkedMemberNotice,
+} from "~/domains/account/ui/settings-member-scope";
+import {
   GoogleCalendarPicker,
   useGrantGoogleCalendar,
 } from "~/domains/calendar/ui/google-calendar-picker";
 import { MemberAvatar } from "~/entity/components/member-avatar";
 import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
+import { account as accountOps } from "~/integrations/tanstack-query/generated/domains/account.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { authClient } from "~/lib/auth-client";
 import {
@@ -39,6 +44,7 @@ import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
+import { StatusText } from "~/ui/primitives/status-text";
 import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
@@ -125,7 +131,18 @@ export function useAccountSettingsGroups(section: "account" | "access") {
   return section === "account" ? [groups[0]!] : [groups[1]!];
 }
 
-function ProfileSettings() {
+export function ProfileSettings({
+  target,
+}: {
+  target?: SettingsMemberTarget;
+} = {}) {
+  if (target && !target.isSelf) {
+    return <OtherMemberProfileSettings target={target} />;
+  }
+  return <SelfProfileSettings />;
+}
+
+function SelfProfileSettings() {
   const session = authClient.useSession();
   const user = session.data?.user;
   const [draft, setDraft] = useState<string | null>(null);
@@ -186,7 +203,106 @@ function ProfileSettings() {
   );
 }
 
-function SignInSettings() {
+function OtherMemberProfileSettings({
+  target,
+}: {
+  target: SettingsMemberTarget;
+}) {
+  const details = useQuery({
+    ...accountOps.memberSettings.queryOptions({ member: target.shortcode }),
+    enabled: target.userId !== null,
+  });
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = useMutation(
+    accountOps.updateProfileName.mutationOptions({
+      onSuccess: (_result, variables) => {
+        setDraft((current) =>
+          current?.trim() === variables.name ? null : current,
+        );
+        toast.success(`Updated ${target.name}'s name`);
+      },
+    }),
+  );
+
+  if (!target.userId) return <UnlinkedMemberNotice member={target} />;
+  if (details.isError) {
+    return (
+      <QueryError
+        query={details}
+        title={`${target.name}'s profile could not be loaded`}
+      />
+    );
+  }
+  if (details.isPending) {
+    return <StatusText>Loading {target.name}'s profile…</StatusText>;
+  }
+  const profile = details.data.profile;
+  const name = draft ?? profile.name;
+  const dirty = draft !== null && draft.trim() !== profile.name;
+  const nameId = `account-name-${target.shortcode}`;
+  const emailId = `account-email-${target.shortcode}`;
+
+  return (
+    <Row align="start" gap="md" className="max-md:flex-col">
+      <MemberAvatar
+        ledgerPartyId={target.shortcode}
+        userId={profile.userId}
+        email={profile.email}
+        name={profile.name}
+        image={profile.image}
+        size="lg"
+      />
+      <form
+        className="grid w-full max-w-md gap-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (dirty && name.trim() && !save.isPending) {
+            save.mutate({ member: target.shortcode, name: name.trim() });
+          }
+        }}
+      >
+        <FormFieldGroup label="Name" htmlFor={nameId}>
+          <Row gap="sm">
+            <Input
+              id={nameId}
+              value={name}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+            {dirty ? (
+              <Button type="submit" disabled={save.isPending || !name.trim()}>
+                {save.isPending ? "Saving…" : "Save"}
+              </Button>
+            ) : null}
+          </Row>
+        </FormFieldGroup>
+        <FormFieldGroup label="Email" htmlFor={emailId}>
+          <Input id={emailId} value={profile.email} readOnly disabled />
+        </FormFieldGroup>
+      </form>
+    </Row>
+  );
+}
+
+export function SignInSettings({
+  target,
+  compact = false,
+}: {
+  target?: SettingsMemberTarget;
+  compact?: boolean;
+} = {}) {
+  if (target && !target.isSelf) {
+    return <OtherMemberSignInSettings target={target} compact={compact} />;
+  }
+  return <SelfSignInSettings target={target} compact={compact} />;
+}
+
+function SelfSignInSettings({
+  target,
+  compact,
+}: {
+  target?: SettingsMemberTarget;
+  compact: boolean;
+}) {
   const accounts = useQuery(authAccountsQuery);
   if (accounts.isError)
     return (
@@ -201,6 +317,9 @@ function SignInSettings() {
   const google = accounts.data?.find(
     (account) => account.providerId === "google",
   );
+  const headingId = target
+    ? `settings-google-calendars-${target.shortcode}`
+    : "settings-google-calendars";
   return (
     <div className="space-y-4">
       <RecordList
@@ -216,16 +335,93 @@ function SignInSettings() {
         />
       </RecordList>
       {accounts.isSuccess && (
-        <section aria-labelledby="settings-google-calendars">
-          <h3
-            id="settings-google-calendars"
-            className="mb-2 text-sm font-semibold"
-          >
+        <section aria-labelledby={headingId}>
+          <h3 id={headingId} className="mb-2 text-sm font-semibold">
             Google calendars
           </h3>
           <GoogleCalendarPicker
             callbackURL="/settings/account#sign-in"
             showGrant={false}
+            compact={compact}
+            member={target?.shortcode}
+          />
+        </section>
+      )}
+    </div>
+  );
+}
+
+function OtherMemberSignInSettings({
+  target,
+  compact,
+}: {
+  target: SettingsMemberTarget;
+  compact: boolean;
+}) {
+  const details = useQuery({
+    ...accountOps.memberSettings.queryOptions({ member: target.shortcode }),
+    enabled: target.userId !== null,
+  });
+  if (!target.userId) return <UnlinkedMemberNotice member={target} />;
+  if (details.isError) {
+    return (
+      <QueryError
+        query={details}
+        title={`${target.name}'s sign-in methods could not be loaded`}
+      />
+    );
+  }
+  const headingId = `settings-google-calendars-${target.shortcode}`;
+  const google = details.data?.google ?? null;
+
+  return (
+    <div className="space-y-4">
+      <RecordList
+        aria-label={`${target.name}'s sign-in methods`}
+        state={details.isPending ? { status: "pending", rows: 2 } : undefined}
+      >
+        <RecordRow
+          leading={<KeyIcon aria-hidden className="size-4" />}
+          primary={<span className="font-medium">Password</span>}
+          secondary={
+            details.data?.hasPassword
+              ? `Email and password sign-in is set up. Only ${target.name} can change their password.`
+              : `No password set; ${target.name} signs in with Google.`
+          }
+        />
+        <RecordRow
+          leading={<GoogleMark />}
+          primary={<span className="font-medium">Google</span>}
+          secondary={
+            google ? (
+              <>
+                Gmail {google.gmail ? "connected" : "access not granted"} ·
+                Calendar {google.calendar ? "connected" : "access not granted"}
+                {" · since "}
+                <DateDisplay timestamp={google.createdAt} />
+                {(!google.gmail || !google.calendar) && (
+                  <span className="mt-1 block">
+                    Sign in as {target.name} to grant additional Google scopes.
+                  </span>
+                )}
+              </>
+            ) : (
+              `Not linked. Sign in as ${target.name} to connect Google.`
+            )
+          }
+        />
+      </RecordList>
+      {details.isSuccess && (
+        <section aria-labelledby={headingId}>
+          <h3 id={headingId} className="mb-2 text-sm font-semibold">
+            Google calendars
+          </h3>
+          <GoogleCalendarPicker
+            callbackURL="/settings/account#sign-in"
+            showGrant={false}
+            compact={compact}
+            member={target.shortcode}
+            memberName={target.name}
           />
         </section>
       )}

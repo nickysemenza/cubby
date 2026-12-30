@@ -1,13 +1,18 @@
+import type { ProductShortcode } from "@cubby/schemas/identifiers";
 import type { UnitMappingInput } from "@cubby/schemas/unitmapping";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 import { match } from "ts-pattern";
 
+import { captureRequest } from "~/entity/editing/editor-requests";
+import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
+import { RequestedEntityDialog } from "~/entity/editing/requested-entity-dialog";
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
+import { isMoneyUnit } from "~/lib/price-mapping-utils";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -152,25 +157,37 @@ function TitleSizeFix({
 }
 
 /**
- * Disconnected mappings: pre-fill N−1 bridge rows chaining each island's
- * representative unit, and append the filled ones to the product's existing
- * mappings.
+ * Disconnected mappings: pre-fill N−1 bridge rows chaining each physical
+ * island's representative unit, and append the filled ones to the product's
+ * existing mappings. Money groups are never offered as a bridge side; if only
+ * money separated the groups, direct the member to record a Price instead.
  */
 function DisconnectedFix({
   id,
   islands,
   close,
 }: {
-  id: string;
+  id: ProductShortcode;
   islands: { units: string[]; exampleUnit: string }[];
   close: () => void;
 }) {
-  // One bridge per adjacent island pair connects all N into a single graph.
-  const bridges = islands.slice(0, -1).map((isl, i) => ({
+  // Drop money units and money-only islands so a bridge can never propose a
+  // money conversion, even when rendering stale pre-renewal problem rows.
+  const physicalIslands = islands.flatMap((isl) => {
+    const nonMoneyUnits = isl.units.filter((unit) => !isMoneyUnit(unit));
+    const exampleUnit = !isMoneyUnit(isl.exampleUnit)
+      ? isl.exampleUnit
+      : nonMoneyUnits[0];
+    return exampleUnit ? [{ units: nonMoneyUnits, exampleUnit }] : [];
+  });
+  // One bridge per adjacent physical island pair connects all N into one graph.
+  const bridges = physicalIslands.slice(0, -1).map((isl, i) => ({
     from: isl.exampleUnit,
-    to: islands[i + 1]?.exampleUnit ?? "unknown",
+    to: physicalIslands[i + 1]?.exampleUnit ?? "unknown",
   }));
   const [values, setValues] = useState<string[]>(() => bridges.map(() => ""));
+  const [priceRequest, setPriceRequest] =
+    useState<EntityEditDialogRequest | null>(null);
 
   // Load the current mappings so we can resend them — product.update replaces the
   // whole set, so omitting them would silently delete every existing mapping.
@@ -180,12 +197,39 @@ function DisconnectedFix({
     isError,
     error,
     refetch,
-  } = useQuery(entityDetailFor("product").queryOptions(id));
+  } = useQuery({
+    ...entityDetailFor("product").queryOptions(id),
+    enabled: bridges.length > 0,
+  });
   const update = useActionMutation({
     mutationFn: updateProduct,
     success: "Conversion saved",
     onSuccess: close,
   });
+
+  if (bridges.length === 0) {
+    return (
+      <Stack gap="sm">
+        <Description size="xs">
+          Conversions are physical only — record a Price instead of bridging
+          money.
+        </Description>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() =>
+            setPriceRequest(captureRequest("price", { productId: id }))
+          }
+        >
+          Add price
+        </Button>
+        <RequestedEntityDialog
+          request={priceRequest}
+          setRequest={setPriceRequest}
+        />
+      </Stack>
+    );
+  }
 
   const save = () => {
     const newMappings = bridges.flatMap((b, i) => {

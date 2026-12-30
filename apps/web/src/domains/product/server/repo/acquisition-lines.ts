@@ -20,3 +20,8 @@ export const ACTUAL_PRINCIPAL_PRODUCT_LINES = `${liveAliasSqlText("kpe")} AND ${
 
 export const PRICING_OWN_PREDICATES = `${ACTUAL_PRINCIPAL_PRODUCT_LINES}
      AND kpe."costMinor" > 0`;
+
+/** Weighed acquisition lines: same own-line predicates, with a positive measured mass. */
+export const PRICING_MEASURED_PREDICATES = `${PRICING_OWN_PREDICATES}
+     AND kpe."productQuantityUnit" IS NOT NULL
+     AND kpe."productQuantity" > 0`;

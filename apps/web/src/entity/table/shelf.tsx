@@ -196,7 +196,7 @@ export function ShelfCard({
                   "min-w-0 flex-1 font-semibold text-foreground-strong after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:rounded-sheet focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring",
                   compact
                     ? "line-clamp-1 text-xs leading-[1.3]"
-                    : "line-clamp-2 text-[14px] leading-[1.35]",
+                    : "line-clamp-2 text-base leading-[1.35]",
                 )}
                 title={title}
               >
@@ -208,7 +208,7 @@ export function ShelfCard({
                     "shrink-0 font-mono font-semibold text-foreground-strong tabular-nums",
                     compact
                       ? "text-xs leading-[1.3]"
-                      : "text-[14px] leading-[1.35]",
+                      : "text-base leading-[1.35]",
                   )}
                 >
                   {figure}

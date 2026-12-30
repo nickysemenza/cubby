@@ -236,6 +236,7 @@ describe("recipe-costing v2 wiring", () => {
           {
             id: tomatoProductId,
             price: 4,
+            measuredPrices: [],
             unitMappings: [
               {
                 id: "um-tomato-1",
@@ -286,6 +287,7 @@ describe("recipe-costing v2 wiring", () => {
               product: {
                 id: expensiveProductId,
                 price: 12,
+                measured_prices: [],
                 unit_mappings: [
                   {
                     a: { value: 1, unit: "each" },
@@ -300,6 +302,7 @@ describe("recipe-costing v2 wiring", () => {
               product: {
                 id: cheapProductId,
                 price: 5,
+                measured_prices: [],
                 unit_mappings: [
                   {
                     a: { value: 1, unit: "each" },

@@ -152,7 +152,7 @@ describe("recipe totals gap units", () => {
         missing: { price: true, weight: true },
       },
     ]);
-    expect(suggestionFor(gaps[0]!).lead).toContain("1 qt = $4.00");
+    expect(suggestionFor(gaps[0]!).lead).toContain("$4.00 for 1 qt");
   });
 });
 

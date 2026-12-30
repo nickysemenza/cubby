@@ -1,13 +1,12 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { plantRawOut as rawPlantOut } from "@cubby/schemas/entity-contracts/plant";
 import type { PlantShortcode } from "@cubby/schemas/identifiers";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   type ResolvePlantsInput,
   type ResolvePlantsOutput,
 } from "@cubby/schemas/plant";
-import { asc, eq, inArray } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
+import { eq, inArray } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import { plantSearch } from "~/domains/plant/server/repo/search-read-plant";
@@ -22,12 +21,7 @@ import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
 import { outer } from "~/server/db/helpers/related";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import {
-  buildPartialUpdateValues,
-  mapImages,
-} from "~/server/db/helpers/transform";
-import { getRelationalDb } from "~/server/db/relational";
+import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { plant } from "~/server/db/schema";
 import {
   createEntityCrud,
@@ -35,6 +29,7 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { resolveNames } from "~/server/entity-kernel/resolve";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
+import { galleryReads } from "~/server/generic/list/repo/declared-reads";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { type ListReadOptions } from "~/server/generic/list/repo/list-projection";
 import {
@@ -48,40 +43,7 @@ type PlantRow = typeof plant.$inferSelect;
 
 const plantReadOptions = {
   bindings: (bind) => [
-    bind
-      .ids(
-        async ({ db, ids }) =>
-          new Map(
-            (
-              await getRelationalDb(db).query.plant.findMany({
-                where: {
-                  RAW: (table: PgTable) =>
-                    relationalSql(
-                      table,
-                      inArray(
-                        plant.id,
-                        ids.map((id) => parseEntityId("plant", id)),
-                      ),
-                    ),
-                },
-                columns: { id: true },
-                with: {
-                  images: {
-                    orderBy: (t) => [
-                      asc(t.sortOrder),
-                      asc(t.createdAt),
-                      asc(t.id),
-                    ],
-                    with: { image: true },
-                  },
-                },
-              })
-            ).map((row) => [row.id, row]),
-          ),
-      )
-      .fields(rawPlantOut.pick({ images: true }), (row, loaded) => ({
-        images: mapImages(loaded.get(row.id)?.images ?? []),
-      })),
+    galleryReads(bind, rawPlantOut),
     bind(rawPlantOut.pick({ gardenGuideKey: true }), (row) => ({
       gardenGuideKey: resolveGardenGuideKey(row.gardenGuideKey),
     })),

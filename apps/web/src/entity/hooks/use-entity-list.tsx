@@ -16,13 +16,13 @@ import type {
   ListNesting,
   ListResultMembership,
 } from "@cubby/schemas/pagination";
-import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 
+import type { UnitMappingsCellValue } from "~/domains/units/ui/unit-mappings-column";
 import { browserEntityDefinition, entities } from "~/entity/entities";
 import {
   drilledGroupBy,
@@ -277,7 +277,7 @@ export interface UseEntityListOptions<
   filters?: FilterInput[];
   /** Runtime roster options; must be referentially stable. */
   filterOptions?: RuntimeFilterOptions;
-  getMappings?: (item: TRow) => UnitMapping[];
+  getMappings?: (item: TRow) => UnitMappingsCellValue;
   tableStateOptions?: Partial<TableStateOptions>;
   bulkActions?: BulkActionsConfig<TData>;
   /** Presentation-only Inspect action for one checked canonical row. */
@@ -488,7 +488,7 @@ function GroupMetricValue({
 
 function buildMappingsMap<TRow extends BaseListRow>(
   data: TRow[],
-  getMappings: ((item: TRow) => UnitMapping[]) | undefined,
+  getMappings: ((item: TRow) => UnitMappingsCellValue) | undefined,
   hasUnitMappings: boolean,
 ) {
   if (!getMappings || !hasUnitMappings) return {};

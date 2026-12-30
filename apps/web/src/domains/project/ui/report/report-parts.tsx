@@ -90,7 +90,7 @@ export function ReportSection({
     >
       <div className="flex break-after-avoid flex-col gap-1.5 print:mb-4">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <h3 className="font-editorial text-[1.625rem]/8 font-medium text-balance">
+          <h3 className="font-editorial text-2xl font-medium text-balance">
             {title}
           </h3>
           {aside}

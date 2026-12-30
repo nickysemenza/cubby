@@ -1,0 +1,148 @@
+/*
+  Row-Aligned Split layout for two-member Settings comparison.
+  Follows Cubby Orchard paper-and-hairline rules and record-workspace tokens.
+  Collapses to stacked member sub-panels below 56rem of pane width.
+*/
+.settings-split-sheet {
+  min-width: 0;
+  border-radius: var(--brand-radius-sheet);
+  background: var(--card);
+  box-shadow: var(--shadow-sheet);
+  overflow: clip;
+  container: settings-split / inline-size;
+}
+
+.settings-split-header {
+  display: none;
+}
+
+.settings-split-band {
+  min-width: 0;
+  border-top: 1px solid var(--hairline-soft);
+  padding: 0.75rem var(--record-sheet-pad);
+  scroll-margin-top: calc(
+    var(--app-chrome-top) + var(--record-sticky-height) + 0.75rem
+  );
+}
+
+.settings-split-band:first-of-type {
+  border-top: 0;
+}
+
+.settings-split-band:focus {
+  outline: none;
+}
+
+.settings-split-band:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.settings-split-gutter {
+  min-width: 0;
+  padding-bottom: 0.5rem;
+}
+
+.settings-split-cells {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.settings-split-cell {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.settings-split-cell + .settings-split-cell {
+  border-top: 1px dashed var(--border);
+  padding-top: 0.75rem;
+}
+
+.settings-split-cell-member {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.settings-split-shared {
+  min-width: 0;
+  border-top: 1px solid var(--hairline-soft);
+  background: color-mix(in srgb, var(--muted) 40%, var(--card));
+  padding: 0.75rem var(--record-sheet-pad);
+}
+
+.settings-split-shared-body {
+  min-width: 0;
+}
+
+@container settings-split (min-width: 56rem) {
+  .settings-split-header {
+    position: sticky;
+    top: var(--app-chrome-top);
+    z-index: 10;
+    display: grid;
+    grid-template-columns: var(--record-band-gutter) repeat(
+        var(--split-member-count, 2),
+        minmax(0, 1fr)
+      );
+    column-gap: 1rem;
+    align-items: center;
+    padding: 0.625rem var(--record-sheet-pad);
+    background: var(--muted);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .settings-split-header-member {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  .settings-split-header-member + .settings-split-header-member {
+    border-left: 1px solid var(--border);
+    padding-left: 1rem;
+  }
+
+  .settings-split-band {
+    display: grid;
+    grid-template-columns: var(--record-band-gutter) minmax(0, 1fr);
+    column-gap: 1rem;
+    align-items: start;
+    padding-block: 0.875rem;
+  }
+
+  .settings-split-gutter {
+    padding-bottom: 0;
+  }
+
+  .settings-split-cells {
+    grid-template-columns: repeat(var(--split-member-count, 2), minmax(0, 1fr));
+    column-gap: 1rem;
+    row-gap: 0;
+    align-items: start;
+  }
+
+  .settings-split-cell + .settings-split-cell {
+    border-top: 0;
+    padding-top: 0;
+    border-left: 1px solid var(--hairline-soft);
+    padding-left: 1rem;
+  }
+
+  .settings-split-cell-member {
+    display: none;
+  }
+
+  .settings-split-shared {
+    display: grid;
+    grid-template-columns: var(--record-band-gutter) minmax(0, 1fr);
+    column-gap: 1rem;
+    align-items: start;
+  }
+}

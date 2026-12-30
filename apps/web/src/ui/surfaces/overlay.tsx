@@ -216,7 +216,7 @@ export function Overlay({
         ) : (
           <header
             className={cn(
-              "shrink-0 space-y-1 border-b border-hairline-soft py-3 pr-16 pl-4",
+              "shrink-0 space-y-1 border-b border-hairline-soft py-3 pr-12 pl-4",
               !sheet && "rounded-t-sheet",
             )}
           >

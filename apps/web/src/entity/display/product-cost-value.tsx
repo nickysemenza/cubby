@@ -3,6 +3,10 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import { formatCurrency } from "~/lib/number-format";
+import {
+  formatMeasuredPriceExplanation,
+  formatMeasuredRateLabel,
+} from "~/lib/unit-price-format";
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
 import { useCellSurface } from "~/ui/data-ink/table/cell-surface";
 import {
@@ -26,7 +30,21 @@ export function ProductCostValue({
   const cost = fieldValueOf(envelope);
   if (!cost) return <NoneValue />;
   if (cost.kind === "item")
-    return formatCurrency(cost.amount, 2, { fixedCents });
+    return fixedCents
+      ? formatCurrency(cost.amount, 2, { fixedCents: true })
+      : (cost.label ?? formatCurrency(cost.amount));
+  if (cost.kind === "measured") {
+    const label = cost.label ?? formatMeasuredRateLabel(cost.rate, cost.unit);
+    const explanation = formatMeasuredPriceExplanation(cost);
+    return (
+      <LazyTooltip content={explanation} side="top">
+        <button type="button" aria-label={`${label}. ${explanation}`}>
+          {label}
+        </button>
+      </LazyTooltip>
+    );
+  }
+  const label = cost.label ?? `${formatCurrency(cost.amount)} / charge`;
   const explanation = `${countLabel(cost.chargeCount, "charge")}. Latest dated charge: ${cost.latestCharge === null ? "not recorded" : formatCurrency(cost.latestCharge)}. Average of positive actual charges; not a monthly rate.`;
   return (
     <LazyTooltip content={explanation} side="top">
@@ -34,7 +52,7 @@ export function ProductCostValue({
         type="button"
         aria-label={`${formatCurrency(cost.amount)} per charge. ${explanation}`}
       >
-        {formatCurrency(cost.amount)} / charge
+        {label}
       </button>
     </LazyTooltip>
   );

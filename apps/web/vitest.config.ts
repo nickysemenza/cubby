@@ -96,7 +96,7 @@ const integrationTests = [
 // tooling and package suites never retry, so their flakes fail.
 const serviceRetry = process.env.CI ? 1 : 0;
 const nodeMaxWorkers = Number.parseInt(
-  process.env.VITEST_MAX_WORKERS ?? (process.env.CI ? "4" : "2"),
+  process.env.VITEST_MAX_WORKERS ?? "4",
   10,
 );
 const webSrcDir = join(import.meta.dirname, "src");
@@ -111,9 +111,7 @@ const integrationProject = {
   // registers — see `closeTestDb` in tooling/test/test-setup.ts.
   setupFiles: ["./tooling/test/integration-teardown.ts"],
   pool: "forks" as const,
-  // Cap forked Postgres integration workers locally so parallel worktrees do
-  // not each fan out to `availableParallelism() - 1` forks against embedded PG.
-  maxWorkers: process.env.CI ? nodeMaxWorkers : Math.min(nodeMaxWorkers, 2),
+  maxWorkers: nodeMaxWorkers,
   // The former per-file family resolver made 8 lumpy import-index
   // files carry 76 real contract files with an isolated fork each.
   // `isolate: false` shares one fork's module graph across a whole

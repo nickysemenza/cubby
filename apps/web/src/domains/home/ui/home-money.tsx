@@ -65,7 +65,7 @@ export function HomeMoney({ asOf }: { asOf: HomeAsOfWindow }) {
         </Link>
       }
     >
-      <Panel tone="default" flush className="px-3.5 py-3">
+      <Panel tone="default" flush className="px-3 py-3">
         <QuerySection
           title="recorded spend"
           fallback={<HomeRowsLoading label="Loading recorded spend" />}
@@ -98,10 +98,10 @@ function RecordedSpend({ asOf }: { asOf: HomeAsOfWindow }) {
     <div className="flex flex-col gap-2">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="font-mono text-hero leading-none font-semibold tracking-[-0.03em] text-foreground-strong tabular-nums">
+          <div className="font-mono text-hero leading-none font-normal tracking-[-0.02em] text-foreground-strong tabular-nums">
             {formatCurrency(current.net)}
           </div>
-          <div className="mt-1.5 text-xs text-muted-foreground">
+          <div className="mt-1 text-xs text-muted-foreground">
             {formatCalendarDay(`${current.month}-01`, "monthShort")} to date ·{" "}
             {countLabel(current.count, "expense", { formatted: true })}
           </div>

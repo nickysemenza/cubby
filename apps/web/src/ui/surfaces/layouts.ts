@@ -6,11 +6,10 @@ import { cva, type VariantProps } from "class-variance-authority";
  * Named `gap` scale. `xs`–`lg` read the shared design-token steps
  * (packages/design-tokens/tokens.json), so web and native tighten together:
  *
- *   tight = 2px   snug = 6px   xs = 4px   sm = 8px   md = 12px   lg = 16px
+ *   tight = 2px   snug = 4px   xs = 4px   sm = 8px   md = 16px   lg = 24px
  *
- * `tight` / `snug` are the two blessed sub-scale densities (icon+label rows,
- * dense list cells). Dense UI uses these named variants instead of scattering
- * one-off sub-scale classes across pages.
+ * `tight` (2px hairline micro-gap) is the single sub-scale density inside
+ * dense chips and cells; every other gap steps cleanly on the 4/8pt scale.
  *
  * Shared variants for Row, Grid and Stack.
  */
@@ -18,7 +17,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 /** Shared `gap-*` scale used by Row and Grid. */
 const GAP = {
   tight: "gap-0.5",
-  snug: "gap-1.5",
+  snug: "gap-(--brand-space-1)",
   xs: "gap-(--brand-space-1)",
   sm: "gap-(--brand-space-2)",
   md: "gap-(--brand-space-4)",
@@ -93,7 +92,7 @@ export const stackVariants = cva("flex flex-col", {
   variants: {
     gap: {
       tight: "space-y-0.5",
-      snug: "space-y-1.5",
+      snug: "space-y-(--brand-space-1)",
       xs: "space-y-(--brand-space-1)",
       sm: "space-y-(--brand-space-2)",
       md: "space-y-(--brand-space-4)",

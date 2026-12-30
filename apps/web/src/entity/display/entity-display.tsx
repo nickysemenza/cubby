@@ -1168,6 +1168,18 @@ export function identitySecondLineFields(
 
 /** Specialized columns retain their cell behavior and table metadata. Declared
  * membership, field accessors, and plain headers belong to the entity model. */
+const labelPathColumnMeta = (
+  defaultMeta: Record<string, unknown>,
+  field: DisplayField,
+) => {
+  const moneyColumn = isMoneyField(field) || field.key === "unitPrice";
+  return {
+    ...defaultMeta,
+    numeric: field.kind === "number" || moneyColumn ? true : undefined,
+    ...(moneyColumn ? { widthKind: "money" as const } : {}),
+  };
+};
+
 export function createEntityDisplayColumns<TRecord extends object>(
   queryClient: QueryClient,
   entity: Entity,
@@ -1536,16 +1548,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
               id: columnId,
               header: field.label,
               enableSorting: defaultEnableSorting,
-              meta: {
-                ...defaultMeta,
-                numeric:
-                  field.kind === "number" || field.key === "unitPrice"
-                    ? true
-                    : undefined,
-                ...(field.key === "unitPrice"
-                  ? { widthKind: "money" as const }
-                  : {}),
-              },
+              meta: labelPathColumnMeta(defaultMeta, field),
               renderValue: (row) => labelOf(row) ?? <NoneValue />,
             },
           ),

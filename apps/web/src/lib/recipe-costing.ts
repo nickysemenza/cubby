@@ -19,6 +19,7 @@ import {
   type NutritionEstimate,
   type NutritionTotals,
 } from "@cubby/schemas/nutrition";
+import type { ProductMeasuredPrice } from "@cubby/schemas/product-fields";
 import type { RawProductWithMappingsAndFood } from "@cubby/schemas/product-raw-read";
 import type {
   RecipeLineOptionOut,
@@ -74,6 +75,8 @@ export type RecipeCostingIngredient = Pick<
       | "primaryGtin"
     > & {
       name?: string;
+      packageForm?: string | null;
+      measuredPrices: readonly ProductMeasuredPrice[];
       pricing?: Pick<
         RawProductWithMappingsAndFood["pricing"],
         "effectivePrice"
@@ -363,6 +366,7 @@ export const toWProductInput = (
   > & {
     name?: string | null;
     packageForm?: string | null;
+    measuredPrices: readonly ProductMeasuredPrice[];
     pricing?: Pick<RawProductWithMappingsAndFood["pricing"], "effectivePrice">;
   },
 ): WProductInput => ({

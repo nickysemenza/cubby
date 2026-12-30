@@ -7,11 +7,13 @@ import {
   computeInventoryValuation,
   computeInventoryValuations,
   computePerUnitPrices,
-  isCanonicalPriceMapping,
+  ingredientUnitPrices,
+  isMoneyMapping,
+  partitionMoneyMappings,
 } from "./price-mapping-utils";
 import { getAllUnitMappingsFromProduct } from "./unit-mapping-utils";
 
-describe("isCanonicalPriceMapping", () => {
+describe("isMoneyMapping", () => {
   const CASES: {
     name: string;
     mapping: {
@@ -37,12 +39,36 @@ describe("isCanonicalPriceMapping", () => {
       expected: true,
     },
     {
-      name: "per-measure money mapping (allowed as costing edge)",
+      name: "per-measure money mapping",
       mapping: {
         a: { value: 1, unit: "quart" },
         b: { value: 4, unit: "dollar" },
       },
-      expected: false,
+      expected: true,
+    },
+    {
+      name: "reversed per-measure money mapping",
+      mapping: {
+        a: { value: 7, unit: "dollar" },
+        b: { value: 1, unit: "lb" },
+      },
+      expected: true,
+    },
+    {
+      name: "cents money mapping",
+      mapping: {
+        a: { value: 1, unit: "medium" },
+        b: { value: 90, unit: "cents" },
+      },
+      expected: true,
+    },
+    {
+      name: "money unit with stray spaces",
+      mapping: {
+        a: { value: 1, unit: "lb" },
+        b: { value: 4, unit: " dollar " },
+      },
+      expected: true,
     },
     {
       name: "multi-count money mapping",
@@ -50,7 +76,7 @@ describe("isCanonicalPriceMapping", () => {
         a: { value: 2, unit: "each" },
         b: { value: 8, unit: "dollar" },
       },
-      expected: false,
+      expected: true,
     },
     {
       name: "pure measurement conversion",
@@ -60,7 +86,100 @@ describe("isCanonicalPriceMapping", () => {
   ];
 
   it.each(CASES)("$name", ({ mapping, expected }) => {
-    expect(isCanonicalPriceMapping(mapping)).toBe(expected);
+    expect(isMoneyMapping(mapping)).toBe(expected);
+  });
+});
+
+describe("partitionMoneyMappings", () => {
+  const moneyRow = {
+    id: "00000000-0000-4000-8000-000000000001",
+    a: { value: 1, unit: "lb" },
+    b: { value: 4, unit: "dollar" },
+  };
+  const physicalRow = {
+    id: "00000000-0000-4000-8000-000000000002",
+    a: { value: 1, unit: "serving" },
+    b: { value: 40, unit: "g" },
+  };
+
+  it("freezes matching stored money rows by id regardless of source and allows new physical rows", () => {
+    expect(
+      partitionMoneyMappings(
+        [moneyRow, { ...physicalRow, id: undefined }],
+        [moneyRow],
+      ),
+    ).toEqual({ frozenIds: new Set([moneyRow.id]), rejected: [] });
+  });
+
+  it("allows omitting a stored money row or editing it into a physical conversion", () => {
+    expect(partitionMoneyMappings([], [moneyRow])).toEqual({
+      frozenIds: new Set(),
+      rejected: [],
+    });
+    expect(
+      partitionMoneyMappings(
+        [{ ...moneyRow, b: { value: 454, unit: "g" } }],
+        [moneyRow],
+      ),
+    ).toEqual({ frozenIds: new Set(), rejected: [] });
+  });
+
+  it("rejects new, altered, duplicated, or physical-turned-money rows", () => {
+    const cases = [
+      // create with money row
+      { next: [{ a: moneyRow.a, b: moneyRow.b }], stored: [], rejected: [0] },
+      // new money row with unknown id
+      {
+        next: [{ ...moneyRow, id: "00000000-0000-4000-8000-000000000099" }],
+        stored: [moneyRow],
+        rejected: [0],
+      },
+      // new money row with stray whitespace in unit
+      {
+        next: [{ a: moneyRow.a, b: { value: 4, unit: "dollar " } }],
+        stored: [moneyRow],
+        rejected: [0],
+      },
+      // changed amount or unit on stored money row
+      {
+        next: [{ ...moneyRow, b: { value: 5, unit: "dollar" } }],
+        stored: [moneyRow],
+        rejected: [0],
+      },
+      {
+        next: [{ ...moneyRow, b: { value: 400, unit: "cents" } }],
+        stored: [moneyRow],
+        rejected: [0],
+      },
+      {
+        next: [{ ...moneyRow, a: { value: 1, unit: "oz" } }],
+        stored: [moneyRow],
+        rejected: [0],
+      },
+      {
+        next: [{ ...moneyRow, b: { value: 4, unit: "dollar " } }],
+        stored: [moneyRow],
+        rejected: [0],
+      },
+      // stored physical row changed into money
+      {
+        next: [{ ...physicalRow, b: { value: 2, unit: "dollar" } }],
+        stored: [physicalRow],
+        rejected: [0],
+      },
+      // duplicate id for a stored money row
+      {
+        next: [moneyRow, moneyRow],
+        stored: [moneyRow],
+        rejected: [0, 1],
+      },
+    ];
+    for (const { next, stored, rejected } of cases) {
+      expect(partitionMoneyMappings(next, stored)).toEqual({
+        frozenIds: new Set(),
+        rejected,
+      });
+    }
   });
 });
 
@@ -81,6 +200,7 @@ const graphFor = (
     food: null,
     labelNutrition: null,
     price,
+    measuredPrices: [],
   });
 
 const PACK_OF_FOUR = {
@@ -256,5 +376,57 @@ describe("computePerUnitPrices", () => {
     expect(prices.perGram === null || Number.isFinite(prices.perGram)).toBe(
       true,
     );
+  });
+});
+
+describe("ingredientUnitPrices", () => {
+  it("quotes by-weight measured prices and never pools two products' prices", () => {
+    const weightedUnpriced = {
+      id: testShortcode("product", "PRD-NOPRICE"),
+      unitMappings: [
+        { a: { value: 1, unit: "each" }, b: { value: 500, unit: "g" } },
+      ],
+      food: null,
+      labelNutrition: null,
+      price: null,
+      measuredPrices: [],
+    };
+    const pricedUnweighted = {
+      id: testShortcode("product", "PRD-NOWEIGHT"),
+      unitMappings: [],
+      food: null,
+      labelNutrition: null,
+      price: 5,
+      measuredPrices: [],
+    };
+    // Product A's 500 g/each must never combine with Product B's $5/each.
+    expect(ingredientUnitPrices([weightedUnpriced, pricedUnweighted])).toEqual({
+      natural: { unit: "each", price: 5 },
+      perGram: null,
+    });
+
+    const byWeight = {
+      id: testShortcode("product", "PRD-LB"),
+      unitMappings: [],
+      food: null,
+      labelNutrition: null,
+      price: null,
+      measuredPrices: [
+        {
+          price: 6.4,
+          amount: { value: 1, unit: "lb" },
+          basis: "paid" as const,
+          id: null,
+          seller: null,
+          seenOn: null,
+          estimated: false,
+          receiptCount: 3,
+        },
+      ],
+    };
+    const quoted = ingredientUnitPrices([weightedUnpriced, byWeight]);
+    expect(quoted.natural?.unit).toBe("oz");
+    expect(quoted.natural?.price).toBeCloseTo(0.4, 5);
+    expect(quoted.perGram).toBeCloseTo(6.4 / 453.592, 6);
   });
 });

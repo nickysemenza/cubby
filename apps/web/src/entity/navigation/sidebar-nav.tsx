@@ -53,7 +53,7 @@ export function SidebarRailLeaf({
           {...navItemLinkProps(item, active)}
           current={active}
           className={cn(
-            "relative mb-0.5 flex size-7 items-center justify-center rounded-md transition-colors",
+            "relative mb-0.5 flex size-7 items-center justify-center rounded-control transition-colors",
             active
               ? navCurrentClass
               : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
@@ -61,7 +61,7 @@ export function SidebarRailLeaf({
         >
           <Icon
             className={cn("size-3.5", !active && navIconClass(item))}
-            weight={active ? "bold" : "regular"}
+            weight={active ? "fill" : "regular"}
           />
           {badge}
           <span className="sr-only">{item.label}</span>
@@ -94,7 +94,7 @@ const SidebarFullLeaf = memo(function SidebarFullLeaf({
           {...navItemLinkProps(item, active)}
           current={active}
           className={cn(
-            "flex min-h-7 min-w-0 items-center gap-[7px] rounded-well px-1.5 py-1 text-[13px] leading-5",
+            "flex min-h-7 min-w-0 items-center gap-2 rounded-control px-2 py-0.5 text-sm leading-5",
             active
               ? navCurrentClass
               : heading
@@ -103,22 +103,17 @@ const SidebarFullLeaf = memo(function SidebarFullLeaf({
           )}
         >
           {item.domain ? (
-            <IconTile
-              size="xs"
-              domain={item.domain}
-              variant="solid"
-              className="size-[18px] rounded-[5px] [&>svg]:size-[13px]"
-            >
+            <IconTile size="xs" domain={item.domain} variant="solid">
               <Icon weight="bold" />
             </IconTile>
           ) : (
             <Icon
-              // Centred on the tiles below, so every label lines up.
+              // Centred on the 20px domain tiles below, so every label lines up.
               className={cn(
                 "mx-0.5 size-3.5 shrink-0",
                 !active && navIconClass(item),
               )}
-              weight={active ? "bold" : "regular"}
+              weight={active ? "fill" : "regular"}
             />
           )}
           <span className="min-w-0 wrap-anywhere" title={item.label}>
@@ -172,7 +167,7 @@ function SidebarSection({
     <li
       className={
         expanded
-          ? "not-first:mt-1.5"
+          ? "not-first:mt-1"
           : links.length > 0
             ? "mb-1 border-b border-border pb-1"
             : undefined
