@@ -667,12 +667,11 @@ function clipPorts(
         const rounded = positiveDollarPrice(asked);
         if (rounded === null)
           return state === "missing" ? "missing" : "unchanged";
-        const latest = await latestStorePrice(
-          tx,
-          productId,
-          page.vendorId,
-          await clipHosts(tx, member, page),
-        );
+        const latest = await latestStorePrice(tx, productId, {
+          vendorId: page.vendorId,
+          hosts: await clipHosts(tx, member, page),
+          urls: [page.sourceUrl, page.pageUrl ?? page.sourceUrl],
+        });
         if (
           latest?.price === wholeCentToMinor(rounded) &&
           (latest.lasting || latest.seenOn === householdLocalDate())

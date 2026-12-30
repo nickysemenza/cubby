@@ -2143,4 +2143,36 @@ describe("Seller healing, one Price at a time", () => {
     expect(out.preview?.summary).toContain("Price added");
     expect(await pricesOf(mug.id)).toHaveLength(2);
   });
+
+  it.each([
+    ["a marketplace", "www.etsy.com"],
+    ["a hosted storefront", "synthetic-works.myshopify.com"],
+    ["a host two stores claim", "tied-works.test"],
+  ])("compares a listing on %s only with itself", async (_, host) => {
+    const { db } = ctx;
+    const { clip, lacksSeller } = await browser();
+    for (const name of ["Synthetic Tied One", "Synthetic Tied Two"])
+      await insert(db, "vendor", { name, website: "https://tied-works.test" });
+    const mug = await insert(db, "product", { name: "Synthetic Listed Mug" });
+    const first = `https://${host}/listing/1`;
+    const second = `https://${host}/listing/2`;
+    const steps = [
+      ["20.00", { pageUrl: first }, 1],
+      ["20.00", { pageUrl: first }, 1],
+      ["20.00", { pageUrl: `${first}?ref=search`, canonicalUrl: first }, 1],
+      ["20.00", { pageUrl: second }, 2],
+      ["20.00", { pageUrl: first }, 2],
+      ["18.00", { pageUrl: first }, 3],
+      ["20.00", { pageUrl: first }, 4],
+    ] as const;
+    const saved: number[] = [];
+    for (const [dollars, page] of steps) {
+      await clip(mug, dollars, page);
+      saved.push((await pricesOf(mug.id)).length);
+    }
+    expect(saved).toEqual(steps.map(([, , count]) => count));
+    // Comparing is all these URLs are for: no seller is filled or offered.
+    for (const row of await pricesOf(mug.id)) expect(row.vendorId).toBeNull();
+    expect(await lacksSeller(mug, { url: first })).toBe(false);
+  });
 });

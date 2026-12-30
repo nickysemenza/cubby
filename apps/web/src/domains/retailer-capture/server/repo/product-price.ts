@@ -1,6 +1,6 @@
 import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
 import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
-import { and, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 
 import { loadProductPriceFacts } from "~/domains/product/server/repo/pricing";
 import type { Database } from "~/server/db";
@@ -115,12 +115,18 @@ export function sellerlessPriceFrom(hosts: readonly string[]): SQL | undefined {
  * `vendorId`, or seller-less on one of its `hosts`. It is `lasting` when a clip
  * is what ties it to the store, being seller-less still or filled by a clip
  * last: seeing it again adds nothing. One observed with its seller lasts a day.
+ *
+ * With neither, as on a marketplace or a host several Vendors tie for, the
+ * listing speaks only for itself: seller-less Prices from exactly these `urls`.
  */
 export async function latestStorePrice(
   db: Database,
   productId: ProductId,
-  vendorId: VendorId | null,
-  hosts: readonly string[],
+  {
+    vendorId,
+    hosts,
+    urls,
+  }: { vendorId: VendorId | null; hosts: string[]; urls: string[] },
 ) {
   const [latest] = await repositoryQueries(db)
     .select({
@@ -145,7 +151,9 @@ export async function latestStorePrice(
         notDeleted(price),
         or(
           vendorId ? eq(price.vendorId, vendorId) : undefined,
-          sellerlessPriceFrom(hosts),
+          vendorId || hosts.length
+            ? sellerlessPriceFrom(hosts)
+            : and(isNull(price.vendorId), inArray(price.sourceUrl, urls)),
         ),
       ),
     )
