@@ -102,6 +102,8 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
     return { cleared: true as const };
   },
   listGoogleCalendars: (context) =>
+    listGoogleCalendars(context.db, context.actorContext.userId),
+  listEditableGoogleCalendars: (context) =>
     listGoogleCalendars(context.db, context.actorContext.userId, {
       allowCrossMemberManage: isDirectMemberSession(context),
     }),

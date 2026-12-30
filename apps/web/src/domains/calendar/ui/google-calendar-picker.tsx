@@ -69,7 +69,7 @@ export function useGrantGoogleCalendar(
   });
 }
 
-const listOptions = calendar.listGoogleCalendars.queryOptions();
+const listOptions = calendar.listEditableGoogleCalendars.queryOptions();
 export const useGoogleCalendars = () => useQuery(listOptions);
 
 type CalendarRow = {

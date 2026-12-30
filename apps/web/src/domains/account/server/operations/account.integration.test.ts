@@ -244,11 +244,26 @@ describe("cross-member household settings operations", () => {
       })
       .returning();
 
-    // Direct household member session sees other member's disabled calendar as editable
-    // while keeping canManage strictly false (not own account).
-    const listedDirect = await calendarHandlers.operations.listGoogleCalendars(
+    // Public/native listGoogleCalendars stays strictly scoped to own + enabled
+    // calendars even for direct sessions so Apple and /calendar stay unchanged.
+    const listedNative = await calendarHandlers.operations.listGoogleCalendars(
       opReq(undefined),
     );
+    expect(listedNative.ok).toBe(true);
+    if (!listedNative.ok) throw new Error("expected ok");
+    expect(
+      listedNative.data.connections.find(
+        (c) => c.accountId === googleAccountId,
+      ),
+    ).toBeUndefined();
+
+    // Direct household member session sees other member's disabled calendar as
+    // editable on the Settings-only listEditableGoogleCalendars endpoint while
+    // keeping canManage strictly false (not own account).
+    const listedDirect =
+      await calendarHandlers.operations.listEditableGoogleCalendars(
+        opReq(undefined),
+      );
     expect(listedDirect.ok).toBe(true);
     if (!listedDirect.ok) throw new Error("expected ok");
     const samConnection = listedDirect.data.connections.find(
@@ -260,32 +275,48 @@ describe("cross-member household settings operations", () => {
     expect(samConnection?.ledgerPartyShortcode).toBe(otherShortcode);
     expect(samConnection?.sources.map((s) => s.id)).toContain(calSource!.id);
 
-    // Non-direct API key session does NOT see the other member's disabled calendar
-    // and cannot update it.
-    const apiKeyContext = {
-      ...memberContext(),
-      auth: { ...memberContext().auth, sessionId: null },
-      actorContext: {
-        ...memberContext().actorContext,
-        channel: "api" as const,
+    // Non-direct API key, pi agent, and system sessions do NOT see the other
+    // member's disabled calendar and cannot update it.
+    const base = memberContext();
+    const nonDirectContexts = [
+      {
+        ...base,
+        auth: { ...base.auth, sessionId: null },
+        actorContext: { ...base.actorContext, channel: "api" as const },
       },
-    };
-    const listedApiKey = await calendarHandlers.operations.listGoogleCalendars(
-      opReq(undefined, apiKeyContext),
-    );
-    expect(listedApiKey.ok).toBe(true);
-    if (!listedApiKey.ok) throw new Error("expected ok");
-    expect(
-      listedApiKey.data.connections.find(
-        (c) => c.accountId === googleAccountId,
-      ),
-    ).toBeUndefined();
+      {
+        ...base,
+        actorContext: {
+          ...base.actorContext,
+          agentId: "pi:test",
+          channel: "mcp" as const,
+        },
+      },
+      {
+        ...base,
+        auth: { ...base.auth, sessionId: null },
+        actorContext: { ...base.actorContext, channel: "system" as const },
+      },
+    ];
+    for (const nonDirect of nonDirectContexts) {
+      const listedNonDirect =
+        await calendarHandlers.operations.listEditableGoogleCalendars(
+          opReq(undefined, nonDirect),
+        );
+      expect(listedNonDirect.ok).toBe(true);
+      if (!listedNonDirect.ok) throw new Error("expected ok");
+      expect(
+        listedNonDirect.data.connections.find(
+          (c) => c.accountId === googleAccountId,
+        ),
+      ).toBeUndefined();
 
-    const blockedCalUpdate =
-      await calendarHandlers.operations.updateGoogleCalendar(
-        opReq({ id: calSource!.id, memberId: selfShortcode }, apiKeyContext),
-      );
-    expect(blockedCalUpdate.ok).toBe(false);
+      const blockedCalUpdate =
+        await calendarHandlers.operations.updateGoogleCalendar(
+          opReq({ id: calSource!.id, memberId: selfShortcode }, nonDirect),
+        );
+      expect(blockedCalUpdate.ok).toBe(false);
+    }
 
     // Direct household member session updates the other member's calendar.
     const directCalUpdate =

@@ -24,6 +24,7 @@ import {
   SettingsAppearancePage,
   SettingsPage,
 } from "./settings-page";
+import { ShopConnection } from "./shop-connection";
 
 const ALEX_SHORTCODE = parseShortcodeFor("ledgerParty", "LPY-4K7M");
 const SAM_SHORTCODE = parseShortcodeFor("ledgerParty", "LPY-8N3P");
@@ -118,7 +119,7 @@ describe("Settings side-by-side household toggle and cross-member editing", () =
       calls.push({ operation, input });
       if (operation === "ledgerParty.memberLogins")
         return { ok: true, data: ROSTER };
-      if (operation === "calendar.listGoogleCalendars")
+      if (operation === "calendar.listEditableGoogleCalendars")
         return { ok: true, data: { connections: [] } };
       if (operation === "account.memberSettings") {
         return {
@@ -433,6 +434,86 @@ describe("Settings side-by-side household toggle and cross-member editing", () =
         /Sign in as Sam to authorize their import agent/u,
       ),
     ).toBeVisible();
+  });
+
+  it("keeps Shop device OAuth self-only for the other member while allowing disconnect", async () => {
+    let connected = false;
+    const calls: Array<{ operation: string; input: unknown }> = [];
+    const h = await setupHarness(async (operation, input) => {
+      calls.push({ operation, input });
+      if (operation === "shop.status") {
+        return {
+          ok: true,
+          data: {
+            connected,
+            authMode: connected ? "device" : null,
+            accountEmail: connected ? "sam@example.com" : null,
+            issue: null,
+            retryAfterMs: 0,
+            device: connected
+              ? null
+              : {
+                  verificationUrl: "https://shop.app/activate",
+                  userCode: "ABCD-EFGH",
+                  expiresAt: Date.now() + 60_000,
+                  nextPollAt: Date.now() + 5_000,
+                },
+            syncHealth: null,
+          },
+        };
+      }
+      if (operation === "shop.disconnect") {
+        connected = false;
+        return {
+          ok: true,
+          data: {
+            connected: false,
+            authMode: null,
+            accountEmail: null,
+            issue: null,
+            retryAfterMs: 0,
+            device: null,
+            syncHealth: null,
+          },
+        };
+      }
+      throw new Error(`Unexpected operation: ${operation}`);
+    });
+
+    const target = {
+      shortcode: SAM_SHORTCODE,
+      name: "Sam",
+      email: "sam@example.com",
+      image: null,
+      userId: "user-sam",
+      isSelf: false,
+    };
+
+    const view = render(<ShopConnection target={target} />, {
+      wrapper: h.wrapper,
+    });
+    expect(
+      await screen.findByText(/Sign in as Sam to connect Shop\./u),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Connect Shop" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("ABCD-EFGH")).not.toBeInTheDocument();
+
+    connected = true;
+    view.unmount();
+    h.queryClient.clear();
+    render(<ShopConnection target={target} />, { wrapper: h.wrapper });
+    const disconnectBtn = await screen.findByRole("button", {
+      name: "Disconnect Shop",
+    });
+    fireEvent.click(disconnectBtn);
+    await vi.waitFor(() => {
+      expect(calls).toContainEqual({
+        operation: "shop.disconnect",
+        input: { member: SAM_SHORTCODE },
+      });
+    });
   });
 
   it("does not show the member view toggle on browser-local Appearance settings", async () => {

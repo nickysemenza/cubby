@@ -80,28 +80,20 @@ export const shopHandlers = implementOperationDomain(shopContract, {
       },
       input?.member,
     ),
-  startDevice: (context, input) =>
-    memberShopConnectionStatus(
-      context,
-      (account) => account.startDevice(),
-      input?.member,
-    ),
-  pollDevice: (context, input) =>
-    memberShopConnectionStatus(
-      context,
-      async (account, party) => {
-        const next = await account.pollDevice();
-        if (next.connected) {
-          await resumeAuthPausedShopSyncs(
-            context.db,
-            party.id,
-            "device_reconnected",
-          );
-        }
-        return next;
-      },
-      input?.member,
-    ),
+  startDevice: (context) =>
+    memberShopConnectionStatus(context, (account) => account.startDevice()),
+  pollDevice: (context) =>
+    memberShopConnectionStatus(context, async (account, party) => {
+      const next = await account.pollDevice();
+      if (next.connected) {
+        await resumeAuthPausedShopSyncs(
+          context.db,
+          party.id,
+          "device_reconnected",
+        );
+      }
+      return next;
+    }),
   disconnect: (context, input) =>
     memberShopConnectionStatus(
       context,

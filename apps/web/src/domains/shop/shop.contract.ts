@@ -196,12 +196,16 @@ export const shopContract = defineContract(
     clearRateLimit: change(
       "Settings shortcut to clear the member's Shop rate-limit gate; MCP uses maintenance.clearProviderGate",
     ),
-    startDevice: change(
-      "Interactive Shop OAuth device login flow; browser/native only",
-    ),
-    pollDevice: change(
-      "Interactive Shop OAuth device login flow; browser/native only",
-    ),
+    startDevice: mutation({
+      input: z.undefined(),
+      output: shopConnectionStatus,
+      note: "Interactive Shop OAuth device login flow; caller's own account only",
+    }),
+    pollDevice: mutation({
+      input: z.undefined(),
+      output: shopConnectionStatus,
+      note: "Interactive Shop OAuth device login flow; caller's own account only",
+    }),
     disconnect: change("Member account disconnect; browser/native only"),
   },
   { exposure: "view", mcpToolGroup: "shop_read" },

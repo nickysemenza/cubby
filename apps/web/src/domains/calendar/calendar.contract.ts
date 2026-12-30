@@ -135,6 +135,12 @@ export const calendarContract = defineContract(
       output: listGoogleCalendarsOut,
       cache: { tags: [["calendar", "google"]] },
     }),
+    listEditableGoogleCalendars: query({
+      note: "Connected household Google accounts including disabled calendars editable in Settings",
+      input: z.undefined(),
+      output: listGoogleCalendarsOut,
+      cache: { tags: [["calendar", "google"]] },
+    }),
     discoverGoogleCalendars: mutation({
       note: "Refresh the calendar list of a member's connected Google accounts",
       input: z

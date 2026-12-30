@@ -1261,9 +1261,10 @@ async function bumpRevision(db: Database, sourceId: string) {
 }
 
 /**
- * Enable a calendar or assign it to a member (`null` = shared). Any linked
- * household member may edit calendars on any household member's Google account.
- * A newly enabled calendar that never synced starts syncing.
+ * Enable a calendar or assign it to a member (`null` = shared). Changing
+ * another linked household member's Google account requires a direct household
+ * member session (`allowCrossMemberManage: true`). A newly enabled calendar
+ * that never synced starts syncing.
  */
 export async function updateGoogleCalendar(
   db: Database,

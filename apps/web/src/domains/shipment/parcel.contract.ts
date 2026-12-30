@@ -29,7 +29,7 @@ export const parcelContract = defineContract(
   {
     status: query({
       description:
-        "Read a household member's Parcel connection (default: calling member): connected, household default, recent delivery count against the 200 cap, burst polling, rate-limit retryAfterMs, read/add quota use and last sync. Never returns the API key.",
+        "Read a household member's Parcel connection (ledgerPartyId is optional and direct-session only; omitted defaults to the calling member): connected, household default, recent delivery count against the 200 cap, burst polling, rate-limit retryAfterMs, read/add quota use and last sync. Never returns the API key.",
       exposure: "capability",
       input: targetParcelMemberInput,
       output: parcelStatusOut,
@@ -52,7 +52,7 @@ export const parcelContract = defineContract(
       exposure: "capability",
       openWorld: true,
       description:
-        "Pull one member's recent Parcel deliveries into Shipment evidence now and auto-register eligible Shipments under that account. ledgerPartyId names the member whose account to sync (default: the calling member). Returns the sync summary and the calling member's refreshed connection status.",
+        "Pull one member's recent Parcel deliveries into Shipment evidence now and auto-register eligible Shipments under that account. ledgerPartyId names the member whose account to sync (default: the calling member). Returns the sync summary and refreshed connection status (the target member's for direct household sessions; the calling member's otherwise).",
       command: {
         label: "Sync Parcel now",
         confirmation: null,

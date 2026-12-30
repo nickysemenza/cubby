@@ -475,15 +475,15 @@ export function ShopConnection({
       },
     }),
   );
-  const device = status.data?.device;
+  const device = isOther ? null : status.data?.device;
   useEffect(() => {
-    if (!device || polling || pollFailed) return;
+    if (isOther || !device || polling || pollFailed) return;
     const timer = setTimeout(
-      () => poll(memberInput),
+      () => poll(),
       Math.max(250, device.nextPollAt - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [device, memberInput, poll, polling, pollFailed]);
+  }, [device, isOther, poll, polling, pollFailed]);
   const delay = status.data?.retryAfterMs ?? 0;
   const retryAtMs = delay > 0 ? status.dataUpdatedAt + delay : 0;
   const backfill = status.data?.syncHealth?.backfill ?? null;
@@ -538,7 +538,7 @@ export function ShopConnection({
 
       {data.issue && <StatusText tone="destructive">{data.issue}</StatusText>}
 
-      {device && (
+      {!isOther && device && (
         <StatusText>
           Open{" "}
           <a
@@ -553,13 +553,19 @@ export function ShopConnection({
         </StatusText>
       )}
 
-      {!device && !data.connected && (
+      {!data.connected && isOther && (
+        <StatusText>
+          Sign in as {target?.name ?? "this member"} to connect Shop.
+        </StatusText>
+      )}
+
+      {!isOther && !device && !data.connected && (
         <Row align="center" gap="sm" wrap>
           <Button
             disabled={start.isPending || polling}
             onClick={() => {
               resetPoll();
-              start.mutate(memberInput);
+              start.mutate();
             }}
           >
             Connect Shop
@@ -567,9 +573,9 @@ export function ShopConnection({
         </Row>
       )}
 
-      {device && pollFailed && (
+      {!isOther && device && pollFailed && (
         <Row align="center" gap="sm" wrap>
-          <Button variant="outline" onClick={() => poll(memberInput)}>
+          <Button variant="outline" onClick={() => poll()}>
             Check device sign-in
           </Button>
         </Row>
