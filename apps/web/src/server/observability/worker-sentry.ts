@@ -13,6 +13,7 @@ import {
   setLogObserver,
   type ObservedLogEntry,
 } from "~/server/observability/log";
+import { debugIdIntegration } from "~/server/observability/sentry-debug-id-integration";
 import { prepareWorkerSentryEvent } from "~/server/observability/sentry-event";
 import { resolveWorkerName } from "~/server/worker/worker-name";
 
@@ -115,6 +116,7 @@ export function workerSentryOptions(
         ...extraTags,
       },
     },
+    integrations: (defaults) => [...defaults, debugIdIntegration()],
     // Drops failures another owner handles, groups database failures by root
     // cause and deploy-hashed frames by chunk name.
     beforeSend: prepareWorkerSentryEvent,

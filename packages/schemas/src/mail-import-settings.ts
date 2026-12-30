@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { ledgerPartyShortcode } from "./identifier-fields";
 import { mailSearchProgress } from "./mailbox-research";
+import { syncActivityDay } from "./sync-activity";
 import { CREDIT_SOURCE_IDS, FUNDING_SOURCE_IDS } from "./values/ai/funding";
 import { mapRecord } from "./values/record";
 
@@ -130,6 +131,11 @@ export const mailImportStatus = z.strictObject({
       enabled: z.boolean(),
       householdReceiptLookup: z.boolean(),
       searches: mailSearchProgress,
+      /** Targeted searches finished per household day, and the latest finish. */
+      searchDays: z.array(syncActivityDay),
+      lastSearchAt: z.iso.datetime().nullable(),
+      /** When Cubby last read this mailbox, for new mail or a history search. */
+      lastCheckedAt: z.iso.datetime().nullable(),
     }),
   ),
 });

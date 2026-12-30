@@ -36,6 +36,8 @@ export type ExternalAccountGate = {
   streak: number;
   upstream429Count: number;
   localDeferralCount: number;
+  /** When the provider last refused for rate limits; null if never, or before it was recorded. */
+  lastUpstream429At: string | null;
   lastErrorDetail: string | null;
   updatedAt: string | null;
 };

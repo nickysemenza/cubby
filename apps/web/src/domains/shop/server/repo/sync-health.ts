@@ -9,15 +9,19 @@ import {
   shopBackfillSummarySchema,
   shopSyncInput,
 } from "@cubby/schemas/run-fields";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import type { SyncActivityDay } from "@cubby/schemas/sync-activity";
+import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type {
   ShopBackfillStatus,
   ShopSyncWindowSummary,
 } from "~/domains/shop/shop.contract";
+import { householdDateTime, householdLocalDate } from "~/lib/household-date";
+import { denseSyncDays, syncActivityFrom } from "~/lib/sync-activity";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { householdDayOfInstantSql } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { shopSyncWindowReceipt } from "~/server/db/retained-tables";
 import { run } from "~/server/db/schema";
@@ -26,6 +30,7 @@ export type MemberShopSyncWindows = {
   latestIncremental: ShopSyncWindowSummary | null;
   latestBackfill: ShopSyncWindowSummary | null;
   backfill: ShopBackfillStatus | null;
+  incrementalDays: SyncActivityDay[];
 };
 
 const backfillProgressFallbackSchema = z.object({
@@ -133,6 +138,9 @@ async function resolveBackfillCounts(
       unresolvedOrders: summary.unresolvedOrders,
       oldestPlacedAt,
       lastPageAt,
+      upstream429Count: summary.upstream429Count,
+      localDeferralCount: summary.localDeferralCount,
+      activity: summary.activity ?? [],
     };
   }
   if (fullHistory) {
@@ -144,6 +152,9 @@ async function resolveBackfillCounts(
       unresolvedOrders: 0,
       oldestPlacedAt,
       lastPageAt,
+      upstream429Count: cursorCounts?.upstream429Count ?? 0,
+      localDeferralCount: cursorCounts?.localDeferralCount ?? 0,
+      activity: [],
     };
   }
   // Legacy dated backfill without `shopSummary`: combine completed window
@@ -160,6 +171,11 @@ async function resolveBackfillCounts(
     unresolvedOrders: 0,
     oldestPlacedAt,
     lastPageAt,
+    upstream429Count:
+      receipts.upstream429Count + (current?.upstream429Count ?? 0),
+    localDeferralCount:
+      receipts.localDeferralCount + (current?.localDeferralCount ?? 0),
+    activity: [],
   };
 }
 
@@ -242,6 +258,36 @@ export async function readMemberShopBackfillStatus(
   };
 }
 
+/** Pages the routine incremental sync read per household day. */
+async function readIncrementalDays(
+  db: Database,
+  ledgerPartyId: LedgerPartyId,
+): Promise<SyncActivityDay[]> {
+  const today = householdLocalDate();
+  const day = householdDayOfInstantSql(shopSyncWindowReceipt.completedAt);
+  const rows = await repositoryQueries(db)
+    .select({
+      day,
+      count: sql<number>`sum(${shopSyncWindowReceipt.pagesFetched})::int`,
+    })
+    .from(shopSyncWindowReceipt)
+    .where(
+      and(
+        eq(shopSyncWindowReceipt.ledgerPartyId, ledgerPartyId),
+        eq(
+          shopSyncWindowReceipt.mode,
+          shopSyncInput.shape.mode.enum.incremental,
+        ),
+        gte(
+          shopSyncWindowReceipt.completedAt,
+          householdDateTime(syncActivityFrom(today)),
+        ),
+      ),
+    )
+    .groupBy(sql`1`);
+  return denseSyncDays(new Map(rows.map((r) => [r.day, r.count])), today);
+}
+
 /**
  * Latest completed incremental and dated backfill receipts plus active, paused,
  * or completed backfill progress for one member. Scopes strictly to
@@ -251,7 +297,7 @@ export async function readMemberShopSyncWindows(
   db: Database,
   ledgerPartyId: LedgerPartyId,
 ): Promise<MemberShopSyncWindows> {
-  const [rows, backfill] = await Promise.all([
+  const [rows, backfill, incrementalDays] = await Promise.all([
     repositoryQueries(db)
       .selectDistinctOn([shopSyncWindowReceipt.mode], {
         mode: shopSyncWindowReceipt.mode,
@@ -272,6 +318,7 @@ export async function readMemberShopSyncWindows(
         desc(shopSyncWindowReceipt.id),
       ),
     readMemberShopBackfillStatus(db, ledgerPartyId),
+    readIncrementalDays(db, ledgerPartyId),
   ]);
 
   let latestIncremental: ShopSyncWindowSummary | null = null;
@@ -285,5 +332,5 @@ export async function readMemberShopSyncWindows(
     if (row.mode === "incremental") latestIncremental = summary;
     else if (row.mode === "backfill") latestBackfill = summary;
   }
-  return { latestIncremental, latestBackfill, backfill };
+  return { latestIncremental, latestBackfill, backfill, incrementalDays };
 }

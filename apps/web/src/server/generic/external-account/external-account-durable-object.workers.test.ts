@@ -301,7 +301,19 @@ describe("ExternalAccountDurableObject gate and quotas", () => {
       store.settle({ kind: "ok" }, now);
       now += 14_400_000;
       expect(store.settle(limit, now)).toBe(60_000);
-      expect(store.gate(now).upstream429Count).toBe(11);
+      const last429 = new Date(now).toISOString();
+      expect(store.gate(now)).toMatchObject({
+        upstream429Count: 11,
+        lastUpstream429At: last429,
+      });
+      // Neither a success nor Cubby's own deferral moves the last 429.
+      now += 14_400_000;
+      store.settle({ kind: "ok" }, now);
+      store.settle({ ...limit, upstream: false }, now);
+      expect(store.gate(now)).toMatchObject({
+        upstream429Count: 11,
+        lastUpstream429At: last429,
+      });
     });
   });
 

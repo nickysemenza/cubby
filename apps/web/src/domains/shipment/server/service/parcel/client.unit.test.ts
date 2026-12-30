@@ -58,6 +58,7 @@ function fakeAccount(reservation?: ExternalAccountReservation) {
         streak: 0,
         upstream429Count: 0,
         localDeferralCount: 0,
+        lastUpstream429At: null,
         lastErrorDetail: null,
         updatedAt: null,
       };

@@ -211,6 +211,7 @@ export class ExternalAccountStore {
         blockedUntilMs: null,
         upstream429Count: 0,
         localDeferralCount: 0,
+        lastUpstream429AtMs: null,
         lastErrorDetail: null,
         updatedAtMs: 0,
       }
@@ -255,6 +256,7 @@ export class ExternalAccountStore {
       streak: row.streak,
       upstream429Count: row.upstream429Count,
       localDeferralCount: row.localDeferralCount,
+      lastUpstream429At: iso(row.lastUpstream429AtMs),
       lastErrorDetail: row.lastErrorDetail,
       updatedAt: iso(row.updatedAtMs),
     };
@@ -310,6 +312,7 @@ export class ExternalAccountStore {
       streak: settled.streak,
       blockedUntilMs: settled.blockedUntilMs,
       upstream429Count: settled.upstream429Count,
+      ...(outcome.upstream && { lastUpstream429AtMs: now }),
       lastErrorDetail: outcome.detail ?? row.lastErrorDetail,
       updatedAtMs: now,
     });

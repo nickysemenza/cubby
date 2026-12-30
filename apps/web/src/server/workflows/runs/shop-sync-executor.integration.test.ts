@@ -1,7 +1,10 @@
 import { actorInRun } from "@cubby/schemas/context";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { RunId } from "@cubby/schemas/identifiers";
-import { shopSyncScope } from "@cubby/schemas/run-fields";
+import {
+  shopBackfillSummarySchema,
+  shopSyncScope,
+} from "@cubby/schemas/run-fields";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -469,6 +472,9 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
               unresolvedOrders: 1,
               oldestPlacedAt: "2022-01-01T00:00:00.000Z",
               lastPageAt: "2026-12-26T18:00:00.000Z",
+              activity: [
+                { at: "2026-12-26T18:00:00.000Z", pages: 25, records: 253 },
+              ],
             },
           },
         })
@@ -568,6 +574,14 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
           oldestPlacedAt: null,
         },
       });
+      // Page history belongs to the Run, so both restarts keep it.
+      const activityOf = (progress: unknown) =>
+        shopBackfillSummarySchema.parse(
+          (progress as Record<string, unknown>).shopSummary,
+        ).activity;
+      const activity = activityOf(paused?.progress);
+      expect(activity?.map((bucket) => bucket.pages)).toEqual([25, 1]);
+      expect(activityOf(resumed?.progress)).toEqual(activity);
       const resumedCursor = (resumed?.progress as Record<string, unknown>)
         ?.shopCursor as Record<string, unknown>;
       expect(resumedCursor.cursor).toBeUndefined();

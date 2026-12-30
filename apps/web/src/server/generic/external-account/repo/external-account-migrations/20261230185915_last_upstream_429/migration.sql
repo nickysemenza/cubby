@@ -1,0 +1,1 @@
+ALTER TABLE `rate_gate` ADD `last_upstream_429_at_ms` integer;

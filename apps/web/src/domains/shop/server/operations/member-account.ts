@@ -58,6 +58,8 @@ export async function memberShopConnectionStatus(
       syncHealth: {
         upstream429Count: 0,
         localDeferralCount: 0,
+        lastUpstream429At: null,
+        incrementalDays: [],
         latestIncremental: null,
         latestBackfill: null,
         backfill,
@@ -73,6 +75,8 @@ export async function memberShopConnectionStatus(
     syncHealth: {
       upstream429Count: gate.upstream429Count,
       localDeferralCount: gate.localDeferralCount,
+      lastUpstream429At: gate.lastUpstream429At,
+      incrementalDays: windows.incrementalDays,
       latestIncremental: windows.latestIncremental,
       latestBackfill: windows.latestBackfill,
       backfill: windows.backfill,

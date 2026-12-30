@@ -148,7 +148,11 @@ async function resumePausedShopSyncInTx(
                     'unresolvedOrders', 0,
                     'oldestPlacedAt', NULL,
                     'lastPageAt', NULL
-                  )
+                  ) || CASE
+                    WHEN jsonb_typeof(${run.progress}->'shopSummary'->'activity') = 'array'
+                      THEN jsonb_build_object('activity', ${run.progress}->'shopSummary'->'activity')
+                    ELSE '{}'::jsonb
+                  END
                 )
               ELSE
                 jsonb_build_object(

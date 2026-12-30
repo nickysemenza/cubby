@@ -6,11 +6,15 @@ import {
   type ParcelStatusOut,
   type ParcelSyncSummaryOut,
 } from "@cubby/schemas/parcel";
+import type { SyncActivityDay } from "@cubby/schemas/sync-activity";
 import { sql } from "drizzle-orm";
 
 import { resolveTargetMemberParty } from "~/domains/ledger-party/server/repo/target-member";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
-import { releaseTrackingRegistrationsForAccount } from "~/domains/shipment/server/repo/tracking-registrations";
+import {
+  readParcelSyncDays,
+  releaseTrackingRegistrationsForAccount,
+} from "~/domains/shipment/server/repo/tracking-registrations";
 import {
   PARCEL_ADD_QUOTA,
   PARCEL_QUOTAS,
@@ -97,7 +101,11 @@ const iso = (ms: number | null | undefined) =>
  */
 async function parcelStatus(
   account: ParcelAccountHandle,
-  input: { ledgerPartyId: string; defaultPartyId: string | null },
+  input: {
+    ledgerPartyId: string;
+    defaultPartyId: string | null;
+    syncDays: SyncActivityDay[];
+  },
 ): Promise<ParcelStatusOut> {
   const now = Date.now();
   const [state, gate, quotas, burst] = await Promise.all([
@@ -141,19 +149,23 @@ async function parcelStatus(
       add: quotaOut(PARCEL_ADD_QUOTA, quotas),
     },
     lastSyncedAt: iso(meta.lastSyncedAtMs),
+    lastUpstream429At: gate.lastUpstream429At,
+    syncDays: connected ? input.syncDays : [],
   };
 }
 
 /** The member's status against the household's stored default. */
 export async function memberParcelStatus(
+  db: Database,
   account: ParcelAccountHandle,
   ledgerPartyId: string,
   householdDefault: ParcelHouseholdDefault = cronGateParcelHouseholdDefault,
 ) {
-  return parcelStatus(account, {
-    ledgerPartyId,
-    defaultPartyId: await householdDefault.get(),
-  });
+  const [defaultPartyId, syncDays] = await Promise.all([
+    householdDefault.get(),
+    readParcelSyncDays(db, ledgerPartyId),
+  ]);
+  return parcelStatus(account, { ledgerPartyId, defaultPartyId, syncDays });
 }
 
 /**
@@ -212,10 +224,11 @@ export async function connectParcel(
     else if (connect.isHouseholdDefault === false)
       await householdDefault.clearIf(input.ledgerPartyId);
   });
-  return memberParcelStatus(account, input.ledgerPartyId, householdDefault);
+  return memberParcelStatus(db, account, input.ledgerPartyId, householdDefault);
 }
 
 export async function setParcelHouseholdDefault(
+  db: Database,
   input: {
     ledgerPartyId: string;
     account: ParcelAccountHandle;
@@ -232,6 +245,7 @@ export async function setParcelHouseholdDefault(
   if (input.isHouseholdDefault) await householdDefault.set(input.ledgerPartyId);
   else await householdDefault.clearIf(input.ledgerPartyId);
   return memberParcelStatus(
+    db,
     input.account,
     input.ledgerPartyId,
     householdDefault,
@@ -260,6 +274,7 @@ export async function disconnectParcel(
     });
   });
   return memberParcelStatus(
+    db,
     input.account,
     input.ledgerPartyId,
     householdDefault,
