@@ -57,7 +57,7 @@ function SourceActivityLine({
   const facts = [
     ...(drawn && linked !== undefined
       ? [
-          `${formatCount(linked)} of ${countOf(series, active?.count ?? total)} linked by now`,
+          `${formatCount(linked)} of ${formatCount(active?.count ?? total)} linked by now`,
         ]
       : []),
     ...line.facts,
@@ -71,7 +71,7 @@ function SourceActivityLine({
       <span
         className={cn(
           "flex min-w-0 flex-wrap items-center gap-x-2 text-muted-foreground tabular-nums max-md:empty:hidden",
-          scope.isBoth ? "md:w-72" : "md:w-60",
+          scope.isBoth ? "md:w-72 xl:w-96" : "md:w-60 xl:w-72",
         )}
       >
         {line.owner ? (

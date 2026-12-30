@@ -98,7 +98,7 @@ describe("Overview for one member", () => {
 
     const gmail = rowOf(table, "Gmail");
     expect(gmail).toHaveTextContent("3 emails failed");
-    expect(gmail.textContent).toMatch(/\d+ of \d+ received linked by now/);
+    expect(gmail.textContent).toMatch(/\d+ of \d+ linked by now/);
     expect(
       within(gmail).getAllByRole("button", { name: /received/ }),
     ).toHaveLength(1);
