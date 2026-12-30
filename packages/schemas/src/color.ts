@@ -19,7 +19,6 @@ export const colorSource = z.enum(["manufacturer", "photo", "ai", "member"]);
 export type ColorSource = z.infer<typeof colorSource>;
 
 const colorName = z.string().trim().min(1).max(120);
-const hexes = z.array(productSwatchHex).max(2);
 
 /** The finished color every client draws (ADR 0040). */
 export const productColorFact = z
@@ -30,7 +29,7 @@ export const productColorFact = z
     families: z.array(productColorFamily),
     /** `solid` draws one shade, `split` two; `many` and `unknown` draw none. */
     pattern: z.enum(["solid", "split", "many", "unknown"]),
-    hexes,
+    hexes: z.array(productSwatchHex).max(2),
     /** Which level supplied the shade. */
     from: z.enum(["product", "brand", "word", "family"]).nullable(),
   })
@@ -44,9 +43,17 @@ export type ColorFamilyShade = z.infer<typeof colorFamilyShade>;
 
 const shadeFields = {
   family: productColorFamily,
+  /** The exact shade; null falls back to the shared word, then the family. */
+  hex: productSwatchHex.nullable(),
+};
+
+/**
+ * One product's own shade. Only a product carries a second family: a color is
+ * always one shade, and "Black / Gold" looks up each half by name.
+ */
+const ownShadeFields = {
+  ...shadeFields,
   secondaryFamily: productColorFamily.nullable(),
-  /** Exact shades; empty falls back to the shared word, then the family. */
-  hexes,
 };
 
 export const colorRecord = z
@@ -114,7 +121,7 @@ export const productColorOut = z.object({
   color: productColorFact,
   /** This product's own shade, or null when it uses its brand's color. */
   own: z
-    .object({ ...shadeFields, family: productColorFamily.nullable() })
+    .object({ ...ownShadeFields, family: productColorFamily.nullable() })
     .nullable(),
   /** The brand's color, else the shared word it resolves to. */
   record: colorRecord.nullable(),
@@ -129,13 +136,14 @@ export const setColorInput = z.strictObject({
   name: colorName,
   brandId: vendorShortcode.nullable(),
   family: productColorFamily,
-  secondaryFamily: productColorFamily.nullable().default(null),
-  hexes: hexes.default([]),
+  hex: productSwatchHex.nullable().default(null),
   source: colorSource.default("member"),
 });
 export type SetColorInput = z.infer<typeof setColorInput>;
 
-export const deleteColorInput = z.strictObject({ id: colorShortcode });
+export const deleteColorInput = z.strictObject({
+  id: colorShortcode.describe("The color to delete, as its CLR-… code."),
+});
 export const deleteColorOut = z.object({
   id: colorShortcode,
   deleted: z.boolean(),
@@ -144,6 +152,6 @@ export const deleteColorOut = z.object({
 /** Give one product its own shade; null returns it to the brand's color. */
 export const setProductColorInput = z.strictObject({
   productId: productShortcode,
-  own: z.strictObject(shadeFields).nullable(),
+  own: z.strictObject(ownShadeFields).nullable(),
 });
 export type SetProductColorInput = z.infer<typeof setProductColorInput>;
