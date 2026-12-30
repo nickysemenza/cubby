@@ -24,6 +24,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { settleableExpenseTotal } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
 import { resolveImportVendor } from "~/domains/purchase-import/server/repo/import-vendor";
 import {
   findPurchaseForShopOrderViaShipment,
@@ -356,7 +357,7 @@ export async function legacyMailPurchase(
   const day = householdLocalDate(row.placedAt);
   const matches = await queryLegacyCandidates(
     isNotNull(purchase.orderId),
-    eq(purchase.statedTotal, row.total),
+    sql`coalesce(${purchase.statedTotal}::numeric / 100, ${settleableExpenseTotal(sql`${purchase.id}`)}) = ${row.total}::numeric / 100`,
     sql`${purchase.date} BETWEEN ${day}::date - 2 AND ${day}::date + 2`,
   );
   if (matches.length !== 1 || !matches[0]!.orderId) return null;

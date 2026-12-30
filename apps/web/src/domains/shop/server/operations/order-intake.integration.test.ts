@@ -1,4 +1,10 @@
-import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
+import {
+  parseShortcodeFor,
+  type LedgerPartyId,
+  type PurchaseId,
+  type RunId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { and, eq } from "drizzle-orm";
@@ -1624,4 +1630,129 @@ it("assigns parcel items after an unpriced Shop order bridges to the parcel's Pu
   expect(await items()).toEqual([
     { expenseId: line!.id, productId: line!.productId, quantity: 1 },
   ]);
+});
+
+/** A numbered order booked by hand: no stated total, lines at their own prices. */
+async function untotaledPurchase(
+  party: { id: LedgerPartyId },
+  seller: { id: VendorId },
+  orderId: string,
+  date: string,
+) {
+  const row = await insertWithShortcode(ctx.db, "purchase", {
+    vendorId: seller.id,
+    purchaserOverrideId: party.id,
+    orderId,
+    date,
+  });
+  for (const cost of [1400n, 100n])
+    await insertWithShortcode(ctx.db, "expense", {
+      name: `Synthetic line ${cost}`,
+      purchaseId: row.id,
+      cost,
+      date,
+      lineKind: "principal",
+      lineBasis: "item_line",
+      economicRole: "vendor",
+      costType: "materials",
+      trade: "other",
+    });
+  return row;
+}
+
+const livePurchaseIds = async () =>
+  (
+    await getDb(ctx.db)
+      .select({ id: purchase.id })
+      .from(purchase)
+      .where(notDeleted(purchase))
+  ).map(({ id }) => id);
+
+const liveLines = (id: PurchaseId) =>
+  getDb(ctx.db)
+    .select({ name: expense.name, cost: expense.cost })
+    .from(expense)
+    .where(and(eq(expense.purchaseId, id), notDeleted(expense)))
+    .orderBy(expense.cost);
+
+it("links a Shop order to the one Purchase whose lines add up to its total", async () => {
+  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
+  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const paid = await untotaledPurchase(party, seller, "SYN-81", "2026-09-01");
+  const lines = await liveLines(paid.id);
+  const mapped = await mapShopOrder(shopOrderFixture());
+  const sync = () =>
+    intakeShopOrder(ctx.db, ctx.actor, party.id, runId, mapped, seller.id);
+
+  expect((await sync()).purchaseId).toBe(paid.id);
+  expect((await sync()).purchaseId).toBe(paid.id);
+  expect(await livePurchaseIds()).toEqual([paid.id]);
+  expect(await liveLines(paid.id)).toEqual(lines);
+
+  // Shop later reports another total: the order waits, the lines stand.
+  await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    runId,
+    await mapShopOrder(shopOrderFixture(1300)),
+    seller.id,
+  );
+  expect(await livePurchaseIds()).toEqual([paid.id]);
+  expect(await liveLines(paid.id)).toEqual(lines);
+});
+
+it("does not choose between two Purchases whose lines add up to its total", async () => {
+  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
+  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const rivals = [
+    await untotaledPurchase(party, seller, "SYN-82", "2026-09-01"),
+    await untotaledPurchase(party, seller, "SYN-83", "2026-09-02"),
+  ].map(({ id }) => id);
+  const { purchaseId } = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    runId,
+    await mapShopOrder(shopOrderFixture()),
+    seller.id,
+  );
+  expect(rivals).not.toContain(purchaseId);
+});
+
+it("links the Shop order to the paid Purchase once its own copy is deleted", async () => {
+  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
+  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const mapped = await mapShopOrder(shopOrderFixture());
+  const sync = () =>
+    intakeShopOrder(ctx.db, ctx.actor, party.id, runId, mapped, seller.id);
+  const copyId = (await sync()).purchaseId!;
+  const paid = await untotaledPurchase(party, seller, "SYN-84", "2026-09-01");
+  const lines = await liveLines(paid.id);
+  const [copy] = await getDb(ctx.db)
+    .select({ shortcode: purchase.shortcode })
+    .from(purchase)
+    .where(eq(purchase.id, copyId));
+  const copyLines = await getDb(ctx.db)
+    .select({ shortcode: expense.shortcode })
+    .from(expense)
+    .where(and(eq(expense.purchaseId, copyId), notDeleted(expense)));
+  await deleteExpensesWithPurchaseEffects(
+    ctx.db,
+    copyLines.map(({ shortcode }) => parseShortcodeFor("expense", shortcode)),
+    ctx.actor,
+  );
+  await deletePurchases(
+    ctx.db,
+    [parseShortcodeFor("purchase", copy!.shortcode)],
+    ctx.actor,
+  );
+  const [order] = await getDb(ctx.db).select().from(shopOrder);
+
+  expect(await relinkUnlinkedShopOrder(ctx.db, order!.id)).toBe(paid.id);
+  await sync();
+  const [synced] = await getDb(ctx.db).select().from(shopOrder);
+  expect(synced!.linkedPurchaseId).toBe(paid.id);
+  expect(await livePurchaseIds()).toEqual([paid.id]);
+  expect(await liveLines(paid.id)).toEqual(lines);
 });

@@ -45,6 +45,7 @@ import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import { updateExpenses } from "~/domains/expense/server/repo/crud";
+import { settleableExpenseTotal } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
 import { createProductRecord } from "~/domains/product/server/repo/crud";
 import {
   bookConnectedOrder,
@@ -921,6 +922,41 @@ async function upsertShopOrder(
   return insertWithShortcode(tx, "shopOrder", values);
 }
 
+/**
+ * Book Shop's own lines, or null when they conflict with an existing booking.
+ * A linked, numbered Purchase with no stated total keeps its lines when they
+ * already add up to Shop's: they carry what was paid, so Shop's list prices
+ * never replace them.
+ */
+async function linkOrBookShopLines(
+  tx: Database,
+  actor: ActorContext,
+  runId: RunId,
+  order: Parameters<typeof bookConnectedOrder>[3],
+  linkedId: PurchaseId | null | undefined,
+  total: bigint | null,
+): Promise<PurchaseId | null> {
+  if (linkedId && total !== null) {
+    const [kept] = await getDb(tx)
+      .select({ id: purchase.id })
+      .from(purchase)
+      .where(
+        and(
+          eq(purchase.id, linkedId),
+          notDeleted(purchase),
+          isNotNull(purchase.orderId),
+          isNull(purchase.statedTotal),
+          sql`${settleableExpenseTotal(sql`${purchase.id}`)} = ${total}::numeric / 100`,
+        ),
+      );
+    if (kept) return kept.id;
+  }
+  const booking = await bookConnectedOrder(tx, actor, runId, order);
+  return booking?.purchaseId && booking.outcome !== "conflict"
+    ? resolveOrThrow(tx, "purchase", booking.purchaseId)
+    : null;
+}
+
 export function intakeShopOrder(
   db: Database,
   actor: ActorContext,
@@ -1055,24 +1091,31 @@ export function intakeShopOrder(
             ]),
           )
         ).slice(0, 16);
-        const booking = await bookConnectedOrder(tx, actor, runId, {
-          stableOrderId: `${id}:${bookingHintDigest}`,
-          itemOperationId: `${id}:${checksum}:${bookingHintDigest}`,
-          vendorId: parseShortcodeFor("vendor", seller.shortcode),
-          ...(targetPurchaseId ? { targetPurchaseId } : {}),
-          source: {
-            kind: "shop_order",
-            externalKey: row.shopOrderId,
-            checksum,
+        const bookedId = await linkOrBookShopLines(
+          tx,
+          actor,
+          runId,
+          {
+            stableOrderId: `${id}:${bookingHintDigest}`,
+            itemOperationId: `${id}:${checksum}:${bookingHintDigest}`,
+            vendorId: parseShortcodeFor("vendor", seller.shortcode),
+            ...(targetPurchaseId ? { targetPurchaseId } : {}),
+            source: {
+              kind: "shop_order",
+              externalKey: row.shopOrderId,
+              checksum,
+            },
+            evidenceChecksum: checksum,
+            extraction: { status: "ready", candidate: effectiveCandidate },
+            extractionRevision: "shop@1",
+            lineIds: effectiveCandidate.lines.map((_, i) => id + ":" + i),
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
           },
-          evidenceChecksum: checksum,
-          extraction: { status: "ready", candidate: effectiveCandidate },
-          extractionRevision: "shop@1",
-          lineIds: effectiveCandidate.lines.map((_, i) => id + ":" + i),
-          primaryDocumentImageId: null,
-          screenshotImageId: null,
-        });
-        if (booking?.outcome === "conflict" || !booking?.purchaseId) {
+          legacyMatch?.id ?? previous?.linkedPurchaseId,
+          row.total,
+        );
+        if (!bookedId) {
           await q
             .update(shopOrder)
             .set({
@@ -1092,11 +1135,7 @@ export function intakeShopOrder(
             )),
           };
         }
-        shipmentPurchaseId = await resolveOrThrow(
-          tx,
-          "purchase",
-          booking.purchaseId,
-        );
+        shipmentPurchaseId = bookedId;
         await q
           .update(shopOrder)
           .set({ linkedPurchaseId: shipmentPurchaseId })
