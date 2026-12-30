@@ -59,7 +59,10 @@ import {
 } from "~/entity/filter-manifest";
 import { loadSelectionRecords } from "~/entity/hooks/selection-records";
 import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-reference-filter-options";
-import { useInfiniteTableList } from "~/entity/hooks/use-infinite-table-list";
+import {
+  type ListRowsPhase,
+  useInfiniteTableList,
+} from "~/entity/hooks/use-infinite-table-list";
 import {
   foldedGroupRowKey,
   type LoadedFoldedMembers,
@@ -552,6 +555,58 @@ function buildTreeTableOptions<
   return undefined;
 }
 
+/** The read that draws a flat list's first columns, and which columns those are. */
+function useLeadRead<TFilters extends object, TRow extends BaseListRow>({
+  entity,
+  readProjection,
+  requestedFields,
+  listVisibility,
+  selectedQueryOptions,
+  groupBy,
+  summaryOnly,
+}: Pick<
+  UseEntityListOptions<TRow, TFilters, TRow>,
+  | "entity"
+  | "readProjection"
+  | "selectedQueryOptions"
+  | "groupBy"
+  | "summaryOnly"
+> & {
+  requestedFields: string[] | undefined;
+  listVisibility: Readonly<Record<string, boolean>>;
+}) {
+  const queryClient = useQueryClient();
+  const lead =
+    requestedFields && !groupBy?.length && !summaryOnly
+      ? readProjection?.lead
+      : undefined;
+  const leadQueryOptions = useMemo(():
+    | ListQueryOptionsFn<TFilters, TRow>
+    | undefined => {
+    if (!lead || !selectedQueryOptions) return undefined;
+    return (params) =>
+      selectedQueryOptions(
+        leadListInput(queryClient, entity, lead, params, listVisibility),
+      );
+  }, [entity, lead, listVisibility, queryClient, selectedQueryOptions]);
+  const { titleField } = useEntityMetadata(entity).summary;
+  const loadedColumns = useMemo(
+    () => new Set([titleField, ...Object.keys(lead?.columns ?? {})]),
+    [lead, titleField],
+  );
+  return { leadQueryOptions, loadedColumns };
+}
+
+/** Columns that fill in after the lead read are not changed values. */
+const rowsPhaseMeta = (
+  phase: ListRowsPhase,
+  scope: string,
+  loadedColumns: ReadonlySet<string>,
+) => ({
+  valueChangeScope: phase === "current" ? scope : `${phase} rows`,
+  loadedColumns: phase === "lead" ? loadedColumns : undefined,
+});
+
 /** A grouped list shows members in their own sections, so it never folds. */
 const foldsGroups = (
   foldGroups: boolean,
@@ -849,25 +904,15 @@ export function useEntityList<
         : queryOptions,
     [queryOptions, requestedFields, selectedQueryOptions],
   );
-  const lead = readProjection?.lead;
-  const leadQueryOptions = useMemo(():
-    | ListQueryOptionsFn<TFilters, TRow>
-    | undefined => {
-    if (!lead || !requestedFields || !selectedQueryOptions || summaryOnly)
-      return undefined;
-    return (params) =>
-      selectedQueryOptions(
-        leadListInput(queryClient, entity, lead, params, listVisibility),
-      );
-  }, [
+  const { leadQueryOptions, loadedColumns } = useLeadRead({
     entity,
-    lead,
-    listVisibility,
-    queryClient,
+    readProjection,
     requestedFields,
+    listVisibility,
     selectedQueryOptions,
+    groupBy,
     summaryOnly,
-  ]);
+  });
   const [resultMembership, setResultMembership] =
     useState<ListResultMembership>("known");
   const primarySearchKey = metadata.summary.primarySearch?.key;
@@ -879,7 +924,7 @@ export function useEntityList<
   const effectiveFoldGroups = foldsGroups(foldGroups, groupBy);
   const infiniteResult = useInfiniteTableList<TFilters, TRow>({
     queryOptions: pageQueryOptions,
-    leadQueryOptions: groupBy?.length ? undefined : leadQueryOptions,
+    leadQueryOptions,
     buildFilters: effectiveBuildFilters,
     tableState,
     groupBy,
@@ -1419,19 +1464,8 @@ export function useEntityList<
     () => (autoHiddenKey ? autoHiddenKey.split("\0") : undefined),
     [autoHiddenKey],
   );
-  const loadedColumns = useMemo(
-    () =>
-      new Set([
-        metadata.summary.titleField,
-        ...Object.keys(lead?.columns ?? {}),
-      ]),
-    [lead, metadata.summary.titleField],
-  );
   const table = useTableConfig({
-    // Columns that fill in after the lead read are not changed values.
-    valueChangeScope:
-      rowsPhase === "current" ? selectionScope : `${rowsPhase} rows`,
-    loadedColumns: rowsPhase === "lead" ? loadedColumns : undefined,
+    ...rowsPhaseMeta(rowsPhase, selectionScope, loadedColumns),
     data: tableData,
     columns: allColumns,
     tableState,

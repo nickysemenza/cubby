@@ -253,8 +253,11 @@ describe("useInfiniteTableList", () => {
         gates.get(name)!.resolve(answered);
       });
     };
+    const opening: { scope: string; groupBy?: { key: string }[] } = {
+      scope: "old",
+    };
     const { result, rerender } = renderHook(
-      ({ scope, groupBy }: { scope: string; groupBy?: { key: string }[] }) =>
+      ({ scope, groupBy }: typeof opening) =>
         useInfiniteTableList<TestFilters, TestRow>({
           queryOptions,
           leadQueryOptions,
@@ -263,10 +266,7 @@ describe("useInfiniteTableList", () => {
           groupBy,
         }),
       {
-        initialProps: { scope: "old" } as {
-          scope: string;
-          groupBy?: { key: string }[];
-        },
+        initialProps: opening,
         wrapper: createWrapper(),
       },
     );
