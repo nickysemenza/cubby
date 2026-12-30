@@ -3830,6 +3830,69 @@ mod tests {
         assert_eq!(upper, None);
     }
 
+    /// A price per whole or serving must not read as the size of one, or the
+    /// stored row would hide the USDA size an equal measured price still uses.
+    #[test]
+    fn stored_price_per_whole_or_serving_keeps_the_usda_size() {
+        use crate::food_mappings::{WFoodInput, WFoodPortion, WFoodServing};
+        let medium = || WFoodInput {
+            fdc_id: 1,
+            portions: vec![WFoodPortion {
+                amount: 1.0,
+                gram_weight: 110.0,
+                modifier: Some("medium".into()),
+            }],
+            ..Default::default()
+        };
+        let serving = || WFoodInput {
+            fdc_id: 2,
+            serving: Some(WFoodServing {
+                serving_size: Some(50.0),
+                serving_size_unit: Some("g".into()),
+                household_serving_fulltext: None,
+            }),
+            ..Default::default()
+        };
+        let cases: [(&str, f64, fn() -> WFoodInput); 2] =
+            [("whole", 110.0, medium), ("serving", 50.0, serving)];
+        for (unit, grams, food) in cases {
+            let base = || WProductInput {
+                id: "p1".into(),
+                food: Some(food()),
+                ..Default::default()
+            };
+            let mut stored = base();
+            stored.unit_mappings = vec![wmap(1.0, unit, 2.0, "dollar")];
+            let mut measured = base();
+            measured.measured_prices = vec![wmp(1.0, unit, 2.0)];
+            for product in [stored, measured] {
+                let (value, _) = ok_price(
+                    cost_single_row(product, vec![wamt(grams, "g")], None).0,
+                    unit,
+                );
+                assert_eq!(value, 2.0, "{unit}");
+            }
+        }
+        // A loose "1 Each" item: its whole is still one each.
+        let loose = || WProductInput {
+            id: "p1".into(),
+            name: Some("Synthetic Yellow Onion, 1 Each".into()),
+            price: Some(1.0),
+            ..Default::default()
+        };
+        let mut stored = loose();
+        stored.unit_mappings = vec![wmap(1.0, "whole", 2.0, "dollar")];
+        let mut measured = loose();
+        measured.measured_prices = vec![wmp(1.0, "whole", 2.0)];
+        for product in [stored, measured] {
+            let (value, _) = ok_price(
+                cost_single_row(product, vec![wamt(1.0, "whole")], None).0,
+                "loose whole",
+            );
+            assert_eq!(value, 1.0);
+        }
+    }
+
     #[test]
     fn measured_price_and_stored_money_row_have_exact_recipe_cost_parity() {
         struct Case {

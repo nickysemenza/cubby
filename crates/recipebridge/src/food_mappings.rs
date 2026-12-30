@@ -418,10 +418,17 @@ fn default_whole_from_medium_portion(food: &WFoodInput) -> Option<WUnitMapping> 
     })
 }
 
+/// Stored rows that describe the product itself. A price per whole or per
+/// serving does not say how big either one is.
+fn physical_rows(product: &WProductInput) -> impl Iterator<Item = &WUnitMapping> {
+    product.unit_mappings.iter().filter(|mapping| {
+        let (a, b) = mapping.to_pair();
+        a.kind() != MeasureKind::Money && b.kind() != MeasureKind::Money
+    })
+}
+
 fn has_explicit_whole_mapping(product: &WProductInput) -> bool {
-    product
-        .unit_mappings
-        .iter()
+    physical_rows(product)
         .any(|m| m.a.unit.eq_ignore_ascii_case("whole") || m.b.unit.eq_ignore_ascii_case("whole"))
 }
 
@@ -618,7 +625,7 @@ fn product_food_measures<'a>(
     food_measures(
         food,
         !has_explicit_whole_mapping(product),
-        product.unit_mappings.iter().any(mentions_serving),
+        physical_rows(product).any(mentions_serving),
     )
     .filter(move |mapping| {
         physical_edge(mapping).is_none_or(|(a, b)| {
