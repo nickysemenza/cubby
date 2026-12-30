@@ -27,7 +27,7 @@ const PRICE = /price(?!Range)/iu;
 const IDS = "sku mpn asin gtin gtin8 gtin12 gtin13 gtin14 productID".split(" ");
 /** Address keys that choose what a page shows, even if no offer uses them. */
 const CHOICE =
-  /^(?:asin|variant|variation|sku|size|colou?r|style|option.*|attribute_.*|dwvar_.*|selling_plan)(?:_?id)?$/u;
+  /^(?:asin|variant|variation|sku|size|colou?r|style|option.*|attribute_.*|dwvar_.*|selling_plan|#\d+)(?:_?id)?$/u;
 /** Address keys that only say where a visit came from. */
 const TRACKING =
   /^(?:utm_.*|gad_.*|mc_[ce]id|gclid|fbclid|msclkid|[gw]braid|srsltid)$/u;
@@ -72,17 +72,28 @@ const compare = (a: Json, b: Json) => {
   return same.length ? "same" : "other";
 };
 
-/** What an address names and which options it carries. */
+/**
+ * What an address names and which options it carries. A bare `#offer` or
+ * `?size=S` inherits the rest from the page, which proves nothing about it.
+ */
 const addressOf = (raw: unknown, base: string, isId = false) => {
-  const url = typeof raw === "string" && raw ? URL.parse(raw, base) : null;
+  const written = typeof raw === "string" ? raw.trim() : "";
+  const url = written ? URL.parse(written, base) : null;
   if (!url) return [];
-  const parts = url.pathname.split("/").filter(Boolean);
+  const parts = /^[?#]/u.test(written)
+    ? []
+    : url.pathname.split("/").filter(Boolean);
   const path = parts.map((part) => lower(part).replace(/\.html?$/u, ""));
   // Some shops keep the chosen variant in the fragment.
   const hash = url.hash.slice(1);
   const chosen = hash.includes("=") ? [...new URLSearchParams(hash)] : [];
   if (hash && !chosen.length && !isId) chosen.push(["#", hash]);
-  const options = [...url.searchParams, ...chosen]
+  // Magento numbers both: `#93=49&144=168`.
+  const isNumbered = /^\d+=\d+(?:&\d+=\d+)*$/u.test(hash);
+  const options = [
+    ...(/^[^#]*\?/u.test(written) ? url.searchParams : []),
+    ...chosen.map(([key, value]) => [isNumbered ? `#${key}` : key, value]),
+  ]
     .map(([key, value]): [string, string] => [lower(key), lower(value)])
     .filter(([key]) => !TRACKING.test(key));
   for (const part of path) if (ASIN.test(part)) options.push(["asin", part]);
@@ -94,14 +105,19 @@ const addressOf = (raw: unknown, base: string, isId = false) => {
 };
 
 /** The amounts one offer or specification states: USD, whole cents, current. */
-const amountsOf = (node: Json, base: string): number[] => {
+const amountsOf = (node: Json, base: string, title: unknown): number[] => {
   const says = (...keys: string[]) => keys.flatMap((key) => list(node[key]));
   if (says("priceType").some((type) => LIST_PRICE.test(String(type))))
     return [];
   const amounts = says("price", "lowPrice", "highPrice");
   const labels = addressOf(node["url"], base)
     .flatMap(({ options }) => options.map(([key]) => key))
-    .concat(says("name").map(String));
+    // Some shops repeat the title here, and a title may say "Monthly Planner".
+    .concat(
+      says("name")
+        .map(lower)
+        .filter((name) => name !== lower(title)),
+    );
   const isPlain =
     Object.keys(node).every((key) => !says(key).length || PLAIN.has(key)) &&
     typesOf(node).every((type) => PLAIN_TYPE.test(type)) &&
@@ -186,7 +202,9 @@ function judge(
   const read = (value: unknown) => {
     const offer = resolve(value);
     const parts = [offer, ...list(offer["priceSpecification"]).map(resolve)];
-    const amounts = new Set(parts.flatMap((part) => amountsOf(part, base)));
+    const amounts = new Set(
+      parts.flatMap((part) => amountsOf(part, base, product["name"])),
+    );
     if (
       amounts.size > 1 ||
       list(offer["itemOffered"]).some((item) => resolve(item) !== product)

@@ -159,6 +159,72 @@ describe("pagePrice", () => {
     expect(judge([shirt(offer(19), patch)], PAGE + address)).toEqual(out);
   });
 
+  it.each(["#product", "#offer", " #offer", "?"])(
+    "takes no evidence from the page's own address through %j",
+    (reference) => {
+      const red = (patch: object) =>
+        shirt(offer(19, { sku: "RED", ...patch }), { sku: "RED", size: "S" });
+      for (const query of [
+        "?sku=BLUE",
+        "?variant=222",
+        "?size=Large",
+        "?selling_plan=999",
+      ]) {
+        const at = PAGE + query;
+        expect(judge([red({ "@id": reference })], at)).toEqual(UNCLEAR);
+        expect(judge([red({ url: reference })], at)).toEqual(UNCLEAR);
+        const product = { ...red({}), "@id": reference };
+        expect(judge([product], at)).toEqual(UNCLEAR);
+        expect(judge([{ ...product, offers: undefined }], at)).toEqual(UNCLEAR);
+      }
+      // Nor the ASIN in its path.
+      const listing = "https://market.example.test/dp/B000000001";
+      expect(judge([red({ "@id": reference })], listing)).toEqual(UNCLEAR);
+    },
+  );
+
+  it("still matches graph references at an address with a query", () => {
+    const graph = {
+      "@graph": [
+        shirt({ "@id": "#offer" }, { "@id": "#product", sku: "RED" }),
+        offer(19, { "@id": `${PAGE}?sku=RED#offer` }),
+      ],
+    };
+    expect(judge([graph], `${PAGE}?sku=RED`)).toEqual(one(19));
+    // A query the markup wrote itself still counts.
+    expect(
+      judge([shirt(offer(19, variant(111)))], `${PAGE}?variant=111`),
+    ).toEqual(one(19));
+  });
+
+  it("needs a selection of numbered options in the fragment confirmed", () => {
+    const page = "https://shop.example.test/shirt.html";
+    const lowest = (url: string) => [
+      shirt(offer("19.00", { url }), { url: page }),
+    ];
+    for (const chosen of ["#93=49&144=168", "#93=49"]) {
+      expect(judge(lowest(page), page + chosen)).toEqual(UNCLEAR);
+      expect(judge(lowest(page + chosen), page + chosen)).toEqual(one(19));
+      expect(judge([shirt(undefined)], page + chosen)).toEqual(UNCLEAR);
+    }
+    expect(judge(lowest(`${page}#93=50`), `${page}#93=49`)).toEqual(UNCLEAR);
+    for (const anchor of ["", "#reviews", "#49", "#tab=2", "#93=49&tab=2"])
+      expect(judge(lowest(page), page + anchor)).toEqual(one(19));
+  });
+
+  it.each(["Monthly Planner", "Purina Pro Plan Chicken", "12 Per Pack"])(
+    "reads no condition in an offer that repeats its Product's name: %s",
+    (name) => {
+      const named = (title: string, patch: object = {}) =>
+        judge([shirt(offer(19, { name: title, ...patch }), { name })]);
+      expect(named(name)).toEqual(one(19));
+      expect(named(` ${name.toUpperCase()} `)).toEqual(one(19));
+      expect(named(`${name}, monthly`)).toEqual(UNCLEAR);
+      expect(named(name, { url: "?selling_plan=9" })).toEqual(UNCLEAR);
+      expect(named(name, { unitText: "lb" })).toEqual(UNCLEAR);
+    },
+  );
+
   it("states the price of a shop with one product at its front page", () => {
     const front = "https://shop.example.test/";
     expect(judge([shirt(offer("19.00"))], front)).toEqual(one(19));

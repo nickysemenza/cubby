@@ -2547,6 +2547,23 @@ describe("round 2 containment", () => {
             "",
             19,
           ],
+          [
+            "a fragment @id at another variant's address",
+            [shirt(offer("19", { sku: "S" }), { ...small, "@id": "#product" })],
+            "?sku=L",
+            null,
+          ],
+          ["numbered options", [shirt(offer("19"))], "#93=49&144=168", null],
+          [
+            "an offer that repeats a title",
+            [
+              shirt(offer("19", { name: "Monthly Planner" }), {
+                name: "Monthly Planner",
+              }),
+            ],
+            "",
+            19,
+          ],
           // Silent markup for one variant, at the address of another.
           ["none SKU reader", [shirt(undefined, small)], "?sku=L", null],
         ])(
