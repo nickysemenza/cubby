@@ -3116,4 +3116,304 @@ describe("round 2 containment", () => {
       expect(formatted).toContain("[b40] Receipt line 40:");
     });
   });
+
+  describe("store creation from product clips", () => {
+    const ACME_ID = parseEntityId(
+      "vendor",
+      "00000000-0000-4000-8000-0000000000a1",
+    );
+    const acmeStore: ClipStoreVendor = {
+      vendorId: ACME_ID,
+      vendorShortcode: "VEN-ACME",
+      vendorName: "Acme Works",
+      domains: ["acme-works.test"],
+      vendorIds: [ACME_ID],
+    };
+    const acmeJsonLd: NonNullable<BrowserClipInput["jsonLd"]> = [
+      {
+        "@context": "https://schema.org",
+        "@type": "Product",
+        name: "Synthetic Cast Kettle",
+        brand: { "@type": "Brand", name: "Acme Works" },
+        offers: {
+          "@type": "Offer",
+          price: "49.00",
+          priceCurrency: "USD",
+          seller: { "@type": "Organization", name: "Acme Works" },
+        },
+      },
+    ];
+    const acmeClip = (
+      patch: Partial<BrowserClipInput> = {},
+    ): BrowserClipInput =>
+      input({
+        destination: "product",
+        pageUrl: "https://acme-works.test/products/kettle",
+        title: "Synthetic Cast Kettle",
+        compactText: "Synthetic Cast Kettle $49.00",
+        jsonLd: acmeJsonLd,
+        ...patch,
+      });
+
+    it("creates an unknown store from matching markup, passes vendorId and brandId to createProduct and recordProductPrice, and notes creation only when new", async () => {
+      const createStore = vi.fn(async () => ({ ...acmeStore, created: true }));
+      const pCreate = ports({
+        resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
+        createStore,
+      });
+      const createdOut = await run(acmeClip(), pCreate);
+      expect(createStore).toHaveBeenCalledExactlyOnceWith({
+        name: "Acme Works",
+        domain: "acme-works.test",
+      });
+      expect(pCreate.createProduct).toHaveBeenCalledWith({
+        name: "Synthetic Cast Kettle",
+        price: 49,
+        vendorId: ACME_ID,
+        brandId: "VEN-ACME",
+        asin: null,
+        sourceUrl: "https://acme-works.test/products/kettle",
+      });
+      expect(pCreate.recordProductEvidence).toHaveBeenCalledWith({
+        vendorId: ACME_ID,
+        productShortcode: "PRD-AAAA",
+        url: "https://acme-works.test/products/kettle",
+        sku: null,
+      });
+      expect(createdOut.preview?.summary).toContain(
+        "Added Acme Works as a store",
+      );
+
+      const recordProductPrice = vi.fn(async () => "unchanged" as const);
+      const setProductBrand = vi.fn(async () => true);
+      const createStoreReused = vi.fn(async () => ({
+        ...acmeStore,
+        created: false,
+      }));
+      const targetProductId = parseShortcodeFor("product", "PRD-KTT2");
+      const pTarget = ports({
+        resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
+        createStore: createStoreReused,
+        recordProductPrice,
+        setProductBrand,
+      });
+      const reusedOut = await run(acmeClip({ targetProductId }), pTarget);
+      expect(recordProductPrice).toHaveBeenCalledWith({
+        productShortcode: targetProductId,
+        price: 49,
+        vendorId: ACME_ID,
+        sourceUrl: "https://acme-works.test/products/kettle",
+      });
+      expect(setProductBrand).toHaveBeenCalledWith({
+        productShortcode: targetProductId,
+        brandId: "VEN-ACME",
+      });
+      expect(pTarget.recordProductEvidence).toHaveBeenCalledWith({
+        vendorId: ACME_ID,
+        productShortcode: targetProductId,
+        url: "https://acme-works.test/products/kettle",
+        sku: null,
+      });
+      expect(reusedOut.preview?.summary).not.toContain(
+        "Added Acme Works as a store",
+      );
+
+      // Already-known store still sets matching Brand without calling createStore.
+      const setKnownBrand = vi.fn(async () => true);
+      const pKnown = ports({
+        resolveStore: vi.fn(async () => ({
+          kind: "resolved" as const,
+          vendor: acmeStore,
+        })),
+        createStore: vi.fn(async () => ({ ...acmeStore, created: true })),
+        setProductBrand: setKnownBrand,
+      });
+      await run(acmeClip({ targetProductId }), pKnown);
+      expect(pKnown.createStore).not.toHaveBeenCalled();
+      expect(setKnownBrand).toHaveBeenCalledWith({
+        productShortcode: targetProductId,
+        brandId: "VEN-ACME",
+      });
+    });
+
+    it("never calls createStore for an ambiguous store or any refused clip", async () => {
+      const createStoreAmbiguous = vi.fn(async () => ({
+        ...acmeStore,
+        created: true,
+      }));
+      const pAmbiguous = ports({
+        resolveStore: vi.fn(async () => ({ kind: "ambiguous" as const })),
+        createStore: createStoreAmbiguous,
+      });
+      await run(acmeClip(), pAmbiguous);
+      expect(createStoreAmbiguous).not.toHaveBeenCalled();
+      expect(pAmbiguous.createProduct).toHaveBeenCalledWith(
+        expect.objectContaining({ vendorId: null }),
+      );
+
+      // Ambiguous Products refusal.
+      const createStoreConflict = vi.fn(async () => ({
+        ...acmeStore,
+        created: true,
+      }));
+      await expect(
+        run(
+          acmeClip(),
+          ports({
+            resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
+            findProduct: vi.fn(async () => ({ kind: "ambiguous" as const })),
+            createStore: createStoreConflict,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "conflict" });
+      expect(createStoreConflict).not.toHaveBeenCalled();
+
+      // Error/404 page refusal.
+      const createStoreErrorPage = vi.fn(async () => ({
+        ...acmeStore,
+        created: true,
+      }));
+      await expect(
+        run(
+          input({
+            destination: "product",
+            pageUrl: "https://acme-works.test/missing",
+            title: "404 - Page Not Found",
+            compactText: "Page Not Found",
+            jsonLd: [{ "@type": "Organization", name: "Acme Works" }],
+          }),
+          ports({
+            resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
+            createStore: createStoreErrorPage,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "invalid_payload" });
+      expect(createStoreErrorPage).not.toHaveBeenCalled();
+
+      // Auto clip with no product evidence refusal.
+      const createStoreNoEvidence = vi.fn(async () => ({
+        ...acmeStore,
+        created: true,
+      }));
+      await expect(
+        run(
+          input({
+            destination: "auto",
+            pageUrl: "https://acme-works.test/",
+            title: "Acme Works Home",
+            compactText: "Welcome to Acme Works",
+            jsonLd: [{ "@type": "Organization", name: "Acme Works" }],
+          }),
+          ports({
+            resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
+            createStore: createStoreNoEvidence,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "invalid_payload" });
+      expect(createStoreNoEvidence).not.toHaveBeenCalled();
+    });
+
+    it("saves without a seller if createStore fails, and rethrows GrantFenceError", async () => {
+      const pFail = ports({
+        resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
+        createStore: vi.fn(async () => {
+          throw new Error("Synthetic store write failure");
+        }),
+      });
+      const out = await run(acmeClip(), pFail);
+      expect(out.stage).toBe("created");
+      expect(pFail.createProduct).toHaveBeenCalledWith(
+        expect.objectContaining({ vendorId: null }),
+      );
+      expect(out.preview?.summary).not.toContain("Added");
+
+      const pRevoked = ports({
+        resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
+        createStore: vi.fn(async () => {
+          throw new GrantFenceError("grant_revoked");
+        }),
+      });
+      await expect(run(acmeClip(), pRevoked)).rejects.toBeInstanceOf(
+        GrantFenceError,
+      );
+      expect(pRevoked.createProduct).not.toHaveBeenCalled();
+    });
+
+    it("tells the member when an enrich clip cannot name the store, and passes both page and canonical URLs when they share a store domain", async () => {
+      const targetProductId = parseShortcodeFor("product", "PRD-KTT2");
+      const recordProductPrice = vi.fn(async () => "unchanged" as const);
+      const pUnknown = ports({
+        resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
+        createStore: vi.fn(async () => null),
+        recordProductPrice,
+      });
+      const out = await run(
+        input({
+          destination: "product",
+          intent: "enrich",
+          pageUrl: "https://mystery-shop.test/products/kettle",
+          title: "Synthetic Cast Kettle",
+          compactText: "Synthetic Cast Kettle $49.00",
+          targetProductId,
+          jsonLd: [
+            {
+              "@type": "Product",
+              name: "Synthetic Cast Kettle",
+              brand: "Unrelated Maker",
+              offers: {
+                "@type": "Offer",
+                price: "49.00",
+                priceCurrency: "USD",
+              },
+            },
+          ],
+        }),
+        pUnknown,
+      );
+      expect(out.preview?.summary).toContain(
+        "Cubby couldn’t tell which store this is",
+      );
+      expect(pUnknown.createStore).not.toHaveBeenCalled();
+      expect(pUnknown.createProduct).not.toHaveBeenCalled();
+
+      // Same-domain page host + canonical host are both forwarded for healing.
+      const createStore = vi.fn(async () => ({ ...acmeStore, created: true }));
+      const fillSellers = vi.fn(async () => false);
+      const recordCanonicalPrice = vi.fn(async () => "unchanged" as const);
+      const pCanonical = ports({
+        resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
+        createStore,
+        fillSellers,
+        recordProductPrice: recordCanonicalPrice,
+      });
+      await run(
+        acmeClip({
+          intent: "enrich",
+          targetProductId,
+          pageUrl: "https://shop.acme-works.test/products/kettle",
+          canonicalUrl: "https://acme-works.test/products/kettle",
+        }),
+        pCanonical,
+      );
+      expect(createStore).toHaveBeenCalledWith({
+        name: "Acme Works",
+        domain: "acme-works.test",
+      });
+      expect(fillSellers).toHaveBeenCalledWith(
+        expect.objectContaining({
+          productShortcode: targetProductId,
+          vendorId: ACME_ID,
+          sourceUrl: "https://acme-works.test/products/kettle",
+          pageUrl: "https://shop.acme-works.test/products/kettle",
+        }),
+      );
+      expect(recordCanonicalPrice).toHaveBeenCalledWith({
+        productShortcode: targetProductId,
+        price: 49,
+        vendorId: ACME_ID,
+        sourceUrl: "https://acme-works.test/products/kettle",
+        pageUrl: "https://shop.acme-works.test/products/kettle",
+      });
+    });
+  });
 });

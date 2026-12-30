@@ -8,6 +8,7 @@ import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { and, eq, sql } from "drizzle-orm";
 
 import { senderProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
+import { createAuditedDomainVendor } from "~/domains/vendor/server/repo/store-vendor";
 import {
   findOrCreateVendor,
   vendorIdentityMatches,
@@ -37,32 +38,12 @@ export async function createReceiptImportVendor(
   actor: ActorContext,
   seller: { name: string; domain: string },
 ) {
-  const website = `https://${seller.domain}`;
-  const id = await findOrCreateVendor(db, seller.name, { website, actor });
-  const [created] = await unwrapDb(db)
-    .select({ id: vendor.id })
-    .from(vendor)
-    .where(
-      and(
-        eq(vendor.id, id),
-        sql`${vendor.createdAt} >= transaction_timestamp()`,
-      ),
-    );
-  if (!created)
+  const id = await createAuditedDomainVendor(db, actor, seller);
+  if (!id)
     throw createAppError(
       "VENDOR_IDENTITY_CHANGED",
       "The verified seller matches an existing Vendor. Prepare the order again.",
     );
-  await logAuditEntry(db, actor, {
-    entityKind: "vendor",
-    entityId: id,
-    action: "create",
-    changes: {
-      name: { from: null, to: seller.name },
-      website: { from: null, to: website },
-    },
-  });
-  await recordChange(db, { kind: "source", categories: ["vendor"] });
   return id;
 }
 

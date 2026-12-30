@@ -55,6 +55,52 @@ export function registrableDomain(host: string): string | null {
   return getDomain(normalized, { allowPrivateDomains: true }) ?? null;
 }
 
+/**
+ * Additional marketplaces and tenant hosts where clips must never auto-create
+ * or auto-heal a Vendor (bare labels match multi-country TLDs like `ebay.co.uk`).
+ * Kept separate from `MARKETPLACE_DOMAINS` / `TENANT_HOST_DOMAINS` so existing
+ * callers and recorded-Vendor resolution keep their behaviour.
+ */
+const OWN_STORE_EXCLUDED: ReadonlySet<string> = new Set([
+  "abebooks",
+  "alibaba",
+  "aliexpress",
+  "amazon",
+  "depop",
+  "ebay",
+  "etsy",
+  "mercari",
+  "poshmark",
+  "rakuten",
+  "reverb",
+  "stockx",
+  "vinted",
+  "walmart",
+  "shopbase.com",
+  "company.site",
+]);
+
+/**
+ * The registrable domain of `host` only when it is one merchant's own domain:
+ * never a marketplace, a shared/tenant-hosting platform, or a private-suffix
+ * tenant such as `acme.myshopify.com`.
+ */
+export function ownStoreDomain(host: string): string | null {
+  const normalized = normalizeBrowserDomain(host);
+  if (!normalized) return null;
+  const domain = getDomain(normalized, { allowPrivateDomains: true });
+  if (!domain || domain !== getDomain(normalized)) return null;
+  const label = domain.split(".")[0] ?? "";
+  if (
+    MULTI_MERCHANT_DOMAINS.has(domain) ||
+    holdsManyStores(domain) ||
+    OWN_STORE_EXCLUDED.has(domain) ||
+    OWN_STORE_EXCLUDED.has(label)
+  )
+    return null;
+  return domain;
+}
+
 /** Whether a domain is a shared multi-merchant platform host itself. */
 const isMultiMerchantDomain = (domain: string): boolean =>
   MULTI_MERCHANT_DOMAINS.has(domain);
@@ -146,6 +192,18 @@ const hasExplicitDomainForHost = (
       identifiesVendor(domain) &&
       domain.length === expectedLength &&
       browserHostMatchesDomain(host, domain),
+  );
+
+/**
+ * Whether a Vendor's root homepage or `browserDomains` covers `host`. A Vendor
+ * known only by a page on the site (`https://store.example/brands/a`) does not
+ * speak for everything sold there, even when no other Vendor matches.
+ */
+export const claimsWholeHost = (host: string, row: VendorDomainRow): boolean =>
+  row.domains.some(
+    ({ length }) =>
+      hasExplicitDomainForHost(row, host, length) ||
+      isRootWebsiteForHost(row.website, host, length),
   );
 
 /** Whether a recorded Vendor domain can identify that Vendor at all. */

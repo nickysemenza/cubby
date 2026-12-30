@@ -323,6 +323,50 @@ test("a known product says so, and a possible match needs an explicit choice", a
     expect(harness.mock.clips[0]!.stagedMediaKeys).toBeUndefined();
     harness.mock.clips.length = 0;
 
+    // A known product with a photo and price but no seller on this site's price adds the store alone.
+    harness.mock.contexts.set(PRODUCT_URL, {
+      product: {
+        shortcode: "PRD-SYN27",
+        name: "Synthetic Kettle",
+        purchaseCount: 0,
+        lastPurchasedAt: null,
+        hasCover: true,
+        lacksPrice: false,
+        lacksSeller: true,
+      },
+    });
+    await popupFor(options, product);
+    harness.mock.clipAnswers.push({
+      preview: {
+        summary: "Synthetic Kettle · Cubby couldn’t tell which store this is",
+      },
+    });
+    await answer.getByRole("button", { name: "Add store" }).click();
+    await expect.poll(() => harness.mock.clips.length).toBe(1);
+    expect(harness.mock.clips[0]!.targetProductId).toBe("PRD-SYN27");
+    expect(harness.mock.clips[0]!.stagedMediaKeys).toBeUndefined();
+    await expect(options.locator("#answer-note")).toContainText(
+      "Cubby couldn’t tell which store this is",
+    );
+    // Once healed, refreshed context clears lacksSeller and the button disappears.
+    harness.mock.contexts.set(PRODUCT_URL, {
+      product: {
+        shortcode: "PRD-SYN27",
+        name: "Synthetic Kettle",
+        purchaseCount: 0,
+        lastPurchasedAt: null,
+        hasCover: true,
+        lacksPrice: false,
+        lacksSeller: false,
+      },
+    });
+    await answer.getByRole("button", { name: "Add store" }).click();
+    await expect.poll(() => harness.mock.clips.length).toBe(2);
+    await expect(answer.getByRole("button", { name: "Add store" })).toHaveCount(
+      0,
+    );
+    harness.mock.clips.length = 0;
+
     // A possible match asks instead of guessing.
     harness.mock.contexts.set(PRODUCT_URL, {
       product: null,

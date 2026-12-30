@@ -1138,7 +1138,7 @@ function orderListAnswer(info: PageInfo, open: Open): Answer {
   };
 }
 
-/** What this page can still give a Product: any clip also fills its price. */
+/** What this page can still give a Product: any clip also fills price and store. */
 function productActions(
   info: PageInfo,
   product: NonNullable<PageContext["product"]>,
@@ -1147,12 +1147,16 @@ function productActions(
   const photo = product.hasCover
     ? []
     : photoAction(info, "product", "enrich", targets);
-  if (photo.length || !product.lacksPrice || info.detected?.kind !== "product")
-    return photo;
+  if (photo.length || info.detected?.kind !== "product") return photo;
+  const action = product.lacksPrice
+    ? { id: "add-price", label: "Add price" }
+    : product.lacksSeller
+      ? { id: "add-store", label: "Add store" }
+      : null;
+  if (!action) return [];
   return [
     {
-      id: "add-price",
-      label: "Add price",
+      ...action,
       go: () =>
         savePage(info, "product", targets, "enrich", { skipPhotos: true }),
     },

@@ -104,6 +104,13 @@ async function discoverHtmlIcons(origin: string): Promise<string[]> {
   return page?.format === "html" ? htmlIconHrefs(page.body, page.finalUrl) : [];
 }
 
+export interface VendorLogoWriteOptions<TDatabase = Database> {
+  /** Run inside the logo write transaction before inserting or attaching the image. */
+  beforeWrite?: (tx: TDatabase) => Promise<void>;
+  /** Skip replacing the logo when the Vendor already has one by write time. */
+  skipIfPresent?: boolean;
+}
+
 interface VendorLogoPorts<
   TDatabase,
   TActor,
@@ -126,7 +133,9 @@ interface VendorLogoPorts<
     database: TDatabase,
     input: VendorLogoReplacementInput,
     actor: TActor,
-    storage: Parameters<typeof replaceVendorLogo>[3],
+    storage: Omit<Parameters<typeof replaceVendorLogo>[3], "beforeWrite"> & {
+      beforeWrite?: (tx: TDatabase) => Promise<void>;
+    },
   ) => Promise<TEntityId>;
   upload: typeof uploadToS3;
 }
@@ -229,6 +238,7 @@ async function fetchAndAttachVendorLogoWithPorts<
   id: VendorShortcode,
   actor: TActor,
   ports: VendorLogoPorts<TDatabase, TActor, TOutput, TEntityId>,
+  options?: VendorLogoWriteOptions<TDatabase>,
 ): Promise<{ output: TOutput; entityId: TEntityId }> {
   const current = await ports.getVendor(database, id);
   if (!current) {
@@ -271,6 +281,7 @@ async function fetchAndAttachVendorLogoWithPorts<
       {
         id,
         expectedWebsite: current.website,
+        ...(options?.skipIfPresent ? { skipIfPresent: true } : {}),
         image: {
           key,
           filename,
@@ -284,8 +295,18 @@ async function fetchAndAttachVendorLogoWithPorts<
           readyToCommit = true;
         },
         deleteDetachedObjects: ports.deleteDetachedObjects,
+        ...(options?.beforeWrite ? { beforeWrite: options.beforeWrite } : {}),
       },
     );
+    if (!readyToCommit) {
+      try {
+        await ports.deleteUploadedObject(key);
+      } catch (cleanupError) {
+        log.error("Failed to roll back skipped vendor logo object", {
+          error: cleanupError,
+        });
+      }
+    }
   } catch (error) {
     // A failed commit acknowledgment can leave the new object referenced.
     if (!readyToCommit) {
@@ -330,7 +351,8 @@ export function createVendorLogoService<TDatabase, TActor, TOutput, TEntityId>(
       database: TDatabase,
       id: VendorShortcode,
       actor: TActor,
-    ) => fetchAndAttachVendorLogoWithPorts(database, id, actor, ports),
+      options?: VendorLogoWriteOptions<TDatabase>,
+    ) => fetchAndAttachVendorLogoWithPorts(database, id, actor, ports, options),
   };
 }
 

@@ -32,7 +32,11 @@ asked where they do not apply (a grocery asked which plant it grows).
    is not new vocabulary: Cubby, the Pi and member sessions create a missing
    Vendor from purchase evidence after researching its identity, never reusing
    another Vendor on a shared website domain or spelling alone, and duplicates
-   that slip through go to the duplicate-Vendor review. Fields declare who decides a
+   that slip through go to the duplicate-Vendor review. A clipped product page
+   may likewise create the store's Vendor when a name in its markup matches the
+   store's own domain, or reuse an exact-name Vendor that has no website, while
+   still never reusing a Vendor on a shared website domain, another website, or
+   spelling alone. Fields declare who decides a
    confident answer: `apply: "auto"` (Cubby saves it), `"review"` (a member
    applies it) or `"offer"` (it waits as the picker's guess).
 2. **Authority comes from provenance.** An Answer supplies Cubby's value;

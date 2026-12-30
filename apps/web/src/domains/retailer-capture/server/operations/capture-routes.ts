@@ -1,5 +1,6 @@
 import {
   BROWSER_COMPANION_CONFIG_VERSION,
+  browserHostMatchesDomain,
   normalizeBrowserDomain,
 } from "@cubby/schemas/browser-companion";
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
@@ -17,7 +18,17 @@ import {
   QUIET_HOURS_START,
 } from "@cubby/schemas/values/client-constants";
 import { wholeCentToMinor } from "@cubby/schemas/values/money";
-import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  ilike,
+  inArray,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 
 import {
   presignStagedUpload,
@@ -38,12 +49,16 @@ import {
   findLiveRecipesBySourceUrls,
 } from "~/domains/recipe/server/repo/source-url";
 import { listTrackingSiteConfig } from "~/domains/shipment/server/repo/browser-carrier-target";
+import { findOrCreateStoreVendor } from "~/domains/vendor/server/repo/store-vendor";
+import { fetchAndAttachVendorLogo } from "~/domains/vendor/server/service/vendor-logo.service";
 import { householdLocalDate } from "~/lib/household-date";
+import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import {
   PARCEL_REVIEW_FEATURE,
   BROWSER_PRODUCT_EXTRACTION_FEATURE,
 } from "~/server/ai/policy/features";
+import { valueKey } from "~/server/ai/policy/field-rules";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import { afterResponse, getExecutionCtx } from "~/server/cf-env";
 import { db as productionDb, type Database } from "~/server/db";
@@ -59,8 +74,10 @@ import {
   price,
   vendor,
 } from "~/server/db/schema";
+import { decisionCurrentState } from "~/server/db/tables/field-provenance";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { singularAttachmentImageIds } from "~/server/entity-kernel/repo/singular-attachment";
 import { AppError } from "~/server/errors/app-error";
 import {
   ledgerParty,
@@ -99,7 +116,11 @@ import { buildKnownIndex, knownIndexVersion } from "../repo/known-index";
 import { reserveBrowserMedia } from "../repo/media-reservations";
 import { readMemberPurchaseByShortcode } from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
-import { productPriceState } from "../repo/product-price";
+import {
+  productPriceState,
+  sellerlessPriceFrom,
+  sellerScope,
+} from "../repo/product-price";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { reusedNumberHolds } from "../repo/receipt-hold";
 import { resolveStoreVendor } from "../repo/store-resolver";
@@ -128,6 +149,7 @@ import {
   collectSubmittedStagedMediaKeys,
   handleClip,
   type ClipPorts,
+  type ClipStoreVendor,
 } from "./clip-handler";
 import { findProductMatch, lookupContext } from "./context-lookup";
 import { fillCharges } from "./fill-charges";
@@ -250,12 +272,106 @@ async function releaseStagedMediaBestEffort(
   }
 }
 
+const MAX_FILLED_SELLERS = 20;
+
+/**
+ * Fill one Price's seller in its own transaction, so a clip never holds two
+ * Price rows. A failure costs only this Price; a dead grant refuses the clip.
+ */
+export async function fillPriceSeller(
+  db: Database,
+  grant: ActiveGrant,
+  actor: ActorContext,
+  priceShortcode: string,
+  seller: { vendorShortcode: string; hosts: readonly string[] },
+): Promise<void> {
+  try {
+    await withGrantFence(db, grant, async (tx) => {
+      const q = repositoryQueries(tx);
+      const row = eq(price.shortcode, priceShortcode);
+      // Lock first: the check then sees any edit this waited for, such as a
+      // member clearing the seller.
+      await q
+        .select({ id: price.id })
+        .from(price)
+        .where(row)
+        .for("no key update");
+      const [unfilled] = await q
+        .select({ id: price.id })
+        .from(price)
+        .where(and(row, sellerlessPriceFrom(seller.hosts)));
+      if (!unfilled) return;
+      await executeEntity(
+        kernelContext(tx, actor),
+        entityBrowserMutationCommandSchema.parse({
+          action: "update",
+          entity: "price",
+          id: priceShortcode,
+          data: { vendorId: seller.vendorShortcode },
+        }),
+      );
+    });
+  } catch (error) {
+    if (error instanceof GrantFenceError) throw error;
+    gapLog.warn("Failed to fill a Price's seller", {
+      priceShortcode,
+      vendorShortcode: seller.vendorShortcode,
+      error,
+    });
+  }
+}
+
+/** See `ClipPorts.fillSellers`. */
+async function fillSellers(
+  db: Database,
+  grant: ActiveGrant,
+  actor: ActorContext,
+  input: Parameters<NonNullable<ClipPorts["fillSellers"]>>[0],
+): Promise<boolean> {
+  const scope = await sellerScope(
+    db,
+    grant.member,
+    input.pageUrl ?? input.sourceUrl,
+    input.sourceUrl,
+  );
+  const seller = scope?.vendor;
+  if (!seller || seller.vendorId !== input.vendorId) return false;
+  const asked = positiveDollarPrice(input.price);
+  const own = sql<boolean>`${eq(product.shortcode, input.productShortcode)}`;
+  const alreadyPriced = sql<boolean>`(${own} AND ${
+    asked === null ? sql`false` : observedAt(asked)
+  })`;
+  const rows = await repositoryQueries(db)
+    .select({ shortcode: price.shortcode, alreadyPriced })
+    .from(price)
+    .innerJoin(product, eq(product.id, price.productId))
+    .where(sellerlessPriceFrom(scope.hosts))
+    .orderBy(desc(alreadyPriced), desc(own), desc(price.seenOn), asc(price.id))
+    .limit(MAX_FILLED_SELLERS);
+  for (const row of rows)
+    await fillPriceSeller(db, grant, actor, row.shortcode, {
+      vendorShortcode: seller.vendorShortcode,
+      hosts: scope.hosts,
+    });
+  return rows.some((row) => row.alreadyPriced);
+}
+
+/** A real price seen for one item, never an estimate that happens to agree. */
+const observedAt = (dollars: number) =>
+  and(
+    eq(price.estimated, false),
+    eq(price.amountValue, 1),
+    eq(price.amountUnit, "each"),
+    eq(price.price, wholeCentToMinor(dollars)),
+  );
+
 function clipPorts(
   db: Database,
   grant: ActiveGrant,
   actor: ActorContext,
   /** Gains the photos a started Run owns, which this request must not release. */
   handedOver: Set<string>,
+  fetchVendorLogo: typeof fetchAndAttachVendorLogo = fetchAndAttachVendorLogo,
 ): ClipPorts {
   const { member } = grant;
   const ai = (operation: string) => ({
@@ -309,6 +425,74 @@ function clipPorts(
       return found.kind === "resolved"
         ? { kind: "resolved", vendor: found.vendor }
         : found;
+    },
+    createStore: async (store) => {
+      const outcome = await withMoneyLock(db, async (tx) => {
+        await fenceGrant(tx, grant);
+        const result = await findOrCreateStoreVendor(tx, actor, store);
+        if (!result) return null;
+        const [vendorRow] = await repositoryQueries(tx)
+          .select({
+            shortcode: vendor.shortcode,
+            name: vendor.name,
+            website: vendor.website,
+          })
+          .from(vendor)
+          .where(and(eq(vendor.id, result.id), notDeleted(vendor)))
+          .limit(1);
+        if (!vendorRow) return null;
+        const vendorShortcode = parseShortcodeFor(
+          "vendor",
+          vendorRow.shortcode,
+        );
+        const logos = await singularAttachmentImageIds(tx, [result.id], "logo");
+        const websiteHost = vendorRow.website
+          ? normalizeBrowserDomain(vendorRow.website)
+          : null;
+        const storeHost = normalizeBrowserDomain(store.domain);
+        const websiteFilled =
+          websiteHost !== null &&
+          storeHost !== null &&
+          browserHostMatchesDomain(storeHost, websiteHost);
+        const shouldFetchLogo =
+          !logos.has(result.id) &&
+          vendorRow.website !== null &&
+          (result.created || websiteFilled);
+        const resolved = await resolveStoreVendor(tx, member, store.domain);
+        const clipVendor: ClipStoreVendor =
+          resolved.kind === "resolved"
+            ? resolved.vendor
+            : {
+                vendorId: result.id,
+                vendorShortcode,
+                vendorName: vendorRow.name,
+                domains: [store.domain],
+                vendorIds: [result.id],
+              };
+        return {
+          vendor: { ...clipVendor, created: result.created },
+          vendorShortcode,
+          shouldFetchLogo,
+        };
+      });
+      if (!outcome) return null;
+      if (outcome.shouldFetchLogo) {
+        await afterResponse(async () => {
+          try {
+            await fetchVendorLogo(db, outcome.vendorShortcode, actor, {
+              beforeWrite: (tx) => fenceGrant(tx, grant),
+              skipIfPresent: true,
+            });
+          } catch (error) {
+            if (error instanceof GrantFenceError) return;
+            gapLog.warn("Failed to fetch logo for clipped store vendor", {
+              vendorShortcode: outcome.vendorShortcode,
+              error,
+            });
+          }
+        });
+      }
+      return outcome.vendor;
     },
     orderMemory: (input) => readOrderMemory(db, member, input),
     startOrderRun: async ({ clip, ...saved }) => {
@@ -372,25 +556,92 @@ function clipPorts(
           : { shortcode: found.shortcode, name: found.name };
     },
     createProduct: async (input) => {
-      const shortcode = await withGrantFence(db, grant, async (tx) => {
-        const created = await kernelCreate(tx, actor, "product", {
-          name: input.name,
-          ...(input.asin
-            ? {
-                externalIds: [
-                  { source: "amazon", kind: "asin", externalId: input.asin },
-                ],
-              }
-            : {}),
-          notes: `Clipped from ${input.sourceUrl}`,
+      const createOnce = (withBrand: boolean) =>
+        withGrantFence(db, grant, async (tx) => {
+          const created = await kernelCreate(tx, actor, "product", {
+            name: input.name,
+            ...(withBrand && input.brandId ? { brandId: input.brandId } : {}),
+            ...(input.asin
+              ? {
+                  externalIds: [
+                    { source: "amazon", kind: "asin", externalId: input.asin },
+                  ],
+                }
+              : {}),
+            notes: `Clipped from ${input.sourceUrl}`,
+          });
+          const rounded = positiveDollarPrice(input.price);
+          if (rounded !== null)
+            await savePrice(tx, created, { ...input, price: rounded });
+          return created;
         });
-        const rounded = positiveDollarPrice(input.price);
-        if (rounded !== null)
-          await savePrice(tx, created, { ...input, price: rounded });
-        return created;
-      });
+      let shortcode: string;
+      try {
+        shortcode = await createOnce(true);
+      } catch (error) {
+        if (
+          input.brandId &&
+          error instanceof AppError &&
+          error.reason === "PRODUCT_ALREADY_EXISTS"
+        ) {
+          shortcode = await createOnce(false);
+        } else {
+          throw error;
+        }
+      }
       return { shortcode, name: input.name };
     },
+    // A Product update takes the money lock, which every path takes before the grant.
+    setProductBrand: ({ productShortcode, brandId }) =>
+      withMoneyLock(db, async (tx) => {
+        await fenceGrant(tx, grant);
+        const [row] = await repositoryQueries(tx)
+          .select({ id: product.id, brandId: product.brandId })
+          .from(product)
+          .where(
+            and(eq(product.shortcode, productShortcode), notDeleted(product)),
+          )
+          .limit(1);
+        if (!row || row.brandId !== null) return false;
+        const brandVendorId = await resolveLiveShortcode(tx, brandId, "vendor");
+        if (!brandVendorId) return false;
+        const decisions = await repositoryQueries(tx)
+          .select({
+            channel: decisionCurrentState.channel,
+            kind: decisionCurrentState.kind,
+            value: decisionCurrentState.value,
+          })
+          .from(decisionCurrentState)
+          .where(
+            and(
+              eq(
+                decisionCurrentState.subject,
+                recordScopeKey("product", row.id),
+              ),
+              eq(decisionCurrentState.field, "brandId"),
+              inArray(decisionCurrentState.channel, ["assignment", "veto"]),
+            ),
+          );
+        const refused = decisions.some(
+          (entry) =>
+            (entry.channel === "assignment" && entry.kind !== "release") ||
+            (entry.channel === "veto" &&
+              entry.kind === "veto" &&
+              valueKey(entry.value) === brandVendorId),
+        );
+        if (refused) return false;
+        await executeEntity(
+          kernelContext(tx, actor),
+          entityBrowserMutationCommandSchema.parse({
+            action: "update",
+            entity: "product",
+            id: productShortcode,
+            data: { brandId },
+          }),
+        );
+        return true;
+      }),
+    fillSellers: (input) => fillSellers(db, grant, actor, input),
     recordProductPrice: ({ productShortcode, price: asked, ...page }) =>
       withGrantFence(db, grant, async (tx) => {
         const id = await resolveLiveShortcode(tx, productShortcode, "product");
@@ -408,16 +659,18 @@ function clipPorts(
             and(
               eq(price.productId, productId),
               page.vendorId
-                ? eq(price.vendorId, page.vendorId)
+                ? and(
+                    eq(price.vendorId, page.vendorId),
+                    eq(price.seenOn, householdLocalDate()),
+                  )
                 : and(
                     isNull(price.vendorId),
-                    eq(price.sourceUrl, page.sourceUrl),
+                    inArray(price.sourceUrl, [
+                      page.sourceUrl,
+                      page.pageUrl ?? page.sourceUrl,
+                    ]),
                   ),
-              eq(price.seenOn, householdLocalDate()),
-              eq(price.amountValue, 1),
-              eq(price.amountUnit, "each"),
-              eq(price.estimated, false),
-              eq(price.price, wholeCentToMinor(rounded)),
+              observedAt(rounded),
               notDeleted(price),
             ),
           )
@@ -691,6 +944,7 @@ export function captureDepsForDatabase(
   readers: ClipReaders = {},
   options: {
     authenticateSession?: CaptureDeps["authenticateSession"];
+    fetchVendorLogo?: typeof fetchAndAttachVendorLogo;
   } = {},
 ): CaptureDeps {
   const resolvedLastSeen = new Map<string, Date | null>();
@@ -824,7 +1078,7 @@ export function captureDepsForDatabase(
       try {
         return await handleClip(
           timing.timed({
-            ...clipPorts(db, grant, actor, handedOver),
+            ...clipPorts(db, grant, actor, handedOver, options.fetchVendorLogo),
             ...readers,
           }),
           input,

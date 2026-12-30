@@ -34,14 +34,14 @@ type JsonObject = Record<string, unknown>;
 const isObject = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const asArray = (value: unknown): unknown[] =>
+export const asArray = (value: unknown): unknown[] =>
   Array.isArray(value)
     ? value
     : value === undefined || value === null
       ? []
       : [value];
 
-const typeIs = (node: JsonObject, type: string) =>
+export const typeIs = (node: JsonObject, type: string) =>
   asArray(node["@type"]).some(
     (value) =>
       typeof value === "string" && value.replace(/^.*[/:]/u, "") === type,
@@ -52,7 +52,7 @@ const typeIs = (node: JsonObject, type: string) =>
  * `Invoice.referencesOrder` or `partOfOrder`), with a cycle guard and depth
  * cap so nested `Order` nodes are never missed.
  */
-function jsonLdNodes(documents: readonly unknown[]): JsonObject[] {
+export function jsonLdNodes(documents: readonly unknown[]): JsonObject[] {
   const out: JsonObject[] = [];
   const seen = new WeakSet<object>();
   const visit = (value: unknown, depth: number) => {
@@ -73,7 +73,7 @@ function jsonLdNodes(documents: readonly unknown[]): JsonObject[] {
   return out;
 }
 
-const text = (value: unknown): string | null => {
+export const text = (value: unknown): string | null => {
   if (typeof value === "string") return value.trim() || null;
   if (typeof value === "number") return String(value);
   if (isObject(value)) return text(value.name ?? value["@value"]);
