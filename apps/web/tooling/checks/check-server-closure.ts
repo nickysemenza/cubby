@@ -279,6 +279,11 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
   { scope: "browserDispatch", ...GENERATED_ENTITY_METADATA_BAN },
   { scope: "firstRequest", ...DRIZZLE_SCHEMA_BAN },
   { scope: "firstRequest", ...GENERATED_ENTITY_METADATA_BAN },
+  {
+    scope: "firstRequest",
+    label: "UI catalog specimen registry",
+    test: /(?:^|\/)apps\/web\/src\/domains\/system\/ui\/ui-catalog\/catalog\.ts$/,
+  },
   // #5075: the coordinator lists tools from its catalog snapshot and loads the
   // MCP ingress on its first delegated call.
   {
@@ -317,6 +322,12 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
     label: "MCP server or tool registry",
     test: /(?:^|\/)apps\/web\/src\/server\/mcp\/(?:server|tool-bindings|kernel-actions)\.ts$/,
   },
+  { scope: "mcpCatalog", ...DRIZZLE_SCHEMA_BAN },
+  {
+    scope: "mcpCatalog",
+    label: "DB-backed purchase agent auth module",
+    test: /(?:^|\/)apps\/web\/src\/domains\/run\/server\/repo\/agent-auth\.ts$/,
+  },
   {
     scope: "mcpCatalog",
     label: "MCP server or SDK, or operation runtime",
@@ -330,8 +341,8 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
   },
   {
     scope: "mcpServer",
-    label: "entity kernel MCP actions",
-    test: /(?:^|\/)apps\/web\/src\/server\/mcp\/kernel-actions\.ts$/,
+    label: "entity kernel MCP actions, entity executor, or playbooks",
+    test: /(?:^|\/)apps\/web\/src\/(?:server\/mcp\/(?:kernel-actions|playbooks)|server\/entity-kernel\/execute)\.ts$/,
   },
   { scope: "lexicalSearch", ...DRIZZLE_SCHEMA_BAN },
   { scope: "lexicalSearch", ...GENERATED_ENTITY_METADATA_BAN },

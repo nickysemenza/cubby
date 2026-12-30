@@ -628,12 +628,6 @@ export async function loadResolutionContributorHooks() {
   };
 }
 
-export async function loadMcpAuthHooks() {
-  const { PURCHASE_AGENT_OAUTH_CLIENT_ID, verifyPurchaseAgentDelegation } =
-    await import("~/domains/run/server/repo/agent-auth");
-  return { PURCHASE_AGENT_OAUTH_CLIENT_ID, verifyPurchaseAgentDelegation };
-}
-
 export async function loadMcpPiControlHooks() {
   const { assertPiControl } =
     await import("~/domains/run/server/repo/agent-capabilities");
