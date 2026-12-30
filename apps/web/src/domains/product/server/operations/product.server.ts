@@ -123,6 +123,7 @@ import {
 import { boundedPageMarkdownFetch } from "~/server/generic/web-fetch/service/page-markdown-guard";
 import type { requireActor } from "~/server/http/request-context";
 import { streamBulk } from "~/server/lib/bulk-stream";
+import { isDirectMember } from "~/server/lib/member-actor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import { implementSubscriptionDomain } from "~/server/operation-runtime/subscription-domain.server";
 
@@ -428,12 +429,7 @@ export const productHandlers = implementOperationDomain(productContract, {
     previewNutritionRepair(context.db, input, context.usdaClient),
   approveNutritionRepair: async (context, input) => {
     const actor = context.actorContext;
-    if (
-      actor.runId ||
-      actor.agentId ||
-      actor.channel === "system" ||
-      !(await context.currentParty())
-    )
+    if (!isDirectMember(actor) || !(await context.currentParty()))
       throw createAppError(
         "HOUSEHOLD_MEMBER_REQUIRED",
         "A member must review these changes directly.",

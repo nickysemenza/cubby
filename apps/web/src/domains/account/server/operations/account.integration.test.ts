@@ -1,4 +1,4 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor, runEntityId } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -171,7 +171,7 @@ describe("cross-member household settings operations", () => {
     ).toEqual({ ok: true, data: [] });
   });
 
-  it("blocks agent, API-key, and system sessions from reading or editing another member's settings", async () => {
+  it("blocks Cubby agents, delegated Runs and the system from reading or editing another member's settings", async () => {
     const { otherShortcode } = await seedTwoLinkedMembers();
     const base = memberContext();
     const blockedContexts = [
@@ -185,10 +185,11 @@ describe("cross-member household settings operations", () => {
       },
       {
         ...base,
-        auth: { ...base.auth, sessionId: null },
         actorContext: {
           ...base.actorContext,
-          channel: "api" as const,
+          agentId: "member-session:synthetic-client",
+          runId: runEntityId.parse(crypto.randomUUID()),
+          channel: "mcp" as const,
         },
       },
       {
@@ -215,6 +216,30 @@ describe("cross-member household settings operations", () => {
       expect(writeBlocked.ok).toBe(false);
       if (writeBlocked.ok) throw new Error("expected failure");
       expect(writeBlocked.error.message).toMatch(/session|directly/u);
+    }
+  });
+
+  it("gives a member's connected agent and API key the member's own access", async () => {
+    const { otherShortcode } = await seedTwoLinkedMembers();
+    const base = memberContext();
+    for (const channel of ["mcp", "api"] as const) {
+      const asMember = {
+        ...base,
+        auth: { ...base.auth, sessionId: null },
+        actorContext: {
+          ...base.actorContext,
+          agentId: "member-session:synthetic-credential",
+          channel,
+        },
+      };
+      const read = await accountHandlers.operations.memberSettings(
+        opReq({ member: otherShortcode }, asMember),
+      );
+      expect(read.ok).toBe(true);
+      const write = await accountHandlers.operations.updateProfileName(
+        opReq({ member: otherShortcode, name: `Sam ${channel}` }, asMember),
+      );
+      expect(write).toMatchObject({ ok: true, data: { isSelf: false } });
     }
   });
 
@@ -282,14 +307,16 @@ describe("cross-member household settings operations", () => {
     expect(samConnection?.ledgerPartyShortcode).toBe(otherShortcode);
     expect(samConnection?.sources.map((s) => s.id)).toContain(calSource!.id);
 
-    // Non-direct API key, pi agent, and system sessions do NOT see the other
+    // Cubby agents, delegated Runs and the system do NOT see the other
     // member's disabled calendar and cannot update it.
     const base = memberContext();
     const nonDirectContexts = [
       {
         ...base,
-        auth: { ...base.auth, sessionId: null },
-        actorContext: { ...base.actorContext, channel: "api" as const },
+        actorContext: {
+          ...base.actorContext,
+          runId: runEntityId.parse(crypto.randomUUID()),
+        },
       },
       {
         ...base,

@@ -9,6 +9,7 @@
 - Developers share member setup, recovery and permissions; never log out, clear sessions or revoke access.
 - Apple: one builder per checkout; use `pnpm apple` to lock builds. Test targets. Report gaps.
 - Break contracts alongside generated clients and callers.
+- Members and their connected agents have [the same permissions](docs/adr/0044-one-permission-set-per-member.md); gate with `isDirectMember`.
 - Shared rules have [one owner](docs/adr/0040-where-shared-rules-live.md).
 - Synthetic tests only for high-risk logic or by request.
 - Issues only for deferred code (`kind` + `area:*`). Keep household cleanup private.

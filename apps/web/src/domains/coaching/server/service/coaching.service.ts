@@ -102,6 +102,7 @@ import {
 import { getUsdaReleaseEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { createAppError } from "~/server/errors/app-error";
+import { isDirectMember } from "~/server/lib/member-actor";
 
 export type MealNutritionRangeOut = z.output<typeof mealNutritionOut>;
 
@@ -574,10 +575,10 @@ function assertInteractiveOwner(
   actor: ActorContext,
   member: ResolvedCoachingMember,
 ): void {
-  if (actor.channel === "mcp") {
+  if (!isDirectMember(actor)) {
     throw createAppError(
       "HOUSEHOLD_MEMBER_REQUIRED",
-      "Coaching profile changes require an interactive member session.",
+      "Only a household member can change a coaching profile.",
     );
   }
   if (!member.isOwner) {

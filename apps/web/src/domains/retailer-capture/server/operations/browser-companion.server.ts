@@ -1,6 +1,6 @@
 import { browserCompanionContract } from "~/domains/browser-companion/browser-companion.contract";
 import {
-  assertDirectMemberSession,
+  assertDirectMember,
   resolveTargetMemberLogin,
 } from "~/domains/ledger-party/server/repo/target-member";
 import { createAppError } from "~/server/errors/app-error";
@@ -40,7 +40,7 @@ export const browserCompanionHandlers = implementOperationDomain(
       return { revoked: true };
     },
     revokeMemberGrant: async (context, input) => {
-      assertDirectMemberSession(context);
+      assertDirectMember(context.actorContext);
       const target = await resolveTargetMemberLogin(context, input.member);
       if (!(await revokeMemberGrant(context.db, target.userId, input.grantId)))
         throw createAppError(

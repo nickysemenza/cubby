@@ -70,6 +70,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { getEntityConnections } from "~/server/generic/entity-links/repo/entity-edge-source";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
+import { isDirectMember } from "~/server/lib/member-actor";
 
 import { receiptRepairRefused } from "./receipt-repair-handoff";
 import {
@@ -599,7 +600,7 @@ async function eligible(
   code: PurchaseShortcode,
   lock: boolean,
 ) {
-  if (actor.agentId || actor.runId || actor.channel === "system") return null;
+  if (!isDirectMember(actor)) return null;
   const q = getDb(db);
   const rows = await bookingRows(db, code, lock);
   if (!rows) return null;

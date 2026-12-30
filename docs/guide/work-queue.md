@@ -343,6 +343,10 @@ changes and changes without a tested inverse need approval. Deleting
 household data, marking a kept Email unrelated or resuming a member-stopped
 Run requires explicit instruction.
 
+A connected agent has exactly its member's permissions
+([ADR 0044](../adr/0044-one-permission-set-per-member.md)). The rules above say
+when to use them without asking.
+
 For a blank order ID, a direct member can read `run_read.repair_context`
 with the Purchase shortcode. Review the proposed `receiptNumber` against
 the original. When they match, send that object unchanged as the only field

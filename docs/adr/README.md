@@ -54,3 +54,4 @@ live contract details in place.
 | [0041](0041-questions-outlive-their-run.md)                           | A question outlives the Run that asked it                                          |
 | [0042](0042-pi-works-the-members-browser.md)                          | Pi works the member's browser through thin glue                                    |
 | [0043](0043-authored-wardrobe-records.md)                             | Wardrobe fit, wear and authored variant sets                                       |
+| [0044](0044-one-permission-set-per-member.md)                         | One permission set per member, in the app or through an agent                      |

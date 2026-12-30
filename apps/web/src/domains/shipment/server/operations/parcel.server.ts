@@ -1,8 +1,8 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 
-import { isDirectMemberSession } from "~/domains/ledger-party/server/repo/target-member";
 import { parcelContract } from "~/domains/shipment/parcel.contract";
 import { createAppError } from "~/server/errors/app-error";
+import { isDirectMember } from "~/server/lib/member-actor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 import { shipmentIdForShortcode } from "../repo/tracking-links";
@@ -79,7 +79,7 @@ export const parcelHandlers = implementOperationDomain(parcelContract, {
       ledgerPartyId: member.id,
     });
     const returnTargetStatus =
-      member.id === party.id || isDirectMemberSession(context);
+      member.id === party.id || isDirectMember(context.actorContext);
     return {
       summary: summary
         ? parcelSummaryOut(
