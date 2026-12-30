@@ -1,7 +1,7 @@
 import { runShortcode } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
 import { startImportRunFixture } from "~/domains/purchase-import/server/service/import-run.fixtures";
@@ -388,6 +388,8 @@ describe("Run detail reports", () => {
           ],
         },
       });
+    // A live Run's reports show time passing, so both reads happen at one time.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date() });
     const read = async () => {
       const batch = await buildEntityReports(ctx.db, {
         id,
