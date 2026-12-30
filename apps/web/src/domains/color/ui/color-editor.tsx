@@ -11,12 +11,7 @@ import { color as colorOperations } from "~/integrations/tanstack-query/generate
 import { Overlay } from "~/ui/surfaces/overlay";
 
 import { BrandPill, type ColorBrand } from "./brand-pill";
-import {
-  isMixedName,
-  MIXED_NAME,
-  productUseText,
-  shadeSourceText,
-} from "./color-copy";
+import { mixedNameText, productUseText, shadeSourceText } from "./color-copy";
 import { ColorSwatch } from "./color-swatch";
 import {
   NO_SHADE,
@@ -57,7 +52,7 @@ export function ColorEditor({
     ...(edited ?? shadeDraft(target.record, target.shade)),
     secondaryFamily: null,
   };
-  const mixed = isMixedName(target.record, target.shade);
+  const mixed = mixedNameText(target.record, target.shade);
   const save = useMutation(colorOperations.setColor.mutationOptions());
   const saved = useColorSaved();
   const reading = readShadeDraft(draft, palette, target.typical ?? NO_SHADE);
@@ -89,7 +84,7 @@ export function ColorEditor({
         label: "Save color",
         form: formId,
         pending: save.isPending,
-        disabled: !reading.value || (mixed && !edited),
+        disabled: !reading.value || (mixed !== null && !edited),
       }}
     >
       <form
@@ -119,9 +114,7 @@ export function ColorEditor({
           onChange={setEdited}
         />
         <p className="text-sm text-muted-foreground">
-          {mixed
-            ? MIXED_NAME
-            : `${shadeSourceText(target.record, target.shade)}.`}{" "}
+          {mixed ?? `${shadeSourceText(target.record, target.shade)}.`}{" "}
           {productUseText(target.productCount, target.ownCount)}.
           {target.brand ? null : " Brands with a shade of their own keep it."}
         </p>

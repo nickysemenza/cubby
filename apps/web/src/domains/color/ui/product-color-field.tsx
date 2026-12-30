@@ -12,8 +12,7 @@ import { Overlay } from "~/ui/surfaces/overlay";
 import {
   drawingSourceText,
   familiesText,
-  isMixedName,
-  MIXED_NAME,
+  mixedNameText,
   productUseText,
   shadeSourceText,
 } from "./color-copy";
@@ -154,7 +153,7 @@ function ProductColorEditor({
     // A color is one shade; only this product's own can add a second.
     ...(scope === "shared" && { secondaryFamily: null }),
   };
-  const mixed = scope === "shared" && isMixedName(entry, product.color);
+  const mixed = scope === "shared" ? mixedNameText(entry, product.color) : null;
   // A shade set at the level being edited is what a blank field gives up.
   const falls =
     product.color.from === "word" ||
@@ -229,7 +228,7 @@ function ProductColorEditor({
         label: "Save color",
         form: formId,
         pending,
-        disabled: !reading.value || (mixed && !edited),
+        disabled: !reading.value || (mixed !== null && !edited),
       }}
     >
       <form
@@ -266,7 +265,7 @@ function ProductColorEditor({
           onChange={setEdited}
         />
         {mixed ? (
-          <p className="text-sm text-muted-foreground">{MIXED_NAME}</p>
+          <p className="text-sm text-muted-foreground">{mixed}</p>
         ) : null}
         <fieldset className="grid gap-0.5">
           <legend className="mb-1 text-xs font-medium text-muted-foreground">

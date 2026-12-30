@@ -14,6 +14,7 @@ import type { ColorRow } from "~/server/db/tables/color";
 import { isSurfaceFinishOnly, withoutFinish } from "./finish";
 import {
   drawingFor,
+  isOnlyDrawingWords,
   readDrawingWords,
   segmentsDrawing,
   type DrawingWords,
@@ -187,7 +188,7 @@ function unbracketed(name: string): string[] {
 /** "Pale & Bright / Red" is two colors when a brand sells "Pale & Bright". */
 const SEPARATORS = [
   /\s*\/\s*/u,
-  /\s*,\s*(?:and|with)\s+|\s*[&+,]\s*|\s+(?:and|with|on)\s+/iu,
+  /\s*,\s*(?:and|with)\s+|\s*[&+,]\s*|\s+(?:and|with|on)\s+|-(?:and|with|on)-/iu,
 ];
 const ANY_SEPARATOR = SEPARATORS.map(({ source }) => source).join("|");
 
@@ -375,7 +376,8 @@ function splitName(
 
 /**
  * The colors a name states, and the print, see-through or multicolor word
- * around them. A name with an entry of its own is that color, never a print.
+ * around them. A name with an entry of its own is that color, never a print,
+ * and "Snake River Blue" is a print only if "River Blue" is a known color.
  */
 function readName(
   book: ColorBook,
@@ -386,12 +388,13 @@ function readName(
     color && !wholeNameShade(book, brandId, color)
       ? readDrawingWords(color)
       : null;
-  return {
-    words,
-    parts: words
-      ? words.colors.flatMap((name) => splitName(book, brandId, name))
-      : splitName(book, brandId, color),
-  };
+  if (words) {
+    const parts = splitName(book, brandId, words.rest);
+    const mayBeMakerName = words.after && !statesNoColor(words.after);
+    if (!mayBeMakerName || parts.every(({ shade }) => shade))
+      return { words, parts };
+  }
+  return { words: null, parts: splitName(book, brandId, color) };
 }
 
 type Resolved = Omit<ProductColorFact, "name">;
@@ -428,7 +431,7 @@ export function resolveNamedColor(
   const shades = parts.map(({ shade }) => shade);
   const fact = shadesFact(shades);
   const drawing = words
-    ? drawingFor(words, shades)
+    ? drawingFor(words.kind, shades)
     : fact.pattern === "many"
       ? segmentsDrawing(shades.flatMap((shade) => shade?.hex ?? []))
       : null;
@@ -459,15 +462,26 @@ export const wholeNameFamily = (
 ): ProductColorFamily | null =>
   wholeNameShade(book, brandId, name)?.family ?? null;
 
-/** Something is left to describe once every finish and part word is gone. */
+/**
+ * Something is left to describe once every finish and part word is gone.
+ * "Multicolor" and "Stripes" are drawn, never one shade.
+ */
 const canAskAbout = (name: string) => {
   const rest = withoutFinish(name);
-  return /\p{L}/u.test(colorNameKey(rest)) && !statesNoColor(rest);
+  return (
+    /\p{L}/u.test(colorNameKey(rest)) &&
+    !statesNoColor(rest) &&
+    !isOnlyDrawingWords(plainColorName(name))
+  );
 };
 
-/** "Salt & Pepper" is one color; "Fog / Ember" is always two. */
+/**
+ * "Salt & Pepper" is one color; "Fog / Ember" is always two. A finish may sit
+ * around the whole name; one inside it, as in "Fog & Matte Ember", splits it.
+ */
 const maySayOneColor = (text: string) => {
   const pieces = splitText(text);
+  const last = pieces.length - 1;
   return (
     pieces.length > 1 &&
     !/[/+,]|\b(?:with|on)\b/iu.test(text) &&
@@ -476,8 +490,10 @@ const maySayOneColor = (text: string) => {
         canAskAbout(piece) &&
         // "(Fog) and (Ember)" lists two notes.
         !/^[([]/u.test(piece) &&
-        (index === pieces.length - 1 ||
-          plainColorName(piece) === withoutFinish(piece)),
+        (index === 0 || piece.startsWith(withoutFinish(piece))) &&
+        (index === last ||
+          (piece.endsWith(withoutFinish(piece)) &&
+            plainColorName(piece) === withoutFinish(piece))),
     )
   );
 };
@@ -563,15 +579,16 @@ export function resolveProductColor(
   const noColor = product.noColor && !product.colorFamily;
   // No main color is no color, whatever second one was left behind.
   if (noColor && !product.colorSwatchHex) return { name, ...shadesFact([]) };
+  const named = noColor
+    ? []
+    : readName(book, product.brandId, product.color).parts;
+  // "No second color" says nothing about a "Leopard" that names no color.
   const ownsColor =
     product.colorFamily ||
     product.secondaryColorFamily ||
     product.colorSwatchHex ||
-    product.noSecondColor;
+    (product.noSecondColor && named.length > 0);
   if (!ownsColor) return { name, ...resolveNamedColor(book, product) };
-  const named = noColor
-    ? []
-    : readName(book, product.brandId, product.color).parts;
   return {
     name,
     ...shadesFact(

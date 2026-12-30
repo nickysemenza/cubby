@@ -7,7 +7,6 @@ import {
   readDrawingWords,
   segmentsDrawing,
   type DrawingShade,
-  type DrawingWords,
 } from "./swatch-drawing";
 
 const BLACK = standardProductSwatch("Black");
@@ -23,81 +22,70 @@ const TAN = "#D2A565";
 const BROWN = "#5B3A22";
 
 describe("readDrawingWords", () => {
-  it.each<[string, DrawingWords | null]>([
-    // clear
-    ["Clear", { kind: "clear", colors: [] }],
-    ["Clear matte", { kind: "clear", colors: [] }],
-    ["Satin Translucent", { kind: "clear", colors: [] }],
-    ["Glossy Transparent", { kind: "clear", colors: [] }],
-    ["Crystal Clear", { kind: "clear", colors: [] }],
-    ["Crystal-Clear Semi-Gloss", { kind: "clear", colors: [] }],
-    ["Clear (11100)", { kind: "clear", colors: [] }],
-    ["Clear / Translucent", { kind: "clear", colors: [] }],
-
-    // rainbow
-    ["Multicolor", { kind: "rainbow", colors: [] }],
-    ["Multi", { kind: "rainbow", colors: [] }],
-    ["Multi-colored assorted", { kind: "rainbow", colors: [] }],
-    ["Multi-Coloured", { kind: "rainbow", colors: [] }],
-    ["Assorted", { kind: "rainbow", colors: [] }],
-    ["Assorted Colors", { kind: "rainbow", colors: [] }],
-    ["Assorted Colours", { kind: "rainbow", colors: [] }],
-    ["RGB", { kind: "rainbow", colors: [] }],
-    ["RGBW", { kind: "rainbow", colors: [] }],
-    ["Tricolor", { kind: "rainbow", colors: [] }],
-    ["Tri-Color", { kind: "rainbow", colors: [] }],
-    ["Color Varies", { kind: "rainbow", colors: [] }],
-    ["Colors Vary", { kind: "rainbow", colors: [] }],
-    ["Combo Colors", { kind: "rainbow", colors: [] }],
-    ["Color Combo", { kind: "rainbow", colors: [] }],
-    ["Matte Rainbow", { kind: "rainbow", colors: [] }],
-
-    // stripe
-    ["Mint stripe", { kind: "stripe", colors: ["Mint"] }],
-    ["Navy stripes", { kind: "stripe", colors: ["Navy"] }],
-    ["Striped Red", { kind: "stripe", colors: ["Red"] }],
-    ["Navy / White stripe", { kind: "stripe", colors: ["Navy", "White"] }],
-    ["Blue-Grey Pinstripe", { kind: "stripe", colors: ["Blue-Grey"] }],
-    ["Pin-Stripe Gray", { kind: "stripe", colors: ["Gray"] }],
-    ["Red-stripe", { kind: "stripe", colors: ["Red"] }],
-    ["Off-White Stripe Print", { kind: "stripe", colors: ["Off-White"] }],
-
-    // plaid
-    ["Red grid", { kind: "plaid", colors: ["Red"] }],
-    ["Black plaid", { kind: "plaid", colors: ["Black"] }],
-    ["Blue gingham", { kind: "plaid", colors: ["Blue"] }],
-    ["Red gingham check", { kind: "plaid", colors: ["Red"] }],
-    ["Checkered", { kind: "plaid", colors: [] }],
-    [
-      "Black and White Checkered",
-      { kind: "plaid", colors: ["Black", "White"] },
-    ],
-    ["Checked Navy", { kind: "plaid", colors: ["Navy"] }],
-    ["Red Check", { kind: "plaid", colors: ["Red"] }],
-    ["Grey / White Checks", { kind: "plaid", colors: ["Grey", "White"] }],
-    ["Red Check Print", { kind: "plaid", colors: ["Red"] }],
-    ["Red Check with White", { kind: "plaid", colors: ["Red", "White"] }],
-
-    // dots
-    ["Pink with white dots", { kind: "dots", colors: ["Pink", "white"] }],
-    ["Pink w/ white dots", { kind: "dots", colors: ["Pink", "white"] }],
-    ["White dots on Navy", { kind: "dots", colors: ["White", "Navy"] }],
-    ["Red Polka-Dot", { kind: "dots", colors: ["Red"] }],
-    ["Black & White Polka Dots", { kind: "dots", colors: ["Black", "White"] }],
-    ["Dotted Blue", { kind: "dots", colors: ["Blue"] }],
-    ["Polka Dot Print", { kind: "dots", colors: [] }],
-
-    // leopard & snake
-    ["Leopard", { kind: "leopard", colors: [] }],
-    ["Leopard Print", { kind: "leopard", colors: [] }],
-    ["Matte Leopard", { kind: "leopard", colors: [] }],
-    ["Pink Leopard", { kind: "leopard", colors: ["Pink"] }],
-    ["Snake", { kind: "snake", colors: [] }],
-    ["Snake print", { kind: "snake", colors: [] }],
-    ["Snakeskin", { kind: "snake", colors: [] }],
-    ["Snake-Skin Green", { kind: "snake", colors: ["Green"] }],
-    ["Python", { kind: "snake", colors: [] }],
-    ["Gray Python Print", { kind: "snake", colors: ["Gray"] }],
+  it.each<[name: string, kind: string | null, rest?: string]>([
+    ["Clear", "clear", ""],
+    ["Clear matte", "clear", ""],
+    ["Satin Translucent", "clear", ""],
+    ["Glossy Transparent", "clear", ""],
+    ["Crystal Clear", "clear", ""],
+    ["Crystal-Clear Semi-Gloss", "clear", ""],
+    ["Clear (11100)", "clear", ""],
+    ["Clear / Translucent", "clear", ""],
+    ["Multicolor", "rainbow", ""],
+    ["Multi", "rainbow", ""],
+    ["Multi-colored assorted", "rainbow", ""],
+    ["Multi-Coloured", "rainbow", ""],
+    ["Assorted", "rainbow", ""],
+    ["Assorted Colors", "rainbow", ""],
+    ["Assorted Colours", "rainbow", ""],
+    ["RGB", "rainbow", ""],
+    ["RGBW", "rainbow", ""],
+    ["Tricolor", "rainbow", ""],
+    ["Tri-Color", "rainbow", ""],
+    ["Color Varies", "rainbow", ""],
+    ["Colors Vary", "rainbow", ""],
+    ["Combo Colors", "rainbow", ""],
+    ["Color Combo", "rainbow", ""],
+    ["Matte Rainbow", "rainbow", ""],
+    ["Mint stripe", "stripe", "Mint"],
+    ["Navy stripes", "stripe", "Navy"],
+    ["Striped Red", "stripe", "Red"],
+    ["Navy / White stripe", "stripe", "Navy / White"],
+    ["Blue-Grey Pinstripe", "stripe", "Blue-Grey"],
+    ["Pin-Stripe Gray", "stripe", "Gray"],
+    ["Red-stripe", "stripe", "Red"],
+    ["Off-White Stripe Print", "stripe", "Off-White"],
+    ["Red grid", "plaid", "Red"],
+    ["Black plaid", "plaid", "Black"],
+    ["Blue gingham", "plaid", "Blue"],
+    ["Red gingham check", "plaid", "Red"],
+    ["Checkered", "plaid", ""],
+    ["Black and White Checkered", "plaid", "Black and White"],
+    ["Checked Navy", "plaid", "Navy"],
+    ["Red Check", "plaid", "Red"],
+    ["Grey / White Checks", "plaid", "Grey / White"],
+    ["Red Check Print", "plaid", "Red"],
+    ["Red Check with White", "plaid", "Red with White"],
+    ["Pink with white dots", "dots", "Pink with white"],
+    ["Pink w/ white dots", "dots", "Pink w/ white"],
+    ["White dots on Navy", "dots", "White on Navy"],
+    ["Red Polka-Dot", "dots", "Red"],
+    ["Black & White Polka Dots", "dots", "Black & White"],
+    ["Dotted Blue", "dots", "Blue"],
+    ["Polka Dot Print", "dots", ""],
+    ["Leopard", "leopard", ""],
+    ["Leopard Print", "leopard", ""],
+    ["Matte Leopard", "leopard", "Matte"],
+    ["Pink Leopard", "leopard", "Pink"],
+    ["Snake", "snake", ""],
+    ["Snake print", "snake", ""],
+    ["Snakeskin", "snake", ""],
+    ["Snake-Skin Green", "snake", "Green"],
+    ["Python", "snake", ""],
+    ["Gray Python Print", "snake", "Gray"],
+    ["Striped (Playa/White)", "stripe", "(Playa/White)"],
+    ["Playa (Stripe)", "stripe", "Playa"],
+    ["Fog & Striped & Ember", "stripe", "Fog & Ember"],
 
     // near-misses & ordinary names
     ["Check Red", null],
@@ -120,15 +108,23 @@ describe("readDrawingWords", () => {
     ["Black / White / Navy", null],
     ["", null],
     [" / & ", null],
-  ])("%s", (name, want) => {
-    expect(readDrawingWords(name)).toEqual(want);
+    // a see-through word beside a print stays, so it stays unknown
+    ["Clear stripe", "stripe", "Clear"],
+  ])("%s", (name, kind, rest) => {
+    const words = readDrawingWords(name);
+    expect(words?.kind ?? null).toBe(kind);
+    expect(words?.rest).toBe(rest);
   });
 
-  it("keeps a see-through word beside a print so it stays unknown", () => {
-    expect(readDrawingWords("Clear stripe")).toEqual({
-      kind: "stripe",
-      colors: ["Clear"],
-    });
+  it.each([
+    ["Snake River Blue", "River Blue"],
+    ["Grid Gray / White", "Gray"],
+    ["Leopard Print Pink", ""],
+    ["Striped Red", ""],
+    ["White dots on Navy", ""],
+    ["Stripe (Playa)", ""],
+  ])("%s runs into %j", (name, after) => {
+    expect(readDrawingWords(name)?.after).toBe(after);
   });
 });
 
@@ -136,50 +132,34 @@ describe("drawingFor", () => {
   it.each<
     [
       string,
-      DrawingWords,
-      (DrawingShade | null | undefined)[],
+      Parameters<typeof drawingFor>[0],
+      (DrawingShade | undefined)[],
       ProductColorDrawing | null,
     ]
   >([
-    [
-      "clear has empty hexes",
-      { kind: "clear", colors: [] },
-      [],
-      { kind: "clear", hexes: [] },
-    ],
-    [
-      "rainbow has empty hexes",
-      { kind: "rainbow", colors: [] },
-      [],
-      { kind: "rainbow", hexes: [] },
-    ],
+    ["clear has empty hexes", "clear", [], { kind: "clear", hexes: [] }],
+    ["rainbow has empty hexes", "rainbow", [], { kind: "rainbow", hexes: [] }],
     [
       "one-color print pairs with white",
-      { kind: "stripe", colors: ["Mint"] },
+      "stripe",
       [{ family: "Green", hex: "#9ED9B0" }],
       { kind: "stripe", hexes: ["#9ED9B0", WHITE] },
     ],
     [
       "white print pairs with dark neutral",
-      { kind: "plaid", colors: ["White"] },
+      "plaid",
       [{ family: "White", hex: WHITE }],
       { kind: "plaid", hexes: [WHITE, BLACK] },
     ],
     [
       "cream print pairs with dark neutral",
-      { kind: "dots", colors: ["Cream"] },
+      "dots",
       [{ family: "Cream", hex: CREAM }],
       { kind: "dots", hexes: [CREAM, BLACK] },
     ],
     [
-      "plain hex string detects white/cream via measured family",
-      { kind: "stripe", colors: ["Ivory"] },
-      [CREAM],
-      { kind: "stripe", hexes: [CREAM, BLACK] },
-    ],
-    [
       "two-color print keeps named shades in order",
-      { kind: "dots", colors: ["Pink", "white"] },
+      "dots",
       [
         { family: "Pink", hex: PINK },
         { family: "White", hex: WHITE },
@@ -188,7 +168,7 @@ describe("drawingFor", () => {
     ],
     [
       "duplicate shades in a print fall back to default contrast",
-      { kind: "dots", colors: ["White", "Matte White"] },
+      "dots",
       [
         { family: "White", hex: WHITE },
         { family: "White", hex: WHITE.toLowerCase() },
@@ -197,25 +177,25 @@ describe("drawingFor", () => {
     ],
     [
       "leopard defaults to tan and brown",
-      { kind: "leopard", colors: [] },
+      "leopard",
       [],
       { kind: "leopard", hexes: [TAN, BROWN] },
     ],
     [
       "snake defaults to tan and brown",
-      { kind: "snake", colors: [] },
+      "snake",
       [],
       { kind: "snake", hexes: [TAN, BROWN] },
     ],
     [
       "colored leopard uses the named shade plus contrast",
-      { kind: "leopard", colors: ["Pink"] },
+      "leopard",
       [{ family: "Pink", hex: PINK }],
       { kind: "leopard", hexes: [PINK, WHITE] },
     ],
     [
       "two-color snake uses both named shades",
-      { kind: "snake", colors: ["Green", "Black"] },
+      "snake",
       [
         { family: "Green", hex: GREEN },
         { family: "Black", hex: BLACK },
@@ -224,30 +204,19 @@ describe("drawingFor", () => {
     ],
     [
       "colorless plaid uses monochrome default",
-      { kind: "plaid", colors: [] },
+      "plaid",
       [],
       { kind: "plaid", hexes: [BLACK, WHITE] },
     ],
-    [
-      "missing shade makes print unknown",
-      { kind: "stripe", colors: ["Playa"] },
-      [undefined],
-      null,
-    ],
+    ["missing shade makes print unknown", "stripe", [undefined], null],
     [
       "partially unknown print stays unknown",
-      { kind: "dots", colors: ["Pink", "Playa"] },
+      "dots",
       [{ family: "Pink", hex: PINK }, undefined],
       null,
     ],
-    [
-      "fewer shades than named colors stays unknown",
-      { kind: "plaid", colors: ["Red", "White"] },
-      [{ family: "Red", hex: RED }],
-      null,
-    ],
-  ])("%s", (_what, words, shades, want) => {
-    expect(drawingFor(words, shades)).toEqual(want);
+  ])("%s", (_what, kind, shades, want) => {
+    expect(drawingFor(kind, shades)).toEqual(want);
   });
 });
 
