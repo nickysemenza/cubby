@@ -912,6 +912,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Booking",
           listOrder: 7,
           format: "currency",
+          summary: "none",
           mobile: { slot: "trailing", priority: 1 },
           width: "sm",
           preview: true,

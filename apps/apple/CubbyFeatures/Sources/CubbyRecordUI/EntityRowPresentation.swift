@@ -432,35 +432,38 @@ package struct EntityRowPresentation: Sendable, Hashable {
         return .plain
     }
 
-    /// The rail totals a group header shows: the server's per-section sum for each column
-    /// declared `total: "sum"`, worded with the field's own list format.
+    /// The rail totals a group header shows: the server's per-section sum or average for each
+    /// column declared `total: "sum"` or `"avg"`, worded with the field's own list format.
     package static func railTotals(descriptor: EntityDescriptor, sums: [String: Double]) -> [RecordRailCell] {
         (descriptor.presentation.listRail ?? []).prefix(2).compactMap { column in
             guard let field = descriptor.field(column.field) else { return nil }
-            let total =
-                column.total == "sum"
+            let formatted =
+                (column.total == "sum" || column.total == "avg")
                 ? sums[field.key].flatMap { EntityFieldValue.text(.number($0), field: field, aligned: true) }
                 : nil
+            let total = formatted.map { column.total == "avg" ? "avg \($0)" : $0 }
             return RecordRailCell(
                 id: field.key, label: field.columnHeader, value: total, sub: nil)
         }
     }
 
-    /// The whole list's rail totals: for each column declared `total: "sum"`, the server's worded
-    /// list total over that one field (`meta.totalLabels`). Other declared totals stay out of the
-    /// rail, so no figure prints unlabeled or twice.
+    /// The whole list's rail totals: for each column declared `total: "sum"` or `"avg"`, the
+    /// server's worded list total over that one field (`meta.totalLabels`). Other declared totals
+    /// stay out of the rail, so no figure prints unlabeled or twice.
     package static func railTotals(descriptor: EntityDescriptor, labels: [String: String]?)
         -> [RecordRailCell]
     {
         (descriptor.presentation.listRail ?? []).prefix(2).compactMap { column in
             guard let field = descriptor.field(column.field) else { return nil }
-            let total =
-                column.total == "sum"
+            let raw =
+                (column.total == "sum" || column.total == "avg")
                 ? descriptor.presentation.listTotals.first { $0.keys == [field.key] }
                     .flatMap { labels?[$0.id] } : nil
+            let trimmed = raw.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+            let total = trimmed.map { column.total == "avg" ? "avg \($0)" : $0 }
             return RecordRailCell(
                 id: field.key, label: field.columnHeader,
-                value: total.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 },
+                value: total,
                 sub: nil)
         }
     }

@@ -3,7 +3,10 @@ import { memo, type ReactNode, useMemo, useRef } from "react";
 
 import { formatCount } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
-import { tableMoneyTotals } from "~/ui/data-ink/table/bulk/table-money";
+import {
+  columnMoneySummary,
+  tableMoneyTotals,
+} from "~/ui/data-ink/table/bulk/table-money";
 import type { CubbyTable as ITable } from "~/ui/data-ink/table/table-features";
 import { mobileColumnLabel } from "~/ui/data-ink/table/table-meta";
 
@@ -70,6 +73,8 @@ function TableFooterBarImpl<TItem extends RowData>({
     if (!visibleColumns || !filteredRows) return [];
     return visibleColumns.flatMap((column) => {
       if (column.columnDef.meta?.valueKind !== "money") return [];
+      const kind = columnMoneySummary(column);
+      if (kind === "none") return [];
       const server = sums?.[column.id];
       if (server !== undefined)
         return [
@@ -77,6 +82,7 @@ function TableFooterBarImpl<TItem extends RowData>({
             columnId: column.id,
             label: mobileColumnLabel(column),
             value: server,
+            kind,
             partial: false,
           },
         ];
@@ -119,6 +125,7 @@ function TableFooterBarImpl<TItem extends RowData>({
         ) : null}
         {money.map((total) => (
           <span key={total.columnId} className="inline-flex items-center gap-1">
+            {total.kind === "avg" ? <span>avg</span> : null}
             <strong className="font-mono font-semibold text-foreground-strong">
               <CurrencyValue
                 value={total.value}

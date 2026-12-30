@@ -1226,6 +1226,7 @@ export function createEntityDisplayColumns<TRecord extends object>(
       const fieldMeta = {
         entityColumnRole: "fact" as const,
         provenance: field.provenance ?? undefined,
+        moneySummary: field.display.summary,
         explanation: field.explanation
           ? { entity, field: field.key, label: field.label }
           : undefined,

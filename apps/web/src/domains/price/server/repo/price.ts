@@ -16,6 +16,7 @@ import {
 } from "~/entity/generated/entity-schema-bindings.price.gen";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { calendarDaySql } from "~/server/db/computed/calendar-day";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer, related } from "~/server/db/helpers/related";
@@ -30,11 +31,14 @@ import {
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-const pricedProduct = related(product, (p) => eq(p.id, outer(price.productId)));
-const priceTitleSql = sql<string>`COALESCE(
-  ${pricedProduct.value<string>((p) => p.name)},
-  ${outer(price.shortcode)}
-)`;
+const pricedVendor = related(vendor, (v) => eq(v.id, outer(price.vendorId)), {
+  includeDeleted: true,
+});
+const priceTitleSql = sql<string>`CASE
+  WHEN ${pricedVendor.value<string>((v) => v.name)} IS NOT NULL
+    THEN ${pricedVendor.value<string>((v) => v.name)} || ' · ' || ${calendarDaySql(outer(price.seenOn))}
+  ELSE ${calendarDaySql(outer(price.seenOn))}
+END`;
 
 /** "$2.50 / each": what one unit of the priced amount costs. */
 export const unitPriceText = (

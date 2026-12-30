@@ -55,6 +55,12 @@ interface UseTableConfigOptions<TData extends RowData> {
     forceVisible: readonly string[];
   };
   /**
+   * Columns transiently hidden because an active exact grouping already states
+   * their value in every section header. Re-appear immediately on ungroup and
+   * stay overridable by explicit user toggles without marking layout customized.
+   */
+  autoHiddenColumns?: readonly string[];
+  /**
    * Stable id for the desktop scroll pane (see `table-meta.ts`). Omit for a
    * table with no scroll-restoration need.
    */
@@ -119,6 +125,7 @@ export function useTableConfig<TData extends RowData>({
   columnVisibility: controlledVisibility,
   onColumnVisibilityChange: controlledOnVisibilityChange,
   adaptiveColumns,
+  autoHiddenColumns,
   scrollRestorationId,
   serverTotals,
   closedGroupUnselectedCount,
@@ -174,12 +181,29 @@ export function useTableConfig<TData extends RowData>({
   const [userCustomized, setUserCustomized] = useState(false);
   const [overrides, setOverrides] = useState<ColumnVisibilityState>({});
   const applyingLayout = useRef(false);
+  const autoHiddenKey = autoHiddenColumns?.length
+    ? autoHiddenColumns.join("\0")
+    : "";
+  const effectiveBaseVisibility = useMemo(() => {
+    if (!autoHiddenKey) return baseVisibility;
+    const ids = autoHiddenKey.split("\0");
+    let changed = false;
+    const next: ColumnVisibilityState = { ...baseVisibility };
+    for (const id of ids) {
+      if (overrides[id] === true) continue;
+      if (next[id] !== false) {
+        next[id] = false;
+        changed = true;
+      }
+    }
+    return changed ? next : baseVisibility;
+  }, [autoHiddenKey, baseVisibility, overrides]);
   const columnVisibility = useMemo(
     () =>
       adaptiveColumns && adaptiveEnabled
         ? adaptiveVisibility(
             measurement,
-            baseVisibility,
+            effectiveBaseVisibility,
             {
               ...Object.fromEntries(
                 adaptiveColumns.forceVisible.map((id) => [id, true]),
@@ -188,8 +212,14 @@ export function useTableConfig<TData extends RowData>({
             },
             adaptiveColumns.priority,
           )
-        : baseVisibility,
-    [adaptiveColumns, adaptiveEnabled, baseVisibility, measurement, overrides],
+        : effectiveBaseVisibility,
+    [
+      adaptiveColumns,
+      adaptiveEnabled,
+      effectiveBaseVisibility,
+      measurement,
+      overrides,
+    ],
   );
   const setColumnVisibility = useCallback<OnChangeFn<ColumnVisibilityState>>(
     (updater) => {

@@ -87,6 +87,9 @@ export const gapCause = z.object({
 /** Canonical `<entity>:<id>` key used by `Answer.recordKey`. */
 export const recordScopeKey = (entity: string, id: string) => `${entity}:${id}`;
 
+export const moneySummaryKind = z.enum(["sum", "avg", "none"]);
+export type MoneySummaryKind = z.infer<typeof moneySummaryKind>;
+
 /**
  * Whether a table scoped to one host record may total a field with this
  * provenance. A value derived from the row's own relations (e.g. a Product's
@@ -107,4 +110,24 @@ export function isAdditiveForRecord(
     provenance?.kind === "derived" &&
     provenance.sources.some((source) => source.relation !== null)
   );
+}
+
+/**
+ * How tables and relation headings summarize a money field across rows:
+ * explicit `display.summary` wins; otherwise relation-derived fields are `"none"`
+ * and own/scalar fields default to `"sum"`. Shared by web tables and the Swift
+ * manifest generator.
+ */
+export function moneySummaryForField(
+  provenance:
+    | {
+        readonly kind: string;
+        readonly sources: readonly { readonly relation: string | null }[];
+      }
+    | null
+    | undefined,
+  declared?: MoneySummaryKind | null,
+): MoneySummaryKind {
+  if (declared != null) return declared;
+  return isAdditiveForRecord(provenance) ? "sum" : "none";
 }

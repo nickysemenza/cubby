@@ -354,9 +354,14 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
                 ]),
                 format: z.enum(["currency", "currencyRange", "integer"]),
                 /**
-                 * Also sum the key per list group, over distinct records.
-                 * Needs a canonical additive SQL value (Expense-derived for
-                 * money).
+                 * How matching records combine: `"sum"` (default) adds values;
+                 * `"avg"` averages non-null values (e.g. asking prices).
+                 */
+                aggregate: z.enum(["sum", "avg"]).optional().default("sum"),
+                /**
+                 * Also compute the metric per list group, over distinct
+                 * records. Summed money needs a canonical additive SQL value
+                 * (Expense-derived); averaged money needs `display.summary: "avg"`.
                  */
                 group: flag(false),
                 /** Cached contributors required before this total is complete. */
@@ -367,6 +372,11 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
                   (total.format === "currencyRange") ===
                   (total.keys.length === 2),
                 "currencyRange requires two sum keys; other totals require one",
+              )
+              .refine(
+                (total) =>
+                  total.aggregate !== "avg" || total.format !== "currencyRange",
+                "avg aggregate cannot be combined with currencyRange",
               ),
           )
           .optional()
@@ -380,6 +390,11 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
          * subtitle fields under it.
          */
         titleSubtitle: flag(false),
+        /**
+         * The grouping a fresh list opens with when the URL names none. An
+         * empty URL `groupBy` still wins as explicit None.
+         */
+        defaultGroupBy: listGroupByDimensionsSchema.optional().default([]),
         /**
          * The filter a fresh list opens with, as column filters (`id` names a
          * declared filter, the value what its control would hold). Applies
@@ -555,15 +570,15 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
         /**
          * Up to two aligned trailing columns on native rows (number, money,
          * amount or date fields), each with an optional secondary `sub` value.
-         * `total: "sum"` adds the field to grouped metrics so group headers and
-         * selections show server totals.
+         * `total: "sum" | "avg"` adds the field to grouped metrics so group
+         * headers and selections show server totals or averages.
          */
         rail: z
           .array(
             z.strictObject({
               field: fieldKey,
               sub: fieldKey.optional(),
-              total: z.literal("sum").optional(),
+              total: z.enum(["sum", "avg"]).optional(),
             }),
           )
           .max(2)
@@ -634,6 +649,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
           evidenceMetrics,
           shelfSubtitleOverride,
           titleSubtitle,
+          defaultGroupBy,
           initialFilter,
           savedViews,
           primarySearch,
@@ -656,6 +672,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
               ? null
               : { subtitle: shelfSubtitleOverride },
           titleSubtitle,
+          defaultGroupBy,
           initialFilter,
           primarySearch,
           scope,

@@ -65,7 +65,20 @@ const { definition, readSchemas } = defineEntityModel({
       },
     ],
     detail: {},
-    list: { rail: [{ field: "price" }] },
+    list: {
+      defaultGroupBy: [{ key: "productId" }],
+      rail: [{ field: "price", total: "avg" }],
+      totals: [
+        {
+          id: "price",
+          label: "Avg price",
+          keys: ["price"],
+          format: "currency",
+          aggregate: "avg",
+          group: true,
+        },
+      ],
+    },
   },
   model: {
     fields: [
@@ -75,7 +88,11 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         reference: { entity: "product" },
         control: entitySelect(),
-        display: { list: false, labelPath: "productName" },
+        display: {
+          columnGroup: "Price",
+          width: "md",
+          labelPath: "productName",
+        },
         validation: requiredVal(productShortcode),
       },
       {
@@ -122,6 +139,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Price",
           format: "currency",
+          summary: "avg",
           mobile: { slot: "trailing", priority: 0 },
         },
         validation: requiredVal(
@@ -191,11 +209,14 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "displayName",
         kind: "text",
-        label: "Product",
-        provenance: { kind: "derived", sources: [{ label: "Product" }] },
+        label: "Price",
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Seller" }, { label: "Seen" }],
+        },
         explanation: {
           ruleId: "price.displayName",
-          description: "The priced Product's name.",
+          description: "The seller and date this price was seen.",
         },
         display: { detail: false },
         validation: readOnly(z.string().min(1)),

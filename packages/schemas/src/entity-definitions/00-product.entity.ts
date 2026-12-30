@@ -1644,6 +1644,7 @@ Rules:
           display: {
             columnGroup: "Purchasing",
             format: "currency",
+            summary: "avg",
             readPath: "cost.amount",
             renderer: { detail: "product-cost" },
             width: "sm",

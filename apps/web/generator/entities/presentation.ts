@@ -343,6 +343,7 @@ export const compiledFieldDisplay = (
     itemsPath,
     columnGroup,
     columnBar,
+    summary,
     ...declared
   }: EntityFieldModelMetadata["fields"][number]["display"],
   resolved: Pick<
@@ -358,6 +359,7 @@ export const compiledFieldDisplay = (
   itemsPath: itemsPath ?? undefined,
   columnGroup: columnGroup ?? undefined,
   columnBar: columnBar || undefined,
+  summary: summary ?? undefined,
   ...resolved,
 });
 
@@ -1241,6 +1243,7 @@ export const compilePresentation = (
       metrics: list.metrics,
       shelf: { subtitle: shelfSubtitle },
       titleSubtitle: list.titleSubtitle,
+      defaultGroupBy: list.defaultGroupBy,
       initialFilter: list.initialFilter,
       savedViews: list.savedViews,
       primarySearch: list.primarySearch,
