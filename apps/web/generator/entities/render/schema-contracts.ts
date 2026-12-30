@@ -51,9 +51,13 @@ const ordinaryGalleryWrite = (
 type OrdinaryWriteField = {
   key: string;
   reference: string | null;
+  /** Stored values the referenced record must hold. */
+  where?: readonly unknown[];
+  /** The companion column recording whether the value is inherited. */
+  inherit?: { mode: string; explicitIfSet: boolean; empty?: true };
   /** The date columns a range field stores. */
   range?: { start: string; end: string };
-  /** A link set, resolved to ids and written by the entity's `relations`. */
+  /** Saved by the entity's `relations`: a link set resolved to ids, or a value. */
   links?: true;
 };
 
@@ -85,10 +89,27 @@ const storesAsSent = (
   ].includes(storage.kind);
 
 /**
- * How the ordinary writer stores one field, or null when it needs a domain
- * writer: inherited values and policies touching companion fields do. A scalar
- * whose reset only clears itself still writes one column.
+ * A policy the ordinary writer applies: a scalar whose reset only clears
+ * itself, or a value inherited until set. Policies touching other companion
+ * fields require their domain writer.
  */
+const ordinaryResolution = ({
+  key,
+  resolution,
+}: CompiledFieldModel["fields"][number]) => {
+  if (resolution === null) return true;
+  const { inherit, chain, confirm, none, reset } = resolution;
+  if (chain !== undefined || confirm !== null) return false;
+  if (inherit)
+    return !inherit.mode || none?.[inherit.mode.field] === "explicit";
+  return (
+    none === null &&
+    Object.keys(reset ?? {}).length === 1 &&
+    Object.hasOwn(reset ?? {}, key)
+  );
+};
+
+/** How the ordinary writer stores one field, or null when it needs a domain writer. */
 const ordinaryWriteField = (
   { fields, storage: stored }: CompiledFieldModel,
   key: string,
@@ -102,28 +123,43 @@ const ordinaryWriteField = (
       reference: null,
       range: { start: field.dateRange.start, end: field.dateRange.end },
     };
-  // A set of links has no column: the writer resolves it for `relations`.
-  if (!storage)
-    return field.reference?.multiple
-      ? { key, reference: field.reference.entity, links: true }
+  // A set of links has no column: the writer resolves it for `relations`,
+  // which also saves text kept in an external id row.
+  if (!storage) {
+    if (field.reference?.multiple)
+      return { key, reference: field.reference.entity, links: true };
+    return field.kind === "text" && field.provenance?.kind === "relation"
+      ? { key, reference: null, links: true }
       : null;
+  }
   if (
     (field.collection && field.kind !== "text-array") ||
     field.reference?.multiple ||
     (field.reference !== null && storage.reference === null) ||
-    (field.resolution !== null &&
-      (field.resolution.inherit !== undefined ||
-        field.resolution.chain !== undefined ||
-        field.resolution.confirm !== null ||
-        field.resolution.none !== null ||
-        Object.keys(field.resolution.reset ?? {}).length !== 1 ||
-        !Object.hasOwn(field.resolution.reset ?? {}, field.key))) ||
+    !ordinaryResolution(field) ||
     !storesAsSent(storage, field) ||
     (storage.reference !== null &&
       field.reference?.entity !== storage.reference)
   )
     return null;
-  return { key, reference: storage.reference };
+  const where = field.reference?.filters?.filter(({ values }) => values);
+  const mode = field.resolution?.inherit?.mode;
+  return {
+    key,
+    reference: storage.reference,
+    ...(where?.length ? { where } : {}),
+    ...(mode
+      ? {
+          inherit: {
+            mode: mode.field,
+            explicitIfSet: mode.explicitIfSet === true,
+            ...(storage.specialized === "text-array"
+              ? { empty: true as const }
+              : {}),
+          },
+        }
+      : {}),
+  };
 };
 
 /** Every field an operation writes, or null when one needs a domain writer. */
@@ -136,8 +172,15 @@ const ordinaryWriteFields = (
   // A gallery's image edits are not columns: the ordinary writer hands them
   // to the shared gallery sync after its own write.
   const gallery = declaredGalleryEntities.has(entity.key);
+  // An inherited field writes its mode companion, so the companion is not
+  // written on its own.
+  const modes = new Set(
+    fieldModel.fields.flatMap(
+      ({ resolution }) => resolution?.inherit?.mode?.field ?? [],
+    ),
+  );
   const keys = fieldModel[operation].filter(
-    (key) => !(gallery && GALLERY_WRITE_KEYS.has(key)),
+    (key) => !(gallery && GALLERY_WRITE_KEYS.has(key)) && !modes.has(key),
   );
   if (!contract[operation] || keys.length === 0) return null;
   const fields = keys.map((key) => ordinaryWriteField(fieldModel, key));
@@ -155,6 +198,7 @@ const ordinaryWriteFields = (
         !storage.nullable &&
         storage.default === "none" &&
         storage.key !== "shortcode" &&
+        !modes.has(storage.key) &&
         !alwaysSent(storage.key),
     )
   )

@@ -855,6 +855,16 @@ export const renderEntityMetadataArtifacts = (
           target: entityMapType((entity) => unionType(entity.fieldModel.audit)),
         },
         {
+          name: "GeneratedDateRangeFieldMap",
+          target: entityMapType((entity) =>
+            unionType(
+              entity.fieldModel.fields.flatMap(({ key, dateRange }) =>
+                dateRange ? [key] : [],
+              ),
+            ),
+          ),
+        },
+        {
           name: "GeneratedSortableEntity",
           target: `TypeMap<${unionType(sortableEntities)}>`,
         },

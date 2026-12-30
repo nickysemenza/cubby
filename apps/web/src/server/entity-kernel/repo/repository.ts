@@ -7,8 +7,13 @@ export {
 } from "./mutation-writer";
 
 import type { ActorContext } from "@cubby/schemas/context";
+import { dateRangeFromDates } from "@cubby/schemas/date-range";
 import { entitySchema } from "@cubby/schemas/entity";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import {
+  type DateRangeField,
+  entityFieldModels,
+} from "@cubby/schemas/entity-fields";
+import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 /**
  * One repository shape for every kernel entity.
  *
@@ -98,6 +103,7 @@ import {
 } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import type { ListReader } from "~/server/generic/list/repo/field-compiler";
+import type { HierarchyEntity } from "~/server/generic/list/repo/hierarchy";
 import type { EntityListScaffold } from "~/server/generic/list/repo/list";
 import { type RemovableEntity } from "~/server/generic/removal/repo/core";
 import { executeDeleteWithEffects } from "~/server/generic/removal/repo/delete-effects";
@@ -114,6 +120,7 @@ import {
   type MutationReceipt,
 } from "./mutation-writer";
 import { isGalleryStoredWrite, type UnsavedLinks } from "./stored-writes";
+import { assertTreeMove, keptOnDetach, type TreePolicy } from "./tree-writes";
 
 /* -------------------------------------------------------------------------- */
 /* Reads                                                                       */
@@ -149,15 +156,36 @@ const createEntityRowFetcher =
 /** The scaffold reads a record reader runs: by public code and by id. */
 type RecordScaffold = Pick<EntityListScaffold, "get" | "getByIds">;
 
-/** An entity's own rules, run inside its ordinary writers' transaction. */
+/**
+ * An entity's own rules, run inside its ordinary writers' transaction. They
+ * are methods so that a rule may name its own row type.
+ */
 export type WriteRules<Row extends object = object> = {
-  /** Refuse a stored state, after the row is written. A method, so a rule may name its own row type. */
+  /** Values the write implies beyond the ones sent; `before` is null on create. */
+  stamp?(values: Partial<Row>, before: Row | null): Partial<Row>;
+  /** Refuse a stored state, after the row is written; `before` as above. */
   check?(
     tx: DrizzleTransaction,
     id: string,
     values: Partial<Row>,
+    before: Row | null,
   ): Promise<void>;
 };
+
+/** Effects another feature runs before an update, under the row's lock. */
+export type UpdateHooks<Id> = {
+  beforeUpdate?: (tx: DrizzleTransaction, id: Id) => Promise<void>;
+};
+
+const stamped = <V extends object>(
+  rules: WriteRules | undefined,
+  values: V,
+  before: object | null,
+): V => ({
+  ...values,
+  // SAFETY: a rule stamps this entity's own columns.
+  ...rules?.stamp?.({ ...values }, before && { ...before }),
+});
 
 /**
  * Link sets an entity's writes replace, keyed by field and audited like its
@@ -173,9 +201,7 @@ type WriteRelations<E extends ShortcodeEntity, TRelKey extends string> = {
   write(tx: DrizzleTransaction, id: EntityId<E>, data: object): Promise<void>;
 };
 
-type RelationSnapshot<TKey extends string> = Partial<
-  Record<TKey, readonly unknown[]>
->;
+type RelationSnapshot<TKey extends string> = Partial<Record<TKey, unknown>>;
 
 /** Fails to compile when a write carries a link set nothing saves. */
 type SavesLinks<Values, TRelKey extends string> = [
@@ -195,6 +221,8 @@ type EntityReaderConfig<
   entity: E;
   /** What the declaration cannot say about this entity's writes. */
   rules?: WriteRules;
+  /** The shape `model.hierarchy` allows; checked when a write sets the parent. */
+  tree?: TreePolicy;
   relations?: WriteRelations<E, TRelKey>;
   /** Refuse a photo code that names no live image; the default ignores it. */
   unknownImages?: "refuse";
@@ -314,9 +342,17 @@ export function createEntityReader<
           // which the kernel applies; the insert leaves them DEFAULT.
           const fields = holdFieldsValues(
             config.entity,
-            await values(tx, data),
+            stamped(config.rules, await values(tx, data), null),
             "create",
           );
+          if (config.tree)
+            await assertTreeMove(
+              tx,
+              hierarchyEntity(config.entity),
+              config.tree,
+              null,
+              { ...fields.values },
+            );
           const inserted = fields.values;
           const row = await insertWithShortcode(tx, config.entity, inserted);
           const identity = z
@@ -332,7 +368,7 @@ export function createEntityReader<
           }
           await fields.settle(tx, actor, { ...row, id: entityId });
           await config.relations?.write(tx, entityId, inserted);
-          await config.rules?.check?.(tx, entityId, inserted);
+          await config.rules?.check?.(tx, entityId, inserted, null);
           const detachedImageKeys = await ordinaryGallerySync(
             config,
             values,
@@ -418,6 +454,35 @@ const withDetachedImages = <Full>(
     ? { ...full, detachedImageKeys }
     : full;
 
+/** Only an entity that declares `model.hierarchy` takes a tree policy. */
+function hierarchyEntity(entity: ShortcodeEntity): HierarchyEntity {
+  if (generatedEntityListFields[entity].hierarchy === null)
+    throw new Error(`${entity} declares no model.hierarchy`);
+  // SAFETY: the declaration above is what HierarchyEntity lists.
+  return entity as HierarchyEntity;
+}
+
+/** Date-range fields as the API reads them, from the two columns each stores. */
+const storedDateRanges = (
+  entity: ShortcodeEntity,
+  row: Readonly<Record<string, unknown>>,
+) =>
+  Object.fromEntries(
+    entityFieldModels[entity].fields.flatMap(({ key, dateRange }) =>
+      dateRange
+        ? [
+            [
+              key,
+              dateRangeFromDates(
+                z.string().nullable().parse(row[dateRange.start]),
+                z.string().nullable().parse(row[dateRange.end]),
+              ),
+            ],
+          ]
+        : [],
+    ),
+  );
+
 /** Money entities serialize under the money lock before locking rows. */
 async function enterKernelWrite(
   tx: DrizzleTransaction,
@@ -458,7 +523,7 @@ type EntityCrudConfig<
   ) => Promise<void>;
 } & AuditFields<
     (typeof entityFieldModels)[E]["audit"][number],
-    keyof InferSelectModel<TTable> | TRelKey
+    keyof InferSelectModel<TTable> | TRelKey | DateRangeField<E>
   >;
 
 // Only default to the generated roster if every entry is available in the audit snapshot.
@@ -493,6 +558,7 @@ export function createEntityCrud<
       db: ReaderDb,
       receipt: MutationReceipt<E> & { shortcode: string },
     ) => Promise<TResult>,
+    hooks?: UpdateHooks<EntityId<E>>,
     saveGallery?: () => Promise<void>,
   ): Promise<TResult>;
   function update<TResult>(
@@ -504,6 +570,7 @@ export function createEntityCrud<
       db: ReaderDb,
       receipt: MutationReceipt<E> & { shortcode: string },
     ) => Promise<TResult>,
+    hooks?: UpdateHooks<EntityId<E>>,
     saveGallery?: () => Promise<void>,
   ): Promise<TOut | TResult> {
     return withTransactionOn(db, async (tx) => {
@@ -523,13 +590,27 @@ export function createEntityCrud<
         );
       }
       await saveGallery?.();
+      await hooks?.beforeUpdate?.(tx, id);
       const readRelations = async (): Promise<RelationSnapshot<TRelKey>> =>
         (await config.relations?.read(tx, id, data)) ?? {};
       const relationsBefore = await readRelations();
       await config.relations?.write(tx, id, data);
       const relationsAfter = await readRelations();
       const fieldsPlan = fieldsPlanOf(config.entity);
-      const values = config.toUpdate(data, before);
+      const values = stamped(
+        config.rules,
+        config.toUpdate(data, before),
+        before,
+      );
+      if (config.tree) {
+        const tree = hierarchyEntity(config.entity);
+        await assertTreeMove(tx, tree, config.tree, id, { ...values });
+        if (config.tree.keepInheritedOnDetach)
+          Object.assign(
+            values,
+            await keptOnDetach(tx, tree, id, { ...before }, { ...values }),
+          );
+      }
       const written = Object.entries(values)
         .filter(([, value]) => value !== undefined)
         .map(([column]) => column);
@@ -544,7 +625,7 @@ export function createEntityCrud<
               id,
             )
           : before;
-      await config.rules?.check?.(tx, id, values);
+      await config.rules?.check?.(tx, id, values, before);
       if (entityManifest[config.entity].auditable) {
         // Audit values retain the same dollar-number shape as entity reads.
         const moneyFields = new Set<string>(
@@ -556,6 +637,7 @@ export function createEntityCrud<
           row: InferSelectModel<TTable> & RelationSnapshot<TRelKey>,
         ) => ({
           ...row,
+          ...storedDateRanges(config.entity, row),
           ...Object.fromEntries(
             Object.entries(row)
               .filter(([key]) => moneyFields.has(key))
@@ -567,9 +649,12 @@ export function createEntityCrud<
         });
         const from = snapshot({ ...before, ...relationsBefore });
         const to = snapshot({ ...before, ...updated, ...relationsAfter });
-        const changes = computeChanges(from, to, [
-          ...(config.auditUpdateFields ??
-            entityFieldModels[config.entity].audit),
+        const changes = computeChanges<Record<string, unknown>>(from, to, [
+          ...new Set<string>([
+            ...(config.auditUpdateFields ??
+              entityFieldModels[config.entity].audit),
+            ...Object.keys(relationsAfter),
+          ]),
         ]);
         if (changes)
           await logAuditEntry(tx, actor, {
@@ -612,6 +697,7 @@ export function createEntityCrud<
     ) => Promise<{ id: EntityId<E>; data: V }>) &
       SavesLinks<V, TRelKey>,
     publish: (output: TOut, entityId: EntityId<E>) => Full,
+    hooks?: UpdateHooks<EntityId<E>>,
   ) {
     return defineMutationWriter({
       entity: config.entity,
@@ -654,6 +740,7 @@ export function createEntityCrud<
                     detachedImageKeys,
                   ),
               ),
+            hooks,
             syncGallery &&
               (async () => {
                 detachedImageKeys = await syncGallery(tx, prepared.id);
@@ -850,7 +937,8 @@ export function defineRepository<
     return {
       deletedReferences: deletedWithImages(
         entity,
-        ids,
+        // A cascade removes more than was asked for.
+        result.shortcodes,
         result.deletedImageShortcodes,
       ),
       detachedImageKeys: result.detachedImageKeys,
