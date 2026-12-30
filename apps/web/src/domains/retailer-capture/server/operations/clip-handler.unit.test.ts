@@ -3152,6 +3152,7 @@ describe("round 2 containment", () => {
         title: "Synthetic Cast Kettle",
         compactText: "Synthetic Cast Kettle $49.00",
         jsonLd: acmeJsonLd,
+        pagePrice: { kind: "one", usd: 49 },
         ...patch,
       });
 
@@ -3197,7 +3198,10 @@ describe("round 2 containment", () => {
         recordProductPrice,
         setProductBrand,
       });
-      const reusedOut = await run(acmeClip({ targetProductId }), pTarget);
+      const reusedOut = await run(
+        acmeClip({ intent: "enrich", targetProductId }),
+        pTarget,
+      );
       expect(recordProductPrice).toHaveBeenCalledWith({
         productShortcode: targetProductId,
         price: 49,
@@ -3228,7 +3232,7 @@ describe("round 2 containment", () => {
         createStore: vi.fn(async () => ({ ...acmeStore, created: true })),
         setProductBrand: setKnownBrand,
       });
-      await run(acmeClip({ targetProductId }), pKnown);
+      await run(acmeClip({ intent: "enrich", targetProductId }), pKnown);
       expect(pKnown.createStore).not.toHaveBeenCalled();
       expect(setKnownBrand).toHaveBeenCalledWith({
         productShortcode: targetProductId,

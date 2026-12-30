@@ -8,6 +8,7 @@ import {
   type ProductId,
 } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
+import { pagePrice } from "@cubby/schemas/values/page-price";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -57,6 +58,24 @@ import { printedReceiptReader } from "./printed-receipt.fixtures";
 import { kernelContext } from "./staged-media";
 
 const SHOP_HOST = "shop.example.test";
+
+/** A Product clip as the extension sends it: the page's own price verdict, and
+ * `enrich` when the member picked the Product. */
+const extensionClip = (page: {
+  pageUrl: string;
+  jsonLd?: unknown[];
+  targetProductId?: string;
+  [field: string]: unknown;
+}) => ({
+  destination: "product",
+  ...(page.targetProductId ? { intent: "enrich" } : {}),
+  pagePrice: pagePrice(
+    page.pageUrl,
+    (page.jsonLd ?? []).map((node) => JSON.stringify(node)),
+    page.jsonLd ?? [],
+  ),
+  ...page,
+});
 
 // Every member, Vendor, order number, item and amount here is synthetic.
 describe("Member-bound capture", () => {
@@ -662,14 +681,15 @@ describe("Store creation and seller healing", () => {
             origin: PINNED_CHROME_EXTENSION_ORIGIN,
             "content-type": "application/json",
           },
-          body: JSON.stringify({
-            destination: "product",
-            pageUrl,
-            title: name,
-            compactText: `${name} $49.00`,
-            targetProductId,
-            jsonLd: acmeJsonLd,
-          }),
+          body: JSON.stringify(
+            extensionClip({
+              pageUrl,
+              title: name,
+              compactText: `${name} $49.00`,
+              targetProductId,
+              jsonLd: acmeJsonLd,
+            }),
+          ),
         }),
       });
 
@@ -896,13 +916,13 @@ describe("Store creation and seller healing", () => {
       expect(res.status).toBe(200);
       return (await res.json()) as BrowserContextOut;
     };
-    const postClip = async (body: Record<string, unknown>) => {
+    const postClip = async (body: Parameters<typeof extensionClip>[0]) => {
       const res = await endpoint.clip.POST({
         params: {},
         request: new Request("https://cubby.example.test/api/capture/clip", {
           method: "POST",
           headers,
-          body: JSON.stringify({ destination: "product", ...body }),
+          body: JSON.stringify(extensionClip(body)),
         }),
       });
       expect(res.status).toBe(200);
@@ -1196,24 +1216,25 @@ describe("Store creation and seller healing", () => {
       request: new Request("https://cubby.example.test/api/capture/clip", {
         method: "POST",
         headers,
-        body: JSON.stringify({
-          destination: "product",
-          forceCreate: true,
-          pageUrl: "https://brand-retry.test/products/mug-2",
-          title: "Synthetic Retry Mug",
-          jsonLd: [
-            {
-              "@type": "Product",
-              name: "Synthetic Retry Mug",
-              brand: "Brand Retry",
-              offers: {
-                "@type": "Offer",
-                price: "22.00",
-                priceCurrency: "USD",
+        body: JSON.stringify(
+          extensionClip({
+            forceCreate: true,
+            pageUrl: "https://brand-retry.test/products/mug-2",
+            title: "Synthetic Retry Mug",
+            jsonLd: [
+              {
+                "@type": "Product",
+                name: "Synthetic Retry Mug",
+                brand: "Brand Retry",
+                offers: {
+                  "@type": "Offer",
+                  price: "22.00",
+                  priceCurrency: "USD",
+                },
               },
-            },
-          ],
-        }),
+            ],
+          }),
+        ),
       }),
     });
     expect(retryRes.status).toBe(200);
@@ -1247,24 +1268,25 @@ describe("Store creation and seller healing", () => {
       request: new Request("https://cubby.example.test/api/capture/clip", {
         method: "POST",
         headers,
-        body: JSON.stringify({
-          destination: "product",
-          pageUrl: "https://brand-retry.test/products/vetoed-mug",
-          title: "Synthetic Vetoed Mug",
-          targetProductId: vetoedProd.shortcode,
-          jsonLd: [
-            {
-              "@type": "Product",
-              name: "Synthetic Vetoed Mug",
-              brand: "Brand Retry",
-              offers: {
-                "@type": "Offer",
-                price: "22.00",
-                priceCurrency: "USD",
+        body: JSON.stringify(
+          extensionClip({
+            pageUrl: "https://brand-retry.test/products/vetoed-mug",
+            title: "Synthetic Vetoed Mug",
+            targetProductId: vetoedProd.shortcode,
+            jsonLd: [
+              {
+                "@type": "Product",
+                name: "Synthetic Vetoed Mug",
+                brand: "Brand Retry",
+                offers: {
+                  "@type": "Offer",
+                  price: "22.00",
+                  priceCurrency: "USD",
+                },
               },
-            },
-          ],
-        }),
+            ],
+          }),
+        ),
       }),
     });
     expect(vetoRes.status).toBe(200);
@@ -1295,24 +1317,25 @@ describe("Store creation and seller healing", () => {
       request: new Request("https://cubby.example.test/api/capture/clip", {
         method: "POST",
         headers,
-        body: JSON.stringify({
-          destination: "product",
-          pageUrl: "https://bulk-heal.test/p/0",
-          title: "Synthetic Bulk Widget",
-          targetProductId: bulkProd.shortcode,
-          jsonLd: [
-            {
-              "@type": "Product",
-              name: "Synthetic Bulk Widget",
-              brand: "Bulk Heal",
-              offers: {
-                "@type": "Offer",
-                price: "10.00",
-                priceCurrency: "USD",
+        body: JSON.stringify(
+          extensionClip({
+            pageUrl: "https://bulk-heal.test/p/0",
+            title: "Synthetic Bulk Widget",
+            targetProductId: bulkProd.shortcode,
+            jsonLd: [
+              {
+                "@type": "Product",
+                name: "Synthetic Bulk Widget",
+                brand: "Bulk Heal",
+                offers: {
+                  "@type": "Offer",
+                  price: "10.00",
+                  priceCurrency: "USD",
+                },
               },
-            },
-          ],
-        }),
+            ],
+          }),
+        ),
       }),
     });
     expect(bulkRes.status).toBe(200);
@@ -1413,19 +1436,20 @@ describe("Store creation and seller healing", () => {
           request: new Request("https://cubby.example.test/api/capture/clip", {
             method: "POST",
             headers,
-            body: JSON.stringify({
-              destination: "product",
-              pageUrl: "https://brand-retry.test/products/unbranded-mug",
-              title: "Synthetic Unbranded Mug",
-              targetProductId: unbranded.shortcode,
-              jsonLd: [
-                {
-                  "@type": "Product",
-                  name: "Synthetic Unbranded Mug",
-                  brand: "Brand Retry",
-                },
-              ],
-            }),
+            body: JSON.stringify(
+              extensionClip({
+                pageUrl: "https://brand-retry.test/products/unbranded-mug",
+                title: "Synthetic Unbranded Mug",
+                targetProductId: unbranded.shortcode,
+                jsonLd: [
+                  {
+                    "@type": "Product",
+                    name: "Synthetic Unbranded Mug",
+                    brand: "Brand Retry",
+                  },
+                ],
+              }),
+            ),
           }),
         }),
       );
@@ -1456,23 +1480,24 @@ describe("Store creation and seller healing", () => {
           request: new Request("https://cubby.example.test/api/capture/clip", {
             method: "POST",
             headers,
-            body: JSON.stringify({
-              destination: "product",
-              pageUrl: "https://lock-works.test/products/clamp",
-              title: "Synthetic Clamp",
-              jsonLd: [
-                {
-                  "@type": "Product",
-                  name: "Synthetic Clamp",
-                  brand: "Lock Works",
-                  offers: {
-                    "@type": "Offer",
-                    price: "33.00",
-                    priceCurrency: "USD",
+            body: JSON.stringify(
+              extensionClip({
+                pageUrl: "https://lock-works.test/products/clamp",
+                title: "Synthetic Clamp",
+                jsonLd: [
+                  {
+                    "@type": "Product",
+                    name: "Synthetic Clamp",
+                    brand: "Lock Works",
+                    offers: {
+                      "@type": "Offer",
+                      price: "33.00",
+                      priceCurrency: "USD",
+                    },
                   },
-                },
-              ],
-            }),
+                ],
+              }),
+            ),
           }),
         }),
       );
@@ -1616,24 +1641,25 @@ describe("Seller healing, one Price at a time", () => {
         dollars: string,
         page: { pageUrl: string; canonicalUrl?: string },
       ) =>
-        (await post("clip", {
-          destination: "product",
-          intent: "enrich",
-          title: target.name,
-          targetProductId: target.shortcode,
-          jsonLd: [
-            {
-              "@type": "Product",
-              name: target.name,
-              offers: {
-                "@type": "Offer",
-                price: dollars,
-                priceCurrency: "USD",
+        (await post(
+          "clip",
+          extensionClip({
+            title: target.name,
+            targetProductId: target.shortcode,
+            jsonLd: [
+              {
+                "@type": "Product",
+                name: target.name,
+                offers: {
+                  "@type": "Offer",
+                  price: dollars,
+                  priceCurrency: "USD",
+                },
               },
-            },
-          ],
-          ...page,
-        })) as BrowserClipOut,
+            ],
+            ...page,
+          }),
+        )) as BrowserClipOut,
       lacksSeller: async (
         target: { name: string },
         page: { url: string; canonicalUrl?: string },
