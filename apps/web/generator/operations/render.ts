@@ -15,29 +15,6 @@ const renderOperationRegistry = async (): Promise<string> => {
   const operations = [...(await collectOperations())].sort(([a], [b]) =>
     a.localeCompare(b),
   );
-  const commands = new Map<
-    string,
-    {
-      command: NonNullable<import("./collect.ts").ContractMember["command"]>;
-      clientDomain: string;
-    }
-  >(
-    (await loadContracts()).flatMap(({ exportName, contract }) =>
-      Object.entries(contract.ops).flatMap(([member, definition]) =>
-        definition.command === undefined
-          ? []
-          : [
-              [
-                `${contract.domain}.${member}`,
-                {
-                  command: definition.command,
-                  clientDomain: exportName.replace(/Contract$/u, ""),
-                },
-              ] as const,
-            ],
-      ),
-    ),
-  );
   return tsModule({
     imports: [
       {
@@ -55,20 +32,30 @@ const renderOperationRegistry = async (): Promise<string> => {
       {
         name: "OPERATIONS",
         value: Object.fromEntries(
-          operations.map(([operation, { kind, exposure, observability }]) => [
-            operation,
-            {
-              kind,
-              ...(exposure === undefined ? {} : { exposure }),
-              ...(observability.entities.length
-                ? { entities: observability.entities }
-                : {}),
-              ...(observability.productPhases.length
-                ? { productPhases: observability.productPhases }
-                : {}),
-              ...commands.get(operation),
-            },
-          ]),
+          operations.map(
+            ([
+              operation,
+              { kind, exposure, observability, command, exportName },
+            ]) => [
+              operation,
+              {
+                kind,
+                ...(exposure === undefined ? {} : { exposure }),
+                ...(observability.entities.length
+                  ? { entities: observability.entities }
+                  : {}),
+                ...(observability.productPhases.length
+                  ? { productPhases: observability.productPhases }
+                  : {}),
+                ...(command === undefined
+                  ? {}
+                  : {
+                      command,
+                      clientDomain: exportName.replace(/Contract$/u, ""),
+                    }),
+              },
+            ],
+          ),
         ),
         satisfies: "OperationRegistry",
       },

@@ -14,9 +14,9 @@ import { isServerModule } from "../../tooling/web-paths.ts";
 const ROOT = fileURLToPath(new URL("../../../..", import.meta.url));
 export const SOURCE_ROOT = join(ROOT, "apps/web/src");
 
-export type Kind = "query" | "mutation" | "subscription";
+type Kind = "query" | "mutation" | "subscription";
 const KINDS = new Set<string>(["query", "mutation", "subscription"]);
-export type OperationObservability = {
+type OperationObservability = {
   entities: readonly string[];
   productPhases: readonly string[];
 };
@@ -66,6 +66,7 @@ export type LoadedContract = {
   contract: Contract;
 };
 type DeclaredOperation = {
+  command: ContractMember["command"];
   kind: Kind;
   exposure?: "capability" | "view" | "internal";
   observability: OperationObservability;
@@ -380,6 +381,7 @@ const collectDeclaredOperations = (): Promise<
             `${operation} is declared more than once: ${existing.exportName} and ${exportName}. Each operation id may have exactly one contract member.`,
           );
         byOperation.set(operation, {
+          command: definition.command,
           kind: definition.kind,
           ...(exposure === undefined ? {} : { exposure }),
           observability: {
@@ -562,14 +564,7 @@ async function collectHandlerVariable(
  * loader's `satisfies` exhaustiveness failure (which stays as belt-and-braces).
  */
 export const collectOperations = async (): Promise<
-  Map<
-    string,
-    {
-      kind: Kind;
-      exposure?: "capability" | "view" | "internal";
-      observability: OperationObservability;
-    }
-  >
+  ReadonlyMap<string, DeclaredOperation>
 > => {
   const declarations = await collectDeclaredOperations();
   const handlers = await collectOperationHandlers();
@@ -587,18 +582,7 @@ export const collectOperations = async (): Promise<
   }
   for (const path of globFiles(OVERRIDE_GLOB))
     assertClientSafeImports(path, true);
-  return new Map(
-    [...declarations].map(([operation, declared]) => [
-      operation,
-      {
-        kind: declared.kind,
-        ...(declared.exposure === undefined
-          ? {}
-          : { exposure: declared.exposure }),
-        observability: declared.observability,
-      },
-    ]),
-  );
+  return declarations;
 };
 
 /**
