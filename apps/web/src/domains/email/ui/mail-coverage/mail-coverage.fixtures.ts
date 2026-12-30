@@ -12,7 +12,7 @@ import { SYNC_ACTIVITY_DAYS } from "@cubby/schemas/sync-activity";
 
 import { shiftPlainDate } from "~/lib/household-date";
 
-export const ALEX_ID = parseShortcodeFor("ledgerParty", "LPY-4K7M");
+const ALEX_ID = parseShortcodeFor("ledgerParty", "LPY-4K7M");
 export const SAM_ID = parseShortcodeFor("ledgerParty", "LPY-8N3P");
 export const ALEX_MAILBOX = "alex@example.test";
 export const SAM_MAILBOX = "sam@example.test";
@@ -35,7 +35,7 @@ export const SYNTHETIC_VENDORS = {
   textiles: VENDOR_E,
 } as const;
 
-export function syntheticDays(endDay: string, seed: number) {
+function syntheticDays(endDay: string, seed: number) {
   return Array.from({ length: SYNC_ACTIVITY_DAYS }, (_, idx) => {
     const day = shiftPlainDate(endDay, -(SYNC_ACTIVITY_DAYS - 1 - idx));
     const received = 12 + ((idx * 7 + seed * 5) % 24);
@@ -44,7 +44,7 @@ export function syntheticDays(endDay: string, seed: number) {
   });
 }
 
-export function syntheticSearchDays(endDay: string, seed: number) {
+function syntheticSearchDays(endDay: string, seed: number) {
   return Array.from({ length: SYNC_ACTIVITY_DAYS }, (_, idx) => ({
     day: shiftPlainDate(endDay, -(SYNC_ACTIVITY_DAYS - 1 - idx)),
     count: (idx + seed) % 4 === 0 ? 0 : 3 + ((idx * 5 + seed) % 14),

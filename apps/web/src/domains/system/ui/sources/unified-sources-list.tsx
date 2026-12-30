@@ -4,9 +4,9 @@ import { type Ref, useEffect, useMemo, useRef, useState } from "react";
 import {
   HouseholdTag,
   MemberCell,
+  type MemberScope,
   useMemberScope,
 } from "~/domains/ledger-party/ui/member-scope";
-import { useSecondClock } from "~/domains/run/ui/run-health-model";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCount } from "~/lib/number-format";
@@ -20,13 +20,10 @@ import { EmptyState } from "~/ui/primitives/empty-state";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { hasFutureUnblock } from "./provider-gate-model";
-import { SourceActivity } from "./source-activity";
+import { drawsSeries, SourceActivity } from "./source-activity";
 import { SourceExpandedDetail } from "./source-detail";
 import {
-  isRetryWindowActive,
   normalizeSourceId,
-  parseRetryUntilIso,
   type SourceId,
   sourceIdForFocusKey,
   type WorkDiagnosticsData,
@@ -48,8 +45,7 @@ type SourceStatus = SourcesOverview["sourceStatuses"][number];
 
 /** Whether a phone row has more to say than its name, status and last sync. */
 const hasPhoneLine = (row: UnifiedSourceRow) =>
-  row.needsAttention ||
-  row.activity.some((line) => (line.series?.days.length ?? 0) > 0);
+  row.needsAttention || row.activity.some(drawsSeries);
 
 function SourceNameCell({
   row,
@@ -120,23 +116,7 @@ export function UnifiedSourcesList({
   onRefetchDiagnostics: () => void;
 }) {
   const [mountedAt] = useState(Date.now);
-  const displayNow = useDisplayNow() ?? mountedAt;
-  const hasTickingRetry = useMemo(() => {
-    const gatesTick = hasFutureUnblock(data?.providerGates ?? [], displayNow);
-    if (
-      gatesTick ||
-      isRetryWindowActive(data?.shopTimeline.activeRetryAt, displayNow) ||
-      isRetryWindowActive(data?.parcelTimeline.activeRetryAt, displayNow)
-    )
-      return true;
-    return (diagnostics?.failures ?? []).some(
-      (failure) =>
-        failure.reason === "provider_blocked" &&
-        isRetryWindowActive(parseRetryUntilIso(failure.error), displayNow),
-    );
-  }, [data, diagnostics?.failures, displayNow]);
-  const secondNow = useSecondClock(hasTickingRetry);
-  const nowMs = hasTickingRetry ? secondNow : displayNow;
+  const nowMs = useDisplayNow() ?? mountedAt;
 
   const targetSourceId = useMemo(
     () => normalizeSourceId(selectedSource) ?? sourceIdForFocusKey(focusKey),
@@ -175,6 +155,12 @@ export function UnifiedSourcesList({
     targetSourceId,
     nowMs,
   ]);
+
+  // A revealed source is another member's, so everything in it names its owner.
+  const scopeOf = (row: UnifiedSourceRow): MemberScope =>
+    row.revealed
+      ? { ...scope, shown: scope.members, includes: () => true, isBoth: true }
+      : scope;
 
   const [manualOpen, setManualOpen] = useState<
     Partial<Record<SourceId, boolean>>
@@ -300,7 +286,9 @@ export function UnifiedSourcesList({
                   <SourceStatusCell
                     row={row}
                     problem={
-                      phone ? null : <SourceProblem row={row} scope={scope} />
+                      phone ? null : (
+                        <SourceProblem row={row} scope={scopeOf(row)} />
+                      )
                     }
                   />
                 ),
@@ -319,7 +307,7 @@ export function UnifiedSourcesList({
                   <SourceActivity
                     lines={row.activity}
                     sourceLabel={row.label}
-                    scope={scope}
+                    scope={scopeOf(row)}
                   />
                 ),
               },
@@ -334,11 +322,11 @@ export function UnifiedSourcesList({
                 <div className="w-0 min-w-full">
                   {line ? (
                     <div className="space-y-1 pb-1.5 pl-5">
-                      <SourceProblem row={row} scope={scope} />
+                      <SourceProblem row={row} scope={scopeOf(row)} />
                       <SourceActivity
                         lines={row.activity}
                         sourceLabel={row.label}
-                        scope={scope}
+                        scope={scopeOf(row)}
                       />
                     </div>
                   ) : null}
@@ -346,8 +334,8 @@ export function UnifiedSourcesList({
                     <SourceExpandedDetail
                       row={row}
                       data={data}
-                      scope={scope}
-                      only={only}
+                      scope={scopeOf(row)}
+                      only={row.revealed ? null : only}
                       nowMs={nowMs}
                       onCollapse={() => collapseRowAndRestoreFocus(row.id)}
                       onOpenView={onOpenView}

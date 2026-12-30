@@ -1,6 +1,7 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import type { ReactNode } from "react";
 
+import { useMemberScope } from "~/domains/ledger-party/ui/member-scope";
 import { Picker } from "~/ui/forms/picker";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -35,20 +36,36 @@ export function HistoryView({
   source: HistorySource;
   onSourceChange?: (next: HistorySource) => void;
 }) {
+  const scope = useMemberScope();
   const days = data.sourceDaysByMember;
   const panels = {
-    shop: () => <ShopSyncTimeline timeline={data.shopTimeline} days={days} />,
+    shop: () => (
+      <ShopSyncTimeline
+        timeline={data.shopTimeline}
+        scope={scope}
+        days={days}
+      />
+    ),
     parcel: () => (
-      <ParcelSyncPanel timeline={data.parcelTimeline} days={days} />
+      <ParcelSyncPanel
+        timeline={data.parcelTimeline}
+        scope={scope}
+        days={days}
+      />
     ),
     google_calendar: () => (
       <GoogleCalendarSyncPanel
         timeline={data.googleCalendarTimeline}
+        scope={scope}
         days={days}
       />
     ),
     messages: () => (
-      <MessageIntakePanel timeline={data.messageIntakeTimeline} days={days} />
+      <MessageIntakePanel
+        timeline={data.messageIntakeTimeline}
+        scope={scope}
+        days={days}
+      />
     ),
     attachments: () => <AttachmentSearch attachments={data.attachmentSearch} />,
   } satisfies Record<HistorySource, () => ReactNode>;

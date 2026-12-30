@@ -14,7 +14,10 @@ import {
   MemberCell,
   type MemberScope,
 } from "~/domains/ledger-party/ui/member-scope";
-import { formatCountdown } from "~/domains/run/ui/run-health-model";
+import {
+  formatCountdown,
+  useSecondClock,
+} from "~/domains/run/ui/run-health-model";
 import { CalendarFeedInspectorCard } from "~/domains/system/ui/developer-diagnostics";
 import { RecoveryFailureList } from "~/domains/system/ui/recovery-detail";
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
@@ -40,7 +43,7 @@ import { MessageIntakePanel } from "./message-intake";
 import { ParcelSyncPanel } from "./parcel-sync";
 import { GATE_STATUS_LABEL, gateCountdown } from "./provider-gate-model";
 import { ShopSyncTimeline } from "./shop-sync";
-import { gateOwner, scopeSource } from "./source-member-scope";
+import { gateOwner } from "./source-member-scope";
 import {
   canClearProviderBlock,
   SOURCE_SETUP_META,
@@ -270,16 +273,17 @@ function MemberMailIntake({
 
 export function SourceExpandedDetail({
   row,
-  data: householdData,
+  data,
   scope,
   only,
-  nowMs,
+  nowMs: listNowMs,
   onCollapse,
   onOpenView,
   onRefetchOverview,
   onRefetchDiagnostics,
 }: {
   row: UnifiedSourceRow;
+  /** The household's snapshot; the panels tag its totals and filter its rows. */
   data: Data | null;
   scope: MemberScope;
   /** The one member shown, or null when the page covers everyone. */
@@ -293,10 +297,10 @@ export function SourceExpandedDetail({
   const sectionRef = useRef<HTMLElement>(null);
   const setup = SOURCE_SETUP_META[row.id];
   const { sourceStatus } = row;
-  const scoped = householdData
-    ? scopeSource(row.id, householdData, sourceStatus, only)
-    : null;
-  const data = scoped?.data ?? null;
+  // Ticks here, so a countdown never redraws the whole list each second.
+  const ticking = row.nextRetryAt !== null;
+  const secondNow = useSecondClock(ticking);
+  const nowMs = ticking ? secondNow : listNowMs;
   const memberMail = only
     ? data?.mailByMember?.find((entry) => entry.ledgerPartyId === only)
     : undefined;
@@ -378,10 +382,12 @@ export function SourceExpandedDetail({
           {
             label: "Next eligible retry",
             value: (
-              <span title={formatInstant(row.nextRetryAt, "timestampExact")}>
-                {formatInstant(row.nextRetryAt, "clock")} (
-                {formatCountdown(Date.parse(row.nextRetryAt), nowMs)})
-              </span>
+              <TaggedValue household={row.household.counts}>
+                <span title={formatInstant(row.nextRetryAt, "timestampExact")}>
+                  {formatInstant(row.nextRetryAt, "clock")} (
+                  {formatCountdown(Date.parse(row.nextRetryAt), nowMs)})
+                </span>
+              </TaggedValue>
             ),
             className: "font-mono tabular-nums",
             tone: "warning" as const,
@@ -449,11 +455,11 @@ export function SourceExpandedDetail({
         ) : null}
 
         {row.id === "shop" && data ? (
-          <ShopSyncTimeline timeline={data.shopTimeline} />
+          <ShopSyncTimeline timeline={data.shopTimeline} scope={scope} />
         ) : null}
 
         {row.id === "parcel" && data ? (
-          <ParcelSyncPanel timeline={data.parcelTimeline} />
+          <ParcelSyncPanel timeline={data.parcelTimeline} scope={scope} />
         ) : null}
 
         {row.id === "google_calendar" && data ? (
@@ -475,12 +481,18 @@ export function SourceExpandedDetail({
                 reconnecting. <HouseholdTag />
               </StatusText>
             ) : null}
-            <GoogleCalendarSyncPanel timeline={data.googleCalendarTimeline} />
+            <GoogleCalendarSyncPanel
+              timeline={data.googleCalendarTimeline}
+              scope={scope}
+            />
           </Stack>
         ) : null}
 
         {row.id === "messages" && data ? (
-          <MessageIntakePanel timeline={data.messageIntakeTimeline} />
+          <MessageIntakePanel
+            timeline={data.messageIntakeTimeline}
+            scope={scope}
+          />
         ) : null}
 
         {isBankSource(row.id) && data ? (

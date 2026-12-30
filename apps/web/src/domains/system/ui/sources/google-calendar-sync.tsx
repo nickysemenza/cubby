@@ -1,10 +1,7 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { useMemo } from "react";
 
-import {
-  type MemberScope,
-  useMemberScope,
-} from "~/domains/ledger-party/ui/member-scope";
+import { type MemberScope } from "~/domains/ledger-party/ui/member-scope";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
@@ -172,13 +169,14 @@ const SCHEDULE = scheduleLabel(scheduledJobDescriptor("calendar-sync"));
 
 export function GoogleCalendarSyncPanel({
   timeline,
+  scope,
   days,
 }: {
   timeline: Timeline;
+  scope: MemberScope;
   /** Draws the daily chart; omit where only the receipts fit. */
   days?: Data["sourceDaysByMember"];
 }) {
-  const scope = useMemberScope();
   const columns = useMemo(() => calendarColumns(scope), [scope]);
   return (
     <Section

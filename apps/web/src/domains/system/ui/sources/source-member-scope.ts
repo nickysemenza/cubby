@@ -145,8 +145,15 @@ export function sourceOwners(
   for (const gate of data.providerGates) {
     if (gate.provider === id && gate.connected) owners.add(gateOwner(gate));
   }
-  for (const entry of memberDaysFor(id, data) ?? []) {
-    owners.add(entry.ledgerPartyId);
+  // The snapshot lists every member, so an entry alone proves nothing.
+  for (const { ledgerPartyId, days } of memberDaysFor(id, data) ?? []) {
+    if (days.some(({ count }) => count > 0)) owners.add(ledgerPartyId);
+  }
+  if (id === "gmail") {
+    for (const { ledgerPartyId, funnel, queue } of data.mailByMember ?? []) {
+      if (funnel.known > 0 || queue.readyToImport > 0 || queue.activeRuns > 0)
+        owners.add(ledgerPartyId);
+    }
   }
   const receipts =
     id === "shop"
@@ -162,7 +169,7 @@ export function sourceOwners(
   return [...owners];
 }
 
-export interface ScopedSource {
+interface ScopedSource {
   data: Data;
   status: SourceStatus | null;
   /** The connection and counts still cover the whole household. */

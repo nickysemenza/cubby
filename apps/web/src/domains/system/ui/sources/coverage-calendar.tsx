@@ -94,7 +94,7 @@ const RECENT_YEARS = 3;
  * On Mine, the member's own months. A snapshot kept from before months were
  * split by member only knows the household's, so those show under its tag.
  */
-export function monthsInScope(
+function monthsInScope(
   months: readonly Month[],
   scope: Pick<MemberScope, "shown">,
 ): { months: readonly ShownMonth[]; household: boolean } {

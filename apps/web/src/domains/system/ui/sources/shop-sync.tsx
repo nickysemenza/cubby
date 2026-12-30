@@ -1,10 +1,7 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { useMemo } from "react";
 
-import {
-  type MemberScope,
-  useMemberScope,
-} from "~/domains/ledger-party/ui/member-scope";
+import { type MemberScope } from "~/domains/ledger-party/ui/member-scope";
 import { formatInstant } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import {
@@ -117,13 +114,14 @@ const rowId = (row: SyncWindow) =>
 /** Shop syncs, with refusals by Shop split from Cubby's own pacing. */
 export function ShopSyncTimeline({
   timeline,
+  scope,
   days,
 }: {
   timeline: Timeline;
+  scope: MemberScope;
   /** Draws the daily chart; omit where only the receipts fit. */
   days?: Data["sourceDaysByMember"];
 }) {
-  const scope = useMemberScope();
   const columns = useMemo(() => shopColumns(scope), [scope]);
   return (
     <Section headingAs="h2" title="Shop syncs">

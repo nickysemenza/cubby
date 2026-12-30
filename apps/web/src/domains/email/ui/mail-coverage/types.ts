@@ -15,7 +15,7 @@ export type MailCoverageMerchantRow =
   MailCoverage["unmatchedMerchants"][number];
 
 /** Order of tabs on the Mail view; fall-through opens the first non-empty one. */
-export const MAIL_VIEW_ORDER = [
+const MAIL_VIEW_ORDER = [
   "charges",
   "order_mail",
   "shop_orders",

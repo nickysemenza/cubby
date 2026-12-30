@@ -35,7 +35,7 @@ import {
   SAM_MAILBOX,
   SYNTHETIC_VENDORS,
   syntheticRoster,
-} from "./test-fixtures";
+} from "./mail-coverage.fixtures";
 import { resolveActiveMailView } from "./types";
 
 describe("sourcesSearchSchema mailView parsing", () => {

@@ -18,6 +18,18 @@ const DAY_PX = 5;
 const countOf = (series: ActivitySeries, count: number) =>
   `${formatCount(count)} ${count === 1 ? series.one : series.many}`;
 
+/** A lone day or a run of zeros has no shape to draw. */
+export const drawsSeries = ({ series }: ActivityLine) =>
+  series !== null &&
+  series.days.length > 1 &&
+  series.days.some(({ count }) => count > 0);
+
+const hasContent = (line: ActivityLine) =>
+  line.owner !== null ||
+  line.household ||
+  line.facts.length > 0 ||
+  drawsSeries(line);
+
 function SourceActivityLine({
   line,
   sourceLabel,
@@ -41,10 +53,12 @@ function SourceActivityLine({
     : linkedDays.length > 0
       ? linkedDays.reduce((sum, count) => sum + count, 0)
       : undefined;
-  const drawn = series !== null && days.length > 1 && total > 0;
+  const drawn = series !== null && drawsSeries(line);
   const facts = [
     ...(drawn && linked !== undefined
-      ? [`${formatCount(linked)} linked by now`]
+      ? [
+          `${formatCount(linked)} of ${countOf(series, active?.count ?? total)} linked by now`,
+        ]
       : []),
     ...line.facts,
   ];
@@ -80,7 +94,7 @@ function SourceActivityLine({
             describe={(index) => {
               const day = days[index];
               if (!day) return "";
-              return `${formatCalendarDay(day.day, "monthDay")}: ${countOf(series, day.count)}${day.linked === undefined ? "" : `, ${formatCount(day.linked)} linked by now`}`;
+              return `${formatCalendarDay(day.day, "monthDay")}: ${countOf(series, day.count)}${day.linked === undefined ? "" : `, ${formatCount(day.linked)} of them linked by now`}`;
             }}
             value={
               active
@@ -100,16 +114,14 @@ export function SourceActivity({
   lines,
   sourceLabel,
   scope,
-  className,
 }: {
   lines: readonly ActivityLine[];
   sourceLabel: string;
   scope: MemberScope;
-  className?: string;
 }) {
   return (
-    <div className={cn("flex min-w-0 flex-col whitespace-normal", className)}>
-      {lines.map((line) => (
+    <div className="flex min-w-0 flex-col whitespace-normal">
+      {lines.filter(hasContent).map((line) => (
         <SourceActivityLine
           key={line.key}
           line={line}

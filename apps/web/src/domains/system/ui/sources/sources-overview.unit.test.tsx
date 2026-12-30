@@ -98,7 +98,7 @@ describe("Overview for one member", () => {
 
     const gmail = rowOf(table, "Gmail");
     expect(gmail).toHaveTextContent("3 emails failed");
-    expect(gmail.textContent).toMatch(/\d+ linked by now/);
+    expect(gmail.textContent).toMatch(/\d+ of \d+ received linked by now/);
     expect(
       within(gmail).getAllByRole("button", { name: /received/ }),
     ).toHaveLength(1);
@@ -121,8 +121,11 @@ describe("Overview for one member", () => {
     ).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Messages" }));
+    const detail = await screen.findByRole("region", {
+      name: "Messages detail",
+    });
     expect(
-      await screen.findByRole("region", { name: "Messages detail" }),
+      within(detail).getByRole("columnheader", { name: /Whose/ }),
     ).toBeInTheDocument();
     expect(rowOf(table, "Messages")).toHaveTextContent("Sam");
   });
@@ -161,11 +164,11 @@ describe("Overview for both members", () => {
 });
 
 it.each([
-  ["mine", "65", "1"],
-  ["both", "98", "2"],
+  ["mine", "65"],
+  ["both", "98"],
 ] as const)(
-  "counts the %s view's own records in the opened detail",
-  async (view, linked, members) => {
+  "counts the %s view's own mail in the opened detail",
+  async (view, linked) => {
     const table = await renderFor(view, twoMemberOverview);
     for (const name of ["Gmail", "Shop"])
       fireEvent.click(
@@ -182,9 +185,10 @@ it.each([
         screen.getByRole("region", { name: "Gmail detail" }),
       ).queryAllByText("Disregarded"),
     ).toHaveLength(view === "both" ? 1 : 0);
+    // The panel's totals always cover the household, and say so.
     expect(
       screen.getByRole("region", { name: "Shop detail" }).textContent,
-    ).toMatch(new RegExp(`Connected members\\s*${members}`));
+    ).toMatch(/Household\s*Connected members\s*2/);
   },
 );
 

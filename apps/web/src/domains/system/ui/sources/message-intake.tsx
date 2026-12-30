@@ -8,10 +8,7 @@ import type { SourcesOverview } from "@cubby/schemas/observability";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
-import {
-  type MemberScope,
-  useMemberScope,
-} from "~/domains/ledger-party/ui/member-scope";
+import { type MemberScope } from "~/domains/ledger-party/ui/member-scope";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { imports } from "~/integrations/tanstack-query/generated/domains/imports.gen";
@@ -317,13 +314,14 @@ const rowId = (row: MessageIntakeReceiptView) => row.receiptId;
  */
 export function MessageIntakePanel({
   timeline,
+  scope,
   days,
 }: {
   timeline: Data["messageIntakeTimeline"];
+  scope: MemberScope;
   /** Draws the daily chart; omit where only the receipts fit. */
   days?: Data["sourceDaysByMember"];
 }) {
-  const scope = useMemberScope();
   const columns = useMemo(() => messageColumns(scope), [scope]);
   return (
     <Section

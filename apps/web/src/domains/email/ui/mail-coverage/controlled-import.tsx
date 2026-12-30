@@ -23,7 +23,7 @@ import type { ControlledMailDraft, MailCoverageMailbox } from "./types";
 
 const activeRunStatuses = new Set<string>(ACTIVE_RUN_STATUSES);
 
-export function ControlledRunStatus({ row }: { row: MailCoverageRow }) {
+function ControlledRunStatus({ row }: { row: MailCoverageRow }) {
   const controlled = row.controlledRun;
   if (!controlled)
     return <span className="text-muted-foreground">Not requested</span>;

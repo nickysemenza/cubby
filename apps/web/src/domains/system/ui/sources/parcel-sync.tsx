@@ -2,10 +2,7 @@ import type { SourcesOverview } from "@cubby/schemas/observability";
 import { PARCEL_STORED_DELIVERY_CAP } from "@cubby/schemas/parcel";
 import { useMemo } from "react";
 
-import {
-  type MemberScope,
-  useMemberScope,
-} from "~/domains/ledger-party/ui/member-scope";
+import { type MemberScope } from "~/domains/ledger-party/ui/member-scope";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
@@ -160,13 +157,14 @@ const rowId = (row: Receipt) =>
 
 export function ParcelSyncPanel({
   timeline,
+  scope,
   days,
 }: {
   timeline: Timeline;
+  scope: MemberScope;
   /** Draws the daily chart; omit where only the receipts fit. */
   days?: Data["sourceDaysByMember"];
 }) {
-  const scope = useMemberScope();
   const quota = timeline.activeQuota;
   const columns = useMemo(() => parcelColumns(scope), [scope]);
   return (

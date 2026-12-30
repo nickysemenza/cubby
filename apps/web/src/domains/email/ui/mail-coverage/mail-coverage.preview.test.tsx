@@ -30,7 +30,7 @@ import {
   SAM_ID,
   SAM_MAILBOX,
   syntheticRoster,
-} from "./test-fixtures";
+} from "./mail-coverage.fixtures";
 
 const SHOT_DIR = import.meta.env.VITE_MAIL_SHOT_DIR as string | undefined;
 const PATH = "/_authenticated/system/sources";

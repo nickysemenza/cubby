@@ -92,6 +92,8 @@ export interface UnifiedSourceRow {
   visibility: "household" | "member";
   /** The whole household shares this source, so no part of it has an owner. */
   shared: boolean;
+  /** Only other members use it, and it was opened anyway: it shows their data. */
+  revealed: boolean;
   sourceStatus: SourceStatus | null;
   overdueDays: number | null;
   connectionSummary: string;
@@ -114,7 +116,7 @@ export interface UnifiedSourceRow {
 }
 
 /** A source left out because only other members use it. */
-export interface HiddenSource {
+interface HiddenSource {
   id: SourceId;
   label: string;
   owners: readonly LedgerPartyShortcode[];
@@ -659,7 +661,10 @@ function summarizeSourceSpecific({
             ? base.primaryStatus
             : { kind: "healthy" },
       sourceSpecificIssue: m7.failed > 0,
-      reason: `${formatCount(m7.failed)} ${m7.failed === 1 ? "text" : "texts"} failed (7d)`,
+      reason:
+        m7.failed > 0
+          ? `${formatCount(m7.failed)} ${m7.failed === 1 ? "text" : "texts"} failed (7d)`
+          : undefined,
     };
   }
   if (isBankSource(id) && data) {
@@ -699,7 +704,10 @@ function summarizeSourceSpecific({
           ? { kind: "failed", label: "Parked" }
           : { kind: "healthy" },
       sourceSpecificIssue: att.photoVectorsParked > 0,
-      reason: `${formatCount(att.photoVectorsParked)} ${att.photoVectorsParked === 1 ? "photo" : "photos"} set aside after repeated failures`,
+      reason:
+        att.photoVectorsParked > 0
+          ? `${formatCount(att.photoVectorsParked)} ${att.photoVectorsParked === 1 ? "photo" : "photos"} set aside after repeated failures`
+          : undefined,
     };
   }
   if (id === "calendar_feed") {
@@ -815,7 +823,14 @@ function resolveStatus({
       kind: "auth",
       label: id === "google_calendar" ? "Reconnect" : "Needs auth",
     };
-    reason = processingSummary === "Healthy" ? null : processingSummary;
+    // Only Google's summaries describe the sign-in; the rest are sync counts.
+    reason =
+      id === "gmail" || id === "google_calendar"
+        ? processingSummary
+        : (diagnosticFailures.find(
+            (failure) =>
+              failure.reason === "auth_required" && failure.error !== "",
+          )?.error ?? null);
   } else if (rateLimitedGate || rateLimitedDiag) {
     primaryStatus = { kind: "rate_limited", label: "Rate limited" };
     reason = nextRetryAt
@@ -909,6 +924,7 @@ function buildSourceRow({
   diagnosticGroups,
   diagnosticFailures,
   scope,
+  revealed,
   nowMs,
 }: {
   id: SourceId;
@@ -918,6 +934,7 @@ function buildSourceRow({
   diagnosticGroups: DiagnosticsGroup[];
   diagnosticFailures: DiagnosticsFailure[];
   scope: SourceRowScope;
+  revealed: boolean;
   nowMs: number;
 }): UnifiedSourceRow {
   const scoped = householdData
@@ -1022,6 +1039,7 @@ function buildSourceRow({
     description: defaultDescription(id),
     visibility,
     shared,
+    revealed,
     sourceStatus,
     overdueDays,
     connectionSummary: summary.connectionSummary,
@@ -1191,6 +1209,7 @@ export function buildUnifiedSourceRows({
       diagnosticGroups: groupsBySource.get(id) ?? [],
       diagnosticFailures: failuresBySource.get(id) ?? [],
       scope: owners.length > 0 ? { only: null, named: members } : scope,
+      revealed: owners.length > 0,
       nowMs,
     });
   });
