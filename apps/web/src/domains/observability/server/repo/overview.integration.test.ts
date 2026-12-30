@@ -6,20 +6,30 @@ import {
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { BROAD_MAIL_DEFERRED_REASON } from "@cubby/schemas/mailbox-research";
+import { sourcesOverviewData } from "@cubby/schemas/observability";
+import { SYNC_ACTIVITY_DAYS } from "@cubby/schemas/sync-activity";
+import { testUserId } from "@cubby/schemas/testing";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { memberImportWorld } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import {
+  memberImportWorld,
+  retainedMailFixture,
+} from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { listGmailSyncTargets } from "~/domains/purchase-import/server/repo/gmail/targets";
 import { setHistoricalMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { upsertRecipe } from "~/domains/recipe/server/repo/crud";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  emailPurchaseLink,
   googleCalendarSyncReceipt,
   shopSyncWindowReceipt,
 } from "~/server/db/retained-tables";
-import { qualitySnapshot } from "~/server/db/schema";
+import { email as emailTable, qualitySnapshot } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { loadQualityRubric } from "~/server/generic/data-quality/repo/hydrate";
 import { loadPublishedQuality } from "~/server/generic/data-quality/repo/stored";
@@ -456,5 +466,610 @@ describe("observability overview", () => {
       [...scoredEntities].sort(),
     );
     expect(first.typedEvidence).toHaveLength(5);
+  });
+
+  it("partitions mail, coverage, receipts, and recent lists across two members so member sums equal household totals", async () => {
+    const db = getDb(ctx.db);
+    const { party: partyA } = await memberImportWorld(ctx.db, ctx.actor);
+    const userB = testUserId("overview-member-b");
+    await db.insert(user).values({
+      id: userB,
+      name: "Synthetic Member B",
+      email: "member-b@example.test",
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const partyB = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Member B",
+      kind: "member",
+      userId: userB,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Partition Vendor",
+    });
+
+    const now = new Date("2026-06-15T18:00:00Z"); // 11:00 AM PDT on 2026-06-15
+    const todayInstant = new Date("2026-06-15T15:00:00Z"); // 8:00 AM PDT on 2026-06-15
+
+    // Member A: 1 linked related email, 1 ready-to-import retained related email, 1 waiting classification, 1 failed researching.
+    const purchaseA = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      purchaserOverrideId: partyA.id,
+      date: "2026-06-15",
+    });
+    const linkedEmailA = await insertFieldsFixture(ctx.db, "email", {
+      ledgerPartyId: partyA.id,
+      provider: "gmail",
+      mailboxId: "synthetic-mb-a",
+      messageId: "msg-a-linked",
+      checksum: "1".repeat(64),
+      classification: "related",
+      status: "completed",
+      receivedAt: todayInstant,
+    });
+    await db.insert(emailPurchaseLink).values({
+      emailId: linkedEmailA.id,
+      purchaseId: purchaseA.id,
+      kind: "accepted",
+      source: null,
+      changed: false,
+      ownerEligible: true,
+    });
+    const readyRetainedA = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: partyA.id,
+      mailboxId: "synthetic-mb-a",
+      messageId: "msg-a-ready",
+      checksum: "2".repeat(64),
+      sender: "orders@partition.example",
+      subject: "Ready order",
+      receivedAt: todayInstant,
+    });
+    await db
+      .update(emailTable)
+      .set({ classification: "related", status: "pending" })
+      .where(eq(emailTable.id, readyRetainedA.emailId));
+    await insertFieldsFixture(ctx.db, "email", {
+      ledgerPartyId: partyA.id,
+      provider: "gmail",
+      mailboxId: "synthetic-mb-a",
+      messageId: "msg-a-wait",
+      checksum: "3".repeat(64),
+      classification: "uncertain",
+      status: "pending",
+      receivedAt: todayInstant,
+    });
+    const failedEmailA = await insertFieldsFixture(ctx.db, "email", {
+      ledgerPartyId: partyA.id,
+      provider: "gmail",
+      mailboxId: "synthetic-mb-a",
+      messageId: "msg-a-research",
+      checksum: "4".repeat(64),
+      classification: "related",
+      status: "researching",
+      receivedAt: todayInstant,
+    });
+    await db
+      .update(emailTable)
+      .set({ funnelFailed: true })
+      .where(eq(emailTable.id, failedEmailA.id));
+
+    // Member B: 1 unrelated email, 1 linked related email, 1 active mail_import Run.
+    const purchaseB = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      purchaserOverrideId: partyB.id,
+      date: "2026-06-14",
+    });
+    const linkedEmailB = await insertFieldsFixture(ctx.db, "email", {
+      ledgerPartyId: partyB.id,
+      provider: "gmail",
+      mailboxId: "synthetic-mb-b",
+      messageId: "msg-b-linked",
+      checksum: "5".repeat(64),
+      classification: "related",
+      status: "completed",
+      receivedAt: todayInstant,
+    });
+    await db.insert(emailPurchaseLink).values({
+      emailId: linkedEmailB.id,
+      purchaseId: purchaseB.id,
+      kind: "linked",
+      source: null,
+      changed: false,
+      ownerEligible: true,
+    });
+    await insertFieldsFixture(ctx.db, "email", {
+      ledgerPartyId: partyB.id,
+      provider: "gmail",
+      mailboxId: "synthetic-mb-b",
+      messageId: "msg-b-unrelated",
+      checksum: "6".repeat(64),
+      classification: "unrelated",
+      status: "completed",
+      receivedAt: todayInstant,
+    });
+    await insertFieldsFixture(ctx.db, "run", {
+      ledgerPartyId: partyB.id,
+      actorUserId: userB,
+      actorName: partyB.name,
+      actorEmail: "member-b@example.test",
+      actorLedgerPartyShortcode: partyB.shortcode,
+      actorLedgerPartyName: partyB.name,
+      actorLedgerPartyKind: partyB.kind,
+      trigger: "discovery",
+      purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
+      status: "running",
+    });
+
+    // Unowned household purchase + 31 newer purchases for A so per-member recent cap is tested.
+    const householdPurchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-06-13",
+    });
+    for (let i = 0; i < 31; i++) {
+      await insertFieldsFixture(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        purchaserOverrideId: partyA.id,
+        date: "2026-06-15",
+      });
+    }
+
+    // 31 recent Shop windows for A and 1 older window for B: per-member limit must preserve B's window.
+    for (let i = 0; i < 31; i++) {
+      const at = new Date(now.getTime() - i * 60_000);
+      await db.insert(shopSyncWindowReceipt).values({
+        ledgerPartyId: partyA.id,
+        mode: "incremental",
+        windowFrom: at,
+        windowTo: at,
+        nativeOrders: 0,
+        emailOrders: 0,
+        standaloneShipments: 0,
+        linkedPurchases: 0,
+        pagesFetched: 1,
+        upstream429Count: 0,
+        localDeferralCount: 0,
+        completedAt: at,
+      });
+    }
+    const olderBAt = new Date(now.getTime() - 2 * 86_400_000);
+    await db.insert(shopSyncWindowReceipt).values({
+      ledgerPartyId: partyB.id,
+      mode: "incremental",
+      windowFrom: olderBAt,
+      windowTo: olderBAt,
+      nativeOrders: 1,
+      emailOrders: 0,
+      standaloneShipments: 0,
+      linkedPurchases: 0,
+      pagesFetched: 1,
+      upstream429Count: 0,
+      localDeferralCount: 0,
+      completedAt: olderBAt,
+    });
+    // Unowned Google Calendar receipt (null ledgerPartyId).
+    await db.insert(googleCalendarSyncReceipt).values({
+      trigger: "scheduled",
+      status: "ok",
+      createdAt: todayInstant,
+    });
+
+    // Unallocated charges: one on partyA's card, one on an unowned household account.
+    const cardA = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic Card A",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: partyA.id,
+    });
+    const jointCard = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic Joint Card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: null,
+    });
+    await seedBankTransaction(ctx.db, {
+      accountId: cardA.id,
+      amount: 2_500n,
+      merchant: "Synthetic Member A Cafe",
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-06-15",
+    });
+    await seedBankTransaction(ctx.db, {
+      accountId: jointCard.id,
+      amount: 1_900n,
+      merchant: "Synthetic Joint Market",
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-06-15",
+    });
+
+    const data = await readSourcesOverview(
+      ctx.db,
+      {
+        shopGate: async () => ({
+          provider: "shop",
+          connected: false,
+          status: "disconnected",
+          retryAt: null,
+          streak: 0,
+          upstream429Count: 0,
+          localDeferralCount: 0,
+          lastUpstream429At: null,
+          lastErrorDetail: null,
+          updatedAt: null,
+        }),
+        parcelAccount: async () => null,
+      },
+      now,
+    );
+
+    // 1. mailByMember keyed by shortcode, member sums === household totals.
+    expect(data.mailByMember).toBeDefined();
+    expect(data.mailByMember).toHaveLength(2);
+    const byCode = new Map(
+      data.mailByMember!.map((entry) => [entry.ledgerPartyId, entry]),
+    );
+    const sumFunnel = (
+      field: keyof NonNullable<typeof data.mailByMember>[number]["funnel"],
+    ) =>
+      data.mailByMember!.reduce((sum, entry) => sum + entry.funnel[field], 0);
+    const sumQueue = (
+      field: keyof NonNullable<typeof data.mailByMember>[number]["queue"],
+    ) => data.mailByMember!.reduce((sum, entry) => sum + entry.queue[field], 0);
+    expect(sumFunnel("known")).toBe(data.globalEmailFunnel.known);
+    expect(sumFunnel("related")).toBe(data.globalEmailFunnel.related);
+    expect(sumFunnel("linked")).toBe(data.globalEmailFunnel.linked);
+    expect(sumFunnel("failed")).toBe(data.globalEmailFunnel.failed);
+    expect(sumFunnel("pending")).toBe(data.globalEmailFunnel.pending);
+    expect(sumQueue("readyToImport")).toBe(data.mailImportQueue.readyToImport);
+    expect(sumQueue("waitingClassification")).toBe(
+      data.mailImportQueue.waitingClassification,
+    );
+    expect(sumQueue("researching")).toBe(data.mailImportQueue.researching);
+    expect(sumQueue("activeRuns")).toBe(data.mailImportQueue.activeRuns);
+
+    expect(byCode.get(partyA.shortcode)?.funnel).toEqual({
+      known: 4,
+      related: 3,
+      linked: 1,
+      failed: 1,
+      pending: 2,
+    });
+    expect(byCode.get(partyA.shortcode)?.queue).toEqual({
+      readyToImport: 1,
+      waitingClassification: 1,
+      researching: 1,
+      activeRuns: 0,
+    });
+    expect(byCode.get(partyB.shortcode)?.funnel).toEqual({
+      known: 2,
+      related: 1,
+      linked: 1,
+      failed: 0,
+      pending: 0,
+    });
+    expect(byCode.get(partyB.shortcode)?.queue).toEqual({
+      readyToImport: 0,
+      waitingClassification: 0,
+      researching: 0,
+      activeRuns: 1,
+    });
+    for (const entry of data.mailByMember!) {
+      expect(entry.days).toHaveLength(SYNC_ACTIVITY_DAYS);
+    }
+
+    // 2. sourceDaysByMember separates members and preserves null for unowned calendar receipts.
+    expect(
+      data.sourceDaysByMember
+        ?.find(
+          (row) =>
+            row.source === "shop" && row.ledgerPartyId === partyA.shortcode,
+        )
+        ?.days.at(-1),
+    ).toEqual({ day: "2026-06-15", count: 31 });
+    expect(
+      data.sourceDaysByMember?.find(
+        (row) =>
+          row.source === "shop" && row.ledgerPartyId === partyB.shortcode,
+      )?.days,
+    ).toEqual([
+      { day: "2026-06-13", count: 1 },
+      { day: "2026-06-14", count: 0 },
+      { day: "2026-06-15", count: 0 },
+    ]);
+    expect(
+      data.sourceDaysByMember?.find(
+        (row) => row.source === "google-calendar" && row.ledgerPartyId === null,
+      )?.days,
+    ).toEqual([{ day: "2026-06-15", count: 1 }]);
+
+    // 3. Per-member recent limits: B's older window and purchase are not pushed out by A's 31 rows.
+    expect(
+      data.shopTimeline.recentWindows.filter(
+        (w) => w.ledgerPartyId === partyA.shortcode,
+      ),
+    ).toHaveLength(30);
+    expect(
+      data.shopTimeline.recentWindows.filter(
+        (w) => w.ledgerPartyId === partyB.shortcode,
+      ),
+    ).toHaveLength(1);
+    expect(
+      data.purchaseConvergence.recent.find(
+        (p) => p.shortcode === purchaseB.shortcode,
+      )?.ledgerPartyIds,
+    ).toEqual([partyB.shortcode]);
+    expect(
+      data.purchaseConvergence.recent.find(
+        (p) => p.shortcode === householdPurchase.shortcode,
+      )?.ledgerPartyIds,
+    ).toEqual([]);
+    expect(
+      data.purchaseConvergence.recent.filter((p) =>
+        p.ledgerPartyIds?.includes(partyA.shortcode),
+      ),
+    ).toHaveLength(30);
+
+    // 4. coverageCalendar.byMember sums match the month row.
+    const june = data.coverageCalendar.find((row) => row.month === "2026-06");
+    expect(june?.byMember).toBeDefined();
+    expect(june!.byMember!.reduce((sum, m) => sum + m.emailCount, 0)).toBe(
+      june!.emailCount,
+    );
+    expect(june!.byMember!.reduce((sum, m) => sum + m.shopOrderCount, 0)).toBe(
+      june!.shopOrderCount,
+    );
+
+    // 5. orderRecoveryInbox carries owning members and empty array for unowned/joint.
+    expect(
+      data.orderRecoveryInbox.find(
+        (item) => item.vendorName === "Synthetic Member A Cafe",
+      )?.ledgerPartyIds,
+    ).toEqual([partyA.shortcode]);
+    expect(
+      data.orderRecoveryInbox.find(
+        (item) => item.vendorName === "Synthetic Joint Market",
+      )?.ledgerPartyIds,
+    ).toEqual([]);
+  });
+
+  it("buckets mailByMember.days and sourceDaysByMember at America/Los_Angeles midnight and excludes future dates", async () => {
+    const db = getDb(ctx.db);
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const now = new Date("2026-06-15T18:00:00Z"); // 11:00 AM PDT (UTC-7) on 2026-06-15
+    const beforePtMidnight = new Date("2026-06-15T06:59:00Z"); // 2026-06-14 23:59 PDT
+    const afterPtMidnight = new Date("2026-06-15T07:01:00Z"); // 2026-06-15 00:01 PDT
+    const futurePtDay = new Date("2026-06-16T07:01:00Z"); // 2026-06-16 00:01 PDT (tomorrow!)
+
+    for (const [id, receivedAt] of [
+      ["pt-before", beforePtMidnight],
+      ["pt-after", afterPtMidnight],
+      ["pt-future", futurePtDay],
+    ] as const) {
+      await insertFieldsFixture(ctx.db, "email", {
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "synthetic-pt-mb",
+        messageId: id,
+        checksum: id.padEnd(64, "0"),
+        classification: "related",
+        status: "pending",
+        receivedAt,
+      });
+    }
+    for (const at of [beforePtMidnight, afterPtMidnight, futurePtDay]) {
+      await db.insert(shopSyncWindowReceipt).values({
+        ledgerPartyId: party.id,
+        mode: "incremental",
+        windowFrom: at,
+        windowTo: at,
+        nativeOrders: 0,
+        emailOrders: 0,
+        standaloneShipments: 0,
+        linkedPurchases: 0,
+        pagesFetched: 1,
+        upstream429Count: 0,
+        localDeferralCount: 0,
+        completedAt: at,
+      });
+    }
+
+    const data = await readSourcesOverview(
+      ctx.db,
+      {
+        shopGate: async () => ({
+          provider: "shop",
+          connected: false,
+          status: "disconnected",
+          retryAt: null,
+          streak: 0,
+          upstream429Count: 0,
+          localDeferralCount: 0,
+          lastUpstream429At: null,
+          lastErrorDetail: null,
+          updatedAt: null,
+        }),
+        parcelAccount: async () => null,
+      },
+      now,
+    );
+
+    const memberMail = data.mailByMember!.find(
+      (entry) => entry.ledgerPartyId === party.shortcode,
+    )!;
+    // All 3 emails count in funnel.known, while only non-future days appear in `days`.
+    expect(memberMail.funnel.known).toBe(3);
+    expect(memberMail.days).toHaveLength(SYNC_ACTIVITY_DAYS);
+    expect(memberMail.days.at(-2)).toEqual({
+      day: "2026-06-14",
+      received: 1,
+      linked: 0,
+    });
+    expect(memberMail.days.at(-1)).toEqual({
+      day: "2026-06-15",
+      received: 1,
+      linked: 0,
+    });
+    expect(
+      memberMail.days.reduce((sum, entry) => sum + entry.received, 0),
+    ).toBe(2);
+
+    const shopDays = data.sourceDaysByMember!.find(
+      (entry) =>
+        entry.source === "shop" && entry.ledgerPartyId === party.shortcode,
+    )!;
+    expect(shopDays.days).toEqual([
+      { day: "2026-06-14", count: 1 },
+      { day: "2026-06-15", count: 1 },
+    ]);
+  });
+
+  it("parses retained quiet-hours snapshots from before the per-member fields existed", () => {
+    const legacySnapshot = {
+      sources: [],
+      globalEmailFunnel: {
+        known: 10,
+        related: 4,
+        disregarded: 6,
+        bodyDropped: 0,
+        previewReady: 3,
+        previewSkipped: 1,
+        accepted: 2,
+        linked: 2,
+        failed: 0,
+        pending: 1,
+        unsettled: 1,
+        approximateInboxNote: "Synthetic note.",
+      },
+      mailImportQueue: {
+        readyToImport: 1,
+        waitingClassification: 0,
+        researching: 0,
+        activeRuns: 0,
+        maxActiveRuns: 4,
+        oldestReadyReceivedAt: null,
+        newestReadyReceivedAt: null,
+        lastHourCompletedRuns: 0,
+        lastHourCompletedEmails: 0,
+        lastHourAvgEmailsPerRun: null,
+        lastHourMedianDurationSec: null,
+      },
+      // Legacy keys removed from the schema must be ignored on re-parse.
+      vendorFunnels: [],
+      vendorOverlapNote: "Legacy overlap note.",
+      templateDriftAlerts: [],
+      coverageCalendar: [
+        {
+          month: "2026-05",
+          mailState: "observed_only",
+          shopState: "unknown",
+          emailCount: 4,
+          shopOrderCount: 0,
+        },
+      ],
+      shopTimeline: {
+        connectedMembers: 0,
+        activeRetryAt: null,
+        totalUpstream429s: 0,
+        totalLocalDeferrals: 0,
+        recentWindows: [],
+      },
+      parcelTimeline: {
+        connectedMembers: 0,
+        unavailableAccounts: 0,
+        activeRetryAt: null,
+        totalUpstream429s: 0,
+        totalLocalDeferrals: 0,
+        capWarningAccounts: [],
+        activeQuota: { readUsed: 0, readLimit: 0, addUsed: 0, addLimit: 0 },
+        recentReceipts: [],
+      },
+      messageIntakeTimeline: {
+        last7Days: {
+          total: 0,
+          queued: 0,
+          recorded: 0,
+          duplicate: 0,
+          unmatched: 0,
+          ignored: 0,
+          failed: 0,
+        },
+        last30Days: {
+          total: 0,
+          queued: 0,
+          recorded: 0,
+          duplicate: 0,
+          unmatched: 0,
+          ignored: 0,
+          failed: 0,
+        },
+        recent: [],
+      },
+      purchaseConvergence: {
+        total: 1,
+        threeWayMatched: 0,
+        twoWayMatched: 1,
+        singleSource: 0,
+        shippingNotExpected: 0,
+        missingEvidence: 0,
+        recent: [
+          {
+            shortcode: "PUR-AAAA",
+            vendorName: "Synthetic Vendor",
+            hasEmail: true,
+            hasShop: false,
+            shopOriginIndependent: false,
+            hasBank: true,
+            hasShipment: false,
+            shippingExpected: false,
+          },
+        ],
+      },
+      orderRecoveryInbox: [
+        {
+          kind: "unallocated_charge",
+          vendorName: "Synthetic Cafe",
+          vendorShortcode: null,
+          orderCount: 1,
+          totalCents: 1200,
+          effort: "medium",
+          actionLabel: "Review charges",
+          targetLink: "/financial-transactions?filters=none",
+        },
+      ],
+      bankBalanceSheet: {
+        declaredRows: 0,
+        retainedMemberships: 0,
+        uniqueOccurrences: 0,
+        acceptedTransactions: 0,
+        allocatedPurchases: 0,
+        heldOrReviewCount: 0,
+        unmatchedCount: 0,
+      },
+      attachmentSearch: {
+        totalImages: 0,
+        photoVectorsReady: 0,
+        photoVectorsPending: 0,
+        photoVectorsBackingOff: 0,
+        photoVectorsParked: 0,
+        pdfTotal: 0,
+        pdfMarkdownCached: 0,
+        textVectorsReady: 0,
+        textVectorsStale: 0,
+        textVectorsMissing: 0,
+      },
+    };
+
+    const parsed = sourcesOverviewData.parse(legacySnapshot);
+    expect(parsed.mailByMember).toBeUndefined();
+    expect(parsed.sourceDaysByMember).toBeUndefined();
+    expect(parsed.coverageCalendar[0]?.byMember).toBeUndefined();
+    expect(
+      parsed.purchaseConvergence.recent[0]?.ledgerPartyIds,
+    ).toBeUndefined();
+    expect(parsed.orderRecoveryInbox[0]?.ledgerPartyIds).toBeUndefined();
+    expect("vendorFunnels" in parsed).toBe(false);
+    expect("vendorOverlapNote" in parsed).toBe(false);
+    expect("templateDriftAlerts" in parsed).toBe(false);
   });
 });

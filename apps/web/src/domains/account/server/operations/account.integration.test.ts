@@ -1,4 +1,4 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -17,10 +17,12 @@ import {
   mailImportStatusFor,
   startMemberMailDiscovery,
 } from "~/domains/purchase-import/server/operations/mail-import-control";
+import { purchaseImportHandlers } from "~/domains/purchase-import/server/operations/purchase-import.server";
 import {
   GOOGLE_CALENDAR_READONLY_SCOPE,
   GMAIL_READONLY_SCOPE,
 } from "~/lib/google-auth-constants";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { account, apikey, session, user } from "~/server/db/auth.schema";
 import { googleCalendarSource } from "~/server/db/google-calendar-schema";
 import { getDb } from "~/server/db/helpers/core";
@@ -382,5 +384,168 @@ describe("cross-member household settings operations", () => {
       expect(row.actorUserId).toBe(otherUserId);
       expect(row.ledgerPartyId).toBe(otherPartyId);
     }
+  });
+
+  it("allows cross-member controlled mail import and resume for direct sessions, stamps Run with owner, and refuses MCP/API-key/Run callers", async () => {
+    const { otherUserId, otherPartyId, otherShortcode } =
+      await seedTwoLinkedMembers();
+    const db = getDb(ctx.db);
+    const otherMailboxId = "sam-controlled-mailbox";
+    await db.insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: otherMailboxId,
+      providerId: "google",
+      userId: otherUserId,
+      accessToken: "syn-token",
+      refreshToken: "syn-refresh",
+      scope: GMAIL_READONLY_SCOPE,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Controlled Vendor",
+      website: "https://controlled-vendor.example",
+    });
+
+    // mailCoverage reports isSelf: false and canControl: true only for direct member sessions.
+    const directCoverage = await purchaseImportHandlers.operations.mailCoverage(
+      opReq({}),
+    );
+    expect(directCoverage.ok).toBe(true);
+    if (!directCoverage.ok) throw new Error("expected ok");
+    expect(
+      directCoverage.data.mailboxes.find((m) => m.mailboxId === otherMailboxId),
+    ).toMatchObject({
+      memberId: otherShortcode,
+      isSelf: false,
+      canControl: true,
+    });
+
+    const base = memberContext();
+    const blockedContexts = [
+      {
+        ...base,
+        actorContext: {
+          ...base.actorContext,
+          channel: "mcp" as const,
+        },
+      },
+      {
+        ...base,
+        auth: { ...base.auth, sessionId: null },
+        actorContext: {
+          ...base.actorContext,
+          channel: "api" as const,
+        },
+      },
+      {
+        ...base,
+        actorContext: {
+          ...base.actorContext,
+          runId: parseEntityId("run", crypto.randomUUID()),
+        },
+      },
+    ];
+
+    for (const blocked of blockedContexts) {
+      const covBlocked = await purchaseImportHandlers.operations.mailCoverage(
+        opReq({}, blocked),
+      );
+      expect(covBlocked.ok).toBe(true);
+      if (!covBlocked.ok) throw new Error("expected ok");
+      expect(
+        covBlocked.data.mailboxes.find((m) => m.mailboxId === otherMailboxId),
+      ).toMatchObject({
+        isSelf: false,
+        canControl: false,
+      });
+
+      const previewBlocked =
+        await purchaseImportHandlers.operations.mailMatchPreview(
+          opReq(
+            { mailboxId: otherMailboxId, vendorId: vendor.shortcode },
+            blocked,
+          ),
+        );
+      expect(previewBlocked.ok).toBe(false);
+      if (previewBlocked.ok) throw new Error("expected refusal");
+      expect(previewBlocked.error.message).toMatch(/directly|session/u);
+
+      const importBlocked =
+        await purchaseImportHandlers.operations.controlledMailImport(
+          opReq(
+            { mailboxId: otherMailboxId, vendorId: vendor.shortcode },
+            blocked,
+          ),
+        );
+      expect(importBlocked.ok).toBe(false);
+      if (importBlocked.ok) throw new Error("expected refusal");
+      expect(importBlocked.error.message).toMatch(/directly|session/u);
+
+      const resumeBlocked =
+        await purchaseImportHandlers.operations.resumeControlledMailImport(
+          opReq({ mailboxId: otherMailboxId }, blocked),
+        );
+      expect(resumeBlocked.ok).toBe(false);
+      if (resumeBlocked.ok) throw new Error("expected refusal");
+      expect(resumeBlocked.error.message).toMatch(/directly|session/u);
+    }
+
+    // Direct session can start controlledMailImport on another member's mailbox,
+    // and the resulting Run + actor belong to the mailbox owner.
+    const started =
+      await purchaseImportHandlers.operations.controlledMailImport(
+        opReq({ mailboxId: otherMailboxId, vendorId: vendor.shortcode }),
+      );
+    expect(started.ok).toBe(true);
+    if (!started.ok) throw new Error("expected controlledMailImport ok");
+
+    const [createdRun] = await db
+      .select({
+        shortcode: runTable.shortcode,
+        ledgerPartyId: runTable.ledgerPartyId,
+        actorUserId: runTable.actorUserId,
+        actorLedgerPartyShortcode: runTable.actorLedgerPartyShortcode,
+        purpose: runTable.purpose,
+      })
+      .from(runTable)
+      .where(eq(runTable.shortcode, started.data.run));
+    expect(createdRun).toMatchObject({
+      shortcode: started.data.run,
+      ledgerPartyId: otherPartyId,
+      actorUserId: otherUserId,
+      actorLedgerPartyShortcode: otherShortcode,
+      purpose: "mail_discovery",
+    });
+
+    // Direct session can resume the controlled-import pause for the other member's mailbox.
+    const resumed =
+      await purchaseImportHandlers.operations.resumeControlledMailImport(
+        opReq({ mailboxId: otherMailboxId }),
+      );
+    expect(resumed.ok).toBe(true);
+    if (!resumed.ok) throw new Error("expected resumeControlledMailImport ok");
+    expect(
+      resumed.data.mailboxes.some((m) => m.mailboxId === otherMailboxId),
+    ).toBe(true);
+
+    // Direct session passes authorization for mailMatchPreview on another member's mailbox
+    // (proceeding past member/mailbox checks into Gmail OAuth/vendor search).
+    const unsearchableVendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Unsearchable Vendor",
+      website: null,
+    });
+    const previewDirect =
+      await purchaseImportHandlers.operations.mailMatchPreview(
+        opReq({
+          mailboxId: otherMailboxId,
+          vendorId: unsearchableVendor.shortcode,
+        }),
+      );
+    expect(previewDirect.ok).toBe(false);
+    if (previewDirect.ok) throw new Error("expected vendor-identity error");
+    expect(previewDirect.error.message).toContain(
+      "no verified sender or website domain",
+    );
   });
 });

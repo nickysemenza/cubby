@@ -12,6 +12,7 @@ import {
   emailShortcode,
 } from "./identifiers";
 import { runStatus } from "./run-fields";
+import { syncActivityDay } from "./sync-activity";
 
 /**
  * Mail coverage views, one per gap the member can act on: charges with no
@@ -87,6 +88,7 @@ const mailCoverageMailbox = z.strictObject({
   label: z.string(),
   enabled: z.boolean(),
   resumeEnabled: z.boolean().nullable(),
+  isSelf: z.boolean(),
   canControl: z.boolean(),
 });
 
@@ -162,6 +164,11 @@ export const mailCoverageRow = z.strictObject({
    * member's first mailbox row carries them and row totals add up.
    */
   unallocatedCharges: z.strictObject({ count, amount: money }),
+  /**
+   * Emails received per week for this Vendor and mailbox across the last 12
+   * trailing household weeks, oldest first. Omitted when all 12 counts are zero.
+   */
+  weeklyMail: z.array(count).length(12).optional(),
 });
 
 export const orderCoverageLead = z.strictObject({
@@ -245,6 +252,8 @@ export const mailCoverage = z.strictObject({
       runStatus: runStatus.nullable(),
       searchesCompleted: count,
       searchesTotal: count,
+      /** Targeted searches finished per household day over the last SYNC_ACTIVITY_DAYS. */
+      searchDays: z.array(syncActivityDay),
       scanned: count,
       classified: count,
       retained: count,

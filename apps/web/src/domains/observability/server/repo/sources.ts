@@ -1,5 +1,6 @@
 import { auditChannelSchema } from "@cubby/schemas/context";
 import { dataSourceKey } from "@cubby/schemas/data-sources";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import {
   sourcesOverviewData,
@@ -18,8 +19,15 @@ import {
 } from "~/domains/calendar/server/repo/google-calendar-client";
 import { readMessageIntakeTimeline } from "~/domains/message-intake/server/repo/receipt-queries";
 import { hasGoogleCalendarReadonlyScope } from "~/lib/google-auth";
+import {
+  householdDateTime,
+  householdLocalDate,
+  shiftPlainDate,
+} from "~/lib/household-date";
+import { denseSyncDays, syncActivityFrom } from "~/lib/sync-activity";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { householdDayOfInstantSql } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   account,
@@ -43,12 +51,13 @@ import {
   readBankBalanceSheet,
   readCoverageCalendar,
 } from "./coverage";
-import { readEmailFunnels } from "./email";
+import { readEmailFunnels, zeroFilledMailDays } from "./email";
 import { readMailImportQueueStats } from "./mail-import-queue";
 import { readConvergence, readRecovery } from "./purchases";
 import { readHouseholdSourceFacts } from "./source-freshness";
 
 type ActiveMember = { id: string; shortcode: string };
+const RECENT_RECEIPTS_PER_MEMBER = 30;
 
 async function shopTimeline(
   db: Database,
@@ -56,6 +65,15 @@ async function shopTimeline(
   gate: (id: string) => ReturnType<ExternalAccountRpc["gateState"]>,
 ) {
   const q = repositoryQueries(db);
+  const ranked = q
+    .select({
+      id: shopSyncWindowReceipt.id,
+      rn: sql<number>`row_number() OVER (PARTITION BY ${shopSyncWindowReceipt.ledgerPartyId} ORDER BY ${shopSyncWindowReceipt.completedAt} DESC, ${shopSyncWindowReceipt.id} DESC)`.as(
+        "rn",
+      ),
+    })
+    .from(shopSyncWindowReceipt)
+    .as("ranked");
   const windows = await q
     .select({
       runId: run.shortcode,
@@ -73,17 +91,18 @@ async function shopTimeline(
       completedAt: shopSyncWindowReceipt.completedAt,
     })
     .from(shopSyncWindowReceipt)
+    .innerJoin(ranked, eq(ranked.id, shopSyncWindowReceipt.id))
     // Public shortcodes stand in for the receipt's storage-only UUIDs.
     .innerJoin(
       ledgerParty,
       eq(ledgerParty.id, shopSyncWindowReceipt.ledgerPartyId),
     )
     .leftJoin(run, eq(run.id, shopSyncWindowReceipt.runId))
+    .where(sql`${ranked.rn} <= ${RECENT_RECEIPTS_PER_MEMBER}`)
     .orderBy(
       desc(shopSyncWindowReceipt.completedAt),
       desc(shopSyncWindowReceipt.id),
-    )
-    .limit(30);
+    );
   const gates = await Promise.all(members.map((m) => gate(m.id)));
   return sourcesOverviewData.shape.shopTimeline.parse({
     connectedMembers: gates.filter((g) => g.connected).length,
@@ -122,6 +141,15 @@ async function parcelTimeline(
   account: (id: string) => Promise<ParcelAccountSnapshot | null>,
 ) {
   const q = repositoryQueries(db);
+  const ranked = q
+    .select({
+      id: parcelSyncReceipt.id,
+      rn: sql<number>`row_number() OVER (PARTITION BY ${parcelSyncReceipt.ledgerPartyId} ORDER BY ${parcelSyncReceipt.completedAt} DESC, ${parcelSyncReceipt.id} DESC)`.as(
+        "rn",
+      ),
+    })
+    .from(parcelSyncReceipt)
+    .as("ranked");
   const receipts = await q
     .select({
       runId: run.shortcode,
@@ -139,10 +167,11 @@ async function parcelTimeline(
       completedAt: parcelSyncReceipt.completedAt,
     })
     .from(parcelSyncReceipt)
+    .innerJoin(ranked, eq(ranked.id, parcelSyncReceipt.id))
     .innerJoin(ledgerParty, eq(ledgerParty.id, parcelSyncReceipt.ledgerPartyId))
     .leftJoin(run, eq(run.id, parcelSyncReceipt.runId))
-    .orderBy(desc(parcelSyncReceipt.completedAt), desc(parcelSyncReceipt.id))
-    .limit(30);
+    .where(sql`${ranked.rn} <= ${RECENT_RECEIPTS_PER_MEMBER}`)
+    .orderBy(desc(parcelSyncReceipt.completedAt), desc(parcelSyncReceipt.id));
   const reads = await Promise.all(
     members.map(async (member) => {
       try {
@@ -234,6 +263,26 @@ async function googleCalendarTimeline(db: Database) {
         isNotNull(googleCalendarSource.accountId),
       ),
     );
+  const rankedReceipts = q
+    .select({
+      id: googleCalendarSyncReceipt.id,
+      rn: sql<number>`row_number() OVER (PARTITION BY ${ledgerParty.shortcode} ORDER BY ${googleCalendarSyncReceipt.createdAt} DESC, ${googleCalendarSyncReceipt.id} DESC)`.as(
+        "rn",
+      ),
+    })
+    .from(googleCalendarSyncReceipt)
+    .leftJoin(
+      googleCalendarSource,
+      eq(googleCalendarSource.id, googleCalendarSyncReceipt.sourceId),
+    )
+    .leftJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, googleCalendarSource.memberId),
+        isNull(ledgerParty.deletedAt),
+      ),
+    )
+    .as("ranked");
   const receipts = await q
     .select({
       sourceName: googleCalendarSource.name,
@@ -248,6 +297,10 @@ async function googleCalendarTimeline(db: Database) {
       createdAt: googleCalendarSyncReceipt.createdAt,
     })
     .from(googleCalendarSyncReceipt)
+    .innerJoin(
+      rankedReceipts,
+      eq(rankedReceipts.id, googleCalendarSyncReceipt.id),
+    )
     .leftJoin(
       googleCalendarSource,
       eq(googleCalendarSource.id, googleCalendarSyncReceipt.sourceId),
@@ -259,11 +312,11 @@ async function googleCalendarTimeline(db: Database) {
         isNull(ledgerParty.deletedAt),
       ),
     )
+    .where(sql`${rankedReceipts.rn} <= ${RECENT_RECEIPTS_PER_MEMBER}`)
     .orderBy(
       desc(googleCalendarSyncReceipt.createdAt),
       desc(googleCalendarSyncReceipt.id),
-    )
-    .limit(30);
+    );
   const lastSuccessAt =
     enabledSources
       .flatMap((row) =>
@@ -326,7 +379,7 @@ async function readSourceHistory(db: Database, now = new Date()) {
     INNER JOIN ${ledgerParty} ON ${ledgerParty.id} = ${parcelSyncReceipt.ledgerPartyId}
     WHERE ${inWindow(parcelAt)} GROUP BY day
     UNION ALL
-    SELECT 'google-calendar', ${day(calendarAt)} AS day, count(*)::int,
+    SELECT ${SOURCE_DAYS["google-calendar"]}::text, ${day(calendarAt)} AS day, count(*)::int,
       (count(*) FILTER (WHERE ${googleCalendarSyncReceipt.errorCode} = ${rateLimited}))::int, NULL::int
     FROM ${googleCalendarSyncReceipt}
     WHERE ${inWindow(calendarAt)} GROUP BY day
@@ -402,6 +455,117 @@ async function readSourceHistory(db: Database, now = new Date()) {
   return { receiptHistory, activityHistory };
 }
 
+type SourceDaysKey = "shop" | "parcel" | "google-calendar" | "messages";
+const SOURCE_DAYS =
+  sourcesOverviewData.shape.sourceDaysByMember.unwrap().element.shape.source
+    .enum;
+const SOURCE_DAYS_ORDER: Record<SourceDaysKey, number> = {
+  shop: 0,
+  parcel: 1,
+  "google-calendar": 2,
+  messages: 3,
+};
+
+async function readSourceDaysByMember(db: Database, now = new Date()) {
+  const today = householdLocalDate(now);
+  const fromDay = syncActivityFrom(today);
+  const start = householdDateTime(fromDay).toISOString();
+  const end = householdDateTime(shiftPlainDate(today, 1)).toISOString();
+  const inWindow = (at: SQL) =>
+    sql`${at} >= ${start}::timestamptz AND ${at} < ${end}::timestamptz`;
+
+  const { rows } = await repositoryQueries(db).execute<{
+    source: SourceDaysKey;
+    ledgerPartyId: string | null;
+    day: string;
+    count: number;
+  }>(sql`
+    SELECT ${providerGateProvider.enum.shop}::text AS source,
+      ${ledgerParty.shortcode} AS "ledgerPartyId",
+      ${householdDayOfInstantSql(shopSyncWindowReceipt.completedAt)} AS day,
+      count(*)::int AS count
+    FROM ${shopSyncWindowReceipt}
+    LEFT JOIN ${ledgerParty} ON ${ledgerParty.id} = ${shopSyncWindowReceipt.ledgerPartyId}
+    WHERE ${inWindow(sql`${shopSyncWindowReceipt.completedAt}`)}
+    GROUP BY 2, 3
+    UNION ALL
+    SELECT ${providerGateProvider.enum.parcel}::text AS source,
+      ${ledgerParty.shortcode} AS "ledgerPartyId",
+      ${householdDayOfInstantSql(parcelSyncReceipt.completedAt)} AS day,
+      count(*)::int AS count
+    FROM ${parcelSyncReceipt}
+    LEFT JOIN ${ledgerParty} ON ${ledgerParty.id} = ${parcelSyncReceipt.ledgerPartyId}
+    WHERE ${inWindow(sql`${parcelSyncReceipt.completedAt}`)}
+    GROUP BY 2, 3
+    UNION ALL
+    SELECT ${SOURCE_DAYS["google-calendar"]}::text AS source,
+      ${ledgerParty.shortcode} AS "ledgerPartyId",
+      ${householdDayOfInstantSql(googleCalendarSyncReceipt.createdAt)} AS day,
+      count(*)::int AS count
+    FROM ${googleCalendarSyncReceipt}
+    LEFT JOIN ${googleCalendarSource}
+      ON ${googleCalendarSource.id} = ${googleCalendarSyncReceipt.sourceId}
+    LEFT JOIN ${ledgerParty}
+      ON ${ledgerParty.id} = ${googleCalendarSource.memberId}
+      AND ${isNull(ledgerParty.deletedAt)}
+    WHERE ${inWindow(sql`${googleCalendarSyncReceipt.createdAt}`)}
+    GROUP BY 2, 3
+    UNION ALL
+    SELECT ${dataSourceKey.enum.messages}::text AS source,
+      ${ledgerParty.shortcode} AS "ledgerPartyId",
+      ${householdDayOfInstantSql(messageIntakeReceipt.createdAt)} AS day,
+      count(*)::int AS count
+    FROM ${messageIntakeReceipt}
+    LEFT JOIN ${ledgerParty} ON ${ledgerParty.id} = ${messageIntakeReceipt.ledgerPartyId}
+    WHERE ${inWindow(sql`${messageIntakeReceipt.createdAt}`)}
+    GROUP BY 2, 3
+  `);
+
+  const grouped = new Map<
+    string,
+    {
+      source: SourceDaysKey;
+      ledgerPartyId: string | null;
+      counts: Map<string, number>;
+    }
+  >();
+  for (const row of rows) {
+    const key = `${row.source}\0${row.ledgerPartyId ?? ""}`;
+    let entry = grouped.get(key);
+    if (!entry) {
+      entry = {
+        source: row.source,
+        ledgerPartyId: row.ledgerPartyId,
+        counts: new Map(),
+      };
+      grouped.set(key, entry);
+    }
+    entry.counts.set(row.day, (entry.counts.get(row.day) ?? 0) + row.count);
+  }
+
+  return sourcesOverviewData.shape.sourceDaysByMember.unwrap().parse(
+    [...grouped.values()]
+      .sort(
+        (a, b) =>
+          SOURCE_DAYS_ORDER[a.source] - SOURCE_DAYS_ORDER[b.source] ||
+          (a.ledgerPartyId === null
+            ? b.ledgerPartyId === null
+              ? 0
+              : 1
+            : b.ledgerPartyId === null
+              ? -1
+              : a.ledgerPartyId.localeCompare(b.ledgerPartyId)),
+      )
+      .map((entry) => ({
+        source: entry.source,
+        ledgerPartyId: entry.ledgerPartyId
+          ? parseShortcodeFor("ledgerParty", entry.ledgerPartyId)
+          : null,
+        days: denseSyncDays(entry.counts, today),
+      })),
+  );
+}
+
 export type SourcesOverviewPorts = {
   shopGate: (id: string) => ReturnType<ExternalAccountRpc["gateState"]>;
   parcelAccount: (id: string) => Promise<ParcelAccountSnapshot | null>;
@@ -411,19 +575,25 @@ export type SourcesOverviewPorts = {
 export async function readSourcesOverview(
   db: Database,
   ports: SourcesOverviewPorts,
+  now = new Date(),
 ): Promise<NonNullable<SourcesOverview["data"]>> {
   const [providerGates, reports] = await Promise.all([
     ports.readProviderGates?.() ?? Promise.resolve([]),
-    readSourceReports(db, ports),
+    readSourceReports(db, ports, now),
   ]);
   return { ...reports, providerGates };
 }
 
-async function readSourceReports(db: Database, ports: SourcesOverviewPorts) {
+async function readSourceReports(
+  db: Database,
+  ports: SourcesOverviewPorts,
+  now: Date,
+) {
   // Run Neon queries sequentially so MCP's 1-connection bounded-stale pool
   // never queues parallel scans into acquire timeouts.
-  const email = await readEmailFunnels(db);
-  const mailImportQueue = await readMailImportQueueStats(db);
+  const email = await readEmailFunnels(db, now);
+  const { mailImportQueue, byMember: queueByMember } =
+    await readMailImportQueueStats(db, now, email.queueStates);
   const coverageCalendar = await readCoverageCalendar(db);
   const activeMembers = await repositoryQueries(db)
     .select({ id: ledgerParty.id, shortcode: ledgerParty.shortcode })
@@ -435,15 +605,49 @@ async function readSourceReports(db: Database, ports: SourcesOverviewPorts) {
         isNotNull(ledgerParty.userId),
       ),
     );
+  const memberMailByCode = new Map(
+    email.memberMail.map((entry) => [entry.ledgerPartyId, entry]),
+  );
+  const mailMemberCodes = [
+    ...new Set([
+      ...email.memberMail.map((entry) => entry.ledgerPartyId),
+      ...queueByMember.keys(),
+      ...activeMembers.map((member) => member.shortcode),
+    ]),
+  ].sort();
+  const mailByMember = sourcesOverviewData.shape.mailByMember.unwrap().parse(
+    mailMemberCodes.map((code) => {
+      const m = memberMailByCode.get(parseShortcodeFor("ledgerParty", code));
+      const q = queueByMember.get(code);
+      return {
+        ledgerPartyId: parseShortcodeFor("ledgerParty", code),
+        funnel: m?.funnel ?? {
+          known: 0,
+          related: 0,
+          linked: 0,
+          failed: 0,
+          pending: 0,
+        },
+        queue: q ?? {
+          readyToImport: 0,
+          waitingClassification: 0,
+          researching: 0,
+          activeRuns: 0,
+        },
+        days: m?.days ?? zeroFilledMailDays(email.today),
+      };
+    }),
+  );
   const shop = await shopTimeline(db, activeMembers, ports.shopGate);
   const parcel = await parcelTimeline(db, activeMembers, ports.parcelAccount);
   const googleCalendar = await googleCalendarTimeline(db);
-  const messageIntakeTimeline = await readMessageIntakeTimeline(db);
+  const messageIntakeTimeline = await readMessageIntakeTimeline(db, now);
+  const sourceDaysByMember = await readSourceDaysByMember(db, now);
   const purchaseConvergence = await readConvergence(db);
   const orderRecoveryInbox = await readRecovery(db);
   const bankBalanceSheet = await readBankBalanceSheet(db);
   const attachmentSearch = await readAttachmentSearch(db);
-  const history = await readSourceHistory(db);
+  const history = await readSourceHistory(db, now);
   const sources = await readHouseholdSourceFacts(db, {
     shopConnected: shop.connectedMembers > 0,
     parcelConnected:
@@ -457,8 +661,10 @@ async function readSourceReports(db: Database, ports: SourcesOverviewPorts) {
   });
   return {
     sources,
-    ...email,
+    globalEmailFunnel: email.globalEmailFunnel,
     mailImportQueue,
+    mailByMember,
+    sourceDaysByMember,
     coverageCalendar,
     shopTimeline: shop,
     parcelTimeline: parcel,

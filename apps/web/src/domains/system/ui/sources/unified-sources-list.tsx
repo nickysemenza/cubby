@@ -47,7 +47,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { EmailFunnelSummary, TemplateDriftAlerts } from "./email-funnel";
+import { EmailFunnelSummary } from "./email-funnel";
 import { GoogleCalendarSyncPanel } from "./google-calendar-sync";
 import { AttachmentSearch, BankBalanceSheet } from "./intake-ledgers";
 import { MessageIntakePanel } from "./message-intake";
@@ -309,25 +309,19 @@ function summarizeGmail(
     (gates.some((g) => g.connected) ||
       funnel.known > 0 ||
       queue.readyToImport > 0);
-  const driftCount = data.templateDriftAlerts.length;
-  const sourceSpecificIssue = funnel.failed > 0 || driftCount > 0;
+  const sourceSpecificIssue = funnel.failed > 0;
   const processingSummary = hasDiagAuth
     ? "Paused for authorization"
     : funnel.failed > 0
       ? `${formatCount(funnel.failed)} failed · ${formatCount(queue.activeRuns)}/${formatCount(queue.maxActiveRuns)} active runs`
-      : driftCount > 0
-        ? `${formatCount(driftCount)} template drift ${driftCount === 1 ? "alert" : "alerts"}`
-        : !isConnected
-          ? "Not connected"
-          : `${formatCount(queue.readyToImport)} ready · ${formatCount(queue.activeRuns)}/${formatCount(queue.maxActiveRuns)} active runs`;
+      : !isConnected
+        ? "Not connected"
+        : `${formatCount(queue.readyToImport)} ready · ${formatCount(queue.activeRuns)}/${formatCount(queue.maxActiveRuns)} active runs`;
   const primaryStatus: SourcePrimaryStatus =
     !sourceStatus && !isConnected
       ? { kind: "not_connected" }
       : sourceSpecificIssue
-        ? {
-            kind: "failed",
-            label: funnel.failed > 0 ? "Attention" : "Template drift",
-          }
+        ? { kind: "failed", label: "Attention" }
         : !sourceStatus
           ? { kind: "healthy" }
           : base.primaryStatus;
@@ -1297,7 +1291,6 @@ function SourceExpandedDetail({
 
         {row.id === "gmail" && data ? (
           <Stack gap="sm">
-            <TemplateDriftAlerts alerts={data.templateDriftAlerts} />
             <EmailFunnelSummary data={data} />
           </Stack>
         ) : null}

@@ -1,3 +1,4 @@
+import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -9,10 +10,10 @@ import { retainedMailFixture } from "~/domains/purchase-import/server/operations
 import { resolveVendorNames } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
-import { account } from "~/server/db/auth.schema";
+import { account, user } from "~/server/db/auth.schema";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
-import { email as emailTable } from "~/server/db/schema";
+import { email as emailTable, mailboxCursor } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { requireActor } from "~/server/http/request-context";
 import { createMcpServer } from "~/server/mcp/server";
@@ -316,5 +317,187 @@ describe("mail coverage bounding, pagination and filtering", () => {
         ],
       },
     );
+  });
+
+  it("computes weeklyMail inside the Email scan, omits it when zero, populates discovery.searchDays, and sets isSelf/canControl", async () => {
+    const db = getDb(ctx.db);
+    const partySelf = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Self Member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const otherUserId = testUserId("coverage-other-member");
+    await db.insert(user).values({
+      id: otherUserId,
+      name: "Synthetic Other Member",
+      email: "coverage-other@example.test",
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const partyOther = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Other Member",
+      kind: "member",
+      userId: otherUserId,
+    });
+    await db.insert(account).values([
+      {
+        id: "syn-self-google",
+        accountId: mailboxId,
+        providerId: "google",
+        userId: ctx.actor.userId,
+        accessToken: "syn-a",
+        refreshToken: "syn-r",
+      },
+      {
+        id: "syn-other-google",
+        accountId: "synthetic-other-mailbox",
+        providerId: "google",
+        userId: otherUserId,
+        accessToken: "syn-a2",
+        refreshToken: "syn-r2",
+      },
+    ]);
+
+    const activeVendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Weekly Vendor",
+      website: "https://weekly-vendor.example",
+    });
+    const quietVendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Quiet Vendor",
+      website: "https://quiet-vendor.example",
+    });
+
+    const now = new Date("2026-06-15T18:00:00Z"); // 2026-06-15 11:00 PDT
+    // Active vendor emails: 2 in most recent week (idx 11), 1 two weeks ago (idx 9),
+    // 1 twelve weeks ago (idx 0, 80 days ago), plus 1 outside 12 weeks (100 days ago) and 1 future.
+    const timestamps = [
+      new Date("2026-06-15T12:00:00Z"), // idx 11
+      new Date("2026-06-10T12:00:00Z"), // idx 11
+      new Date("2026-06-01T12:00:00Z"), // idx 9
+      new Date("2026-03-27T12:00:00Z"), // idx 0 (80 days before 2026-06-15)
+      new Date("2026-03-01T12:00:00Z"), // too old (> 84 days)
+      new Date("2026-06-17T12:00:00Z"), // future
+    ];
+    for (const [index, receivedAt] of timestamps.entries()) {
+      await insertWithShortcode(ctx.db, "email", {
+        ledgerPartyId: partySelf.id,
+        provider: "gmail",
+        mailboxId,
+        messageId: `weekly-msg-${index}`,
+        sender: "orders@weekly-vendor.example",
+        subject: `Order ${index}`,
+        checksum: String(index + 1).repeat(64),
+        classification: "related",
+        status: "pending",
+        receivedAt,
+      });
+    }
+    // Quiet vendor has only an email older than 12 weeks -> weeklyMail MUST be omitted.
+    await insertWithShortcode(ctx.db, "email", {
+      ledgerPartyId: partySelf.id,
+      provider: "gmail",
+      mailboxId,
+      messageId: "quiet-old-msg",
+      sender: "orders@quiet-vendor.example",
+      subject: "Old order",
+      checksum: "9".repeat(64),
+      classification: "related",
+      status: "pending",
+      receivedAt: new Date("2026-01-05T12:00:00Z"),
+    });
+
+    // Cursor with completed scoped search timestamps for discovery.searchDays.
+    await db.insert(mailboxCursor).values({
+      ledgerPartyId: partySelf.id,
+      provider: "gmail",
+      mailboxId,
+      coverage: {
+        version: 1,
+        baselineHistoryId: "1",
+        history: { historyId: "1", pageToken: null, targetHistoryId: null },
+        broad: { completed: false, pageToken: null },
+        scoped: [
+          {
+            key: `vendor:${activeVendor.id}`,
+            query: "from:weekly-vendor.example",
+            pageToken: null,
+            completed: true,
+            completedAt: "2026-06-14T20:00:00Z", // 2026-06-14 PDT
+            messageCount: 4,
+          },
+          {
+            key: `vendor:${quietVendor.id}`,
+            query: "from:quiet-vendor.example",
+            pageToken: null,
+            completed: true,
+            completedAt: "2026-06-15T15:00:00Z", // 2026-06-15 PDT
+            messageCount: 1,
+          },
+        ],
+      },
+    });
+
+    const directCoverage = await readMailCoverage(
+      ctx.db,
+      ctx.actor.userId,
+      resolveVendorNames,
+      undefined,
+      { canControlOtherMembers: true, now },
+    );
+    const activeRow = directCoverage.rows.find(
+      (row) =>
+        row.vendorId === activeVendor.shortcode && row.mailboxId === mailboxId,
+    )!;
+    expect(activeRow.weeklyMail).toEqual([1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2]);
+    const quietRow = directCoverage.rows.find(
+      (row) =>
+        row.vendorId === quietVendor.shortcode && row.mailboxId === mailboxId,
+    )!;
+    expect(quietRow.weeklyMail).toBeUndefined();
+    expect("weeklyMail" in quietRow).toBe(false);
+
+    const selfDiscovery = directCoverage.discovery.find(
+      (d) => d.mailboxId === mailboxId,
+    )!;
+    expect(selfDiscovery.searchDays).toEqual([
+      { day: "2026-06-14", count: 1 },
+      { day: "2026-06-15", count: 1 },
+    ]);
+
+    // Direct member session can control both mailboxes while isSelf distinguishes them.
+    expect(
+      directCoverage.mailboxes.find((m) => m.mailboxId === mailboxId),
+    ).toMatchObject({
+      memberId: partySelf.shortcode,
+      isSelf: true,
+      canControl: true,
+    });
+    expect(
+      directCoverage.mailboxes.find(
+        (m) => m.mailboxId === "synthetic-other-mailbox",
+      ),
+    ).toMatchObject({
+      memberId: partyOther.shortcode,
+      isSelf: false,
+      canControl: true,
+    });
+
+    // Non-direct callers (e.g. MCP) stay own-only for canControl.
+    const nonDirectCoverage = await readMailCoverage(
+      ctx.db,
+      ctx.actor.userId,
+      resolveVendorNames,
+      undefined,
+      { canControlOtherMembers: false, now },
+    );
+    expect(
+      nonDirectCoverage.mailboxes.find(
+        (m) => m.mailboxId === "synthetic-other-mailbox",
+      ),
+    ).toMatchObject({
+      isSelf: false,
+      canControl: false,
+    });
   });
 });

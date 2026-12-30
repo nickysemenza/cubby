@@ -1,7 +1,4 @@
-import {
-  ledgerPartyShortcode,
-  vendorShortcode,
-} from "@cubby/schemas/identifiers";
+import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import {
   fireEvent,
@@ -108,31 +105,6 @@ const populated = {
       lastHourAvgEmailsPerRun: 10,
       lastHourMedianDurationSec: 125,
     },
-    vendorFunnels: [
-      {
-        vendorShortcode: vendorShortcode.parse("VEN-AAAA"),
-        vendorName: "Fixture Grocer",
-        known: 60,
-        related: 40,
-        disregarded: 20,
-        previewReady: 38,
-        accepted: 36,
-        linked: 35,
-        failed: 1,
-        unattributedCount: 0,
-      },
-    ],
-    vendorOverlapNote: "Synthetic overlap note.",
-    templateDriftAlerts: [
-      {
-        vendorShortcode: vendorShortcode.parse("VEN-BBBB"),
-        vendorName: "Fixture Hardware",
-        recentSkipRate: 0.4,
-        baselineSkipRate: 0.05,
-        independentOrderCount: 7,
-        reason: "receipt template changed",
-      },
-    ],
     coverageCalendar: [
       {
         month: "2026-03",
@@ -347,7 +319,6 @@ const populated = {
 const healthyData: NonNullable<SourcesOverview["data"]> = {
   ...populated.data,
   globalEmailFunnel: { ...populated.data.globalEmailFunnel, failed: 0 },
-  templateDriftAlerts: [],
   shopTimeline: {
     connectedMembers: 0,
     activeRetryAt: null,
@@ -537,13 +508,8 @@ describe("SourcesObservability", () => {
       }),
     ).toBeInTheDocument();
 
-    // Gmail is auto-expanded with template drift & processing evidence without asking for a new login.
+    // Gmail is auto-expanded with processing evidence without asking for a new login.
     const gmailDetail = screen.getByRole("region", { name: "Gmail detail" });
-    expect(
-      within(gmailDetail).getByRole("region", {
-        name: "Template drift alerts",
-      }),
-    ).toHaveTextContent("Fixture Hardware");
     expect(gmailDetail).toHaveTextContent("Gmail · Fixture Member");
     expect(gmailDetail).toHaveTextContent("Authorized");
     expect(
@@ -833,7 +799,7 @@ describe("SourcesObservability", () => {
     expect(markup).not.toContain("newest");
   });
 
-  it("renders the mail intake funnel, import queue, coverage slot, and per-vendor table", async () => {
+  it("renders the mail intake funnel, import queue, and coverage slot", async () => {
     const { operations } = serve(populated);
     renderConsole("mail");
 
@@ -852,9 +818,6 @@ describe("SourcesObservability", () => {
     expect(importQueue).toHaveTextContent(
       "30 emails · 3 runs · 10/run · 2m 5s median",
     );
-    expect(
-      screen.getByRole("link", { name: "Fixture Grocer" }),
-    ).toHaveAttribute("href", "/vendors/VEN-AAAA");
     // Non-overview tabs do not fetch live diagnostics.
     expect(operations).not.toContain("workQueue.diagnostics");
   });

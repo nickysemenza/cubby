@@ -1,8 +1,5 @@
+import { isDirectMemberSession } from "~/domains/ledger-party/server/repo/target-member";
 import { purchaseImportContract } from "~/domains/purchase-import/purchase-import.contract";
-import {
-  previewControlledMailMatches,
-  startControlledMailImport,
-} from "~/domains/purchase-import/server/operations/gmail/controlled-import";
 import {
   commitPurchaseImport,
   preparePurchaseImport,
@@ -13,9 +10,10 @@ import {
   changeHouseholdReceiptLookup,
   changeMailImport,
   mailImportStatusFor,
-  memberParty,
+  previewMemberControlledMailMatches,
   promoteMemberMailDiscovery,
   setMailHistory,
+  startMemberControlledMailImport,
   startMemberMailDiscovery,
 } from "~/domains/purchase-import/server/operations/mail-import-control";
 import {
@@ -46,7 +44,6 @@ import {
   rerunEmailPreview,
 } from "~/domains/purchase-import/server/service/gmail/reclassify";
 import { sweepImportedProductCategories } from "~/domains/purchase-import/server/service/import-category-sweep";
-import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import { resolveVendorNames } from "~/domains/vendor/server/repo/vendor";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -133,20 +130,22 @@ export const purchaseImportHandlers = implementOperationDomain(
       searchMail(context.db, input, context.actorContext),
     mailResolve: (context, input) =>
       resolveMail(context.db, input, context.actorContext),
-    mailCoverage: (context, input) =>
-      readMailCoverage(
+    mailCoverage: async (context, input) => {
+      const canControlOtherMembers =
+        isDirectMemberSession(context) &&
+        (await context.currentParty()) !== null;
+      return readMailCoverage(
         context.db,
         context.auth.userId,
         resolveVendorNames,
         input,
-      ),
-    mailMatchPreview: (context, input) =>
-      previewControlledMailMatches(context.db, context.actorContext, input),
-    controlledMailImport: async (context, input) => {
-      requireMemberControl(context.actorContext);
-      await memberParty(context);
-      return startControlledMailImport(context.db, context.actorContext, input);
+        { canControlOtherMembers },
+      );
     },
+    mailMatchPreview: (context, input) =>
+      previewMemberControlledMailMatches(context, input),
+    controlledMailImport: (context, input) =>
+      startMemberControlledMailImport(context, input),
     resumeControlledMailImport: (context, input) =>
       changeMailImport(context, { kind: "resume", ...input }),
     mailImport: (context, input) => mailImportStatusFor(context, input.member),

@@ -217,6 +217,7 @@ export async function startControlledMailImport(
         trigger: "manual",
         status: "completed",
         execution: false,
+        ledgerPartyId: mailbox.ledgerPartyId,
         notes: `Import mail for ${seller.name}`,
         input: {
           emailAuditVersion: 1,

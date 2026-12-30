@@ -170,9 +170,6 @@ const syntheticOverview: SourcesOverview = {
       lastHourAvgEmailsPerRun: 9,
       lastHourMedianDurationSec: 45,
     },
-    vendorFunnels: [],
-    vendorOverlapNote: "Synthetic overlap note.",
-    templateDriftAlerts: [],
     coverageCalendar: [],
     shopTimeline: {
       connectedMembers: 0,

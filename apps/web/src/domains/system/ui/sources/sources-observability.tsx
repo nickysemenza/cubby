@@ -18,11 +18,7 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { FreshnessStrip, wakeTime } from "../freshness-strip";
 import { CoverageCalendar } from "./coverage-calendar";
-import {
-  EmailFunnelSummary,
-  TemplateDriftAlerts,
-  VendorFunnelTable,
-} from "./email-funnel";
+import { EmailFunnelSummary } from "./email-funnel";
 import { GoogleCalendarSyncPanel } from "./google-calendar-sync";
 import { AttachmentSearch, BankBalanceSheet } from "./intake-ledgers";
 import { MessageIntakePanel } from "./message-intake";
@@ -326,9 +322,6 @@ export function SourcesObservability({
             refreshing={refresh.isPending}
             onRefresh={() => refresh.mutate()}
           />
-          {data && view === "mail" ? (
-            <TemplateDriftAlerts alerts={data.templateDriftAlerts} />
-          ) : null}
           {!data ? <ColdNight meta={overview.meta} /> : null}
         </>
       )}
@@ -359,12 +352,6 @@ export function SourcesObservability({
         <Stack gap="lg">
           {data ? <EmailFunnelSummary data={data} /> : null}
           {mailCoverage}
-          {data ? (
-            <VendorFunnelTable
-              vendors={data.vendorFunnels}
-              overlapNote={data.vendorOverlapNote}
-            />
-          ) : null}
         </Stack>
       ) : null}
 

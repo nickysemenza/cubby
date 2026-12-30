@@ -1174,23 +1174,14 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
       });
 
       const overview = await readEmailFunnels(db);
-      const overviewA = overview.vendorFunnels.find(
-        (v) => v.vendorShortcode === vendorA.shortcode,
-      );
-      const overviewB = overview.vendorFunnels.find(
-        (v) => v.vendorShortcode === vendorB.shortcode,
-      );
       const singleA = await readVendorEmailFunnel(db, vendorA.id);
       const singleB = await readVendorEmailFunnel(db, vendorB.id);
       // Vendor A must NOT be credited with vendor B's accepted/linked count!
-      expect(overviewA?.known).toBe(1);
-      expect(overviewA?.accepted).toBe(0);
-      expect(overviewA?.linked).toBe(0);
+      expect(overview.globalEmailFunnel.known).toBe(1);
+      expect(overview.globalEmailFunnel.accepted).toBe(1);
+      expect(overview.globalEmailFunnel.linked).toBe(1);
       expect(singleA?.accepted).toBe(0);
       expect(singleA?.linked).toBe(0);
-      expect(overviewB?.known).toBe(1);
-      expect(overviewB?.accepted).toBe(1);
-      expect(overviewB?.linked).toBe(1);
       expect(singleB?.accepted).toBe(1);
       expect(singleB?.linked).toBe(1);
 

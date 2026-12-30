@@ -162,7 +162,7 @@ function receiptView(
   };
 }
 
-/** `/system/sources`: 7- and 30-day counts by status and the 30 latest receipts. */
+/** `/system/sources`: 7- and 30-day counts by status and the 30 latest receipts per member. */
 export async function readMessageIntakeTimeline(
   db: Database,
   now = new Date(),
@@ -186,18 +186,28 @@ export async function readMessageIntakeTimeline(
     last30Days[row.status] += row.last30;
     last30Days.total += row.last30;
   }
+  const ranked = getDb(db)
+    .select({
+      id: messageIntakeReceipt.id,
+      rn: sql<number>`row_number() OVER (PARTITION BY ${messageIntakeReceipt.ledgerPartyId} ORDER BY ${messageIntakeReceipt.createdAt} DESC, ${messageIntakeReceipt.id} DESC)`.as(
+        "rn",
+      ),
+    })
+    .from(messageIntakeReceipt)
+    .as("ranked");
   const recent = await getDb(db)
     .select({ receipt: messageIntakeReceipt, party: ledgerParty.shortcode })
     .from(messageIntakeReceipt)
+    .innerJoin(ranked, eq(ranked.id, messageIntakeReceipt.id))
     .leftJoin(
       ledgerParty,
       eq(ledgerParty.id, messageIntakeReceipt.ledgerPartyId),
     )
+    .where(sql`${ranked.rn} <= 30`)
     .orderBy(
       desc(messageIntakeReceipt.createdAt),
       desc(messageIntakeReceipt.id),
-    )
-    .limit(30);
+    );
   return {
     last7Days,
     last30Days,

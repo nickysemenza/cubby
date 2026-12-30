@@ -14,12 +14,12 @@ import {
   ledgerPartyShortcode,
   recipeShortcode,
   runShortcode,
-  vendorShortcode,
 } from "./identifier-fields";
 import { contributionRole } from "./ledger-party-fields";
 import { messageIntakeTimeline } from "./message-intake";
 import { parcelTimeline } from "./parcel";
 import { providerGateState } from "./provider-gate";
+import { syncActivityDay } from "./sync-activity";
 const count = z.int().nonnegative();
 const meta = z.object({
   computedAt: z.iso.datetime().nullable(),
@@ -40,16 +40,53 @@ const funnel = z.object({
   linked: count,
   failed: count,
 });
-const vendor = {
-  vendorShortcode,
-  vendorName: z.string(),
-};
+const mailByMemberDay = z.object({
+  day: z.iso.date(),
+  received: count,
+  /** Emails received that household day and linked to a Purchase now. */
+  linked: count,
+});
+const mailByMemberEntry = z.object({
+  ledgerPartyId: ledgerPartyShortcode,
+  funnel: z.object({
+    known: count,
+    related: count,
+    linked: count,
+    failed: count,
+    pending: count,
+  }),
+  queue: z.object({
+    readyToImport: count,
+    waitingClassification: count,
+    researching: count,
+    activeRuns: count,
+  }),
+  /**
+   * Last SYNC_ACTIVITY_DAYS household days (America/Los_Angeles) by
+   * Email.receivedAt, zero-filled, excluding future dates. `linked` counts
+   * Emails received that day and linked to a Purchase now.
+   */
+  days: z.array(mailByMemberDay),
+});
+const sourceDaysByMemberEntry = z.object({
+  source: z.enum(["shop", "parcel", "google-calendar", "messages"]),
+  /** Owning household member shortcode, or null when the receipt has no owner. */
+  ledgerPartyId: ledgerPartyShortcode.nullable(),
+  days: z.array(syncActivityDay),
+});
 const coverageState = z.enum([
   "completed_empty",
   "searched_with_hits",
   "observed_only",
   "unknown",
 ]);
+const coverageCalendarMember = z.object({
+  ledgerPartyId: ledgerPartyShortcode,
+  mailState: coverageState,
+  shopState: coverageState,
+  emailCount: count,
+  shopOrderCount: count,
+});
 /** One completed Shop sync window; the receipt row's own id stays storage-only. */
 const window = z.object({
   runId: runShortcode.nullable(),
@@ -163,19 +200,10 @@ export const sourcesOverviewData = z.object({
     lastHourAvgEmailsPerRun: z.number().nullable(),
     lastHourMedianDurationSec: z.number().nullable(),
   }),
-  vendorFunnels: z.array(
-    funnel.extend({ ...vendor, unattributedCount: count }),
-  ),
-  vendorOverlapNote: z.string(),
-  templateDriftAlerts: z.array(
-    z.object({
-      ...vendor,
-      recentSkipRate: z.number(),
-      baselineSkipRate: z.number(),
-      independentOrderCount: count,
-      reason: z.string(),
-    }),
-  ),
+  /** Per-member mail funnel, live queue counts, and 30-day received/linked history. */
+  mailByMember: z.array(mailByMemberEntry).optional(),
+  /** Daily receipt counts per source and member over the last SYNC_ACTIVITY_DAYS household days. */
+  sourceDaysByMember: z.array(sourceDaysByMemberEntry).optional(),
   coverageCalendar: z.array(
     z.object({
       month: z.string().regex(/^\d{4}-\d{2}$/),
@@ -183,6 +211,7 @@ export const sourcesOverviewData = z.object({
       shopState: coverageState,
       emailCount: count,
       shopOrderCount: count,
+      byMember: z.array(coverageCalendarMember).optional(),
     }),
   ),
   shopTimeline: z.object({
@@ -220,6 +249,8 @@ export const sourcesOverviewData = z.object({
         hasBank: z.boolean(),
         hasShipment: z.boolean(),
         shippingExpected: z.boolean(),
+        /** Owning member shortcodes from the purchase-owner rule; empty means household. */
+        ledgerPartyIds: z.array(ledgerPartyShortcode).optional(),
       }),
     ),
   }),
@@ -237,6 +268,8 @@ export const sourcesOverviewData = z.object({
       effort: z.enum(["low", "medium", "high"]),
       actionLabel: z.string(),
       targetLink: z.string(),
+      /** Owning member shortcodes for the grouped records; empty means household. */
+      ledgerPartyIds: z.array(ledgerPartyShortcode).optional(),
     }),
   ),
   bankBalanceSheet: z.object({
