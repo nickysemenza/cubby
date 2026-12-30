@@ -1,7 +1,6 @@
 /** The saved Answer shape shared by field producers and review readers. */
 import { financeReviewContext } from "@cubby/schemas/field-suggestion-policy";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { productSwatchHex } from "@cubby/schemas/product-color";
 import {
   CHAT_CLASSIFIER_MODEL,
   INCLUDED_DECISION_MODEL,
@@ -91,7 +90,6 @@ export const fieldAnswer = z.object({
     .nullable(),
   /** Why there is or is not a proposal: `pick`, `guess`, `none`, or a skip reason. */
   outcome: z.string(),
-  swatchHex: productSwatchHex.optional(),
 });
 export type FieldAnswer = z.infer<typeof fieldAnswer>;
 
@@ -122,13 +120,7 @@ export async function fieldQuestionInput(
   context?: SavedSuggestionContext,
 ): Promise<FieldAskInput> {
   if (isGarmentDecisionField(plan.entity, field.key)) {
-    const keys = new Set([
-      ...field.basis,
-      field.key,
-      ...(field.key === "garmentType"
-        ? []
-        : ["garmentType", "color", "colorFamily", "secondaryColorFamily"]),
-    ]);
+    const keys = new Set([...field.basis, field.key]);
     return {
       entity: plan.entity,
       field: field.key,

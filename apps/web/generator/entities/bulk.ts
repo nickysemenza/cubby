@@ -1,6 +1,7 @@
 type BulkField = {
   key: string;
   semanticRole?: "externalIdentifier" | "attachment";
+  bulk?: false;
   display?: { standard?: string | null };
   reference?: { entity: string } | null;
   collection?: { key: string | readonly string[] } | null;
@@ -35,6 +36,7 @@ export const deriveBulkUpdateFields = (
       field.display?.standard !== "name" &&
       field.display?.standard !== "image" &&
       field.reference?.entity !== "image" &&
-      field.semanticRole === undefined
+      field.semanticRole === undefined &&
+      field.bulk === undefined
     );
   });

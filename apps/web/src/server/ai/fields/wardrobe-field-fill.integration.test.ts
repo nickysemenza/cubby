@@ -1,5 +1,9 @@
 import type { R2ObjectBody } from "@cloudflare/workers-types";
-import { parseShortcodeFor, type ProductId } from "@cubby/schemas/identifiers";
+import {
+  parseShortcodeFor,
+  type ProductId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import type { GarmentPhotoObservation } from "@cubby/schemas/image-processing";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -7,6 +11,8 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { setColor } from "~/domains/color/server/repo/color";
+import { setProductColor } from "~/domains/color/server/repo/color-read";
 import { queueGarmentPhotoFields } from "~/domains/image-processing/server/repo/image-processing";
 import { IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
@@ -17,6 +23,7 @@ import {
 } from "~/domains/inventory/server/repo/inventory-shelf-write";
 import { loadInventoryShelfVersions } from "~/domains/inventory/server/repo/inventory-shelf-write-state";
 import { updateProduct } from "~/domains/product/server/repo/crud";
+import type { ColorPorts } from "~/server/ai/fields/color-names";
 import { withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -26,15 +33,16 @@ import {
   product,
   productCategory,
 } from "~/server/db/schema";
+import { color } from "~/server/db/tables/color";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   createLocationFixture,
   insertEntityAttachments,
   makeLocationInput,
 } from "~/server/testing/repo.fixtures";
-import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 
 import { insertFieldsFixture } from "./fields.fixtures";
+import { runFieldFillJob } from "./fill-job";
 
 // A synthetic 50x50 RGBA PNG with a blue subject and a transparent border.
 const cutout = Uint8Array.from(
@@ -50,7 +58,7 @@ describe("Wardrobe photo field fills", () => {
   async function apparelProduct(
     facts: Pick<
       Partial<typeof product.$inferInsert>,
-      "colorFamily" | "garmentType"
+      "brandId" | "color" | "colorFamily" | "garmentType"
     > = {},
   ) {
     const [category] = await getDb(ctx.db)
@@ -231,71 +239,167 @@ describe("Wardrobe photo field fills", () => {
     },
   );
 
-  it("processes fresh compatible photos and leaves conflicting identities untouched", async () => {
+  /** Run what a new photo analysis queues for each product. */
+  async function fillFromPhotos(
+    productIds: readonly ProductId[],
+    meaning: ColorPorts["meaning"] = async () => ({
+      family: "Blue",
+      common: false,
+      hex: null,
+    }),
+  ) {
+    const views = [];
+    for (const id of productIds) views.push(await attachPhotos(id));
+    const queue = captureBackgroundQueue();
+    try {
+      for (const photoId of views)
+        await queueGarmentPhotoFields(ctx.db, photoId);
+      const jobs = queue.messages.flatMap((job) =>
+        job.version === 4 && job.kind === "field_fill" ? [job] : [],
+      );
+      expect(jobs).toHaveLength(views.length);
+      const getCutout = vi.fn(async () =>
+        fromPartial<R2ObjectBody>({
+          size: cutout.byteLength,
+          arrayBuffer: async () => cutout,
+        }),
+      );
+      await withCfEnv(
+        fromPartial<Env>({ MEDIA_BUCKET: { get: getCutout } }),
+        async () => {
+          for (const job of jobs)
+            await runFieldFillJob(ctx.db, job, {
+              color: {
+                meaning,
+                titleColor: async () => ({ color: null, answerHash: "none" }),
+              },
+            });
+        },
+      );
+    } finally {
+      queue.restore();
+    }
+  }
+
+  const noOwnColor = {
+    colorFamily: null,
+    secondaryColorFamily: null,
+    colorSwatchHex: null,
+  };
+
+  it("fills the garment type from agreeing photos and never the product's own color", async () => {
     const matching = await apparelProduct();
-    const mixed = await apparelProduct();
     const boot = await apparelProduct({ garmentType: "Boot" });
     const blueBoot = await apparelProduct({
       garmentType: "Boot",
       colorFamily: "Blue",
     });
-    const frontAndBack = await attachPhotos(matching.id);
-    const mixedViews = await attachPhotos(mixed.id, "Shirt");
-    const bootViews = await attachPhotos(boot.id);
-    const blueBootViews = await attachPhotos(blueBoot.id);
-    const queue = captureBackgroundQueue();
-    const getCutout = vi.fn(async () =>
-      fromPartial<R2ObjectBody>({
-        size: cutout.byteLength,
-        arrayBuffer: async () => cutout,
-      }),
-    );
-    try {
-      for (const photoId of [
-        frontAndBack,
-        mixedViews,
-        bootViews,
-        blueBootViews,
-      ]) {
-        await queueGarmentPhotoFields(ctx.db, photoId);
-      }
-      const jobs = queue.messages.filter(
-        (job) => job.version === 4 && job.kind === "field_fill",
-      );
-      expect(jobs).toHaveLength(4);
-      await withCfEnv(
-        fromPartial<Env>({ MEDIA_BUCKET: { get: getCutout } }),
-        async () => {
-          for (const job of jobs) await executeBackgroundJobV4(ctx.db, job);
+    await fillFromPhotos([matching.id, boot.id, blueBoot.id]);
+    expect(await read(matching.id)).toMatchObject({
+      garmentType: "Dress",
+      ...noOwnColor,
+    });
+    expect(await read(boot.id)).toMatchObject({
+      garmentType: "Boot",
+      ...noOwnColor,
+    });
+    expect(await read(blueBoot.id)).toMatchObject({
+      ...noOwnColor,
+      garmentType: "Boot",
+      colorFamily: "Blue",
+    });
+  });
+
+  it("gives a named color's measured shade to the brand", async () => {
+    const brandNamed = (name: string) =>
+      insertFieldsFixture(ctx.db, "vendor", { name });
+    const colorsOf = async (brand: { id: VendorId }) =>
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(color)
+          .where(eq(color.brandId, brand.id))
+      ).map(({ name, family, hex, source }) => ({ name, family, hex, source }));
+    const [guessed, stated, differs, dark, held] = [
+      await brandNamed("Synthetic Guessed"),
+      await brandNamed("Synthetic Stated"),
+      await brandNamed("Synthetic Differs"),
+      await brandNamed("Synthetic Dark"),
+      await brandNamed("Synthetic Held"),
+    ];
+    const named = (brand: { id: VendorId }) =>
+      apparelProduct({ brandId: brand.id, color: "Quiet Harbor" });
+    const save = (
+      brand: { shortcode: string },
+      family: "Blue" | "Green" | "Black",
+      source: "manufacturer" | "ai",
+    ) =>
+      setColor(
+        ctx.db,
+        {
+          name: "Quiet Harbor",
+          brandId: parseShortcodeFor("vendor", brand.shortcode),
+          family,
+          hex: null,
+          source,
         },
+        ctx.actor,
       );
-      expect(getCutout).toHaveBeenCalledTimes(2);
-      expect(await read(matching.id)).toMatchObject({
-        garmentType: "Dress",
-        colorFamily: "Blue",
-        secondaryColorFamily: "White",
-        colorSwatchHex: "#3874D1",
+    await save(stated, "Blue", "manufacturer");
+    await save(differs, "Green", "ai");
+    await save(dark, "Black", "ai");
+
+    // Cubby filled this one in before the name was known.
+    const filled = await named(guessed);
+    await getDb(ctx.db)
+      .update(product)
+      .set({ colorFamily: "Navy", colorSwatchHex: "#000080" })
+      .where(eq(product.id, filled.id));
+    const personal = await named(held);
+    await setProductColor(
+      ctx.db,
+      {
+        productId: parseShortcodeFor("product", personal.shortcode),
+        own: { family: "Red", secondaryFamily: null, hex: "#AA0000" },
+      },
+      ctx.actor,
+    );
+    const others = [
+      await named(stated),
+      await named(differs),
+      await named(dark),
+    ];
+    await fillFromPhotos([
+      filled.id,
+      personal.id,
+      ...others.map(({ id }) => id),
+    ]);
+
+    const measured = {
+      name: "Quiet Harbor",
+      family: "Blue",
+      hex: "#3874D1",
+      source: "photo",
+    };
+    expect(await colorsOf(guessed)).toEqual([measured]);
+    expect(await colorsOf(held)).toEqual([measured]);
+    // Never over a maker's fact, against the name's family, or for a shade
+    // that light decides.
+    expect(await colorsOf(stated)).toMatchObject([
+      { hex: null, source: "manufacturer" },
+    ]);
+    expect(await colorsOf(differs)).toMatchObject([
+      { family: "Green", hex: null, source: "ai" },
+    ]);
+    expect(await colorsOf(dark)).toMatchObject([{ hex: null, source: "ai" }]);
+    for (const item of [filled, ...others])
+      expect(await read(item.id)).toMatchObject({
+        color: "Quiet Harbor",
+        ...noOwnColor,
       });
-      expect(await read(mixed.id)).toMatchObject({
-        garmentType: null,
-        colorFamily: null,
-        secondaryColorFamily: null,
-        colorSwatchHex: null,
-      });
-      expect(await read(boot.id)).toMatchObject({
-        garmentType: "Boot",
-        colorFamily: null,
-        secondaryColorFamily: null,
-        colorSwatchHex: null,
-      });
-      expect(await read(blueBoot.id)).toMatchObject({
-        garmentType: "Boot",
-        colorFamily: "Blue",
-        secondaryColorFamily: null,
-        colorSwatchHex: null,
-      });
-    } finally {
-      queue.restore();
-    }
+    expect(await read(personal.id)).toMatchObject({
+      colorFamily: "Red",
+      colorSwatchHex: "#AA0000",
+    });
   });
 });

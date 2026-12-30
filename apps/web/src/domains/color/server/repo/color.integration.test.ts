@@ -8,24 +8,20 @@ import {
 import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { z } from "zod";
 
 import { fillProductColors } from "~/domains/color/server/service/fill-product-colors";
+import { updateProduct } from "~/domains/product/server/repo/crud";
+import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
 import {
   createColor,
   learnProductColor,
   type ColorPorts,
-} from "~/domains/color/server/service/learn-colors";
-import { updateProduct } from "~/domains/product/server/repo/crud";
-import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
+} from "~/server/ai/fields/color-names";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
-import {
-  auditLog,
-  product,
-  productCategory,
-  vendor,
-} from "~/server/db/schema";
+import { auditLog, product, productCategory, vendor } from "~/server/db/schema";
 import { color } from "~/server/db/tables/color";
 import { decision } from "~/server/db/tables/field-provenance";
 
@@ -39,10 +35,8 @@ describe("Colors", () => {
 
   const brandNamed = (name: string) =>
     insertFieldsFixture(ctx.db, "vendor", { name });
-  const save = (
-    values: Omit<Parameters<typeof setColorInput.parse>[0] & object, never>,
-    actor = ctx.actor,
-  ) => setColor(ctx.db, setColorInput.parse(values), actor);
+  const save = (values: z.input<typeof setColorInput>, actor = ctx.actor) =>
+    setColor(ctx.db, setColorInput.parse(values), actor);
   const rowsOf = (brandId: VendorId) =>
     getDb(ctx.db).select().from(color).where(eq(color.brandId, brandId));
   const rowOf = async (code: string) =>
@@ -88,7 +82,7 @@ describe("Colors", () => {
 
     it("never lets an agent or the system write as a person, or remove a person's color", async () => {
       const brand = await brandNamed("Synthetic Authority");
-      const base = { brandId: brand.shortcode, family: "Gray" };
+      const base = { brandId: brand.shortcode, family: "Gray" } as const;
       for (const actor of [agent(), systemActor()])
         expect(
           await save({ ...base, name: `By ${actor.channel}` }, actor),
@@ -98,11 +92,11 @@ describe("Colors", () => {
       expect(
         await save({ ...base, name: "Mine", family: "Red" }, agent()),
       ).toMatchObject({ family: "Gray", source: "member" });
-      await expect(
-        deleteColor(ctx.db, mine.id, agent()),
-      ).rejects.toMatchObject({
-        message: expect.stringContaining("only a person"),
-      });
+      await expect(deleteColor(ctx.db, mine.id, agent())).rejects.toMatchObject(
+        {
+          message: expect.stringContaining("only a person"),
+        },
+      );
       await expect(
         undoColorChange(ctx.db, mine.id, agent()),
       ).rejects.toMatchObject({
@@ -152,17 +146,22 @@ describe("Colors", () => {
       expect((await rowOf(id)).deletedAt).not.toBeNull();
       await expect(
         undoColorChange(ctx.db, id, ctx.actor),
-      ).rejects.toMatchObject({ message: expect.stringContaining("no change") });
+      ).rejects.toMatchObject({
+        message: expect.stringContaining("no change"),
+      });
 
       const again = await save({ ...base, family: "Green", hex: "#335533" });
       await save({ ...base, family: "Brown", hex: "#553311" });
-      expect(
-        await undoColorChange(ctx.db, again.id, ctx.actor),
-      ).toMatchObject({ family: "Green", hex: "#335533" });
+      expect(await undoColorChange(ctx.db, again.id, ctx.actor)).toMatchObject({
+        family: "Green",
+        hex: "#335533",
+      });
       await deleteColor(ctx.db, again.id, ctx.actor);
-      expect(
-        await undoColorChange(ctx.db, again.id, ctx.actor),
-      ).toMatchObject({ id: again.id, family: "Green", hex: "#335533" });
+      expect(await undoColorChange(ctx.db, again.id, ctx.actor)).toMatchObject({
+        id: again.id,
+        family: "Green",
+        hex: "#335533",
+      });
       expect(await changesOf(again.id)).toMatchObject([
         { action: "create", before: null, after: { family: "Green" } },
         {
@@ -204,8 +203,8 @@ describe("Colors", () => {
     const loser = await brandNamed("Synthetic Loser");
     const both = async (
       name: string,
-      kept: Record<string, string>,
-      lost: Record<string, string>,
+      kept: Pick<z.input<typeof setColorInput>, "family" | "source">,
+      lost: Pick<z.input<typeof setColorInput>, "family" | "source">,
     ) => [
       await save({ name, brandId: keeper.shortcode, ...kept }),
       await save({ name, brandId: loser.shortcode, ...lost }),
@@ -248,9 +247,10 @@ describe("Colors", () => {
       undoColorChange(ctx.db, theirs!.id, ctx.actor),
     ).rejects.toMatchObject({ message: expect.stringContaining(mine!.id) });
     await deleteColor(ctx.db, mine!.id, ctx.actor);
-    expect(
-      await undoColorChange(ctx.db, theirs!.id, ctx.actor),
-    ).toMatchObject({ family: "Blue", brand: { id: keeper.shortcode } });
+    expect(await undoColorChange(ctx.db, theirs!.id, ctx.actor)).toMatchObject({
+      family: "Blue",
+      brand: { id: keeper.shortcode },
+    });
   });
 
   describe("first sight", () => {
@@ -310,6 +310,50 @@ describe("Colors", () => {
       expect(meaning).toHaveBeenCalledTimes(2);
     });
 
+    it("leaves a stock code unknown unless the product's name states its color", async () => {
+      const [apparel] = await getDb(ctx.db)
+        .select({ id: productCategory.id })
+        .from(productCategory)
+        .where(eq(productCategory.feature, "apparel"));
+      const brand = await brandNamed("Synthetic Codes");
+      const meaning = vi.fn<ColorPorts["meaning"]>(async () => ({
+        family: "Green",
+        common: true,
+        hex: "#00FF00",
+      }));
+      const learn = async (
+        name: string,
+        states: string | null,
+        brandId: VendorId | null = brand.id,
+      ) => {
+        const item = await insertFieldsFixture(ctx.db, "product", {
+          name,
+          brandId,
+          categoryId: apparel!.id,
+          color: "XQZT",
+        });
+        await learnProductColor(ctx.db, item.id, {
+          actor: systemActor(),
+          ports: ports({
+            meaning,
+            titleColor: async () => ({ color: states, answerHash: "title" }),
+          }),
+        });
+      };
+      await learn("Trail Vest", null);
+      await learn("Trail Vest XQZT", "XQZT");
+      // Another brand's code would not mean the same color.
+      await learn("Trail Vest Navy XQZT unbranded", "Navy", null);
+      expect(meaning).not.toHaveBeenCalled();
+      expect(await getDb(ctx.db).select().from(color)).toEqual([]);
+
+      await learn("Trail Vest Navy XQZT", "Navy");
+      expect(meaning).not.toHaveBeenCalled();
+      expect(await rowsOf(brand.id)).toMatchObject([
+        { name: "XQZT", family: "Navy", hex: null, source: "ai" },
+      ]);
+    });
+
     it("lets concurrent first sights make one entry and overwrite nothing", async () => {
       const brand = await brandNamed("Synthetic Concurrent");
       const plan = (family: "Blue" | "Green") => ({
@@ -339,7 +383,11 @@ describe("Colors", () => {
         color: "Fog",
         ...facts,
       });
-      return { brand, item, code: parseShortcodeFor("product", item.shortcode) };
+      return {
+        brand,
+        item,
+        code: parseShortcodeFor("product", item.shortcode),
+      };
     };
 
     it("is held, audited and shown as given, then released", async () => {
@@ -415,12 +463,7 @@ describe("Colors", () => {
         },
         ctx.actor,
       );
-      await updateProduct(
-        ctx.db,
-        item.id,
-        { colorFamily: "Red" },
-        ctx.actor,
-      );
+      await updateProduct(ctx.db, item.id, { colorFamily: "Red" }, ctx.actor);
       expect(await productRow(item.id)).toMatchObject({
         colorFamily: "Red",
         colorSwatchHex: null,
@@ -505,9 +548,9 @@ describe("Colors", () => {
       shade: { pattern: "unknown" },
     });
     expect(tree.words).toMatchObject([{ id: word.id }]);
-    expect(
-      tree.families.find(({ family }) => family === "Gray")?.count,
-    ).toBe(3);
+    expect(tree.families.find(({ family }) => family === "Gray")?.count).toBe(
+      3,
+    );
     const reds = await readColorTree(ctx.db, { family: "Red" });
     expect(reds.colors).toEqual([]);
     expect(reds.families).toEqual(tree.families);

@@ -13,9 +13,6 @@ import { loadColorBook } from "~/domains/color/server/repo/color";
 import { hasOwnColor } from "~/domains/color/server/repo/color-inputs";
 import { fillTitleColor } from "~/domains/color/server/repo/product-color-write";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
-import type { Database } from "~/server/db";
-import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-
 import {
   askTitleColor,
   colorPorts,
@@ -24,7 +21,9 @@ import {
   planColors,
   type ColorPlan,
   type ColorPorts,
-} from "./learn-colors";
+} from "~/server/ai/fields/color-names";
+import type { Database } from "~/server/db";
+import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const MODEL_CONCURRENCY = 4;
 /** One call stops asking after this; saved answers make the next one quick. */
@@ -65,9 +64,7 @@ export async function fillProductColors(
   actor: ActorContext,
   ports: ColorPorts = colorPorts,
 ): Promise<Output> {
-  const ids = [
-    ...new Set(await resolveAllOrThrow(db, "product", productIds)),
-  ];
+  const ids = [...new Set(await resolveAllOrThrow(db, "product", productIds))];
   const [items, book] = await Promise.all([
     loadColorProducts(db, ids),
     loadColorBook(db),
@@ -90,7 +87,7 @@ export async function fillProductColors(
       if (Date.now() > deadline)
         return { ...result, error: "Out of time. Run this product again." };
       try {
-        const titled = await askTitleColor(db, item, options);
+        const titled = await askTitleColor(db, book, item, options);
         const color = titled?.color ?? item.color;
         const plans = await planColors(db, book, { ...item, color }, options);
         result.proposedColor = titled?.color ?? null;

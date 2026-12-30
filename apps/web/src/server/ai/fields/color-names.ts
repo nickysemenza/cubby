@@ -3,10 +3,7 @@
  * becomes a Color entry, so the next product with that name only looks it up.
  */
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  type ProductId,
-  type VendorId,
-} from "@cubby/schemas/identifiers";
+import { type ProductId, type VendorId } from "@cubby/schemas/identifiers";
 import {
   measuredProductColorFamily,
   nearbyProductColors,
@@ -23,6 +20,7 @@ import {
 } from "~/domains/color/server/policy/resolve-color";
 import {
   copiedColorName,
+  isColorCode,
   statesColorInName,
 } from "~/domains/color/server/policy/title-color";
 import {
@@ -37,12 +35,12 @@ import {
   loadGarmentPhotoEvidence,
   measureGarmentSwatch,
 } from "~/domains/product/server/repo/garment-photo-evidence";
+import { assignmentsInForceByRecord } from "~/server/ai/fields/repo/field-decisions";
 import {
   modelAskSpecFor,
   structuredModelInput,
 } from "~/server/ai/model-ask-spec";
 import { retainModelMedia } from "~/server/ai/model-media";
-import { assignmentsInForceByRecord } from "~/server/ai/fields/repo/field-decisions";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import {
   COLOR_NAME_FEATURE,
@@ -126,8 +124,10 @@ export interface ColorProduct {
   secondaryColorFamily: string | null;
   colorSwatchHex: string | null;
   category: string | null;
-  /** Its name may state its color, and nobody said it has none. */
-  readsTitle: boolean;
+  /** It is the kind of product whose name may state its color. */
+  statesColor: boolean;
+  /** Its color is blank, and nobody said it has none. */
+  colorOpen: boolean;
 }
 
 export async function loadColorProducts(
@@ -154,8 +154,8 @@ export async function loadColorProducts(
   return rows.map(({ category, ...row }) => ({
     ...row,
     category: category?.name ?? null,
-    readsTitle:
-      !row.color?.trim() && !held.has(row.id) && statesColorInName(category),
+    statesColor: statesColorInName(category),
+    colorOpen: !row.color?.trim() && !held.has(row.id),
   }));
 }
 
@@ -199,33 +199,76 @@ export interface LearnOptions {
   recreate?: boolean;
 }
 
-/** The color a product's name states, when its color is still blank. */
-export async function askTitleColor(
+/** The color a product's name states. A stock code there states none. */
+async function readTitleColor(
   db: Database,
+  book: ColorBook,
   item: ColorProduct,
   { actor, ports = colorPorts }: LearnOptions,
 ): Promise<{ color: string; answerHash: string } | null> {
-  if (!item.readsTitle) return null;
+  if (!item.statesColor) return null;
   const { color, answerHash } = await ports.titleColor(db, item, actor);
   const copied = copiedColorName(item.name, color);
-  return copied ? { color: copied, answerHash } : null;
+  return copied &&
+    (!isColorCode(copied) || wholeNameFamily(book, item.brandId, copied))
+    ? { color: copied, answerHash }
+    : null;
+}
+
+/** The color to fill in from a product's name, when it is still blank. */
+export const askTitleColor = async (
+  db: Database,
+  book: ColorBook,
+  item: ColorProduct,
+  options: LearnOptions,
+) => (item.colorOpen ? readTitleColor(db, book, item, options) : null);
+
+/**
+ * A code says nothing, so its family is never guessed: only a color the
+ * product's own name states beside it counts. A code means one brand's color.
+ */
+async function planCode(
+  db: Database,
+  book: ColorBook,
+  item: ColorProduct,
+  code: string,
+  options: LearnOptions,
+): Promise<ColorPlan | null> {
+  // Beside another color, nothing says which part the name describes.
+  if (!item.brandId || plainColorName(item.color ?? "") !== code) return null;
+  const stated = await readTitleColor(db, book, item, options);
+  if (!stated) return null;
+  const { actor, ports = colorPorts } = options;
+  const family =
+    wholeNameFamily(book, item.brandId, stated.color) ??
+    (await ports.meaning(db, { brand: item.brand, name: stated.color }, actor))
+      .family;
+  return (
+    family && {
+      brandId: item.brandId,
+      values: { name: code, family, hex: null, source: "ai" },
+    }
+  );
 }
 
 /** What each unknown name in a color text would become. Writes nothing. */
 export async function planColors(
   db: Database,
   book: ColorBook,
-  item: Pick<ColorProduct, "brandId" | "brand" | "color">,
-  { actor, ports = colorPorts, recreate }: LearnOptions,
+  item: ColorProduct,
+  options: LearnOptions,
 ): Promise<ColorPlan[]> {
+  const { actor, ports = colorPorts, recreate } = options;
   const plans: ColorPlan[] = [];
   for (const name of unknownColorNames(book, item)) {
     if (!recreate && (await colorWasRemoved(db, item.brandId, name))) continue;
-    const plan = planFromMeaning(
-      item.brandId,
-      name,
-      await ports.meaning(db, { brand: item.brand, name }, actor),
-    );
+    const plan = isColorCode(name)
+      ? await planCode(db, book, item, name, options)
+      : planFromMeaning(
+          item.brandId,
+          name,
+          await ports.meaning(db, { brand: item.brand, name }, actor),
+        );
     if (plan) plans.push(plan);
   }
   return plans;
@@ -255,7 +298,8 @@ export async function learnProductColor(
 ): Promise<void> {
   const [item] = await loadColorProducts(db, [id]);
   if (!item) return;
-  const titled = await askTitleColor(db, item, options);
+  const book = await loadColorBook(db);
+  const titled = await askTitleColor(db, book, item, options);
   if (titled) {
     const filled = await fillTitleColor(
       db,
@@ -267,12 +311,7 @@ export async function learnProductColor(
     item.color = titled.color;
   }
   if (!item.color?.trim()) return;
-  for (const plan of await planColors(
-    db,
-    await loadColorBook(db),
-    item,
-    options,
-  ))
+  for (const plan of await planColors(db, book, item, options))
     await createColor(db, plan, options.actor);
 }
 
@@ -309,12 +348,7 @@ export async function savePhotoShade(
     .from(product)
     .where(eq(product.id, id));
   const photos = await loadGarmentPhotoEvidence(db, id);
-  const shade = await measureGarmentSwatch(
-    family,
-    // The photos are checked against the name, not an earlier own value.
-    { ...row, colorFamily: null, secondaryColorFamily: null },
-    photos,
-  );
+  const shade = await measureGarmentSwatch(family, { ...row }, photos);
   if (!shade) return false;
   const target = own?.name ?? (plainColorName(name) || name);
   return withTransactionDatabase(db, async (tx) => {

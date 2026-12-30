@@ -97,9 +97,7 @@ const sameValues = (left: ColorValues | null, right: ColorValues | null) =>
   left === right ||
   (left !== null &&
     right !== null &&
-    colorValues
-      .keyof()
-      .options.every((field) => left[field] === right[field]));
+    colorValues.keyof().options.every((field) => left[field] === right[field]));
 
 const colorSubject = (row: Pick<ColorRow, "id">) => `color:${row.id}`;
 

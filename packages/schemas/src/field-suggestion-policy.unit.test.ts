@@ -22,11 +22,7 @@ describe("field suggestion apply policy", () => {
 
     expect(
       autoFields.map(({ entity, field, mode }) => [entity, field, mode]),
-    ).toEqual([
-      ["product", "colorFamily", "fill"],
-      ["product", "secondaryColorFamily", "fill"],
-      ["product", "garmentType", "fill"],
-    ]);
+    ).toEqual([["product", "garmentType", "fill"]]);
     for (const { field } of autoFields) {
       const model = entityFieldModels.product.fields.find(
         ({ key }) => key === field,
@@ -35,7 +31,12 @@ describe("field suggestion apply policy", () => {
     }
     expect(
       offerFields.map((policy) => `${policy.entity}.${policy.field}`),
-    ).toEqual(["expense.projectId", "expense.productId"]);
+    ).toEqual([
+      "product.colorFamily",
+      "product.secondaryColorFamily",
+      "expense.projectId",
+      "expense.productId",
+    ]);
     expect(reviewFields).toHaveLength(
       policies.length - offerFields.length - autoFields.length,
     );

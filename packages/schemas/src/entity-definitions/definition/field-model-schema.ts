@@ -471,6 +471,8 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       ),
       /** Identity or owned-resource semantics; these values cannot be shared by bulk assignment. */
       semanticRole: z.enum(["externalIdentifier", "attachment"]).optional(),
+      /** `false` keeps an updateable field out of bulk edit. */
+      bulk: z.literal(false).optional(),
       nullable: flag(false),
       label: nonEmptyString().optional(),
       description: orNull(nonEmptyString()),

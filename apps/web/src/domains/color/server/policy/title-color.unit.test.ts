@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { copiedColorName, statesColorInName } from "./title-color";
+import { copiedColorName, isColorCode, statesColorInName } from "./title-color";
 
 describe("copiedColorName", () => {
   it.each<[string, string | null, string | null]>([
     ["Trail Crew Sock Quiet Harbor", "Quiet Harbor", "Quiet Harbor"],
-    ["PLA Matte Ivory White (11100) 1kg", "Matte Ivory White (11100)", "Ivory White"],
+    [
+      "PLA Matte Ivory White (11100) 1kg",
+      "Matte Ivory White (11100)",
+      "Ivory White",
+    ],
     ["Belt Black / Gold", "Black / Gold", "Black / Gold"],
     // Not written there, or only inside another word.
     ["Trail Crew Sock Quiet Harbor", "Harbor Blue", null],
@@ -17,6 +21,13 @@ describe("copiedColorName", () => {
   ])("%s: %s", (name, answered, want) => {
     expect(copiedColorName(name, answered)).toBe(want);
   });
+});
+
+it("tells a stock code from a name", () => {
+  for (const code of ["XQZT", "001", "BK-01"])
+    expect(isColorCode(code)).toBe(true);
+  for (const name of ["Fog", "Quiet Harbor", "QUIET HARBOR", "Black"])
+    expect(isColorCode(name)).toBe(false);
 });
 
 describe("statesColorInName", () => {

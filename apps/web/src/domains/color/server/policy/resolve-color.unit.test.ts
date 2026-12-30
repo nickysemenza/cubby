@@ -67,10 +67,7 @@ const undrawn = (
 const cases: Case[] = [
   [
     "a brand's own shade beats the shared word",
-    [
-      entry("Storm", "Blue", "#123456"),
-      word("Storm", "Gray", "#777777"),
-    ],
+    [entry("Storm", "Blue", "#123456"), word("Storm", "Gray", "#777777")],
     "storm",
     {},
     solid("Blue", "#123456", "brand"),
@@ -121,13 +118,7 @@ const cases: Case[] = [
   ["a stock number is ignored", [], "White (11100)", {}, solid("White")],
   ["no name is unknown", [], null, {}, undrawn("unknown")],
   ["a new name is unknown", [], "Playa", {}, undrawn("unknown")],
-  [
-    "two colors split",
-    [],
-    "White with Navy",
-    {},
-    split(["White", "Navy"]),
-  ],
+  ["two colors split", [], "White with Navy", {}, split(["White", "Navy"])],
   // 6. Each own field applies by itself.
   [
     "a lone own shade on an unknown name",
@@ -181,10 +172,7 @@ const cases: Case[] = [
   ],
   [
     "the brand's Blue beats a shared Matte Blue",
-    [
-      entry("Blue", "Blue", "#0A0AAA"),
-      word("Matte Blue", "Blue", "#445566"),
-    ],
+    [entry("Blue", "Blue", "#0A0AAA"), word("Matte Blue", "Blue", "#445566")],
     "Matte Blue",
     {},
     solid("Blue", "#0A0AAA", "brand"),
@@ -241,6 +229,13 @@ const cases: Case[] = [
     { noColor: true },
     undrawn("unknown"),
   ],
+  [
+    "no color, with a second family left behind",
+    [],
+    "Navy",
+    { noColor: true, secondaryColorFamily: "White" },
+    undrawn("unknown"),
+  ],
 ];
 
 describe("resolveProductColor", () => {
@@ -255,7 +250,7 @@ describe("resolveProductColor", () => {
       colorFamily: null,
       secondaryColorFamily: null,
       colorSwatchHex: null,
-      });
+    });
     expect(fact.name).toBe("Matte Grey (123)");
   });
 });

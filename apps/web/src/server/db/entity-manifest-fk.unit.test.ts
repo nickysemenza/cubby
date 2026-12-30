@@ -152,6 +152,10 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "saved report outline and estimate revisions owned by one project",
   },
+  "Color.brandId": {
+    classification: "ownership",
+    reason: "a brand's own colors belong to it, read through the Colors chart",
+  },
   "ProductFit.memberId": {
     classification: "ownership",
     reason: "the member owns their fit judgment, read through Wardrobe fit",

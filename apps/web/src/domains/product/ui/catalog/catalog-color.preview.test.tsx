@@ -71,7 +71,6 @@ const table = finalizeCatalogTableSection({
           colorFamily: null,
           secondaryColorFamily: null,
           colorSwatchHex: null,
-          secondaryColorSwatchHex: null,
         })
       : null,
     finish,

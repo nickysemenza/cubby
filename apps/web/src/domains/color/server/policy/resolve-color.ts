@@ -304,7 +304,9 @@ export function resolveProductColor(
     product.colorFamily ??
     product.secondaryColorFamily ??
     product.colorSwatchHex;
-  if (product.noColor && !own) return { name, ...shadesFact([]) };
+  // No main color is no color, whatever second one was left behind.
+  if (product.noColor && !product.colorFamily && !product.colorSwatchHex)
+    return { name, ...shadesFact([]) };
   if (!own && !product.noSecondColor)
     return { name, ...resolveNamedColor(book, product) };
   const parts = splitName(book, product.brandId, product.color);

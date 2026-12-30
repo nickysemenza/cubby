@@ -302,6 +302,20 @@ export type InventoryShelfDescriptorDecisions = {
   type: boolean;
 };
 
+type ShelfFallback = Partial<
+  Pick<SearchableItem, "colorFamily" | "secondaryColorFamily" | "type">
+>;
+
+const decidesColor = (
+  row: SearchableItem,
+  decisions?: InventoryShelfDescriptorDecisions,
+  fallback?: ShelfFallback,
+) =>
+  (row.colorFamily !== null && !fallback?.colorFamily) ||
+  (row.secondaryColorFamily !== null && !fallback?.secondaryColorFamily) ||
+  decisions?.primaryColor ||
+  decisions?.secondaryColor;
+
 export function inventoryShelfTextFilter(text: string | undefined) {
   const query = normalizedWords(text ?? "");
   const code = text ? parseShortcode(text) : null;
@@ -313,9 +327,7 @@ export function inventoryShelfTextFilter(text: string | undefined) {
     row: SearchableItem,
     decisions?: InventoryShelfDescriptorDecisions,
     /** Values the color name or category supplied, not a decision. */
-    fallback?: Partial<
-      Pick<SearchableItem, "colorFamily" | "secondaryColorFamily" | "type">
-    >,
+    fallback?: ShelfFallback,
   ) => {
     if (query.length === 0) return true;
     if (identity) return row.catalog?.identifiers.includes(identity) ?? false;
@@ -325,11 +337,7 @@ export function inventoryShelfTextFilter(text: string | undefined) {
       isApparel && ((row.type !== null && !fallback?.type) || decisions?.type);
     // Catalog text can predate a correction. Let the current structured
     // fields supply descriptors while retaining the rest of the catalog text.
-    const hasColorDecision =
-      (row.colorFamily !== null && !fallback?.colorFamily) ||
-      (row.secondaryColorFamily !== null && !fallback?.secondaryColorFamily) ||
-      decisions?.primaryColor ||
-      decisions?.secondaryColor;
+    const hasColorDecision = decidesColor(row, decisions, fallback);
     const currentDescription = (text: string) => {
       const normalized = normalize(text);
       const withoutColor = hasColorDecision

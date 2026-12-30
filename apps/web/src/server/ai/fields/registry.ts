@@ -590,11 +590,9 @@ const PRODUCT_CATEGORY_FEATURE =
 
 export const FIELD_SUGGEST_REGISTRY = {
   ...FIELD_SUGGEST_DECISIONS,
-  // A Product with a color name keeps no family of its own: the name is looked
-  // up in Color, where the field-fill job describes a new one once per brand.
-  // Without a name, saved and corroborated photo observations fill these. A
-  // model picking one enum for one Product is evidence for neither, so there
-  // is nothing to offer.
+  // A Product's family is its own color, set only by a person. Cubby looks a
+  // color name up in Color instead, where the field-fill job describes a new
+  // one once per brand and adds the shade its photos agree on.
   "product.colorFamily": {
     ...FIELD_SUGGEST_DECISIONS["product.colorFamily"],
     candidates: async () => [],
@@ -603,6 +601,8 @@ export const FIELD_SUGGEST_REGISTRY = {
     ...FIELD_SUGGEST_DECISIONS["product.secondaryColorFamily"],
     candidates: async () => [],
   },
+  // Saved and corroborated photo observations fill this one. A model picking
+  // one enum for one Product is not evidence.
   "product.garmentType": {
     ...FIELD_SUGGEST_DECISIONS["product.garmentType"],
     candidates: async () => [],

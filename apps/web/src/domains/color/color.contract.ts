@@ -92,7 +92,7 @@ export const colorContract = defineContract(
     setColor: mutation({
       native: true,
       description:
-        "Set the family and up to two hex shades of a brand's color name, or of the shared word when brandId is null, creating it if needed. Every product with that brand and color name shows it; no product is rewritten. A manufacturer, photo or ai source never replaces a member's value.",
+        "Set the family and hex shade of a brand's color name, or of the shared word when brandId is null, creating it if needed. Every product with that brand and color name shows it; no product is rewritten. A manufacturer, photo or ai source never replaces a member's value.",
       input: setColorInput,
       output: colorRecord,
       invalidates: COLOR_INVALIDATES,

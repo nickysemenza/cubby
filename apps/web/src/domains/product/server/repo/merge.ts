@@ -33,6 +33,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { sumBy, uniq } from "es-toolkit";
 
+import { hasOwnColor } from "~/domains/color/server/repo/color-inputs";
 import { validateLiveInheritedPolicies } from "~/domains/expense/server/repo/inheritance-validation";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { convergePhysicalCopyAcquisitionLinks } from "~/domains/inventory/server/repo/acquisition-convergence";
@@ -54,7 +55,6 @@ import {
   resolveProductCategory,
 } from "~/domains/product-category/server/repo/product-category";
 import { markProductConversionCoverageInputStale } from "~/domains/product/server/repo/conversion-coverage";
-import { hasOwnColor } from "~/domains/color/server/repo/color-inputs";
 import { isGarmentDecisionField } from "~/domains/product/server/repo/garment-evidence";
 import { lockProductIdentifierParents } from "~/domains/product/server/repo/identifier-locks";
 import { findProductIdentityPeer } from "~/domains/product/server/repo/identity-peer";

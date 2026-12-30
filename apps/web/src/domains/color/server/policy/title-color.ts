@@ -41,6 +41,10 @@ function statesWords(name: string, words: string): boolean {
   return false;
 }
 
+/** A maker's stock code, such as "XQZT" or "001": it names no color itself. */
+export const isColorCode = (name: string) =>
+  /^[\p{Lu}\d-]{1,5}$/u.test(name.trim());
+
 /**
  * The color name an answer copied out of a product's name, or null when the
  * name does not say it. Finishes and stock numbers are not part of a color.
