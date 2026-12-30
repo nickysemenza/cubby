@@ -100,3 +100,92 @@ it("shows unknown quantities without counting standalone lines as orders", async
     harness.dispose();
   }
 });
+
+it("names the kit a part was bought in, apart from the part's own orders", async () => {
+  const harness = createEditorBrowserTestHarness();
+  const own = { ...lines[0]!, quantity: 1 };
+  const viaKits: ProductPurchased["viaKits"] = [
+    {
+      kit: { id: testShortcode("product", "kit"), name: "Synthetic combo kit" },
+      knownUnitCount: 2,
+      orderCount: 1,
+      unknownQuantityCount: 0,
+      lines: [
+        {
+          ...lines[1]!,
+          expenseName: "Synthetic kit receipt line",
+          quantity: 2,
+        },
+      ],
+    },
+  ];
+  const none = {
+    knownUnitCount: 0,
+    orderCount: 0,
+    unknownQuantityCount: 0,
+    lines: [],
+  };
+  const rows: [string, ProductPurchased][] = [
+    [
+      "Bought both ways",
+      {
+        knownUnitCount: 1,
+        orderCount: 1,
+        unknownQuantityCount: 0,
+        lines: [own],
+        viaKits,
+      },
+    ],
+    ["Only in the kit", { ...none, viaKits }],
+    ["Never bought", none],
+  ];
+  try {
+    render(
+      <main className="min-h-96 p-8">
+        <table className="border-separate border-spacing-x-6 border-spacing-y-3 text-left text-sm">
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th className="text-right">Purchased</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(([name, purchased]) => (
+              <tr key={name}>
+                <td>{name}</td>
+                <td className="text-right">
+                  <ProductPurchasedCell purchased={purchased} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </main>,
+      { wrapper: harness.wrapper },
+    );
+    const capturePath = import.meta.env.VITE_PURCHASED_KIT_CAPTURE_PATH as
+      | string
+      | undefined;
+    if (capturePath) await page.screenshot({ path: capturePath });
+    expect(
+      screen.getByRole("button", { name: "2 units · via kit" }),
+    ).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", { name: "1 unit · 1 order + 2 via kit" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("heading", { name: "Paid purchase lines" }),
+    ).toBeVisible();
+    expect(
+      within(dialog).getByRole("link", { name: "Synthetic combo kit" }),
+    ).toBeVisible();
+    expect(
+      within(dialog).getByRole("link", { name: "Synthetic kit receipt line" }),
+    ).toBeVisible();
+    if (capturePath)
+      await page.screenshot({ path: capturePath.replace(".png", "-open.png") });
+  } finally {
+    harness.dispose();
+  }
+});
