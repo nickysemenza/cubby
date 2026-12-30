@@ -268,9 +268,10 @@ export const productionWorker = defineWorker({
   env: {
     ...sharedWorkerEnv,
     CUBBY_WORKER_NAME: bindings.text(webWorkerName),
-    // Set to "false" to serve `/api/mcp` in place on `cubby` instead of forwarding.
-    FORWARD_MCP_TO_BACKGROUND: bindings.text("true"),
-    // Placed background events and forwarded MCP requests run on `cubby-background`.
+    // "true" sends `/api/mcp` to `cubby-background`, which first needs the
+    // PUBLIC_MANUAL_* secrets that only `cubby` has today.
+    FORWARD_MCP_TO_BACKGROUND: bindings.text("false"),
+    // Placed background events run on `cubby-background`.
     BACKGROUND_WORKER: bindings.worker({ worker: backgroundWorkerName }),
   },
   exports: {

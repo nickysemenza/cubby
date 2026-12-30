@@ -316,7 +316,7 @@ test("backgroundWorker shares secrets/vars, hosts zero DOs, and cannot recurse",
   });
   assert.deepEqual(productionWorker.env.FORWARD_MCP_TO_BACKGROUND, {
     type: "text",
-    value: "true",
+    value: "false",
   });
   assert.deepEqual(backgroundWorker.env.FORWARD_MCP_TO_BACKGROUND, {
     type: "text",

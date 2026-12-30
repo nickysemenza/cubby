@@ -601,7 +601,10 @@ export async function handleHttpRequest(
                             ),
                         );
                       } catch (error) {
-                        if (request.signal.aborted) {
+                        if (
+                          url.pathname === MCP_PATH &&
+                          request.signal.aborted
+                        ) {
                           return withResponseDiagnostics(
                             new Response(null, {
                               status: 499,
