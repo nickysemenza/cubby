@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 
+import { ReportRefLink } from "~/entity/components/report-ref-link";
 import type { RecordsBlock } from "~/entity/entity-detail/records-block";
-import { ReportRefLink } from "~/entity/entity-detail/records-ledger";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { PhoneRows } from "~/ui/domain/phone-rows";
 import { EmptyState } from "~/ui/primitives/empty-state";

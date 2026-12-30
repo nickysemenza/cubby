@@ -109,13 +109,6 @@ extension AuditLogEntryOut {
 
     public var changedFieldCount: Int { changes?.count ?? 0 }
 
-    /// The writer text beside the record kind: the app the client reported, which says more than
-    /// the OAuth client that relayed it, else that OAuth client's name.
-    public var writerText: String? {
-        [clientName.valueIfPresent ?? nil, oauthClient?.name]
-            .compactMap { $0 }.first { !$0.isEmpty }
-    }
-
     private static func text(_ value: JSONValue?) -> String? {
         guard let value else { return nil }
         switch value {

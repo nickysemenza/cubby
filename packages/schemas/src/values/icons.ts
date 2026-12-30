@@ -296,6 +296,7 @@ export const ICONS = {
   },
   recognizeText: { sfSymbol: "text.viewfinder" },
   camera: { iconify: "ph:camera", sfSymbol: "camera" },
+  textMessage: { iconify: "ph:chat-text", sfSymbol: "message" },
   addPhoto: { iconify: "ph:camera-plus", sfSymbol: "photo.badge.plus" },
   importPhotos: { sfSymbol: "photo.badge.arrow.down" },
   addToCalendar: {

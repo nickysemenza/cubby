@@ -1,4 +1,5 @@
 import { auditLogListOut } from "@cubby/schemas/audit";
+import { auditEventSource } from "@cubby/schemas/event-source";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -63,7 +64,7 @@ describe("AuditLogList", () => {
       changes: { name: { to: "Saw" } },
       references: {},
       userId: "user-1",
-      channel: "api",
+      channel: "api" as const,
       oauthClient: null,
       device: null,
       runId: null,
@@ -71,16 +72,22 @@ describe("AuditLogList", () => {
       user: null,
     };
     const { entries } = auditLogListOut.parse({
-      entries: [
-        null,
-        "capture",
-        "capture",
-        "pi_repair",
-        "bank_booking",
-        "repair_undo",
-      ].map((writeSource, index) => ({
+      entries: (
+        [
+          null,
+          "capture",
+          "capture",
+          "pi_repair",
+          "bank_booking",
+          "repair_undo",
+        ] as const
+      ).map((writeSource, index) => ({
         ...base,
         writeSource,
+        source: auditEventSource({
+          ...base,
+          writeSource,
+        }),
         entryKey: String(index),
       })),
     });
@@ -99,7 +106,7 @@ describe("AuditLogList", () => {
     expect(screen.getByText("Pi automatic repair")).toBeVisible();
     expect(screen.getByText("Booked from bank charge")).toBeVisible();
     expect(screen.getByText("Repair undo")).toBeVisible();
-    expect(screen.getByText("api")).toBeVisible();
+    expect(screen.getByText("API")).toBeVisible();
   });
 
   it("separates different reported client names, folds null with missing, and shows the name once", () => {
@@ -115,7 +122,7 @@ describe("AuditLogList", () => {
       changes: { name: { to: "Saw" } },
       references: {},
       userId: "user-1",
-      channel: "mcp",
+      channel: "mcp" as const,
       oauthClient: null,
       device: null,
       runId: null,
@@ -140,7 +147,7 @@ describe("AuditLogList", () => {
           oauthClient: { id: "oauth-2", name: "OAuth Client" },
           clientName: "Reported App",
         },
-      ],
+      ].map((entry) => ({ ...entry, source: auditEventSource(entry) })),
     });
     expect(foldAuditEntries(entries).map((group) => group.length)).toEqual([
       1, 1, 2, 1, 1,
@@ -197,6 +204,7 @@ describe("AuditLogList", () => {
       references: {},
       userId: "user-a",
       channel: "web" as const,
+      source: { icon: "web" as const, label: "Web" },
       oauthClient: null,
       device: null,
       runId: null,
@@ -253,6 +261,7 @@ describe("AuditLogList", () => {
             },
             userId: "user-a",
             channel: "web",
+            source: { icon: "web", label: "Web" },
             oauthClient: null,
             device: null,
             runId: null,
@@ -292,6 +301,7 @@ describe("AuditLogList", () => {
             references: {},
             userId: "user-a",
             channel: "web",
+            source: { icon: "web", label: "Web" },
             oauthClient: null,
             device: null,
             runId: null,

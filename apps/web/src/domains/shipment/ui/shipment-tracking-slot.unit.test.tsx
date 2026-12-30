@@ -93,8 +93,8 @@ beforeEach(() => {
             title: "Dec 24",
             trailing: null,
             badges: [{ label: "Latest carrier estimate", tone: "muted" }],
+            sources: [{ icon: "shipment", label: "Parcel" }],
             lines: [
-              { text: "Parcel · usps EX849201442AU" },
               {
                 text: "Last seen Dec 20, 2026, 7:00 PM · 36 minutes ago",
                 tone: "muted",
@@ -108,11 +108,14 @@ beforeEach(() => {
             title: "Dec 23",
             trailing: null,
             badges: [{ label: "Conflicting estimate", tone: "warning" }],
-            lines: [
+            sources: [
               {
-                text: "Shop order",
+                icon: "shopOrder",
+                label: "Shop",
                 ref: { entity: "shopOrder", id: SHOP_ORDER_ID },
               },
+            ],
+            lines: [
               {
                 text: "Last seen Dec 20, 2026, 7:01 PM · 35 minutes ago",
                 tone: "muted",
@@ -138,6 +141,7 @@ beforeEach(() => {
               timezone: null,
             },
             state: { kind: "done", label: "In transit" },
+            sources: [{ icon: "shipment", label: "Parcel" }],
             lines: [{ text: "Example City, CA", tone: "muted" }],
           },
           {
@@ -235,7 +239,7 @@ describe("ShipmentTrackingSlot", () => {
     expect(screen.getByText("EX849201442AU")).toBeInTheDocument();
     expect(screen.getByText("Checked 36 minutes ago")).toBeInTheDocument();
     expect(screen.getByText(/Another estimate says/)).toBeInTheDocument();
-    expect(screen.getByText("Shop order")).toBeInTheDocument();
+    expect(screen.getByText("Shop")).toBeInTheDocument();
 
     // Day-grouped newest-first timeline with formatted local wall-clock times (never raw ISO).
     expect(screen.getByText("Newest first")).toBeInTheDocument();

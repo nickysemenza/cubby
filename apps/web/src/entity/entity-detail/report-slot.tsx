@@ -13,6 +13,7 @@ import {
 import { cn } from "cn";
 import { type ReactNode, useEffect } from "react";
 
+import { ReportRefLink } from "~/entity/components/report-ref-link";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { reportFigureIcon } from "~/entity/report-figure-icon";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
@@ -53,7 +54,6 @@ import {
 } from "./page/page-loads-context";
 import { PageNotice } from "./page/page-notice";
 import { RecordsBlockView, RecordsDetailActions } from "./records-block";
-import { ReportRefLink } from "./records-ledger";
 import { reportIsEmpty } from "./report-empty";
 import { reportFailureOf } from "./report-failure";
 import { isCutTo } from "./report-limit";

@@ -81,11 +81,6 @@ struct AuditEntryFoldingTests {
             try JSONValue.object($0).decoded(AuditLogEntryOut.self)
         }
         #expect(AuditEntryFolding.fold(entries).map { $0.entries.count } == [1, 1, 2, 1, 1])
-        #expect(entries[0].writerText == "Agent One")
-        #expect(entries[2].writerText == nil)
-        #expect(entries[3].writerText == nil)
-        #expect(entries[4].writerText == "Same Client")
-        #expect(entries[5].writerText == "Reported App")
     }
 
     @Test func entriesWithProvenanceDoNotFold() throws {
@@ -112,6 +107,7 @@ struct AuditEntryFoldingTests {
             "canonicalEntityId": .null, "entityName": "Synthetic oat milk", "displayImage": .null,
             "action": .string(action), "changes": [field: ["from": "a", "to": "b"]],
             "references": [:], "userId": .string(user), "channel": .string(channel),
+            "source": ["icon": "web", "label": "Web"],
             "oauthClient": .null, "device": .null, "runId": .null, "createdAt": .string(time),
             "user": .null,
         ]

@@ -1,4 +1,3 @@
-import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type {
   ReportCommand,
   ReportRecordRow,
@@ -8,7 +7,12 @@ import { cn } from "cn";
 import { type ReactNode, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { EventSources } from "~/entity/components/event-sources";
 import { FilterRefLink } from "~/entity/components/ref-link/leaf";
+import {
+  ReportRefLink,
+  routedEntity,
+} from "~/entity/components/report-ref-link";
 import { entities } from "~/entity/entities";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import {
@@ -52,13 +56,6 @@ import { DetailAction } from "./detail-action-bar";
 import { type ChoiceAnswerState, ChoiceControl } from "./report-choices";
 import { CommandButton, type ReportCommands } from "./report-commands";
 import { ReportVerb } from "./report-verb";
-
-/** A row's declared entity, when the browser has a detail route for it. */
-const routedEntity = (entity: string | null): BrowserRoutedEntity | null => {
-  if (entity === null || !Object.hasOwn(entities, entity)) return null;
-  // SAFETY: `entities` is keyed by exactly the browser-routed entities.
-  return entity as BrowserRoutedEntity;
-};
 
 const TONE_TEXT = {
   positive: "text-positive",
@@ -138,22 +135,6 @@ const isLoud = (row: ReportRecordRow) =>
 
 /** A whole line that is a machine code (`source_too_large`) reads as one, in mono. */
 const isCode = (text: string) => /^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(text);
-
-/** Report references use the same routed identity presentation as record titles. */
-export function ReportRefLink({
-  reference,
-  text,
-}: {
-  reference: { entity: string; id: string };
-  text: string;
-}) {
-  const entity = routedEntity(reference.entity);
-  return entity === null ? (
-    <span>{text}</span>
-  ) : (
-    <EntityRefLink entity={entity} id={reference.id} name={text} />
-  );
-}
 
 /**
  * The row's lines, one under another: an untoned line is its result, the rest evidence. On a wide
@@ -302,7 +283,10 @@ export function ReportTimeDisplay({
   }
 }
 
-/** The row's figure (linked to the list it summarises) and time, on one right edge. */
+const hasTrailing = (row: ReportRecordRow) =>
+  Boolean(row.trailing || row.at || row.time || row.sources?.length);
+
+/** Who reported the row, its figure (linked to the list it summarises) and time, on one right edge. */
 function RowTrailing({
   row,
   sharedDay,
@@ -311,8 +295,7 @@ function RowTrailing({
   sharedDay: boolean;
 }) {
   const listEntity = routedEntity(row.listLink?.entity ?? null);
-  if (!row.trailing && !row.at && !row.time) return null;
-  return (
+  const figure = (
     <>
       {row.trailing && row.listLink && listEntity ? (
         <FilterRefLink
@@ -334,6 +317,17 @@ function RowTrailing({
         <DateDisplay timestamp={row.at} clock={sharedDay ? "time" : "day"} />
       ) : null}
     </>
+  );
+  if (!row.sources?.length) return figure;
+  return (
+    // Narrow panes move the source and time under the title, which would otherwise wrap to a word a line.
+    <span
+      data-ledger-wrap
+      className="inline-flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1"
+    >
+      <EventSources sources={row.sources} />
+      <span>{figure}</span>
+    </span>
   );
 }
 
@@ -515,7 +509,7 @@ function ReportRecordLine({
         lineCount === 1 && !blockText ? <ReportRowText row={row} /> : null
       }
       trailing={
-        row.trailing || row.at || row.time ? (
+        hasTrailing(row) ? (
           <RowTrailing
             row={row}
             sharedDay={groupedDay || context.day !== null}

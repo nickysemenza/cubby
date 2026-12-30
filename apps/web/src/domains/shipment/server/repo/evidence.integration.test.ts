@@ -2755,14 +2755,17 @@ describe("Shipment retained evidence", () => {
     if (timelineBlock?.kind !== "records")
       throw new Error("Synthetic timeline missing");
     expect(timelineBlock.rows).toHaveLength(1);
-    expect(timelineBlock.rows[0]?.lines).toEqual(
+    expect(timelineBlock.rows[0]?.sources).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({
-          text: "SMS from Synthetic Parcel Carrier · synthetic-carrier.txt",
-        }),
-        expect.objectContaining({
-          text: "SMS from Synthetic Parcel Carrier · synthetic-second-export.txt",
-        }),
+        {
+          icon: "textMessage",
+          label: "Text from Synthetic Parcel Carrier · synthetic-carrier.txt",
+        },
+        {
+          icon: "textMessage",
+          label:
+            "Text from Synthetic Parcel Carrier · synthetic-second-export.txt",
+        },
       ]),
     );
   });

@@ -14,6 +14,7 @@ import { cn } from "cn";
 import { type ReactNode, useId, useMemo, useState } from "react";
 
 import { EntityRouteLink } from "~/entity/components/entity-ref-link";
+import { EventSources } from "~/entity/components/event-sources";
 import { entityDetailLink, isShortcodeRoutedEntity } from "~/entity/entities";
 import {
   type EntityTimelineFiltersByEntity,
@@ -449,7 +450,12 @@ function EventLine({
           )
         ) : null
       }
-      trailing={<Amount amount={event.amount} />}
+      trailing={
+        <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <EventSources sources={event.source ? [event.source] : []} />
+          <Amount amount={event.amount} />
+        </span>
+      }
     />
   );
 }
