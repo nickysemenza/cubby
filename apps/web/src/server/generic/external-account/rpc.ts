@@ -207,7 +207,7 @@ export type ShopRead<T> =
 
 /** What the account DO holds for one Run's next page. */
 export type ShopPrefetchState =
-  | { state: "ready"; response: ShopRead<ShopOrders> }
+  | { state: "ready"; response: ShopRead<ShopOrders>; fetchedAt: number }
   | { state: "pending"; readyAt: number }
   | { state: "none" };
 

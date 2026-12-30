@@ -19,7 +19,10 @@ import {
   commitPurchaseImportOut,
   type ExtractedPurchaseLine,
 } from "@cubby/schemas/purchase-import";
-import type { AppErrorReason } from "@cubby/schemas/values/error-utils";
+import {
+  getErrorMessage,
+  type AppErrorReason,
+} from "@cubby/schemas/values/error-utils";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
@@ -28,6 +31,7 @@ import {
   count,
   desc,
   eq,
+  gt,
   exists,
   inArray,
   isNotNull,
@@ -59,7 +63,10 @@ import {
 import { readImportSourceClaimFamily } from "~/domains/purchase-money/server/repo/source-claim-family";
 import { importReviewGap } from "~/domains/run/server/repo/import-review-read";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
-import { hasShopParcelBinding } from "~/domains/shipment/server/repo/evidence-intake";
+import {
+  hasShopParcelBinding,
+  RETIRED_PACKAGE_REASON,
+} from "~/domains/shipment/server/repo/evidence-intake";
 import { findErrorCause } from "~/lib/error-diagnostics";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -105,6 +112,7 @@ import {
   shopifyOrderAliases,
   type MappedShopOrder,
 } from "../policy/order";
+import { scrubText } from "../policy/scrub";
 import {
   shopShipmentCaptures,
   shopShipmentLineItems,
@@ -682,6 +690,7 @@ async function prepareShopReplay(
   ledgerPartyId: LedgerPartyId,
   runId: RunId,
   row: MappedShopOrder["row"],
+  lastSyncedAt: Date,
 ) {
   const q = getDb(tx);
   const [prior] = await q
@@ -723,8 +732,6 @@ async function prepareShopReplay(
   if (previous?.linkedPurchaseId && (!prior?.livePurchase || held)) {
     // Keep the broken link or pending financial review visible in Work.
     await assertActiveShopRun(tx, actor, ledgerPartyId, runId);
-    const lastSyncedAt = new Date();
-    const shortcode = parseShortcodeFor("shopOrder", previous.shortcode);
     await q
       .update(shopOrder)
       .set({
@@ -739,7 +746,7 @@ async function prepareShopReplay(
       })
       .where(eq(shopOrder.id, previous.id));
     // Shipment evidence can advance independently of the financial hold.
-    await finishUnresolvedShopOrder(
+    const finished = await finishUnresolvedShopOrder(
       tx,
       actorInRun(actor, runId),
       previous,
@@ -747,7 +754,7 @@ async function prepareShopReplay(
       row,
       lastSyncedAt,
     );
-    return { sourceOnly: true, id: previous.id, shortcode } as const;
+    return { sourceOnly: true, id: previous.id, ...finished } as const;
   }
   // Older rows could stamp a payload checksum before booking or convergence.
   if (
@@ -781,6 +788,7 @@ async function shopOrderReplayValues(
   previous: Awaited<ReturnType<typeof prepareShopReplay>>["previous"],
   vendorId: Awaited<ReturnType<typeof orderVendor>>,
   ledgerPartyId: LedgerPartyId,
+  lastSyncedAt: Date,
 ) {
   const linkedPurchaseId =
     (row.source === "email"
@@ -812,7 +820,7 @@ async function shopOrderReplayValues(
         (candidate && vendorId) || unchangedPurchaseId
           ? row.financialChecksum
           : null,
-      lastSyncedAt: new Date(),
+      lastSyncedAt,
     },
   };
 }
@@ -920,6 +928,7 @@ export function intakeShopOrder(
   runId: RunId,
   mapped: MappedShopOrder,
   matchedVendorId?: VendorId,
+  fetchedAt = new Date(),
 ) {
   if (actor.runId && actor.runId !== runId)
     throw new Error("The Shop sync Run differs from the calling Run.");
@@ -932,8 +941,14 @@ export function intakeShopOrder(
       ledgerPartyId,
       runId,
       row,
+      fetchedAt,
     );
-    if (replay.sourceOnly) return { purchaseId: null };
+    if (replay.sourceOnly)
+      return {
+        purchaseId: null,
+        shopOrder: replay.shopOrder,
+        refusal: replay.refusal,
+      };
     const { previous } = replay;
     await assertShopIntakeIdentity(
       tx,
@@ -947,6 +962,7 @@ export function intakeShopOrder(
       previous,
       vendorId,
       ledgerPartyId,
+      fetchedAt,
     );
     await assertResolvedShopIdentity(
       tx,
@@ -958,17 +974,18 @@ export function intakeShopOrder(
     let shipmentPurchaseId = saved.linkedPurchaseId;
     let aliasesRetainedFor: PurchaseId | null = null;
     const checksum = row.financialChecksum;
-    if (candidate && checksum && !vendorId && !unchangedPurchaseId) {
-      await finishUnresolvedShopOrder(
-        tx,
-        actorInRun(actor, runId),
-        previous,
-        saved,
-        row,
-        values.lastSyncedAt,
-      );
-      return { purchaseId: null };
-    }
+    if (candidate && checksum && !vendorId && !unchangedPurchaseId)
+      return {
+        purchaseId: null,
+        ...(await finishUnresolvedShopOrder(
+          tx,
+          actorInRun(actor, runId),
+          previous,
+          saved,
+          row,
+          values.lastSyncedAt,
+        )),
+      };
     if (candidate && checksum && vendorId) {
       if (unchangedPurchaseId) {
         await retainOrderAliases(
@@ -1063,15 +1080,17 @@ export function intakeShopOrder(
               financialChecksum: null,
             })
             .where(eq(shopOrder.id, saved.id));
-          await finishUnresolvedShopOrder(
-            tx,
-            actorInRun(actor, runId),
-            previous,
-            saved,
-            row,
-            values.lastSyncedAt,
-          );
-          return { purchaseId: null };
+          return {
+            purchaseId: null,
+            ...(await finishUnresolvedShopOrder(
+              tx,
+              actorInRun(actor, runId),
+              previous,
+              saved,
+              row,
+              values.lastSyncedAt,
+            )),
+          };
         }
         shipmentPurchaseId = await resolveOrThrow(
           tx,
@@ -1091,10 +1110,12 @@ export function intakeShopOrder(
         );
       }
     }
+    const savedCode = parseShortcodeFor("shopOrder", saved.shortcode);
+    let refusal: string | null = null;
     const captures = shopShipmentCaptures(
       row.rawPayload,
       values.lastSyncedAt,
-      parseShortcodeFor("shopOrder", saved.shortcode),
+      savedCode,
     );
     const detachedItems: Array<
       Omit<Parameters<typeof attachShopParcelItems>[1], "purchaseId">
@@ -1117,6 +1138,7 @@ export function intakeShopOrder(
           { ...capture, purchaseId },
           actorInRun(actor, runId),
         );
+        refusal = parcelRefusal(refusal, recorded);
         const items = parcelItems.get(capture.source.trackingNumber);
         if (items?.length) {
           for (const code of recorded.shipmentIds) {
@@ -1192,9 +1214,20 @@ export function intakeShopOrder(
       saved.id,
     );
     await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
-    return { purchaseId: shipmentPurchaseId };
+    return { purchaseId: shipmentPurchaseId, shopOrder: savedCode, refusal };
   });
 }
+
+/** The first reason a Shop parcel was not recorded, unless a member had removed it. */
+const parcelRefusal = (
+  earlier: string | null,
+  recorded: Awaited<ReturnType<typeof recordShipmentEvidence>>,
+) =>
+  earlier ??
+  recorded.unresolvedPackages.find(
+    ({ reason }) => reason !== RETIRED_PACKAGE_REASON,
+  )?.reason ??
+  null;
 
 const RECOVERABLE_SHOP_ORDER_REASONS = new Set<AppErrorReason>([
   "CONSTRAINT_VIOLATION",
@@ -1220,7 +1253,7 @@ const NON_RECOVERABLE_SHOP_OWNERSHIP_RE =
  * Write one order or package of a page in its own savepoint, including the
  * identity checks that would otherwise run when the whole page commits.
  */
-export function withShopSavepoint<T>(
+function withShopSavepoint<T>(
   db: Database,
   write: (savepoint: Database) => Promise<T>,
 ): Promise<T> {
@@ -1287,6 +1320,7 @@ export function retainUnresolvedShopOrder(
   ledgerPartyId: LedgerPartyId,
   runId: RunId,
   mapped: MappedShopOrder,
+  fetchedAt = new Date(),
 ) {
   if (actor.runId && actor.runId !== runId)
     throw new Error("The Shop sync Run differs from the calling Run.");
@@ -1298,13 +1332,12 @@ export function retainUnresolvedShopOrder(
       ledgerPartyId,
       runId,
       row,
+      fetchedAt,
     );
-    if (replay.sourceOnly) {
-      return { id: replay.id, shortcode: replay.shortcode };
-    }
+    if (replay.sourceOnly)
+      return { id: replay.id, shortcode: replay.shopOrder };
     await assertActiveShopRun(tx, actor, ledgerPartyId, runId);
     const { previous } = replay;
-    const lastSyncedAt = new Date();
     const values = {
       ...row,
       ledgerPartyId,
@@ -1316,16 +1349,16 @@ export function retainUnresolvedShopOrder(
         previous.financialChecksum === row.financialChecksum
           ? row.financialChecksum
           : null,
-      lastSyncedAt,
+      lastSyncedAt: fetchedAt,
     };
     const saved = await upsertShopOrder(tx, previous, values);
-    const shortcode = await finishUnresolvedShopOrder(
+    const { shopOrder: shortcode } = await finishUnresolvedShopOrder(
       tx,
       actorInRun(actor, runId),
       previous,
       saved,
       row,
-      lastSyncedAt,
+      fetchedAt,
     );
     return { id: saved.id, shortcode };
   });
@@ -1340,6 +1373,7 @@ async function finishUnresolvedShopOrder(
   lastSyncedAt: Date,
 ) {
   const shortcode = parseShortcodeFor("shopOrder", saved.shortcode);
+  let refusal: string | null = null;
   // Financial refusal alone does not invalidate parcel evidence. Conflicting
   // order identities do: only a previously established source-package binding
   // may receive more scans until the identity is reconciled.
@@ -1360,8 +1394,10 @@ async function finishUnresolvedShopOrder(
         capture.source.trackingNumber,
         linkedOrder?.purchaseId ?? null,
       ))
-    )
+    ) {
+      refusal ??= "Shop order identity conflicts with its associations.";
       continue;
+    }
     await withShopSavepoint(tx, async (sp) => {
       const [linked] = await getDb(sp)
         .select({ code: purchase.shortcode })
@@ -1377,98 +1413,199 @@ async function finishUnresolvedShopOrder(
       const purchaseId = linked
         ? parseShortcodeFor("purchase", linked.code)
         : null;
-      return recordShipmentEvidence(sp, { ...capture, purchaseId }, actor);
+      refusal = parcelRefusal(
+        refusal,
+        await recordShipmentEvidence(sp, { ...capture, purchaseId }, actor),
+      );
     }).catch((error) => {
       if (!isRecoverableShopOrderRefusal(error)) throw error;
+      refusal ??= scrubText(getErrorMessage(error));
     });
   }
   await auditShopOrderIntake(tx, actor, previous, saved.id);
   await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
-  return shortcode;
+  return { shopOrder: shortcode, refusal };
+}
+
+/**
+ * Write an order as Shop had it at `fetchedAt`, unless a later fetch is already
+ * stored: two wakes can hold the same page, and the older must not undo the newer.
+ */
+export const unlessStoredNewer = <T>(
+  db: Database,
+  ledgerPartyId: LedgerPartyId,
+  { row }: MappedShopOrder,
+  fetchedAt: Date,
+  write: (tx: Database) => Promise<T>,
+) =>
+  withMoneyLock(db, async (tx) => {
+    const [newer] = await getDb(tx)
+      .select({ id: shopOrder.id })
+      .from(shopOrder)
+      .where(
+        and(
+          notDeleted(shopOrder),
+          eq(shopOrder.ledgerPartyId, ledgerPartyId),
+          eq(shopOrder.shopOrderId, row.shopOrderId),
+          gt(shopOrder.lastSyncedAt, fetchedAt),
+        ),
+      );
+    return newer ? null : write(tx);
+  });
+
+/**
+ * Intake one order in the caller's transaction, or retain it unresolved there
+ * when it is refused. `refusal` says what is still missing: the whole order,
+ * or a parcel of an order that was otherwise recorded.
+ */
+export async function attemptShopOrder(
+  tx: Database,
+  actor: ActorContext,
+  ledgerPartyId: LedgerPartyId,
+  runId: RunId,
+  mapped: MappedShopOrder,
+  fetchedAt: Date,
+) {
+  try {
+    const { purchaseId, shopOrder, refusal } = await withShopSavepoint(
+      tx,
+      (sp) =>
+        intakeShopOrder(
+          sp,
+          actor,
+          ledgerPartyId,
+          runId,
+          mapped,
+          undefined,
+          fetchedAt,
+        ),
+    );
+    const lines = mapped.candidate?.lines ?? [];
+    return {
+      shopOrder,
+      refusal,
+      thumbnails:
+        purchaseId && lines.some((line) => line.imageUrl)
+          ? { purchaseId, lines }
+          : null,
+    };
+  } catch (error) {
+    if (!isRecoverableShopOrderRefusal(error)) throw error;
+    const retained = await withTransactionDatabase(tx, (sp) =>
+      retainUnresolvedShopOrder(
+        sp,
+        actor,
+        ledgerPartyId,
+        runId,
+        mapped,
+        fetchedAt,
+      ),
+    );
+    return {
+      shopOrder: retained.shortcode,
+      refusal: scrubText(getErrorMessage(error)),
+      thumbnails: null,
+    };
+  }
 }
 
 const storedShopOrderPayload = z.record(z.string(), z.json());
 
+/**
+ * Try again the stored Shopify orders that have no Purchase yet, each in its
+ * own `inTransaction`, so a member's edit waits for one order.
+ */
 export async function reintakeUnlinkedShopifyOrders(
   db: Database,
   actor: ActorContext,
   ledgerPartyId: LedgerPartyId,
   runId: RunId,
   excludeShopOrderIds?: ReadonlySet<string>,
-  limit = 25,
+  inTransaction: <T>(write: (tx: Database) => Promise<T>) => Promise<T> = (
+    write,
+  ) => withTransactionDatabase(db, write),
+  thumbnails: Array<{
+    purchaseId: PurchaseId;
+    lines: readonly ExtractedPurchaseLine[];
+  }> = [],
 ) {
-  return withMoneyLock(db, async (tx) => {
-    const orders = await getDb(tx)
+  const unlinked = and(
+    notDeleted(shopOrder),
+    eq(shopOrder.ledgerPartyId, ledgerPartyId),
+    eq(shopOrder.source, "shopify"),
+    isNull(shopOrder.linkedPurchaseId),
+    sql`${shopOrder.rawPayload}->'line_items'->0 IS NOT NULL`,
+  );
+  const due = await getDb(db)
+    .select({ id: shopOrder.id })
+    .from(shopOrder)
+    .where(
+      and(
+        unlinked,
+        excludeShopOrderIds?.size
+          ? notInArray(shopOrder.shopOrderId, [...excludeShopOrderIds])
+          : undefined,
+      ),
+    )
+    // Rotate the page between Runs so retries reach beyond unresolved rows.
+    .orderBy(sql`md5(${shopOrder.id}::text || ${runId}::text)`)
+    .limit(25);
+
+  const reintake = async (tx: Database, id: ShopOrderId) => {
+    const [order] = await getDb(tx)
       .select({
         shopOrderId: shopOrder.shopOrderId,
         vendorId: vendor.id,
         rawPayload: shopOrder.rawPayload,
+        lastSyncedAt: shopOrder.lastSyncedAt,
       })
       .from(shopOrder)
       .leftJoin(
         vendor,
         and(eq(vendor.id, shopOrder.vendorId), notDeleted(vendor)),
       )
-      .where(
-        and(
-          notDeleted(shopOrder),
-          eq(shopOrder.ledgerPartyId, ledgerPartyId),
-          eq(shopOrder.source, "shopify"),
-          isNull(shopOrder.linkedPurchaseId),
-          sql`${shopOrder.rawPayload}->'line_items'->0 IS NOT NULL`,
-          excludeShopOrderIds?.size
-            ? notInArray(shopOrder.shopOrderId, [...excludeShopOrderIds])
-            : undefined,
-        ),
-      )
-      // Rotate the page between Runs so retries reach beyond unresolved rows.
-      .orderBy(sql`md5(${shopOrder.id}::text || ${runId}::text)`)
-      .limit(limit);
-    const thumbnails: Array<{
-      purchaseId: PurchaseId;
-      lines: readonly ExtractedPurchaseLine[];
-    }> = [];
-    for (const order of orders) {
-      const payload = storedShopOrderPayload.safeParse(order.rawPayload);
-      if (!payload.success) continue;
-      const mapped = await mapShopOrder(payload.data).catch(
-        (error: unknown) => {
-          if (error instanceof z.ZodError) return null;
-          throw error;
-        },
-      );
-      if (
-        !mapped?.candidate ||
-        !mapped.row.financialChecksum ||
-        mapped.row.shopOrderId !== order.shopOrderId
-      )
-        continue;
-      const outcome = await withShopSavepoint(tx, async (sp) => {
-        const vendorId = await orderVendor(sp, mapped.row, {
-          matchedVendorId: order.vendorId ?? undefined,
-        });
-        if (!vendorId) return null;
-        return intakeShopOrder(
-          sp,
-          actor,
-          ledgerPartyId,
-          runId,
-          mapped,
-          vendorId,
-        );
-      }).catch((error) => {
-        if (!isRecoverableShopOrderRefusal(error)) throw error;
-        return null;
+      .where(and(unlinked, eq(shopOrder.id, id)));
+    const payload = storedShopOrderPayload.safeParse(order?.rawPayload);
+    if (!order || !payload.success) return null;
+    const mapped = await mapShopOrder(payload.data).catch((error: unknown) => {
+      if (error instanceof z.ZodError) return null;
+      throw error;
+    });
+    const candidate = mapped?.candidate;
+    if (
+      !candidate ||
+      !mapped.row.financialChecksum ||
+      mapped.row.shopOrderId !== order.shopOrderId
+    )
+      return null;
+    const outcome = await withShopSavepoint(tx, async (sp) => {
+      const vendorId = await orderVendor(sp, mapped.row, {
+        matchedVendorId: order.vendorId ?? undefined,
       });
-      if (
-        outcome?.purchaseId &&
-        mapped.candidate.lines.some((line) => line.imageUrl)
-      )
-        thumbnails.push({
-          purchaseId: outcome.purchaseId,
-          lines: mapped.candidate.lines,
-        });
-    }
-    return thumbnails;
-  });
+      if (!vendorId) return null;
+      return intakeShopOrder(
+        sp,
+        actor,
+        ledgerPartyId,
+        runId,
+        mapped,
+        vendorId,
+        order.lastSyncedAt,
+      );
+    }).catch((error) => {
+      if (!isRecoverableShopOrderRefusal(error)) throw error;
+      return null;
+    });
+    return outcome?.purchaseId && candidate.lines.some((line) => line.imageUrl)
+      ? { purchaseId: outcome.purchaseId, lines: candidate.lines }
+      : null;
+  };
+
+  for (const { id } of due) {
+    const task = await inTransaction((tx) =>
+      withMoneyLock(tx, (locked) => reintake(locked, id)),
+    );
+    if (task) thumbnails.push(task);
+  }
+  return thumbnails;
 }

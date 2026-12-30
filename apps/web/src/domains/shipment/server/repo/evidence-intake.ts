@@ -1802,8 +1802,7 @@ async function prepareShipmentPacket(
     if (bound.deletedAt && !row) {
       state.unresolvedPackages.push({
         sourceShipmentKey: packet.sourceShipmentKey,
-        reason:
-          "This source package was retired; its original source remains retained and no Shipment was restored.",
+        reason: RETIRED_PACKAGE_REASON,
       });
       return;
     }
@@ -2490,6 +2489,10 @@ async function convergeShipmentAfterObservations(
   }
   await propagateShipmentPurchaseToShopOrders(tdb, row.id);
 }
+
+/** A member removed this Shipment, so leaving its evidence off is no failure. */
+export const RETIRED_PACKAGE_REASON =
+  "This source package was retired; its original source remains retained and no Shipment was restored.";
 
 export async function processShipmentPacket(
   tdb: Database,

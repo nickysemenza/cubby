@@ -860,7 +860,7 @@ it("holds a conflicting Shop receipt without creating a duplicate of the bank-lu
   );
   expect(
     await intakeShopOrder(ctx.db, ctx.actor, party.id, replayRun, replay),
-  ).toEqual({ purchaseId: null });
+  ).toMatchObject({ purchaseId: null });
   expect(await q.select().from(shopOrder)).toMatchObject([
     { linkedPurchaseId: lumpPurchase!.id, financialChecksum: null },
   ]);
@@ -1425,7 +1425,7 @@ it("retains a refused priced upgrade without stamping its checksum or claiming a
     for (let i = 0; i < 2; i++) {
       expect(
         await intakeShopOrder(ctx.db, ctx.actor, party.id, run, upgrade),
-      ).toEqual({ purchaseId: null });
+      ).toMatchObject({ purchaseId: null });
     }
     expect(book).toHaveBeenCalledTimes(2);
     expect(book.mock.calls[0]?.[3].targetPurchaseId).toBeDefined();
@@ -1545,7 +1545,7 @@ it.each(["booking conflict", "recoverable refusal"] as const)(
       book.mockClear();
       expect(
         await intakeShopOrder(ctx.db, ctx.actor, party.id, run, replay),
-      ).toEqual({ purchaseId: null });
+      ).toMatchObject({ purchaseId: null });
       expect(book).toHaveBeenCalledOnce();
       expect(book.mock.calls[0]?.[3].targetPurchaseId).toBe(target!.shortcode);
       expect((await readHeld())?.financialChecksum).toBeNull();
@@ -1620,7 +1620,7 @@ it("assigns parcel items after an unpriced Shop order bridges to the parcel's Pu
   expect(unpriced.candidate).toBeNull();
   expect(
     await intakeShopOrder(ctx.db, ctx.actor, party.id, run, unpriced),
-  ).toEqual(booked);
+  ).toMatchObject({ purchaseId: booked.purchaseId });
   expect(await items()).toEqual([
     { expenseId: line!.id, productId: line!.productId, quantity: 1 },
   ]);

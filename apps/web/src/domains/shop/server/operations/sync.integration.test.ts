@@ -134,7 +134,7 @@ it.each([false, true])(
     expect(Boolean(next.row.financialChecksum)).toBe(upgrade);
     expect(
       await intakeShopOrder(ctx.db, ctx.actor, party.id, runId, next),
-    ).toEqual({ purchaseId: null });
+    ).toMatchObject({ purchaseId: null, refusal: null });
     expect(await q.select().from(shopOrder)).toMatchObject([
       {
         source: next.row.source,
@@ -218,7 +218,7 @@ it("keeps Shop tracking current after its purchase is deleted", async () => {
       type: "delivered",
       occurred_at: "2026-09-04T10:00:00Z",
     }),
-  ).toEqual({ purchaseId: null });
+  ).toMatchObject({ purchaseId: null, refusal: null });
   expect(await q.select().from(shipment)).toMatchObject([
     { id: parcel!.id, purchaseId: null },
   ]);

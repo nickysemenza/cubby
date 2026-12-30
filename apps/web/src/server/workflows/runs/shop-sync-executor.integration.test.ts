@@ -11,6 +11,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
+import * as orderImport from "~/domains/purchase-import/server/operations/import-orders";
 import { memberImportWorld } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import {
   purchaseForOrderAliases,
@@ -1138,7 +1139,264 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
         Boolean(row.linkedPurchaseId),
       ),
     ).toEqual([true, true]);
+
+    // A held booking still tries the parcel, whose refusal must not be lost.
+    await db.update(shopOrder).set({ financialChecksum: null });
+    day = 8;
+    ids = ["rejected"];
+    const book = vi
+      .spyOn(orderImport, "bookConnectedOrder")
+      .mockImplementation(async (_db, _actor, _runId, order) => ({
+        stableOrderId: order.stableOrderId,
+        outcome: "conflict",
+        purchaseId: null,
+        findingCount: 1,
+      }));
+    try {
+      await withCfEnv(harness.env, async () => {
+        expect(await sync()).toMatchObject({
+          shopSummary: {
+            unresolvedOrders: 1,
+            unresolvedSamples: [
+              { reason: expect.stringContaining("Shipment was rejected") },
+            ],
+          },
+        });
+      });
+      expect(book).toHaveBeenCalled();
+    } finally {
+      book.mockRestore();
+    }
   });
+
+  it("keeps the orders a page already committed and repeats it safely after a crash", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const db = getDb(ctx.db);
+    const shipped = (id: string) => ({
+      ...syntheticOrder({
+        id,
+        placedAt: "2026-09-05T12:00:00Z",
+        sellerName: `Synthetic seller ${id}`,
+        sellerDomain: `${id}.example`,
+        shopifyShopId: `shop-${id}`,
+        shopifyOrderId: `ord-${id}`,
+      }),
+      fulfillment: {
+        events: [
+          {
+            id: `event-${id}`,
+            tracking_number: `TRACK-${id}`,
+            type: "in_transit",
+            occurred_at: "2026-09-06T14:00:00Z",
+          },
+        ],
+      },
+    });
+    const harness = makeShopTestEnv({
+      searchOrders: async () => ({
+        ok: true,
+        data: {
+          orders: [shipped("first"), shipped("second")],
+          shipments: [],
+          pagination: { has_next_page: false },
+        },
+      }),
+    });
+    await db.execute(sql`
+      CREATE FUNCTION crash_test_order() RETURNS trigger AS $$
+      BEGIN
+        IF NEW."shopOrderId" = 'second' THEN RAISE EXCEPTION 'synthetic crash'; END IF;
+        RETURN NEW;
+      END $$ LANGUAGE plpgsql`);
+    await db.execute(sql`
+      CREATE TRIGGER crash_test_order BEFORE INSERT ON "ShopOrder"
+      FOR EACH ROW EXECUTE FUNCTION crash_test_order()`);
+    await withCfEnv(harness.env, async () => {
+      const runId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+      );
+      const step = () =>
+        executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" });
+      try {
+        expect(await step()).toEqual({
+          status: "paused",
+          detail: "shop_record_error",
+        });
+      } finally {
+        await db.execute(sql`DROP TRIGGER crash_test_order ON "ShopOrder"`);
+        await db.execute(sql`DROP FUNCTION crash_test_order()`);
+      }
+      const [first] = await db.select().from(purchase);
+      expect(await db.select().from(purchase)).toHaveLength(1);
+      expect(await db.select().from(shopSyncWindowReceipt)).toHaveLength(0);
+
+      await db
+        .update(runTable)
+        .set({ status: "running", failureCode: null })
+        .where(eq(runTable.id, runId));
+      // Two wakes repeat the same page at once; only one may finish it.
+      const outcomes = await Promise.all([step(), step()]);
+      expect(outcomes).toContainEqual({
+        status: "terminal",
+        runStatus: "completed",
+      });
+      expect(outcomes).toContainEqual({
+        status: "skipped",
+        detail: "checkpoint_advanced",
+      });
+      const bought = await db.select().from(purchase);
+      expect(bought).toHaveLength(2);
+      expect(bought.map(({ id }) => id)).toContain(first!.id);
+      expect(await db.select().from(shipment)).toHaveLength(2);
+      expect(await db.select().from(shipmentObservation)).toHaveLength(2);
+      const [finished] = await db
+        .select({ progress: runTable.progress })
+        .from(runTable)
+        .where(eq(runTable.id, runId));
+      expect(finished?.progress).toMatchObject({
+        shopSummary: { pagesFetched: 1, nativeOrders: 2, unresolvedOrders: 0 },
+      });
+    });
+  });
+
+  it("counts a booked order's refused parcel with its reason", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const db = getDb(ctx.db);
+    const scan = (id: string, trackingNumber: string, day: string) => ({
+      id,
+      tracking_number: trackingNumber,
+      type: "in_transit",
+      occurred_at: `${day}T14:00:00Z`,
+    });
+    const shipped = (id: string, events: ReturnType<typeof scan>[]) => ({
+      ...syntheticOrder({
+        id,
+        placedAt: "2026-06-01T12:00:00Z",
+        sellerName: `Synthetic seller ${id}`,
+        sellerDomain: `${id}.example`,
+        shopifyShopId: `shop-${id}`,
+        shopifyOrderId: `ord-${id}`,
+      }),
+      fulfillment: { events },
+    });
+    const harness = makeShopTestEnv({
+      searchOrders: async () => ({
+        ok: true,
+        data: {
+          orders: [
+            // One order cannot prove that its number came back as a second parcel.
+            shipped("reused", [
+              scan("early", "TRACK-reused", "2026-06-02"),
+              scan("late", "TRACK-reused", "2026-09-06"),
+            ]),
+            shipped("clean", [scan("only", "TRACK-clean", "2026-06-02")]),
+          ],
+          shipments: [],
+          pagination: { has_next_page: false },
+        },
+      }),
+    });
+    await withCfEnv(harness.env, async () => {
+      const runId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+      );
+      expect(
+        await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
+      ).toEqual({ status: "terminal", runStatus: "completed" });
+      const [finished] = await db
+        .select({ progress: runTable.progress })
+        .from(runTable)
+        .where(eq(runTable.id, runId));
+      expect(finished?.progress).toMatchObject({
+        shopSummary: {
+          unresolvedOrders: 1,
+          unresolvedSamples: [
+            {
+              sellerName: "Synthetic seller reused",
+              reason: expect.stringMatching(/\S/),
+            },
+          ],
+        },
+      });
+    });
+    expect(await db.select().from(purchase)).toHaveLength(2);
+  });
+
+  it.each([
+    { name: "an older answer", retried: false, first: "delivered" },
+    { name: "a retried answer", retried: true, first: "in_transit" },
+  ])(
+    "orders a stored order against $name by when Shop was asked",
+    async ({ retried, first }) => {
+      const { party } = await memberImportWorld(ctx.db, ctx.actor);
+      const db = getDb(ctx.db);
+      const order = (id: string, delivery_status: string) => ({
+        ...syntheticOrder({
+          id,
+          placedAt: "2026-09-05T12:00:00Z",
+          sellerName: `Synthetic seller ${id}`,
+          sellerDomain: `${id}.example`,
+          shopifyShopId: `shop-${id}`,
+          shopifyOrderId: `ord-${id}`,
+        }),
+        delivery_status,
+      });
+      const runId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+      );
+      let asked = 0;
+      const harness = makeShopTestEnv({
+        searchOrders: async () => {
+          const answer = {
+            ok: true as const,
+            data: {
+              orders: [
+                order("first", "in_transit"),
+                order("second", "in_transit"),
+              ],
+              shipments: [],
+              pagination: { has_next_page: false },
+            },
+          };
+          if (asked++) return answer;
+          // While this request is in flight, a newer wake gets one order in.
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          await intakeShopOrder(
+            ctx.db,
+            ctx.actor,
+            party.id,
+            runId,
+            await mapShopOrder(order("first", "delivered")),
+          );
+          if (retried)
+            throw Object.assign(new Error("reset"), { retryable: true });
+          return answer;
+        },
+      });
+      await withCfEnv(harness.env, async () => {
+        expect(
+          await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
+        ).toEqual({ status: "terminal", runStatus: "completed" });
+      });
+      const stored = await db
+        .select({ id: shopOrder.shopOrderId, status: shopOrder.deliveryStatus })
+        .from(shopOrder)
+        .orderBy(shopOrder.shopOrderId);
+      expect(stored).toEqual([
+        { id: "first", status: first },
+        { id: "second", status: "in_transit" },
+      ]);
+    },
+  );
 
   it("isolates per-record parse failures (preserving usable raw evidence and surfacing unretainable IDs), pauses on auth expiry, and recovers auth-paused + stranded runs", async () => {
     const { party } = await memberImportWorld(ctx.db, ctx.actor);

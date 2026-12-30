@@ -314,7 +314,7 @@ export class ShopAccountStore {
     request: ShopOrderSearch,
     generation?: number,
     now = Date.now(),
-  ): ShopRead<ShopOrders> | null {
+  ): PrefetchedShopFetch | null {
     return this.account.transaction(() => {
       const entry = this.prefetched(runId);
       if (!entry) return null;
@@ -330,7 +330,7 @@ export class ShopAccountStore {
         now - entry.fetchedAt > PREFETCH_TTL_MS
       )
         return null;
-      return entry.response;
+      return entry;
     });
   }
   cancelFetch(runId: string, generation?: number) {
