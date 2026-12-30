@@ -3,6 +3,7 @@ import { eq, sql, type SQL } from "drizzle-orm";
 
 import { currentProductConversionCoverageCondition } from "~/domains/product/server/repo/conversion-coverage";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { DERIVED_BROAD_ENTITY_ID } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -134,48 +135,107 @@ export const ingredientReadSnapshotSink = derivedSink({
   publish: refreshIngredientReadSnapshots,
 });
 
+const DIRTY_INGREDIENT_LIVE_OVERLAY_LIMIT = 250;
+
+const UUID_TEXT_REGEX =
+  "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+
 /**
- * Bounded per-row dirty predicate scoped strictly to `ingredientIdSql`,
- * driving from this Ingredient's own products and recipe usages into
- * `"DerivedDirtyTarget"` by its `(compute, entityId)` primary key. Broad/sweep
- * markers and unrelated delete ops intentionally serve the last good stored
- * snapshot while background drain/sweeps catch up.
+ * Bounded set of Ingredient IDs invalidated by narrow pending child writes in
+ * `"DerivedDirtyTarget"`, covering current foreign keys (including soft-deleted
+ * rows) and pre-write `previous` foreign keys (reassignments and hard deletes).
+ * Evaluated once per query as an uncorrelated InitPlan.
  */
 // includes-deleted: soft-deleted child rows must still invalidate parent ingredient snapshot
+const narrowDirtyChildIngredientIdsSql = (): SQL => sql`
+  WITH child_targets AS MATERIALIZED (
+    SELECT c.compute, t."entityId", t.previous
+    FROM (VALUES
+      ('table:Product'),
+      ('product.conversionCoverage'),
+      ('table:RecipeSectionIngredient'),
+      ('table:RecipeSection'),
+      ('table:Recipe')
+    ) AS c(compute)
+    CROSS JOIN LATERAL (
+      SELECT d."entityId", d.previous
+      FROM "DerivedDirtyTarget" d
+      WHERE d.compute = c.compute
+        AND d."entityId" <> ${DERIVED_BROAD_ENTITY_ID}::uuid
+      LIMIT ${DIRTY_INGREDIENT_LIVE_OVERLAY_LIMIT + 1}
+    ) t
+  ), narrow_dirty AS MATERIALIZED (
+    SELECT ct.compute, ct."entityId", ct.previous
+    FROM child_targets ct
+    WHERE ct.compute IN (
+      SELECT compute
+      FROM child_targets
+      GROUP BY compute
+      HAVING count(*) <= ${DIRTY_INGREDIENT_LIVE_OVERLAY_LIMIT}
+    )
+  ), resolved_ids AS MATERIALIZED (
+    (
+      SELECT p."ingredientId" AS id
+      FROM narrow_dirty d
+      JOIN "Product" p ON p.id = d."entityId"
+      WHERE d.compute IN ('table:Product', 'product.conversionCoverage')
+        AND p."ingredientId" IS NOT NULL
+      UNION
+      SELECT rsi."ingredientId" AS id
+      FROM narrow_dirty d
+      JOIN "RecipeSectionIngredient" rsi ON rsi.id = d."entityId"
+      WHERE d.compute = 'table:RecipeSectionIngredient'
+        AND rsi."ingredientId" IS NOT NULL
+      UNION
+      SELECT rsi."ingredientId" AS id
+      FROM narrow_dirty d
+      JOIN "RecipeSectionIngredient" rsi ON rsi."recipeSectionId" = d."entityId"
+      WHERE EXISTS (SELECT 1 FROM narrow_dirty WHERE compute = 'table:RecipeSection')
+        AND d.compute = 'table:RecipeSection'
+        AND rsi."ingredientId" IS NOT NULL
+      UNION
+      SELECT rsi."ingredientId" AS id
+      FROM narrow_dirty d
+      JOIN "RecipeSection" rs ON rs."recipeId" = d."entityId"
+      JOIN "RecipeSectionIngredient" rsi ON rsi."recipeSectionId" = rs.id
+      WHERE EXISTS (SELECT 1 FROM narrow_dirty WHERE compute = 'table:Recipe')
+        AND d.compute = 'table:Recipe'
+        AND rsi."ingredientId" IS NOT NULL
+      UNION
+      SELECT NULLIF(val, '')::uuid AS id
+      FROM (
+        SELECT DISTINCT d.previous->'ingredientId' AS vals
+        FROM narrow_dirty d
+        WHERE d.compute IN ('table:Product', 'table:RecipeSectionIngredient')
+          AND jsonb_typeof(d.previous->'ingredientId') = 'array'
+      ) prev
+      CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
+      WHERE val ~* ${UUID_TEXT_REGEX}
+    )
+    LIMIT ${DIRTY_INGREDIENT_LIVE_OVERLAY_LIMIT + 1}
+  )
+  SELECT id
+  FROM resolved_ids
+  WHERE (SELECT count(*) <= ${DIRTY_INGREDIENT_LIVE_OVERLAY_LIMIT} FROM resolved_ids)
+`;
+
+/**
+ * Bounded per-row dirty predicate scoped to `ingredientIdSql`:
+ * 1. Direct O(1) PK probe on `"DerivedDirtyTarget"` for `table:Ingredient` /
+ *    `ingredient.readSnapshot` (never suppressed by child queue traffic).
+ * 2. Uncorrelated InitPlan `ARRAY(...)` over `narrowDirtyChildIngredientIdsSql()`,
+ *    covering narrow child mutations, reassignments, and hard deletes.
+ * Broad/sweep markers and bulk child queues above
+ * `DIRTY_INGREDIENT_LIVE_OVERLAY_LIMIT` intentionally serve the last good
+ * stored snapshot while background drain/sweeps catch up.
+ */
 const ingredientSnapshotDirtySql = (ingredientIdSql: SQL): SQL => sql`(
   EXISTS (
     SELECT 1 FROM "DerivedDirtyTarget" d
     WHERE d.compute IN ('table:Ingredient', 'ingredient.readSnapshot')
       AND d."entityId" = ${ingredientIdSql}
   )
-  -- includes-deleted: soft-deleted product still dirties its ingredient snapshot
-  OR EXISTS (
-    SELECT 1 FROM "Product" p
-    JOIN "DerivedDirtyTarget" d
-      ON d.compute IN ('table:Product', 'product.conversionCoverage')
-      AND d."entityId" = p.id
-    WHERE p."ingredientId" = ${ingredientIdSql}
-  )
-  -- includes-deleted: soft-deleted recipe ingredient still dirties its ingredient snapshot
-  OR EXISTS (
-    SELECT 1 FROM "RecipeSectionIngredient" rsi
-    JOIN "DerivedDirtyTarget" d
-      ON d.compute = 'table:RecipeSectionIngredient' AND d."entityId" = rsi.id
-    WHERE rsi."ingredientId" = ${ingredientIdSql}
-  )
-  OR EXISTS (
-    SELECT 1 FROM "RecipeSectionIngredient" rsi
-    JOIN "DerivedDirtyTarget" d
-      ON d.compute = 'table:RecipeSection' AND d."entityId" = rsi."recipeSectionId"
-    WHERE rsi."ingredientId" = ${ingredientIdSql}
-  )
-  OR EXISTS (
-    SELECT 1 FROM "RecipeSectionIngredient" rsi
-    JOIN "RecipeSection" rs ON rs.id = rsi."recipeSectionId"
-    JOIN "DerivedDirtyTarget" d
-      ON d.compute = 'table:Recipe' AND d."entityId" = rs."recipeId"
-    WHERE rsi."ingredientId" = ${ingredientIdSql}
-  )
+  OR ${ingredientIdSql} = ANY (ARRAY(${narrowDirtyChildIngredientIdsSql()}))
 )`;
 
 /**

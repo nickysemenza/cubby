@@ -1,9 +1,18 @@
+import { randomUUID } from "node:crypto";
+
+import { parseShortcodeFor, type PurchaseId } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { runPurpose } from "@cubby/schemas/purchase-import";
-import { sql } from "drizzle-orm";
+import { moneyToMinor } from "@cubby/schemas/values/money";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
+import { syntheticEmailPurchaseLinkFixture } from "~/domains/email/server/repo/email-purchase-links.fixtures";
+import { recordPartySql } from "~/domains/ledger-party/server/repo/record-party";
+import { readConvergence } from "~/domains/observability/server/repo/purchases";
+import { purchaseScaffold } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import {
   DERIVED_BROAD_ENTITY_ID,
@@ -11,14 +20,18 @@ import {
 } from "~/server/db/derived-write-schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  dataExceptionRecord,
+  expense,
   externalSource,
   ledgerSourceClaim,
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 
 import {
   dirtyPurchaseSnapshotIdsSql,
+  purchasePurchaserStoredOrLiveSetSql,
   purchaseReadSnapshotSink,
   purchaseSnapshotOrLiveSql,
   refreshPurchaseReadSnapshots,
@@ -250,5 +263,277 @@ describe("Purchase snapshot invalidation", () => {
       dirtyPurchaseSnapshotIdsSql(),
     );
     expect(dirtyUnderNarrow.rows).toEqual([{ id: order.id }]);
+  });
+
+  it("invalidates previous Purchase immediately when an Expense moves, is hard-deleted, or a DataException is deleted", async () => {
+    const db = getDb(ctx.db);
+    const vendor = await insert(ctx.db, "vendor", {
+      name: "Synthetic move vendor",
+    });
+    const purchaseA = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-06-10",
+      statedTotal: moneyToMinor(100),
+    });
+    const purchaseB = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-06-11",
+      statedTotal: moneyToMinor(100),
+    });
+    const line1 = await insert(ctx.db, "expense", {
+      purchaseId: purchaseA.id,
+      name: "Synthetic line 1",
+      date: "2026-06-10",
+      cost: moneyToMinor(60),
+      costType: "materials",
+      lineKind: "principal",
+      future: false,
+    });
+    const line2 = await insert(ctx.db, "expense", {
+      purchaseId: purchaseA.id,
+      name: "Synthetic line 2",
+      date: "2026-06-10",
+      cost: moneyToMinor(40),
+      costType: "materials",
+      lineKind: "principal",
+      future: false,
+    });
+
+    await refreshPurchaseReadSnapshots(ctx.db, [purchaseA.id, purchaseB.id]);
+    await db.delete(derivedDirtyTarget);
+
+    const isMismatchInList = async (shortcode: string) => {
+      const res = await purchaseScaffold.read(ctx.db, {
+        filters: { ids: [shortcode], reconciliation: "mismatch" },
+        sorts: [{ orderBy: "date", direction: "asc" }],
+        pagination: { pageIndex: 0, pageSize: 5 },
+      });
+      return res.data.some((row) => row.id === shortcode);
+    };
+
+    const readStatus = async (id: PurchaseId) => {
+      const [row] = await db
+        .select({
+          totalCents: purchaseSnapshotOrLiveSql(
+            sql`${purchase.id}`,
+            sql`prs."pricedExpenseTotalCents"::int`,
+            sql`coalesce((SELECT sum(e."costMinor")::int FROM "Expense" e WHERE e."purchaseId" = ${purchase.id} AND e."deletedAt" IS NULL), 0)`,
+          ),
+          count: purchaseSnapshotOrLiveSql(
+            sql`${purchase.id}`,
+            sql`prs."expenseCount"`,
+            sql`(SELECT count(*)::int FROM "Expense" e WHERE e."purchaseId" = ${purchase.id} AND e."deletedAt" IS NULL)`,
+          ),
+        })
+        .from(purchase)
+        .where(eq(purchase.id, id));
+      return row;
+    };
+
+    expect(await readStatus(purchaseA.id)).toEqual({
+      totalCents: 10_000,
+      count: 2,
+    });
+    expect(await readStatus(purchaseB.id)).toEqual({
+      totalCents: 0,
+      count: 0,
+    });
+
+    // Move line2 from purchaseA -> purchaseB without running drain.
+    await db
+      .update(expense)
+      .set({ purchaseId: purchaseB.id })
+      .where(eq(expense.id, line2.id));
+
+    expect(await readStatus(purchaseA.id)).toEqual({
+      totalCents: 6_000,
+      count: 1,
+    });
+    expect(await readStatus(purchaseB.id)).toEqual({
+      totalCents: 4_000,
+      count: 1,
+    });
+    expect(await isMismatchInList(purchaseA.shortcode)).toBe(true);
+    expect(await isMismatchInList(purchaseB.shortcode)).toBe(true);
+    const dirtyAfterMove = await db.execute<{ id: string }>(
+      dirtyPurchaseSnapshotIdsSql(),
+    );
+    expect(dirtyAfterMove.rows.map((r) => r.id).sort()).toEqual(
+      [purchaseA.id, purchaseB.id].sort(),
+    );
+
+    // Re-materialize clean snapshots, then hard-delete line1 from purchaseA.
+    await refreshPurchaseReadSnapshots(ctx.db, [purchaseA.id, purchaseB.id]);
+    await db.delete(derivedDirtyTarget);
+    await db.delete(expense).where(eq(expense.id, line1.id));
+
+    expect(await readStatus(purchaseA.id)).toEqual({
+      totalCents: 0,
+      count: 0,
+    });
+    expect(await isMismatchInList(purchaseA.shortcode)).toBe(false);
+
+    // Waive mismatch on purchaseB, materialize snapshot, then hard-delete DataException.
+    await setDataException(
+      ctx.db,
+      {
+        entityId: parseShortcodeFor("purchase", purchaseB.shortcode),
+        check: "paperwork_mismatch",
+        reason: "confirmed",
+        note: "Synthetic waiver",
+      },
+      ctx.actor,
+    );
+    await refreshPurchaseReadSnapshots(ctx.db, [purchaseA.id, purchaseB.id]);
+    await db.delete(derivedDirtyTarget);
+    expect(await isMismatchInList(purchaseB.shortcode)).toBe(false);
+
+    await db
+      .delete(dataExceptionRecord)
+      .where(eq(dataExceptionRecord.entityId, purchaseB.id));
+    expect(await isMismatchInList(purchaseB.shortcode)).toBe(true);
+  });
+
+  it("keeps scalar and set readers in exact parity for narrow EmailPurchaseLink changes and unrelated bulk child queues", async () => {
+    const db = getDb(ctx.db);
+    const fixture = await syntheticEmailPurchaseLinkFixture(ctx);
+    const orderA = fixture.purchase;
+    const orderB = await insert(ctx.db, "purchase", {
+      vendorId: fixture.vendor.id,
+      date: "2026-10-02",
+    });
+
+    await refreshPurchaseReadSnapshots(ctx.db, [orderA.id, orderB.id]);
+    await db.delete(derivedDirtyTarget);
+
+    const readScalarPurchaser = async (id: PurchaseId) => {
+      const [row] = await db
+        .select({
+          purchaser: recordPartySql("purchase", sql`${purchase.id}`),
+        })
+        .from(purchase)
+        .where(eq(purchase.id, id));
+      return row?.purchaser ?? null;
+    };
+
+    const readSetPurchasers = async () => {
+      const res = await db.execute<{ id: string; value: string }>(
+        purchasePurchaserStoredOrLiveSetSql,
+      );
+      return new Map(res.rows.map((r) => [r.id, r.value]));
+    };
+
+    // Initially unlinked: both scalar and set report no purchaser; convergence reports hasEmail=false.
+    expect(await readScalarPurchaser(orderA.id)).toBeNull();
+    expect((await readSetPurchasers()).get(orderA.id) ?? null).toBeNull();
+    expect(
+      (await readConvergence(ctx.db)).recent.find(
+        (r) => r.shortcode === orderA.shortcode,
+      )?.hasEmail,
+    ).toBe(false);
+
+    // Link email -> orderA without running drain.
+    await publishEmailLinkDecision(ctx.db, {
+      eventId: fixture.event.id,
+      purchaseId: orderA.id,
+      decision: "linked",
+      evidenceChecksum: fixture.checksum,
+      decidedByUserId: ctx.actor.userId,
+      proposedBy: "member",
+      emailId: fixture.mail.id,
+    });
+
+    expect(await readScalarPurchaser(orderA.id)).toBe(fixture.party.shortcode);
+    expect((await readSetPurchasers()).get(orderA.id)).toBe(
+      fixture.party.shortcode,
+    );
+    expect(
+      (await readConvergence(ctx.db)).recent.find(
+        (r) => r.shortcode === orderA.shortcode,
+      )?.hasEmail,
+    ).toBe(true);
+
+    // Re-materialize snapshots with orderA linked, then dismiss link without draining:
+    // EmailPurchaseLink delete must invalidate orderA in both scalar and set readers.
+    await refreshPurchaseReadSnapshots(ctx.db, [orderA.id, orderB.id]);
+    await db.delete(derivedDirtyTarget);
+    expect(await readScalarPurchaser(orderA.id)).toBe(fixture.party.shortcode);
+
+    await publishEmailLinkDecision(ctx.db, {
+      eventId: fixture.event.id,
+      purchaseId: orderA.id,
+      decision: "dismissed",
+      evidenceChecksum: fixture.checksum,
+      decidedByUserId: ctx.actor.userId,
+      proposedBy: "member",
+      emailId: fixture.mail.id,
+    });
+
+    expect(await readScalarPurchaser(orderA.id)).toBeNull();
+    expect((await readSetPurchasers()).get(orderA.id) ?? null).toBeNull();
+    expect(
+      (await readConvergence(ctx.db)).recent.find(
+        (r) => r.shortcode === orderA.shortcode,
+      )?.hasEmail,
+    ).toBe(false);
+
+    // Directly dirty table:Purchase MUST NOT be suppressed when an unrelated child table
+    // exceeds the 250-row narrow overlay cap, and bulk child rows must serve stored snapshots.
+    await refreshPurchaseReadSnapshots(ctx.db, [orderA.id, orderB.id]);
+    await db.delete(derivedDirtyTarget);
+
+    const bulkExpenseDirty = Array.from({ length: 260 }, () => ({
+      compute: "table:Expense",
+      entityId: randomUUID(),
+      op: "update" as const,
+      columns: ["costMinor"],
+      previous: { purchaseId: [orderB.id] },
+    }));
+    await db.insert(derivedDirtyTarget).values([
+      ...bulkExpenseDirty,
+      {
+        compute: "table:Purchase",
+        entityId: orderA.id,
+        op: "update",
+        columns: ["purchaserOverrideId"],
+      },
+    ]);
+
+    const dirtyIds = (
+      await db.execute<{ id: string }>(dirtyPurchaseSnapshotIdsSql())
+    ).rows.map((r) => r.id);
+    expect(dirtyIds).toContain(orderA.id);
+    expect(dirtyIds).not.toContain(orderB.id);
+
+    const scalarSources = await db
+      .select({
+        id: purchase.id,
+        source: purchaseSnapshotOrLiveSql(
+          sql`${purchase.id}`,
+          sql`'snapshot'::text`,
+          sql`'live'::text`,
+        ),
+      })
+      .from(purchase);
+    const sourceById = new Map(scalarSources.map((r) => [r.id, r.source]));
+    expect(sourceById.get(orderA.id)).toBe("live");
+    expect(sourceById.get(orderB.id)).toBe("snapshot");
+
+    // Verify EXPLAIN ANALYZE executes the bounded narrow child dirty lookup
+    // once as an InitPlan (not per outer Purchase row) and caps table:Expense
+    // at 251 rows despite 260 queued rows.
+    const explain = await db.execute<{ "QUERY PLAN": string }>(sql`
+      EXPLAIN (ANALYZE, FORMAT TEXT)
+      SELECT p.id, ${purchaseSnapshotOrLiveSql(
+        sql`p.id`,
+        sql`prs."expenseCount"`,
+        sql`0`,
+      )} AS cnt
+      FROM "Purchase" p
+    `);
+    const planText = explain.rows.map((r) => r["QUERY PLAN"]).join("\n");
+    expect(planText).toContain("InitPlan");
+    expect(planText).toContain("rows=251 loops=1");
+    expect(planText).toContain("Rows Removed by Filter: 1");
   });
 });

@@ -448,33 +448,245 @@ export const purchaseReadSnapshotSink = derivedSink({
   publish: refreshPurchaseReadSnapshots,
 });
 
-const PURCHASE_SNAPSHOT_NARROW_DIRTY_COMPUTES = sql`
-  'purchase.readSnapshot',
-  'table:Purchase', 'table:Expense', 'table:LedgerSourceClaim',
-  'table:EntityAttachment', 'table:EntityLink',
-  'table:SourceOrderObservation',
-  'table:FinancialTransactionAllocation', 'table:FinancialTransaction',
-  'table:ShopOrder', 'table:Shipment',
-  'table:EmailPurchaseLink', 'table:Email',
-  'table:DataException', 'table:Decision', 'table:Run'
-`;
+const UUID_TEXT_REGEX =
+  "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
 /**
- * Maximum narrow dirty targets resolved inline by set-based snapshot readers
- * (`dirtyPurchaseSnapshotIdsSql`). Matches `REFRESH_TARGET_LIMIT`: past this
+ * Maximum narrow dirty targets resolved inline per child table and in total by
+ * Purchase snapshot readers. Matches `REFRESH_TARGET_LIMIT`: past this
  * threshold a bulk write is sweeping in the background, so already-materialized
  * purchases serve their last good snapshot row while unmaterialized purchases
- * still compute live.
+ * and directly dirty `table:Purchase` rows still compute live.
  */
 const DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT = 250;
 
 /**
- * Bounded per-row dirty predicate scoped strictly to `purchaseIdSql`, probing
- * `"DerivedDirtyTarget"` by its `(compute, entityId)` primary key from this
- * purchase and its direct financial/paperwork child rows. Broad/sweep markers
- * (`sweep:purchase.readSnapshot`, `DERIVED_BROAD_ENTITY_ID`) and high-fanout
- * parent tables intentionally fall through to the last good stored snapshot
- * while background drain/sweeps catch up.
+ * Bounded set of Purchase IDs invalidated by narrow pending child writes in
+ * `"DerivedDirtyTarget"`, covering both current foreign keys (including
+ * soft-deleted child rows) and pre-write `previous` foreign keys (reassignments
+ * and hard deletes). Each child table is capped independently at
+ * `DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT` via PK index scan (`LIMIT 251`, excluding
+ * `DERIVED_BROAD_ENTITY_ID`), and the deduplicated output is also capped at
+ * `DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT` so high-fanout rows fall back to stored
+ * snapshots instead of scanning or recomputing globally.
+ *
+ * Shared by both `purchaseSnapshotRowDirtySql` (via an uncorrelated InitPlan
+ * `ARRAY(...)`) and `dirtyPurchaseSnapshotIdsSql` so scalar and set readers
+ * always agree on narrow child invalidation.
+ */
+// includes-deleted: soft-deleted child rows still invalidate their purchase snapshot
+const narrowDirtyChildPurchaseIdsSql = (): SQL => sql`
+  WITH child_targets AS MATERIALIZED (
+    SELECT c.compute, t."entityId", t.previous
+    FROM (VALUES
+      ('table:Expense'),
+      ('table:LedgerSourceClaim'),
+      ('table:EntityAttachment'),
+      ('table:EntityLink'),
+      ('table:SourceOrderObservation'),
+      ('table:FinancialTransactionAllocation'),
+      ('table:FinancialTransaction'),
+      ('table:ShopOrder'),
+      ('table:Shipment'),
+      ('table:EmailPurchaseLink'),
+      ('table:Email'),
+      ('table:DataException'),
+      ('table:Decision'),
+      ('table:Run')
+    ) AS c(compute)
+    CROSS JOIN LATERAL (
+      SELECT d."entityId", d.previous
+      FROM "DerivedDirtyTarget" d
+      WHERE d.compute = c.compute
+        AND d."entityId" <> ${DERIVED_BROAD_ENTITY_ID}::uuid
+      LIMIT ${DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT + 1}
+    ) t
+  ), narrow_dirty AS MATERIALIZED (
+    SELECT ct.compute, ct."entityId", ct.previous
+    FROM child_targets ct
+    WHERE ct.compute IN (
+      SELECT compute
+      FROM child_targets
+      GROUP BY compute
+      HAVING count(*) <= ${DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT}
+    )
+  ), resolved_ids AS MATERIALIZED (
+    (
+      SELECT e."purchaseId" AS id
+      FROM narrow_dirty d
+      JOIN "Expense" e ON e.id = d."entityId"
+      WHERE d.compute = 'table:Expense' AND e."purchaseId" IS NOT NULL
+      UNION
+      SELECT e."purchaseId" AS id
+      FROM narrow_dirty d
+      JOIN "LedgerSourceClaim" claim ON claim.id = d."entityId"
+      JOIN "Expense" e ON e.id = claim."expenseId"
+      WHERE d.compute = 'table:LedgerSourceClaim' AND e."purchaseId" IS NOT NULL
+      UNION
+      SELECT e."purchaseId" AS id
+      FROM (
+        SELECT DISTINCT d.previous->'expenseId' AS vals
+        FROM narrow_dirty d
+        WHERE d.compute = 'table:LedgerSourceClaim'
+          AND jsonb_typeof(d.previous->'expenseId') = 'array'
+      ) prev
+      CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS prior(id)
+      JOIN "Expense" e ON e.id = CASE
+        WHEN prior.id ~* ${UUID_TEXT_REGEX}
+        THEN prior.id::uuid END
+      WHERE e."purchaseId" IS NOT NULL
+      UNION
+      SELECT NULLIF(val, '')::uuid AS id
+      FROM (
+        SELECT DISTINCT d.previous->'purchaseId' AS vals
+        FROM narrow_dirty d
+        WHERE d.compute IN (
+          'table:Expense',
+          'table:SourceOrderObservation',
+          'table:FinancialTransactionAllocation',
+          'table:Shipment',
+          'table:EmailPurchaseLink'
+        )
+          AND jsonb_typeof(d.previous->'purchaseId') = 'array'
+      ) prev
+      CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
+      WHERE val ~* ${UUID_TEXT_REGEX}
+      UNION
+      SELECT NULLIF(val, '')::uuid AS id
+      FROM (
+        SELECT DISTINCT d.previous->'linkedPurchaseId' AS vals
+        FROM narrow_dirty d
+        WHERE d.compute = 'table:ShopOrder'
+          AND jsonb_typeof(d.previous->'linkedPurchaseId') = 'array'
+      ) prev
+      CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
+      WHERE val ~* ${UUID_TEXT_REGEX}
+      UNION
+      SELECT p.id
+      FROM (
+        SELECT DISTINCT d.previous->'entityId' AS vals
+        FROM narrow_dirty d
+        WHERE d.compute IN ('table:EntityAttachment', 'table:DataException')
+          AND jsonb_typeof(d.previous->'entityId') = 'array'
+      ) prev
+      CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
+      JOIN "Purchase" p ON p.id = CASE
+        WHEN val ~* ${UUID_TEXT_REGEX}
+        THEN val::uuid END
+      UNION
+      SELECT p.id
+      FROM (
+        SELECT DISTINCT d.previous->'fromEntityId' AS vals
+        FROM narrow_dirty d
+        WHERE d.compute = 'table:EntityLink'
+          AND jsonb_typeof(d.previous->'fromEntityId') = 'array'
+      ) prev
+      CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
+      JOIN "Purchase" p ON p.id = CASE
+        WHEN val ~* ${UUID_TEXT_REGEX}
+        THEN val::uuid END
+      UNION
+      SELECT ea."entityId" AS id
+      FROM narrow_dirty d
+      JOIN "EntityAttachment" ea ON ea.id = d."entityId"
+      WHERE d.compute = 'table:EntityAttachment'
+        AND ea."entityKind" = ${sqlEnumConstant(entitySchema, entitySchema.enum.purchase)}
+      UNION
+      SELECT el."fromEntityId" AS id
+      FROM narrow_dirty d
+      JOIN "EntityLink" el ON el.id = d."entityId"
+      WHERE d.compute = 'table:EntityLink' AND el.kind = 'purchaseProduct'
+      UNION
+      SELECT o."purchaseId" AS id
+      FROM narrow_dirty d
+      JOIN "SourceOrderObservation" o ON o.id = d."entityId"
+      WHERE d.compute = 'table:SourceOrderObservation'
+        AND o."purchaseId" IS NOT NULL
+      UNION
+      SELECT fta."purchaseId" AS id
+      FROM narrow_dirty d
+      JOIN "FinancialTransactionAllocation" fta ON fta.id = d."entityId"
+      WHERE d.compute = 'table:FinancialTransactionAllocation'
+      UNION
+      SELECT fta."purchaseId" AS id
+      FROM narrow_dirty d
+      JOIN "FinancialTransactionAllocation" fta
+        ON fta."transactionId" = d."entityId"
+      WHERE d.compute = 'table:FinancialTransaction' AND ${notDeleted("fta")}
+      UNION
+      SELECT so."linkedPurchaseId" AS id
+      FROM narrow_dirty d
+      JOIN "ShopOrder" so ON so.id = d."entityId"
+      WHERE d.compute = 'table:ShopOrder' AND so."linkedPurchaseId" IS NOT NULL
+      UNION
+      SELECT s."purchaseId" AS id
+      FROM narrow_dirty d
+      JOIN "Shipment" s ON s.id = d."entityId"
+      WHERE d.compute = 'table:Shipment' AND s."purchaseId" IS NOT NULL
+      UNION
+      SELECT epl."purchaseId" AS id
+      FROM narrow_dirty d
+      JOIN "EmailPurchaseLink" epl ON epl.id = d."entityId"
+      WHERE d.compute = 'table:EmailPurchaseLink'
+      UNION
+      SELECT epl."purchaseId" AS id
+      FROM narrow_dirty d
+      JOIN "EmailPurchaseLink" epl ON epl."emailId" = d."entityId"
+      WHERE d.compute = 'table:Email'
+      UNION
+      SELECT de."entityId" AS id
+      FROM narrow_dirty d
+      JOIN "DataException" de ON de.id = d."entityId"
+      WHERE d.compute = 'table:DataException'
+        AND de."entityKind" = ${sqlEnumConstant(entitySchema, entitySchema.enum.purchase)}
+      UNION
+      SELECT assigned.id
+      FROM (${purchasesForAssignmentSubjectsSql(sql`
+        SELECT dec.subject
+        FROM narrow_dirty d
+        JOIN "Decision" dec ON dec.id = d."entityId"
+        WHERE d.compute = 'table:Decision' AND ${vendorAccountAssignment}
+        UNION
+        SELECT prior.subject
+        FROM (
+          SELECT DISTINCT d.previous->'subject' AS vals
+          FROM narrow_dirty d
+          WHERE d.compute = 'table:Decision'
+            AND jsonb_typeof(d.previous->'subject') = 'array'
+        ) prev
+        CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS prior(subject)
+      `)}) assigned
+      WHERE EXISTS (SELECT 1 FROM narrow_dirty WHERE compute = 'table:Decision')
+      UNION
+      SELECT o."purchaseId" AS id
+      FROM narrow_dirty d
+      JOIN "SourceOrderObservation" o ON o."runId" = d."entityId"
+      WHERE d.compute = 'table:Run' AND o."purchaseId" IS NOT NULL
+      UNION
+      SELECT p.id
+      FROM narrow_dirty d
+      JOIN "Purchase" p ON p."runId" = d."entityId"
+      WHERE EXISTS (SELECT 1 FROM narrow_dirty WHERE compute = 'table:Run')
+        AND d.compute = 'table:Run'
+        AND ${notDeleted("p")}
+    )
+    LIMIT ${DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT + 1}
+  )
+  SELECT id
+  FROM resolved_ids
+  WHERE (SELECT count(*) <= ${DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT} FROM resolved_ids)
+`;
+
+/**
+ * Bounded per-row dirty predicate scoped to `purchaseIdSql`:
+ * 1. Direct O(1) PK probe on `"DerivedDirtyTarget"` for `table:Purchase` /
+ *    `purchase.readSnapshot` (never suppressed by child queue traffic).
+ * 2. Uncorrelated InitPlan `ARRAY(...)` over `narrowDirtyChildPurchaseIdsSql()`,
+ *    evaluated once per statement, covering narrow child mutations (including
+ *    `EmailPurchaseLink`, reassignments, and hard deletes via `previous`).
+ * Broad/sweep markers (`sweep:purchase.readSnapshot`, `DERIVED_BROAD_ENTITY_ID`)
+ * and bulk child queues above `DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT` serve stored
+ * snapshots while background drain/sweeps catch up.
  */
 const purchaseSnapshotRowDirtySql = (purchaseIdSql: SQL): SQL => sql`(
   EXISTS (
@@ -482,40 +694,15 @@ const purchaseSnapshotRowDirtySql = (purchaseIdSql: SQL): SQL => sql`(
     WHERE d.compute IN ('table:Purchase', 'purchase.readSnapshot')
       AND d."entityId" = ${purchaseIdSql}
   )
-  -- includes-deleted: soft-deleted expense still invalidates its purchase snapshot
-  OR EXISTS (
-    SELECT 1 FROM "Expense" e
-    JOIN "DerivedDirtyTarget" d
-      ON d.compute = 'table:Expense' AND d."entityId" = e.id
-    WHERE e."purchaseId" = ${purchaseIdSql}
-  )
-  OR EXISTS (
-    SELECT 1 FROM "DataException" de
-    JOIN "DerivedDirtyTarget" d
-      ON d.compute = 'table:DataException' AND d."entityId" = de.id
-    WHERE de."entityId" = ${purchaseIdSql}
-      AND de."entityKind" = ${sqlEnumConstant(entitySchema, entitySchema.enum.purchase)}
-  )
-  OR EXISTS (
-    SELECT 1 FROM "FinancialTransactionAllocation" fta
-    JOIN "DerivedDirtyTarget" d
-      ON d.compute = 'table:FinancialTransactionAllocation' AND d."entityId" = fta.id
-    WHERE fta."purchaseId" = ${purchaseIdSql}
-  )
-  OR EXISTS (
-    SELECT 1 FROM "FinancialTransactionAllocation" fta
-    JOIN "DerivedDirtyTarget" d
-      ON d.compute = 'table:FinancialTransaction' AND d."entityId" = fta."transactionId"
-    WHERE fta."purchaseId" = ${purchaseIdSql}
-  )
+  OR ${purchaseIdSql} = ANY (ARRAY(${narrowDirtyChildPurchaseIdsSql()}))
 )`;
 
 /**
  * Fast-path SQL expression reading a column from `"PurchaseReadSnapshot"`
- * when the target Purchase is materialized and not directly dirty
+ * when the target Purchase is materialized and not dirty
  * (`purchaseSnapshotRowDirtySql`), falling back to `liveExpr` otherwise.
- * Never runs the global multi-table `dirtyPurchaseSnapshotIdsSql` UNION inline
- * per row, and serves the last good snapshot during broad/sweep catch-up.
+ * Shares exact narrow dirty semantics with `dirtyPurchaseSnapshotIdsSql`
+ * while staying O(1)-bounded per row via PK probes + once-per-query InitPlan.
  */
 export const purchaseSnapshotOrLiveSql = (
   purchaseIdSql: SQL,
@@ -531,24 +718,15 @@ END`;
 
 /**
  * SQL set identifying Purchase IDs whose `"PurchaseReadSnapshot"` row is
- * missing or has a narrow, bounded pending dirty input in `"DerivedDirtyTarget"`.
+ * missing, directly dirty (`table:Purchase` / `purchase.readSnapshot`), or
+ * invalidated by a bounded narrow child write (`narrowDirtyChildPurchaseIdsSql`).
  * Used by `storedOrLive` set readers (`readRetailerShortlist`, `readConvergence`,
- * `purchasePurchaserStoredOrLiveSetSql`). Broad/sweep markers and bulk queues
- * above `DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT` serve existing stored snapshots
- * while background drain/sweeps catch up instead of recomputing all Purchases
- * live on every read.
+ * `purchasePurchaserStoredOrLiveSetSql`). Broad/sweep markers and bulk child
+ * queues above `DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT` serve existing stored
+ * snapshots while background drain/sweeps catch up, without suppressing
+ * directly dirty `table:Purchase` rows.
  */
 export const dirtyPurchaseSnapshotIdsSql = (): SQL => sql`
-  WITH narrow_dirty AS MATERIALIZED (
-    SELECT d.compute, d."entityId", d.previous
-    FROM "DerivedDirtyTarget" d
-    WHERE d."entityId" <> ${DERIVED_BROAD_ENTITY_ID}::uuid
-      AND d.compute IN (${PURCHASE_SNAPSHOT_NARROW_DIRTY_COMPUTES})
-    LIMIT ${DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT + 1}
-  ), within_overlay_budget AS MATERIALIZED (
-    SELECT count(*) <= ${DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT} AS allowed
-    FROM narrow_dirty
-  )
   SELECT p.id
   FROM "Purchase" p
   WHERE ${notDeleted("p")}
@@ -557,150 +735,12 @@ export const dirtyPurchaseSnapshotIdsSql = (): SQL => sql`
     )
   UNION
   SELECT d."entityId"
-  FROM narrow_dirty d
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute IN ('table:Purchase', 'purchase.readSnapshot')
+  FROM "DerivedDirtyTarget" d
+  WHERE d.compute IN ('table:Purchase', 'purchase.readSnapshot')
+    AND d."entityId" <> ${DERIVED_BROAD_ENTITY_ID}::uuid
   UNION
-  SELECT e."purchaseId"
-  FROM narrow_dirty d
-  JOIN "Expense" e ON e.id = d."entityId"
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:Expense' AND e."purchaseId" IS NOT NULL
-  UNION
-  SELECT e."purchaseId"
-  FROM narrow_dirty d
-  JOIN "LedgerSourceClaim" claim ON claim.id = d."entityId"
-  JOIN "Expense" e ON e.id = claim."expenseId"
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:LedgerSourceClaim' AND e."purchaseId" IS NOT NULL
-  UNION
-  SELECT e."purchaseId"
-  FROM narrow_dirty d
-  CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'expenseId', '[]'::jsonb)) AS prior(id)
-  JOIN "Expense" e ON e.id = CASE
-    WHEN prior.id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-    THEN prior.id::uuid END
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:LedgerSourceClaim' AND e."purchaseId" IS NOT NULL
-  UNION
-  SELECT NULLIF(val, '')::uuid
-  FROM narrow_dirty d
-  CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute IN (
-      'table:Expense',
-      'table:SourceOrderObservation',
-      'table:FinancialTransactionAllocation',
-      'table:Shipment',
-      'table:EmailPurchaseLink'
-    )
-    AND val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-  UNION
-  SELECT NULLIF(val, '')::uuid
-  FROM narrow_dirty d
-  CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'linkedPurchaseId', '[]'::jsonb)) AS val
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:ShopOrder'
-    AND val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-  UNION
-  SELECT NULLIF(val, '')::uuid
-  FROM narrow_dirty d
-  CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'entityId', '[]'::jsonb)) AS val
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute IN ('table:EntityAttachment', 'table:DataException')
-    AND val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-  UNION
-  SELECT NULLIF(val, '')::uuid
-  FROM narrow_dirty d
-  CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'fromEntityId', '[]'::jsonb)) AS val
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:EntityLink'
-    AND val ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-  UNION
-  SELECT ea."entityId"
-  FROM narrow_dirty d
-  JOIN "EntityAttachment" ea ON ea.id = d."entityId"
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:EntityAttachment' AND ea."entityKind" = ${sqlEnumConstant(entitySchema, entitySchema.enum.purchase)}
-  UNION
-  SELECT el."fromEntityId"
-  FROM narrow_dirty d
-  JOIN "EntityLink" el ON el.id = d."entityId"
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:EntityLink' AND el.kind = 'purchaseProduct'
-  UNION
-  SELECT o."purchaseId"
-  FROM narrow_dirty d
-  JOIN "SourceOrderObservation" o ON o.id = d."entityId"
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:SourceOrderObservation' AND o."purchaseId" IS NOT NULL
-  UNION
-  SELECT fta."purchaseId"
-  FROM narrow_dirty d
-  JOIN "FinancialTransactionAllocation" fta ON fta.id = d."entityId"
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:FinancialTransactionAllocation'
-  UNION
-  SELECT fta."purchaseId"
-  FROM narrow_dirty d
-  JOIN "FinancialTransactionAllocation" fta ON fta."transactionId" = d."entityId"
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:FinancialTransaction' AND ${notDeleted("fta")}
-  UNION
-  SELECT so."linkedPurchaseId"
-  FROM narrow_dirty d
-  JOIN "ShopOrder" so ON so.id = d."entityId"
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:ShopOrder' AND so."linkedPurchaseId" IS NOT NULL
-  UNION
-  SELECT s."purchaseId"
-  FROM narrow_dirty d
-  JOIN "Shipment" s ON s.id = d."entityId"
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:Shipment' AND s."purchaseId" IS NOT NULL
-  UNION
-  SELECT epl."purchaseId"
-  FROM narrow_dirty d
-  JOIN "EmailPurchaseLink" epl ON epl.id = d."entityId"
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:EmailPurchaseLink'
-  UNION
-  SELECT epl."purchaseId"
-  FROM narrow_dirty d
-  JOIN "EmailPurchaseLink" epl ON epl."emailId" = d."entityId"
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:Email'
-  UNION
-  SELECT de."entityId"
-  FROM narrow_dirty d
-  JOIN "DataException" de ON de.id = d."entityId"
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:DataException' AND de."entityKind" = ${sqlEnumConstant(entitySchema, entitySchema.enum.purchase)}
-  UNION
-  ${purchasesForAssignmentSubjectsSql(sql`
-    SELECT dec.subject
-    FROM narrow_dirty d
-    JOIN "Decision" dec ON dec.id = d."entityId"
-    WHERE (SELECT allowed FROM within_overlay_budget)
-      AND d.compute = 'table:Decision' AND ${vendorAccountAssignment}
-    UNION
-    SELECT prior.subject
-    FROM narrow_dirty d
-    CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'subject', '[]'::jsonb)) AS prior(subject)
-    WHERE (SELECT allowed FROM within_overlay_budget) AND d.compute = 'table:Decision'
-  `)}
-  UNION
-  SELECT o."purchaseId"
-  FROM narrow_dirty d
-  JOIN "SourceOrderObservation" o ON o."runId" = d."entityId"
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:Run' AND o."purchaseId" IS NOT NULL
-  UNION
-  SELECT p.id
-  FROM narrow_dirty d
-  JOIN "Purchase" p ON p."runId" = d."entityId"
-  WHERE (SELECT allowed FROM within_overlay_budget)
-    AND d.compute = 'table:Run' AND ${notDeleted("p")}
+  SELECT child_dirty.id
+  FROM (${narrowDirtyChildPurchaseIdsSql()}) child_dirty
 `;
 
 /**
