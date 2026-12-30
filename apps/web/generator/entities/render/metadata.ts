@@ -36,6 +36,15 @@ import { structuredSchemasForEntity } from "./structured-value-schemas.ts";
 import { governedFields } from "./field-envelopes.ts";
 import { scoredEntitiesFor } from "./data-quality.ts";
 
+/** Readers parse one entity's payload, so each is its own string. */
+const payloadPerEntity = (data: Readonly<Record<string, unknown>>) =>
+  Object.fromEntries(
+    Object.entries(data).map(([entity, value]) => [
+      entity,
+      tsJsonString(value),
+    ]),
+  );
+
 const filterExpandRules = {
   resolveDateRange: "dateRange",
   resolveExpenseCount: "expenseCount",
@@ -1342,7 +1351,7 @@ export const renderEntityMetadataArtifacts = (
         {
           name: "listFieldsPayload",
           exported: false,
-          value: tsJsonString(listFieldsData),
+          value: payloadPerEntity(listFieldsData),
         },
       ],
       bindings: [
@@ -1411,7 +1420,7 @@ export const renderEntityMetadataArtifacts = (
       consts: [
         {
           name: "kernelFactsPayload",
-          value: tsJsonString(kernelFacts),
+          value: payloadPerEntity(kernelFacts),
           exported: false,
         },
       ],

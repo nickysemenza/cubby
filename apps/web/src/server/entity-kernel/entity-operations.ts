@@ -17,6 +17,7 @@ import {
 } from "@cubby/schemas/pagination";
 import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { lazyRecord, recordKeys } from "@cubby/schemas/values/record";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { uniqBy } from "es-toolkit";
 import { z } from "zod";
@@ -1508,10 +1509,7 @@ export function defineEntityOperationMap<
   const Bindings extends CorrelatedEntityKernelBindings,
 >(bindings: Bindings): EntityKernelOperationMap<Bindings> {
   // SAFETY: each entry preserves its entity-correlated `defineEntityOperations` return type.
-  return Object.fromEntries(
-    Object.entries(bindings).map(([entity, binding]) => [
-      entity,
-      defineEntityOperations(binding as never),
-    ]),
-  ) as EntityKernelOperationMap<Bindings>;
+  return lazyRecord(recordKeys(bindings), (entity) =>
+    defineEntityOperations(bindings[entity] as never),
+  ) as unknown as EntityKernelOperationMap<Bindings>;
 }

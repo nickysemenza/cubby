@@ -12,6 +12,7 @@ import {
   type FieldResolution,
 } from "@cubby/schemas/field-resolution";
 import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
+import { ownValue } from "@cubby/schemas/values/record";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
@@ -84,9 +85,7 @@ type EmbeddedBinding =
 const embeddedBindings = (
   entity: ShortcodeEntity,
 ): readonly EmbeddedBinding[] =>
-  Object.entries(entityFieldEnvelopeNested).find(
-    ([key]) => key === entity,
-  )?.[1] ?? [];
+  ownValue(entityFieldEnvelopeNested, entity) ?? [];
 
 /** A projection tree retains duplicate snapshots; only its fact reads deduplicate. */
 type ReadNode<S extends z.ZodObject = z.ZodObject> = {

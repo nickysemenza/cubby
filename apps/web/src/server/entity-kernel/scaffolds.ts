@@ -1,4 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
+import { ownValue } from "@cubby/schemas/values/record";
 
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 import type { EntityListScaffold } from "~/server/generic/list/repo/list";
@@ -11,5 +12,4 @@ import type { EntityListScaffold } from "~/server/generic/list/repo/list";
 export const kernelScaffold = (
   entity: Entity,
 ): EntityListScaffold | undefined =>
-  Object.entries(ENTITY_KERNEL_BINDINGS).find(([key]) => key === entity)?.[1]
-    .repository.scaffold;
+  ownValue(ENTITY_KERNEL_BINDINGS, entity)?.repository.scaffold;

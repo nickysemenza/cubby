@@ -144,7 +144,7 @@ async function entityCatalog(): Promise<string> {
       kernelTools.flatMap(([name, tool, binding]) => {
         return Object.entries(binding.actions).flatMap(
           ([action, actionBinding]) => {
-            const input = tool?.actions.get(action)?.input;
+            const input = tool?.action(action)?.input;
             return "kernel" in actionBinding && input
               ? [
                   [

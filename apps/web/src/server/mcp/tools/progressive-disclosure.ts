@@ -367,7 +367,7 @@ function narrowSchemaToEntity(
 
 /** Full schema details for requested actions in a generated capability tool. */
 export function describeMcpActions(
-  tool: Pick<CompiledTool, "actions" | "actionInputJson">,
+  tool: Pick<CompiledTool, "action" | "actionNames" | "actionInputJson">,
   names: readonly string[],
   sibling?: Pick<CompiledTool, "name" | "actionNames">,
   options: DescribeMcpOptions = {},
@@ -379,9 +379,9 @@ export function describeMcpActions(
   const { entity, includeOutputSchema = false } = options;
   return {
     actions: names.map((name) => {
-      const action = tool.actions.get(name);
+      const action = tool.action(name);
       if (!action) {
-        const available = [...tool.actions.values()].map(shortName).join(", ");
+        const available = tool.actionNames.join(", ");
         const moved = sibling?.actionNames.includes(name)
           ? ` It is an action of ${sibling.name}.`
           : "";

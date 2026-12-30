@@ -13,6 +13,7 @@ import {
   productResolveNamesInput,
   productResolveNamesOut,
 } from "@cubby/schemas/product";
+import { lazyEntries } from "@cubby/schemas/values/record";
 import {
   mergeVendorsInput,
   vendorMergePreviewOut,
@@ -27,6 +28,13 @@ import {
   projectEntityResult,
 } from "~/contracts/mcp-projections";
 import { entityCardsInput, entityCardsOutput } from "~/contracts/mcp.contract";
+import {
+  buildGetResultSchema,
+  buildListResultSchema,
+  buildMergeResultSchema,
+  buildMutationResultSchema,
+  WHOLE_UNION,
+} from "~/entity/model/binding-contracts";
 import { type ListEntity, listEntities } from "~/entity/model/list-contracts";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
@@ -45,6 +53,9 @@ import {
   entityMcpUpdateCommandSchema,
   entityRelationMutationResultSchema,
   entitySearchResultSchema,
+  mcpActionEntities,
+  mcpEntityCommandFor,
+  resultDetailFields,
 } from "~/server/entity-kernel/contracts";
 import { getEntityFields } from "~/server/entity-kernel/detail-read";
 import {
@@ -62,13 +73,18 @@ import {
 import { parseInput } from "~/server/errors/parse-input";
 import {
   generatedMcpEntityCreateCommandSchema,
-  generatedMcpEntityGetResultSchema,
   generatedMcpEntityListResultSchema,
   generatedMcpEntityMergeResultSchema,
   generatedMcpEntityMutationCreateResultSchema,
   generatedMcpEntityMutationUpdateResultSchema,
   generatedMcpEntityUpdateCommandSchema,
+  mcpCreateResultSpec,
+  mcpGetResultSpec,
+  mcpListResultSpec,
+  mcpMergeResultSpec,
+  mcpUpdateResultSpec,
 } from "~/server/generated/entity-bindings.gen";
+import { generatedMcpEntityActionEntities } from "~/server/generated/entity-kernel-entities.gen";
 import {
   generatedMcpEntityRelationCommandSchema,
   generatedMcpEntityRelationPreviewInputSchema,
@@ -111,7 +127,15 @@ interface KernelMcpVerb {
   readonly verb?: string;
   readonly input: z.ZodType;
   readonly output: z.ZodType;
+  /**
+   * The same schemas for only the entities a call names, so a cold isolate
+   * builds no other entity's. Undefined when the verb lacks one of them.
+   */
+  readonly narrow?: (
+    entities: readonly string[],
+  ) => KernelVerbSchemas | undefined;
 }
+export type KernelVerbSchemas = Pick<KernelMcpVerb, "input" | "output">;
 
 /**
  * Runs one unit of a composite verb as its own runner operation: `operation`
@@ -325,12 +349,18 @@ const runCommandWithProjection = async (
 const commandAction = (
   execute: McpEntityExecutor,
   verb: string,
-  input: z.ZodType,
-  output: z.ZodType,
+  input: () => z.ZodType,
+  output: () => z.ZodType,
+  narrow?: KernelMcpVerb["narrow"],
 ): KernelMcpAction => ({
   verb,
-  input,
-  output,
+  get input() {
+    return input();
+  },
+  get output() {
+    return output();
+  },
+  narrow,
   run: (raw, principal) => runCommandWithProjection(execute, raw, principal),
 });
 
@@ -362,11 +392,13 @@ const batchGetItemInput = singleGetInput.extend({
   // Validated per item so one malformed or mismatched id never fails its neighbors.
   id: z.string().min(1),
 });
-const singleGetOutput = z.union([
-  generatedMcpEntityGetResultSchema,
-  entitySummaryResultSchema,
-  entitySelectedResultSchema,
-]);
+type McpGetEntity = (typeof generatedMcpEntityActionEntities)["get"][number];
+const singleGetOutputs = (entities: readonly McpGetEntity[]) =>
+  [
+    buildGetResultSchema({ ...mcpGetResultSpec, entities }, WHOLE_UNION),
+    entitySummaryResultSchema,
+    entitySelectedResultSchema,
+  ] as const;
 const batchGetReference = z
   .object({
     action: z.literal("get"),
@@ -375,6 +407,12 @@ const batchGetReference = z
   })
   .passthrough();
 type BatchGetItem = z.output<typeof batchGetItemInput>;
+
+const getInput = () => z.union([singleGetInput, getBatchInput]);
+const getOutput = (entities: readonly McpGetEntity[]) => {
+  const outputs = singleGetOutputs(entities);
+  return z.union([...outputs, batchOutputSchema(z.union(outputs))]);
+};
 
 const runSingleGet = (
   execute: McpEntityExecutor,
@@ -479,10 +517,11 @@ const getReferenceOf = (result: unknown) =>
 const getsBatch = (
   execute: McpEntityExecutor,
   executeGets: McpEntityGetsExecutor | undefined,
-): BatchSpec<typeof batchGetItemInput, typeof singleGetOutput> => ({
+  entities: readonly McpGetEntity[],
+): BatchSpec<typeof batchGetItemInput, z.ZodType> => ({
   key: "items",
   itemInput: batchGetItemInput,
-  itemOutput: singleGetOutput,
+  itemOutput: z.union(singleGetOutputs(entities)),
   summaryOutput: batchGetReference.transform((result) => ({
     reference: formatGetReference(result),
   })),
@@ -693,21 +732,29 @@ export const createKernelMcpActions = (
   executeGets: McpEntityGetsExecutor | undefined = execute === executeMcpEntity
     ? executeEntityGets
     : undefined,
-) =>
-  ({
-    get: {
-      input: z.union([singleGetInput, getBatchInput]),
-      output: z.union([
-        generatedMcpEntityGetResultSchema,
-        entitySummaryResultSchema,
-        entitySelectedResultSchema,
-        batchOutputSchema(singleGetOutput),
-      ]),
+) => {
+  const verbs = {
+    get: () => ({
+      get input() {
+        return getInput();
+      },
+      get output() {
+        return getOutput(generatedMcpEntityActionEntities.get);
+      },
+      narrow: (entities) => {
+        const known = mcpActionEntities("get", entities);
+        return known && { input: getInput(), output: getOutput(known) };
+      },
       run: async (raw, principal, name) => {
         const batch = getBatchInput.safeParse(raw);
         if (batch.success) {
           return runMcpBatch(
-            { ...getsBatch(execute, executeGets), name },
+            {
+              ...getsBatch(execute, executeGets, [
+                ...new Set(batch.data.items.map(({ entity }) => entity)),
+              ]),
+              name,
+            },
             {
               items: batch.data.items,
               resultDetail: batch.data.resultDetail,
@@ -718,66 +765,144 @@ export const createKernelMcpActions = (
         }
         return runSingleGet(execute, raw, principal);
       },
-    },
-    list: commandAction(
-      execute,
-      "list",
-      entityMcpListCommandSchema,
-      z.union([
-        generatedMcpEntityListResultSchema,
-        entitySummaryResultSchema,
-        entitySelectedResultSchema,
-      ]),
-    ),
-    search: commandAction(
-      execute,
-      "search",
-      entityMcpSearchCommandSchema,
-      entitySearchResultSchema,
-    ),
-    create: commandAction(
-      execute,
-      "create",
-      entityMcpCreateCommandSchema,
-      generatedMcpEntityMutationCreateResultSchema,
-    ),
-    update: commandAction(
-      execute,
-      "update",
-      entityMcpUpdateCommandSchema,
-      generatedMcpEntityMutationUpdateResultSchema,
-    ),
-    merge: commandAction(
-      execute,
-      "merge",
-      entityMcpMergeCommandSchema,
-      z.union([generatedMcpEntityMergeResultSchema, entitySummaryResultSchema]),
-    ),
-    delete: commandAction(
-      execute,
-      "delete",
-      entityMcpDeleteCommandSchema,
-      entityDeleteResultSchema,
-    ),
-    bulkUpdate: commandAction(
-      execute,
-      "bulkUpdate",
-      entityMcpBulkUpdateCommandSchema,
-      entityBulkUpdateResultSchema,
-    ),
-    link: commandAction(
-      execute,
-      "attach",
-      entityMcpRelationCommandSchema,
-      entityRelationMutationResultSchema,
-    ),
-    unlink: commandAction(
-      execute,
-      "detach",
-      entityMcpRelationCommandSchema,
-      entityRelationMutationResultSchema,
-    ),
-    commands: {
+    }),
+    list: () =>
+      commandAction(
+        execute,
+        "list",
+        () => entityMcpListCommandSchema,
+        () =>
+          z.union([
+            generatedMcpEntityListResultSchema,
+            entitySummaryResultSchema,
+            entitySelectedResultSchema,
+          ]),
+        (entities) => {
+          const known = mcpActionEntities("list", entities);
+          return (
+            known && {
+              input: mcpEntityCommandFor.list(known),
+              output: z.union([
+                buildListResultSchema(
+                  { ...mcpListResultSpec, entities: known },
+                  WHOLE_UNION,
+                ),
+                entitySummaryResultSchema,
+                entitySelectedResultSchema,
+              ]),
+            }
+          );
+        },
+      ),
+    search: () =>
+      commandAction(
+        execute,
+        "search",
+        () => entityMcpSearchCommandSchema,
+        () => entitySearchResultSchema,
+      ),
+    create: () =>
+      commandAction(
+        execute,
+        "create",
+        () => entityMcpCreateCommandSchema,
+        () => generatedMcpEntityMutationCreateResultSchema,
+        (entities) => {
+          const known = mcpActionEntities("create", entities);
+          return (
+            known && {
+              input: mcpEntityCommandFor.create(known).and(resultDetailFields),
+              output: buildMutationResultSchema(
+                { ...mcpCreateResultSpec, entities: known },
+                WHOLE_UNION,
+              ),
+            }
+          );
+        },
+      ),
+    update: () =>
+      commandAction(
+        execute,
+        "update",
+        () => entityMcpUpdateCommandSchema,
+        () => generatedMcpEntityMutationUpdateResultSchema,
+        (entities) => {
+          const known = mcpActionEntities("update", entities);
+          return (
+            known && {
+              input: mcpEntityCommandFor.update(known).and(resultDetailFields),
+              output: buildMutationResultSchema(
+                { ...mcpUpdateResultSpec, entities: known },
+                WHOLE_UNION,
+              ),
+            }
+          );
+        },
+      ),
+    merge: () =>
+      commandAction(
+        execute,
+        "merge",
+        () => entityMcpMergeCommandSchema,
+        () =>
+          z.union([
+            generatedMcpEntityMergeResultSchema,
+            entitySummaryResultSchema,
+          ]),
+        (entities) => {
+          const known = mcpActionEntities("merge", entities);
+          return (
+            known && {
+              input: entityMcpMergeCommandSchema,
+              output: z.union([
+                buildMergeResultSchema(
+                  { ...mcpMergeResultSpec, entities: known },
+                  WHOLE_UNION,
+                ),
+                entitySummaryResultSchema,
+              ]),
+            }
+          );
+        },
+      ),
+    delete: () =>
+      commandAction(
+        execute,
+        "delete",
+        () => entityMcpDeleteCommandSchema,
+        () => entityDeleteResultSchema,
+      ),
+    bulkUpdate: () =>
+      commandAction(
+        execute,
+        "bulkUpdate",
+        () => entityMcpBulkUpdateCommandSchema,
+        () => entityBulkUpdateResultSchema,
+        (entities) => {
+          const known = mcpActionEntities("bulkUpdate", entities);
+          return (
+            known && {
+              input: mcpEntityCommandFor.bulkUpdate(known),
+              output: entityBulkUpdateResultSchema,
+            }
+          );
+        },
+      ),
+    link: () =>
+      commandAction(
+        execute,
+        "attach",
+        () => entityMcpRelationCommandSchema,
+        () => entityRelationMutationResultSchema,
+      ),
+    unlink: () =>
+      commandAction(
+        execute,
+        "detach",
+        () => entityMcpRelationCommandSchema,
+        () => entityRelationMutationResultSchema,
+      ),
+    commands: () => ({
       composite: true,
       input: commandsInput,
       output: batchOutputSchema(batchCommandItemOutput),
@@ -798,8 +923,8 @@ export const createKernelMcpActions = (
           principal,
         );
       },
-    },
-    renderCards: {
+    }),
+    renderCards: () => ({
       input: entityCardsInput,
       output: entityCardsOutput,
       run: async (raw, principal) =>
@@ -808,11 +933,11 @@ export const createKernelMcpActions = (
           entityCardsInput.parse(raw),
           execute,
         ),
-    },
+    }),
     /**
      * A read-only preview of creation, relation changes, or a Vendor or FinancialTransaction merge.
      */
-    preview: {
+    preview: () => ({
       input: z.union([
         entityPreviewInputSchema,
         previewBatchInput,
@@ -877,13 +1002,13 @@ export const createKernelMcpActions = (
           parseInput(entityPreviewInputSchema, raw),
         );
       },
-    },
+    }),
     /**
      * Name or external-id → id lookup that never creates: a Product is
      * identity plus cost basis and a Vendor needs sender or distinctness
      * proof, so each create stays a deliberate write.
      */
-    resolve: {
+    resolve: () => ({
       input: readResolveInput,
       output: z.union([
         mcpResultsEnvelope(productResolveNamesOut),
@@ -901,9 +1026,9 @@ export const createKernelMcpActions = (
               : await resolveProductNames(db, input),
         };
       },
-    },
+    }),
     /** Name → id, creating what is missing (an ingredient or cultivar is just a name). */
-    resolveOrCreate: {
+    resolveOrCreate: () => ({
       input: resolveOrCreateInput,
       output: z.union([
         mcpResultsEnvelope(ingredientResolveWithProductsOut),
@@ -923,7 +1048,10 @@ export const createKernelMcpActions = (
           }),
         };
       },
-    },
-  }) satisfies Record<KernelActionName, KernelMcpAction>;
+    }),
+  } satisfies Record<KernelActionName, () => KernelMcpAction>;
+  // A verb's schemas cover every entity, so each is built when a tool binds it.
+  return lazyEntries(verbs);
+};
 
 export const KERNEL_MCP_ACTIONS = createKernelMcpActions();

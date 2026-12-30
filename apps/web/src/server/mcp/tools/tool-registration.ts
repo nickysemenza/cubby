@@ -65,6 +65,7 @@ import { checkDestructiveConfirmation } from "~/server/mcp/elicitation";
 import type {
   KernelMcpAction,
   KernelUnitRunner,
+  KernelVerbSchemas,
 } from "~/server/mcp/kernel-actions";
 import {
   gateMemberPiCall,
@@ -415,8 +416,8 @@ function deadlineSuffix(write: boolean, elapsedMs: number) {
 function inputNext(tool: CompiledTool, operationName: string) {
   if (operationName === `${tool.name}.describe`)
     return "Call describe with input.actions naming one or more available actions.";
-  const action = tool.loaded
-    ? tool.actions.get(operationName.split(".")[1] ?? "")
+  const action = tool.isLoaded(operationName.split(".")[1] ?? "")
+    ? tool.action(operationName.split(".")[1] ?? "")
     : undefined;
   return action
     ? `Correct the input from issues, or call describe with input.actions ["${shortName(action)}"] for the full contract, then retry.`
@@ -671,16 +672,19 @@ function publishMemberAction<T extends z.core.$ZodType>(
 function compileAction(
   toolAction: string,
   binding: McpToolBindingAction,
+  /** A kernel verb's schemas for the entities one call names. */
+  narrowed?: KernelVerbSchemas,
 ): CompiledAction {
   const { spec, kind } = binding;
 
   if ("kernel" in binding) {
     const { kernel } = binding;
+    const { input: verbInput, output: verbOutput } = narrowed ?? kernel;
     const paged =
       kind === "query"
-        ? pagedRead(toolAction, kernel.input, kernel.output, spec.page)
+        ? pagedRead(toolAction, verbInput, verbOutput, spec.page)
         : null;
-    const lists = oneOrManyLists(kind, paged?.input ?? kernel.input);
+    const lists = oneOrManyLists(kind, paged?.input ?? verbInput);
     // The verb runs as an ad hoc runner operation named by its tool action;
     // its input was already parsed, so the runner parses only its output.
     const runKernel = async (
@@ -702,7 +706,7 @@ function compileAction(
             input: unitInput,
             inputSchema: z.unknown(),
             // A composite's units are parsed by its own item schemas.
-            outputSchema: kernel.composite ? z.unknown() : kernel.output,
+            outputSchema: kernel.composite ? z.unknown() : verbOutput,
             request: {
               principal,
               headers: call.headers ?? new Headers(),
@@ -739,7 +743,7 @@ function compileAction(
           );
         return { ...listed, action: kernel.verb };
       },
-      output: paged?.output ?? kernel.output,
+      output: paged?.output ?? verbOutput,
       parsesOutput: !kernel.composite && !paged,
       composite: kernel.composite === true,
       ...(paged && {
@@ -1025,6 +1029,9 @@ function toolSchema(
  * action schemas, the published JSON Schema and the description each compile
  * once per isolate when first read.
  */
+/** Batches can name any mix of entities; past this the whole action serves. */
+const MAX_NARROWED_ACTIONS = 64;
+
 class CompiledTool implements ToolListing {
   readonly name: string;
   readonly declaration: string;
@@ -1037,9 +1044,13 @@ class CompiledTool implements ToolListing {
   };
   readonly actionNames: readonly string[];
   #binding?: McpToolBindings[string];
-  readonly #loadBinding: () => Promise<McpToolBindings[string]>;
-  #loading?: Promise<void>;
-  #actions?: Map<string, CompiledAction>;
+  readonly #loadBinding: McpToolSource["load"];
+  /** Loads by action, with "" for the whole tool. */
+  readonly #loading = new Map<string, Promise<void>>();
+  /** Actions whose contract is in `#binding`; "" once all of them are. */
+  readonly #loaded = new Set<string>();
+  /** By action name; a narrowed action adds the entities it was built for. */
+  readonly #actions = new Map<string, CompiledAction>();
   #published?: {
     readonly description: string;
     readonly inputJsonSchema: JsonObject;
@@ -1055,6 +1066,7 @@ class CompiledTool implements ToolListing {
     this.name = name;
     this.#loadBinding = source.load;
     this.#binding = binding;
+    if (binding) this.#loaded.add("");
     this.declaration = declaration;
     this.annotations = annotationsFor(source);
     this.actionNames = source.actionNames;
@@ -1071,38 +1083,64 @@ class CompiledTool implements ToolListing {
       : undefined;
   }
 
-  get loaded(): boolean {
-    return this.#binding !== undefined;
+  /** Whether `action` can be compiled without loading its contract. */
+  isLoaded(action: string): boolean {
+    return this.#loaded.has("") || this.#loaded.has(action);
   }
 
-  /** Load this tool's binding; every reader of `actions` awaits it first. */
-  load(): Promise<void> {
-    if (this.#binding) return Promise.resolve();
-    this.#loading ??= this.#loadBinding().then(
-      (binding) => {
-        this.#binding = binding;
-      },
-      (error: unknown) => {
-        this.#loading = undefined;
-        throw error;
-      },
-    );
-    return this.#loading;
+  /**
+   * Load what one action binds, or every action; a reader of `action` or
+   * `actions` awaits it first. An unknown action loads nothing.
+   */
+  load(action = ""): Promise<void> {
+    if (this.isLoaded(action)) return Promise.resolve();
+    const loading =
+      this.#loading.get(action) ??
+      this.#loadBinding(action || undefined)
+        .then((binding) => {
+          this.#binding = binding;
+          this.#loaded.add(action);
+        })
+        .finally(() => this.#loading.delete(action));
+    this.#loading.set(action, loading);
+    return loading;
   }
 
-  get actions(): ReadonlyMap<string, CompiledAction> {
+  /**
+   * One action compiled for any call or, given the entities a call names, from
+   * their schemas alone. A narrowed action accepts what the whole one does;
+   * {@link parseActionInput} answers a refusal from the whole one.
+   */
+  action(
+    name: string,
+    entities?: readonly string[],
+  ): CompiledAction | undefined {
     const loaded = this.#binding;
     if (!loaded)
       throw new Error(
         `MCP tool ${this.name} was used before its binding loaded`,
       );
-    this.#actions ??= new Map(
-      Object.entries(loaded.actions).map(([action, binding]) => [
-        action,
-        compileAction(`${this.name}.${action}`, binding),
-      ]),
-    );
-    return this.#actions;
+    if (!this.actionNames.includes(name)) return undefined;
+    const compiled = this.#actions.get(name);
+    if (compiled) return compiled;
+    const binding = loaded.actions[name]!;
+    const narrow =
+      entities?.length &&
+      this.#actions.size < MAX_NARROWED_ACTIONS &&
+      "kernel" in binding
+        ? binding.kernel.narrow?.(entities)
+        : undefined;
+    const key = narrow ? `${name} ${entities!.join(" ")}` : name;
+    const known = this.#actions.get(key);
+    if (known) return known;
+    const action = compileAction(`${this.name}.${name}`, binding, narrow);
+    this.#actions.set(key, action);
+    return action;
+  }
+
+  /** Every action, compiled: what a listing or the whole output reads. */
+  get actions(): readonly CompiledAction[] {
+    return this.actionNames.map((name) => this.action(name)!);
   }
 
   /**
@@ -1111,15 +1149,13 @@ class CompiledTool implements ToolListing {
    * names.
    */
   #publish() {
-    this.#published ??= toolSchema(this.declaration, [
-      ...this.actions.values(),
-    ]);
+    this.#published ??= toolSchema(this.declaration, this.actions);
     return this.#published;
   }
 
   /** The full published input of one action, for `describe`. */
   actionInputJson(name: string): JsonObject | undefined {
-    const action = this.actions.get(name);
+    const action = this.action(name);
     return action ? actionJsonSchema(action) : undefined;
   }
 
@@ -1133,9 +1169,7 @@ class CompiledTool implements ToolListing {
 
   get output(): z.ZodType {
     if (this.#output) return this.#output;
-    const outputs = [
-      ...new Set([...this.actions.values()].map((action) => action.output)),
-    ];
+    const outputs = [...new Set(this.actions.map((action) => action.output))];
     this.#output = z.union([
       describeToolOutputSchema,
       // SAFETY: generated tools always have at least one action output.
@@ -1239,6 +1273,36 @@ const compactCall = z.strictObject({
   _runExecution: z.unknown().optional(),
 });
 
+const nestedInput = z
+  .object({ input: z.looseObject({}) })
+  .transform(({ input }) => input);
+
+/** The entities a call's input or its batch items name, before any parse. */
+const namedEntities = (input: ActionValue): readonly string[] =>
+  distinctEntities(
+    [input, ...(batchItemsOf(input) ?? [])].map(
+      (item) => entityOf.safeParse(item).data?.entity,
+    ),
+  ).toSorted();
+
+/**
+ * Parse one call's arguments. A narrowed action refuses with fewer
+ * alternatives than the tool publishes, so the whole action states a refusal.
+ */
+function parseActionInput(
+  tool: CompiledTool,
+  action: CompiledAction,
+  args: ToolArguments,
+): { raw: ToolArguments; input: ActionValue } {
+  const raw = action.prepareInput(args);
+  const parsed = action.input.safeParse(raw);
+  if (parsed.success) return { raw, input: parsed.data };
+  const whole = tool.action(shortName(action))!;
+  if (whole === action) throw parsed.error;
+  const wholeRaw = whole.prepareInput(args);
+  return { raw: wholeRaw, input: whole.input.parse(wholeRaw) };
+}
+
 /** An input refusal at `path`, rendered as `INVALID_INPUT` with the shared envelope. */
 const inputRefusal = (path: string[], message: string): z.ZodError =>
   // A parse-produced ZodError: a constructed one is not an `Error`, so it
@@ -1260,7 +1324,10 @@ function toolCall(tool: CompiledTool, params: ToolArguments): ToolCall {
       kind: "describe",
       request: () => describeInputSchema.parse(compactCall.parse(params).input),
     };
-  const action = name === undefined ? undefined : tool.actions.get(name);
+  const action =
+    name === undefined
+      ? undefined
+      : tool.action(name, namedEntities(nestedInput.safeParse(params).data));
   if (!action)
     throw inputRefusal(
       ["action"],
@@ -1372,14 +1439,17 @@ function registerCompiledTool(
   remember(toolActionNames, server, tool.name, new Set(tool.actionNames));
   remember(toolEntityExtractors, server, tool.name, (params) => {
     // A call that failed to load its binding acted on nothing.
-    if (!tool.loaded) return [];
+    if (!tool.isLoaded(actionName.safeParse(params).data?.action ?? ""))
+      return [];
     const call = toolCall(tool, params);
     if (call.kind !== "action") return [];
     const { action } = call;
     return action.telemetryEntities(
-      action.input.parse(
-        action.prepareInput(actionArguments(action, call.args(), undefined)),
-      ),
+      parseActionInput(
+        tool,
+        action,
+        actionArguments(action, call.args(), undefined),
+      ).input,
     );
   });
   declareToolListing(server, tool.name, tool);
@@ -1517,7 +1587,8 @@ function toolHandler(
         );
       };
       try {
-        await tool.load();
+        const named = actionName.safeParse(params).data?.action;
+        await tool.load(named === "describe" ? undefined : named);
         const parsed = toolCall(tool, params);
         if (parsed.kind === "describe") {
           operationName = `${tool.name}.describe`;
@@ -1546,10 +1617,11 @@ function toolHandler(
             "RUN_CONTROL_REFUSED",
             "This call requires this private repair Run's current dispatch.",
           );
-        const raw = action.prepareInput(
+        const { raw, input } = parseActionInput(
+          tool,
+          action,
           actionArguments(action, parsed.args(), delegation?.generation),
         );
-        const input = action.input.parse(raw);
         action.check?.(input);
         entity = action.telemetryEntities(input)[0];
         stage = "context";

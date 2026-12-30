@@ -1,3 +1,5 @@
+import { lazyRecord } from "@cubby/schemas/values/record";
+
 import type { OperationContractMember } from "~/contracts/define";
 import {
   mcpCapabilityAction,
@@ -46,9 +48,7 @@ export interface McpBindingSources {
   readonly overrides: Readonly<Record<string, McpActionOverride>>;
 }
 
-type BindingAction = McpToolBindings[string]["actions"][string];
-
-/** Resolve one generated tool's actions to their runtime specs. */
+/** Resolve one generated tool's actions to their runtime specs, each on first use. */
 export function bindMcpTool(
   name: string,
   tool: McpToolDatum,
@@ -58,33 +58,24 @@ export function bindMcpTool(
     readOnly: tool.readOnly,
     destructive: tool.destructive,
     openWorld: tool.openWorld,
-    actions: Object.fromEntries(
-      Object.entries(tool.actions).map(
-        ([actionName, action]): [string, BindingAction] => {
-          if ("kernel" in action) {
-            const spec = sources.kernelTools[name]?.actions[actionName];
-            const kernel = sources.kernelActions[action.kernel];
-            if (!spec || !kernel)
-              throw new Error(`No kernel spec for ${name}.${actionName}`);
-            return [actionName, { kind: action.kind, spec, kernel }];
-          }
-          const member = sources.contract(action.contract).ops[action.member];
-          if (!member || member.kind === "subscription")
-            throw new Error(`No MCP member for ${action.operation}`);
-          return [
-            actionName,
-            {
-              kind: action.kind,
-              operation: action.operation,
-              spec: mcpCapabilityAction(
-                member,
-                sources.overrides[action.operation],
-              ),
-            },
-          ];
-        },
-      ),
-    ),
+    actions: lazyRecord(Object.keys(tool.actions), (actionName) => {
+      const action = tool.actions[actionName]!;
+      if ("kernel" in action) {
+        const spec = sources.kernelTools[name]?.actions[actionName];
+        const kernel = sources.kernelActions[action.kernel];
+        if (!spec || !kernel)
+          throw new Error(`No kernel spec for ${name}.${actionName}`);
+        return { kind: action.kind, spec, kernel };
+      }
+      const member = sources.contract(action.contract).ops[action.member];
+      if (!member || member.kind === "subscription")
+        throw new Error(`No MCP member for ${action.operation}`);
+      return {
+        kind: action.kind,
+        operation: action.operation,
+        spec: mcpCapabilityAction(member, sources.overrides[action.operation]),
+      };
+    }),
   };
 }
 
@@ -95,53 +86,69 @@ export interface McpToolSource {
   readonly openWorld: boolean;
   readonly actionNames: readonly string[];
   readonly uiResourceUri?: string;
-  readonly load: () => Promise<McpToolBindings[string]>;
+  /** The binding, once one action's contract has loaded, or every action's. */
+  readonly load: (action?: string) => Promise<McpToolBindings[string]>;
 }
 
 export type McpToolSources = Readonly<Record<string, McpToolSource>>;
 
-async function loadBinding(
+/** A tool's binding, whose sources load for the actions a caller asks for. */
+function bindingLoader(
   name: string,
   tool: McpToolDatum,
-): Promise<McpToolBindings[string]> {
-  const actions = Object.values(tool.actions);
-  const contractNames = [
-    ...new Set(
-      actions.flatMap((action) =>
-        "contract" in action ? [action.contract] : [],
-      ),
-    ),
-  ];
-  const needsKernel = actions.some((action) => "kernel" in action);
-  const [contracts, declarations, kernel] = await Promise.all([
-    Promise.all(
-      contractNames.map(async (contractName) => {
-        const load = MCP_CONTRACT_LOADERS[contractName];
-        if (!load) throw new Error(`No MCP contract loader ${contractName}`);
-        return [contractName, await load()] as const;
-      }),
-    ),
-    needsKernel ||
-    actions.some((action) => "override" in action && action.override)
-      ? // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- MCP tool sources compile on first use (#5075).
-        import("~/contracts/mcp-tools")
-      : undefined,
-    needsKernel
-      ? // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- MCP tool sources compile on first use (#5075).
-        import("~/server/mcp/kernel-actions")
-      : undefined,
-  ]);
-  const byName = new Map(contracts);
-  return bindMcpTool(name, tool, {
+): McpToolSource["load"] {
+  const contracts = new Map<string, McpContract>();
+  let kernelTools: McpBindingSources["kernelTools"] = {};
+  let kernelActions: McpBindingSources["kernelActions"] = {};
+  let overrides: McpBindingSources["overrides"] = {};
+  const binding = bindMcpTool(name, tool, {
     contract: (contractName) => {
-      const contract = byName.get(contractName);
+      const contract = contracts.get(contractName);
       if (!contract) throw new Error(`Contract ${contractName} not loaded`);
       return contract;
     },
-    kernelTools: declarations?.MCP_TOOLS ?? {},
-    kernelActions: kernel?.KERNEL_MCP_ACTIONS ?? {},
-    overrides: declarations?.MCP_ACTION_OVERRIDES ?? {},
+    get kernelTools() {
+      return kernelTools;
+    },
+    get kernelActions() {
+      return kernelActions;
+    },
+    get overrides() {
+      return overrides;
+    },
   });
+  const loadAction = async (action: McpToolDatum["actions"][string]) => {
+    if ("kernel" in action) {
+      const [tools, kernel] = await Promise.all([
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- MCP tool sources compile on first use (#5075).
+        import("~/contracts/mcp-kernel-tools"),
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- MCP tool sources compile on first use (#5075).
+        import("~/server/mcp/kernel-actions"),
+      ]);
+      kernelTools = tools.MCP_TOOLS;
+      kernelActions = kernel.KERNEL_MCP_ACTIONS;
+      return;
+    }
+    const load = MCP_CONTRACT_LOADERS[action.contract];
+    if (!load) throw new Error(`No MCP contract loader ${action.contract}`);
+    const [contract, declared] = await Promise.all([
+      load(),
+      action.override
+        ? // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- MCP tool sources compile on first use (#5075).
+          import("~/contracts/mcp-tools")
+        : undefined,
+    ]);
+    contracts.set(action.contract, contract);
+    if (declared) overrides = declared.MCP_ACTION_OVERRIDES;
+  };
+  return async (actionName) => {
+    const actions =
+      actionName === undefined
+        ? Object.values(tool.actions)
+        : [tool.actions[actionName]].filter((action) => action !== undefined);
+    await Promise.all(actions.map(loadAction));
+    return binding;
+  };
 }
 
 /** Filter before loading contracts. Each scope caches only its own binding. */
@@ -162,18 +169,13 @@ export function mcpToolSource(
         ),
       }
     : data;
-  let binding: Promise<McpToolBindings[string]> | undefined;
   return {
     readOnly: tool.readOnly,
     destructive: tool.destructive,
     openWorld: tool.openWorld,
     actionNames: Object.keys(tool.actions),
     ...(tool.uiResourceUri ? { uiResourceUri: tool.uiResourceUri } : {}),
-    load: () =>
-      (binding ??= loadBinding(name, tool).catch((error) => {
-        binding = undefined;
-        throw error;
-      })),
+    load: bindingLoader(name, tool),
   };
 }
 

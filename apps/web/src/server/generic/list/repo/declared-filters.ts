@@ -13,6 +13,7 @@ import {
   FILTER_NONE,
 } from "@cubby/schemas/filter-sentinel-fields";
 import { presenceFilter, type PresenceFilter } from "@cubby/schemas/pagination";
+import { ownValue } from "@cubby/schemas/values/record";
 import { type AnyColumn, and, or, SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -139,13 +140,8 @@ const booleanPredicate = (
         flag === undefined ? undefined : flag ? "has" : "none",
       );
 
-const hierarchyEntities = new Set<string>(
-  Object.entries(generatedEntityListFields).flatMap(([key, fields]) =>
-    fields.hierarchy === null ? [] : [key],
-  ),
-);
 export const isHierarchyEntity = (entity: string): entity is HierarchyEntity =>
-  hierarchyEntities.has(entity);
+  (ownValue(generatedEntityListFields, entity)?.hierarchy ?? null) !== null;
 
 /**
  * The ids of the requested public shortcodes of `target`, widened to their

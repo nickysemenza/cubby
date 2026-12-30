@@ -53,6 +53,7 @@ import {
 } from "@cubby/schemas/pagination";
 import { searchableEntities } from "@cubby/schemas/search";
 import { minorToMoney } from "@cubby/schemas/values/money";
+import { ownValue } from "@cubby/schemas/values/record";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import {
   type AnyColumn,
@@ -1097,8 +1098,7 @@ export function listScaffold<
   // SAFETY: T extends PgTable; this erases only the generic FROM constraint.
   const listTable: PgTable = table;
   const treeDeclaration = () =>
-    Object.entries(entitySummary).find(([key]) => key === entity)?.[1].list
-      .tree ?? null;
+    ownValue(entitySummary, entity)?.list.tree ?? null;
   let batchDeclaration: ListTreeBatch | null | undefined;
   /** The declared `list.tree.batch`, or null. */
   const treeBatch = (): ListTreeBatch | null =>

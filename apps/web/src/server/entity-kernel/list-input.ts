@@ -9,6 +9,7 @@ import {
   type SortParams,
 } from "@cubby/schemas/pagination";
 import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
+import { ownValue } from "@cubby/schemas/values/record";
 import { z } from "zod";
 
 import { isInventoryCatalogSpecKey } from "~/domains/inventory/catalog-grouping";
@@ -120,9 +121,7 @@ export const parseNesting = (
     scope: "flat",
   };
   if (nesting.scope === "flat") return nesting;
-  const tree = Object.entries(entitySummary).find(
-    ([entity]) => entity === binding.entity,
-  )?.[1].list.tree;
+  const tree = ownValue(entitySummary, binding.entity)?.list.tree;
   if (!tree)
     throw createAppError(
       "LIST_NESTING_UNSUPPORTED",

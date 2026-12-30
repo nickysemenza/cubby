@@ -456,6 +456,7 @@ export const renderEntitySchemaArtifacts = (
               "buildMergeResultSchema",
               "buildMutationResultSchema",
               "buildUpdateCommandSchema",
+              "WHOLE_UNION",
             ],
           },
           {
@@ -564,7 +565,6 @@ export const renderEntitySchemaArtifacts = (
           },
           {
             name: "mcpGetResultSpec",
-            exported: false,
             value: {
               projection: "mcpDetail",
               entities: queryActionEntities("get", true),
@@ -572,7 +572,6 @@ export const renderEntitySchemaArtifacts = (
           },
           {
             name: "mcpListResultSpec",
-            exported: false,
             value: {
               projection: "mcpList",
               entities: queryActionEntities("list", true),
@@ -581,7 +580,6 @@ export const renderEntitySchemaArtifacts = (
           },
           {
             name: "mcpCreateResultSpec",
-            exported: false,
             value: {
               action: "create",
               entities: writeActionEntities("create", true),
@@ -589,7 +587,6 @@ export const renderEntitySchemaArtifacts = (
           },
           {
             name: "mcpUpdateResultSpec",
-            exported: false,
             value: {
               action: "update",
               entities: writeActionEntities("update", true),
@@ -597,7 +594,6 @@ export const renderEntitySchemaArtifacts = (
           },
           {
             name: "mcpMergeResultSpec",
-            exported: false,
             value: {
               projection: "mcpOutput",
               entities: mergeActionEntities(true),
@@ -635,6 +631,7 @@ export const renderEntitySchemaArtifacts = (
             args: [
               tsReference("ENTITY_SCHEMA_BINDINGS"),
               tsReference("mcpCreateEntities"),
+              tsReference("WHOLE_UNION"),
             ],
           },
           {
@@ -643,6 +640,7 @@ export const renderEntitySchemaArtifacts = (
             args: [
               tsReference("ENTITY_SCHEMA_BINDINGS"),
               tsReference("mcpUpdateEntities"),
+              tsReference("WHOLE_UNION"),
             ],
           },
           {
@@ -659,6 +657,7 @@ export const renderEntitySchemaArtifacts = (
             args: [
               tsReference("ENTITY_SCHEMA_BINDINGS"),
               tsReference("mcpBulkUpdateEntities"),
+              tsReference("WHOLE_UNION"),
             ],
           },
           {
@@ -687,29 +686,36 @@ export const renderEntitySchemaArtifacts = (
             args: [tsReference("mergeResultSpec")],
           },
           {
-            name: "generatedMcpEntityGetResultSchema",
-            factory: "buildGetResultSchema",
-            args: [tsReference("mcpGetResultSpec")],
-          },
-          {
             name: "generatedMcpEntityListResultSchema",
             factory: "buildListResultSchema",
-            args: [tsReference("mcpListResultSpec")],
+            args: [
+              tsReference("mcpListResultSpec"),
+              tsReference("WHOLE_UNION"),
+            ],
           },
           {
             name: "generatedMcpEntityMutationCreateResultSchema",
             factory: "buildMutationResultSchema",
-            args: [tsReference("mcpCreateResultSpec")],
+            args: [
+              tsReference("mcpCreateResultSpec"),
+              tsReference("WHOLE_UNION"),
+            ],
           },
           {
             name: "generatedMcpEntityMutationUpdateResultSchema",
             factory: "buildMutationResultSchema",
-            args: [tsReference("mcpUpdateResultSpec")],
+            args: [
+              tsReference("mcpUpdateResultSpec"),
+              tsReference("WHOLE_UNION"),
+            ],
           },
           {
             name: "generatedMcpEntityMergeResultSchema",
             factory: "buildMergeResultSchema",
-            args: [tsReference("mcpMergeResultSpec")],
+            args: [
+              tsReference("mcpMergeResultSpec"),
+              tsReference("WHOLE_UNION"),
+            ],
           },
         ],
         types: [

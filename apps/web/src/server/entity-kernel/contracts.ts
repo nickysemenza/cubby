@@ -28,6 +28,12 @@ import {
   generatedEntityRelationListResultSchema,
 } from "~/entity/generated/entity-relation-lists.gen";
 import {
+  buildBulkUpdateCommandFactory,
+  buildCreateCommandSchema,
+  buildUpdateCommandSchema,
+  WHOLE_UNION,
+} from "~/entity/model/binding-contracts";
+import {
   generatedEntityBulkUpdateCommandSchema,
   generatedEntityCreateCommandSchema,
   generatedEntityGetResultSchema,
@@ -113,48 +119,42 @@ const listFields = {
 };
 
 const resultDetail = mcpResultDetail;
-const resultDetailFields = z.object(mcpResultDetailFields);
+export const resultDetailFields = z.object(mcpResultDetailFields);
 
-const mcpListCommandCases = generatedMcpEntityActionEntities.list.map(
-  (entity) => {
-    const binding = ENTITY_SCHEMA_BINDINGS[entity];
-    // Widened before the chained calls: `.default` over a union of every
-    // entity's typed filter object is not a callable union. The kernel
-    // re-validates `filters` with the entity's own schema
-    // (`entity-operations.ts`), so the command carries the loose shape.
-    const entityFilters: z.ZodObject = binding.filters;
-    // One id or several, like every list filter.
-    const ids = z
-      .union([binding.id, z.array(binding.id).min(1).max(500)])
-      .transform((value) => (Array.isArray(value) ? value : [value]));
-    const filters = entityFilters
-      .extend({ ids: ids.optional() })
-      .strict()
-      .default({});
-    return z.object({
-      action: z.literal("list"),
-      entity: z.literal(entity),
-      filters,
-      sort: listFields.sort,
-      // MCP publishes cursor/pageSize in its place (`server/mcp/tools/list-page.ts`).
-      pagination: listFields.pagination,
-      groupBy: listFields.groupBy,
-      nesting: listFields.nesting,
-      resultMembership: listFields.resultMembership,
-      includeTotals: listFields.includeTotals,
-      ...mcpReadSelectionFields,
-    });
-  },
-);
-const mcpListCommandSchema = z.union(
-  // SAFETY: the generated entity roster is non-empty and contains far more
-  // than Zod's required two union members.
-  mcpListCommandCases as [
-    (typeof mcpListCommandCases)[number],
-    (typeof mcpListCommandCases)[number],
-    ...(typeof mcpListCommandCases)[number][],
-  ],
-);
+type McpListEntity = (typeof generatedMcpEntityActionEntities)["list"][number];
+const mcpListCommandFor = (entity: McpListEntity) => {
+  const binding = ENTITY_SCHEMA_BINDINGS[entity];
+  // Widened before the chained calls: `.default` over a union of every
+  // entity's typed filter object is not a callable union. The kernel
+  // re-validates `filters` with the entity's own schema
+  // (`entity-operations.ts`), so the command carries the loose shape.
+  const entityFilters: z.ZodObject = binding.filters;
+  // One id or several, like every list filter.
+  const ids = z
+    .union([binding.id, z.array(binding.id).min(1).max(500)])
+    .transform((value) => (Array.isArray(value) ? value : [value]));
+  const filters = entityFilters
+    .extend({ ids: ids.optional() })
+    .strict()
+    .default({});
+  return z.object({
+    action: z.literal("list"),
+    entity: z.literal(entity),
+    filters,
+    sort: listFields.sort,
+    // MCP publishes cursor/pageSize in its place (`server/mcp/tools/list-page.ts`).
+    pagination: listFields.pagination,
+    groupBy: listFields.groupBy,
+    nesting: listFields.nesting,
+    resultMembership: listFields.resultMembership,
+    includeTotals: listFields.includeTotals,
+    ...mcpReadSelectionFields,
+  });
+};
+const mcpListCommandSchema = (entities: readonly McpListEntity[]) => {
+  const [first, ...rest] = entities.map(mcpListCommandFor);
+  return first ? z.union([first, ...rest]) : z.never();
+};
 
 const entityQueryCommandSchema = z.union([
   z.discriminatedUnion("action", [
@@ -177,7 +177,8 @@ const entityQueryCommandSchema = z.union([
       semantic: z.boolean().default(true),
     }),
   ]),
-  generatedEntityRelationListCommandSchema,
+  // Built only when nothing above matched: it covers every relation.
+  z.lazy(() => generatedEntityRelationListCommandSchema),
 ]);
 
 // Images are deliberately absent: image creation is an upload workflow, not a
@@ -262,7 +263,9 @@ export const entityMcpGetCommandSchema = z.object({
   missing: z.enum(["error", "null"]).default("error"),
   ...mcpReadSelectionFields,
 });
-export const entityMcpListCommandSchema = mcpListCommandSchema;
+export const entityMcpListCommandSchema = mcpListCommandSchema(
+  generatedMcpEntityActionEntities.list,
+);
 export const entityMcpSearchCommandSchema = z.object({
   action: z.literal("search"),
   entity: z.enum(generatedMcpEntityActionEntities.search),
@@ -281,6 +284,42 @@ export const entityMcpBulkUpdateCommandSchema =
   generatedMcpEntityBulkUpdateCommandSchema(uniqueEntityIdsSchema);
 export const entityMcpRelationCommandSchema =
   generatedMcpEntityRelationCommandSchema;
+
+type McpAction = keyof typeof generatedMcpEntityActionEntities;
+/** The entities when every one of them has `action`, else undefined. */
+export const mcpActionEntities = <Action extends McpAction>(
+  action: Action,
+  entities: readonly string[],
+):
+  | readonly (typeof generatedMcpEntityActionEntities)[Action][number][]
+  | undefined => {
+  const roster: readonly string[] = generatedMcpEntityActionEntities[action];
+  return entities.every((entity) => roster.includes(entity))
+    ? // SAFETY: every entity is in the generated roster of `action`.
+      (entities as readonly (typeof generatedMcpEntityActionEntities)[Action][number][])
+    : undefined;
+};
+/**
+ * The ingress of a verb for the entities one call names, so a cold isolate
+ * builds their schemas and no other entity's.
+ */
+export const mcpEntityCommandFor = {
+  list: mcpListCommandSchema,
+  create: (
+    entities: readonly (typeof generatedMcpEntityActionEntities)["create"][number][],
+  ) => buildCreateCommandSchema(ENTITY_SCHEMA_BINDINGS, entities, WHOLE_UNION),
+  update: (
+    entities: readonly (typeof generatedMcpEntityActionEntities)["update"][number][],
+  ) => buildUpdateCommandSchema(ENTITY_SCHEMA_BINDINGS, entities, WHOLE_UNION),
+  bulkUpdate: (
+    entities: readonly (typeof generatedMcpEntityActionEntities)["bulkUpdate"][number][],
+  ) =>
+    buildBulkUpdateCommandFactory(
+      ENTITY_SCHEMA_BINDINGS,
+      entities,
+      WHOLE_UNION,
+    )(uniqueEntityIdsSchema),
+};
 export const entityMcpMergeCommandSchema = z.object({
   action: z.literal("merge"),
   entity: z.enum(generatedMcpEntityActionEntities.merge),
@@ -322,7 +361,7 @@ export const entityQueryResultSchema = z.union([
     generatedEntityListResultSchema,
     entitySearchResultSchema,
   ]),
-  generatedEntityRelationListResultSchema,
+  z.lazy(() => generatedEntityRelationListResultSchema),
 ]);
 
 export const entityDeleteResultSchema = z.object({

@@ -2,7 +2,8 @@ import type {
   McpActionOverride,
   McpToolDeclaration,
 } from "~/contracts/mcp-define";
-import { MCP_ACTION_OVERRIDES, MCP_TOOLS } from "~/contracts/mcp-tools";
+import { MCP_TOOLS } from "~/contracts/mcp-kernel-tools";
+import { MCP_ACTION_OVERRIDES } from "~/contracts/mcp-tools";
 import { MCP_TOOL_DATA } from "~/server/generated/mcp-tool-data.gen";
 import * as contracts from "~/server/generated/operation-contracts.gen";
 import { KERNEL_MCP_ACTIONS } from "~/server/mcp/kernel-actions";

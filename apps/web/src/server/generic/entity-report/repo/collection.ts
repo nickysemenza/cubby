@@ -2,6 +2,7 @@ import type {
   EntityReportInput,
   EntityReportOut,
 } from "@cubby/schemas/entity-report";
+import { ownValue } from "@cubby/schemas/values/record";
 
 import type { Database } from "~/server/db";
 import { ENTITY_REPORT_BINDINGS } from "~/server/entity-kernel/plugins";
@@ -18,9 +19,7 @@ export async function buildCollectionReport(
     throw new Error(
       `${input.slot} does not support a collection report cursor.`,
     );
-  const load = Object.entries(ENTITY_REPORT_BINDINGS).find(
-    ([key]) => key === scope.entity,
-  )?.[1];
+  const load = ownValue(ENTITY_REPORT_BINDINGS, scope.entity);
   const bindings = load && (await load());
   const builder =
     bindings && "collection" in bindings

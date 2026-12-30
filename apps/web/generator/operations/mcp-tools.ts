@@ -174,6 +174,7 @@ const assertMcpExposure = ({
  * into the generator, so they are held to the contract import boundary.
  */
 const MCP_DECLARATION_FILES = [
+  "contracts/mcp-kernel-tools.ts",
   "contracts/mcp-tools.ts",
   "contracts/mcp-define.ts",
   "contracts/mcp-projections.ts",
@@ -186,23 +187,25 @@ const loadMcpTools = async (): Promise<{
 }> => {
   for (const file of MCP_DECLARATION_FILES)
     assertContractPurity(join(SOURCE_ROOT, file));
+  const load = (file: string) =>
+    import(pathToFileURL(join(SOURCE_ROOT, file)).href);
+  const kernel: { MCP_TOOLS?: Record<string, ToolDeclaration> } = await load(
+    "contracts/mcp-kernel-tools.ts",
+  );
   const module: {
-    MCP_TOOLS?: Record<string, ToolDeclaration>;
     MCP_ACTION_OVERRIDES?: Record<string, ActionOverride>;
     MCP_TOOL_DESCRIPTIONS?: Record<string, { description: string }>;
-  } = await import(
-    pathToFileURL(join(SOURCE_ROOT, "contracts/mcp-tools.ts")).href
-  );
+  } = await load("contracts/mcp-tools.ts");
   if (
-    !module.MCP_TOOLS ||
+    !kernel.MCP_TOOLS ||
     !module.MCP_ACTION_OVERRIDES ||
     !module.MCP_TOOL_DESCRIPTIONS
   )
     throw new Error(
-      "apps/web/src/contracts/mcp-tools.ts must export MCP_TOOLS, MCP_ACTION_OVERRIDES, and MCP_TOOL_DESCRIPTIONS",
+      "contracts/mcp-kernel-tools.ts must export MCP_TOOLS, and contracts/mcp-tools.ts MCP_ACTION_OVERRIDES and MCP_TOOL_DESCRIPTIONS",
     );
   return {
-    tools: module.MCP_TOOLS,
+    tools: kernel.MCP_TOOLS,
     overrides: module.MCP_ACTION_OVERRIDES,
     descriptions: module.MCP_TOOL_DESCRIPTIONS,
   };

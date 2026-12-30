@@ -55,7 +55,7 @@ describe("compact MCP tool publication", () => {
   it("publishes every tool's description and envelope without converting a schema", () => {
     const tools = compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS);
     // Compiling actions builds Zod schemas; publication must add no conversion.
-    for (const tool of tools) expect(tool.actions.size).toBeGreaterThan(0);
+    for (const tool of tools) expect(tool.actions.length).toBeGreaterThan(0);
     const probe = conversions();
     for (const tool of tools) {
       expect(tool.description.length).toBeGreaterThan(0);
@@ -74,7 +74,7 @@ describe("compact MCP tool publication", () => {
       MCP_TOOL_BINDINGS,
       MCP_TOOL_DECLARATIONS,
     ))
-      for (const action of tool.actions.values()) {
+      for (const action of tool.actions) {
         const schema = action.publishedInput ?? action.input;
         const expected = requiredFields(safeToJsonSchema(schema, "input"));
         const actual = inputRequiredFields(schema);

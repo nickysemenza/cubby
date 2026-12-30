@@ -782,9 +782,10 @@ describe("MCP catalog schemas", () => {
         (candidate) => candidate.name === tool.name,
       );
       if (!binding) throw new Error(`${tool.name} has no compiled MCP tool`);
-      const fullInputs = describeMcpActions(binding, [
-        ...binding.actions.keys(),
-      ]).actions.map(({ action, inputSchema }) => ({
+      const fullInputs = describeMcpActions(
+        binding,
+        binding.actionNames,
+      ).actions.map(({ action, inputSchema }) => ({
         prefix: `${tool.name}.${action}`,
         schema: parseJsonObject(inputSchema),
       }));
@@ -942,7 +943,7 @@ describe("MCP catalog schemas", () => {
     ).find((tool) => tool.name === "entity");
     expect(entityTool).toBeDefined();
     for (const actionName of ["create", "update"] as const) {
-      const action = entityTool?.actions.get(actionName);
+      const action = entityTool?.action(actionName);
       expect(action).toBeDefined();
       const serialized = JSON.stringify(
         safeToJsonSchema(action!.publishedInput ?? action!.input, "input"),
@@ -964,8 +965,8 @@ describe("MCP catalog publication without services", () => {
       MCP_TOOL_BINDINGS,
       MCP_TOOL_DECLARATIONS,
     ))
-      for (const [name, action] of tool.actions) {
-        const label = `${tool.name}.${name}`;
+      for (const action of tool.actions) {
+        const label = action.name;
         const schema = parseJsonObject(
           safeToJsonSchema(action.publishedInput ?? action.input, "input"),
         );

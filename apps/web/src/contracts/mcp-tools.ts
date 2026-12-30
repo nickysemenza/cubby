@@ -37,6 +37,7 @@ import {
   recipeTagsOut,
   recipeRefOut,
 } from "@cubby/schemas/recipe";
+import { lazyEntries } from "@cubby/schemas/values/record";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
@@ -44,9 +45,6 @@ import { auditLogContract } from "~/contracts/audit-log.contract";
 import { entityGraphContract } from "~/contracts/entity-graph.contract";
 import { fieldExplanationContract } from "~/contracts/field-explanation.contract";
 import {
-  type McpToolDeclaration,
-  kernelAction,
-  mcpAction,
   mcpActionOverride,
   type McpActionOverride,
 } from "~/contracts/mcp-define";
@@ -55,7 +53,7 @@ import {
   slimUsdaFood,
   slimUsdaFoodListItem,
 } from "~/contracts/mcp-projections";
-import { ENTITY_PREVIEW_RESOURCE, mcpContract } from "~/contracts/mcp.contract";
+import { mcpContract } from "~/contracts/mcp.contract";
 import { healthContract } from "~/domains/health/health.contract";
 import { householdContributionContract } from "~/domains/household-contribution/household-contribution.contract";
 import { imageUploadContract } from "~/domains/image/image-upload.contract";
@@ -386,92 +384,101 @@ const summarizePhotoProposals = (list: PhotoGroupProposalList) => ({
     })),
 });
 
-export const MCP_ACTION_OVERRIDES = {
+/** Each override is built when its action binds, so a call loads one contract. */
+export const MCP_ACTION_OVERRIDES = lazyEntries({
   // The report UI numbers pages from one. MCP cursors use zero-based page indices.
-  "plot.expenseRows": mcpActionOverride(plotContract.ops.expenseRows, {
-    input: z
-      .object(plotExpenseRowsInputSchema.shape)
-      .omit({ page: true })
-      .extend({ pageIndex: z.number().int().nonnegative().default(0) }),
-    mapInput: ({ pageIndex, ...args }) =>
-      plotExpenseRowsInputSchema.parse({ ...args, page: pageIndex + 1 }),
-    page: { items: "rows", fullRows: true },
-  }),
-  "plot.shipmentRows": mcpActionOverride(plotContract.ops.shipmentRows, {
-    input: z
-      .object(plotShipmentRowsInputSchema.shape)
-      .omit({ page: true })
-      .extend({ pageIndex: z.number().int().nonnegative().default(0) }),
-    mapInput: ({ pageIndex, ...args }) =>
-      plotShipmentRowsInputSchema.parse({ ...args, page: pageIndex + 1 }),
-    page: { items: "rows", fullRows: true },
-  }),
-  "householdContribution.termEvidence": mcpActionOverride(
-    householdContributionContract.ops.termEvidence,
-    {
+  "plot.expenseRows": () =>
+    mcpActionOverride(plotContract.ops.expenseRows, {
+      input: z
+        .object(plotExpenseRowsInputSchema.shape)
+        .omit({ page: true })
+        .extend({ pageIndex: z.number().int().nonnegative().default(0) }),
+      mapInput: ({ pageIndex, ...args }) =>
+        plotExpenseRowsInputSchema.parse({ ...args, page: pageIndex + 1 }),
       page: { items: "rows", fullRows: true },
-    },
-  ),
+    }),
+  "plot.shipmentRows": () =>
+    mcpActionOverride(plotContract.ops.shipmentRows, {
+      input: z
+        .object(plotShipmentRowsInputSchema.shape)
+        .omit({ page: true })
+        .extend({ pageIndex: z.number().int().nonnegative().default(0) }),
+      mapInput: ({ pageIndex, ...args }) =>
+        plotShipmentRowsInputSchema.parse({ ...args, page: pageIndex + 1 }),
+      page: { items: "rows", fullRows: true },
+    }),
+  "householdContribution.termEvidence": () =>
+    mcpActionOverride(householdContributionContract.ops.termEvidence, {
+      page: { items: "rows", fullRows: true },
+    }),
   // Already compacted by nutrient detail. Generic row selection drops nutrition.
-  "meal.intakeRange": mcpActionOverride(mealContract.ops.intakeRange, {
-    page: { fullRows: true },
-  }),
-  "meal.getShoppingList": mcpActionOverride(mealContract.ops.getShoppingList, {
-    output: mealContract.ops.getShoppingList.output.extend({
-      unexpanded: mcpUnexpandedSubRecipes,
+  "meal.intakeRange": () =>
+    mcpActionOverride(mealContract.ops.intakeRange, {
+      page: { fullRows: true },
     }),
-    project: (output) => ({
-      ...output,
-      unexpanded: mcpUnexpandedSubRecipes.parse(output.unexpanded),
+  "meal.getShoppingList": () =>
+    mcpActionOverride(mealContract.ops.getShoppingList, {
+      output: mealContract.ops.getShoppingList.output.extend({
+        unexpanded: mcpUnexpandedSubRecipes,
+      }),
+      project: (output) => ({
+        ...output,
+        unexpanded: mcpUnexpandedSubRecipes.parse(output.unexpanded),
+      }),
     }),
-  }),
-  "ranking.experiences": mcpActionOverride(rankingContract.ops.experiences, {
-    page: { fullRows: true },
-  }),
-  "health.browse": mcpActionOverride(healthContract.ops.browse, {
-    page: { items: "samples", fullRows: true },
-  }),
-  "auditLog.list": mcpActionOverride(auditLogContract.ops.list, {
-    page: { items: "entries" },
-  }),
-  "work.retailerShortlist": mcpActionOverride(
-    workContract.ops.retailerShortlist,
-    { page: { items: "retailers" } },
-  ),
-  "workQueue.causes": mcpActionOverride(workQueueContract.ops.causes, {
-    page: { fullRows: true },
-  }),
-  "workQueue.recordChecks": mcpActionOverride(
-    workQueueContract.ops.recordChecks,
-    {
+  "ranking.experiences": () =>
+    mcpActionOverride(rankingContract.ops.experiences, {
+      page: { fullRows: true },
+    }),
+  "health.browse": () =>
+    mcpActionOverride(healthContract.ops.browse, {
+      page: { items: "samples", fullRows: true },
+    }),
+  "auditLog.list": () =>
+    mcpActionOverride(auditLogContract.ops.list, {
+      page: { items: "entries" },
+    }),
+  "work.retailerShortlist": () =>
+    mcpActionOverride(workContract.ops.retailerShortlist, {
+      page: { items: "retailers" },
+    }),
+  "workQueue.causes": () =>
+    mcpActionOverride(workQueueContract.ops.causes, {
+      page: { fullRows: true },
+    }),
+  "workQueue.recordChecks": () =>
+    mcpActionOverride(workQueueContract.ops.recordChecks, {
       telemetryEntity: (input) => parseShortcode(input.id)?.type,
-    },
-  ),
-  "entity.graph": mcpActionOverride(entityGraphContract.ops.graph, {
-    input: mcpEntityGraphInput,
-    mapInput: ({ roots, ...rest }) => ({
-      ...rest,
-      roots: roots.map(({ entity, id }) => ({
-        entityKind: entity,
-        entityId: id,
-      })),
     }),
-    page: { items: "nodes", refetch: true },
-    telemetryEntity: (input) => input.roots[0]?.entity,
-  }),
-  "entity.connections": mcpActionOverride(entityGraphContract.ops.connections, {
-    input: mcpEntityConnectionsInput,
-    mapInput: ({ entity: _entity, ...rest }) => rest,
-    telemetryEntity: (input) => input.entity ?? parseShortcode(input.id)?.type,
-  }),
-  "entity.trace": mcpActionOverride(entityGraphContract.ops.trace, {
-    input: mcpTraceInput,
-    mapInput: ({ entity: _entity, ...args }) => args,
-    telemetryEntity: (input) => input.entity ?? parseShortcode(input.id)?.type,
-  }),
-  "fieldExplanation.explain": mcpActionOverride(
-    fieldExplanationContract.ops.explain,
-    {
+  "entity.graph": () =>
+    mcpActionOverride(entityGraphContract.ops.graph, {
+      input: mcpEntityGraphInput,
+      mapInput: ({ roots, ...rest }) => ({
+        ...rest,
+        roots: roots.map(({ entity, id }) => ({
+          entityKind: entity,
+          entityId: id,
+        })),
+      }),
+      page: { items: "nodes", refetch: true },
+      telemetryEntity: (input) => input.roots[0]?.entity,
+    }),
+  "entity.connections": () =>
+    mcpActionOverride(entityGraphContract.ops.connections, {
+      input: mcpEntityConnectionsInput,
+      mapInput: ({ entity: _entity, ...rest }) => rest,
+      telemetryEntity: (input) =>
+        input.entity ?? parseShortcode(input.id)?.type,
+    }),
+  "entity.trace": () =>
+    mcpActionOverride(entityGraphContract.ops.trace, {
+      input: mcpTraceInput,
+      mapInput: ({ entity: _entity, ...args }) => args,
+      telemetryEntity: (input) =>
+        input.entity ?? parseShortcode(input.id)?.type,
+    }),
+  "fieldExplanation.explain": () =>
+    mcpActionOverride(fieldExplanationContract.ops.explain, {
       input: mcpFieldExplanationInput,
       mapInput: ({ entity, id, scope, ...rest }) => ({
         ...rest,
@@ -481,44 +488,35 @@ export const MCP_ACTION_OVERRIDES = {
           ? { scope: { entityKind: scope.entity, entityId: scope.id } }
           : {}),
       }),
-    },
-  ),
-  "fieldExplanation.imageChain": mcpActionOverride(
-    fieldExplanationContract.ops.imageChain,
-    {
+    }),
+  "fieldExplanation.imageChain": () =>
+    mcpActionOverride(fieldExplanationContract.ops.imageChain, {
       input: mcpShortcodeEntityRef,
       mapInput: ({ entity, id }) => ({
         entityKind: entity,
         entityId: id,
       }),
-    },
-  ),
-  "mcp.usageActivity": mcpActionOverride(mcpContract.ops.usageActivity, {
-    page: { items: "entries" },
-  }),
-  "photoImport.createRun": mcpActionOverride(
-    photoImportContract.ops.createRun,
-    {
+    }),
+  "mcp.usageActivity": () =>
+    mcpActionOverride(mcpContract.ops.usageActivity, {
+      page: { items: "entries" },
+    }),
+  "photoImport.createRun": () =>
+    mcpActionOverride(photoImportContract.ops.createRun, {
       input: photoImportContract.ops.createRun.input
         .extend({ defaults: photoRunDefaults.strict().optional() })
         .strict(),
-    },
-  ),
-  "photoImport.admitBatch": mcpActionOverride(
-    photoImportContract.ops.admitBatch,
-    {
+    }),
+  "photoImport.admitBatch": () =>
+    mcpActionOverride(photoImportContract.ops.admitBatch, {
       input: photoImportContract.ops.admitBatch.input.strict(),
-    },
-  ),
-  "photoImport.sealBatch": mcpActionOverride(
-    photoImportContract.ops.sealBatch,
-    {
+    }),
+  "photoImport.sealBatch": () =>
+    mcpActionOverride(photoImportContract.ops.sealBatch, {
       input: photoImportContract.ops.sealBatch.input.strict(),
-    },
-  ),
-  "photoImport.proposeGroups": mcpActionOverride(
-    photoImportContract.ops.proposeGroups,
-    {
+    }),
+  "photoImport.proposeGroups": () =>
+    mcpActionOverride(photoImportContract.ops.proposeGroups, {
       output: z.union([proposePhotoGroupsOutput, photoProposalSummary]),
       project: (out, input) =>
         input.resultDetail !== "compact"
@@ -530,31 +528,23 @@ export const MCP_ACTION_OVERRIDES = {
                 .map((group) => group.groupKey)
                 .filter((key) => !out.frozenGroupKeys.includes(key)),
             },
-    },
-  ),
-  "photoImport.approveGroups": mcpActionOverride(
-    photoImportContract.ops.approveGroups,
-    reviewWrite,
-  ),
-  "photoImport.saveGroups": mcpActionOverride(
-    photoImportContract.ops.saveGroups,
-    reviewWrite,
-  ),
-  "photoImport.proposals": mcpActionOverride(
-    photoImportContract.ops.proposals,
-    {
+    }),
+  "photoImport.approveGroups": () =>
+    mcpActionOverride(photoImportContract.ops.approveGroups, reviewWrite),
+  "photoImport.saveGroups": () =>
+    mcpActionOverride(photoImportContract.ops.saveGroups, reviewWrite),
+  "photoImport.proposals": () =>
+    mcpActionOverride(photoImportContract.ops.proposals, {
       output: z.union([photoGroupProposalList, photoProposalSummary]),
       project: (out, input) =>
         input.resultDetail === "compact" ? summarizePhotoProposals(out) : out,
-    },
-  ),
-  "photoImport.runContext": mcpActionOverride(
-    photoImportContract.ops.runContext,
-    { page: { items: "images" } },
-  ),
-  "purchaseImport.mailCoverage": mcpActionOverride(
-    purchaseImportContract.ops.mailCoverage,
-    {
+    }),
+  "photoImport.runContext": () =>
+    mcpActionOverride(photoImportContract.ops.runContext, {
+      page: { items: "images" },
+    }),
+  "purchaseImport.mailCoverage": () =>
+    mcpActionOverride(purchaseImportContract.ops.mailCoverage, {
       input: z.strictObject({
         mailboxId: mailCoverageInput.shape.mailboxId,
         vendorId: mailCoverageInput.shape.vendorId,
@@ -576,46 +566,50 @@ export const MCP_ACTION_OVERRIDES = {
         limit,
       }),
       page: { items: "rows", fullRows: true },
-    },
-  ),
-  "run.aiUsage": mcpActionOverride(runContract.ops.aiUsage, {
-    page: { items: "records" },
-  }),
-  "run.transcript": mcpActionOverride(runContract.ops.transcript, {
-    page: { items: "messages", fullRows: true },
-  }),
-  "search.debug": mcpActionOverride(searchContract.ops.debug, {
-    page: { items: "results" },
-  }),
-  "search.global": mcpActionOverride(searchContract.ops.global, {
-    page: { items: "results" },
-  }),
-  "search.similar": mcpActionOverride(searchContract.ops.similar, {
-    page: { items: "results" },
-  }),
-  "search.documents": mcpActionOverride(searchContract.ops.documents, {
-    page: { items: "results" },
-  }),
-  "sourceTransactionRecord.drift": mcpActionOverride(
-    sourceTransactionRecordContract.ops.drift,
-    { page: { items: "candidates" } },
-  ),
-  "image.attachExisting": mcpActionOverride(imageContract.ops.attachExisting, {
-    telemetryEntity: (input) => parseShortcode(input.targetId)?.type,
-  }),
-  "image.attachFile": mcpActionOverride(imageUploadContract.ops.attachFile, {
-    batch: { resultDetail: "full", reference: (item) => item.imageId },
-    telemetryEntity: (item) => parseShortcode(item.entityId)?.type,
-  }),
-  "image.createFileUpload": mcpActionOverride(
-    imageUploadContract.ops.createFileUpload,
-    {
+    }),
+  "run.aiUsage": () =>
+    mcpActionOverride(runContract.ops.aiUsage, {
+      page: { items: "records" },
+    }),
+  "run.transcript": () =>
+    mcpActionOverride(runContract.ops.transcript, {
+      page: { items: "messages", fullRows: true },
+    }),
+  "search.debug": () =>
+    mcpActionOverride(searchContract.ops.debug, {
+      page: { items: "results" },
+    }),
+  "search.global": () =>
+    mcpActionOverride(searchContract.ops.global, {
+      page: { items: "results" },
+    }),
+  "search.similar": () =>
+    mcpActionOverride(searchContract.ops.similar, {
+      page: { items: "results" },
+    }),
+  "search.documents": () =>
+    mcpActionOverride(searchContract.ops.documents, {
+      page: { items: "results" },
+    }),
+  "sourceTransactionRecord.drift": () =>
+    mcpActionOverride(sourceTransactionRecordContract.ops.drift, {
+      page: { items: "candidates" },
+    }),
+  "image.attachExisting": () =>
+    mcpActionOverride(imageContract.ops.attachExisting, {
+      telemetryEntity: (input) => parseShortcode(input.targetId)?.type,
+    }),
+  "image.attachFile": () =>
+    mcpActionOverride(imageUploadContract.ops.attachFile, {
+      batch: { resultDetail: "full", reference: (item) => item.imageId },
+      telemetryEntity: (item) => parseShortcode(item.entityId)?.type,
+    }),
+  "image.createFileUpload": () =>
+    mcpActionOverride(imageUploadContract.ops.createFileUpload, {
       batch: { resultDetail: "full", reference: (item) => item.uploadId },
-    },
-  ),
-  "ingredient.recipeUsages": mcpActionOverride(
-    ingredientContract.ops.recipeUsages,
-    {
+    }),
+  "ingredient.recipeUsages": () =>
+    mcpActionOverride(ingredientContract.ops.recipeUsages, {
       project: (usages, input) => {
         const byRecipe = new Map<string, typeof usages>();
         for (const usage of usages)
@@ -636,11 +630,9 @@ export const MCP_ACTION_OVERRIDES = {
         return { ingredientId: input.id, count: recipes.length, recipes };
       },
       output: recipesUsingIngredientOut,
-    },
-  ),
-  "product.findOrCreateByUPC": mcpActionOverride(
-    productContract.ops.findOrCreateByUPC,
-    {
+    }),
+  "product.findOrCreateByUPC": () =>
+    mcpActionOverride(productContract.ops.findOrCreateByUPC, {
       project: (output) => ({
         ...output,
         product: productTopLevelMcpEntityOut.parse(output.product),
@@ -648,80 +640,85 @@ export const MCP_ACTION_OVERRIDES = {
       output: productFindOrCreateByUPCOut.extend({
         product: productTopLevelMcpEntityOut,
       }),
-    },
-  ),
-  "product.lookupUpc": mcpActionOverride(productContract.ops.lookupUpc, {
-    project: (output) => ({
-      ...output,
-      localProduct: output.localProduct
-        ? productTopLevelMcpEntityOut.parse(output.localProduct)
-        : null,
     }),
-    output: productLookupUpcOut.extend({
-      localProduct: productTopLevelMcpEntityOut.nullable(),
+  "product.lookupUpc": () =>
+    mcpActionOverride(productContract.ops.lookupUpc, {
+      project: (output) => ({
+        ...output,
+        localProduct: output.localProduct
+          ? productTopLevelMcpEntityOut.parse(output.localProduct)
+          : null,
+      }),
+      output: productLookupUpcOut.extend({
+        localProduct: productTopLevelMcpEntityOut.nullable(),
+      }),
     }),
-  }),
-  "product.verifyImages": mcpActionOverride(productContract.ops.verifyImages, {
-    project: (output) => productWithFoodMcpEntityOut.parse(output),
-    output: productWithFoodMcpEntityOut,
-    batch: {
-      maxItems: 20,
-      resultDetail: "full",
-      reference: (item) => item.id,
-      uniqueIds: true,
-    },
-  }),
-  "recipe.tags": mcpActionOverride(recipeContract.ops.tags, {
-    project: (items) => ({ items }),
-    output: mcpItemsEnvelope(recipeTagsOut),
-  }),
-  "recipeAvailability.getMakeable": mcpActionOverride(
-    recipeAvailabilityContract.ops.getMakeable,
-    {
+  "product.verifyImages": () =>
+    mcpActionOverride(productContract.ops.verifyImages, {
+      project: (output) => productWithFoodMcpEntityOut.parse(output),
+      output: productWithFoodMcpEntityOut,
+      batch: {
+        maxItems: 20,
+        resultDetail: "full",
+        reference: (item) => item.id,
+        uniqueIds: true,
+      },
+    }),
+  "recipe.tags": () =>
+    mcpActionOverride(recipeContract.ops.tags, {
+      project: (items) => ({ items }),
+      output: mcpItemsEnvelope(recipeTagsOut),
+    }),
+  "recipeAvailability.getMakeable": () =>
+    mcpActionOverride(recipeAvailabilityContract.ops.getMakeable, {
       project: (output) => ({ recipes: output.recipes }),
       output: recipeAvailabilityMcpOut,
       page: { items: "recipes" },
-    },
-  ),
-  "run.workSnapshot": mcpActionOverride(runContract.ops.workSnapshot, {
-    project: (output) => ({
-      ...output,
-      reportedWork: output.reportedWork.map(({ proposedFix, ...finding }) => ({
-        ...finding,
-        hasProposedFix: proposedFix !== null,
-      })),
     }),
-    output: runContract.ops.workSnapshot.output.extend({
-      reportedWork: z.array(
-        runContract.ops.workSnapshot.output.shape.reportedWork.element
-          .omit({ proposedFix: true })
-          .extend({ hasProposedFix: z.boolean() }),
-      ),
+  "run.workSnapshot": () =>
+    mcpActionOverride(runContract.ops.workSnapshot, {
+      project: (output) => ({
+        ...output,
+        reportedWork: output.reportedWork.map(
+          ({ proposedFix, ...finding }) => ({
+            ...finding,
+            hasProposedFix: proposedFix !== null,
+          }),
+        ),
+      }),
+      output: runContract.ops.workSnapshot.output.extend({
+        reportedWork: z.array(
+          runContract.ops.workSnapshot.output.shape.reportedWork.element
+            .omit({ proposedFix: true })
+            .extend({ hasProposedFix: z.boolean() }),
+        ),
+      }),
     }),
-  }),
-  "usda-food.byFdcId": mcpActionOverride(usdaFoodContract.ops.byFdcId, {
-    project: usdaFood,
-    output: usdaFoodLookupOut,
-  }),
-  "usda-food.find": mcpActionOverride(usdaFoodContract.ops.find, {
-    project: usdaFood,
-    output: usdaFoodLookupOut,
-  }),
-  "usda-food.search": mcpActionOverride(usdaFoodContract.ops.search, {
-    project: (output) => ({
-      meta: {
-        pageIndex: output.meta.pageIndex,
-        pageSize: output.meta.pageSize,
-        totalCount: output.meta.totalCount,
-        hasNextPage: output.meta.hasNextPage,
-      },
-      items: output.items.map(slimUsdaFoodListItem),
+  "usda-food.byFdcId": () =>
+    mcpActionOverride(usdaFoodContract.ops.byFdcId, {
+      project: usdaFood,
+      output: usdaFoodLookupOut,
     }),
-    output: usdaFoodMcpListOut,
-  }),
-  "usda-food.suggestForProduct": mcpActionOverride(
-    usdaFoodContract.ops.suggestForProduct,
-    {
+  "usda-food.find": () =>
+    mcpActionOverride(usdaFoodContract.ops.find, {
+      project: usdaFood,
+      output: usdaFoodLookupOut,
+    }),
+  "usda-food.search": () =>
+    mcpActionOverride(usdaFoodContract.ops.search, {
+      project: (output) => ({
+        meta: {
+          pageIndex: output.meta.pageIndex,
+          pageSize: output.meta.pageSize,
+          totalCount: output.meta.totalCount,
+          hasNextPage: output.meta.hasNextPage,
+        },
+        items: output.items.map(slimUsdaFoodListItem),
+      }),
+      output: usdaFoodMcpListOut,
+    }),
+  "usda-food.suggestForProduct": () =>
+    mcpActionOverride(usdaFoodContract.ops.suggestForProduct, {
       project: (output) => ({
         currentFdcId: output.currentFdcId,
         candidates: output.candidates.map((candidate) => ({
@@ -738,102 +735,5 @@ export const MCP_ACTION_OVERRIDES = {
           }),
         ),
       }),
-    },
-  ),
-} satisfies Readonly<Record<string, McpActionOverride>>;
-
-export const MCP_TOOLS = {
-  entity_preview: {
-    actions: {
-      show: mcpAction({
-        op: kernelAction("renderCards", "query"),
-        uiResourceUri: ENTITY_PREVIEW_RESOURCE,
-        description:
-          "Render 1–20 existing records in caller order from shortcodes as compact inline cards. Mixed entity kinds are supported. Returns names, domain accents, canonical display images, declared preview facts, linked shortcodes, and Cubby links; unavailable records remain visible individually. Read-only snapshot; no edits or automatic refresh. The host displays the returned Cubby cards when supported; do not recreate them, substitute illustrative images, or claim rendering failed unless the host reports an error.",
-      }),
-    },
-  },
-  entity_read: {
-    actions: {
-      get: mcpAction({
-        op: kernelAction("get", "query"),
-        description:
-          'One record by its shortcode (`{ entity, id, missing?, resultDetail?, fields? }`), or a batch of up to 50 gets (`{ items: [...], resultDetail? }`) where items for the same entity with the same fields and detail run as one set-based read. `missing: "null"` returns null instead of an error. `resultDetail: "full"` returns the complete projection — for a Product the detailed media read; the default summary is identity plus status; "compact" returns identity and status without child collections, labels or long notes. `fields` returns only those keys (dot paths like "financialReconciliation.status"; `id` always) of the full projection.',
-      }),
-      list: mcpAction({
-        op: kernelAction("list", "query"),
-        description:
-          'Read one page using the kind\'s typed `filters`, `sort` and `groupBy`. For up to 500 known shortcodes of one kind, pass `filters: { ids: [...] }`. With no `pageSize`, the server tries to fit all matching IDs within page and response limits. While `nextCursor` is non-null, repeat the same list with `cursor` set to that value to get the remaining matches. For Product, Location or Inventory text lookup, use `entity_read.search`. `sort` is a stack, primary first: sort=[{orderBy:"name",direction:"asc"}]. Every scored entity accepts orderBy "dataQuality" (ascending = defects first, then lowest 0–100 score) plus dataStatus/dataGap/dataScoreBand filters, the enrichment worklist. A full page of a large kind can exceed the output limit. Request `resultDetail: "compact"` for scalar list fields and declared data-quality status and score, or use `fields` to return specific keys (`id` always included, dot paths supported). Whole-filtered-set totals (`meta.sums`, `meta.totalLabels`) are omitted by default; pass `includeTotals: true` only when you need aggregate totals across the full filtered set (e.g. on page 1, not while paging or looking up records).',
-      }),
-      search: mcpAction({
-        op: kernelAction("search", "query"),
-        page: { items: "lexical" },
-        description:
-          "Use `query` to find records by text within one kind, including `product`, `location` and `inventory`. Results include lexical name or alias matches and a separate set of semantic hits. Pass `nextCursor` as `cursor` to continue lexical matches.",
-      }),
-      preview: mcpAction({
-        op: kernelAction("preview", "query"),
-        // A create preview asks the decision model for manifest-declared field suggestions.
-        modelBacked: true,
-        description:
-          'Preview without writing. `{entity, data, context?}` previews one create: contextual seeds merge first, explicit data wins, and manifest-declared decision suggestions come back with confidence and provenance. `{items: [...]}` previews up to 50 creates independently. `{operation: {action: "attach"|"detach", entity, relation, id, items}}` dry-runs a link change, returning `blockers`, `changes` and `sideEffects` with per-target breakdowns and `canProceed`; it is advisory, since the mutation re-validates in its own transaction. `{operation: {action: "merge", entity: "vendor", data: {keepId, mergeIds}}}` previews a Vendor merge with shared order choices, possible booking folds, allocations, and spend. For each shared order, pass the previewed survivor and absorbed Purchase codes with choice same or distinct in orderChoices on the merge.',
-      }),
-      resolve: mcpAction({
-        op: kernelAction("resolve", "query"),
-        description:
-          '`{entity: "product", names?, lines?}`: which receipt lines already exist as Products, WITHOUT creating anything. `names` are bare strings; `lines` are `{name, externalIds?: [{source, id}]}` (up to 200 together) for lines that carry identifiers, e.g. one grocery ASIN under `amazon`, `amazon-fresh` and `whole-foods`: a pair hits only under the source that holds it. The reply is `{results: [...]}`. Each line gets `exactIdHits` (live Products holding any of its source/id pairs, the strongest evidence), `ingredientHits` (Ingredients whose name or alias equals the name, case-insensitively), and `candidates`: `exact: true` with the case-insensitive Product name/alias matches, or `exact: false` with up to 3 ranked candidates to read by hand (lexical search: the name contains the request, the request contains the name, any shared word, or a near spelling). `names` are deduplicated case-insensitively; `lines` each answer once, in order, after the names. The dedup pass before an import creates Products (a receipt\'s lines in one call); the create stays a deliberate entity.create or entity.commands call. Unlike entity.resolve this never mints a row, because a Product is identity plus cost basis, not just a name. `{entity: "vendor", names}` reads each merchant name\'s Vendor by exact name or alias, ignoring case: `status` is `matched` with its `id`, `ambiguous` with every sharing Vendor in `candidates`, or `missing`. It never creates a Vendor; a miss is not permission to create one.',
-      }),
-    },
-  },
-  entity: {
-    actions: {
-      create: mcpAction({
-        op: kernelAction("create", "mutation"),
-        description:
-          "Create one record; `data` is that kind's create schema. For recipe line coverage, inspect nutrition_read.costing_explanation or create from raw lines with nutrition.create_from_text.",
-      }),
-      update: mcpAction({
-        op: kernelAction("update", "mutation"),
-        description:
-          "Patch one record by `id`; fields left out of `data` are unchanged. Inspect nutrition_read.costing_explanation after recipe or product nutrition edits.",
-      }),
-      delete: mcpAction({
-        op: kernelAction("delete", "mutation"),
-        destructive: true,
-        description:
-          'Soft-delete up to 500 records of one kind by `ids`, applying each incoming edge\'s declared disposition (block, detach, repoint). Read entity_graph_read.connections with operation "delete" first when unsure.',
-      }),
-      merge: mcpAction({
-        op: kernelAction("merge", "mutation"),
-        destructive: true,
-        description:
-          'Merge duplicates into one survivor; `data` is that kind\'s merge input, e.g. {action:"merge", input:{entity:"product", data:{keepId:"PRD-2ABC", mergeIds:["PRD-3DEF"]}}}. Where the records disagree, the survivor keeps its own value unless `survivorValues` names another\'s, e.g. {name:"Synthetic name"}. Before a Vendor merge, call entity_read.preview with the merge command as `operation`.',
-      }),
-      bulkUpdate: mcpAction({
-        op: kernelAction("bulkUpdate", "mutation"),
-        description:
-          "Set the same fields on up to 500 records of one kind (`ids` + `data`); only the fields the kind declares bulk-editable are accepted.",
-      }),
-      link: mcpAction({
-        op: kernelAction("link", "mutation"),
-        description:
-          "Attach items to one record's relation: product `components`, project `resources`, purchase `products`.",
-      }),
-      unlink: mcpAction({
-        op: kernelAction("unlink", "mutation"),
-        description:
-          "Detach items from one record's relation. To move a Product's project-use history, use entity.repoint_uses instead.",
-      }),
-      commands: mcpAction({
-        op: kernelAction("commands", "mutation"),
-        description:
-          "Run up to 50 create/update commands (`commands: [{action, entity, ...}]`) in request order, each with the same validation, side effects and result shape as a single create or update. Items succeed or fail independently — a failed item does not stop or roll back the others — so read every result. Use this for a receipt's lines or a batch of products.",
-      }),
-      resolve: mcpAction({
-        op: kernelAction("resolveOrCreate", "mutation"),
-        description:
-          'Resolve names to ids in one call, creating what is missing. `{entity: "ingredient", names, linkProductId?}` matches case-insensitively, aliases included; each result carries `candidateProducts` (up to 5 live Products with no ingredient link whose name contains every word of the ingredient, best first) and `linkProductId` (exactly one name) links one of them to the ingredient through the normal Product update. `{entity: "plant", plants: [{name, gardenGuideKey?, ingredientName?}]}` matches a live Plant by name within the crop key when given, returning `created` per row; `ingredientName` only fills a created Plant\'s informational ingredient link. Resolve cultivars before creating Plantings — a Planting names its Plant, never free-text variety.',
-      }),
-    },
-  },
-} satisfies Readonly<Record<string, McpToolDeclaration>>;
+    }),
+} satisfies Readonly<Record<string, () => McpActionOverride>>);

@@ -10,6 +10,7 @@ import {
   isCollectionReport,
   isOperatorSlot,
 } from "@cubby/schemas/entity-report-slots";
+import { ownValue } from "@cubby/schemas/values/record";
 
 import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { Database } from "~/server/db";
@@ -128,9 +129,7 @@ async function declaredBuilder(
   slot: string,
 ): Promise<ReportDependency<EntityReportOut> | null> {
   const entity = slot.split(".")[0];
-  const load = Object.entries(ENTITY_REPORT_BINDINGS).find(
-    ([key]) => key === entity,
-  )?.[1];
+  const load = entity && ownValue(ENTITY_REPORT_BINDINGS, entity);
   const builder =
     load && Object.entries(await load()).find(([key]) => key === slot)?.[1];
   return builder && "load" in builder ? builder : null;

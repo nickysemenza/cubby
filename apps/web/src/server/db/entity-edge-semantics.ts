@@ -47,6 +47,8 @@
  * the Recipe entity definition.
  */
 
+import { lazyRecord, recordKeys } from "@cubby/schemas/values/record";
+
 import type { EntityEdge } from "./entity-edge-types";
 import { ENTITY_EDGES } from "./entity-edges";
 
@@ -74,11 +76,8 @@ function projectSemantics<T extends Record<string, EntityEdge>>(
 }
 
 // SAFETY: the projection keeps the exact entity and edge keys of ENTITY_EDGES.
-const ENTITY_EDGE_SEMANTICS = Object.fromEntries(
-  Object.entries(ENTITY_EDGES).map(([entity, edgeMap]) => [
-    entity,
-    projectSemantics(edgeMap),
-  ]),
+const ENTITY_EDGE_SEMANTICS = lazyRecord(recordKeys(ENTITY_EDGES), (entity) =>
+  projectSemantics(ENTITY_EDGES[entity]),
 ) as {
   [E in keyof typeof ENTITY_EDGES]: {
     [K in keyof (typeof ENTITY_EDGES)[E]]: Pick<

@@ -37,6 +37,7 @@ import {
   ENTITY_NOT_FOUND_REASON,
   parseEntityRef,
 } from "@cubby/schemas/identifiers";
+import { ownValue } from "@cubby/schemas/values/record";
 import { getColumnTable } from "drizzle-orm";
 import { is, type SQL, sql } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
@@ -120,7 +121,7 @@ const tableInfo = (table: PgTable) => {
 };
 
 const ownerOf = (table: string): EntityEdgeOwner | undefined =>
-  Object.entries(ENTITY_EDGE_OWNERS).find(([name]) => name === table)?.[1];
+  ownValue(ENTITY_EDGE_OWNERS, table);
 
 const sourceFor = (
   table: string,

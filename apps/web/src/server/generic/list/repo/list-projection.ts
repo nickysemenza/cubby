@@ -18,6 +18,7 @@ import {
 } from "@cubby/schemas/entity-manifest";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { ownValue } from "@cubby/schemas/values/record";
 import { z } from "zod";
 
 import type { ListReadRow } from "~/entity/model/list-read-fields";
@@ -477,9 +478,7 @@ export function listReadPlan<Row>(
   for (const binding of ordered)
     for (const key of Object.keys(binding.schema.shape))
       claim(key, binding.scope);
-  const model = Object.entries(entityFieldModels).find(
-    ([key]) => key === entity,
-  )?.[1];
+  const model = ownValue(entityFieldModels, entity);
   const storage = model?.storage ?? [];
   const privateKeys = new Set<string>(
     storage.flatMap((field) =>

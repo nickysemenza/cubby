@@ -6,6 +6,7 @@ import {
   type ShortcodeEntity,
   shortcodeEntities,
 } from "@cubby/schemas/entity-manifest";
+import { lazyRecord, recordKeys } from "@cubby/schemas/values/record";
 import { type AnyColumn, eq, type SQL } from "drizzle-orm";
 
 import {
@@ -65,13 +66,10 @@ function projectIncomingEdges<T extends Record<string, EntityEdge>>(
   ) as { [K in keyof T]: IncomingEdge };
 }
 
-// SAFETY: entries retain every entity and edge key; the mapped type restores
-// the keys erased by Object.fromEntries without a second entity roster.
-const INCOMING_EDGES = Object.fromEntries(
-  Object.entries(ENTITY_EDGES).map(([entity, edgeMap]) => [
-    entity,
-    projectIncomingEdges(edgeMap),
-  ]),
+// SAFETY: the record keeps every entity key and each projection its edge keys;
+// the mapped type restores them without a second entity roster.
+const INCOMING_EDGES = lazyRecord(recordKeys(ENTITY_EDGES), (entity) =>
+  projectIncomingEdges(ENTITY_EDGES[entity]),
 ) as {
   [E in keyof typeof ENTITY_EDGES]: {
     [K in keyof (typeof ENTITY_EDGES)[E]]: IncomingEdge;

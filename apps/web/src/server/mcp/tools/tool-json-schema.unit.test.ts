@@ -63,7 +63,7 @@ function collectTupleItems(node: JSONType, path: string, hits: string[]) {
 }
 
 const actions: readonly ActionSchemas[] = tools.flatMap((tool) =>
-  [...tool.actions.values()].map((action) => ({
+  tool.actions.map((action) => ({
     name: action.name,
     input: action.input,
     output: action.output,

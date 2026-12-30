@@ -168,10 +168,12 @@ const buildSchemaMetadata = (): {
   return { edges: specs, tables };
 };
 
-const { edges: EDGES, tables: TABLES } = buildSchemaMetadata();
+let builtMetadata: ReturnType<typeof buildSchemaMetadata> | undefined;
+/** Built on first use: it reads every table, and most reads need none of it. */
+const schemaMetadata = () => (builtMetadata ??= buildSchemaMetadata());
 
 export const tableFacts = (name: string): TableFacts => {
-  const facts = TABLES.get(name);
+  const facts = schemaMetadata().tables.get(name);
   if (facts === undefined) throw new Error(`No schema table ${name}`);
   return facts;
 };
@@ -225,7 +227,7 @@ export const plainIncomingEdge = (
 ): PlainIncomingEdge | null => {
   if (!step || step.direction !== "incoming") return null;
   if (step.edge.startsWith("Relationship.")) return null;
-  const edge = EDGES.get(step.edge);
+  const edge = schemaMetadata().edges.get(step.edge);
   if (!edge) return null;
   if (inheritedEdge(edge) !== null) return null;
   if (edge.edgeKey === "Expense.projectId") return null;
@@ -386,7 +388,7 @@ const firstStepRootColumns = (
     );
     return relationshipRootColumns(query.kind, outgoing);
   }
-  const edge = EDGES.get(step.edge);
+  const edge = schemaMetadata().edges.get(step.edge);
   return edge ? edgeRootColumns(edge, outgoing) : ["id"];
 };
 
@@ -468,7 +470,7 @@ export const compileTraversal = (
       currentAlias = alias;
       continue;
     }
-    const edge = EDGES.get(step.edge);
+    const edge = schemaMetadata().edges.get(step.edge);
     if (!edge) throw new Error(`Unknown relatedness edge ${step.edge}`);
     const expected = outgoing ? [edge.sourceTable] : edge.targetTables;
     if (!expected.includes(currentTable)) {

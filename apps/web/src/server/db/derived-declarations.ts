@@ -136,36 +136,43 @@ export type EntityStoredDerivedDeclaration = Pick<
   readonly dependsOn: Readonly<NonNullable<StoredEntry["stored"]["dependsOn"]>>;
 };
 
-const manifestDeclarations = (): EntityStoredDerivedDeclaration[] =>
-  z
-    .array(storedEntry)
-    .parse(storedDerivedManifest)
-    .flatMap((entry) =>
-      entry.table
-        ? [
-            {
-              entity: entry.entity,
-              key: entry.key,
-              target: `${entry.entity}.${entry.key}`,
-              table: entry.table,
-              compute: entry.stored.compute,
-              reconciler: entry.stored.reconciler,
-              rebuildPhase: entry.stored.rebuildPhase ?? "facts",
-              publishes: entry.publishes,
-              recordSource: entry.stored.recordSource ?? null,
-              snapshotSource: entry.stored.snapshotSource,
-              inputs: entry.stored.inputs ?? [],
-              sort: sortTypeOf(entry.type),
-              dependsOn: entry.stored.dependsOn ?? [],
-            },
-          ]
-        : [],
-    );
+const declarationOf = (raw: unknown): EntityStoredDerivedDeclaration | null => {
+  const entry = storedEntry.parse(raw);
+  if (!entry.table) return null;
+  return {
+    entity: entry.entity,
+    key: entry.key,
+    target: `${entry.entity}.${entry.key}`,
+    table: entry.table,
+    compute: entry.stored.compute,
+    reconciler: entry.stored.reconciler,
+    rebuildPhase: entry.stored.rebuildPhase ?? "facts",
+    publishes: entry.publishes,
+    recordSource: entry.stored.recordSource ?? null,
+    snapshotSource: entry.stored.snapshotSource,
+    inputs: entry.stored.inputs ?? [],
+    sort: sortTypeOf(entry.type),
+    dependsOn: entry.stored.dependsOn ?? [],
+  };
+};
+
+/** Each entry parses on its first read; a list needs only its own. */
+const declarations = new Map<number, EntityStoredDerivedDeclaration | null>();
+const declarationAt = (index: number) => {
+  let declaration = declarations.get(index);
+  if (declaration === undefined) {
+    declaration = declarationOf(storedDerivedManifest[index]);
+    declarations.set(index, declaration);
+  }
+  return declaration;
+};
 
 let cached: readonly EntityStoredDerivedDeclaration[] | null = null;
 
 export function entityStoredDerivedDeclarations(): readonly EntityStoredDerivedDeclaration[] {
-  cached ??= manifestDeclarations();
+  cached ??= storedDerivedManifest.flatMap(
+    (_, index) => declarationAt(index) ?? [],
+  );
   return cached;
 }
 
@@ -173,9 +180,8 @@ export function storedDerived(
   entity: Entity,
   key: string,
 ): EntityStoredDerivedDeclaration | null {
-  return (
-    entityStoredDerivedDeclarations().find(
-      (entry) => entry.entity === entity && entry.key === key,
-    ) ?? null
+  const index = storedDerivedManifest.findIndex(
+    (entry) => entry.entity === entity && entry.key === key,
   );
+  return index === -1 ? null : declarationAt(index);
 }

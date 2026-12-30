@@ -1,4 +1,5 @@
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
+import { lazyRecord, recordKeys } from "@cubby/schemas/values/record";
 import type { Entity } from "./entity-core";
 import type { EntityDescriptor } from "./entity-manifest";
 import type {
@@ -392,10 +393,16 @@ export function hydrateEntityMetadataSlice<E extends Entity = Entity>(
   };
 }
 
+/** One JSON payload per entity, parsed when that entity is first read. */
+type EntityPayloads = Readonly<Record<Entity, string>>;
+
 export function hydrateEntityListFields(
-  raw: string,
+  raw: EntityPayloads,
 ): GeneratedEntityListFields {
-  return hydrateJson<GeneratedEntityListFields>(raw);
+  // SAFETY: the generator emits each entity's payload under its own key.
+  return lazyRecord(recordKeys(raw), (entity) =>
+    hydrateJson(raw[entity]),
+  ) as GeneratedEntityListFields;
 }
 
 export function hydrateStoredDerived(
@@ -409,16 +416,13 @@ type CompactKernelFactsEntry = Omit<EntityKernelFacts, "filterDescriptors"> & {
 };
 
 export function hydrateEntityKernelFacts(
-  raw: string,
+  raw: EntityPayloads,
 ): Readonly<Record<Entity, EntityKernelFacts>> {
-  const parsed = hydrateJson<Record<Entity, CompactKernelFactsEntry>>(raw);
-  const out: Record<string, EntityKernelFacts> = {};
-  for (const [entity, entry] of Object.entries(parsed)) {
-    out[entity] = {
+  return lazyRecord(recordKeys(raw), (entity) => {
+    const entry = hydrateJson<CompactKernelFactsEntry>(raw[entity]);
+    return {
       ...entry,
       filterDescriptors: entry.filterDescriptors.map(hydrateFilterDescriptor),
     };
-  }
-  // SAFETY: the generator emits one entry for every Entity key in declaration order.
-  return out as Readonly<Record<Entity, EntityKernelFacts>>;
+  });
 }
