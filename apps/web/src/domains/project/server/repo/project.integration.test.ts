@@ -1,16 +1,19 @@
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { eq } from "drizzle-orm";
+import { and, eq, like } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { withTestDb } from "tooling/test/test-setup";
+import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { updateTask } from "~/domains/task/server/repo/crud";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   entityIdentity,
   expense,
   project as projectTable,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
+import { listAuditLog } from "~/server/generic/audit-log/operations/audit-log.server";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 
 import { projectEstimateCoverage } from "./budget";
@@ -425,5 +428,179 @@ describe("project repository — sub-projects (parentProjectId)", () => {
         spent: 104.26,
       });
     }
+  });
+});
+
+describe("project repository — ordinary writes", () => {
+  const ctx = withTestDb();
+  const history = async (id: string) =>
+    (
+      await listAuditLog(ctx.db, {
+        entityKind: "project",
+        entityId: id,
+        action: "update",
+        limit: 10,
+      })
+    ).entries.map(({ changes }) => changes);
+
+  it("reads blocker history recorded as internal ids and as shortcodes alike", async () => {
+    const project = await createRepoEntity(ctx, "project", {
+      name: "Synthetic blocked",
+    });
+    const first = await createRepoEntity(ctx, "project", {
+      name: "Synthetic blocker one",
+    });
+    const second = await createRepoEntity(ctx, "project", {
+      name: "Synthetic blocker two",
+    });
+    // The writer this replaced recorded internal ids.
+    await logAuditEntry(ctx.db, ctx.actor, {
+      entityKind: "project",
+      entityId: project.entityId,
+      action: "update",
+      changes: {
+        blockedByIds: { from: [second.entityId], to: [first.entityId] },
+      },
+    });
+    const block = (blockedByIds: (typeof first.output.id)[]) =>
+      updateProject(ctx.db, project.output.id, { blockedByIds }, ctx.actor);
+    await block([first.output.id]);
+    // The same set again is not a change.
+    await block([first.output.id]);
+
+    expect(await history(project.output.id)).toEqual([
+      { blockedByIds: { from: [], to: [first.output.id] } },
+      { blockedByIds: { from: [second.output.id], to: [first.output.id] } },
+    ]);
+  });
+
+  it("keeps both of two blocker edits made at once in history", async () => {
+    const { output: project } = await createRepoEntity(ctx, "project", {
+      name: "Synthetic contested",
+    });
+    const { output: first } = await createRepoEntity(ctx, "project", {
+      name: "Synthetic contested blocker one",
+    });
+    const { output: second } = await createRepoEntity(ctx, "project", {
+      name: "Synthetic contested blocker two",
+    });
+    const block = (
+      db: Parameters<typeof updateProject>[0],
+      id: typeof first.id,
+    ) => updateProject(db, project.id, { blockedByIds: [id] }, ctx.actor);
+    await raceUniqueInsert(ctx, {
+      winner: ({ releaseSignal, markWinnerReady }) =>
+        withTransaction(ctx.db, async (tx) => {
+          await block(tx, first.id);
+          markWinnerReady();
+          await releaseSignal;
+        }),
+      loser: () => block(ctx.db, second.id),
+    });
+
+    expect(await history(project.id)).toEqual([
+      { blockedByIds: { from: [first.id], to: [second.id] } },
+      { blockedByIds: { from: [], to: [first.id] } },
+    ]);
+  });
+
+  it("records dates and the Drive folder in history, and an emoji only as a decision", async () => {
+    const { output, entityId } = await createRepoEntity(ctx, "project", {
+      name: "Synthetic edits",
+    });
+    const url = "https://drive.google.com/drive/folders/synthetic-folder";
+    const { output: saved } = await updateProject(
+      ctx.db,
+      output.id,
+      {
+        dates: { start: "2026-03-01", end: null },
+        googleDriveFolderUrl: url,
+        emoji: "🪚",
+      },
+      ctx.actor,
+    );
+    expect(saved).toMatchObject({ googleDriveFolderUrl: url, emoji: "🪚" });
+    expect(await history(output.id)).toEqual([
+      {
+        dates: { from: null, to: { start: "2026-03-01", end: null } },
+        googleDriveFolderUrl: { from: null, to: url },
+      },
+    ]);
+    expect(
+      await getDb(ctx.db)
+        .select({ value: decision.value })
+        .from(decision)
+        .where(
+          and(
+            like(decision.subject, `%${entityId}`),
+            eq(decision.slot, "emoji"),
+          ),
+        ),
+    ).toEqual([{ value: "🪚" }]);
+  });
+
+  it("keeps inherited settings when a project leaves its parent", async () => {
+    const member = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic member",
+      kind: "member",
+    });
+    const guest = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic guest",
+      kind: "guest",
+    });
+    const parent = await createRepoEntity(ctx, "project", {
+      name: "Synthetic house",
+      assigneeId: member.output.id,
+      locations: ["Synthetic site"],
+      defaultTrade: "electrical",
+    });
+    const child = await createRepoEntity(ctx, "project", {
+      name: "Synthetic room",
+      parentProjectId: parent.output.id,
+    });
+    const inherited = {
+      assigneeId: member.output.id,
+      locations: ["Synthetic site"],
+      defaultTrade: "electrical",
+    };
+    expect(child.output).toMatchObject({
+      ...inherited,
+      fieldResolutions: {
+        assigneeId: { mode: "inherit" },
+        locations: { mode: "inherit" },
+        defaultTrade: { mode: "inherit" },
+      },
+    });
+    const { output: detached } = await updateProject(
+      ctx.db,
+      child.output.id,
+      { parentProjectId: null },
+      ctx.actor,
+    );
+    expect(detached).toMatchObject({
+      ...inherited,
+      parentProjectId: null,
+      fieldResolutions: {
+        assigneeId: { mode: "explicit" },
+        locations: { mode: "explicit" },
+        defaultTrade: { mode: "explicit" },
+      },
+    });
+
+    const { output: reset } = await updateProject(
+      ctx.db,
+      child.output.id,
+      { assigneeMode: "inherit", locationsMode: "inherit" },
+      ctx.actor,
+    );
+    expect(reset).toMatchObject({ assigneeId: null, locations: [] });
+    await expect(
+      updateProject(
+        ctx.db,
+        child.output.id,
+        { assigneeId: guest.output.id },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
   });
 });

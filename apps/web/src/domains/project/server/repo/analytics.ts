@@ -27,7 +27,6 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
  */
 import { task } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { dependencyIdsFor } from "~/server/generic/entity-links/repo/dependency-edges";
 
 import {
   EMPTY_PROJECT_CONTENT_DATES,
@@ -325,16 +324,4 @@ export async function projectContentDatesExcluding(
       ),
     ]),
   );
-}
-
-/**
- * Blocked-by / blocking id arrays for a set of projects. `projectDependency`
- * rows are directed edges (projectId is blocked by blockedByProjectId);
- * "blocking" is the reverse read of the same table — which projects does THIS
- * project block. Thin wrapper over the generic `dependencyIdsFor` (mirrored by
- * task-relations.ts's `taskDependencyIds`) — kept as a named export since it's
- * consumed by name elsewhere (crud.ts's reader).
- */
-export function projectDependencyIds(db: Database, projectIds: ProjectId[]) {
-  return dependencyIdsFor(db, "project", projectIds);
 }

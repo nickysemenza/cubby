@@ -22,15 +22,12 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { entityAttachment, image, project } from "~/server/db/schema";
 import { storedDerivedSql } from "~/server/generic/derived/repo/read";
+import { dependencyReads } from "~/server/generic/list/repo/declared-reads";
 import { listPrepare } from "~/server/generic/list/repo/field-compiler";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import {
-  projectContentDates,
-  projectContentDatesExcluding,
-  projectDependencyIds,
-} from "./analytics";
+import { projectContentDates, projectContentDatesExcluding } from "./analytics";
 import {
   computeAttentionItems,
   projectAttentionFilterTypes,
@@ -142,12 +139,6 @@ export const projectScaffold = listScaffold("project", project, {
           ]),
         );
       });
-      const dependencies = bind.batch(({ db, rows }) =>
-        projectDependencyIds(
-          projectReadDatabase(db),
-          rows.map((row) => row.id),
-        ),
-      );
       return [
         settings.fields(
           rawProjectListItemOut.pick({ locations: true }),
@@ -199,34 +190,7 @@ export const projectScaffold = listScaffold("project", project, {
             ),
           }),
         ),
-        bind
-          .batch(async (page) => ({
-            dependencies: await dependencies.load(page),
-            tree: await hierarchy.load(page),
-          }))
-          .fields(
-            rawProjectListItemOut.pick({
-              blockedByIds: true,
-              blockingIds: true,
-            }),
-            (row, loaded) => ({
-              blockedByIds: (
-                loaded.dependencies.blockedBy.get(row.id) ?? []
-              ).map((id) =>
-                parseShortcodeFor(
-                  "project",
-                  loaded.tree.shortcodeById.get(id) ?? "",
-                ),
-              ),
-              blockingIds: (loaded.dependencies.blocking.get(row.id) ?? []).map(
-                (id) =>
-                  parseShortcodeFor(
-                    "project",
-                    loaded.tree.shortcodeById.get(id) ?? "",
-                  ),
-              ),
-            }),
-          ),
+        dependencyReads(bind, "project", rawProjectListItemOut),
       ];
     },
   },
