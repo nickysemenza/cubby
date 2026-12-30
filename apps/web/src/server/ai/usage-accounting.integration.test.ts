@@ -4,6 +4,7 @@ import {
   DEFAULT_EMBEDDING_MODEL,
   QUALITY_MODEL,
   RETIRED_EMBEDDING_MODEL,
+  TYPESAFE_DECISION_MODEL,
   VISION_DECISION_MODEL,
 } from "@cubby/schemas/values/ai/models";
 /**
@@ -109,8 +110,11 @@ function stubInferenceFetch(inference: typeof fetch) {
               [RETIRED_EMBEDDING_MODEL]: { cost: { input: 0.02, output: 0 } },
             },
           },
-          "cloudflare-ai-gateway": {
+          google: {
             models: { [DECISION_MODEL]: { cost: decisionCost } },
+          },
+          "cloudflare-ai-gateway": {
+            models: { [TYPESAFE_DECISION_MODEL]: { cost: decisionCost } },
           },
           "cloudflare-workers-ai": {
             models: {
@@ -143,7 +147,7 @@ describe("AiUsage accounting", () => {
 
   it.each([
     {
-      model: DECISION_MODEL,
+      model: TYPESAFE_DECISION_MODEL,
       provider: "typesafe",
       billingReason: "standard",
     },
@@ -243,7 +247,7 @@ describe("AiUsage accounting", () => {
     const { runDecisionChoice } = await import("./decision-model");
     const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
     await runDecisionChoice({
-      decisionModel: DECISION_MODEL,
+      decisionModel: TYPESAFE_DECISION_MODEL,
       feature: { ...FIELD_SUGGESTION_FEATURE, cache: false },
       subject: "synthetic decision",
       rules: "Choose one.",
@@ -506,7 +510,7 @@ describe("AiUsage accounting", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       feature: "field-suggestion",
-      provider: "typesafe",
+      provider: providerFor(DECISION_MODEL),
       model: DECISION_MODEL,
       inputTokens: 0,
       outputTokens: 0,
@@ -685,17 +689,17 @@ describe("AiUsage accounting", () => {
 
   it.each([
     {
-      label: "missing provider key",
+      label: "Google prepayment credits depleted",
       reason:
-        "HTTP 400: Provider 'openai' has no BYOK credential named 'default'",
+        'HTTP 402: {"error":{"message":"Your prepayment credits are depleted."}}',
     },
     {
-      label: "gateway balance refusal",
+      label: "OpenAI credit balance exhausted",
       reason:
-        'OpenAI API error (403): {"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}',
+        'OpenAI API error (429): {"error":{"code":"credit_balance_exhausted","message":"You have no credits remaining."}}',
     },
   ])(
-    "pauses the Run when the paid rung cannot be funded: $label",
+    "pauses the Run when the included funding ladder is exhausted: $label",
     async ({ reason }) => {
       const runId = await ensureRun(ctx.db, ctx.actor, {
         purpose: "mail_reclassify",
