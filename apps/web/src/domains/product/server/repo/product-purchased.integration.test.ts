@@ -8,6 +8,7 @@ import {
   type ShortcodeInsertValues,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
 
+import { attachProductComponents } from "./product-components";
 import { loadProductPurchased } from "./product-purchased";
 
 describe("paid product acquisitions", () => {
@@ -119,5 +120,77 @@ describe("paid product acquisitions", () => {
     expect(new Set(vendorSummary?.lines.map((row) => row.expenseId))).toEqual(
       new Set([...repeated, unknown].map((row) => row.shortcode)),
     );
+  });
+
+  it("adds a kit's orders to its parts without changing the parts' own totals", async () => {
+    const seed = insertFieldsFixture;
+    const vendor = await seed(ctx.db, "vendor", { name: "Synthetic seller" });
+    const [kit, bundle, part, unboughtKit, loosePart] = await Promise.all(
+      ["Kit", "Bundle", "Part", "Unbought kit", "Loose part"].map((name) =>
+        seed(ctx.db, "product", { name: `Synthetic ${name}` }),
+      ),
+    );
+    if (!kit || !bundle || !part || !unboughtKit || !loosePart)
+      throw new Error("Missing synthetic product");
+    const attach = (
+      parent: typeof kit,
+      component: typeof kit,
+      quantity: number,
+    ) =>
+      attachProductComponents(
+        ctx.db,
+        parent.id,
+        [{ productId: component.id, quantity }],
+        ctx.actor,
+      );
+    await attach(kit, part, 2);
+    await attach(bundle, kit, 3);
+    await attach(unboughtKit, loosePart, 1);
+    const buy = async (productId: typeof kit.id, quantity: number | null) => {
+      const order = await seed(ctx.db, "purchase", { vendorId: vendor.id });
+      await insertManyWithShortcode(ctx.db, "expense", [
+        {
+          name: "Synthetic acquisition",
+          date: "2026-03-14",
+          cost: 250n,
+          projectId: null,
+          productId,
+          purchaseId: order.id,
+          productQuantity: quantity,
+          lineKind: "principal",
+          costType: "materials",
+          trade: "other",
+          future: false,
+        },
+      ]);
+    };
+    await buy(part.id, 5);
+    await buy(kit.id, 1);
+    await buy(kit.id, null);
+    await buy(bundle.id, 1);
+
+    const purchased = await loadProductPurchased(ctx.db, [
+      part.id,
+      kit.id,
+      loosePart.id,
+    ]);
+    expect(purchased.get(part.id)).toMatchObject({
+      knownUnitCount: 5,
+      orderCount: 1,
+      viaKits: [
+        { kit: { id: bundle.shortcode }, knownUnitCount: 6, orderCount: 1 },
+        {
+          kit: { id: kit.shortcode },
+          knownUnitCount: 2,
+          orderCount: 2,
+          unknownQuantityCount: 1,
+        },
+      ],
+    });
+    expect(purchased.get(kit.id)).toMatchObject({
+      knownUnitCount: 1,
+      viaKits: [{ kit: { id: bundle.shortcode }, knownUnitCount: 3 }],
+    });
+    expect(purchased.has(loosePart.id)).toBe(false);
   });
 });
