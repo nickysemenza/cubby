@@ -1,17 +1,16 @@
 /** Pure planning for catalog tables: sticky layout merge, batching, group cohesion. */
-import type {
-  CatalogCells,
-  CatalogTableColumn,
+import {
+  CATALOG_LAYOUT_MAX_SPEC_COLUMNS,
+  CATALOG_LAYOUT_MAX_TABLES,
+  type CatalogCells,
+  type CatalogTableColumn,
 } from "@cubby/schemas/catalog-table";
 import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
-
-import { MAX_TABLES } from "~/server/ai/policy/prompts/catalog-tables";
 
 import { verifiedColumns, type FactColumns } from "./product-group-facts";
 
 const MAX_SAMPLE = 200;
 const MAX_BATCH = 24;
-const MAX_COLS = 6;
 const FORBIDDEN = new Set([
   "product",
   "product_name",
@@ -56,7 +55,7 @@ function sanitizeColumns(
   const seenLabels = new Set(existing.map((c) => cleanKey(c.label)));
   const out: CatalogTableColumn[] = [];
   for (const col of cols) {
-    if (seenKeys.size >= MAX_COLS) break;
+    if (seenKeys.size >= CATALOG_LAYOUT_MAX_SPEC_COLUMNS) break;
     const label = col.label.trim().slice(0, 40);
     const labelKey = cleanKey(label);
     const key =
@@ -107,7 +106,7 @@ export function mergeCatalogLayout(
   });
   const have = new Set(existing.map((t) => t.title.trim().toLowerCase()));
   for (const [norm, t] of byTitle) {
-    if (out.length >= MAX_TABLES) break;
+    if (out.length >= CATALOG_LAYOUT_MAX_TABLES) break;
     if (!have.has(norm))
       out.push({
         id: crypto.randomUUID(),

@@ -241,6 +241,8 @@ export const optionPhase = (option: {
 }): EntityPhase => option.phase ?? (option.closed ? "finished" : "active");
 /** At most this many `detail.lines` sit under a record's title. */
 const MAX_DETAIL_LINES = 3;
+/** Ranked lexical candidates returned for an unresolved Product name. */
+export const PRODUCT_RESOLVE_CANDIDATE_LIMIT = 3;
 const pivotShares = ["count", "row", "column", "total"] as const;
 const exceptionPolicies = ["inherit", "forbidden"] as const;
 const timelineModes = ["default", "custom"] as const;

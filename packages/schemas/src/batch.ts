@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+/** Default maximum items per batched MCP action when `maxItems` is omitted. */
+export const MCP_DEFAULT_BATCH_MAX_ITEMS = 50;
+
 /** Item counts on streamed batch operations; per-item payloads extend this. */
 export const batchProgressEvent = z.object({
   type: z.literal("progress"),

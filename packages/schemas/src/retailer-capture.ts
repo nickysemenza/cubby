@@ -258,9 +258,15 @@ const retailerPreviewOrderInput = z.strictObject({
   lines: z.array(retailerPreviewLineInput).max(100).optional(),
 });
 
+/** Maximum retailer orders accepted in one bulk preview read. */
+export const RETAILER_PREVIEW_MAX_ORDERS = 100;
+
 /** Set-based bulk preview across multiple retailer orders in one read. */
 export const retailerPreviewInput = z.strictObject({
-  orders: z.array(retailerPreviewOrderInput).min(1).max(100),
+  orders: z
+    .array(retailerPreviewOrderInput)
+    .min(1)
+    .max(RETAILER_PREVIEW_MAX_ORDERS),
   dateWindowDays: z.number().int().min(0).max(30).default(7),
 });
 export type RetailerPreviewInput = z.infer<typeof retailerPreviewInput>;

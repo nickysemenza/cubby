@@ -1,8 +1,13 @@
 import {
+  CASH_FLOW_BASELINE_MONTHS,
+  CASH_FLOW_HORIZON_MONTHS,
+  CASH_FLOW_IRREGULAR_BELOW_ACTIVE_MONTHS,
   cashFlowProjectionInput,
   cashFlowProjectionOut,
 } from "@cubby/schemas/cash-flow";
 import {
+  AMOUNT_REVISION_TIP_CEILING_PERCENT,
+  FINANCIAL_BOOKING_BATCH_LIMIT,
   duplicateFoldUndoInput,
   duplicateFoldUndoResult,
   expenseSplitUndoInput,
@@ -87,8 +92,7 @@ export const cashFlowContract = defineContract(
   {
     /** Forward monthly projection over Expenses and project estimates (MCP `finance_read`). */
     projection: query({
-      description:
-        "Forward monthly cash flow over horizonMonths (6, 12, 24), computed on read and never stored. Baseline: per root Spending Category, the mean (trailing total ÷ 12) of the 12 complete household months of landed spend with no project or on the standing Household project, carried flat; categories with spend in fewer than 3 of the 12 months are Irregular, grouped as one row or separate. Envelopes: remaining = max(0, estimate − subtree net spend, which already includes committed rows and nets credits) for in_progress projects (not_started with includeNotStarted, planning only with an estimate). A counted parent's estimate includes its sub-projects unless one is marked extra, which gets its own envelope; a parent that is not counted hides nothing beneath it. Each project's spend draws down one envelope. Envelopes are spread evenly to a future end date; otherwise unscheduled. Upper estimates are reported beside the plan, never added to it. Committed future Expenses land in their month, overdue ones in the current month, never also in an envelope. Scenarios are what-if inflows/outflows; inflows exist only as scenarios.",
+      description: `Forward monthly cash flow over horizonMonths (${CASH_FLOW_HORIZON_MONTHS.join(", ")}), computed on read and never stored. Baseline: per root Spending Category, the mean (trailing total ÷ ${CASH_FLOW_BASELINE_MONTHS}) of the ${CASH_FLOW_BASELINE_MONTHS} complete household months of landed spend with no project or on the standing Household project, carried flat; categories with spend in fewer than ${CASH_FLOW_IRREGULAR_BELOW_ACTIVE_MONTHS} of the ${CASH_FLOW_BASELINE_MONTHS} months are Irregular, grouped as one row or separate. Envelopes: remaining = max(0, estimate − subtree net spend, which already includes committed rows and nets credits) for in_progress projects (not_started with includeNotStarted, planning only with an estimate). A counted parent's estimate includes its sub-projects unless one is marked extra, which gets its own envelope; a parent that is not counted hides nothing beneath it. Each project's spend draws down one envelope. Envelopes are spread evenly to a future end date; otherwise unscheduled. Upper estimates are reported beside the plan, never added to it. Committed future Expenses land in their month, overdue ones in the current month, never also in an envelope. Scenarios are what-if inflows/outflows; inflows exist only as scenarios.`,
       input: cashFlowProjectionInput,
       output: cashFlowProjectionOut,
       // Scenarios are an array of objects; keep them out of a bounded URL.
@@ -177,22 +181,19 @@ export const financialTransactionContract = defineContract(
       invalidates: ["financialTransaction", "purchase", "expense"],
     }),
     previewBookTransactions: query({
-      description:
-        "Preview up to 25 bookings in one read without writing. Each item is ready with its preview or refused with its reason; a transaction named twice or two bookings into one existing Purchase are refused. Pass the ready previews unchanged to book_transactions.",
+      description: `Preview up to ${FINANCIAL_BOOKING_BATCH_LIMIT} bookings in one read without writing. Each item is ready with its preview or refused with its reason; a transaction named twice or two bookings into one existing Purchase are refused. Pass the ready previews unchanged to book_transactions.`,
       input: financialBookingBatchPreviewInput,
       output: financialBookingBatchPreview,
     }),
     bookTransactions: mutation({
-      description:
-        "Book up to 25 reviewed previews from preview_book_transactions atomically under one money lock with the queued write budget. Every item is re-validated under the lock before any write; one stale, refused or failed item rolls the whole batch back and each item reports booked, replayed, refused, rolled_back or not_attempted with its reason. Resubmitting a committed batch replays. Reports the lock wait and hold in milliseconds. Split larger submissions.",
+      description: `Book up to ${FINANCIAL_BOOKING_BATCH_LIMIT} reviewed previews from preview_book_transactions atomically under one money lock with the queued write budget. Every item is re-validated under the lock before any write; one stale, refused or failed item rolls the whole batch back and each item reports booked, replayed, refused, rolled_back or not_attempted with its reason. Resubmitting a committed batch replays. Reports the lock wait and hold in milliseconds. Split larger submissions.`,
       command: { label: "Book transactions", confirmation: null },
       input: financialBookingBatchInput,
       output: financialBookingBatchResult,
       invalidates: ["financialTransaction", "purchase", "expense"],
     }),
     previewAmountRevision: query({
-      description:
-        "Preview the tip revision of an accepted pending charge whose provider later posted a higher amount. Read-only. Refuses unless one provider occurrence holds exactly one pending row at the charge amount and one later posted row for the same provider transaction and account, the increase is positive and at most 35% of the pending amount in whole cents, the charge settles exactly one Purchase at a restaurant, coffee shop or single-category Vendor (such as a ride service), and either the Purchase's tip lines already total the increase or a ready retained receipt prints exactly that tip and the posted total.",
+      description: `Preview the tip revision of an accepted pending charge whose provider later posted a higher amount. Read-only. Refuses unless one provider occurrence holds exactly one pending row at the charge amount and one later posted row for the same provider transaction and account, the increase is positive and at most ${AMOUNT_REVISION_TIP_CEILING_PERCENT}% of the pending amount in whole cents, the charge settles exactly one Purchase at a restaurant, coffee shop or single-category Vendor (such as a ride service), and either the Purchase's tip lines already total the increase or a ready retained receipt prints exactly that tip and the posted total.`,
       input: financialAmountRevisionInput,
       output: financialAmountRevisionPreview,
       cache: {

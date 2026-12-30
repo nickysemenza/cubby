@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/financial-transaction";
 import { productShortcode, vendorShortcode } from "@cubby/schemas/identifiers";
 import {
+  PRODUCT_CANDIDATES_PER_INGREDIENT,
   ingredientResolvableNamesInput,
   ingredientResolveOrCreateResultOut,
 } from "@cubby/schemas/ingredient";
@@ -674,7 +675,7 @@ const ingredientResolveWithProductsOut = z.array(
         }),
       )
       .describe(
-        "Up to 5 live Products with no ingredient link whose name contains every word of the ingredient, best match first. Advisory: link one with linkProductId.",
+        `Up to ${PRODUCT_CANDIDATES_PER_INGREDIENT} live Products with no ingredient link whose name contains every word of the ingredient, best match first. Advisory: link one with linkProductId.`,
       ),
     linkedProduct: z
       .object({ id: productShortcode })

@@ -2,6 +2,7 @@ import type {
   ConversionResponse,
   MarkdownDocument,
 } from "@cloudflare/workers-types";
+import { PDF_MARKDOWN_MAX_CHARS } from "@cubby/schemas/image";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import { getAi } from "~/server/cf-env";
@@ -9,8 +10,6 @@ import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const log = createLogger("markdown-conversion");
-
-const MAX_MARKDOWN_CHARS = 30_000;
 
 export interface PdfMarkdownResult {
   markdown: string;
@@ -88,12 +87,12 @@ export async function convertPdfToMarkdown(
       // PostgreSQL rejects NUL. Keep unreadable characters between digits.
       const trimmed = result.data.trim().replaceAll("\0", "\uFFFD");
       if (!/[^\s\uFFFD]/u.test(trimmed)) return null;
-      if (trimmed.length <= MAX_MARKDOWN_CHARS)
+      if (trimmed.length <= PDF_MARKDOWN_MAX_CHARS)
         return { markdown: trimmed, tokens: result.tokens };
       if (purpose === "extraction") return null;
 
       const suffix = "\n… [Preview truncated]";
-      const end = MAX_MARKDOWN_CHARS - suffix.length;
+      const end = PDF_MARKDOWN_MAX_CHARS - suffix.length;
       const excerpt = trimmed
         .slice(0, end)
         .replace(/[\uD800-\uDBFF]$/u, "")

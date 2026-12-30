@@ -1,13 +1,20 @@
+import { MCP_DEFAULT_BATCH_MAX_ITEMS } from "@cubby/schemas/batch";
 import {
   productMcpOut as productTopLevelMcpEntityOut,
   productMcpDetailOut as productWithFoodMcpEntityOut,
 } from "@cubby/schemas/entities/product";
 import { entitySchema } from "@cubby/schemas/entity";
 import { entityConnectionsInput } from "@cubby/schemas/entity-connections";
-import { entityGraphInputSchema } from "@cubby/schemas/entity-graph";
+import { PRODUCT_RESOLVE_CANDIDATE_LIMIT } from "@cubby/schemas/entity-definitions/definition-constants";
+import {
+  ENTITY_GRAPH_MAX_ROOTS,
+  entityGraphInputSchema,
+} from "@cubby/schemas/entity-graph";
+import { ENTITY_BULK_MUTATION_MAX_IDS } from "@cubby/schemas/entity-mutation";
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
 import { fieldExplanationInput } from "@cubby/schemas/field-explanation";
 import { anyShortcodeSchema } from "@cubby/schemas/identifiers";
+import { PRODUCT_CANDIDATES_PER_INGREDIENT } from "@cubby/schemas/ingredient";
 import { mailCoverageInput } from "@cubby/schemas/mail-coverage";
 import {
   mcpUsdaFoodListItemOut,
@@ -16,6 +23,7 @@ import {
   usdaFoodMcpOut,
 } from "@cubby/schemas/mcp";
 import { traceInput } from "@cubby/schemas/observability";
+import { MAX_LIST_FILTER_IDS } from "@cubby/schemas/pagination";
 import {
   photoGroupProposal,
   photoGroupProposalList,
@@ -29,6 +37,8 @@ import {
   plotExpenseRowsInputSchema,
 } from "@cubby/schemas/plot";
 import {
+  PRODUCT_RESOLVE_MAX_LINES,
+  PRODUCT_VERIFY_IMAGES_MAX_ITEMS,
   productLookupUpcOut,
   productFindOrCreateByUPCOut,
 } from "@cubby/schemas/product";
@@ -55,7 +65,11 @@ import {
   slimUsdaFood,
   slimUsdaFoodListItem,
 } from "~/contracts/mcp-projections";
-import { ENTITY_PREVIEW_RESOURCE, mcpContract } from "~/contracts/mcp.contract";
+import {
+  ENTITY_PREVIEW_MAX_CARDS,
+  ENTITY_PREVIEW_RESOURCE,
+  mcpContract,
+} from "~/contracts/mcp.contract";
 import { healthContract } from "~/domains/health/health.contract";
 import { householdContributionContract } from "~/domains/household-contribution/household-contribution.contract";
 import { imageUploadContract } from "~/domains/image/image-upload.contract";
@@ -134,7 +148,7 @@ const mcpExplainEntityRef = z
 const mcpEntityGraphInput = entityGraphInputSchema
   .omit({ roots: true })
   .extend({
-    roots: z.array(mcpShortcodeEntityRef).min(1).max(25),
+    roots: z.array(mcpShortcodeEntityRef).min(1).max(ENTITY_GRAPH_MAX_ROOTS),
   });
 
 const mcpEntityConnectionsInput = entityConnectionsInput
@@ -223,8 +237,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
       "Explicit negative knowledge on one completeness check of a Product, Vendor, Purchase, FinancialTransaction, or Expense; each call returns the recomputed dataQuality.",
   },
   entity: {
-    description:
-      "Write household entities: create, update, delete, merge, bulk-update, link/unlink an attachable relation, run up to 50 creates/updates at once, resolve-or-create ingredient and plant names, receive, add, discard and move household inventory (these change recorded stock; ordinary household use does not), and repoint a Product's project-use history. Reads are entity_read. A field's own description in the schema (e.g. product.tags) states its contract — follow it rather than a pattern seen on other records.",
+    description: `Write household entities: create, update, delete, merge, bulk-update, link/unlink an attachable relation, run up to ${MCP_DEFAULT_BATCH_MAX_ITEMS} creates/updates at once, resolve-or-create ingredient and plant names, receive, add, discard and move household inventory (these change recorded stock; ordinary household use does not), and repoint a Product's project-use history. Reads are entity_read. A field's own description in the schema (e.g. product.tags) states its contract — follow it rather than a pattern seen on other records.`,
   },
   entity_graph_read: {
     description:
@@ -665,7 +678,7 @@ export const MCP_ACTION_OVERRIDES = {
     project: (output) => productWithFoodMcpEntityOut.parse(output),
     output: productWithFoodMcpEntityOut,
     batch: {
-      maxItems: 20,
+      maxItems: PRODUCT_VERIFY_IMAGES_MAX_ITEMS,
       resultDetail: "full",
       reference: (item) => item.id,
       uniqueIds: true,
@@ -748,8 +761,7 @@ export const MCP_TOOLS = {
       show: mcpAction({
         op: kernelAction("renderCards", "query"),
         uiResourceUri: ENTITY_PREVIEW_RESOURCE,
-        description:
-          "Render 1–20 existing records in caller order from shortcodes as compact inline cards. Mixed entity kinds are supported. Returns names, domain accents, canonical display images, declared preview facts, linked shortcodes, and Cubby links; unavailable records remain visible individually. Read-only snapshot; no edits or automatic refresh. The host displays the returned Cubby cards when supported; do not recreate them, substitute illustrative images, or claim rendering failed unless the host reports an error.",
+        description: `Render 1–${ENTITY_PREVIEW_MAX_CARDS} existing records in caller order from shortcodes as compact inline cards. Mixed entity kinds are supported. Returns names, domain accents, canonical display images, declared preview facts, linked shortcodes, and Cubby links; unavailable records remain visible individually. Read-only snapshot; no edits or automatic refresh. The host displays the returned Cubby cards when supported; do not recreate them, substitute illustrative images, or claim rendering failed unless the host reports an error.`,
       }),
     },
   },
@@ -757,13 +769,11 @@ export const MCP_TOOLS = {
     actions: {
       get: mcpAction({
         op: kernelAction("get", "query"),
-        description:
-          'One record by its shortcode (`{ entity, id, missing?, resultDetail?, fields? }`), or a batch of up to 50 gets (`{ items: [...], resultDetail? }`) where items for the same entity with the same fields and detail run as one set-based read. `missing: "null"` returns null instead of an error. `resultDetail: "full"` returns the complete projection — for a Product the detailed media read; the default summary is identity plus status; "compact" returns identity and status without child collections, labels or long notes. `fields` returns only those keys (dot paths like "financialReconciliation.status"; `id` always) of the full projection.',
+        description: `One record by its shortcode (\`{ entity, id, missing?, resultDetail?, fields? }\`), or a batch of up to ${MCP_DEFAULT_BATCH_MAX_ITEMS} gets (\`{ items: [...], resultDetail? }\`) where items for the same entity with the same fields and detail run as one set-based read. \`missing: "null"\` returns null instead of an error. \`resultDetail: "full"\` returns the complete projection — for a Product the detailed media read; the default summary is identity plus status; "compact" returns identity and status without child collections, labels or long notes. \`fields\` returns only those keys (dot paths like "financialReconciliation.status"; \`id\` always) of the full projection.`,
       }),
       list: mcpAction({
         op: kernelAction("list", "query"),
-        description:
-          'Read one page using the kind\'s typed `filters`, `sort` and `groupBy`. For up to 500 known shortcodes of one kind, pass `filters: { ids: [...] }`. With no `pageSize`, the server tries to fit all matching IDs within page and response limits. While `nextCursor` is non-null, repeat the same list with `cursor` set to that value to get the remaining matches. For Product, Location or Inventory text lookup, use `entity_read.search`. `sort` is a stack, primary first: sort=[{orderBy:"name",direction:"asc"}]. Every scored entity accepts orderBy "dataQuality" (ascending = defects first, then lowest 0–100 score) plus dataStatus/dataGap/dataScoreBand filters, the enrichment worklist. A full page of a large kind can exceed the output limit. Request `resultDetail: "compact"` for scalar list fields and declared data-quality status and score, or use `fields` to return specific keys (`id` always included, dot paths supported). Whole-filtered-set totals (`meta.sums`, `meta.totalLabels`) are omitted by default; pass `includeTotals: true` only when you need aggregate totals across the full filtered set (e.g. on page 1, not while paging or looking up records).',
+        description: `Read one page using the kind's typed \`filters\`, \`sort\` and \`groupBy\`. For up to ${MAX_LIST_FILTER_IDS} known shortcodes of one kind, pass \`filters: { ids: [...] }\`. With no \`pageSize\`, the server tries to fit all matching IDs within page and response limits. While \`nextCursor\` is non-null, repeat the same list with \`cursor\` set to that value to get the remaining matches. For Product, Location or Inventory text lookup, use \`entity_read.search\`. \`sort\` is a stack, primary first: sort=[{orderBy:"name",direction:"asc"}]. Every scored entity accepts orderBy "dataQuality" (ascending = defects first, then lowest 0–100 score) plus dataStatus/dataGap/dataScoreBand filters, the enrichment worklist. A full page of a large kind can exceed the output limit. Request \`resultDetail: "compact"\` for scalar list fields and declared data-quality status and score, or use \`fields\` to return specific keys (\`id\` always included, dot paths supported). Whole-filtered-set totals (\`meta.sums\`, \`meta.totalLabels\`) are omitted by default; pass \`includeTotals: true\` only when you need aggregate totals across the full filtered set (e.g. on page 1, not while paging or looking up records).`,
       }),
       search: mcpAction({
         op: kernelAction("search", "query"),
@@ -775,13 +785,11 @@ export const MCP_TOOLS = {
         op: kernelAction("preview", "query"),
         // A create preview asks the decision model for manifest-declared field suggestions.
         modelBacked: true,
-        description:
-          'Preview without writing. `{entity, data, context?}` previews one create: contextual seeds merge first, explicit data wins, and manifest-declared decision suggestions come back with confidence and provenance. `{items: [...]}` previews up to 50 creates independently. `{operation: {action: "attach"|"detach", entity, relation, id, items}}` dry-runs a link change, returning `blockers`, `changes` and `sideEffects` with per-target breakdowns and `canProceed`; it is advisory, since the mutation re-validates in its own transaction. `{operation: {action: "merge", entity: "vendor", data: {keepId, mergeIds}}}` previews a Vendor merge with shared order choices, possible booking folds, allocations, and spend. For each shared order, pass the previewed survivor and absorbed Purchase codes with choice same or distinct in orderChoices on the merge.',
+        description: `Preview without writing. \`{entity, data, context?}\` previews one create: contextual seeds merge first, explicit data wins, and manifest-declared decision suggestions come back with confidence and provenance. \`{items: [...]}\` previews up to ${MCP_DEFAULT_BATCH_MAX_ITEMS} creates independently. \`{operation: {action: "attach"|"detach", entity, relation, id, items}}\` dry-runs a link change, returning \`blockers\`, \`changes\` and \`sideEffects\` with per-target breakdowns and \`canProceed\`; it is advisory, since the mutation re-validates in its own transaction. \`{operation: {action: "merge", entity: "vendor", data: {keepId, mergeIds}}}\` previews a Vendor merge with shared order choices, possible booking folds, allocations, and spend. For each shared order, pass the previewed survivor and absorbed Purchase codes with choice same or distinct in orderChoices on the merge.`,
       }),
       resolve: mcpAction({
         op: kernelAction("resolve", "query"),
-        description:
-          '`{entity: "product", names?, lines?}`: which receipt lines already exist as Products, WITHOUT creating anything. `names` are bare strings; `lines` are `{name, externalIds?: [{source, id}]}` (up to 200 together) for lines that carry identifiers, e.g. one grocery ASIN under `amazon`, `amazon-fresh` and `whole-foods`: a pair hits only under the source that holds it. The reply is `{results: [...]}`. Each line gets `exactIdHits` (live Products holding any of its source/id pairs, the strongest evidence), `ingredientHits` (Ingredients whose name or alias equals the name, case-insensitively), and `candidates`: `exact: true` with the case-insensitive Product name/alias matches, or `exact: false` with up to 3 ranked candidates to read by hand (lexical search: the name contains the request, the request contains the name, any shared word, or a near spelling). `names` are deduplicated case-insensitively; `lines` each answer once, in order, after the names. The dedup pass before an import creates Products (a receipt\'s lines in one call); the create stays a deliberate entity.create or entity.commands call. Unlike entity.resolve this never mints a row, because a Product is identity plus cost basis, not just a name. `{entity: "vendor", names}` reads each merchant name\'s Vendor by exact name or alias, ignoring case: `status` is `matched` with its `id`, `ambiguous` with every sharing Vendor in `candidates`, or `missing`. It never creates a Vendor; a miss is not permission to create one.',
+        description: `\`{entity: "product", names?, lines?}\`: which receipt lines already exist as Products, WITHOUT creating anything. \`names\` are bare strings; \`lines\` are \`{name, externalIds?: [{source, id}]}\` (up to ${PRODUCT_RESOLVE_MAX_LINES} together) for lines that carry identifiers, e.g. one grocery ASIN under \`amazon\`, \`amazon-fresh\` and \`whole-foods\`: a pair hits only under the source that holds it. The reply is \`{results: [...]}\`. Each line gets \`exactIdHits\` (live Products holding any of its source/id pairs, the strongest evidence), \`ingredientHits\` (Ingredients whose name or alias equals the name, case-insensitively), and \`candidates\`: \`exact: true\` with the case-insensitive Product name/alias matches, or \`exact: false\` with up to ${PRODUCT_RESOLVE_CANDIDATE_LIMIT} ranked candidates to read by hand (lexical search: the name contains the request, the request contains the name, any shared word, or a near spelling). \`names\` are deduplicated case-insensitively; \`lines\` each answer once, in order, after the names. The dedup pass before an import creates Products (a receipt's lines in one call); the create stays a deliberate entity.create or entity.commands call. Unlike entity.resolve this never mints a row, because a Product is identity plus cost basis, not just a name. \`{entity: "vendor", names}\` reads each merchant name's Vendor by exact name or alias, ignoring case: \`status\` is \`matched\` with its \`id\`, \`ambiguous\` with every sharing Vendor in \`candidates\`, or \`missing\`. It never creates a Vendor; a miss is not permission to create one.`,
       }),
     },
   },
@@ -800,8 +808,7 @@ export const MCP_TOOLS = {
       delete: mcpAction({
         op: kernelAction("delete", "mutation"),
         destructive: true,
-        description:
-          'Soft-delete up to 500 records of one kind by `ids`, applying each incoming edge\'s declared disposition (block, detach, repoint). Read entity_graph_read.connections with operation "delete" first when unsure.',
+        description: `Soft-delete up to ${ENTITY_BULK_MUTATION_MAX_IDS} records of one kind by \`ids\`, applying each incoming edge's declared disposition (block, detach, repoint). Read entity_graph_read.connections with operation "delete" first when unsure.`,
       }),
       merge: mcpAction({
         op: kernelAction("merge", "mutation"),
@@ -811,8 +818,7 @@ export const MCP_TOOLS = {
       }),
       bulkUpdate: mcpAction({
         op: kernelAction("bulkUpdate", "mutation"),
-        description:
-          "Set the same fields on up to 500 records of one kind (`ids` + `data`); only the fields the kind declares bulk-editable are accepted.",
+        description: `Set the same fields on up to ${ENTITY_BULK_MUTATION_MAX_IDS} records of one kind (\`ids\` + \`data\`); only the fields the kind declares bulk-editable are accepted.`,
       }),
       link: mcpAction({
         op: kernelAction("link", "mutation"),
@@ -826,13 +832,11 @@ export const MCP_TOOLS = {
       }),
       commands: mcpAction({
         op: kernelAction("commands", "mutation"),
-        description:
-          "Run up to 50 create/update commands (`commands: [{action, entity, ...}]`) in request order, each with the same validation, side effects and result shape as a single create or update. Items succeed or fail independently — a failed item does not stop or roll back the others — so read every result. Use this for a receipt's lines or a batch of products.",
+        description: `Run up to ${MCP_DEFAULT_BATCH_MAX_ITEMS} create/update commands (\`commands: [{action, entity, ...}]\`) in request order, each with the same validation, side effects and result shape as a single create or update. Items succeed or fail independently — a failed item does not stop or roll back the others — so read every result. Use this for a receipt's lines or a batch of products.`,
       }),
       resolve: mcpAction({
         op: kernelAction("resolveOrCreate", "mutation"),
-        description:
-          'Resolve names to ids in one call, creating what is missing. `{entity: "ingredient", names, linkProductId?}` matches case-insensitively, aliases included; each result carries `candidateProducts` (up to 5 live Products with no ingredient link whose name contains every word of the ingredient, best first) and `linkProductId` (exactly one name) links one of them to the ingredient through the normal Product update. `{entity: "plant", plants: [{name, gardenGuideKey?, ingredientName?}]}` matches a live Plant by name within the crop key when given, returning `created` per row; `ingredientName` only fills a created Plant\'s informational ingredient link. Resolve cultivars before creating Plantings — a Planting names its Plant, never free-text variety.',
+        description: `Resolve names to ids in one call, creating what is missing. \`{entity: "ingredient", names, linkProductId?}\` matches case-insensitively, aliases included; each result carries \`candidateProducts\` (up to ${PRODUCT_CANDIDATES_PER_INGREDIENT} live Products with no ingredient link whose name contains every word of the ingredient, best first) and \`linkProductId\` (exactly one name) links one of them to the ingredient through the normal Product update. \`{entity: "plant", plants: [{name, gardenGuideKey?, ingredientName?}]}\` matches a live Plant by name within the crop key when given, returning \`created\` per row; \`ingredientName\` only fills a created Plant's informational ingredient link. Resolve cultivars before creating Plantings — a Planting names its Plant, never free-text variety.`,
       }),
     },
   },

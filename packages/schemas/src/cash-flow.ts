@@ -9,11 +9,19 @@ import {
 import { money, moneyNullable, wholeCentAmount } from "./money";
 import { projectStatusSchema } from "./project-fields";
 
+export const CASH_FLOW_HORIZON_MONTHS = [6, 12, 24] as const;
+
 export const cashFlowHorizonSchema = z.union([
-  z.literal(6),
-  z.literal(12),
-  z.literal(24),
+  z.literal(CASH_FLOW_HORIZON_MONTHS[0]),
+  z.literal(CASH_FLOW_HORIZON_MONTHS[1]),
+  z.literal(CASH_FLOW_HORIZON_MONTHS[2]),
 ]);
+
+/** Trailing complete household months averaged for the cash-flow baseline. */
+export const CASH_FLOW_BASELINE_MONTHS = 12;
+
+/** A category with spend in fewer of the baseline months than this is Irregular. */
+export const CASH_FLOW_IRREGULAR_BELOW_ACTIVE_MONTHS = 3;
 
 export const cashFlowIrregularModeSchema = z.enum(["grouped", "separate"]);
 

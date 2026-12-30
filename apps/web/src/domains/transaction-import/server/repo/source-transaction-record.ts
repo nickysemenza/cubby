@@ -4,7 +4,12 @@ import type {
   SourceTransactionRecordDriftCandidate,
   SourceTransactionRecordLegacyFilters,
 } from "@cubby/schemas/source-transaction-record";
-import { sourceTransactionRecordMatchState } from "@cubby/schemas/source-transaction-record";
+import {
+  PENDING_POSTED_DRIFT_DAYS,
+  PENDING_POSTED_DRIFT_DOLLARS,
+  PENDING_POSTED_DRIFT_RATIO,
+  sourceTransactionRecordMatchState,
+} from "@cubby/schemas/source-transaction-record";
 import { sourceTransactionRecordProviderStatus } from "@cubby/schemas/source-transaction-record-fields";
 import { and, eq, gte, inArray, isNull, lte, type SQL, sql } from "drizzle-orm";
 
@@ -223,12 +228,6 @@ const driftRowColumns = sql`"SourceTransactionRecord"."source",
   ${importFingerprint} AS "importFingerprint",
   "SourceTransactionRecord"."createdAt"`;
 
-// A posted twin of a hold lands up to this many days later, at most this far
-// from the held amount (tips, final totals).
-const PENDING_POSTED_DAYS = 7;
-const PENDING_POSTED_RATIO = 0.25;
-const PENDING_POSTED_DOLLARS = 20;
-
 export async function findSourceTransactionRecordDrift(
   db: Database,
   input: FindSourceTransactionRecordDriftInput,
@@ -322,10 +321,10 @@ export async function findSourceTransactionRecordDrift(
         AND a."merchantKey" = b."merchantKey"
         AND a."providerStatus" = ${sourceTransactionRecordProviderStatus.enum.pending}
         AND b."providerStatus" = ${sourceTransactionRecordProviderStatus.enum.posted}
-        AND b."statementDate" BETWEEN a."statementDate" AND a."statementDate" + ${PENDING_POSTED_DAYS}::int
+        AND b."statementDate" BETWEEN a."statementDate" AND a."statementDate" + ${PENDING_POSTED_DRIFT_DAYS}::int
         AND sign(a."providerAmount") = sign(b."providerAmount")
         AND abs(b."providerAmount" - a."providerAmount")
-          <= greatest(abs(a."providerAmount") * ${PENDING_POSTED_RATIO}::numeric, ${PENDING_POSTED_DOLLARS}::numeric)
+          <= greatest(abs(a."providerAmount") * ${PENDING_POSTED_DRIFT_RATIO}::numeric, ${PENDING_POSTED_DRIFT_DOLLARS}::numeric)
         AND NOT (a."statementDate" = b."statementDate" AND a."providerAmount" = b."providerAmount")
       WHERE TRUE ${samePairGate} ${pendingInRange ? sql`AND ${pendingInRange}` : sql``}
     ), groups AS (

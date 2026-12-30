@@ -28,6 +28,7 @@ import {
   productReadFacts,
 } from "../product-read-fields";
 import { defineEntity, defineEntityModel } from "./definition.js";
+import { PRODUCT_RESOLVE_CANDIDATE_LIMIT } from "./definition/primitives.js";
 import { productFilters } from "./00-product/filters.js";
 import { productPresentation } from "./00-product/presentation.js";
 import { plainDate } from "@cubby/schemas/base-entity";
@@ -3479,7 +3480,7 @@ Rules:
       resolve: {
         match: ["name", "aliases"],
         createMissing: false,
-        candidates: 3,
+        candidates: PRODUCT_RESOLVE_CANDIDATE_LIMIT,
       },
     },
     extensions: {

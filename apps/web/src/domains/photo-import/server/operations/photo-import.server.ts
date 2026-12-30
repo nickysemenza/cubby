@@ -1,5 +1,6 @@
 import type { RawPhotoProductOwnPhoto } from "@cubby/schemas/photo-import-raw-read";
 import {
+  PHOTO_RUN_VIEW_EDGE_PX,
   photoCandidateGroupResult,
   photoGroupingBoundary,
   photoRunCandidatesResponse,
@@ -472,7 +473,7 @@ export const photoImportHandlers = implementOperationDomain(
         if (withImageUrls && image.originalUrl) {
           summary.viewUrl = analysisImageUrl(
             image.originalUrl,
-            PHOTO_VIEW_EDGE,
+            PHOTO_RUN_VIEW_EDGE_PX,
           );
           summary.originalUrl = image.originalUrl;
           summary.cutoutUrl = image.cutoutUrl;
@@ -609,8 +610,6 @@ const PHOTO_CONTEXT_PAGE_BYTES = 32_000;
 const PHOTO_BOUNDARY_BYTES = 16_000;
 const DESCRIPTION_CHARS = 800;
 const RECOGNIZED_TEXT_CHARS = 400;
-// Label text stays legible at this edge; the edge cache shares analysis renditions.
-const PHOTO_VIEW_EDGE = 2048;
 
 const clip = (text: string | null, max: number) =>
   text && text.length > max ? `${text.slice(0, max)}…` : text;

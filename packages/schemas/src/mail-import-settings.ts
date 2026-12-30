@@ -147,3 +147,6 @@ export const setMailImportInput = z.strictObject({
   member: ledgerPartyShortcode.optional(),
 });
 export type SetMailImportInput = z.infer<typeof setMailImportInput>;
+
+/** Maximum pending vendor or charge searches one backfill step advances. */
+export const MAIL_BACKFILL_MAX_QUERIES = 5;

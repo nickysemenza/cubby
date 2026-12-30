@@ -753,6 +753,9 @@ const photoRunImage = z
   .meta({ id: "PhotoRunImage" });
 export type PhotoRunImage = z.infer<typeof photoRunImage>;
 
+/** Max pixel edge for `run_read.run_context`'s `viewUrl` JPEG renditions. */
+export const PHOTO_RUN_VIEW_EDGE_PX = 2048;
+
 /**
  * The agent's per-photo summary in `run_read.run_context`. Every field is
  * carried in each later model call, so timings and cutout state are left out
@@ -1171,3 +1174,6 @@ export const photoRunLiveActivityContentState = z.object({
 export type PhotoRunLiveActivityContentState = z.infer<
   typeof photoRunLiveActivityContentState
 >;
+
+/** Group writes one approval request attempts before deferring the rest. */
+export const APPROVAL_GROUPS_PER_REQUEST = 8;

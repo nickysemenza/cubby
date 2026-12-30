@@ -25,6 +25,7 @@ import {
   purchaseShortcode,
 } from "@cubby/schemas/identifiers";
 import {
+  MAIL_ATTACHMENT_MAX_BYTES,
   mailboxDiscoveryProgressSummary,
   mailboxCoverageSummary,
   mailboxQueryListSummary,
@@ -290,6 +291,9 @@ const runRetryStepInput = z.object({
   stepKey: z.string().min(1),
 });
 
+const RUN_TRANSCRIPT_DEFAULT_LIMIT = 5;
+const RUN_TRANSCRIPT_MAX_LIMIT = 20;
+
 export const runContract = defineContract(
   "run",
   {
@@ -343,12 +347,16 @@ export const runContract = defineContract(
       output: sweepEstimateOut,
     }),
     transcript: query({
-      description:
-        "Read one owned Run's committed coordinator messages, tool inputs/results/errors and submission settlements without loading or resuming execution. Both arrays are paged in chronological order; pass nextCursor as cursor until null. Defaults to 5 entries per array, at most 20. Live generation partials, credentials and binary bodies are omitted. Discovery Workflows have no coordinator conversation and return absent; read their persisted evidence with run_status. Absent means no retained conversation; it does not prove the Run never executed. Unfinished conversations may change between pages.",
+      description: `Read one owned Run's committed coordinator messages, tool inputs/results/errors and submission settlements without loading or resuming execution. Both arrays are paged in chronological order; pass nextCursor as cursor until null. Defaults to ${RUN_TRANSCRIPT_DEFAULT_LIMIT} entries per array, at most ${RUN_TRANSCRIPT_MAX_LIMIT}. Live generation partials, credentials and binary bodies are omitted. Discovery Workflows have no coordinator conversation and return absent; read their persisted evidence with run_status. Absent means no retained conversation; it does not prove the Run never executed. Unfinished conversations may change between pages.`,
       input: z.object({
         runId: runShortcode,
         cursor: z.number().int().nonnegative().default(0),
-        limit: z.number().int().min(1).max(20).default(5),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(RUN_TRANSCRIPT_MAX_LIMIT)
+          .default(RUN_TRANSCRIPT_DEFAULT_LIMIT),
       }),
       output: agentConversationSchema.omit({ tracing: true }).extend({
         nextCursor: z.number().int().nonnegative().nullable(),
@@ -438,7 +446,7 @@ export const runContract = defineContract(
       invalidates: ["runOnly"],
     }),
     repairImage: query({
-      description: `Inspect up to ${BROWSER_READ_BATCH_SIZE} distinct staged photos from completed pages of this active private repair in request order (3 MiB combined). Members supply runId. Delegated repairs omit it. Direct calls show pixels. Pi Code Mode returns attachment metadata and checksum only. A visual match cannot prove a variant or authorize a cover.`,
+      description: `Inspect up to ${BROWSER_READ_BATCH_SIZE} distinct staged photos from completed pages of this active private repair in request order (${MAIL_ATTACHMENT_MAX_BYTES / (1024 * 1024)} MiB combined). Members supply runId. Delegated repairs omit it. Direct calls show pixels. Pi Code Mode returns attachment metadata and checksum only. A visual match cannot prove a variant or authorize a cover.`,
       readPolicy: "strong",
       cache: { tags: [] },
       input: repairImageRequest.extend({ runId: runShortcode.optional() }),

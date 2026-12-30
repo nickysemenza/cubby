@@ -20,7 +20,12 @@ import type {
   ExpenseFacetCountsOut,
   ExpenseFilters,
 } from "@cubby/schemas/project";
-import { expenseFacetCountsOut } from "@cubby/schemas/project";
+import {
+  EXPENSE_ANALYZE_CELL_LIMIT,
+  EXPENSE_ANALYZE_MONTH_COLUMN_LIMIT,
+  EXPENSE_ANALYZE_ROW_LIMIT,
+  expenseFacetCountsOut,
+} from "@cubby/schemas/project";
 // oxlint-disable-next-line cubby/no-inline-display-format -- query bounds
 import { endOfMonth, format, parseISO } from "date-fns";
 import {
@@ -87,9 +92,6 @@ const noValue = sqlEnumConstant(
   presenceFilter.unwrap().enum.none,
 );
 
-const ROW_LIMIT = 200;
-const MONTH_COLUMN_LIMIT = 24;
-const CELL_LIMIT = 1_000;
 const PIVOT_MATRIX_CELL_LIMIT = 5_000;
 
 type Dimension = ExpenseAnalyzeRowDimension | ExpenseAnalyzeColumnDimension;
@@ -952,19 +954,25 @@ const analysisLimitResult = (
   columnDimension: ExpenseAnalyzeColumnDimension | null | undefined,
   rowDimension?: ExpenseAnalyzeRowDimension,
 ): ExpenseAnalyzeOut | null => {
-  if (rowDimension !== "productCategory" && rowCount > ROW_LIMIT) {
+  if (
+    rowDimension !== "productCategory" &&
+    rowCount > EXPENSE_ANALYZE_ROW_LIMIT
+  ) {
     return {
       status: "too_large",
       reason: "row_limit",
-      limit: ROW_LIMIT,
+      limit: EXPENSE_ANALYZE_ROW_LIMIT,
       observedAtLeast: rowCount,
     };
   }
-  if (columnDimension === "month" && columnCount > MONTH_COLUMN_LIMIT) {
+  if (
+    columnDimension === "month" &&
+    columnCount > EXPENSE_ANALYZE_MONTH_COLUMN_LIMIT
+  ) {
     return {
       status: "too_large",
       reason: "month_column_limit",
-      limit: MONTH_COLUMN_LIMIT,
+      limit: EXPENSE_ANALYZE_MONTH_COLUMN_LIMIT,
       observedAtLeast: columnCount,
     };
   }
@@ -974,7 +982,7 @@ const analysisLimitResult = (
     (rowDimension === "project" && columnDimension != null);
   const effectiveCellLimit = isPivotMatrix
     ? PIVOT_MATRIX_CELL_LIMIT
-    : CELL_LIMIT;
+    : EXPENSE_ANALYZE_CELL_LIMIT;
   if (
     cellCount > effectiveCellLimit &&
     !(rowDimension === "productCategory" && columnDimension == null)

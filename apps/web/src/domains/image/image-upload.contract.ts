@@ -1,3 +1,4 @@
+import { MCP_DEFAULT_BATCH_MAX_ITEMS } from "@cubby/schemas/batch";
 import { imageDetailOut as imageWithEntitySchema } from "@cubby/schemas/entities/image";
 import {
   attachableImageEntity,
@@ -98,15 +99,13 @@ export const imageUploadContract = defineContract(
     // Agent-facing (MCP `image`, batched per item).
     createFileUpload: mutation({
       exposure: "capability",
-      description:
-        "Stage up to 50 LOCAL files (`items`) and get one presigned PUT URL per successful item — how files on disk reach Cubby, since the server is remote and `url` cannot name a local path. Three steps: call this, upload each successful item with `curl -X PUT -H 'Content-Type: <contentType>' --upload-file <path> '<uploadUrl>'`, then image.attach_file with the returned uploadIds. A failed item does not roll back successful presigns; results keep input indexes for retrying only failures. Each staged object is discarded once attached. Supported types: image/jpeg, image/png, image/gif, image/webp, image/avif, image/heic, image/heif, application/pdf.",
+      description: `Stage up to ${MCP_DEFAULT_BATCH_MAX_ITEMS} LOCAL files (\`items\`) and get one presigned PUT URL per successful item — how files on disk reach Cubby, since the server is remote and \`url\` cannot name a local path. Three steps: call this, upload each successful item with \`curl -X PUT -H 'Content-Type: <contentType>' --upload-file <path> '<uploadUrl>'\`, then image.attach_file with the returned uploadIds. A failed item does not roll back successful presigns; results keep input indexes for retrying only failures. Each staged object is discarded once attached. Supported types: image/jpeg, image/png, image/gif, image/webp, image/avif, image/heic, image/heif, application/pdf.`,
       input: createFileUploadInput,
       output: createFileUploadResponse,
     }),
     attachFile: mutation({
       exposure: "capability",
-      description:
-        "Attach up to 50 files (`items`) in request order; each item carries its own entityId, so one call can cover many records — the cover-image pass of an enrichment sweep. Provide each file exactly one way: `url` (an http(s) link the server fetches) or `uploadId` (from image.create_file_upload — the route for a local file). A Purchase attachment requires documentKind. Provide a deterministic idempotencyKey per item so a retry of a partially-failed batch cannot double-attach, and the freshly read expectedImageCount for Product gallery writes (a mismatch is a precondition failure and attaches nothing). MIME/signature conflicts are rejected.",
+      description: `Attach up to ${MCP_DEFAULT_BATCH_MAX_ITEMS} files (\`items\`) in request order; each item carries its own entityId, so one call can cover many records — the cover-image pass of an enrichment sweep. Provide each file exactly one way: \`url\` (an http(s) link the server fetches) or \`uploadId\` (from image.create_file_upload — the route for a local file). A Purchase attachment requires documentKind. Provide a deterministic idempotencyKey per item so a retry of a partially-failed batch cannot double-attach, and the freshly read expectedImageCount for Product gallery writes (a mismatch is a precondition failure and attaches nothing). MIME/signature conflicts are rejected.`,
       input: attachFileItem,
       output: attachFileResponse,
       invalidates: ["image"],

@@ -128,3 +128,6 @@ export const ingredientNamesInput = z.object({
 export const ingredientResolvableNamesInput = z.object({
   names: z.array(z.string().min(1)).max(1000),
 });
+
+/** Unlinked Products offered beside each resolved Ingredient. */
+export const PRODUCT_CANDIDATES_PER_INGREDIENT = 5;

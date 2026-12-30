@@ -642,6 +642,10 @@ const expenseAnalyzeReadyOut = z.object({
 });
 export type ExpenseAnalyzeReadyOut = z.infer<typeof expenseAnalyzeReadyOut>;
 
+export const EXPENSE_ANALYZE_ROW_LIMIT = 200;
+export const EXPENSE_ANALYZE_MONTH_COLUMN_LIMIT = 24;
+export const EXPENSE_ANALYZE_CELL_LIMIT = 1_000;
+
 const expenseAnalyzeTooLargeOut = z.object({
   status: z.literal("too_large"),
   reason: z.enum(["row_limit", "month_column_limit", "cell_limit"]),
@@ -767,7 +771,8 @@ export { HOUSEHOLD_PROJECT_SHORTCODE } from "./project-fields";
 const MATCH_TOLERANCE_LOW = 0.1;
 const MATCH_TOLERANCE_HIGH = 0.15;
 const MATCH_AMOUNT_FLOOR = 1.0;
-const MATCH_MAX_ROWS = 200;
+export const EXPENSE_MATCH_MAX_ROWS = 200;
+export const EXPENSE_MATCH_DEFAULT_DAY_WINDOW = 30;
 
 const expenseMatchRow = z.object({
   key: z.string().min(1),
@@ -783,8 +788,13 @@ const expenseMatchRow = z.object({
 });
 
 export const expenseMatchInput = z.object({
-  rows: z.array(expenseMatchRow).min(1).max(MATCH_MAX_ROWS),
-  dayWindow: z.number().int().min(0).max(365).default(30),
+  rows: z.array(expenseMatchRow).min(1).max(EXPENSE_MATCH_MAX_ROWS),
+  dayWindow: z
+    .number()
+    .int()
+    .min(0)
+    .max(365)
+    .default(EXPENSE_MATCH_DEFAULT_DAY_WINDOW),
   amountToleranceLow: z.number().min(0).max(1).default(MATCH_TOLERANCE_LOW),
   amountToleranceHigh: z.number().min(0).max(1).default(MATCH_TOLERANCE_HIGH),
   /**

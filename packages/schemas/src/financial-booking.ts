@@ -211,7 +211,7 @@ export type FinancialBookingCorrectionPreview = z.infer<
  * queued write budget (`QUEUED_WRITE_LIMITS`: 20 s per statement, 25 s per
  * transaction). Split larger submissions.
  */
-const FINANCIAL_BOOKING_BATCH_LIMIT = 25;
+export const FINANCIAL_BOOKING_BATCH_LIMIT = 25;
 
 const bookingBatchItems = <T extends z.ZodType>(item: T) =>
   z

@@ -13,6 +13,7 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import { sourceOccurrenceReviewState } from "@cubby/schemas/source-occurrence-fields";
 import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
+import { DEFAULT_TRIAGE_MAX_COST_MICROS } from "@cubby/schemas/statement-decision";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { inArray, sql } from "drizzle-orm";
@@ -22,7 +23,6 @@ import { createConcurrencyLimiter } from "~/lib/concurrency-limiter";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import type { AiStructuredFeature } from "~/server/ai/policy/features";
 import {
-  DEFAULT_TRIAGE_MAX_COST_MICROS,
   statementKindSubject,
   TRIAGE_DUPLICATE_JUDGE_FEATURE,
   TRIAGE_P2P_COUNTERPARTY_FEATURE,
@@ -42,7 +42,6 @@ import { answer } from "~/server/db/tables/field-provenance";
 import { WorkDeferredError } from "~/server/errors/work-errors";
 
 export {
-  DEFAULT_TRIAGE_MAX_COST_MICROS,
   isAutoApplyEligible,
   NON_SPENDING_AUTO_APPLY_CAP_MINOR,
   SPENDING_AUTO_APPLY_CAP_MINOR,

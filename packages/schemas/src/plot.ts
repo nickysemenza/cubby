@@ -515,6 +515,9 @@ const plotSparklineMetrics = {
   "email.count": ["vendor"],
 } as const;
 
+/** Maximum aligned sparklines returned in one read. */
+export const PLOT_SPARKLINES_MAX_IDS = 100;
+
 export const plotSparklinesInputSchema = z
   .object({
     metric: z.enum(
@@ -533,7 +536,7 @@ export const plotSparklinesInputSchema = z
     ]),
     /** Match the directly recorded category and net spend used by Finance anomalies. */
     categoryMode: z.literal("exact").optional(),
-    ids: z.array(z.string().min(1)).min(1).max(100),
+    ids: z.array(z.string().min(1)).min(1).max(PLOT_SPARKLINES_MAX_IDS),
     dateFrom: plotDateSchema,
     dateTo: plotDateSchema,
     granularity: plotGranularitySchema.default("month"),

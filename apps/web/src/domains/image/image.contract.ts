@@ -1,5 +1,6 @@
 import { imageFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/image";
 import {
+  PDF_MARKDOWN_MAX_CHARS,
   getImageByIdSchema,
   imageBrowserDeleteInput,
   imageBrowserDeleteOut,
@@ -16,6 +17,7 @@ import {
   imageRecordSightingsInput,
   imageRecordSightingsOut,
 } from "@cubby/schemas/image-sighting";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -38,8 +40,7 @@ export const imageContract = defineContract(
     readDocumentText: query({
       readPolicy: "strong",
       exposure: "capability",
-      description:
-        "Read up to 30,000 characters of Markdown extracted from an uploaded PDF using its IMG shortcode. Conversion also makes the text available to the search index.",
+      description: `Read up to ${countLabel(PDF_MARKDOWN_MAX_CHARS, "character", { formatted: true })} of Markdown extracted from an uploaded PDF using its IMG shortcode. Conversion also makes the text available to the search index.`,
       input: getImageByIdSchema,
       output: z.object({ markdown: z.string(), tokens: z.number() }),
     }),

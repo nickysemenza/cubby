@@ -15,6 +15,8 @@ import {
 } from "@cubby/schemas/image";
 import { imageSightingReportFields } from "@cubby/schemas/image-sighting";
 import {
+  APPROVAL_GROUPS_PER_REQUEST,
+  PHOTO_RUN_VIEW_EDGE_PX,
   commitPhotoGroupInput,
   commitPhotoGroupOutput,
   listPhotoGroupProposalsInput,
@@ -136,11 +138,15 @@ const uploadFile = stagedPhotoSchema
   })
   .strict();
 
+const PHOTO_RUN_STAGE_UPLOAD_MAX_ITEMS = 20;
+
 const photoRunStageUploadInput = z.strictObject({
   runId: runShortcode,
   clientBatchId: z.uuid(),
-  items: z.array(uploadFile).min(1).max(20),
+  items: z.array(uploadFile).min(1).max(PHOTO_RUN_STAGE_UPLOAD_MAX_ITEMS),
 });
+
+const PHOTO_RUN_FINALIZE_UPLOAD_MAX_IMAGES = 20;
 
 const photoRunFinalizeUploadInput = z.strictObject({
   runId: runShortcode,
@@ -162,7 +168,7 @@ const photoRunFinalizeUploadInput = z.strictObject({
         .strict(),
     )
     .min(1)
-    .max(20),
+    .max(PHOTO_RUN_FINALIZE_UPLOAD_MAX_IMAGES),
 });
 
 export type PhotoRunStageUploadInput = z.output<
@@ -524,8 +530,7 @@ export const photoImportContract = defineContract(
       output: reviewPhotoGroupsOutput,
     }),
     approveGroups: mutation({
-      description:
-        "Approve reviewed groups only on the member’s instruction. Omitting groupKeys targets all proposed groups. Each request attempts up to eight writes. Send deferred groupKeys in the next request with their original expectedRevisions. Read current proposals after conflicts or an interrupted reply.",
+      description: `Approve reviewed groups only on the member’s instruction. Omitting groupKeys targets all proposed groups. Each request attempts up to ${APPROVAL_GROUPS_PER_REQUEST} writes. Send deferred groupKeys in the next request with their original expectedRevisions. Read current proposals after conflicts or an interrupted reply.`,
       command: { label: "Approve photo groups", confirmation: null },
       input: z.object({
         runId: runShortcode,
@@ -677,15 +682,13 @@ export const photoImportContract = defineContract(
     }),
     stageUpload: mutation({
       exposure: "capability",
-      description:
-        "Stage up to 20 local image files in an open batch of a photo Run you started. PUT each raw file to its returned uploadUrl with the declared Content-Type. Retry with the same clientId and file details to refresh an expired URL. Then use run.finalize_upload.",
+      description: `Stage up to ${PHOTO_RUN_STAGE_UPLOAD_MAX_ITEMS} local image files in an open batch of a photo Run you started. PUT each raw file to its returned uploadUrl with the declared Content-Type. Retry with the same clientId and file details to refresh an expired URL. Then use run.finalize_upload.`,
       input: photoRunStageUploadInput,
       output: photoImportStageOutputSchema,
     }),
     finalizeUpload: mutation({
       exposure: "capability",
-      description:
-        "Finalize up to 20 images after their direct PUTs succeed. Send the same clientId, imageId, SHA-256 and dimensions, plus the batch's positionOffset and each file's zero-based index as position. Cubby verifies the uploaded bytes and reads embedded EXIF. Supply expectedCapture only when you know the file's embedded capture instant and UTC offset. Replay the same payload after a transport failure, then seal the batch.",
+      description: `Finalize up to ${PHOTO_RUN_FINALIZE_UPLOAD_MAX_IMAGES} images after their direct PUTs succeed. Send the same clientId, imageId, SHA-256 and dimensions, plus the batch's positionOffset and each file's zero-based index as position. Cubby verifies the uploaded bytes and reads embedded EXIF. Supply expectedCapture only when you know the file's embedded capture instant and UTC offset. Replay the same payload after a transport failure, then seal the batch.`,
       input: photoRunFinalizeUploadInput,
       output: photoImportFinalizeOutput,
       invalidates: ["runOnly"],
@@ -707,8 +710,7 @@ export const photoImportContract = defineContract(
       // Remaining mode locks the Run row and pi agents record the offered
       // page: both need the writable handle, not the SELECT-only cached one.
       readPolicy: "strong",
-      description:
-        "One photo-inventory run's owner, notes, and one page of its photos in capture order (undated photos last) with their capture time, cloud descriptions and recognized text. Pass `nextCursor` back as `cursor` until it is null; an item photographed across a page boundary continues on the next page. Set `remaining: true` to resume from durable grouping progress: only uncovered photos are paged, and `boundaryGroup` carries the last mutable provisional item. After proposing a page, repeat remaining mode with no cursor; other proposals and member decisions stay assigned. Set `withImageUrls` only if you can open images; each photo then carries `viewUrl`, a JPEG bounded to 2048 px on both axes with HEIC converted and orientation applied, plus `originalUrl` and `cutoutUrl`. Read this before proposing groups.",
+      description: `One photo-inventory run's owner, notes, and one page of its photos in capture order (undated photos last) with their capture time, cloud descriptions and recognized text. Pass \`nextCursor\` back as \`cursor\` until it is null; an item photographed across a page boundary continues on the next page. Set \`remaining: true\` to resume from durable grouping progress: only uncovered photos are paged, and \`boundaryGroup\` carries the last mutable provisional item. After proposing a page, repeat remaining mode with no cursor; other proposals and member decisions stay assigned. Set \`withImageUrls\` only if you can open images; each photo then carries \`viewUrl\`, a JPEG bounded to ${PHOTO_RUN_VIEW_EDGE_PX} px on both axes with HEIC converted and orientation applied, plus \`originalUrl\` and \`cutoutUrl\`. Read this before proposing groups.`,
       input: z.object({
         runId: runShortcode,
         cursor: z.number().int().nonnegative().optional(),

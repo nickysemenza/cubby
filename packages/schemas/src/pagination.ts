@@ -9,6 +9,8 @@ import { z } from "zod";
 /** The one page-size ceiling and default every list boundary shares. */
 export const MAX_PAGE_SIZE = 500;
 export const DEFAULT_PAGE_SIZE = 10;
+/** Maximum shortcodes accepted in a kernel list `filters.ids` selector. */
+export const MAX_LIST_FILTER_IDS = 500;
 
 /** Direction shared by ordered lists, timelines, and related views. */
 export const sortDirection = z.enum(["asc", "desc"]);

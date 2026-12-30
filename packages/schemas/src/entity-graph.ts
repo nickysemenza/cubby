@@ -32,8 +32,10 @@ export const entityGraphRootSchema = entityRefSchema
     }
   });
 
+export const ENTITY_GRAPH_MAX_ROOTS = 25;
+
 export const entityGraphInputSchema = z.object({
-  roots: z.array(entityGraphRootSchema).min(1).max(25),
+  roots: z.array(entityGraphRootSchema).min(1).max(ENTITY_GRAPH_MAX_ROOTS),
   /** Relationship keys declared by the source entity's manifest. */
   relationshipKeys: z.array(z.string().min(1)).max(50).optional(),
   /** Restrict expansions to these target entity kinds, less any in

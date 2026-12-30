@@ -1,4 +1,5 @@
 import {
+  CATALOG_HOME_MAX_COVERS,
   productCatalogHomeOutSchema,
   productCatalogInputSchema,
   productCatalogOutSchema,
@@ -6,6 +7,8 @@ import {
 import { productDetailOut as productWithFoodOut } from "@cubby/schemas/entities/product";
 import { productShortcode } from "@cubby/schemas/identifiers";
 import {
+  PRODUCT_BULK_CANDIDATES_MAX_ITEMS,
+  PRODUCT_VERIFY_IMAGES_MAX_ITEMS,
   productPaidPrice,
   productPaidPriceInput,
   productBulkCandidatesInput,
@@ -23,6 +26,7 @@ import {
   productCreateWithInventoryOut,
 } from "@cubby/schemas/product-capture";
 import {
+  PRODUCT_GROUP_MAX_IDS,
   productGroupCorrectionInput,
   productGroupInput,
   productGroupOut,
@@ -301,8 +305,7 @@ export const productContract = defineContract(
     }),
     bulkProductCandidates: query({
       exposure: "capability",
-      description:
-        "Set-based bulk distinct-Product candidate lookup for up to 200 receipt or photo lines at once. Deduplicates repeated titles/SKUs across the batch and returns exact external-ID hits (with per-target ownership when targetProductId is supplied and Vendor issuer info), exact name/alias hits, and top lexical candidates once per distinct identity.",
+      description: `Set-based bulk distinct-Product candidate lookup for up to ${PRODUCT_BULK_CANDIDATES_MAX_ITEMS} receipt or photo lines at once. Deduplicates repeated titles/SKUs across the batch and returns exact external-ID hits (with per-target ownership when targetProductId is supplied and Vendor issuer info), exact name/alias hits, and top lexical candidates once per distinct identity.`,
       input: productBulkCandidatesInput,
       output: productBulkCandidatesOut,
       cache: { tags: [["product"]] },
@@ -320,8 +323,7 @@ export const productContract = defineContract(
     group: query({
       native: { method: "productGroup" },
       exposure: "capability",
-      description:
-        "The Products that are the same maker's same item as this one in another package amount, count, size, color or flavor, this one included. Pass `{ id }` for one Product or `{ ids }` (up to 200) to load their groups as one set, returning `{ results }` in request order with an entry per id (`members: []` for ungrouped Products). Each member has its own photo, stated differences, on-hand units and last paid price; unitPrice appears only when the group's amounts compare. Stock is never summed and prices never averaged. To read every group across the catalog in one call instead of checking Products one by one, call product_enrichment_read.versions (note: versions leaves out ungrouped Products).",
+      description: `The Products that are the same maker's same item as this one in another package amount, count, size, color or flavor, this one included. Pass \`{ id }\` for one Product or \`{ ids }\` (up to ${PRODUCT_GROUP_MAX_IDS}) to load their groups as one set, returning \`{ results }\` in request order with an entry per id (\`members: []\` for ungrouped Products). Each member has its own photo, stated differences, on-hand units and last paid price; unitPrice appears only when the group's amounts compare. Stock is never summed and prices never averaged. To read every group across the catalog in one call instead of checking Products one by one, call product_enrichment_read.versions (note: versions leaves out ungrouped Products).`,
       // Native clients read one Product's group at a time.
       operationWire: {
         input: z.object({ id: productShortcode }),
@@ -355,8 +357,7 @@ export const productContract = defineContract(
     catalogHome: query({
       native: { method: "productCatalogHome" },
       exposure: "capability",
-      description:
-        "Catalog home across the ProductCategory tree: each category with its subtree Product count, configured catalog table titles, and up to 4 cover photos.",
+      description: `Catalog home across the ProductCategory tree: each category with its subtree Product count, configured catalog table titles, and up to ${CATALOG_HOME_MAX_COVERS} cover photos.`,
       input: z.undefined(),
       output: productCatalogHomeOutSchema,
       cache: { tags: [["product"], ["productCategory"]] },
@@ -373,8 +374,7 @@ export const productContract = defineContract(
     /** Fetch every attached file from R2 and record its integrity state. */
     verifyImages: mutation({
       exposure: "capability",
-      description:
-        'For up to 20 products (`items: [{id:"PRD-2ABC"}]`, not {ids}) in request order, fetch every attached Product file from R2, backfill legacy integrity metadata, and record available, missing, or metadata-mismatch state plus render state (renderStatus verified = every pixel row decoded with a visible pixel; unverified = headers only, for WebP/AVIF/HEIC or files past the decode budget; failed = truncated, corrupt, or fully transparent); each result is the refreshed detailed Product. Ordinary entity_read.get(product) makes no R2 requests.',
+      description: `For up to ${PRODUCT_VERIFY_IMAGES_MAX_ITEMS} products (\`items: [{id:"PRD-2ABC"}]\`, not {ids}) in request order, fetch every attached Product file from R2, backfill legacy integrity metadata, and record available, missing, or metadata-mismatch state plus render state (renderStatus verified = every pixel row decoded with a visible pixel; unverified = headers only, for WebP/AVIF/HEIC or files past the decode budget; failed = truncated, corrupt, or fully transparent); each result is the refreshed detailed Product. Ordinary entity_read.get(product) makes no R2 requests.`,
       command: {
         label: "Verify images",
         confirmation: null,

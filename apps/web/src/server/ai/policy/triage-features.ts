@@ -18,8 +18,6 @@ import {
 } from "~/server/ai/policy/feature-identity";
 import { statementTransactionKindPrompt } from "~/server/ai/policy/prompts/statement";
 
-/** Per-run AI spend ceiling for a historical drain: $2.00 of cached fast-tier calls. */
-export const DEFAULT_TRIAGE_MAX_COST_MICROS = 2_000_000;
 /** Spending and P2P outflows auto-apply strictly below $1,000.00. */
 export const SPENDING_AUTO_APPLY_CAP_MINOR = 100_000n;
 /** Non-spending movements auto-apply strictly below $5,000.00. */

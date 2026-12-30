@@ -28,7 +28,7 @@ export const receiptNumberPreview = z.strictObject({
 });
 export type EmailAtChecksum = z.infer<typeof emailAtChecksum>;
 
-const EMAIL_IMPORT_LIMIT = 50;
+export const EMAIL_IMPORT_LIMIT = 50;
 /**
  * An explicit member authorization to import selected Emails, all owned by
  * the member. Search and read results carry each Email's `id` and checksum.

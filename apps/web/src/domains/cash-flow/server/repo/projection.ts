@@ -1,4 +1,6 @@
 import {
+  CASH_FLOW_BASELINE_MONTHS,
+  CASH_FLOW_IRREGULAR_BELOW_ACTIVE_MONTHS,
   CASH_FLOW_IRREGULAR_KEY,
   type CashFlowBaselineRow,
   type CashFlowEnvelope,
@@ -50,11 +52,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, project, spendingCategory } from "~/server/db/schema";
 import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji";
 import { createAppError } from "~/server/errors/app-error";
-
-const BASELINE_MONTHS = 12;
-/** A category with spend in fewer of the 12 months than this is Irregular,
- * a display grouping only: every category carries the same mean. */
-const IRREGULAR_BELOW_ACTIVE_MONTHS = 3;
 
 const monthIndex = (month: string): number => {
   const [year = 0, mon = 1] = month.split("-").map(Number);
@@ -292,8 +289,9 @@ export async function cashFlowProjection(
   const horizon = Array.from({ length: input.horizonMonths }, (_, index) =>
     shiftMonth(currentMonth, index),
   );
-  const windowMonths = Array.from({ length: BASELINE_MONTHS }, (_, index) =>
-    shiftMonth(currentMonth, index - BASELINE_MONTHS),
+  const windowMonths = Array.from(
+    { length: CASH_FLOW_BASELINE_MONTHS },
+    (_, index) => shiftMonth(currentMonth, index - CASH_FLOW_BASELINE_MONTHS),
   );
   const baselineWindow = {
     from: `${windowMonths[0]}-01`,
@@ -362,12 +360,12 @@ export async function cashFlowProjection(
     const series = windowMonths.map((month) => bucket.byMonth.get(month) ?? 0);
     const activeMonths = series.filter((value) => value !== 0).length;
     const totalCents = series.reduce((sum, value) => sum + value, 0);
-    const irregular = activeMonths < IRREGULAR_BELOW_ACTIVE_MONTHS;
+    const irregular = activeMonths < CASH_FLOW_IRREGULAR_BELOW_ACTIVE_MONTHS;
     // The mean (trailing total ÷ 12), so the baseline reconciles to trailing
     // spend: a median zeroes any category idle in more than half the months, however
     // large its spend. Grouped and separate modes sum these same whole-cent
     // figures, so they reconcile exactly.
-    const monthlyCents = Math.round(totalCents / BASELINE_MONTHS);
+    const monthlyCents = Math.round(totalCents / CASH_FLOW_BASELINE_MONTHS);
     return {
       key,
       label: bucket.label,

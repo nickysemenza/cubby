@@ -165,10 +165,15 @@ const productResolveLineInput = z.object({
 });
 export type ProductResolveLineInput = z.infer<typeof productResolveLineInput>;
 
-/** Up to 200 effective lines after trimming and deduplicating bare names. */
+/** Effective lines one resolve takes, after trimming and deduplicating bare names. */
+export const PRODUCT_RESOLVE_MAX_LINES = 200;
+
 export const productResolveNamesInput = z.object({
-  names: z.array(z.string().min(1)).max(200).optional(),
-  lines: z.array(productResolveLineInput).max(200).optional(),
+  names: z.array(z.string().min(1)).max(PRODUCT_RESOLVE_MAX_LINES).optional(),
+  lines: z
+    .array(productResolveLineInput)
+    .max(PRODUCT_RESOLVE_MAX_LINES)
+    .optional(),
 });
 export type ProductResolveNamesInput = z.infer<typeof productResolveNamesInput>;
 
@@ -679,12 +684,21 @@ const productBulkCandidateQueryItem = z.strictObject({
   externalIds: z.array(productBulkCandidateIdentifierInput).max(10).optional(),
 });
 
+/** Maximum line items per `product_enrichment_read.bulk_product_candidates` call. */
+export const PRODUCT_BULK_CANDIDATES_MAX_ITEMS = 200;
+
+/** Maximum products verified per `product_enrichment.verify_images` batch call. */
+export const PRODUCT_VERIFY_IMAGES_MAX_ITEMS = 20;
+
 /**
  * Set-based bulk Product candidate lookup deduplicating repeated line titles
  * and SKUs/identifiers across an order or photo batch.
  */
 export const productBulkCandidatesInput = z.strictObject({
-  items: z.array(productBulkCandidateQueryItem).min(1).max(200),
+  items: z
+    .array(productBulkCandidateQueryItem)
+    .min(1)
+    .max(PRODUCT_BULK_CANDIDATES_MAX_ITEMS),
   maxCandidatesPerItem: z.number().int().min(1).max(10).default(3),
 });
 export type ProductBulkCandidatesInput = z.infer<

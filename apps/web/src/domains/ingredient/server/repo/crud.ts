@@ -5,6 +5,7 @@ import {
   parseShortcodeFor,
   type ProductShortcode,
 } from "@cubby/schemas/identifiers";
+import { PRODUCT_CANDIDATES_PER_INGREDIENT } from "@cubby/schemas/ingredient";
 import {
   rawIngredientDetail,
   rawIngredientWithRecipesAndProduct,
@@ -398,7 +399,6 @@ export interface UnlinkedProductCandidate {
   brandName: string | null;
 }
 
-const PRODUCT_CANDIDATES_PER_INGREDIENT = 5;
 /** One `UNION ALL` arm per ingredient; bounds the statement, not the input. */
 const PRODUCT_CANDIDATE_MAX_INGREDIENTS = 100;
 

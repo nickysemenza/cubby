@@ -3,6 +3,7 @@ import {
   releaseHeldReceiptOut,
 } from "@cubby/schemas/browser-companion";
 import {
+  RETAILER_PREVIEW_MAX_ORDERS,
   captureConvergenceInput,
   captureConvergenceOut,
   retailerPreviewInput,
@@ -29,8 +30,7 @@ export const workContract = defineContract(
     }),
     retailerPreview: query({
       exposure: "capability",
-      description:
-        "Set-based bulk preview for up to 100 retailer orders in one read: checks already-captured observations, existing Purchase and payment candidates, explicit unknown reasons, and deduplicated Product candidates across all supplied order lines before calling imports.ingest_retailer_capture.",
+      description: `Set-based bulk preview for up to ${RETAILER_PREVIEW_MAX_ORDERS} retailer orders in one read: checks already-captured observations, existing Purchase and payment candidates, explicit unknown reasons, and deduplicated Product candidates across all supplied order lines before calling imports.ingest_retailer_capture.`,
       input: retailerPreviewInput,
       output: retailerPreviewOut,
       cache: {
