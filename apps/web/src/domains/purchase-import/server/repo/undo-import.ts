@@ -7,6 +7,7 @@ import {
   type PurchaseId,
   type PurchaseShortcode,
   type RunId,
+  type UserId,
 } from "@cubby/schemas/identifiers";
 import { commitPurchaseImportOut } from "@cubby/schemas/purchase-import";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
@@ -21,6 +22,7 @@ import {
   notInArray,
   sql,
   type AnyColumn,
+  type SQL,
 } from "drizzle-orm";
 import { z } from "zod";
 
@@ -42,6 +44,7 @@ import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
 import { proposalLinksOn } from "~/domains/retailer-capture/server/repo/order-number-guard";
 import { ownedByReceipt } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import { findRepairWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
+import { loadRunController } from "~/domains/run/server/repo/control-scope";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
@@ -593,6 +596,50 @@ async function unchangedBookingHistory(
   return true;
 }
 
+/** The member an import booked for: its Run's own login and party. */
+type BookingOwner = { userId: UserId; partyId: LedgerPartyId };
+
+/** Completed imports of this Purchase that may carry an undo. */
+const bookingCommitWhere = (
+  code: PurchaseShortcode,
+  recordRunId: SQL | AnyColumn,
+) =>
+  and(
+    sql`((${run.purpose} = ${runPurpose.enum.file_import} AND ${run.status} = ${runStatus.enum.completed}
+        AND ${run.id} = ${recordRunId})
+      OR (${run.purpose} = ${runPurpose.enum.mail_import}
+        AND ${run.input} ? 'receiptRepair'
+        AND ${runOperation.result} ? 'repairUndo'
+        AND ${runOperation.result} #>> '{items,0,purchaseId}' = ${code}))`,
+    eq(runOperation.kind, "commit_purchase_import"),
+    eq(runOperation.state, "completed"),
+  );
+
+/** Everyone an import booked this Purchase for, the latest import first. */
+async function bookingOwners(
+  db: Database,
+  code: PurchaseShortcode,
+): Promise<BookingOwner[]> {
+  const rows = await getDb(db)
+    .select({ userId: run.actorUserId, partyId: run.ledgerPartyId })
+    .from(runOperation)
+    .innerJoin(run, eq(run.id, runOperation.runId))
+    .innerJoin(purchase, eq(purchase.shortcode, code))
+    .where(bookingCommitWhere(code, purchase.runId))
+    .orderBy(desc(runOperation.completedAt), desc(runOperation.id));
+  const owners = new Map<string, BookingOwner>();
+  for (const { userId, partyId } of rows)
+    if (userId && partyId && !owners.has(`${userId}:${partyId}`))
+      owners.set(`${userId}:${partyId}`, { userId, partyId });
+  return [...owners.values()];
+}
+
+/**
+ * The one import a direct household member may take back. Eligibility,
+ * ownership and what an undo restores follow the member the import booked for;
+ * the acting member only starts it, and its audit entries and Decisions name
+ * them. The digests let through only an import whose records still stand.
+ */
 async function eligible(
   db: Database,
   actor: ActorContext,
@@ -601,6 +648,21 @@ async function eligible(
   lock: boolean,
 ) {
   if (!isDirectMember(actor)) return null;
+  const controller = await loadRunController(db, actor);
+  if (controller?.ledgerPartyId !== partyId) return null;
+  for (const owner of await bookingOwners(db, code)) {
+    const found = await eligibleFor(db, owner, code, lock);
+    if (found) return { ...found, ownerPartyId: owner.partyId };
+  }
+  return null;
+}
+
+async function eligibleFor(
+  db: Database,
+  { userId, partyId }: BookingOwner,
+  code: PurchaseShortcode,
+  lock: boolean,
+) {
   const q = getDb(db);
   const rows = await bookingRows(db, code, lock);
   if (!rows) return null;
@@ -616,16 +678,9 @@ async function eligible(
     .innerJoin(run, eq(run.id, runOperation.runId))
     .where(
       and(
-        eq(run.actorUserId, actor.userId),
+        eq(run.actorUserId, userId),
         eq(run.ledgerPartyId, partyId),
-        sql`((${run.purpose} = ${runPurpose.enum.file_import} AND ${run.status} = ${runStatus.enum.completed}
-            AND ${run.id} = ${record.runId}::uuid)
-          OR (${run.purpose} = ${runPurpose.enum.mail_import}
-            AND ${run.input} ? 'receiptRepair'
-            AND ${runOperation.result} ? 'repairUndo'
-            AND ${runOperation.result} #>> '{items,0,purchaseId}' = ${code}))`,
-        eq(runOperation.kind, "commit_purchase_import"),
-        eq(runOperation.state, "completed"),
+        bookingCommitWhere(code, sql`${record.runId}::uuid`),
       ),
     )
     .orderBy(desc(runOperation.completedAt), desc(runOperation.id))
@@ -875,7 +930,7 @@ export async function undoImport(
       found.runId !== input.runId
     )
       throw changed();
-    const { record, repairUndo, graph } = found;
+    const { record, repairUndo, graph, ownerPartyId } = found;
     if (repairUndo)
       await restoreReceiptRepairEdges(tx, record.id, repairUndo.before);
     if (repairUndo?.reused)
@@ -889,7 +944,7 @@ export async function undoImport(
         await rememberUndoneReceipt(
           tx,
           actor,
-          repairUndo.purchaserPartyId ?? partyId,
+          repairUndo.purchaserPartyId ?? ownerPartyId,
           found,
           repairUndo,
           graph,

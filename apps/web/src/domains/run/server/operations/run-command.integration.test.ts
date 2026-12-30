@@ -495,19 +495,26 @@ describe("run.command", () => {
     });
   });
 
-  it("ends the Run before telling its agent, and never reaches a foreign agent", async () => {
+  it("ends the Run before telling its agent, and never reaches one in the other member's Chrome", async () => {
     const people = await members();
+    const repair = await plainRun(people, "purchase_repair");
+    await set(repair, { status: "running" });
+    const { revision: repairRevision } = await offer(repair, "abort_agent");
+    await set(repair, { actorUserId: people.otherUserId });
+    await expect(
+      command(
+        ctx.db,
+        (await rowOf(repair)).shortcode,
+        "abort_agent",
+        repairRevision,
+      ),
+    ).rejects.toThrow("does not belong to this member");
+    expect(agentFetch).not.toHaveBeenCalled();
+    expect((await rowOf(repair)).status).toBe("running");
+
     const id = await mailRun(people);
     const { shortcode } = await rowOf(id);
     const { revision } = await offer(id, "abort_agent");
-    await set(id, { actorUserId: people.otherUserId });
-    await expect(
-      command(ctx.db, shortcode, "abort_agent", revision),
-    ).rejects.toThrow("does not belong to this member");
-    expect(agentFetch).not.toHaveBeenCalled();
-    expect((await rowOf(id)).status).toBe("running");
-
-    await set(id, { actorUserId: ctx.actor.userId });
     let seen: string | undefined;
     agentFetch.mockImplementationOnce(async (request) => {
       expect([request.method, new URL(request.url).pathname]).toEqual([
@@ -551,8 +558,9 @@ describe("run.command", () => {
     const people = await members();
     const running = await mailRun(people);
     const finished = await plainRun(people, "mail_reclassify");
-    const foreign = await mailRun(people);
+    const foreign = await plainRun(people, "purchase_repair");
     await set(foreign, {
+      status: "running",
       ledgerPartyId: people.other.id,
       actorUserId: people.otherUserId,
     });
@@ -646,8 +654,12 @@ describe("run.command", () => {
       });
       return id;
     };
-    const retry = async (id: RunId, db: Database = ctx.db) =>
-      retryRunStepOperation(contextOn(db), {
+    const retry = async (
+      id: RunId,
+      db: Database = ctx.db,
+      actor?: Partial<ActorContext>,
+    ) =>
+      retryRunStepOperation(contextOn(db, actor), {
         runId: runShortcode.parse((await rowOf(id)).shortcode),
         stepKey: "exif",
       });
@@ -656,7 +668,8 @@ describe("run.command", () => {
         await getDb(ctx.db).select().from(runStep).where(eq(runStep.runId, id))
       )[0]!;
 
-    it("refuses another member's, a retired and a deleted Run, leaving the failures", async () => {
+    it("refuses an agent on another member's Run, a retired and a deleted Run, leaving the failures", async () => {
+      const agent = { agentId: "member-pi:synthetic" };
       const people = await members();
       const foreign = await stopped(people);
       await set(foreign, {
@@ -667,10 +680,12 @@ describe("run.command", () => {
       await set(retired, { retiredAt: new Date() });
       const deleted = await stopped(people);
       await set(deleted, { deletedAt: new Date() });
-      for (const id of [foreign, retired])
-        await expect(retry(id)).rejects.toMatchObject({
-          reason: "RUN_CONTROL_REFUSED",
-        });
+      await expect(retry(foreign, ctx.db, agent)).rejects.toMatchObject({
+        reason: "RUN_CONTROL_REFUSED",
+      });
+      await expect(retry(retired)).rejects.toMatchObject({
+        reason: "RUN_CONTROL_REFUSED",
+      });
       await expect(retry(deleted)).rejects.toMatchObject({
         reason: "RUN_NOT_FOUND",
       });
@@ -679,8 +694,17 @@ describe("run.command", () => {
         expect((await rowOf(id)).status).toBe("completed");
       }
       expect(
-        await readRunStepRetryRefusal(ctx.db, foreign, ctx.actor),
+        await readRunStepRetryRefusal(ctx.db, foreign, {
+          ...ctx.actor,
+          ...agent,
+        }),
       ).toBeTruthy();
+      // The other member themselves may retry it.
+      await retry(foreign);
+      expect(await rowOf(foreign)).toMatchObject({
+        status: "running",
+        actorUserId: people.otherUserId,
+      });
     });
 
     it("reopens and relaunches the member's own Run once under a double submit", async () => {

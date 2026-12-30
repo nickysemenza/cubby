@@ -14,6 +14,7 @@ import {
   type AgentJsonValue,
 } from "~/domains/purchase-agent/server/service/transcript-value";
 import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
+import { runAgentStoppableBy } from "~/domains/run/server/repo/control-scope";
 import {
   findRunScopeByShortcode,
   recordRunControlEvent,
@@ -38,9 +39,11 @@ const allowedSuffix = /^(?:|stream)$/u;
 const FOREIGN_RUN = "Import Run does not belong to this member";
 
 /**
- * Every read or control of a Run's agent holds the Run delegation rule: a
- * photo Run may be owned by the other member's party. Callers check it before
- * any dispatch or Run control.
+ * Every read of a Run's agent, and every message sent to it, holds the Run
+ * delegation rule: a photo Run may be owned by the other member's party. The
+ * transcript quotes private mail and pages, so control of the Run is not
+ * enough. Stopping the agent reads nothing and has its own rule
+ * (`abortPurchaseAgent`).
  */
 async function loadMemberAgentRunScope(input: {
   publicId: string;
@@ -56,7 +59,7 @@ async function loadMemberAgentRunScope(input: {
   const ownsHistory =
     input.readOnly && scope.public.purpose === "agent_work" && ownsRun;
   // Strict actor + party ownership for `purchase_repair` conversations (UI
-  // SSE/history/abort), keeping `delegatedRunHolds` (and MCP delegation)
+  // SSE/history), keeping `delegatedRunHolds` (and MCP delegation)
   // excluded for `purchase_repair`.
   const ownsPurchaseRepair =
     scope.public.purpose === "purchase_repair" && ownsRun;
@@ -101,15 +104,30 @@ export async function readPurchaseAgentConversation(input: {
 
 const AGENT_UNAVAILABLE = "Purchase Agent conversation service is unavailable";
 
-/** `run.command` abort_agent. `cancel` checks the command and ends the Run. */
+/**
+ * `run.command` abort_agent, for any member who may stop the agent
+ * (`runAgentStoppableBy`). `cancel` checks the command and ends the Run.
+ * Nothing the agent holds is returned.
+ */
 export async function abortPurchaseAgent(input: {
   publicId: string;
   context: AuthenticatedRequestContext;
   party: CurrentParty;
   cancel: () => Promise<unknown>;
 }) {
-  const scope = await loadMemberAgentRunScope(input);
-  if (!scope) throw createAppError("RUN_CONTROL_REFUSED", FOREIGN_RUN);
+  const scope = await findRunScopeByShortcode(input.context.db, input.publicId);
+  if (
+    !scope ||
+    !runAgentStoppableBy(
+      {
+        purpose: scope.public.purpose,
+        actorUserId: scope.actorUserId,
+        ledgerPartyId: scope.ledgerPartyId,
+      },
+      { actor: input.context.actorContext, partyId: input.party.id },
+    )
+  )
+    throw createAppError("RUN_CONTROL_REFUSED", FOREIGN_RUN);
   // Record cancellation first. The coordinator keeps the abort even when its agent is unloaded.
   await input.cancel();
   const agents = getPurchaseImportRunAgentNamespace();

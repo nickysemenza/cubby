@@ -66,7 +66,8 @@ export async function stopHostedRunWork(
 /**
  * Run control stops or retries the Run and its child demand.
  * Domain progress and receipts survive an explicit retry.
- * Only the member whose mailbox or search it is may control it.
+ * Any direct household member may control it (`workflowRunControlledBy`); it
+ * keeps executing as the member it started for.
  */
 export async function controlWorkflowRun(
   db: Database,
@@ -90,7 +91,7 @@ export async function controlWorkflowRun(
       controlled: workflowRunControlledBy(
         runTable.actorUserId,
         ledgerParty.userId,
-        actor.userId,
+        actor,
       ),
       attempt: sql<number>`coalesce((${runTable.progress}->>'attempt')::int, 0)`,
     })
@@ -216,17 +217,22 @@ export async function controlWorkflowRun(
 }
 
 /**
- * A member moves one queued Mail discovery Run of their own mailbox to the
- * front of that mailbox's admission line as recovery work, then launches it
- * as a member request: it runs now when the mailbox is free, otherwise it is
- * admitted first when the current Run finishes. Control of the live Run and
- * mailbox is rechecked under the mailbox admission lock. Run-delegated
- * callers are refused, and no Run manifest lists this operation.
+ * A direct household member moves one queued Mail discovery Run to the front
+ * of its mailbox's admission line as recovery work, then launches it as a
+ * member request: it runs now when the mailbox is free, otherwise it is
+ * admitted first when the current Run finishes. The Run keeps reading the
+ * mailbox as its owner, so the owner's party and Gmail connection are the ones
+ * rechecked under the mailbox admission lock, never the caller's.
+ * Run-delegated callers are refused, and no Run manifest lists this operation.
  */
 export async function promoteMailDiscovery(
   db: Database,
   actor: ActorContext,
-  input: { runPublicId: string; ledgerPartyId: string },
+  input: {
+    runPublicId: string;
+    /** The caller's own party. It decides nothing: the Run names its mailbox. */
+    ledgerPartyId?: string;
+  },
 ): Promise<{ status: string; failureCode: string | null }> {
   if (actor.runId)
     throw createAppError(
@@ -247,6 +253,7 @@ export async function promoteMailDiscovery(
     const [row] = await getDb(tx)
       .select({
         ledgerPartyId: runTable.ledgerPartyId,
+        actorUserId: runTable.actorUserId,
         input: runTable.input,
         progress: runTable.progress,
         status: runTable.status,
@@ -256,7 +263,7 @@ export async function promoteMailDiscovery(
         controlled: workflowRunControlledBy(
           runTable.actorUserId,
           ledgerParty.userId,
-          actor.userId,
+          actor,
         ),
         hasSuccessor: related(runTable, (next) =>
           eq(next.predecessorRunId, outer(runTable.id)),
@@ -267,20 +274,17 @@ export async function promoteMailDiscovery(
       .where(eq(runTable.id, target.id))
       .for("update", { of: runTable });
     if (!row) throw createAppError("RUN_NOT_FOUND", "Run was not found");
-    const memberMailbox = (await listMemberMailboxes(tx)).some(
+    if (!row.controlled)
+      throw refuse("Only the member this Run belongs to can control it");
+    const ownerConnected = (await listMemberMailboxes(tx)).some(
       (connected) =>
-        connected.userId === actor.userId &&
-        connected.ledgerPartyId === input.ledgerPartyId &&
+        connected.userId === row.actorUserId &&
+        connected.ledgerPartyId === row.ledgerPartyId &&
         connected.mailboxId === mailbox.mailboxId,
     );
-    if (
-      !row.controlled ||
-      row.ledgerPartyId !== input.ledgerPartyId ||
-      mailbox.ledgerPartyId !== input.ledgerPartyId ||
-      !memberMailbox
-    )
-      throw new Error(
-        "Only the member whose connected mailbox this is can promote its discovery",
+    if (mailbox.ledgerPartyId !== row.ledgerPartyId || !ownerConnected)
+      throw refuse(
+        "This discovery's mailbox is no longer connected to the member it belongs to",
       );
     if (mailboxDiscoveryInput.parse(row.input).mailboxId !== mailbox.mailboxId)
       throw new Error("Mail discovery admission identity changed");

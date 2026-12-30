@@ -173,8 +173,11 @@ type RunCommandAccess = {
   member: boolean;
   /** The Run's purpose policy lets this member control it. */
   controls: boolean;
-  /** This member's own agent session runs it. */
-  ownsAgent: boolean;
+  /**
+   * The Run has an agent this member may stop. It says nothing about reading
+   * that agent's transcript, which stays with the member it acts for.
+   */
+  stopsAgent: boolean;
   /** A delegated Pi: its own Run, or another one. */
   pi: "own" | "other" | null;
 };
@@ -203,14 +206,14 @@ export const RUN_COMMAND_VERB = {
 
 function accessRefusal(
   id: RunCommandId,
-  { member, controls, ownsAgent, pi }: RunCommandAccess,
+  { member, controls, stopsAgent, pi }: RunCommandAccess,
 ): string | null {
   if (!member) return "This login is not linked to a member ledger party yet.";
   if (pi && id !== "cancel")
     return "This action requires the member's own session.";
   if (pi === "other") return "The Pi can cancel only its own Run.";
   if (!controls) return "Only the member this Run belongs to can control it";
-  return id === "abort_agent" && !ownsAgent
+  return id === "abort_agent" && !stopsAgent
     ? "Import Run does not belong to this member"
     : null;
 }

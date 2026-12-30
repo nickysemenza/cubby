@@ -2,7 +2,7 @@ import {
   productRepairKind,
   purchaseRepairRunInput,
 } from "@cubby/schemas/browser-repair";
-import { systemActor, type ActorContext } from "@cubby/schemas/context";
+import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -32,7 +32,6 @@ import {
 } from "@cubby/schemas/purchase-import";
 import {
   runControlAction as memberAction,
-  isExecutedRunPurpose,
   isMemberStartedRun,
   mailResearchRunInput,
   runWorkClass,
@@ -93,6 +92,7 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { createLogger } from "~/server/observability/log";
@@ -740,10 +740,13 @@ export async function recordRunControlEvent(
   const input = z
     .object({ runPublicId: runShortcode, action: runControlAction })
     .parse(rawInput);
-  const scope = await loadRunControlScopeByShortcode(db, input.runPublicId);
   const controller = await loadRunController(db, actor);
   if (!controller)
     throw new Error("Purchase import run is not owned by this member");
+  const scope = await loadRunControlScopeByShortcode(db, input.runPublicId, {
+    actor,
+    partyId: controller.ledgerPartyId,
+  });
   const [event] = await getDb(db)
     .insert(runControlEvent)
     .values(controlEventValues(scope.runId, input.action, controller))
@@ -763,17 +766,19 @@ export async function controlRun(
   confirmedSteps: readonly FailedStepSignature[] = [],
 ) {
   const input = runControlInput.parse(rawInput);
-  const scope = await loadRunControlScopeByShortcode(db, input.runPublicId);
   const controller = await loadRunController(db, actor);
   if (!controller)
     throw new Error("Purchase import run is not owned by this member");
-  const policy = runPurposePolicy(runPurpose.parse(scope.purpose));
-  if (
-    !isExecutedRunPurpose(scope.purpose) &&
-    policy.control === "owner" &&
-    scope.ledgerPartyId !== controller.ledgerPartyId
-  )
-    throw new Error("Only the member this Run belongs to can control it");
+  const scope = await loadRunControlScopeByShortcode(db, input.runPublicId, {
+    actor,
+    partyId: controller.ledgerPartyId,
+  });
+  if (!scope.controlled)
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "Only the member this Run belongs to can control it",
+    );
+  const policy = runPurposePolicy(scope.purpose);
   return withTransaction(db, async (tx) => {
     if (scope.vendorAccountId)
       await advisoryXactLock(tx, "run-vendor-account", scope.vendorAccountId);
@@ -811,7 +816,10 @@ export async function controlRun(
     if (!locked) throw new Error("Purchase import run was not found");
     if (locked.vendorAccountId !== scope.vendorAccountId)
       throw new Error("Purchase import control account changed.");
-    if (locked.ledgerPartyId !== scope.ledgerPartyId)
+    if (
+      locked.ledgerPartyId !== scope.ledgerPartyId ||
+      locked.actorUserId !== scope.actorUserId
+    )
       throw new Error("Purchase import control owner changed.");
     const [existingSuccessor] = await tx
       .select({
@@ -866,14 +874,6 @@ export async function controlRun(
         >
       >;
       restart: boolean;
-      actor: {
-        userId: typeof locked.actorUserId;
-        name: typeof locked.actorName;
-        email: typeof locked.actorEmail;
-        ledgerPartyShortcode: typeof locked.actorLedgerPartyShortcode;
-        ledgerPartyName: typeof locked.actorLedgerPartyName;
-        ledgerPartyKind: typeof locked.actorLedgerPartyKind;
-      };
       vendorAccountId: typeof locked.vendorAccountId;
       trigger: typeof locked.trigger;
       notes?: typeof locked.notes;
@@ -886,12 +886,14 @@ export async function controlRun(
       const successor = await insertWithShortcode(tx, "run", {
         id: successorId,
         ledgerPartyId: locked.ledgerPartyId,
-        actorUserId: options.actor.userId,
-        actorName: options.actor.name,
-        actorEmail: options.actor.email,
-        actorLedgerPartyShortcode: options.actor.ledgerPartyShortcode,
-        actorLedgerPartyName: options.actor.ledgerPartyName,
-        actorLedgerPartyKind: options.actor.ledgerPartyKind,
+        // A successor executes as the original member, whose agent grant and
+        // Gmail access it needs. Its history names who asked for it.
+        actorUserId: locked.actorUserId,
+        actorName: locked.actorName,
+        actorEmail: locked.actorEmail,
+        actorLedgerPartyShortcode: locked.actorLedgerPartyShortcode,
+        actorLedgerPartyName: locked.actorLedgerPartyName,
+        actorLedgerPartyKind: locked.actorLedgerPartyKind,
         vendorAccountId: options.vendorAccountId,
         vendorId: locked.vendorId,
         predecessorRunId: scope.runId,
@@ -982,39 +984,32 @@ export async function controlRun(
       });
       if (ownershipRefusal)
         throw createAppError("RUN_CONTROL_REFUSED", ownershipRefusal);
-      return createSuccessorRun({
+      const started = await createSuccessorRun({
         lifecycle,
         carried: sourceTargets,
         restart: true,
-        actor: {
-          userId: userId.parse(controller.userId),
-          name: controller.name,
-          email: controller.email,
-          ledgerPartyShortcode: controller.ledgerPartyShortcode,
-          ledgerPartyName: controller.ledgerPartyName,
-          ledgerPartyKind: controller.ledgerPartyKind,
-        },
         vendorAccountId: locked.vendorAccountId,
         trigger: "manual",
         notes: locked.notes,
         input: locked.input,
       });
+      // `RunControlEvent` stores no restart, so the new Run's history names the
+      // member who asked for it.
+      await logAuditEntry(tx, actor, {
+        entityKind: "run",
+        entityId: started.successorRunId,
+        action: "create",
+        changes: {
+          predecessorRunId: { from: null, to: input.runPublicId },
+        },
+      });
+      return started;
     }
     await tx
       .insert(runControlEvent)
       .values(controlEventValues(scope.runId, input.action, controller));
     await recordChange(tx, { kind: "source", categories: ["run"] });
     if (input.action === "wake_now" || input.action === "retry_failed_slice") {
-      if (
-        isExecutedRunPurpose(locked.purpose) &&
-        locked.actorUserId !== systemActor().userId &&
-        locked.actorUserId !== actor.userId &&
-        locked.ledgerPartyId !== controller.ledgerPartyId
-      )
-        throw createAppError(
-          "RUN_CONTROL_REFUSED",
-          "Only the member this Run belongs to can control it",
-        );
       const txDb = databaseForTransaction(tx);
       const action = input.action;
       const parsedPurpose = hostedRunStepPurposeSchema.safeParse(
@@ -1089,14 +1084,6 @@ export async function controlRun(
         lifecycle,
         carried: unresolvedTargets,
         restart: false,
-        actor: {
-          userId: locked.actorUserId,
-          name: locked.actorName,
-          email: locked.actorEmail,
-          ledgerPartyShortcode: locked.actorLedgerPartyShortcode,
-          ledgerPartyName: locked.actorLedgerPartyName,
-          ledgerPartyKind: locked.actorLedgerPartyKind,
-        },
         vendorAccountId: successorVendorAccountId,
         trigger: locked.trigger,
         input: successorInput,
@@ -1121,8 +1108,8 @@ export async function controlRun(
         tx,
         scope.runId,
         dispatchAbort
-          ? "Dispatch aborted by its owner"
-          : "Run cancelled by its owner",
+          ? "Dispatch aborted by a member"
+          : "Run cancelled by a member",
       );
       await (
         await runPurposeLifecycle(locked.purpose)

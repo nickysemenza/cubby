@@ -1,5 +1,5 @@
 import { buildActorContext } from "@cubby/schemas/context";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor, userId } from "@cubby/schemas/identifiers";
 import {
   preparePurchaseImportInput,
   preparePurchaseImportOut,
@@ -37,7 +37,7 @@ import {
   INVESTIGATION_GMAIL_CANDIDATE,
   insertOperation,
 } from "~/domains/run/server/repo/run-operation";
-import { account } from "~/server/db/auth.schema";
+import { account, user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   auditLog,
@@ -53,6 +53,7 @@ import {
   runOperation,
   vendorAccount,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import {
@@ -790,6 +791,101 @@ describe("verified receipt repair limits", () => {
       }),
     ).resolves.toEqual({ removed: 2 });
     expect(await w.bookings()).toEqual([]);
+  });
+
+  it("lets the other member take back a receipt, and remembers it for its owner", async () => {
+    const w = await admitted({ standing: true });
+    const code = (await w.book()).items[0]!.purchaseId!;
+    const [record] = await w.bookings();
+    const otherId = userId.parse(crypto.randomUUID());
+    await q().insert(user).values({
+      id: otherId,
+      name: "Synthetic other member",
+      email: "other@example.test",
+    });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic other member",
+      kind: "member",
+      userId: otherId,
+    });
+    const member = buildActorContext(otherId);
+    const own = await previewImportUndo(ctx.db, ctx.actor, w.party.id, code);
+    expect(own).toMatchObject({ lineCount: 2 });
+    expect(await previewImportUndo(ctx.db, member, other.id, code)).toEqual(
+      own,
+    );
+
+    const input = {
+      purchaseId: code,
+      operationId: own!.operationId,
+      runId: own!.runId,
+    };
+    // An agent acting for the member, and a party that is not the caller's.
+    for (const [actor, partyId] of [
+      [{ ...member, agentId: "pi:synthetic" }, other.id],
+      [{ ...member, agentId: "member-pi:synthetic" }, other.id],
+      [member, w.party.id],
+    ] as const) {
+      expect(await previewImportUndo(ctx.db, actor, partyId, code)).toBeNull();
+      await expect(undoImport(ctx.db, actor, partyId, input)).rejects.toThrow(
+        "changed",
+      );
+    }
+    expect(await w.bookings()).toHaveLength(1);
+
+    await expect(undoImport(ctx.db, member, other.id, input)).resolves.toEqual({
+      removed: 2,
+    });
+    expect(await w.bookings()).toEqual([]);
+    const deleted = await q()
+      .select({ userId: auditLog.userId })
+      .from(auditLog)
+      .where(
+        and(eq(auditLog.entityId, record!.id), eq(auditLog.action, "delete")),
+      );
+    expect(deleted).toEqual([{ userId: otherId }]);
+    const remembered = await q()
+      .select({ actorId: decision.actorId, value: decision.value })
+      .from(decision).where(sql`${decision.value}->>'ledgerPartyId' IS NOT NULL
+        AND ${decision.value}->>'purchaseId' = ${record!.id}`);
+    expect(remembered).toEqual([
+      {
+        actorId: otherId,
+        value: expect.objectContaining({ ledgerPartyId: w.party.id }),
+      },
+    ]);
+  });
+
+  it("keeps a changed receipt from the other member too", async () => {
+    const w = await admitted({ standing: true });
+    const code = (await w.book()).items[0]!.purchaseId!;
+    const otherId = userId.parse(crypto.randomUUID());
+    await q().insert(user).values({
+      id: otherId,
+      name: "Synthetic other member",
+      email: "other@example.test",
+    });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic other member",
+      kind: "member",
+      userId: otherId,
+    });
+    const member = buildActorContext(otherId);
+    const seen = await previewImportUndo(ctx.db, member, other.id, code);
+    expect(seen).not.toBeNull();
+    const [record] = await w.bookings();
+    await q()
+      .update(expense)
+      .set({ notes: "Synthetic later edit" })
+      .where(eq(expense.purchaseId, record!.id));
+    await expect(
+      undoImport(ctx.db, member, other.id, {
+        purchaseId: code,
+        operationId: seen!.operationId,
+        runId: seen!.runId,
+      }),
+    ).rejects.toThrow("changed");
+    expect(await w.bookings()).toHaveLength(1);
   });
 
   it("binds an existing Product without learning catalog facts or fetching a cover", async () => {
