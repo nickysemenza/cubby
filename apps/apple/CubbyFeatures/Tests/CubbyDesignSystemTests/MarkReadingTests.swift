@@ -89,6 +89,23 @@ struct PeriodSeriesTests {
         #expect(PeriodSeries.average(points([1, 0, nil, 5])) == 2)
         #expect(PeriodSeries.average(points([nil, 4])) == nil)
     }
+
+    @Test func edgeLabelsPeakAndSettledAverage() {
+        #expect(PeriodSeries.axisEdgeLabels(points([1])) == nil)
+        #expect(
+            PeriodSeries.axisEdgeLabels(points([1, 2, 3]))
+                == PeriodSeries.AxisEdgeLabels(start: "0", mid: nil, end: "2")
+        )
+        #expect(
+            PeriodSeries.axisEdgeLabels(
+                points([1, 2, 3, 4, 5, 6, 7]), partialEndLabel: "Today"
+            ) == PeriodSeries.AxisEdgeLabels(start: "0", mid: "3", end: "Today")
+        )
+        #expect(PeriodSeries.peak(points([2, nil, 9, 4]))?.id == "2")
+        #expect(PeriodSeries.peak(points([nil])) == nil)
+        #expect(PeriodSeries.settledAverage(points([4, 6, 0]), excludeLast: true) == 5)
+        #expect(PeriodSeries.settledAverage(points([4, 6]), excludeLast: true) == 5)
+    }
 }
 
 @Suite("Score and share wording")
