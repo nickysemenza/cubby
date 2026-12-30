@@ -1720,6 +1720,65 @@ it("does not choose between two Purchases whose lines add up to its total", asyn
   expect(rivals).not.toContain(purchaseId);
 });
 
+it.each([
+  ["an unpriced line", { cost: null }],
+  ["a reimbursement", { cost: 0n, economicRole: "reimbursement" }],
+  ["a planned line", { cost: 0n, future: true }],
+  ["an unitemized charge", { cost: 0n, lineBasis: "allocation" }],
+] as const)("does not match lines that include %s", async (_name, change) => {
+  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
+  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const other = await untotaledPurchase(party, seller, "SYN-85", "2026-09-01");
+  await insertWithShortcode(ctx.db, "expense", {
+    name: "Synthetic unproven line",
+    purchaseId: other.id,
+    date: "2026-09-01",
+    lineKind: "principal",
+    lineBasis: "item_line",
+    economicRole: "vendor",
+    costType: "materials",
+    trade: "other",
+    ...change,
+  });
+  const { purchaseId } = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    runId,
+    await mapShopOrder(shopOrderFixture()),
+    seller.id,
+  );
+  expect(purchaseId).not.toBe(other.id);
+});
+
+it("does not match a Purchase another Shop order holds", async () => {
+  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
+  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const paid = await untotaledPurchase(party, seller, "SYN-86", "2026-09-01");
+  const { shopifyOrderId: _id, ...row } = (
+    await mapShopOrder({ ...shopOrderFixture(), id: "synthetic-first-order" })
+  ).row;
+  await insertWithShortcode(ctx.db, "shopOrder", {
+    ...row,
+    ledgerPartyId: party.id,
+    vendorId: seller.id,
+    linkedPurchaseId: paid.id,
+    lastSyncedAt: new Date("2026-09-02T12:00:00Z"),
+  });
+  const { purchaseId } = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    runId,
+    await mapShopOrder({
+      ...shopOrderFixture(),
+      permalink_url: null,
+    }),
+    seller.id,
+  );
+  expect(purchaseId).not.toBe(paid.id);
+});
+
 it("links the Shop order to the paid Purchase once its own copy is deleted", async () => {
   const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
   const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");

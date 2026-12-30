@@ -45,7 +45,6 @@ import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import { updateExpenses } from "~/domains/expense/server/repo/crud";
-import { settleableExpenseTotal } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
 import { createProductRecord } from "~/domains/product/server/repo/crud";
 import {
   bookConnectedOrder,
@@ -123,6 +122,7 @@ import { loadVariantOwners } from "../repo/variant-owners";
 import { shopIdentityConflict } from "./order-identity";
 import {
   legacyMailPurchase,
+  linesAccountForTotal,
   orderVendor,
   resolveEmailShopPurchase,
 } from "./order-relink";
@@ -924,8 +924,8 @@ async function upsertShopOrder(
 
 /**
  * Book Shop's own lines, or null when they conflict with an existing booking.
- * A linked, numbered Purchase with no stated total keeps its lines when they
- * already add up to Shop's: they carry what was paid, so Shop's list prices
+ * An order matched by its total keeps the Purchase's lines when they already
+ * account for that total: they carry what was paid, so Shop's list prices
  * never replace them.
  */
 async function linkOrBookShopLines(
@@ -933,23 +933,38 @@ async function linkOrBookShopLines(
   actor: ActorContext,
   runId: RunId,
   order: Parameters<typeof bookConnectedOrder>[3],
-  linkedId: PurchaseId | null | undefined,
-  total: bigint | null,
+  match: {
+    row: MappedShopOrder["row"];
+    ledgerPartyId: LedgerPartyId;
+    /** Shop's own number: such an order books by it, never by a total. */
+    printedNumber: string | null;
+    purchaseId: PurchaseId | null | undefined;
+  },
 ): Promise<PurchaseId | null> {
-  if (linkedId && total !== null) {
+  const { row, ledgerPartyId, printedNumber, purchaseId } = match;
+  if (
+    !printedNumber &&
+    purchaseId &&
+    row.total !== null &&
+    row.currency === "USD"
+  ) {
     const [kept] = await getDb(tx)
       .select({ id: purchase.id })
       .from(purchase)
-      .where(
-        and(
-          eq(purchase.id, linkedId),
-          notDeleted(purchase),
-          isNotNull(purchase.orderId),
-          isNull(purchase.statedTotal),
-          sql`${settleableExpenseTotal(sql`${purchase.id}`)} = ${total}::numeric / 100`,
-        ),
-      );
-    if (kept) return kept.id;
+      .where(and(eq(purchase.id, purchaseId), linesAccountForTotal(row.total)));
+    if (
+      kept &&
+      !(await hasHeldShopFinancialReview(
+        tx,
+        ledgerPartyId,
+        row.shopOrderId,
+        kept.id,
+        order.source.checksum,
+      ))
+    ) {
+      await assertActiveShopRun(tx, actor, ledgerPartyId, runId);
+      return kept.id;
+    }
   }
   const booking = await bookConnectedOrder(tx, actor, runId, order);
   return booking?.purchaseId && booking.outcome !== "conflict"
@@ -1112,8 +1127,14 @@ export function intakeShopOrder(
             primaryDocumentImageId: null,
             screenshotImageId: null,
           },
-          legacyMatch?.id ?? previous?.linkedPurchaseId,
-          row.total,
+          {
+            row,
+            ledgerPartyId,
+            printedNumber: candidate.orderId,
+            purchaseId: existingTarget
+              ? previous?.linkedPurchaseId
+              : legacyMatch?.id,
+          },
         );
         if (!bookedId) {
           await q
