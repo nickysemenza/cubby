@@ -136,4 +136,31 @@ struct ProductColorDraftTests {
         #expect(draft.secondaryFamily == .gold)
         #expect(draft.shownHexes == ["#242428", "#B69542"])
     }
+
+    @Test func shadeSourceDescribesDrawingsInsteadOfNoShadeYet() throws {
+        func source(for kind: String, pattern: String = "unknown", hexes: String = "", own: String = "null")
+            throws -> String
+        {
+            let color = """
+                { "name": "Sample", "families": [], "pattern": "\(pattern)", "hexes": [],
+                  "drawing": { "kind": "\(kind)", "hexes": [\(hexes)] }, "from": null }
+                """
+            return try facts(color: color, own: own).shadeSource
+        }
+
+        #expect(try source(for: "clear") == "See-through")
+        #expect(try source(for: "rainbow") == "Several colors")
+        #expect(
+            try source(
+                for: "segments", pattern: "many",
+                hexes: ##""#242428", "#F5F5F3", "#273C60""##) == "Several colors")
+        for printKind in ["stripe", "plaid", "dots", "leopard", "snake"] {
+            #expect(
+                try source(for: printKind, hexes: ##""#D2A565", "#5B3A22""##) == "Patterned")
+        }
+        #expect(try source(for: "unknown_future_kind") == "No shade yet")
+        #expect(try source(for: "unknown_future_kind", pattern: "many") == "Several colors")
+        let own = ##"{ "family": "Green", "hex": "#7A9A7E", "secondaryFamily": null }"##
+        #expect(try source(for: "clear", own: own) == "This product only")
+    }
 }
