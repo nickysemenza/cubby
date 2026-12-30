@@ -2,7 +2,11 @@ import {
   catalogCellsSchema,
   catalogTableColumnSchema,
 } from "@cubby/schemas/catalog-table";
-import { productId, type ProductId } from "@cubby/schemas/identifiers";
+import {
+  productId,
+  type ProductId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import { productGroupFacts } from "@cubby/schemas/product-group";
 import {
   productRatingProfileKey,
@@ -36,15 +40,35 @@ const tableRow = z.object({
   ratingProfile: productRatingProfileKey.nullable(),
 });
 
+type TableColorTextScope =
+  | readonly ProductId[]
+  | { readonly brandId?: VendorId | null };
+
+const NAME_COLOR_PREFIX_PATTERN = String.raw`\mcolou?r(?:way)?\s*:`;
+
 /**
  * The color text a product table shows for Products whose own color is blank:
  * the one their name states, then their table's Color cell.
  */
 export async function loadTableColorText(
   db: Database,
-  ids: readonly ProductId[],
+  scope?: TableColorTextScope,
 ): Promise<Map<ProductId, string>> {
-  if (!ids.length) return new Map();
+  const ids = Array.isArray(scope) ? scope : undefined;
+  if (ids && !ids.length) return new Map();
+  const brandFilter =
+    scope && !Array.isArray(scope) && "brandId" in scope
+      ? scope.brandId
+        ? sql`AND p."brandId" = ${scope.brandId}`
+        : sql`AND p."brandId" IS NULL`
+      : sql``;
+  const targetFilter = ids
+    ? sql`AND p.id = ANY(${uuidArrayParam([...ids])})`
+    : sql`AND (
+        entry."productId" IS NOT NULL
+        OR (p.attributes IS NOT NULL AND p.attributes <> '{}'::jsonb)
+        OR p.name ~* ${NAME_COLOR_PREFIX_PATTERN}
+      )`;
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
@@ -55,8 +79,10 @@ export async function loadTableColorText(
     LEFT JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
     LEFT JOIN "ProductCategory" cat ON cat.id = p."categoryId" AND ${notDeleted("cat")}
     LEFT JOIN "CatalogTable" tbl ON tbl.id = entry."tableId" AND tbl."categoryId" = cat.id
-    WHERE p.id = ANY(${uuidArrayParam([...ids])}) AND ${notDeleted("p")}
-      AND btrim(coalesce(p.color, '')) = ''`);
+    WHERE ${notDeleted("p")}
+      AND btrim(coalesce(p.color, '')) = ''
+      ${brandFilter}
+      ${targetFilter}`);
   return new Map(
     z
       .array(tableRow)

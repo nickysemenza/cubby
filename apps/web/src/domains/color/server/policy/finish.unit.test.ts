@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { productFinish, withoutFinish } from "./finish";
+import { isSurfaceFinishOnly, productFinish, withoutFinish } from "./finish";
 
 const finish = (
   name: string,
@@ -65,5 +65,25 @@ describe("withoutFinish", () => {
     expect(withoutFinish("Matte Flat Black")).toBe("Black");
     expect(withoutFinish("Satin Clear Matte Gold")).toBe("Gold");
     expect(withoutFinish("Flatiron Gray")).toBe("Flatiron Gray");
+  });
+});
+
+describe("isSurfaceFinishOnly", () => {
+  it.each([
+    ["Gloss", true],
+    ["High-Gloss", true],
+    ["Semi-Gloss", true],
+    ["Matte", true],
+    ["Satin", true],
+    ["Matte Metallic", true],
+    ["Sparkle", true],
+    ["Clear", false],
+    ["Translucent", false],
+    ["Transparent", false],
+    ["Matte Clear", false],
+    ["Gloss White", false],
+    ["", false],
+  ])("%s -> %s", (text, want) => {
+    expect(isSurfaceFinishOnly(text)).toBe(want);
   });
 });

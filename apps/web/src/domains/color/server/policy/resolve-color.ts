@@ -10,7 +10,7 @@ import {
 
 import type { ColorRow } from "~/server/db/tables/color";
 
-import { withoutFinish } from "./finish";
+import { isSurfaceFinishOnly, withoutFinish } from "./finish";
 
 type BookRow = Pick<ColorRow, "family" | "hex" | "brandId" | "nameKey">;
 
@@ -54,17 +54,144 @@ export function colorBook<Row extends BookRow>(
   };
 }
 
+const CLOSE_BRACKET: Readonly<Record<string, string>> = { "(": ")", "[": "]" };
+
+/** Top-level balanced `(...)` and `[...]` spans `[start, end)` in `text`. */
+function bracketSpans(text: string): [number, number][] {
+  const spans: [number, number][] = [];
+  const stack: { close: string; start: number }[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    const close = CLOSE_BRACKET[ch];
+    if (close) {
+      stack.push({ close, start: i });
+      continue;
+    }
+    const top = stack.at(-1);
+    if (top && ch === top.close) {
+      stack.pop();
+      if (stack.length === 0) spans.push([top.start, i + 1]);
+    }
+  }
+  return spans;
+}
+
+/** Split `text` on `separator`, never inside balanced `(...)` or `[...]`. */
+function splitOutsideBrackets(text: string, separator: RegExp): string[] {
+  const spans = bracketSpans(text);
+  const matcher = new RegExp(
+    separator.source,
+    separator.flags.includes("g") ? separator.flags : `${separator.flags}g`,
+  );
+  const parts: string[] = [];
+  let from = 0;
+  for (const match of text.matchAll(matcher)) {
+    const at = match.index;
+    const end = at + match[0].length;
+    if (spans.some(([start, stop]) => at < stop && end > start)) continue;
+    parts.push(text.slice(from, at));
+    from = end;
+  }
+  parts.push(text.slice(from));
+  return parts;
+}
+
+function splitBrackets(text: string): {
+  outside: string;
+  insides: string[];
+} | null {
+  const spans = bracketSpans(text);
+  if (!spans.length) return null;
+  let outside = "";
+  let cursor = 0;
+  const insides: string[] = [];
+  for (const [start, end] of spans) {
+    outside += `${text.slice(cursor, start)} `;
+    insides.push(text.slice(start + 1, end - 1).trim());
+    cursor = end;
+  }
+  outside = `${outside}${text.slice(cursor)}`.replace(/\s+/gu, " ").trim();
+  return { outside, insides: insides.filter((inside) => colorNameKey(inside)) };
+}
+
+/** Drop finish words only outside brackets so "(Matte Black)" stays intact. */
+function withoutFinishOutsideBrackets(name: string): string {
+  const spans = bracketSpans(name);
+  if (!spans.length) return withoutFinish(name);
+  let out = "";
+  let cursor = 0;
+  for (const [start, end] of spans) {
+    out += ` ${withoutFinish(name.slice(cursor, start))} ${name.slice(start, end)}`;
+    cursor = end;
+  }
+  out += ` ${withoutFinish(name.slice(cursor))}`;
+  return out.replace(/\s+/gu, " ").trim();
+}
+
+/**
+ * Trailing part words ("Yellow Lid") and effect words ("Green Gradations")
+ * describe a part or pattern, not which color it is.
+ */
+const TRAILING_DESCRIPTORS =
+  /\s+(?:lids?|covers?|box(?:es)?|frames?|handles?|lens(?:es)?|trims?|bases?|caps?|bod(?:y|ies)|straps?|gradations?|gradients?|ombr(?:[eé]|e\u0301)s?)$/iu;
+
+function withoutTrailingWord(name: string): string {
+  let current = name.trim();
+  while (true) {
+    const next = current.replace(TRAILING_DESCRIPTORS, "").trim();
+    if (next === current || !colorNameKey(next)) return current;
+    current = next;
+  }
+}
+
+const hasDanglingSeparator = (text: string) => /^[/&+,]|[/&+,]$/u.test(text);
+
+const isBracketCode = (text: string) =>
+  /^#?\d+$/u.test(text.trim()) || /^[\p{Lu}\d-]{1,5}$/u.test(text.trim());
+
 const familyNamed = (name: string) =>
   productColorFamily.options.find(
     (family) => family.toLowerCase() === colorNameKey(name),
   );
 
-/** The name as written, then without its finish ("Matte Black" is black). */
-const spellings = (name: string) =>
-  [name, withoutFinish(name)].filter(
-    (spelling, index, all) =>
-      colorNameKey(spelling) && all.indexOf(spelling) === index,
-  );
+/**
+ * The name as written, then without finishes, trailing part/effect words, or
+ * bracketed notes, keeping exact stored names first and never collapsing across
+ * a separator (e.g. "Clear / Green").
+ */
+function spellings(name: string): string[] {
+  const candidates: string[] = [name];
+  const addNormalized = (text: string) => {
+    const noFinish = withoutFinishOutsideBrackets(text);
+    const noTrailing = withoutTrailingWord(text);
+    for (const next of [
+      text,
+      noFinish,
+      noTrailing,
+      withoutFinishOutsideBrackets(noTrailing),
+      withoutTrailingWord(noFinish),
+    ]) {
+      if (next && !hasDanglingSeparator(next)) candidates.push(next);
+    }
+  };
+  addNormalized(name);
+  const bracketed = splitBrackets(name);
+  if (bracketed) {
+    const unwrapped = colorNameKey(bracketed.outside)
+      ? bracketed.outside
+      : bracketed.insides.length === 1
+        ? bracketed.insides[0]!
+        : "";
+    if (unwrapped && !hasDanglingSeparator(unwrapped)) addNormalized(unwrapped);
+  }
+  const seen = new Set<string>();
+  return candidates.filter((spelling) => {
+    const key = colorNameKey(spelling);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 /**
  * The entries one whole name reaches, nearest first: the brand's, then the
@@ -141,7 +268,7 @@ interface NamePart {
 /** "Pale & Bright / Red" is two colors when a brand sells "Pale & Bright". */
 const SEPARATORS = [
   /\s*\/\s*/u,
-  /\s*,\s*(?:and|with)\s+|\s*[&+,]\s*|\s+(?:and|with)\s+/iu,
+  /\s*,\s*(?:and|with)\s+|\s*[&+,]\s*|\s+(?:and|with|on)\s+/iu,
 ];
 
 function nameParts(
@@ -151,12 +278,42 @@ function nameParts(
   separators = SEPARATORS,
 ): NamePart[] {
   const shade = wholeNameShade(book, brandId, name);
+  if (shade) return [{ name, shade }];
   const [separator, ...finer] = separators;
-  if (shade || !separator) return [{ name, shade }];
-  return name
-    .split(separator)
-    .filter((part) => colorNameKey(part))
-    .flatMap((part) => nameParts(book, brandId, part.trim(), finer));
+  if (separator) {
+    const pieces = splitOutsideBrackets(name, separator)
+      .map((part) => part.trim())
+      .filter((part) => colorNameKey(part));
+    if (pieces.length > 1)
+      return pieces.flatMap((part) => nameParts(book, brandId, part, finer));
+    return nameParts(book, brandId, pieces[0] ?? name, finer);
+  }
+  const bracketed = splitBrackets(name);
+  if (bracketed) {
+    if (colorNameKey(bracketed.outside)) {
+      const outsideParts = nameParts(book, brandId, bracketed.outside);
+      if (
+        outsideParts.some(
+          (part) => part.shade || /\p{L}/u.test(colorNameKey(part.name)),
+        )
+      )
+        return outsideParts;
+      const meaningfulInsides = bracketed.insides.filter(
+        (inside) =>
+          !isBracketCode(inside) || wholeNameShade(book, brandId, inside),
+      );
+      return meaningfulInsides.length
+        ? meaningfulInsides.flatMap((inside) =>
+            nameParts(book, brandId, inside),
+          )
+        : outsideParts;
+    }
+    return bracketed.insides.flatMap((inside) =>
+      nameParts(book, brandId, inside),
+    );
+  }
+  if (isSurfaceFinishOnly(withoutTrailingWord(name))) return [];
+  return [{ name, shade: undefined }];
 }
 
 const splitName = (
@@ -207,11 +364,18 @@ export const mainColorName = (
   { brandId, color }: Pick<ProductColorInputs, "brandId" | "color">,
 ): string | null => splitName(book, brandId, color)[0]?.name ?? null;
 
-/** A color name without its finish or the maker's stock number. */
-export const plainColorName = (name: string) =>
-  withoutFinish(name)
+/** A color name without its finish, trailing part/effect word, or bracketed note. */
+export function plainColorName(name: string): string {
+  const bracketed = splitBrackets(name);
+  const unwrapped = bracketed
+    ? colorNameKey(bracketed.outside)
+      ? bracketed.outside
+      : bracketed.insides.join(" / ")
+    : name;
+  return withoutTrailingWord(withoutFinish(withoutTrailingWord(unwrapped)))
     .replace(/\s*\(\d+\)\s*$/u, "")
     .replace(/^[\s/&+,]+|[\s/&+,]+$/gu, "");
+}
 
 /** The family of a name that is one color as a whole, never of a split one. */
 export const wholeNameFamily = (
@@ -222,8 +386,12 @@ export const wholeNameFamily = (
   wholeNameShade(book, brandId, name)?.family ?? null;
 
 /** "Salt & Pepper" is one color; "Fog / Ember" is always two. */
-const maySayOneColor = (color: string) =>
-  /&|\band\b/iu.test(color) && !/[/+,]|\bwith\b/iu.test(color);
+const maySayOneColor = (color: string) => {
+  const bracketed = splitBrackets(color);
+  const text =
+    bracketed && colorNameKey(bracketed.outside) ? bracketed.outside : color;
+  return /&|\band\b/iu.test(text) && !/[/+,]|\b(?:with|on)\b/iu.test(text);
+};
 
 /**
  * The names nobody has described yet, each to be asked about once: "Black /
@@ -237,7 +405,7 @@ export function unknownColorNames(
   const unknown = parts.filter(({ shade }) => !shade);
   if (!color || unknown.length === 0) return [];
   const names =
-    unknown.length === parts.length && maySayOneColor(color)
+    unknown.length === parts.length && parts.length > 1 && maySayOneColor(color)
       ? [color]
       : unknown.map(({ name }) => name);
   return [
