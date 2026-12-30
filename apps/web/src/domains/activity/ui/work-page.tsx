@@ -15,7 +15,6 @@ import { z } from "zod";
 
 import { BrowserCompanionStatus } from "~/domains/browser-companion/ui/browser-companion-status";
 import { AuthorizeAgentLink } from "~/domains/run/ui/authorize-agent-link";
-import { ResearchPickupControls } from "~/domains/run/ui/research-pickup-controls";
 import {
   recoveryDestinationForGroup,
   sourceDisplayLabel,
@@ -1084,11 +1083,6 @@ export function WorkPage({
         ))}
       {tab === "decide" && !piRecord && !piRun && <WorkChecks />}
       <BackgroundStatus />
-      {tab === "decide" && !piRecord && !piRun && (
-        <Disclosure summary="Research pickup settings">
-          <ResearchPickupControls />
-        </Disclosure>
-      )}
       {tab === "laptop" && (
         <>
           <BrowserCompanionStatus

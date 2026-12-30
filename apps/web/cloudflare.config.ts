@@ -132,19 +132,6 @@ const sharedWorkerEnv = {
     storeId: secretsStoreId,
     secretName: "cubby_apns_private_key",
   }),
-  // The helper that looks up missing Product manuals.
-  MANUAL_RUNNER_TOKEN: bindings.secretsStoreSecret({
-    storeId: secretsStoreId,
-    secretName: "cubby_public_manual_runner_token",
-  }),
-  MANUAL_CATALOG_BASE: bindings.secretsStoreSecret({
-    storeId: secretsStoreId,
-    secretName: "cubby_public_manual_catalog_base",
-  }),
-  MANUAL_CATALOG_KEY: bindings.secretsStoreSecret({
-    storeId: secretsStoreId,
-    secretName: "cubby_public_manual_catalog_key",
-  }),
   // Release identity: deploy uploads these with each Worker version
   // (`cf deploy --secrets-file`), so the build output stays commit-free.
   CUBBY_SOURCE_COMMIT: bindings.secret(),
