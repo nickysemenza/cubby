@@ -44,7 +44,12 @@ export type ProductMeasuredPrice = z.infer<typeof productMeasuredPrice>;
 
 /** Descriptive Cost is separate from the derived numeric valuation price. */
 export const productCost = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("item"), amount: z.number() }),
+  z.object({
+    kind: z.literal("item"),
+    amount: z.number(),
+    /** Server-composed display text (`"$12.50"`). Absent on retained rows until backfilled. */
+    label: z.string().optional(),
+  }),
   z.object({
     kind: z.literal("service_charge"),
     amount: z.number(),
@@ -52,10 +57,13 @@ export const productCost = z.discriminatedUnion("kind", [
     latestCharge: moneyNullable,
     /** Absent on retained publications until their evidence is backfilled. */
     chargeTotal: z.number().optional(),
+    /** Server-composed display text (`"$65 / charge"`). Absent on retained rows until backfilled. */
+    label: z.string().optional(),
   }),
   z.object({
     kind: z.literal("measured"),
-    amount: z.number().nonnegative(),
+    /** Per-1-unit rate (`$/lb`, `$/g`); named `rate` so `cost.amount` readers never average or display it as an item price. */
+    rate: z.number().nonnegative(),
     unit: z.string().min(1),
     basis: z.enum(["paid", "saved"]),
     id: priceShortcode.nullable(),
@@ -63,6 +71,8 @@ export const productCost = z.discriminatedUnion("kind", [
     seenOn: plainDate.nullable(),
     estimated: z.boolean(),
     receiptCount: z.number().int().positive().nullable(),
+    /** Server-composed display text (`"$6.99 / lb"`). Absent on retained rows until backfilled. */
+    label: z.string().optional(),
   }),
 ]);
 

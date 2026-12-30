@@ -21,9 +21,11 @@ import {
 } from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
+import { createEntityDisplayColumns } from "~/entity/display/entity-display";
 import { ProductCostValue } from "~/entity/display/product-cost-value";
 import { formatCurrency } from "~/lib/number-format";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+import { tableMoneyTotals } from "~/ui/data-ink/table/bulk/table-money";
 import {
   type CubbyColumnDef as ColumnDef,
   createCubbyColumnCollection,
@@ -597,7 +599,7 @@ describe("canonical Product Cost", () => {
             kind: "value",
             value: {
               kind: "measured",
-              amount: 6.99,
+              rate: 6.99,
               unit: "lb",
               basis: "paid",
               id: null,
@@ -605,6 +607,7 @@ describe("canonical Product Cost", () => {
               seenOn: null,
               estimated: false,
               receiptCount: 9,
+              label: "$6.99 / lb",
             },
           },
           provenance: { kind: "computed" },
@@ -627,7 +630,7 @@ describe("canonical Product Cost", () => {
             kind: "value",
             value: {
               kind: "measured",
-              amount: 0.003,
+              rate: 0.003,
               unit: "g",
               basis: "saved",
               id: "PRC-2345",
@@ -635,6 +638,7 @@ describe("canonical Product Cost", () => {
               seenOn: "2026-12-30",
               estimated: true,
               receiptCount: null,
+              label: "$0.003 / g",
             },
           },
           provenance: {
@@ -684,5 +688,122 @@ describe("canonical Product Cost", () => {
       </>,
     );
     expect(screen.queryByText("Waiting for Cubby")).not.toBeInTheDocument();
+  });
+
+  it("averages only per-item costs in a table containing an item cost and a measured rate", () => {
+    type ProductCostRow = {
+      id: string;
+      name: string;
+      fields: {
+        cost: ReturnType<typeof envelope.parse>;
+      };
+    };
+    const itemRow: ProductCostRow = {
+      id: testShortcode("product", "PRD-ITEM1"),
+      name: "Synthetic item",
+      fields: {
+        cost: envelope.parse({
+          current,
+          result: {
+            kind: "live",
+            decision: {
+              outcome: {
+                kind: "value",
+                value: { kind: "item", amount: 10, label: "$10" },
+              },
+              provenance: { kind: "computed" },
+            },
+          },
+        }),
+      },
+    };
+    const measuredRow: ProductCostRow = {
+      id: testShortcode("product", "PRD-WEIGH1"),
+      name: "Synthetic weighed produce",
+      fields: {
+        cost: envelope.parse({
+          current,
+          result: {
+            kind: "live",
+            decision: {
+              outcome: {
+                kind: "value",
+                value: {
+                  kind: "measured",
+                  rate: 6.99,
+                  unit: "lb",
+                  basis: "paid",
+                  id: null,
+                  seller: null,
+                  seenOn: null,
+                  estimated: false,
+                  receiptCount: 2,
+                  label: "$6.99 / lb",
+                },
+              },
+              provenance: { kind: "computed" },
+            },
+          },
+        }),
+      },
+    };
+
+    const rows = [itemRow, measuredRow];
+
+    function CostAverageHarness() {
+      const columns = useMemo(
+        () =>
+          materializeCubbyColumns(
+            createEntityDisplayColumns<ProductCostRow>(
+              queryClient,
+              "product",
+              createCubbyColumnHelper<ProductCostRow>(),
+              undefined,
+              { only: ["cost"] },
+            ),
+          ),
+        [],
+      );
+      const table = useCubbyTable({ data: rows, columns });
+      const leafColumns = table.getVisibleLeafColumns();
+      const loadedRows = table.getFilteredRowModel().rows;
+      const totals = tableMoneyTotals(leafColumns, loadedRows);
+      const avg = totals.find((entry) => entry.columnId === "cost");
+
+      return (
+        <table>
+          <tbody>
+            {loadedRows.map((row) => (
+              <tr key={row.id}>
+                {row.getVisibleCells().map((cell) => (
+                  <td key={cell.id}>
+                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td
+                data-testid="cost-footer"
+                data-kind={avg?.kind ?? ""}
+                data-value={avg ? String(avg.value) : ""}
+              >
+                {avg ? `avg ${formatCurrency(avg.value)}` : ""}
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+      );
+    }
+
+    render(<CostAverageHarness />);
+    expect(screen.getByText("$10")).toBeVisible();
+    expect(screen.getByText("$6.99 / lb")).toBeVisible();
+    const footer = screen.getByTestId("cost-footer");
+    expect(footer).toHaveAttribute("data-kind", "avg");
+    expect(footer).toHaveAttribute("data-value", "10");
+    expect(footer).toHaveTextContent("avg $10");
   });
 });

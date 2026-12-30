@@ -1641,6 +1641,8 @@ Rules:
             format: "currency",
             summary: "avg",
             readPath: "cost.amount",
+            labelPath: "cost.label",
+            detailLabelPath: "cost.label",
             renderer: { detail: "product-cost" },
             width: "sm",
             mobile: { slot: "trailing", priority: 10 },

@@ -343,7 +343,10 @@ export const productListOverride = defineListOverride<
           );
           add(
             columnHelper.accessor(
-              (product) => fieldValueOf(product.fields.cost)?.amount,
+              (product) => {
+                const cost = fieldValueOf(product.fields.cost);
+                return cost && "amount" in cost ? cost.amount : null;
+              },
               {
                 id: "cost",
                 header: () => "Cost",

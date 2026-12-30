@@ -5,6 +5,7 @@ import {
   type ReadableFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
 import {
+  productCost,
   productMeasuredPrice,
   type ProductMeasuredPrice,
 } from "@cubby/schemas/product-fields";
@@ -12,6 +13,8 @@ import { productReadFacts } from "@cubby/schemas/product-read-fields";
 import { z } from "zod";
 
 import { projectProductUnitPrices } from "~/domains/product/server/repo/list-enrichment";
+import { formatCurrency } from "~/lib/number-format";
+import { formatMeasuredRateLabel } from "~/lib/unit-price-format";
 import {
   buildFieldEnvelopeRow,
   type FieldEnvelopeProjector,
@@ -156,6 +159,41 @@ export function projectProductFieldEnvelopes({
   return { ...output, fields: selectedFields };
 }
 
+const serviceChargeCost = productCost.options[1];
+
+function withServiceCostLabel(
+  serviceCost: ReadableFieldEnvelope,
+): ReadableFieldEnvelope {
+  if (
+    serviceCost.result.kind === "missing" ||
+    serviceCost.result.decision.outcome.kind !== "value"
+  ) {
+    return serviceCost;
+  }
+  const parsed = serviceChargeCost.safeParse(
+    serviceCost.result.decision.outcome.value,
+  );
+  if (!parsed.success || parsed.data.label !== undefined) {
+    return serviceCost;
+  }
+  return {
+    ...serviceCost,
+    result: {
+      ...serviceCost.result,
+      decision: {
+        ...serviceCost.result.decision,
+        outcome: {
+          kind: "value",
+          value: {
+            ...parsed.data,
+            label: `${formatCurrency(parsed.data.amount)} / charge`,
+          },
+        },
+      },
+    },
+  };
+}
+
 /** Physical Cost has the selected valuation price, else the first measured price. */
 function projectProductCost(
   price: ReadableFieldEnvelope,
@@ -168,7 +206,7 @@ function projectProductCost(
     result.decision.outcome.kind === "empty" &&
     result.decision.outcome.reason === "not_applicable"
   )
-    return serviceCost;
+    return withServiceCostLabel(serviceCost);
   return {
     current: {
       assignment: null,
@@ -178,50 +216,61 @@ function projectProductCost(
       result.kind === "missing"
         ? result
         : result.decision.outcome.kind === "value"
-          ? {
-              ...result,
-              decision: {
-                ...result.decision,
-                outcome: {
-                  kind: "value",
-                  value: {
-                    kind: "item",
-                    amount: z.number().parse(result.decision.outcome.value),
-                  },
-                },
-              },
-            }
-          : measuredPrice
-            ? {
+          ? (() => {
+              const amount = z.number().parse(result.decision.outcome.value);
+              return {
                 ...result,
                 decision: {
+                  ...result.decision,
                   outcome: {
                     kind: "value",
                     value: {
-                      kind: "measured",
-                      amount: measuredPrice.price / measuredPrice.amount.value,
-                      unit: measuredPrice.amount.unit,
-                      basis: measuredPrice.basis,
-                      id: measuredPrice.id,
-                      seller: measuredPrice.seller,
-                      seenOn: measuredPrice.seenOn,
-                      estimated: measuredPrice.estimated,
-                      receiptCount: measuredPrice.receiptCount,
+                      kind: "item",
+                      amount,
+                      label: formatCurrency(amount),
                     },
                   },
-                  provenance:
-                    measuredPrice.basis === "saved" && measuredPrice.id
-                      ? {
-                          kind: "inherited",
-                          source: {
-                            entityKind: "price",
-                            entityId: measuredPrice.id,
-                            name: measuredPrice.seller,
-                          },
-                        }
-                      : { kind: "computed" },
                 },
-              }
+              };
+            })()
+          : measuredPrice
+            ? (() => {
+                const rate = measuredPrice.price / measuredPrice.amount.value;
+                return {
+                  ...result,
+                  decision: {
+                    outcome: {
+                      kind: "value",
+                      value: {
+                        kind: "measured",
+                        rate,
+                        unit: measuredPrice.amount.unit,
+                        basis: measuredPrice.basis,
+                        id: measuredPrice.id,
+                        seller: measuredPrice.seller,
+                        seenOn: measuredPrice.seenOn,
+                        estimated: measuredPrice.estimated,
+                        receiptCount: measuredPrice.receiptCount,
+                        label: formatMeasuredRateLabel(
+                          rate,
+                          measuredPrice.amount.unit,
+                        ),
+                      },
+                    },
+                    provenance:
+                      measuredPrice.basis === "saved" && measuredPrice.id
+                        ? {
+                            kind: "inherited",
+                            source: {
+                              entityKind: "price",
+                              entityId: measuredPrice.id,
+                              name: measuredPrice.seller,
+                            },
+                          }
+                        : { kind: "computed" },
+                  },
+                };
+              })()
             : result,
   };
 }
