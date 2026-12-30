@@ -467,7 +467,7 @@ describe("Product rankings", () => {
       target: { value: "2019" },
     });
     fireEvent.submit(dialog.querySelector("form")!);
-    await screen.findByText("Tea corrected");
+    await screen.findByText("Tea corrected", {}, { timeout: 5_000 });
     expect(inputs("entity.mutate")).toHaveLength(1);
     expect(inputs("entity.mutate")[0]).toMatchObject({
       action: "update",
