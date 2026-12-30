@@ -15,7 +15,10 @@ import {
   ListDisplaySections,
   ListViewSwitcher,
 } from "~/entity/entity-list/list-display-sections";
-import { listGroupBy } from "~/entity/entity-list/list-grouping";
+import {
+  groupBySearchValue,
+  listGroupingFor,
+} from "~/entity/entity-list/list-grouping";
 import {
   EntityListCardDensityProvider,
   useEntityListCardDensity,
@@ -80,15 +83,22 @@ interface EntityListPageOptions {
  * columns; both read the same layout and grouping rows.
  */
 function ListWorkbenchMenus({ entity }: { entity: BrowserRoutedEntity }) {
+  const queryClient = useQueryClient();
   const { search } = useListSearch();
-  const { view } = resolveListView(useQueryClient(), entity, search);
+  const { view } = resolveListView(queryClient, entity, search);
   const { summary } = useEntityMetadata(entity);
   const { density } = useEntityListCardDensity();
   if (typeof view === "string" || density === "contact-sheet") return null;
   // Entities with a header view switcher don't need an empty/grouping-only Display popover on slot views.
   if (summary.list.viewSwitcher && isSlotListView(view)) return null;
+  const groupingCustomized =
+    groupBySearchValue(
+      queryClient,
+      entity,
+      listGroupingFor(queryClient, entity, search),
+    ) !== undefined;
   return (
-    <DisplayMenu customized={(listGroupBy(search)?.length ?? 0) > 0}>
+    <DisplayMenu customized={groupingCustomized}>
       <ListDisplaySections entity={entity} />
     </DisplayMenu>
   );

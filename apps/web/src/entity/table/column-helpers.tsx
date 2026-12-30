@@ -5,7 +5,10 @@ import {
   entityRefKey,
 } from "@cubby/schemas/entity";
 import { multiSelectFilterFn } from "@cubby/schemas/entity-definitions/list-filters";
-import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
+import type {
+  EntityFieldProvenance,
+  MoneySummaryKind,
+} from "@cubby/schemas/entity-fields";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { fieldEnvelope, fieldValueOf } from "@cubby/schemas/field-envelope";
@@ -1042,12 +1045,15 @@ export function createCurrencyColumn<
     className?: string;
     /** Fraction digits to display. */
     decimals?: number;
+    /** How footers summarize this column across rows; defaults to `"sum"`. */
+    summary?: MoneySummaryKind;
     editable?: {
       onSave: (newValue: number | null, row: T) => Promise<void>;
     };
   },
 ) {
   const decimals = options?.decimals;
+  const summary = options?.summary;
   const editable = options?.editable;
   const renderValue = (value: number | null) =>
     renderMoneyValue(value, {
@@ -1064,13 +1070,23 @@ export function createCurrencyColumn<
         numeric: true,
         valueKind: "money",
         widthKind: "money",
+        ...(summary ? { moneySummary: summary } : {}),
         className: cn(options?.className ?? "w-32", "pe-3 whitespace-nowrap"),
       },
       footer: (info) => {
+        if (summary === "none") return null;
         // Only a server aggregate can represent the full filtered set.
         const total =
           info.table.options.meta?.serverTotals?.sums?.[info.column.id];
-        return total === undefined ? null : (
+        if (total === undefined) return null;
+        return summary === "avg" ? (
+          <span className="inline-flex items-baseline gap-1 tabular-nums">
+            <span className="font-sans text-xs font-normal text-muted-foreground">
+              avg
+            </span>
+            {renderMoneyValue(total, { decimals })}
+          </span>
+        ) : (
           <span className="tabular-nums">
             {renderMoneyValue(total, { decimals })}
           </span>

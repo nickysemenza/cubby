@@ -215,10 +215,13 @@ public final class GenericEntityListModel {
     /// The grouping and filter key `presentation.state` compiles.
     public static let phaseGroupingKey = "phase"
 
-    /// The grouping a list opens with: by phase (Needs you, Active, Recently finished) where the
-    /// entity declares `presentation.state`, else none.
+    /// The grouping a list opens with: declared `defaultGroupBy`, else by phase (Needs you,
+    /// Active, Recently finished) where the entity declares `presentation.state`, else none.
     public static func defaultGroupDimensions(_ descriptor: EntityDescriptor) -> [ListGroupDimension] {
-        descriptor.presentation.recordState != nil && descriptor.groupChoice(phaseGroupingKey) != nil
+        if let declared = descriptor.presentation.defaultGroupBy, !declared.isEmpty {
+            return declared
+        }
+        return descriptor.presentation.recordState != nil && descriptor.groupChoice(phaseGroupingKey) != nil
             ? [.init(key: phaseGroupingKey)] : []
     }
 
@@ -464,13 +467,30 @@ public final class GenericEntityListModel {
             rootBatches(in: nil).compactMap { batch in
                 groupDimensions.first.flatMap { batchSectionKey(batch, dimension: $0) }
             })
+        let avgRailKeys = Set(
+            (descriptor.presentation.listRail ?? [])
+                .filter { $0.total == "avg" }
+                .map(\.field))
         return EntityListSection.sections(
             rows: rows, keeping: batchKeys,
             groups: groups.map {
                 (key: $0.key, path: $0.path, label: $0.label, count: $0.count, subtree: $0.subtree ?? false)
             }, memberships: memberships,
             sums: Dictionary(
-                groups.map { group in (group.path, (group.metrics ?? [:]).compactMapValues(\.sum)) },
+                groups.map { group in
+                    let values = (group.metrics ?? [:]).reduce(into: [String: Double]()) {
+                        out, entry in
+                        let (key, metric) = entry
+                        guard let sum = metric.sum else { return }
+                        if avgRailKeys.contains(key) {
+                            guard metric.presentCount > 0 else { return }
+                            out[key] = sum / Double(metric.presentCount)
+                        } else {
+                            out[key] = sum
+                        }
+                    }
+                    return (group.path, values)
+                },
                 uniquingKeysWith: { first, _ in first }))
     }
 

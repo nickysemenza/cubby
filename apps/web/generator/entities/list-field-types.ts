@@ -32,7 +32,12 @@ export type CompiledEntityListFields = Readonly<{
   subtree: Readonly<Record<string, { key: string; default: boolean }>>;
   /** `model.grouping`, in menu order. */
   grouping: readonly GeneratedGroupChoice<string>[];
-  metrics: readonly { key: string; label: string; format: string | null }[];
+  metrics: readonly {
+    key: string;
+    label: string;
+    format: string | null;
+    aggregate?: "sum" | "avg";
+  }[];
   evidenceMetrics: EntityDeclarationMetadata["presentation"]["list"]["evidenceMetrics"];
   /** `presentation.list.scope`: columns pinned to NULL on every list read. */
   scope: readonly string[];

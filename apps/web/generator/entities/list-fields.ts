@@ -1,3 +1,4 @@
+import { moneySummaryForField } from "@cubby/schemas/field-provenance";
 import { machineryColumnLabel } from "@cubby/schemas/field-envelope-presentation";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { assertCrossPlatformIcon, entityIconName } from "../icons.ts";
@@ -2524,35 +2525,57 @@ const compileFieldPresentation = (
   );
 };
 
-/** Supplied views use the same dimensions and applicability as list requests. */
+/** Validate a list of group dimensions against compiled grouping choices. */
+const validateGroupDimensions = (
+  dimensions: readonly {
+    readonly key: string;
+    readonly level?: number;
+    readonly bucket?: CompiledGroupChoice["buckets"][number];
+  }[],
+  grouping: readonly CompiledGroupChoice[],
+  prefix: string,
+) => {
+  for (const dimension of dimensions) {
+    const choice = grouping.find(({ key }) => key === dimension.key);
+    const where = `${prefix} ${dimension.key}`;
+    if (choice === undefined || choice.reason !== null)
+      throw new EntityDeclarationError(
+        `${where} cannot group: ${choice?.reason ?? "unknown field"}.`,
+      );
+    if (
+      dimension.level !== undefined &&
+      (choice.levelReason !== null || dimension.level > choice.levels)
+    )
+      throw new EntityDeclarationError(
+        `${where}: ${choice.levelReason ?? `offers levels 1–${choice.levels}`}.`,
+      );
+    if (
+      dimension.bucket !== undefined &&
+      !choice.buckets.includes(dimension.bucket)
+    )
+      throw new EntityDeclarationError(
+        `${where} does not support date buckets.`,
+      );
+  }
+};
+
+/** Supplied views and `defaultGroupBy` use the same dimensions as list requests. */
 const validateSavedViewGrouping = (
   entity: CompiledEntity,
   grouping: readonly CompiledGroupChoice[],
   context: string,
 ) => {
+  validateGroupDimensions(
+    entity.inspector.list.defaultGroupBy,
+    grouping,
+    `${context}.presentation.list.defaultGroupBy`,
+  );
   for (const view of entity.inspector.list.savedViews) {
-    for (const dimension of view.groupBy) {
-      const choice = grouping.find(({ key }) => key === dimension.key);
-      const where = `${context}.presentation.list.savedViews[${view.id}].groupBy ${dimension.key}`;
-      if (choice === undefined || choice.reason !== null)
-        throw new EntityDeclarationError(
-          `${where} cannot group: ${choice?.reason ?? "unknown field"}.`,
-        );
-      if (
-        dimension.level !== undefined &&
-        (choice.levelReason !== null || dimension.level > choice.levels)
-      )
-        throw new EntityDeclarationError(
-          `${where}: ${choice.levelReason ?? `offers levels 1–${choice.levels}`}.`,
-        );
-      if (
-        dimension.bucket !== undefined &&
-        !choice.buckets.includes(dimension.bucket)
-      )
-        throw new EntityDeclarationError(
-          `${where} does not support date buckets.`,
-        );
-    }
+    validateGroupDimensions(
+      view.groupBy,
+      grouping,
+      `${context}.presentation.list.savedViews[${view.id}].groupBy`,
+    );
   }
 };
 
@@ -3063,6 +3086,24 @@ export const compileListFields = (
       throw new EntityDeclarationError(
         `${context}.presentation.list.totals groups a field twice.`,
       );
+    const metricAggregateFor = (key: string): "sum" | "avg" => {
+      const declared = new Set<"sum" | "avg">([
+        ...entity.inspector.list.totals
+          .filter((total) => total.keys.includes(key))
+          .map((total) => total.aggregate),
+        ...entity.inspector.list.rail
+          .filter(
+            (column): column is typeof column & { total: "sum" | "avg" } =>
+              column.field === key && column.total !== undefined,
+          )
+          .map((column) => column.total),
+      ]);
+      if (declared.size > 1)
+        throw new EntityDeclarationError(
+          `${context}.presentation.list mixes sum and avg aggregates for ${key}.`,
+        );
+      return declared.has("avg") ? "avg" : "sum";
+    };
     const metrics = entity.inspector.list.metrics.map((key) => {
       const field = entity.fieldModel.fields.find((field) => field.key === key);
       const value = derived[key];
@@ -3077,22 +3118,40 @@ export const compileListFields = (
           `${context}.presentation.list.totals group ${key} needs a scalar numeric SQL field.`,
         );
       const format = field?.display.format ?? null;
+      const aggregate = metricAggregateFor(key);
       if (format === "amount")
         throw new EntityDeclarationError(
-          `${context}.presentation.list.totals group ${key} cannot sum quantities with record-specific units.`,
+          `${context}.presentation.list.totals group ${key} cannot ${aggregate === "avg" ? "average" : "sum"} quantities with record-specific units.`,
         );
-      if (
-        (format === "currency" || format === "signedCurrency") &&
-        !(entity.key === "expense" && stored?.key === "cost") &&
-        !(
-          field?.provenance?.kind === "derived" &&
-          field.provenance.sources.some((source) => source.entity === "expense")
-        )
-      )
-        throw new EntityDeclarationError(
-          `${context}.presentation.list.totals group ${key} must use Expense.cost or an Expense-derived SQL value for money.`,
-        );
-      return { key, label: field?.label ?? humanize(key), format };
+      if (format === "currency" || format === "signedCurrency") {
+        if (aggregate === "avg") {
+          if (
+            moneySummaryForField(field?.provenance, field?.display.summary) !==
+            "avg"
+          )
+            throw new EntityDeclarationError(
+              `${context}.presentation.list.totals group ${key} uses aggregate "avg" without display.summary: "avg".`,
+            );
+        } else if (
+          !(entity.key === "expense" && stored?.key === "cost") &&
+          !(
+            field?.provenance?.kind === "derived" &&
+            field.provenance.sources.some(
+              (source) => source.entity === "expense",
+            )
+          )
+        ) {
+          throw new EntityDeclarationError(
+            `${context}.presentation.list.totals group ${key} must use Expense.cost or an Expense-derived SQL value for money.`,
+          );
+        }
+      }
+      return {
+        key,
+        label: field?.label ?? humanize(key),
+        format,
+        ...(aggregate === "avg" ? { aggregate } : {}),
+      };
     });
     validateEvidenceMetrics(entity, rows, grouping, metrics);
     validateSavedViewGrouping(entity, grouping, context);

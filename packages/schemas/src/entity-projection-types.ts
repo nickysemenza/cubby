@@ -1,5 +1,6 @@
 import type { compileEnumOptions } from "@cubby/schemas/values/enum-palette";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
+import type { MoneySummaryKind } from "./field-provenance";
 import type { Entity } from "./entity-core";
 import type { RelationshipPathStep } from "./entity-integrity";
 import type { EntityFieldKind } from "./entity-definitions/definition/primitives";
@@ -39,6 +40,7 @@ type CompiledFieldDisplay = Omit<
   | "optionGlyph"
   | "columnGroup"
   | "columnBar"
+  | "summary"
   | "detailLabelPath"
   | "itemsPath"
 > & {
@@ -48,6 +50,7 @@ type CompiledFieldDisplay = Omit<
   valueOptions: readonly DisplayFieldOption[] | null;
   columnGroup?: string;
   columnBar?: boolean;
+  summary?: MoneySummaryKind;
   detailLabelPath?: string;
   itemsPath?: string;
 };

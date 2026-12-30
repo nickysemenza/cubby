@@ -229,6 +229,8 @@ export const manifestWire = {
       mobileInteractive: "boolean",
       /** False when derived from the row's own relations (`isAdditiveForRecord`); absent means true. */
       additiveForRecord: "boolean?",
+      /** How tables summarize a money column (`sum` | `avg` | `none`); absent means `sum`. */
+      moneySummary: "string?",
     },
     { conformances: codable },
   ),
@@ -473,6 +475,7 @@ export const manifestWire = {
     lifecycle: "TimelineLifecycle~",
     editSections: "[EditSection]",
     hiddenWhen: "[EditVisibilityRule]",
+    defaultGroupBy: "[ListGroupDimension]?",
     initialFilters: "[SavedViewFilter]",
     savedViews: "[SavedView]",
   }),
@@ -565,8 +568,9 @@ export const manifestWire = {
       label: "string",
       keys: "[string]",
       format: "ListTotalFormat",
+      aggregate: "string?",
     },
-    { conformances: identifiable, defaults: {} },
+    { conformances: identifiable, defaults: { aggregate: "nil" } },
   ),
   RelationCardinality: raw({ one: "one", many: "many" }),
   RelationDescriptor: record({

@@ -5,6 +5,7 @@ import { cn } from "cn";
 import { type ReactNode, useContext } from "react";
 import { createPortal } from "react-dom";
 
+import { defaultListGroupBy } from "~/entity/entity-list/list-grouping";
 import { viewsForEntity } from "~/entity/model/view-manifest";
 import { usePageWorkbench, usePageWorkbenchTarget } from "~/entity/page/page";
 import {
@@ -395,12 +396,16 @@ function QueryTierFieldset<TData extends RowData>({
   const defaultDesc = entity
     ? defaultSortDirectionFor(queryClient, entity) !== "asc"
     : undefined;
+  const defaultGroupKey =
+    isPage && entity
+      ? defaultListGroupBy(queryClient, entity)[0]?.key
+      : undefined;
   const customized =
     isLiveTableLayoutCustomized(table) ||
     table.state.sorting.some(
       (sort) => sort.id !== defaultSort || sort.desc !== defaultDesc,
     ) ||
-    Boolean(table.options.meta?.grouping?.active);
+    (table.options.meta?.grouping?.active ?? undefined) !== defaultGroupKey;
   const sortColumns = sortableFields(table);
   const displaySections = listQuery?.displaySections ?? ownSections;
   const display =

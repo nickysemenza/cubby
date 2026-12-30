@@ -195,7 +195,7 @@ import {
 } from "./predicate-compiler";
 const totalFlagsSchema = z.record(
   z.string(),
-  z.union([z.number(), z.boolean()]),
+  z.union([z.number(), z.boolean(), z.null()]),
 );
 
 export {
@@ -2443,15 +2443,32 @@ export function listScaffold<
         );
         currentValues.set(key, sql`${sql.identifier("total_values")}.${name}`);
       }
-      const selections: Record<string, SQL<number | boolean>> = {};
+      const aggregateByKey = new Map<string, "sum" | "avg">();
+      for (const total of totals) {
+        const aggregate = total.aggregate === "avg" ? "avg" : "sum";
+        for (const key of total.keys) aggregateByKey.set(key, aggregate);
+      }
+      const selections: Record<string, SQL<number | boolean | null>> = {};
       for (const [index, key] of keys.entries()) {
         const stored = fieldModel?.storage.find((field) => field.key === key);
-        selections[`sum_${index}`] =
-          stored?.specialized === "minor-unit-money"
-            ? sql<string>`COALESCE(sum(${storedFieldValueSql(entity, `"${getTableName(table)}"`, stored.column, "stored")})${matchingOnly}, 0)::text`.mapWith(
-                (value) => minorToMoney(BigInt(value)),
-              )
-            : sql<number>`COALESCE(sum((${currentValues.get(key) ?? rollupValues.get(key) ?? listMetricSql(entity, key, derivedSql, table, prepared)})::numeric)${matchingOnly}, 0)::double precision`;
+        const aggregate = aggregateByKey.get(key) ?? "sum";
+        if (aggregate === "avg") {
+          selections[`sum_${index}`] =
+            stored?.specialized === "minor-unit-money"
+              ? sql<
+                  number | null
+                >`(avg(${storedFieldValueSql(entity, `"${getTableName(table)}"`, stored.column, "stored")})${matchingOnly})::double precision / 100.0`
+              : sql<
+                  number | null
+                >`avg((${currentValues.get(key) ?? rollupValues.get(key) ?? listMetricSql(entity, key, derivedSql, table, prepared)})::numeric)${matchingOnly}::double precision`;
+        } else {
+          selections[`sum_${index}`] =
+            stored?.specialized === "minor-unit-money"
+              ? sql<string>`COALESCE(sum(${storedFieldValueSql(entity, `"${getTableName(table)}"`, stored.column, "stored")})${matchingOnly}, 0)::text`.mapWith(
+                  (value) => minorToMoney(BigInt(value)),
+                )
+              : sql<number>`COALESCE(sum((${currentValues.get(key) ?? rollupValues.get(key) ?? listMetricSql(entity, key, derivedSql, table, prepared)})::numeric)${matchingOnly}, 0)::double precision`;
+        }
       }
       if (hasUnresolved)
         selections.unresolved = sql<boolean>`COALESCE(bool_or(${unresolved}), false)`;
@@ -2528,7 +2545,11 @@ export function listScaffold<
       const flags = totalFlagsSchema.parse(row);
       return {
         sums: Object.fromEntries(
-          keys.map((key, index) => [key, Number(flags[`sum_${index}`])]),
+          keys.flatMap((key, index) => {
+            const raw = flags[`sum_${index}`];
+            if (typeof raw !== "number" || !Number.isFinite(raw)) return [];
+            return [[key, raw] as const];
+          }),
         ),
         incompleteSums:
           flags.unresolved === true

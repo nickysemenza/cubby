@@ -1,5 +1,4 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { isAdditiveForRecord } from "@cubby/schemas/entity-fields";
 import type { RowData } from "@tanstack/react-table";
 import { flexRender } from "@tanstack/react-table";
 import { cn } from "cn";
@@ -21,7 +20,10 @@ import { usePageWorkbench, usePageWorkbenchTarget } from "~/entity/page/page";
 import type { QueryTiming } from "~/lib/query-timing";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import type { BulkActionPreview } from "~/ui/data-ink/table/bulk-actions.types";
-import { tableMoneyTotals } from "~/ui/data-ink/table/bulk/table-money";
+import {
+  columnMoneySummary,
+  tableMoneyTotals,
+} from "~/ui/data-ink/table/bulk/table-money";
 import { isNarrowTable } from "~/ui/data-ink/table/column-kind-widths";
 import {
   pinnedColumnPosition,
@@ -635,13 +637,12 @@ function PinnedFooterCell<TItem extends RowData>({
     header.column,
   );
   const loaded = table.getFilteredRowModel().rows;
-  const additive = isAdditiveForRecord(
-    header.column.columnDef.meta?.provenance,
-  );
-  const money = additive
+  const moneySummary = columnMoneySummary(header.column);
+  const summarize = moneySummary !== "none";
+  const money = summarize
     ? tableMoneyTotals([header.column], loaded)[0]
     : undefined;
-  const serverTotal = additive
+  const serverTotal = summarize
     ? table.options.meta?.serverTotals?.sums?.[header.column.id]
     : undefined;
   const total = serverTotal ?? money?.value;
@@ -651,7 +652,16 @@ function PinnedFooterCell<TItem extends RowData>({
   const count = population ?? loaded.length;
   const footer =
     total !== undefined ? (
-      <CurrencyValue value={total} interactive={false} />
+      moneySummary === "avg" ? (
+        <span className="inline-flex items-baseline justify-end gap-1">
+          <span className="font-sans text-xs font-normal text-muted-foreground">
+            avg
+          </span>
+          <CurrencyValue value={total} interactive={false} />
+        </span>
+      ) : (
+        <CurrencyValue value={total} interactive={false} />
+      )
     ) : identity ? (
       <span className="font-normal text-muted-foreground">
         {count} {population === undefined ? "loaded rows" : "rows"}

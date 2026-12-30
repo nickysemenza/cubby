@@ -1,6 +1,5 @@
 import type { ConnectedRecordsOutput } from "@cubby/schemas/connected-records";
 import { buildFiltersFromManifest } from "@cubby/schemas/entity-definitions/list-filters";
-import { isAdditiveForRecord } from "@cubby/schemas/entity-fields";
 import { type BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -60,6 +59,7 @@ import { entityGraph } from "~/integrations/tanstack-query/generated/domains/ent
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCurrency } from "~/lib/number-format";
+import { columnMoneySummary } from "~/ui/data-ink/table/bulk/table-money";
 import {
   createCubbyColumnHelper,
   createCubbyColumnCollection,
@@ -384,18 +384,19 @@ type EntityRelationTableProps = {
   fillViewport?: boolean;
 };
 
-/** The server's sum of the table's first summed money column. */
-function relationMoneyTotal(table: CubbyTable<BaseListRow>) {
+/** The server's sum or average of the table's first summarized money column. */
+function relationMoneyTotal(
+  table: CubbyTable<BaseListRow>,
+): { value: number; kind: "sum" | "avg" } | undefined {
   const sums = table.options.meta?.serverTotals?.sums;
-  const money = table
-    .getAllLeafColumns()
-    .find(
-      (column) =>
-        column.columnDef.meta?.valueKind === "money" &&
-        isAdditiveForRecord(column.columnDef.meta?.provenance) &&
-        sums?.[column.id] !== undefined,
-    );
-  return money ? sums?.[money.id] : undefined;
+  for (const column of table.getAllLeafColumns()) {
+    if (column.columnDef.meta?.valueKind !== "money") continue;
+    const kind = columnMoneySummary(column);
+    if (kind === "none") continue;
+    const value = sums?.[column.id];
+    if (value !== undefined) return { value, kind };
+  }
+  return undefined;
 }
 
 /** Rows a loading relation shows: its known page of rows, else at most three. */
@@ -893,7 +894,11 @@ function LiveEntityRelationTable({
       : relationMoneyTotal(list.workbench.table);
   useEffect(() => {
     reportTotal?.(
-      moneyTotal === undefined ? undefined : formatCurrency(moneyTotal),
+      moneyTotal === undefined
+        ? undefined
+        : moneyTotal.kind === "avg"
+          ? `avg ${formatCurrency(moneyTotal.value)}`
+          : formatCurrency(moneyTotal.value),
     );
   }, [moneyTotal, reportTotal]);
 

@@ -177,36 +177,53 @@ public final class RelationSectionModel: Identifiable {
     public var hasIndirectConnections: Bool { spec.plan.derived }
 
     /// The server's sum for the section's first host-additive money column, or nil when widened
-    /// with descendants, fewer than two rows match, or no additive money column is summed.
-    public var moneyTotal: Double? {
+    public struct RelationMoneySummary: Sendable, Equatable {
+        public let value: Double
+        public let kind: MoneySummaryKind
+
+        public init(value: Double, kind: MoneySummaryKind) {
+            self.value = value
+            self.kind = kind
+        }
+    }
+
+    /// The server's sum or average for the table's first summarized money column. Nil when widened
+    /// with descendants, fewer than two rows match, or no summarized money column is present.
+    public var moneySummary: RelationMoneySummary? {
         guard !includesDescendants,
             let meta = list.summaryMeta,
             (meta.totalCount ?? 0) >= 2,
             let sums = meta.sums
         else { return nil }
-        return Self.relationMoneyTotal(
+        return Self.relationMoneySummary(
             target: target,
             columns: spec.columns,
             backReferenceColumn: spec.plan.backReferenceColumn,
             sums: sums)
     }
 
-    /// Heading count label (`"2"` or `"2 · $51"` when two or more rows have an additive money sum).
+    /// Numeric value of `moneySummary`, retained for callers that check only the figure.
+    public var moneyTotal: Double? { moneySummary?.value }
+
+    /// Heading count label (`"2"`, `"2 · $51"`, or `"2 · avg $1,175"`).
     public var headingCountText: String? {
         guard let count = effectiveDirectCount, count > 0 else { return nil }
         let label = ValueFormat.count(count)
-        guard let total = moneyTotal else { return label }
-        return "\(label) · \(ValueFormat.currency(total))"
+        guard let summary = moneySummary else { return label }
+        let formatted = ValueFormat.currency(summary.value)
+        return summary.kind == .avg
+            ? "\(label) · avg \(formatted)"
+            : "\(label) · \(formatted)"
     }
 
-    /// Picks the first money column that is additive for a host-scoped relation table and present
+    /// Picks the first money column summarized for a host-scoped relation table and present
     /// in `sums`, matching web's `relationMoneyTotal` in `entity-relation-table.tsx`.
-    nonisolated public static func relationMoneyTotal(
+    nonisolated public static func relationMoneySummary(
         target: EntityDescriptor,
         columns: [String]?,
         backReferenceColumn: String?,
         sums: [String: Double]
-    ) -> Double? {
+    ) -> RelationMoneySummary? {
         let candidates: [FieldDescriptor]
         if let columns {
             candidates = columns.compactMap { id in
@@ -227,11 +244,26 @@ public final class RelationSectionModel: Identifiable {
                 }
                 .map(\.element)
         }
-        for field in candidates where field.isMoney && field.isAdditiveForRecord {
-            let sum = sums[field.columnId ?? field.key] ?? sums[field.key]
-            if let sum, sum.isFinite { return sum }
+        for field in candidates where field.isMoney && field.resolvedMoneySummary != .none {
+            let value = sums[field.columnId ?? field.key] ?? sums[field.key]
+            if let value, value.isFinite {
+                return RelationMoneySummary(value: value, kind: field.resolvedMoneySummary)
+            }
         }
         return nil
+    }
+
+    nonisolated public static func relationMoneyTotal(
+        target: EntityDescriptor,
+        columns: [String]?,
+        backReferenceColumn: String?,
+        sums: [String: Double]
+    ) -> Double? {
+        relationMoneySummary(
+            target: target,
+            columns: columns,
+            backReferenceColumn: backReferenceColumn,
+            sums: sums)?.value
     }
 
     public func loadConnectionEvidence() async {

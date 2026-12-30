@@ -97,6 +97,7 @@ type GeneratedListMetricEntry = {
   readonly key: string;
   readonly label: string;
   readonly format: "currency" | "signedCurrency" | "count" | "number";
+  readonly aggregate?: "sum" | "avg";
 };
 
 type GeneratedListEvidenceMetricEntry = {

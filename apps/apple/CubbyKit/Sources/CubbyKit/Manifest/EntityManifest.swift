@@ -43,6 +43,12 @@ extension ConnectedViewSpec {
     public var id: String { key }
 }
 
+public enum MoneySummaryKind: String, Sendable, Equatable {
+    case sum
+    case avg
+    case none
+}
+
 extension FieldDescriptor {
     /// A table header's short form: the declared `columnLabel`, else the label. The full label
     /// stays the header's accessible name, as on web.
@@ -51,6 +57,12 @@ extension FieldDescriptor {
     /// Whether a relation table scoped to one host record may sum this field across rows.
     /// Absent in JSON means `true` (`ABSENT_MEANS`); only relation-derived fields emit `false`.
     public var isAdditiveForRecord: Bool { additiveForRecord ?? true }
+
+    /// How tables and relation headings summarize this money field across rows (`sum`, `avg`, or
+    /// `none`), matching web's `moneySummaryForField`.
+    public var resolvedMoneySummary: MoneySummaryKind {
+        moneySummary.flatMap(MoneySummaryKind.init(rawValue:)) ?? (isAdditiveForRecord ? .sum : .none)
+    }
 
     /// Whether this field represents a money column, matching web's `isMoneyField`.
     public var isMoney: Bool {

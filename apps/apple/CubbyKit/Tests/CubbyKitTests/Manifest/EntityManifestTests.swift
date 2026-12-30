@@ -262,21 +262,39 @@ struct EntityManifestTests {
         let vendorSpend = try #require(EntityCatalog[.vendor].field("spend"))
         #expect(!vendorSpend.isAdditiveForRecord)
 
-        // Relation money helper sums additive expense cost and skips non-additive product totals.
+        // Relation money helper sums additive expense cost, averages Price.price, and skips
+        // non-additive relation rollups and non-summarized cues.
         #expect(
-            RelationSectionModel.relationMoneyTotal(
+            RelationSectionModel.relationMoneySummary(
                 target: EntityCatalog[.expense],
                 columns: ["name", "cost"],
                 backReferenceColumn: "purchaseId",
                 sums: ["cost": 51]
-            ) == 51)
+            ) == .init(value: 51, kind: .sum))
         #expect(
             RelationSectionModel.relationMoneyTotal(
                 target: EntityCatalog[.product],
-                columns: ["name", "expenseTotal", "cost"],
+                columns: ["name", "expenseTotal"],
                 backReferenceColumn: nil,
-                sums: ["expenseTotal": 120, "cost": 40]
+                sums: ["expenseTotal": 120]
             ) == nil)
+        #expect(
+            RelationSectionModel.relationMoneySummary(
+                target: EntityCatalog[.price],
+                columns: ["vendorId", "seenOn", "price"],
+                backReferenceColumn: "productId",
+                sums: ["price": 1174.5]
+            ) == .init(value: 1174.5, kind: .avg))
+
+        // Declared money summaries and default grouping match the schema definitions.
+        #expect(try #require(EntityCatalog[.price].field("price")).resolvedMoneySummary == .avg)
+        #expect(try #require(EntityCatalog[.product].field("cost")).resolvedMoneySummary == .avg)
+        #expect(try #require(EntityCatalog[.purchase].field("statedTotal")).resolvedMoneySummary == .none)
+        #expect(
+            try #require(EntityCatalog[.sourceTransactionRecord].field("amount"))
+                .resolvedMoneySummary == .none)
+        #expect(try #require(EntityCatalog[.shopOrder].field("total")).resolvedMoneySummary == .none)
+        #expect(EntityCatalog[.price].presentation.defaultGroupBy == [.init(key: "productId")])
     }
 
     @Test func runLoadOnOpenSectionsDecodeSummaryFieldsFromManifest() throws {

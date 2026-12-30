@@ -22,20 +22,77 @@ export const listGroupBy = (search: unknown) =>
   groupingSearchSchema.safeParse(search).data?.groupBy;
 
 /**
- * The grouping a list opens with: by phase (Needs you, Active, Recently
- * finished) where the entity declares `presentation.state`, else none.
+ * The grouping a list opens with: declared `presentation.list.defaultGroupBy`,
+ * else by phase (Needs you, Active, Recently finished) where the entity
+ * declares `presentation.state`, else none.
  */
-function defaultListGroupBy(
+export function defaultListGroupBy(
   queryClient: QueryClient,
   entity: Entity,
 ): readonly ListGroupBy[] {
   const metadata = entityMetadata(queryClient, entity);
+  if (metadata.summary.list.defaultGroupBy.length > 0)
+    return metadata.summary.list.defaultGroupBy;
   return metadata.summary.state &&
     metadata.listFields.grouping.some(
       ({ key, reason }) => key === "phase" && reason === null,
     )
     ? [{ key: "phase" }]
     : [];
+}
+
+const RECORD_GROUP_KINDS = new Set([
+  "record",
+  "projectedRecord",
+  "rowRecord",
+  "relatedRecord",
+]);
+
+/**
+ * Column ids whose values are already stated verbatim by an active exact,
+ * single-valued record-reference group header (e.g. `productId` when grouped by
+ * Product, `projectId` when grouped by Project). Enum/boolean columns stay
+ * visible so inline status pills and checkboxes remain clickable; date-bucketed,
+ * hierarchy-level, multi-valued, and identity columns also stay visible.
+ */
+export function exactGroupedColumnIds(
+  groupBy: readonly ListGroupBy[] | undefined,
+  grouping: readonly GeneratedGroupChoice[],
+  fields: readonly {
+    readonly key: string;
+    readonly display: { readonly columnId: string | null };
+  }[],
+  titleField?: string,
+): string[] {
+  if (!groupBy?.length) return [];
+  const hidden = new Set<string>();
+  for (const dimension of groupBy) {
+    if (dimension.bucket !== undefined || dimension.level !== undefined)
+      continue;
+    const choice = grouping.find(
+      (candidate) => candidate.key === dimension.key,
+    );
+    if (
+      !choice ||
+      choice.reason !== null ||
+      choice.multiple ||
+      choice.value === null ||
+      !RECORD_GROUP_KINDS.has(choice.value.kind)
+    )
+      continue;
+    const field = fields.find(
+      (candidate) =>
+        candidate.key === dimension.key ||
+        (candidate.display.columnId ?? candidate.key) === dimension.key,
+    );
+    const columnId =
+      field?.display.columnId ??
+      field?.key ??
+      choice.filter?.columnId ??
+      dimension.key;
+    if (columnId !== titleField) hidden.add(columnId);
+  }
+  return [...hidden];
 }
 
 /**
