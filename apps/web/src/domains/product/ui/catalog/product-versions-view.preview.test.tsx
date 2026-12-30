@@ -38,6 +38,7 @@ const version = (
   id: testShortcode("product", key),
   imageUrl: null,
   facts: {},
+  color: null,
   onHandUnits: null,
   lastPaid: null,
   unitPrice: null,
@@ -65,6 +66,13 @@ const VERSIONS: ProductVersionsOut = {
         version("mug-blue", {
           name: "Bramble Stoneware Mug, Blue",
           label: "Blue",
+          color: {
+            name: "Blue",
+            families: ["Blue"],
+            pattern: "solid",
+            hexes: ["#4779AB"],
+            from: "word",
+          },
           facts: {
             color: { value: "Blue", from: "color" },
             count: { value: "2 pack", from: "name" },
@@ -91,6 +99,13 @@ const VERSIONS: ProductVersionsOut = {
         version("mug-rust", {
           name: "Bramble Stoneware Mug, Rust",
           label: "Rust",
+          color: {
+            name: "Rust",
+            families: ["Orange"],
+            pattern: "solid",
+            hexes: ["#A4492C"],
+            from: "word",
+          },
           facts: {
             color: { value: "Rust", from: "color" },
             count: { value: "2 pack", from: "name" },
