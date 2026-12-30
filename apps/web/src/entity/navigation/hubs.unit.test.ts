@@ -24,6 +24,7 @@ describe("hub tab rows", () => {
   it("gives Work, Plan and Explore every page they own", () => {
     expect(tabsOf("work")).toEqual([
       "Needs you",
+      "Research",
       "Changes",
       "Standing rules",
       "Suggested categories",

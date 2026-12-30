@@ -632,7 +632,9 @@ async function manualRead<T>(
   run: (read: PageRead) => Promise<T>,
 ) {
   activeManualClips++;
-  const read = new PageRead().show(tabId);
+  const read = new PageRead({ why: "Saving the page you requested" }).show(
+    tabId,
+  );
   try {
     return await run(read);
   } finally {

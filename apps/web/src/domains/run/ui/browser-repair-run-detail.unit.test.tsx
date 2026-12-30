@@ -417,7 +417,7 @@ it.each([
     false,
     0,
     [LINK],
-    "Linked 1 item \u00B7 Pi stopped before it finished",
+    "Linked 1 item \u00B7 Warning",
     "Synthetic model overload",
   ],
   [

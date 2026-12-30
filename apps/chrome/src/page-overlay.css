@@ -170,3 +170,25 @@ button:focus-visible {
     display: none;
   }
 }
+
+.purpose {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  align-items: baseline;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.purpose a {
+  pointer-events: auto;
+  color: inherit;
+  font-weight: 650;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+
+.purpose a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}

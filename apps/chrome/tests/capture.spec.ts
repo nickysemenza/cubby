@@ -398,6 +398,7 @@ test("an order list never opens background tabs or calls the server passively", 
             evidence: { version: 1, action: "claim" },
             skipImages: true,
             productResearch: true,
+            researchHandoff: true,
           },
         });
         return false;

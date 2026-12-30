@@ -77,6 +77,7 @@ describe("desktop sidebar", () => {
     expect(pagesOf("Work")).toEqual([
       "Sources",
       "Transaction imports",
+      "Research",
       "Changes",
       "Standing rules",
       "Suggested categories",

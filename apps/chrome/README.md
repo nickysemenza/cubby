@@ -222,6 +222,11 @@ during quiet hours for a manual Run. The signal never starts a parcel check. If 
 on reconnect and keeps its regular minute alarm outside quiet hours. After
 repeated failures it tries again every 15 minutes, including overnight.
 
+The overlay explains why Capture opened the page. **View run** opens the
+related Run in Cubby when one exists. Product research and other store
+checks share the orange **⚠️ Cubby** group. It expands once when you need
+to sign in and respects your choice to collapse it again.
+
 When a store asks a Run for a sign-in or a check, Capture leaves that page open
 in the background, one per site, and stops using the tab. **Open the site**
 shows it, with a note that says what Cubby needs. Once the tab is past the

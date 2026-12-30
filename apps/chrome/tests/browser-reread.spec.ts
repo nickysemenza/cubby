@@ -4254,7 +4254,7 @@ test("query order numbers require a complete printed identifier", async ({
 
 const SIGN_IN = `<main><h1>Sign in</h1><p>${"Sign in to see your orders. ".repeat(30)}</p><input type="password"></main>`;
 
-test("Product research opens only an explicit handoff and resumes from its own tab", async () => {
+test("An explicit research handoff reuses the waiting tab and resumes only there", async () => {
   const harness = await launch("consented");
   const { mock } = harness;
   const history = "https://shop.example.com/account/orders";
@@ -4289,19 +4289,23 @@ test("Product research opens only an explicit handoff and resumes from its own t
     await expect.poll(() => mock.results.length).toBe(1);
     expect(mock.results[0]).toMatchObject({ errorCode: "login_required" });
     const pending = () => mock.callsTo(`research-handoffs/${id}/resume`);
-    await expect
-      .poll(() => harness.context.pages().some((page) => page.url() === order))
-      .toBe(false);
-
+    const orderTabs = () =>
+      harness.worker.evaluate(
+        async (url) =>
+          (await chrome.tabs.query({}))
+            .filter((tab) => tab.url === url)
+            .map((tab) => ({ id: tab.id, active: tab.active })),
+        order,
+      );
+    const [waiting] = await orderTabs();
+    expect(waiting?.active).toBe(false);
     mock.queueResearchHandoff({
       id,
       openUrl: order,
       allowedProofUrls: [order, history, challengeProof],
     });
     if (mock.doorbell.ring() === 0) await fireAlarm(harness, "cubby-tasks");
-    await expect
-      .poll(() => harness.context.pages().some((page) => page.url() === order))
-      .toBe(true);
+    await expect.poll(orderTabs).toEqual([{ id: waiting?.id, active: true }]);
     const handoff = harness.context
       .pages()
       .find((page) => page.url() === order);
@@ -4368,9 +4372,15 @@ for (const [label, destination] of [
       expect(mock.results[0]).not.toHaveProperty("observedUrl");
       await expect
         .poll(() =>
-          harness.context.pages().some((page) => page.url() === destination),
+          harness.worker.evaluate(
+            async (url) =>
+              (await chrome.tabs.query({})).filter(
+                (tab) => tab.url === url && !tab.active,
+              ).length,
+            destination,
+          ),
         )
-        .toBe(false);
+        .toBe(1);
     } finally {
       await harness.cleanup();
     }
