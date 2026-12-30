@@ -16,7 +16,7 @@ import { boundTransaction, getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
-import { withMoneyLock, withMoneyScope } from "~/server/db/money-lock";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
   purchase,
   shipment,
@@ -54,6 +54,7 @@ import { shipmentIdentityWindowSql } from "./shipment-identity-sql";
 import {
   lockShipmentWrites,
   touchShipmentObservationsSeenAt,
+  withSharedShipmentWrites,
 } from "./shipment-identity-writer";
 import { shipmentRulings } from "./shipment-mutations";
 import { refreshShipmentSellers } from "./shipment-vendor";
@@ -515,7 +516,6 @@ async function recordRepeatPrefix(
 ) {
   const trackingKeys = page.flatMap(({ trackingKey }) => trackingKey ?? []);
   const write = async (tx: Database) => {
-    await lockShipmentWrites(tx);
     const settled = await withoutPendingConvergence(
       tx,
       await admittedCandidates(tx, await boundCandidates(tx, page, account.at)),
@@ -570,8 +570,15 @@ async function recordRepeatPrefix(
   };
   const options = { label: "shipment.parcel_repeats" };
   return trackingKeys.length
-    ? withMoneyScope(db, [], write, options)
-    : withMoneyLock(db, write, options);
+    ? withSharedShipmentWrites(db, write, options)
+    : withMoneyLock(
+        db,
+        async (tx) => {
+          await lockShipmentWrites(tx);
+          return write(tx);
+        },
+        options,
+      );
 }
 
 /**

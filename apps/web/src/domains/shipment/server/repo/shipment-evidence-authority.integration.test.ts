@@ -3,17 +3,20 @@ import {
   type ShortcodeFor,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   deletePurchases,
   mergePurchases,
 } from "~/domains/purchase/server/repo/purchase";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
+import { lockShipmentWrites } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
-import { getDb } from "~/server/db/helpers/core";
+import { hydrateAmazonParcelShipment } from "~/domains/shipment/server/repo/tracking-registrations";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { decision, shipment } from "~/server/db/schema";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
@@ -83,6 +86,16 @@ describe("later evidence for a Shipment that changed", () => {
     });
     return { ...row, code: parseShortcodeFor("purchase", row.shortcode) };
   };
+  const lockWaiters = (count: number) =>
+    vi.waitFor(async () => {
+      const waiting = await getDb(ctx.db).execute(
+        sql`SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+          WHERE l.locktype = 'advisory' AND NOT l.granted
+            AND a.datname = current_database()`,
+        "objects",
+      );
+      expect(waiting).toHaveLength(count);
+    });
   const parcel = async () => {
     const rows = await getDb(ctx.db).select().from(shipment);
     expect(rows).toHaveLength(1);
@@ -114,6 +127,50 @@ describe("later evidence for a Shipment that changed", () => {
       "merged into",
     );
     expect((await parcel()).purchaseId).toBe(kept.id);
+  });
+
+  it("links an Amazon parcel to the Purchase its order is merged into meanwhile", async () => {
+    const vendorId = (await seller()).id;
+    const bought = await order(vendorId, "111-0000000-0000001");
+    const kept = await order(vendorId, null);
+    await observe(1);
+    const { id } = await parcel();
+    // Nothing to fill in, so the link is the only write that could wait.
+    await updateShipmentWhere(
+      ctx.db,
+      { orderId: "111-0000000-0000001" },
+      eq(shipment.id, id),
+    );
+    const { hydrated } = await withMoneyLock(ctx.db, async (tx) => {
+      const linking = hydrateAmazonParcelShipment(ctx.db, {
+        shipmentId: id,
+        orderId: "111-0000000-0000001",
+        description: null,
+      });
+      await lockWaiters(1);
+      await mergePurchases(
+        tx,
+        { keepId: kept.code, mergeIds: [bought.code] },
+        ctx.actor,
+      );
+      return { hydrated: linking };
+    });
+    await hydrated;
+    expect((await parcel()).purchaseId).toBe(kept.id);
+  });
+
+  it("waits for another Shipment write without delaying a money write", async () => {
+    let recorded: Promise<unknown> | undefined;
+    await withTransactionDatabase(ctx.db, async (tx) => {
+      await lockShipmentWrites(tx);
+      recorded = observe(1);
+      // Long enough for several refused attempts, each of which lets go of money.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await withMoneyLock(ctx.db, async () => undefined);
+      expect(await getDb(ctx.db).select().from(shipment)).toHaveLength(0);
+    });
+    await recorded;
+    await parcel();
   });
 
   it("keeps what a member set or cleared until they release it", async () => {

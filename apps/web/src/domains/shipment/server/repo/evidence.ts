@@ -33,6 +33,7 @@ import {
   insertShipmentObservationWithIdentity,
   lockShipmentWrites,
   updateShipmentObservationsWithIdentity,
+  withSharedShipmentWrites,
 } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import {
   updateShipmentRows,
@@ -54,11 +55,7 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  hasExclusiveMoneyLock,
-  withMoneyLock,
-  withMoneyScope,
-} from "~/server/db/money-lock";
+import { hasExclusiveMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import {
   piPublicationCheck,
   PiCohortEvidenceWait,
@@ -238,7 +235,6 @@ async function writeShipmentEvidence(
     );
 
   const runBody = async (tdb: Database) => {
-    await lockShipmentWrites(tdb);
     if (options.trackingPage)
       await verifyTrackingPageBinding(
         tdb,
@@ -351,8 +347,11 @@ async function writeShipmentEvidence(
   };
 
   const { result, deliverPurchaseIds } = sharesMoney
-    ? await withMoneyScope(db, [], runBody)
-    : await withMoneyLock(db, runBody);
+    ? await withSharedShipmentWrites(db, runBody)
+    : await withMoneyLock(db, async (tx) => {
+        await lockShipmentWrites(tx);
+        return runBody(tx);
+      });
 
   if (deliverPurchaseIds.length > 0) {
     try {

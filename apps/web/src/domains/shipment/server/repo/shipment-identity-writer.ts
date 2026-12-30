@@ -12,8 +12,11 @@ import {
   shipmentTrackingKeySql,
   shipmentTrackingRefsSql,
 } from "~/domains/shipment/server/repo/shipment-identity-sql";
+import { sleep } from "~/lib/retry";
+import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { withMoneyScope, type MoneyLockOptions } from "~/server/db/money-lock";
 import {
   repositoryQueries,
   repositoryTransaction,
@@ -108,17 +111,55 @@ function inShipmentTransaction<T>(
  * The one lock for Shipment identity, held to the end of the transaction. Take
  * it after any `cubby:money` hold and before reading what the write depends
  * on: under READ COMMITTED, each later statement sees what the previous holder
- * committed. A snapshot transaction would not, so it may not write.
+ * committed. A snapshot transaction would not, so it may not write. Returns
+ * whether it holds the lock, false only when asked not to `wait` for it.
  */
 export async function lockShipmentWrites(
   tx: RepositoryQueryInput,
-): Promise<void> {
-  const { rows } = await repositoryQueries(tx).execute<{ isolation: string }>(
+  { wait = true } = {},
+): Promise<boolean> {
+  const lock = sql.raw(
+    wait ? "pg_advisory_xact_lock" : "pg_try_advisory_xact_lock",
+  );
+  const { rows } = await repositoryQueries(tx).execute<{
+    isolation: string;
+    held: unknown;
+  }>(
     sql`SELECT current_setting('transaction_isolation') AS isolation,
-      pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0))`,
+      ${lock}(hashtextextended('shipment-evidence-intake', 0)) AS held`,
   );
   if (rows[0]?.isolation !== "read committed")
     throw new Error("Shipments are written in READ COMMITTED transactions.");
+  return wait || rows[0].held === true;
+}
+
+const LOCK_ATTEMPTS = 40;
+const LOCK_RETRY_MS = 40;
+
+/**
+ * Opens a transaction for a Shipment write that shares `cubby:money`. A busy
+ * Shipment lock is retried with nothing held, because a queue of shared money
+ * holders would make a member's edit wait for all of them. The last attempt
+ * waits in line, so a busy hour cannot starve the write.
+ */
+export async function withSharedShipmentWrites<T>(
+  db: Database,
+  write: (tx: Database) => Promise<T>,
+  options?: MoneyLockOptions,
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    const done = await withMoneyScope(
+      db,
+      [],
+      async (tx) =>
+        (await lockShipmentWrites(tx, { wait: attempt >= LOCK_ATTEMPTS }))
+          ? { value: await write(tx) }
+          : null,
+      options,
+    );
+    if (done) return done.value;
+    await sleep(LOCK_RETRY_MS * (1 + Math.random()));
+  }
 }
 
 /** Match `ShipmentTrackingKey` to these Shipments; a retired one holds no key. */
