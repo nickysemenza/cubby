@@ -63,12 +63,7 @@ const backgroundWorkerName = "cubby-background";
 // background/MCP Worker (`cubby-background`), both built from the same bundle.
 const sharedWorkerRuntime = {
   compatibilityDate: "2026-09-19",
-  compatibilityFlags: [
-    "nodejs_compat",
-    "enable_request_signal",
-    // A client that disconnects also cancels the MCP request forwarded for it.
-    "request_signal_passthrough",
-  ],
+  compatibilityFlags: ["nodejs_compat", "enable_request_signal"],
   entrypoint: "src/server/worker/cf-server.ts",
   // The custom domain on `cubby` is the only production origin.
   workersDev: false,
@@ -286,9 +281,7 @@ export const productionWorker = defineWorker({
   env: {
     ...sharedWorkerEnv,
     CUBBY_WORKER_NAME: bindings.text(webWorkerName),
-    // Set to "false" to serve `/api/mcp` on `cubby` instead.
-    FORWARD_MCP_TO_BACKGROUND: bindings.text("true"),
-    // Placed background events and MCP requests run on `cubby-background`.
+    // Queue batches run on `cubby-background`.
     BACKGROUND_WORKER: bindings.worker({ worker: backgroundWorkerName }),
   },
   exports: {
@@ -346,17 +339,21 @@ export const productionWorker = defineWorker({
   },
 });
 
-// Internal Worker for placed background events (`/__internal/background`) and
-// forwarded MCP requests (`/api/mcp`). Reuses the compiled `cubby` bundle,
-// owns zero Durable Objects or migrations, and omits `BACKGROUND_WORKER` so
-// requests reaching it always terminate here.
+// Runs queue batches handed over by `cubby`, and serves MCP directly: a route
+// takes precedence over the custom domain on `cubby`. Reuses the compiled
+// `cubby` bundle and owns no Durable Objects or migrations.
 export const backgroundWorker = defineWorker({
   ...sharedWorkerRuntime,
   name: backgroundWorkerName,
+  triggers: [
+    triggers.fetch({
+      pattern: "cubby.nickysemenza.com/api/mcp*",
+      zone: "nickysemenza.com",
+    }),
+  ],
   env: {
     ...sharedWorkerEnv,
     CUBBY_WORKER_NAME: bindings.text(backgroundWorkerName),
-    FORWARD_MCP_TO_BACKGROUND: bindings.text("false"),
   },
   exports: {
     // Runs a coordinator's Cubby calls outside its Durable Object (ctx.exports).

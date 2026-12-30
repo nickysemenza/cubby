@@ -264,7 +264,11 @@ test("backgroundWorker shares secrets/vars, hosts zero DOs, and cannot recurse",
   );
   assert.equal("domains" in backgroundWorker, false);
   assert.equal("routes" in backgroundWorker, false);
-  assert.equal("triggers" in backgroundWorker, false);
+  // MCP reaches it by route; it owns no cron or queue.
+  assert.deepEqual(
+    backgroundWorker.triggers.map((trigger) => trigger.type),
+    ["fetch"],
+  );
   assert.equal("assets" in backgroundWorker, false);
 
   // Zero Durable Object declarations or migrations on cubby-background; only
@@ -293,7 +297,6 @@ test("backgroundWorker shares secrets/vars, hosts zero DOs, and cannot recurse",
   // Shared Secrets Store bindings, release identity secrets, and shared plain vars match.
   const workerSpecificEnvKeys = new Set([
     "CUBBY_WORKER_NAME",
-    "FORWARD_MCP_TO_BACKGROUND",
     "BACKGROUND_WORKER",
   ]);
   for (const [key, binding] of Object.entries(productionWorker.env)) {
@@ -314,14 +317,6 @@ test("backgroundWorker shares secrets/vars, hosts zero DOs, and cannot recurse",
     type: "text",
     value: "cubby-background",
   });
-  assert.deepEqual(productionWorker.env.FORWARD_MCP_TO_BACKGROUND, {
-    type: "text",
-    value: "true",
-  });
-  assert.deepEqual(backgroundWorker.env.FORWARD_MCP_TO_BACKGROUND, {
-    type: "text",
-    value: "false",
-  });
   assert.deepEqual(productionWorker.env.BACKGROUND_WORKER, {
     type: "worker",
     worker: "cubby-background",
@@ -335,10 +330,6 @@ test("backgroundWorker shares secrets/vars, hosts zero DOs, and cannot recurse",
     vars: {},
   } as Parameters<typeof localWorker>[1]);
   assert.equal("BACKGROUND_WORKER" in dev.env, false);
-  assert.deepEqual(dev.env.FORWARD_MCP_TO_BACKGROUND, {
-    type: "text",
-    value: "false",
-  });
   assert.deepEqual(dev.env.CUBBY_WORKER_NAME, {
     type: "text",
     value: "cubby-dev-synthetic",
