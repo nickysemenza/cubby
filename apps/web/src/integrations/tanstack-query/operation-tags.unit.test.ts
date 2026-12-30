@@ -213,19 +213,7 @@ describe("operation cache tags", () => {
     }
   });
 
-  /**
-   * Invariant 1. No tag on a query is a proper prefix of a sibling tag on the
-   * SAME query: invalidating the prefix already prefix-matches the longer
-   * sibling, so the shorter one adds nothing and only makes the declaration read
-   * as if it did. `product.search` used to declare `["product"]` alongside
-   * `["product","search"]`; the only invalidation that reached the first also
-   * reached the second.
-   *
-   * Cross-entity opt-in tags are NOT redundant and must survive:
-   * `entity.graph` names `["inventory"]`, `["location"]`,
-   * `["expense"]`, … precisely because a graph query wants to re-read when
-   * OTHER entities move. None of those is a prefix of a sibling.
-   */
+  // Invalidating a tag also matches any sibling with that tag as its prefix.
   it("has no tag that is a proper prefix of a sibling", () => {
     const redundant: string[] = [];
     for (const { path, descriptor } of descriptors) {
@@ -261,16 +249,8 @@ describe("operation cache tags", () => {
     expect(offenders).toEqual([]);
   });
 
-  /**
-   * Invariant 3. A tag may appear in an invalidation position only if some query
-   * declares it — otherwise it is a silent no-op. This is the rule that would
-   * have caught the eight dead mutation op-tags (`["product","merge"]`,
-   * `["product","lookup"]`, `["product","recipe"]`, `["ingredient","merge"]`,
-   * `["vendor","merge"]`, `["location","reparent"]`, `["recipe","list"]`,
-   * `["recipe","cookbook"]`), each longer than any tag its target queries
-   * declare. Mutation policies can only use branded `ripple.*` rows, so this
-   * table-level check covers every static invalidation declaration.
-   */
+  // Every static policy uses the shared ripple table. A tag is live when
+  // it matches the prefix of at least one live query tag.
   it("only ever invalidates tags some query declares", () => {
     const dead: string[] = [];
     for (const [name, tags] of Object.entries(ripple))
@@ -304,9 +284,7 @@ describe("operation cache tags", () => {
    * registry below executes every dynamic policy; a policy with no sample entry
    * is a policy nothing checks, so the first test fails rather than skipping it.
    *
-   * `entity.mutate` samples all four branches of `productWriteTags`, because the
-   * two widened branches are the only place in the app where an invalidation is
-   * chosen from the mutation's own payload.
+   * The samples cover two widened product creates, a narrow create, and a non-product caller.
    */
   const dynamicPolicyInputs = new Map<string, readonly JSONType[]>([
     [
@@ -364,12 +342,14 @@ describe("operation cache tags", () => {
     isInvalidationPolicy(descriptor.definition.invalidates),
   );
 
-  it("has a sampled input for every dynamic invalidation policy", () => {
-    expect(dynamicPolicies.length).toBeGreaterThan(0);
-    const unsampled = dynamicPolicies
-      .filter(({ descriptor }) => !dynamicPolicyInputs.has(descriptor.id))
-      .map(({ path, descriptor }) => `${descriptor.id} (${path})`);
-    expect(unsampled).toEqual([]);
+  it("has samples for exactly the registered dynamic invalidation policies", () => {
+    expect(
+      new Set(dynamicPolicies.map(({ descriptor }) => descriptor.id)),
+    ).toEqual(new Set(dynamicPolicyInputs.keys()));
+    const emptyPolicies = [...dynamicPolicyInputs]
+      .filter(([, samples]) => samples.length === 0)
+      .map(([id]) => id);
+    expect(emptyPolicies).toEqual([]);
   });
 
   it("only ever invalidates live, non-root tags when a dynamic policy is replayed", () => {

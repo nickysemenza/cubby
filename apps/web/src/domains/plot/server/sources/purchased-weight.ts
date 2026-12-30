@@ -19,7 +19,7 @@ import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { constraintViolation } from "~/server/errors/app-error";
 
-import { foldBucketedFacts, OTHER_BUCKET, ROLLUP_BUCKET } from "../fold";
+import { OTHER_BUCKET, ROLLUP_BUCKET, selectFoldedGroups } from "../fold";
 import { bucketKeyForDate, pairCompareValues, type TimeSpine } from "../spine";
 import {
   memoizePlotQuery,
@@ -242,20 +242,14 @@ function lineCounts(buckets: WeightBucket[]): number[] {
   return buckets.map(({ known, unknown }) => known + unknown);
 }
 
-/** Fold by purchased line count so groups with entirely unknown weights can still be ranked. */
-function lineCountFacts({ total, groups }: BucketedWeights) {
-  const count = sumNumbers(lineCounts(total));
-  return {
-    bucketTotals: [count],
+/** Rank catalog groups by purchased line count so groups with unknown weights can still be ranked. */
+function countedGroups({ groups }: BucketedWeights) {
+  return [...groups].map(([key, { label, missing, count }]) => ({
+    key,
+    label,
     count,
-    groups: [...groups].map(([key, { label, missing, count }]) => ({
-      key,
-      label,
-      values: [count],
-      count,
-      resolution: missing ? ("unresolved" as const) : undefined,
-    })),
-  };
+    resolution: missing ? ("unresolved" as const) : undefined,
+  }));
 }
 
 function remainingBuckets(period: BucketedWeights, kept: ReadonlySet<string>) {
@@ -367,13 +361,12 @@ export async function runPurchasedWeightPlotSource(
   const summary = weightSeries(ctx, current.total, previous?.total ?? null);
   const series = [summary];
   if (ctx.request.catalogSpec) {
-    const folded = foldBucketedFacts(
-      lineCountFacts(current),
-      previous && lineCountFacts(previous),
+    const folded = selectFoldedGroups(
+      countedGroups(current),
+      previous && countedGroups(previous),
       ctx.request.topN ?? 7,
-      "sum",
     );
-    const kept = new Set(folded.map(({ group }) => group.key));
+    const kept = new Set(folded.map((group) => group.key));
     if (
       (folded.length + 1) *
         (current.total.length + (previous?.total.length ?? 0)) >
@@ -383,7 +376,7 @@ export async function runPurchasedWeightPlotSource(
         "This catalog breakdown exceeds 100,000 values. Choose a shorter period, fewer groups or a coarser interval.",
       );
     }
-    const groups = folded.map(({ group }, rank) => {
+    const groups = folded.map((group, rank) => {
       const other = group.key === OTHER_BUCKET;
       const currentBuckets = other
         ? remainingBuckets(current, kept)

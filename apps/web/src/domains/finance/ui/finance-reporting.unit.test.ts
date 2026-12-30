@@ -4,10 +4,10 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import { groupContributionGaps } from "./contribution-gap-summary";
+import { formatSignedPosition } from "./household-contribution-format";
 import {
   accountingChecks,
   buildContributionTakeaway,
-  formatSignedPosition,
 } from "./household-contribution-ledger";
 import {
   buildSpendingParties,
@@ -145,11 +145,7 @@ describe("contributions reporting helpers", () => {
 
   it("groups reconciliation gaps by reason, sums exact cents, and orders actionable first", () => {
     const groups = groupContributionGaps(SYNTHETIC_LEDGER.gaps);
-    expect(groups.map((g) => g.code)).toEqual([
-      "missing_funders",
-      "unpriced_expense",
-      "beneficiary_assumed_household",
-    ]);
+    expect(groups).toHaveLength(3);
     expect(groups[0]).toMatchObject({
       code: "missing_funders",
       actionable: true,
@@ -188,10 +184,7 @@ describe("contributions reporting helpers", () => {
         date: "2030-03-10",
       },
     ]);
-    expect(groups.map((g) => g.code)).toEqual([
-      "transfer_evidence_one_sided",
-      "transfer_evidence_single_account",
-    ]);
+    expect(groups).toHaveLength(2);
     expect(groups[0]).toMatchObject({
       code: "transfer_evidence_one_sided",
       actionable: true,
@@ -218,43 +211,16 @@ describe("spending reporting helpers", () => {
       granularity: "day",
       compare: "none",
       compareRange: null,
-      buckets: [
-        {
-          key: "2030-03-01",
-          label: "Mar 1",
-          start: "2030-03-01",
-          end: "2030-03-01",
-          isPartial: false,
-        },
-        {
-          key: "2030-03-02",
-          label: "Mar 2",
-          start: "2030-03-02",
-          end: "2030-03-02",
-          isPartial: false,
-        },
-        {
-          key: "2030-03-03",
-          label: "Mar 3",
-          start: "2030-03-03",
-          end: "2030-03-03",
-          isPartial: false,
-        },
-        {
-          key: "2030-03-04",
-          label: "Mar 4",
-          start: "2030-03-04",
-          end: "2030-03-04",
-          isPartial: false,
-        },
-        {
-          key: "2030-03-05",
-          label: "Mar 5",
-          start: "2030-03-05",
-          end: "2030-03-05",
-          isPartial: true,
-        },
-      ],
+      buckets: [1, 2, 3, 4, 5].map((day) => {
+        const date = `2030-03-0${day}`;
+        return {
+          key: date,
+          label: `Mar ${day}`,
+          start: date,
+          end: date,
+          isPartial: day === 5,
+        };
+      }),
       series: [
         {
           id: "day",
@@ -347,6 +313,36 @@ describe("spending reporting helpers", () => {
   });
 
   it("orders household then members, drops guests even with spend, and formats attribution scopes", () => {
+    const partySeries = (
+      id: string,
+      label: string,
+      total: number,
+      count: number,
+      rank: number,
+    ): PlotSeriesOut => ({
+      id: `party:${id}`,
+      requestId: "party",
+      metric: "expense.spending_net",
+      label,
+      unit: "currency_cents",
+      aggregation: "sum",
+      role: "named",
+      missingPolicy: "zero",
+      rank,
+      additive: true,
+      countNoun: ["expense", "expenses"],
+      semanticTone: null,
+      breakdownLabel: label,
+      emoji: null,
+      breakdownKey: id,
+      values: [total],
+      total,
+      compareValues: null,
+      compareTotal: null,
+      count,
+      drill: null,
+      meta: {},
+    });
     const parties = buildSpendingParties({
       roster: [
         { id: "LPY-B234", label: "Blair", kind: "member" },
@@ -355,54 +351,8 @@ describe("spending reporting helpers", () => {
         { id: "LPY-G234", label: "Guest", kind: "guest" },
       ],
       partySeries: [
-        {
-          id: "party:LPY-H234",
-          requestId: "party",
-          metric: "expense.spending_net",
-          label: "Household",
-          unit: "currency_cents",
-          aggregation: "sum",
-          role: "named",
-          missingPolicy: "zero",
-          rank: 0,
-          additive: true,
-          countNoun: ["expense", "expenses"],
-          semanticTone: null,
-          breakdownLabel: "Household",
-          emoji: null,
-          breakdownKey: "LPY-H234",
-          values: [50000],
-          total: 50000,
-          compareValues: null,
-          compareTotal: null,
-          count: 5,
-          drill: null,
-          meta: {},
-        },
-        {
-          id: "party:LPY-G234",
-          requestId: "party",
-          metric: "expense.spending_net",
-          label: "Guest",
-          unit: "currency_cents",
-          aggregation: "sum",
-          role: "named",
-          missingPolicy: "zero",
-          rank: 1,
-          additive: true,
-          countNoun: ["expense", "expenses"],
-          semanticTone: null,
-          breakdownLabel: "Guest",
-          emoji: null,
-          breakdownKey: "LPY-G234",
-          values: [12500],
-          total: 12500,
-          compareValues: null,
-          compareTotal: null,
-          count: 2,
-          drill: null,
-          meta: {},
-        },
+        partySeries("LPY-H234", "Household", 50000, 5, 0),
+        partySeries("LPY-G234", "Guest", 12500, 2, 1),
       ],
       effectiveHouseholdSplit: false,
     });

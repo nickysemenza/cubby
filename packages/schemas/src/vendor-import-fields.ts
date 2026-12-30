@@ -30,9 +30,13 @@ export const vendorDomainList = z
   )
   .max(50);
 
-export const vendorEmailSenderList = z
-  .array(z.email().trim().toLowerCase())
-  .max(50);
+export const vendorEmailSender = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .check(z.email());
+
+export const vendorEmailSenderList = z.array(vendorEmailSender).max(50);
 
 const ADDRESS_PART = String.raw`[^ \t\r\n<>()",;:@]+`;
 const ADDRESS = `${ADDRESS_PART}@${ADDRESS_PART}`;

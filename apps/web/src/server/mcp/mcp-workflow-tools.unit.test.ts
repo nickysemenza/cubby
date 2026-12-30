@@ -91,44 +91,7 @@ describe("MCP workflow tools", () => {
   it("reads compact daily macros for one eater and only includes foods on request", () => {
     const asOf = new Date("2026-08-15T19:00:00Z");
     const meal = mock(nutritionMeal);
-    const view = mealNutritionOut.parse({
-      asOf,
-      nextTransitionAt: null,
-      meals: [meal],
-      people: [
-        {
-          eater: {
-            id: testShortcode("ledgerParty", "intake-eater"),
-            name: "Example eater",
-          },
-          totals: knownTotals,
-          projectedTotals: knownTotals,
-          meals: [{ meal, totals: knownTotals, projectedTotals: knownTotals }],
-          foods: [
-            {
-              meal,
-              totals: knownTotals,
-              name: "Example snack",
-              grams: null,
-              sourceKind: "manual",
-              amount: null,
-              weight: { status: "unavailable", reason: "no_data" },
-              batchShare: { status: "unavailable", reason: "no_data" },
-              id: "00000000-0000-4000-8000-000000000001",
-              nutrients: { kcal: 120 },
-              intakeState: "logged",
-              intakeIntent: "logged",
-              intakeSource: "explicit",
-              nextTransitionAt: null,
-            },
-          ],
-        },
-      ],
-    });
-    const person = view.people[0];
-    const food = person?.foods[0];
-    if (!person || !food) throw new Error("Expected nutrition fixture");
-    person.totals = {
+    const variedTotals = {
       ...knownTotals,
       nutrition: buildNutrition((key) => {
         if (key === "kcal") return knownTotals.nutrition.kcal;
@@ -151,22 +114,55 @@ describe("MCP workflow tools", () => {
         return { status: "pending", reason: "totals_missing" };
       }),
     };
-    person.projectedTotals = person.totals;
-    person.hasEstimates = false;
-    person.projectedHasEstimates = false;
-    person.meals = [
-      {
-        meal,
-        totals: person.totals,
-        projectedTotals: person.totals,
-        hasEstimates: false,
-        projectedHasEstimates: false,
-        nextTransitionAt: null,
-      },
-    ];
-    person.foods = [
-      { ...food, meal, totals: person.totals, isEstimate: false },
-    ];
+    const view = mealNutritionOut.parse({
+      asOf,
+      nextTransitionAt: null,
+      meals: [meal],
+      people: [
+        {
+          eater: {
+            id: testShortcode("ledgerParty", "intake-eater"),
+            name: "Example eater",
+          },
+          totals: variedTotals,
+          projectedTotals: variedTotals,
+          hasEstimates: false,
+          projectedHasEstimates: false,
+          meals: [
+            {
+              meal,
+              totals: variedTotals,
+              projectedTotals: variedTotals,
+              hasEstimates: false,
+              projectedHasEstimates: false,
+              nextTransitionAt: null,
+            },
+          ],
+          foods: [
+            {
+              meal,
+              totals: variedTotals,
+              name: "Example snack",
+              grams: null,
+              sourceKind: "manual",
+              amount: null,
+              weight: { status: "unavailable", reason: "no_data" },
+              batchShare: { status: "unavailable", reason: "no_data" },
+              id: "00000000-0000-4000-8000-000000000001",
+              nutrients: { kcal: 120 },
+              isEstimate: false,
+              intakeState: "logged",
+              intakeIntent: "logged",
+              intakeSource: "explicit",
+              nextTransitionAt: null,
+            },
+          ],
+        },
+      ],
+    });
+    const person = view.people[0];
+    const food = person?.foods[0];
+    if (!person || !food) throw new Error("Expected nutrition fixture");
     const params = { date: "2000-01-01", partyId: person.eater.id };
     const compact = dailyIntake(view, {
       ...params,
@@ -337,9 +333,8 @@ describe("MCP workflow tools", () => {
       }),
     );
     const firstEvent = emit.mock.calls[0]?.[0];
-    expect(Object.keys(firstEvent ?? {})).not.toEqual(
-      expect.arrayContaining(["arguments", "output", "errorText"]),
-    );
+    for (const field of ["arguments", "output", "errorText"])
+      expect(firstEvent).not.toHaveProperty(field);
   });
 
   it("traces response bytes and partial batch outcomes separately from transport success", () => {

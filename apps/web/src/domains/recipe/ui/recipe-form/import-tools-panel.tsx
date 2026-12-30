@@ -1,11 +1,12 @@
 import { cn } from "cn";
+import { useMemo } from "react";
 import { type FieldValues, useFormContext } from "react-hook-form";
 
 import { GrabRecipeWithChromeButton } from "~/domains/browser-companion/ui/chrome-actions";
 import { useStructuredSchema } from "~/entity/editing/structured-schema";
 import { childSchema } from "~/entity/editing/structured-value";
 import { StructuredValueField } from "~/entity/editing/structured-value-field";
-import { roundTo } from "~/lib/round-to";
+import { formatFileSize } from "~/lib/format-file-size";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { Picker } from "~/ui/forms/picker";
@@ -58,18 +59,17 @@ export interface StagedImportPdf {
   dataBase64: string;
 }
 
-const MAX_STAGED_IMAGES = 4;
+export const MAX_STAGED_IMAGES = 4;
+export const MAX_STAGED_PDF_BYTES = 20 * 1024 * 1024;
 const LARGE_HTML_DISPLAY_BYTES = 4096;
 const AUTO_PARSE_MIN_HTML_CHARS = 200;
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${roundTo(bytes / 1024, 1)} KB`;
-  return `${roundTo(bytes / (1024 * 1024), 1)} MB`;
-}
-
-function byteLength(text: string): number {
-  return new TextEncoder().encode(text).length;
+export function describePastedHtml(text: string) {
+  const bytes = new TextEncoder().encode(text).length;
+  return {
+    size: formatFileSize(bytes, true),
+    compact: bytes >= LARGE_HTML_DISPLAY_BYTES,
+  };
 }
 
 function ImportToolToolbar({
@@ -232,9 +232,7 @@ function PhotoImportPanel({
         description={`Up to ${MAX_STAGED_IMAGES} images (JPEG, PNG, WebP, GIF) — e.g. cookbook spreads or recipe cards`}
         multiple
         disabled={images.length >= MAX_STAGED_IMAGES}
-        onFilesAdded={(files) => {
-          if (files.length > 0) onAddImageFiles(files);
-        }}
+        onFilesAdded={onAddImageFiles}
       />
 
       {images.length > 0 && (
@@ -326,7 +324,7 @@ function PdfImportPanel({
       <FileDropField
         accept=".pdf,application/pdf"
         label="Drop a recipe PDF here"
-        description="Exported web recipes, handouts, or scanned recipe sheets (up to 20 MB)"
+        description={`Exported web recipes, handouts, or scanned recipe sheets (up to ${formatFileSize(MAX_STAGED_PDF_BYTES)})`}
         onFilesAdded={(files) => {
           const file = files[0];
           if (file) onSelectPdfFile(file);
@@ -344,7 +342,7 @@ function PdfImportPanel({
             <PdfIcon className="size-4 shrink-0 text-muted-foreground" />
             <span className="truncate font-medium">{pdf.name}</span>
             <Description as="span" size="xs" className="shrink-0">
-              {formatBytes(pdf.sizeBytes)}
+              {formatFileSize(pdf.sizeBytes, true)}
             </Description>
           </Row>
           <Button
@@ -472,6 +470,7 @@ export function ImportToolsPanel({
   onExtractPdf: () => void;
   onImportAll: () => void;
 }) {
+  const html = useMemo(() => describePastedHtml(htmlInput), [htmlInput]);
   return (
     <>
       <ImportToolToolbar
@@ -564,7 +563,7 @@ export function ImportToolsPanel({
               <div>
                 <FieldLabel>Parsed Ingredients</FieldLabel>
                 <div className="mt-2 min-h-[120px] rounded border border-[var(--border)] bg-well/30 p-2">
-                  <IngredientPreviewTable ingredientLines={ingredientLines} />
+                  <IngredientPreviewTable preview={ingredientImport.preview} />
                 </div>
               </div>
             </div>
@@ -608,7 +607,6 @@ export function ImportToolsPanel({
               </div>
             </div>
 
-            {/* Import button */}
             <Row align="center" justify="between">
               <Description as="div">
                 {ingredientImport.totalCount > 0 && (
@@ -688,9 +686,7 @@ export function ImportToolsPanel({
         />
         <FormFieldGroup label="Page HTML">
           {htmlInput.length > 0 &&
-          (parseHtmlPending ||
-            isResolving ||
-            htmlInput.length >= LARGE_HTML_DISPLAY_BYTES) ? (
+          (parseHtmlPending || isResolving || html.compact) ? (
             <Row
               align="center"
               justify="between"
@@ -705,12 +701,12 @@ export function ImportToolsPanel({
                 )}
                 <span className="truncate font-medium">
                   {parseHtmlPending
-                    ? `Pasted ${formatBytes(byteLength(htmlInput))} of HTML — parsing…`
+                    ? `Pasted ${html.size} of HTML — parsing…`
                     : isResolving && progress.total > 0
-                      ? `Pasted ${formatBytes(byteLength(htmlInput))} of HTML — resolving ingredients ${progress.done}/${progress.total}…`
+                      ? `Pasted ${html.size} of HTML — resolving ingredients ${progress.done}/${progress.total}…`
                       : isResolving
-                        ? `Pasted ${formatBytes(byteLength(htmlInput))} of HTML — resolving ingredients…`
-                        : `Pasted ${formatBytes(byteLength(htmlInput))} of HTML`}
+                        ? `Pasted ${html.size} of HTML — resolving ingredients…`
+                        : `Pasted ${html.size} of HTML`}
                 </span>
                 {!parseHtmlPending && !isResolving && !urlValue ? (
                   <Description as="span" size="xs" className="shrink-0">

@@ -48,18 +48,42 @@ describe("saving edits as a recipe variant", () => {
       imageId: cover.id,
       sortOrder: 0,
     });
-    const save = (
+    const save = async (
       name: string,
-      options: { cloneSourceImage?: boolean; url?: string } = {},
-    ) =>
-      saveRecipeAsVariant(
+      options: {
+        cloneSourceImage?: boolean;
+        url?: string;
+        copySourceIds?: boolean;
+      } = {},
+    ) => {
+      const [section] = sections(swap!.id, 80);
+      const sourceSection = options.copySourceIds
+        ? (await readRecipeById(ctx.db, source.entityId))?.sections[0]
+        : undefined;
+      return saveRecipeAsVariant(
         ctx.db,
         recipeSaveAsVariantInput.parse({
           sourceRecipeId: source.id,
           recipe: makeRecipeInput({
             name,
             url: options.url ?? "https://example.com/loaf",
-            sections: sections(swap!.id, 80),
+            sections: sourceSection
+              ? [
+                  {
+                    ...section!,
+                    id: sourceSection.id,
+                    ingredients: [
+                      {
+                        ...section!.ingredients[0]!,
+                        id: sourceSection.ingredients[0]!.id,
+                      },
+                    ],
+                    instructions: [
+                      { instruction: "Combine", id: sourceSection.id },
+                    ],
+                  },
+                ]
+              : [section!],
           }),
           ...(options.cloneSourceImage === undefined
             ? {}
@@ -67,13 +91,14 @@ describe("saving edits as a recipe variant", () => {
         }),
         ctx.actor,
       );
+    };
     return { source, cover, save };
   }
 
   it("saves the edits beside an untouched source and links both ways", async () => {
     const { source, cover, save } = await setup();
     const before = await readRecipeById(ctx.db, source.entityId);
-    const saved = await save("Synthetic swap loaf");
+    const saved = await save("Synthetic swap loaf", { copySourceIds: true });
     const variant = await readRecipeById(ctx.db, saved.id);
     expect(variant).toMatchObject({
       id: saved.shortcode,
@@ -86,6 +111,14 @@ describe("saving edits as a recipe variant", () => {
     expect(
       variant!.sections[0]!.ingredients.map((line) => line.amounts),
     ).toEqual([[{ value: 80, unit: "g" }]]);
+
+    expect(variant!.sections[0]!.id).not.toBe(before!.sections[0]!.id);
+    expect(variant!.sections[0]!.ingredients[0]!.id).not.toBe(
+      before!.sections[0]!.ingredients[0]!.id,
+    );
+    expect(variant!.sections[0]!.instructions).toEqual([
+      { instruction: "Combine" },
+    ]);
 
     const after = await readRecipeById(ctx.db, source.entityId);
     expect(after!.sections).toEqual(before!.sections);

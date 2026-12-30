@@ -94,14 +94,14 @@ async function registerEmailTrackingLinks(
   db: Database,
   emailId: string,
   ports: TrackingLinkPorts = {},
-): Promise<{ unwrapped: Unwrapped[]; links: TrackingLinkRow[] }> {
+): Promise<Unwrapped[]> {
   const message = await readTrackingMessage(db, emailId);
-  if (!message?.orderMailId) return { unwrapped: [], links: [] };
+  if (!message?.orderMailId) return [];
   const [mail] = await readRetainedMail(db, {
     ledgerPartyIds: [message.ledgerPartyId],
     orderMailIds: [message.orderMailId],
   });
-  if (!mail) return { unwrapped: [], links: [] };
+  if (!mail) return [];
   const unwrapped: Unwrapped[] = [];
   type Registration = Parameters<typeof registerTrackingLinks>[1][number];
   type TrackingAnchor = Awaited<ReturnType<typeof shipmentForTrackingNumbers>>;
@@ -179,7 +179,7 @@ async function registerEmailTrackingLinks(
       register.set(resolved.finalUrl, page);
     }
   }
-  const links = await registerTrackingLinks(
+  await registerTrackingLinks(
     db,
     [...register].map(([url, { portalKind, matched }]) => {
       const [first] = matched;
@@ -210,7 +210,7 @@ async function registerEmailTrackingLinks(
       checked,
     );
   }
-  return { unwrapped, links };
+  return unwrapped;
 }
 
 /**
@@ -444,7 +444,8 @@ async function pollTrackingLink(
           purchaseId: purchase,
           shipments: packets,
         },
-        capturingActor(actor),
+        // A tracking-page capture is never a Run's write; the member records it.
+        { ...actor, runId: null },
         {
           link,
           scope: { ...scoped },
@@ -483,11 +484,6 @@ async function pollTrackingLink(
     }
   };
   return finish(...(await readOutcome()));
-}
-
-/** A tracking-page capture is never a Run's write; the member records it. */
-function capturingActor(actor: ActorContext): ActorContext {
-  return { ...actor, runId: null };
 }
 
 /**
@@ -589,8 +585,7 @@ export async function fetchShipmentTrackingLinks(
   let where: Parameters<typeof listTrackingLinks>[1];
   if (input.emailId) {
     const emailId = await resolveOrThrow(db, "email", input.emailId);
-    unwrapped = (await registerEmailTrackingLinks(db, emailId, ports))
-      .unwrapped;
+    unwrapped = await registerEmailTrackingLinks(db, emailId, ports);
     where = { emailId };
   } else {
     where = {

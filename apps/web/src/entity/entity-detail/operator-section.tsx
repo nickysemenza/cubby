@@ -128,7 +128,6 @@ export function OperatorSection({
   const page = query.data?.pages[0];
   const operator = page?.operator;
   const blocks = page?.blocks ?? [];
-  const health = operator?.health ?? "ok";
   return (
     <Stack gap="sm">
       <Disclosure
@@ -140,9 +139,12 @@ export function OperatorSection({
         }}
         summary={
           <>
-            {page ? (
-              <EnumPill optionRole="status" stage={HEALTH_STAGE[health]}>
-                {HEALTH_LABEL[health]}
+            {operator ? (
+              <EnumPill
+                optionRole="status"
+                stage={HEALTH_STAGE[operator.health]}
+              >
+                {HEALTH_LABEL[operator.health]}
               </EnumPill>
             ) : null}
             <span className="min-w-0 font-normal text-muted-foreground">

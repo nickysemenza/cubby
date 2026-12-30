@@ -1,4 +1,5 @@
 import CubbyKit
+import CubbyTestSupport
 import Testing
 
 @testable import CubbyAppCore
@@ -45,26 +46,34 @@ struct ImageChangeReloaderTests {
     }
 
     @Test("A change that arrives after the screen moved on rereads what it shows now")
-    func latestScreen() async {
+    func latestScreen() async throws {
         let reloader = ImageChangeReloader()
-        var held: CheckedContinuation<Void, Never>?
+        let first = Gate()
+        let second = Gate()
+        defer { first.open() }
         var reread: [String] = []
         let change = ImageChanges(status: nil, pictures: nil)
         reloader.receive(change, concerns: { _ in true }) {
             reread.append("first")
-            await withCheckedContinuation { held = $0 }
+            try? await first.pass()
         }
-        while held == nil { await Task.yield() }
-        reloader.receive(change, concerns: { _ in true }, reload: { reread.append("second") })
-        held?.resume()
-        while reread.count < 2 { await Task.yield() }
+        await first.arrivals()
+        try #require(first.arrived == 1)
+        reloader.receive(change, concerns: { _ in true }) {
+            reread.append("second")
+            second.signal()
+        }
+        first.open()
+        await second.arrivals()
         #expect(reread == ["first", "second"])
     }
 
     @Test("Changes during a reread bring one more, judged afterwards")
-    func singleFlight() async {
+    func singleFlight() async throws {
         let reloader = ImageChangeReloader()
-        var held: CheckedContinuation<Void, Never>?
+        let first = Gate()
+        let second = Gate()
+        defer { first.open() }
         var judged: [ImageChanges] = []
         var reloads = 0
         func ring(_ image: String) {
@@ -76,16 +85,21 @@ struct ImageChangeReloaderTests {
                 },
                 reload: {
                     reloads += 1
-                    if reloads == 1 { await withCheckedContinuation { held = $0 } }
+                    if reloads == 1 {
+                        try? await first.pass()
+                    } else {
+                        second.signal()
+                    }
                 })
         }
         ring("IMG-A")
-        while held == nil { await Task.yield() }
+        await first.arrivals()
+        try #require(first.arrived == 1)
         ring("IMG-B")
         ring("IMG-C")
         #expect(judged.count == 1)
-        held?.resume()
-        while reloads < 2 { await Task.yield() }
+        first.open()
+        await second.arrivals()
         #expect(judged.count == 2)
         #expect(judged.last == ImageChanges(status: [], pictures: ["IMG-B", "IMG-C"]))
     }

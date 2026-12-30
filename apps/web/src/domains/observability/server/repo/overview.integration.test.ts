@@ -38,9 +38,32 @@ describe("observability overview", () => {
 
   it("weights checks equally and excludes old rule versions", async () => {
     const rulesVersion = storedEntryFor("product").rulesVersion;
+    const ingredient = await insertFieldsFixture(ctx.db, "ingredient", {
+      name: "Synthetic leverage ingredient",
+    });
+    await upsertRecipe(
+      makeRecipeInput({
+        name: "Synthetic leverage recipe",
+        sections: [
+          {
+            ingredients: [
+              ingredientRef(ingredient.shortcode, {
+                amounts: [{ value: 1, unit: "cup" }],
+              }),
+            ],
+            instructions: [{ instruction: "Stir." }],
+          },
+        ],
+      }),
+      ctx.db,
+      ctx.actor,
+    );
     const records = [];
     for (const name of ["Single", "Multiple", "Obsolete", "Another single"]) {
-      const product = await insertFieldsFixture(ctx.db, "product", { name });
+      const product = await insertFieldsFixture(ctx.db, "product", {
+        name,
+        ingredientId: ingredient.id,
+      });
       records.push(product);
       await getDb(ctx.db)
         .insert(qualitySnapshot)
@@ -56,7 +79,7 @@ describe("observability overview", () => {
                   product_category: "not_applicable",
                   product_external_id: "gap",
                 }
-              : { product_price: "pass" },
+              : { product_price: name === "Obsolete" ? "gap" : "pass" },
         });
     }
     const overview = await readQualityOverview(ctx.db);
@@ -81,6 +104,15 @@ describe("observability overview", () => {
         product_category: { open: 0, applicable: 0 },
       },
     });
+    expect(
+      overview.leverageRanking.filter((row) => row.entityType === "product"),
+    ).toEqual([
+      expect.objectContaining({ label: "Multiple", gapKind: "product_brand" }),
+      expect.objectContaining({
+        label: "Multiple",
+        gapKind: "product_external_id",
+      }),
+    ]);
     const obsolete = records[2]!;
     const [stored] = await loadPublishedQuality(ctx.db, "product", [
       obsolete.id,
@@ -376,7 +408,7 @@ describe("observability overview", () => {
     });
   });
 
-  it("keeps all scored entity kinds visible before assessment and upserts one daily cohort", async () => {
+  it("keeps all scored entity kinds visible before assessment and pages recipe evidence", async () => {
     await memberImportWorld(ctx.db, ctx.actor);
     const [ingredient] = await createIngredients(
       ctx.db,

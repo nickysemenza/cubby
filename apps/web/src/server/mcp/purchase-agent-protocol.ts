@@ -91,8 +91,6 @@ export async function executePurchaseAgentMutation<T>(input: {
     .select({
       id: runTable.id,
       actorUserId: runTable.actorUserId,
-      purpose: runTable.purpose,
-      party: runTable.ledgerPartyId,
       status: runTable.status,
     })
     .from(runTable)

@@ -1,7 +1,7 @@
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { insertFieldsFixture as seed } from "~/server/ai/fields/fields.fixtures";
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
 import {
   insertManyWithShortcode,
@@ -14,7 +14,6 @@ describe("paid product acquisitions", () => {
   const ctx = withTestDb();
 
   it("uses the same uncapped lines for quantities, orders and vendor drilldown", async () => {
-    const seed = insertFieldsFixture;
     const vendor = await seed(ctx.db, "vendor", { name: "Synthetic seller" });
     const otherVendor = await seed(ctx.db, "vendor", {
       name: "Another synthetic seller",

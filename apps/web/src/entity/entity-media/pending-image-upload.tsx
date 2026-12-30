@@ -176,11 +176,7 @@ export function PendingImageUpload({
   });
 
   const [imageUrl, setImageUrl] = useState("");
-  // "screenshot" is derived from photo-library sighting subtypes, never
-  // manually chosen — the picker below only ever sets one of these three.
-  const [source, setSource] = useState<
-    "own" | "catalog" | "unknown" | "screenshot"
-  >("own");
+  const [source, setSource] = useState<"own" | "catalog" | "unknown">("own");
   const [purpose, setPurpose] = useState<ProductImagePurpose>("item");
   const [importCount, setImportCount] = useState(0);
   const importing = importCount > 0;
@@ -218,7 +214,6 @@ export function PendingImageUpload({
       pendingImagesRef.current = next;
       setPendingImages(next);
       onImagesChangeRef.current?.(next);
-      return next;
     },
     [],
   );
@@ -273,7 +268,7 @@ export function PendingImageUpload({
         setImageUrl("");
         toast.success("Photo added.");
       } catch (error) {
-        if (mounted.current) showErrorToast(error, "Import failed");
+        if (mounted.current && !silent) showErrorToast(error, "Import failed");
       } finally {
         if (mounted.current) setImportCount((count) => count - 1);
       }
@@ -298,10 +293,6 @@ export function PendingImageUpload({
 
   const uploadFile = useCallback(
     async (file: File, signal: AbortSignal): Promise<PendingImage> => {
-      if (!file) {
-        throw new Error("No file to upload");
-      }
-
       const contentType = imageContentTypeSchema.safeParse(file.type);
       if (!contentType.success) {
         throw new Error(

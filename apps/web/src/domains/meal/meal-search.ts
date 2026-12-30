@@ -1,3 +1,4 @@
+import { plainDate } from "@cubby/schemas/base-entity";
 import { startOfWeek } from "date-fns";
 import { z } from "zod";
 
@@ -5,14 +6,7 @@ import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
 import { urlStringParam } from "~/lib/search-params";
 
-const dateParamSchema = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/)
-  .optional()
-  .catch(undefined);
-
-/** A renderer, not a view: all three draw the same server-selected set. */
-export type ShoppingListView = "list" | "meal" | "matrix";
+const dateParamSchema = plainDate.optional().catch(undefined);
 
 export const shoppingListSearchSchema = z.object({
   // A bare enum is right here — none of the tokens is a JSON literal, so
@@ -26,6 +20,11 @@ export const shoppingListSearchSchema = z.object({
   // tokens today, but the helper is the house rule and costs nothing.
   excluded: urlStringParam,
 });
+
+/** The presentation of one server-selected meal set. */
+export type ShoppingListView = NonNullable<
+  z.output<typeof shoppingListSearchSchema>["view"]
+>;
 
 /**
  * `stripSearchParams` drops any key whose value equals its default, so a key
@@ -74,9 +73,6 @@ export const mealSuggestionsSearchSchema = z.object({
 
 export const mealSuggestionsSearchDefaults = { filter: undefined } as const;
 
-const getCurrentWeekStart = (referenceDate = new Date()) =>
-  startOfWeek(referenceDate, { weekStartsOn: 0 });
-
 /**
  * The week holding `referenceDate`, by default the household's today, so the
  * server's route loader and the client page pick the same range.
@@ -84,7 +80,9 @@ const getCurrentWeekStart = (referenceDate = new Date()) =>
 export const getDefaultShoppingRange = (
   referenceDate = parsePlainDate(householdLocalDate()),
 ) => {
-  const weekStart = formatPlainDate(getCurrentWeekStart(referenceDate));
+  const weekStart = formatPlainDate(
+    startOfWeek(referenceDate, { weekStartsOn: 0 }),
+  );
   return {
     from: weekStart,
     to: shiftPlainDate(weekStart, 6),

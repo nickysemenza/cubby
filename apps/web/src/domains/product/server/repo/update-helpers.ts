@@ -20,7 +20,6 @@ import {
   applyImageOrder,
   associateUploadedImages,
   galleryBinding,
-  nextImageSortOrder,
 } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -519,11 +518,6 @@ export async function syncProductImages(
       "image",
       pendingImageIds,
     );
-    const startSortOrder = await nextImageSortOrder(
-      tx,
-      galleryBinding("product"),
-      productId,
-    );
     // Generic association creates a new live join. Preserve the most recent
     // detached role unless the caller explicitly corrects it.
     const detachedRoles = await tx
@@ -564,7 +558,6 @@ export async function syncProductImages(
       galleryBinding("product"),
       productId,
       resolvedPendingImageIds,
-      startSortOrder,
     );
     const resolvedByCode = await resolveLiveShortcodes(
       tx,

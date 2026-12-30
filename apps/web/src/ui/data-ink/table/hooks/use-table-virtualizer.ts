@@ -1,4 +1,3 @@
-import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import {
   observeElementOffset,
   useVirtualizer,
@@ -11,46 +10,11 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
 } from "react";
 
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 
-import type { GroupColumnTotal } from "../use-grouped-list";
-
-/**
- * Interleaved header/row item produced by `useDesktopGroupedRows`. Duplicated
- * structurally (not imported) so the index-math helpers below stay free of any
- * `~/` alias imports and can be unit-tested in the alias-free vitest project.
- */
-type GroupedItem =
-  | {
-      kind: "header";
-      key: string;
-      title: string;
-      icon?: CrossPlatformIconName;
-      labelContent?: ReactNode;
-      count: number;
-      depth?: number;
-      collapsed?: boolean;
-      onToggle?: () => void;
-      onFilter?: () => void;
-      onExclude?: () => void;
-      excludeReason?: string;
-      aside?: ReactNode;
-      actions?: ReactNode;
-      columnTotals?: readonly GroupColumnTotal[];
-    }
-  | {
-      kind: "row";
-      rowIndex: number;
-      groupRowIndex: number;
-      occurrenceKey?: string;
-    }
-  /** An expanded row's full-width detail, directly after its row. */
-  | { kind: "detail"; rowIndex: number; occurrenceKey?: string }
-  /** A section's add row, directly under its header. */
-  | { kind: "add"; key: string; content: ReactNode };
+import type { DesktopGroupItem as GroupedItem } from "../use-desktop-grouped-rows";
 
 /** First estimate for a row detail; the rendered element is then measured. */
 const ROW_DETAIL_ESTIMATE = 160;
@@ -83,32 +47,12 @@ const FIRST_PAINT_PANE = { width: 0, height: FIRST_PAINT_HEIGHT * 0.6 };
  * isolation.
  */
 type ResolvedVirtualIndex =
-  | {
-      kind: "header";
-      key: string;
-      title: string;
-      icon?: CrossPlatformIconName;
-      labelContent?: ReactNode;
-      count: number;
-      depth?: number;
-      collapsed?: boolean;
-      onToggle?: () => void;
-      onFilter?: () => void;
-      onExclude?: () => void;
-      excludeReason?: string;
-      aside?: ReactNode;
-      actions?: ReactNode;
-      columnTotals?: readonly GroupColumnTotal[];
-    }
-  /** groupRowIndex present only in grouped mode (position within the group). */
+  | GroupedItem
   | {
       kind: "row";
       rowIndex: number;
-      groupRowIndex?: number;
-      occurrenceKey?: string;
+      occurrenceKey?: undefined;
     }
-  | { kind: "detail"; rowIndex: number; occurrenceKey?: string }
-  | { kind: "add"; key: string; content: ReactNode }
   | { kind: "sentinel" };
 
 /**
@@ -174,7 +118,7 @@ function tableVirtualItemKey(
   if (groupedItems) {
     const item = groupedItems[index];
     if (!item) return `missing:${index}`;
-    if (item.kind === "header") return `group:${item.key ?? item.title}`;
+    if (item.kind === "header") return `group:${item.key}`;
     if (item.kind === "add") return `add:${item.key}`;
     if (item.kind === "detail")
       return `detail:${item.occurrenceKey ?? rowKeys[item.rowIndex] ?? item.rowIndex}`;
@@ -214,6 +158,7 @@ interface UseTableVirtualizerArgs {
   headerHeight: number;
   /** Add one virtual trailing row for infinite-scroll loading/status. */
   trailingSentinel?: boolean;
+  trailingSentinelRows?: number;
   /**
    * Scroll offset to start the pane at, from the router's scroll-restoration
    * cache. Read by the caller (which owns the router coupling) so this hook
@@ -238,7 +183,7 @@ interface UseTableVirtualizerArgs {
 function useScrollRestore(
   virtualizer: { scrollOffset: number | null; getTotalSize: () => number },
   offset: number,
-  getScroller: () => HTMLElement | Window | null,
+  getScroller: () => HTMLElement | null,
 ): number {
   const [pending, setPending] = useState(offset);
   const virtualOffset = virtualizer.scrollOffset;
@@ -258,10 +203,7 @@ function useScrollRestore(
   useLayoutEffect(() => {
     const scroller = getScroller();
     if (!scroller || pending <= 0) return;
-    const room =
-      "scrollHeight" in scroller
-        ? scroller.scrollHeight - scroller.clientHeight
-        : scroller.document.documentElement.scrollHeight - scroller.innerHeight;
+    const room = scroller.scrollHeight - scroller.clientHeight;
     scroller.scrollTo({ top: Math.min(pending, room) });
     if (room >= pending && Math.abs((virtualOffset ?? 0) - pending) < 1.5)
       setPending(0);
@@ -287,6 +229,7 @@ export function useTableVirtualizer({
   rowHeight,
   headerHeight,
   trailingSentinel = false,
+  trailingSentinelRows = INFINITE_SENTINEL_ROWS,
   initialOffset = 0,
   retainedItemKey = null,
 }: UseTableVirtualizerArgs) {
@@ -301,7 +244,14 @@ export function useTableVirtualizer({
     // The virtualizer caches its layout by key resolver. Rebuild the fixed
     // estimates on density changes while preserving measured detail rows.
     // oxlint-disable-next-line react/exhaustive-deps -- geometry invalidates the item layout
-    [groupedItems, rowKeys, trailingSentinel, rowHeight, headerHeight],
+    [
+      groupedItems,
+      rowKeys,
+      trailingSentinel,
+      trailingSentinelRows,
+      rowHeight,
+      headerHeight,
+    ],
   );
   const headerIndexes = useMemo(
     () =>
@@ -401,14 +351,13 @@ export function useTableVirtualizer({
     getItemKey,
     estimateSize: (index) => {
       if (trailingSentinel && index === baseCount) {
-        return rowHeight * INFINITE_SENTINEL_ROWS;
+        return rowHeight * trailingSentinelRows;
       }
       const kind = groupedItems?.[index]?.kind;
       if (kind === "header") return headerHeight;
       if (kind === "detail") return ROW_DETAIL_ESTIMATE;
       return rowHeight;
     },
-    overscan: hydrated ? idleOverscan : 0,
     rangeExtractor,
   });
 

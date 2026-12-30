@@ -38,8 +38,7 @@ import {
   type SettlementConflictKind,
 } from "@cubby/schemas/purchase";
 import { paymentTender } from "@cubby/schemas/purchase-import";
-import { isNull } from "drizzle-orm";
-import { inArray, type SQL, sql } from "drizzle-orm";
+import { inArray, isNull, type SQL, sql } from "drizzle-orm";
 
 import { purchaseMailPartiesSql } from "~/domains/email/server/repo/email-sql";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
@@ -377,12 +376,8 @@ const conflictSentence = {
 /**
  * Refuse allocating a charge onto purchases it conflicts with. Applies to every
  * allocation write; `finance.allocate_settlement` alone may pass an explicit
- * acknowledgement, which records the matching data exception instead.
- */
-/**
- * Refuse settlement writes that create a new conflict, for several charges
- * with one conflict read; the first charge in input order with a new conflict
- * refuses.
+ * acknowledgement, which records the matching data exception instead. One
+ * batched read checks the charges and refuses the first new conflict in input order.
  */
 export async function refuseSettlementConflictsFor(
   tx: DrizzleTransaction,

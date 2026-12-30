@@ -23,7 +23,6 @@ import { z } from "zod";
 
 import { hydrateImageReadProjection } from "~/domains/image/server/repo/image-read-projection";
 import type { LocationWithParentChild } from "~/domains/location/server/repo/internal-types";
-import { parseLocationType } from "~/domains/location/server/repo/parse-type";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { locationAiDescriptionSql } from "~/server/db/computed/location-ai-description";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
@@ -52,17 +51,13 @@ import {
 import { loadStockItemsByLocation } from "./stock-items";
 import { loadStoredLocationValuations } from "./valuation";
 
-const locationScalarRowSchema = z.object({
-  id: locationIdSchema,
-  shortcode: z.string(),
-  name: z.string(),
+const locationScalarRowSchema = subtreeNodeRowSchema.extend({
   aliases: z.array(z.string()),
   tags: z.array(z.string()),
   createdAt: dateTime,
   updatedAt: dateTime,
   deletedAt: dateTime.nullable(),
   lastBulkInventory: dateTime.nullable(),
-  parentId: locationIdSchema.nullable(),
   productId: productIdSchema.nullable(),
   type: locationType,
   aiDescription: z.string().nullable(),
@@ -107,9 +102,9 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
       loc."notes", ${locationAiDescriptionSql(sql`loc."id"`)} AS "aiDescription"`,
   );
   if (rows.length === 0) return [];
-  const subtreeNodes = z.array(subtreeNodeRowSchema).parse(rows);
   // Canonical (depth, name) order from the walk.
   const locationRows = z.array(locationScalarRowSchema).parse(rows);
+  const subtreeNodes = locationRows;
 
   const locationIds = subtreeNodes.map((node) => node.id);
   const depthById = new Map(subtreeNodes.map((node) => [node.id, node.depth]));
@@ -150,24 +145,21 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
         })
       : Promise.resolve([]);
   const loadLocationImages = () =>
-    locationIds.length > 0
-      ? getRelationalDb(db).query.entityAttachment.findMany({
-          // Spread first, then override `where`: the preset carries its own
-          // `notDeleted` filter, which would otherwise clobber the id predicate
-          // and fetch every location's images.
-          ...relations.location.withImages.with.images,
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                and(
-                  inArray(entityAttachment.entityId, locationIds),
-                  notDeleted(entityAttachment),
-                ),
-              ),
-          },
-        })
-      : Promise.resolve([]);
+    getRelationalDb(db).query.entityAttachment.findMany({
+      // Spread first: keep the preset relations and override the filter with
+      // both the location IDs and the attachment liveness predicate.
+      ...relations.location.withImages.with.images,
+      where: {
+        RAW: (table: PgTable) =>
+          relationalSql(
+            table,
+            and(
+              inArray(entityAttachment.entityId, locationIds),
+              notDeleted(entityAttachment),
+            ),
+          ),
+      },
+    });
 
   const [
     identityProducts,
@@ -205,7 +197,10 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
     imagesByLocationId.set(locationId, existing);
   }
 
-  const locationsMap = new Map<LocationId, LocationWithParentChild>();
+  type IndexedLocationNode = LocationWithParentChild & {
+    children: LocationWithParentChild[];
+  };
+  const locationsMap = new Map<LocationId, IndexedLocationNode>();
   const rootLocations: LocationWithParentChild[] = [];
   for (const loc of locationRows) {
     locationsMap.set(loc.id, {
@@ -220,16 +215,15 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
 
   // Second pass: link parent-child relationships strictly along increasing
   // depth so a malformed parent cycle can never form a cycle in JS.
-  for (const loc of locationRows) {
-    const current = locationsMap.get(loc.id);
-    if (!current) {
-      throw new Error(`Parsed location tree row was not indexed: ${loc.id}`);
-    }
-
-    if (loc.parentId && loc.id !== rootId && loc.parentId !== loc.id) {
-      const parent = locationsMap.get(loc.parentId);
-      const parentDepth = depthById.get(loc.parentId);
-      const currentDepth = depthById.get(loc.id);
+  for (const current of locationsMap.values()) {
+    if (
+      current.parentId &&
+      current.id !== rootId &&
+      current.parentId !== current.id
+    ) {
+      const parent = locationsMap.get(current.parentId);
+      const parentDepth = depthById.get(current.parentId);
+      const currentDepth = depthById.get(current.id);
       if (
         parent &&
         parentDepth !== undefined &&
@@ -237,19 +231,15 @@ export const buildLocationTree = async (db: Database, rootId?: LocationId) => {
         parentDepth < currentDepth
       ) {
         current.parent = parent;
-        if (!parent.children) {
-          parent.children = [];
-        }
         parent.children.push(current);
       }
-    } else if (!loc.parentId) {
+    } else if (!current.parentId) {
       rootLocations.push(current);
     }
   }
 
-  // Anchored: the CTE's own base row is the only node whose parent is outside
-  // the result set, so its children are the forest to return. (It can't come
-  // from `rootLocations` — the anchor usually HAS a parentId.)
+  // An anchored read returns the anchor's children. Its own parent need not
+  // be a root of the complete location tree.
   const roots = rootId
     ? (locationsMap.get(rootId)?.children ?? [])
     : rootLocations;
@@ -403,7 +393,7 @@ export const loadLocationAncestorsWithIds = async (
       locationId: row.locationId,
       id: parseShortcodeFor("location", row.shortcode),
       name: row.name,
-      type: parseLocationType(row.type),
+      type: row.type,
     };
     if (chain) chain.push(rung);
     else byId.set(row.root, [rung]);
@@ -436,15 +426,13 @@ export const loadLocationAncestors = async (
  *
  * Walks up the parent chain from the proposed parent in one cycle-safe query
  * to check if we'd encounter the location being updated.
- *
- * @returns true if the change would create a cycle, false if safe
+
  */
 export const wouldCreateParentCycle = async (
   db: Database | DrizzleTransaction,
   locationId: LocationId,
   newParentId: LocationId,
 ): Promise<boolean> => {
-  // Can't be your own parent
   if (locationId === newParentId) {
     return true;
   }

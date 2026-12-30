@@ -63,13 +63,15 @@ export const barcodeValue = (raw: string): CollectionRow => ({
 export const removedMatch = (
   rows: readonly IdentifierRow[],
   value: CollectionRow,
-) =>
-  rows.find(
+) => {
+  const identity = identityOf(value);
+  return rows.find(
     (row) =>
       row.value === null &&
       row.baseline !== null &&
-      identityOf(row.baseline) === identityOf(value),
+      identityOf(row.baseline) === identity,
   );
+};
 
 function shapeProblem(value: CollectionRow): IdentifierProblem | null {
   const parsed = externalIdInput.safeParse(value);

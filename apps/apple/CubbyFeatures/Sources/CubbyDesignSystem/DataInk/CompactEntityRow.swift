@@ -11,15 +11,15 @@ import SwiftUI
 /// thumbnail for denser comparison beside native selection.
 package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: View {
     package let title: String
-    package var imageURL: URL? = nil
-    package var symbol: CubbyIcon = .emptySlot
-    package var emoji: String? = nil
+    package var imageURL: URL?
+    package var symbol: CubbyIcon
+    package var emoji: String?
     /// Drawn as initials when the record has no image or emoji of its own.
-    package var people: [String] = []
-    package var thumbnailSize: CGFloat = RecordRowMetrics.thumbnail
-    package var titleIdentifier: String = ""
-    package var titleLineLimit: Int? = RecordRowMetrics.titleLineLimit
-    package var showsFallbackImage = true
+    package var people: [String]
+    package var thumbnailSize: CGFloat
+    package var titleIdentifier: String
+    package var titleLineLimit: Int?
+    package var showsFallbackImage: Bool
     // Slots are built once in `init` and stored as values, so SwiftUI can compare a row with its
     // previous self and skip unchanged rows when the list's parent updates.
     private let context: Context
@@ -173,20 +173,17 @@ package enum RecordRowMetrics {
     package static let horizontalInset: CGFloat = CubbyTokens.Space.md
     package static let commandLeadingInset: CGFloat = 2
     package static let columnSpacing: CGFloat = CubbyTokens.Space.sm
+    package static let minHeight: CGFloat = CubbyTokens.rowHeight
+    package static let verticalPadding: CGFloat = 4
+    package static let contextFont = Font.caption
 
     #if os(iOS)
         package static let thumbnail: CGFloat = 36
-        package static let minHeight: CGFloat = CubbyTokens.rowHeight
-        package static let verticalPadding: CGFloat = 4
         package static let titleFont = Font.subheadline.weight(.semibold)
-        package static let contextFont = Font.caption
         package static let titleLineLimit = 2
     #else
         package static let thumbnail: CGFloat = 24
-        package static let minHeight: CGFloat = CubbyTokens.rowHeight
-        package static let verticalPadding: CGFloat = 4
         package static let titleFont = Font.subheadline.weight(.medium)
-        package static let contextFont = Font.caption
         package static let titleLineLimit = 1
     #endif
 
@@ -231,12 +228,9 @@ package struct RecordRailColumns: View {
         self.cells = cells
     }
 
-    private var visible: [RecordRailCell] { cells.filter(\.hasContent) }
-
     package var body: some View {
-        if visible.isEmpty {
-            EmptyView()
-        } else {
+        let visible = cells.filter(\.hasContent)
+        if !visible.isEmpty {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 ForEach(Array(visible.enumerated()), id: \.element.id) { index, cell in
                     VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
@@ -264,7 +258,7 @@ package struct RecordRailColumns: View {
 
     private func color(_ cell: RecordRailCell) -> Color {
         switch cell.tone {
-        case .plain: cell.value == nil ? Color.secondary : Color.primary
+        case .plain: Color.primary
         case .muted: Color.secondary
         case .destructive: CubbyTokens.destructive
         }
@@ -309,10 +303,6 @@ private struct RecordRowColumns: Layout {
             identityIdeal: subviews.first?.sizeThatFits(.unspecified).width ?? 0,
             railIdeal: railLines(subviews).map { $0.sizeThatFits(.unspecified).width }.max() ?? 0,
             measured: nil)
-    }
-
-    func updateCache(_ cache: inout Cache, subviews: Subviews) {
-        cache = makeCache(subviews: subviews)
     }
 
     private func measure(width proposed: CGFloat?, subviews: Subviews, cache: inout Cache) -> Measurement {

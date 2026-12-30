@@ -25,9 +25,7 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 export const imageProcessingHandlers = implementOperationDomain(
   imageProcessingContract,
   {
-    // The WebSocket route performs the same parsed-message admission. Returning
-    // null is intentional: a command is leased only after a capable device is
-    // selected, never as a side effect of a validation probe.
+    // The WebSocket rings the doorbell. A capable device pulls commands here.
     pull: async (context, input) =>
       pullCompanionImageProcessing(
         context.db,

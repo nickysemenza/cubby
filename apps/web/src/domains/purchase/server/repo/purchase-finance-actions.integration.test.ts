@@ -105,9 +105,7 @@ describe("split and attach checks against the ledger", () => {
           purchaseId: parseShortcodeFor("purchase", target.shortcode),
           scope,
         })
-      ).candidates
-        .map((candidate) => candidate.name)
-        .sort();
+      ).candidates.map((candidate) => candidate.name);
 
     const vendorOrFree = await names("vendorOrUnattached");
     expect(vendorOrFree).toContain(free.name);
@@ -155,7 +153,7 @@ describe("split and attach checks against the ledger", () => {
     expect(check.confirm).toMatch(/2 expenses/);
   });
 
-  it("refuses an expense already on the purchase or no longer there", async () => {
+  it("refuses an expense already on the purchase", async () => {
     const { target, here } = await world();
     const already = await checkLinkExpensesFor(ctx.db, {
       purchaseId: parseShortcodeFor("purchase", target.shortcode),
@@ -196,9 +194,8 @@ describe("split and attach checks against the ledger", () => {
 
   describe("a split the form accepts is a split the write accepts", () => {
     const roleDecision =
-      (selectedRole: string, calls?: { count: number }): DecisionPort =>
+      (selectedRole: string): DecisionPort =>
       async (request) => {
-        if (calls) calls.count += 1;
         const roleChoices: readonly string[] =
           PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE.choices;
         const selectedIndex = roleChoices.indexOf(selectedRole);
@@ -455,8 +452,23 @@ describe("split and attach checks against the ledger", () => {
       ]);
       expect(calls).toBe(2);
       if (!check.split) throw new Error("expected a valid split");
-      await splitExpense(ctx.db, check.split, ctx.actor);
-      expect(calls).toBe(2);
+      const classifyWrite = vi.fn(async () => {
+        throw new Error("The writer must use the reviewed roles");
+      });
+      const { items } = await splitExpense(
+        ctx.db,
+        check.split,
+        ctx.actor,
+        classifyWrite,
+      );
+      expect(classifyWrite).not.toHaveBeenCalled();
+      expect(
+        Object.fromEntries(items.map(({ name, lineKind }) => [name, lineKind])),
+      ).toEqual({
+        Goods: "principal",
+        Shipping: "shipping",
+      });
+      expect(items).toHaveLength(2);
     });
 
     it("refuses splitting without a Purchase before asking for a role", async () => {
@@ -518,7 +530,6 @@ describe("split and attach checks against the ledger", () => {
       const parts = [draft("Item", "8"), draft("Shipping", "2")];
       const check = await checkSplit({ expenseId: code, parts });
       expect(check.reason).toBeNull();
-      expect(check.split).not.toBeNull();
       if (!check.split) throw new Error("expected a valid split");
       const result = await splitExpense(ctx.db, check.split, ctx.actor);
       expect(result.items).toHaveLength(2);

@@ -16,7 +16,7 @@ export interface RedundantTokenMatch {
   readonly value: string;
   /** The `restating` key it matched (e.g. `"brandName"`). */
   readonly reason: string;
-  /** The specific restating value it matched, unmodified. */
+  /** The trimmed restating value it matched. */
   readonly matched: string;
 }
 

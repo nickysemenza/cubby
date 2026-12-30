@@ -1,5 +1,4 @@
 import {
-  type MerchantVendorInference,
   financialTransactionKind,
   financialTransactionStatus,
 } from "@cubby/schemas/financial-transaction";
@@ -105,12 +104,10 @@ export const normalizeFinancialTransactionForm = (
 
 export function FinancialTransactionFormFields({
   form,
-  loadVendorInference,
   mode = "create",
 }: {
   form: UseFormReturn<FinancialTransactionFormValues>;
   mode?: EditMode;
-  loadVendorInference?: (merchant: string) => Promise<MerchantVendorInference>;
 }) {
   const queryClient = useQueryClient();
   useEntityMetadata("financialTransaction");
@@ -125,14 +122,10 @@ export function FinancialTransactionFormFields({
   const [allPurchasesVendorId, setAllPurchasesVendorId] = useState<
     string | null
   >(null);
-  const inferenceOptions = financialTransaction.vendorInference.queryOptions({
-    merchant: debouncedMerchant,
-  });
   const inferenceQuery = useQuery({
-    ...inferenceOptions,
-    queryFn: loadVendorInference
-      ? () => loadVendorInference(debouncedMerchant)
-      : inferenceOptions.queryFn,
+    ...financialTransaction.vendorInference.queryOptions({
+      merchant: debouncedMerchant,
+    }),
     enabled: debouncedMerchant.trim() !== "",
   });
   const suggested =

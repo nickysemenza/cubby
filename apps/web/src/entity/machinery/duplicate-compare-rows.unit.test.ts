@@ -1,3 +1,4 @@
+import type { FinancialReconciliationSummary } from "@cubby/schemas/financial-reconciliation";
 import { needsYouQuestionWireSchema } from "@cubby/schemas/needs-you";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -49,7 +50,7 @@ function makePurchase(
     expenseCount: number | null;
     notes: string | null;
     reconciliationLabel: string | null;
-    reconciliationStatus: "match" | "pending" | "mismatch" | "partial";
+    reconciliationStatus: FinancialReconciliationSummary["status"];
     reconciliationTxCount: number;
     reconciliationPostedTotal: number;
     categoryName: string | null;
@@ -152,7 +153,7 @@ describe("sameCompareEntity", () => {
     const heterogeneous = needsYouQuestionWireSchema.parse({
       ...baseQuestion,
       kind: "duplicate_or_conflict",
-      primaryRef: { entity: "email", id: "EML-AAA2" },
+      primaryRef: { entity: "vendor", id: "VEN-AAA2" },
       secondaryRef: { entity: "purchase", id: "PUR-AAA3" },
     });
     expect(sameCompareEntity(heterogeneous)).toBeNull();
@@ -326,15 +327,19 @@ describe("buildPurchaseCompareRows", () => {
       fields: { merchant: envelope("Synthetic Merchant") },
     } as unknown as FinancialTransactionCompareRecord;
 
-    const rows = buildPurchaseCompareRows([left, right], {
+    const sharedLinkedBase = {
       loaded: true,
-      expensesTruncated: true,
-      transactionsTruncated: true,
       expensesByPurchaseId: new Map(),
       transactionsByPurchaseId: new Map([
         ["PUR-AAA2", [sharedTx]],
         ["PUR-AAA3", [sharedTx]],
       ]),
+    };
+
+    const rows = buildPurchaseCompareRows([left, right], {
+      ...sharedLinkedBase,
+      expensesTruncated: true,
+      transactionsTruncated: true,
     });
 
     // Differing expense line count marks expenseTotal as differing.
@@ -356,14 +361,9 @@ describe("buildPurchaseCompareRows", () => {
 
     // Non-truncated shared tx with unequal allocated amounts still marks differing.
     const exactRows = buildPurchaseCompareRows([left, right], {
-      loaded: true,
+      ...sharedLinkedBase,
       expensesTruncated: false,
       transactionsTruncated: false,
-      expensesByPurchaseId: new Map(),
-      transactionsByPurchaseId: new Map([
-        ["PUR-AAA2", [sharedTx]],
-        ["PUR-AAA3", [sharedTx]],
-      ]),
     });
     expect(exactRows.find((row) => row.id === "transactions")?.differs).toBe(
       true,
@@ -580,6 +580,9 @@ describe("buildProductCompareRows and buildVendorCompareRows", () => {
       vendor("VEN-AAA1", ["Northstar", "NS Co"]),
       vendor("VEN-AAA2", ["ns co", "Northstar"]),
     ]);
+    const aliasesRow = vendorRows.find((row) => row.id === "aliases");
+    expect(aliasesRow).toBeDefined();
+    expect(aliasesRow?.differs).toBe(false);
     expect(vendorRows.every((row) => !row.differs)).toBe(true);
   });
 

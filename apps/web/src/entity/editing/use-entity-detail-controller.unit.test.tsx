@@ -2,7 +2,7 @@ import { productOut as productTopLevelOut } from "@cubby/schemas/entities/produc
 import { testShortcode } from "@cubby/schemas/testing";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import type { EntityMutationTransport } from "~/entity/entity-mutation-command";
@@ -57,20 +57,17 @@ describe("useEntityDetailController uncertain-ack recovery", () => {
     };
     const mutationPort = createEntityMutationPort(transport);
 
+    const onSuccess = vi.fn();
     const { result, unmount } = renderHook(
       () =>
         useEntityDetailController({
           entity: "product",
           entityId: id,
+          onSuccess,
           mutationPort,
         }),
       { wrapper },
     );
-
-    act(() => {
-      result.current.startEditing();
-    });
-    expect(result.current.isEditing).toBe(true);
 
     act(() => {
       result.current.submit({ data: { name: "Edited Detail Product" } });
@@ -78,7 +75,7 @@ describe("useEntityDetailController uncertain-ack recovery", () => {
     await waitFor(() => {
       expect(result.current.error).toBe(UNCERTAIN_SAVE_MESSAGE);
     });
-    expect(result.current.isEditing).toBe(true);
+    expect(onSuccess).not.toHaveBeenCalled();
 
     mode = "network";
     act(() => {
@@ -87,14 +84,14 @@ describe("useEntityDetailController uncertain-ack recovery", () => {
     await waitFor(() => {
       expect(result.current.error).toBe(UNCERTAIN_SAVE_MESSAGE);
     });
-    expect(result.current.isEditing).toBe(true);
+    expect(onSuccess).not.toHaveBeenCalled();
 
     mode = "succeed";
     act(() => {
       result.current.submit({ data: { name: "Edited Detail Product" } });
     });
     await waitFor(() => {
-      expect(result.current.isEditing).toBe(false);
+      expect(onSuccess).toHaveBeenCalledTimes(1);
     });
     expect(result.current.error).toBeUndefined();
 

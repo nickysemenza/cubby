@@ -41,7 +41,6 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     package private(set) var loadingStep = "Idle"
     package private(set) var completedLoadingSteps: [String] = []
     package private(set) var scannedCount = 0
-    package private(set) var error: String?
     package private(set) var selectionProgress: Double = 0
     package var selectedIDs: [String] = []
     package var scrollID: String?
@@ -284,7 +283,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         fetchGeneration = UUID()
         hasFetchResult = false
         hasPendingLibraryChanges = false
-        changeWorker.clear(nextGeneration: fetchGeneration)
+        changeWorker.prepare(generation: fetchGeneration)
         for (id, pair) in clients { pair.0.release(id) }
         if observing { PHPhotoLibrary.shared().unregisterChangeObserver(self); observing = false }
         clients = [:]; checked = []; deferredCloudIDs = []
@@ -347,7 +346,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             months = []; monthsRevision += 1
             count = 0; totalAssetCount = nil; checked = []; deferredCloudIDs = []; selectedIDs = []
             hasFetchResult = false; hasCompletedFullEnumeration = false
-            changeWorker.clear(nextGeneration: nextFetchGeneration)
+            changeWorker.prepare(generation: nextFetchGeneration)
             thumbnailCache.removeAll()
             if observing { PHPhotoLibrary.shared().unregisterChangeObserver(self); observing = false }
             return
@@ -358,7 +357,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         // The previous load's assets, so the producer can flag edited photos (the loop can't
         // consult `index` for that — it is reset to empty for this load's fresh build-up).
         previousEnumeration.merge(index.assetsByID.mapValues(\.item)) { _, current in current }
-        let previous = PhotoAssetsByID(assets: previousEnumeration)
+        let previous = previousEnumeration
         index = PhotoMonthIndex()
         hasCompletedFullEnumeration = false
         var clock = ContinuousClock.now
@@ -394,7 +393,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         }
         guard generation == token, !Task.isCancelled else { return }
         hasCompletedFullEnumeration = true
-        matches.invalidateMatches(for: previous.assets.keys.filter { index.asset(for: $0) == nil })
+        matches.invalidateMatches(for: previous.keys.filter { index.asset(for: $0) == nil })
         previousEnumeration = [:]
         checked.formIntersection(index.assetsByID.keys)
         deferredCloudIDs.formIntersection(index.assetsByID.keys)
@@ -961,10 +960,10 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             let image = try await PhotoLibraryIO.shared.thumbnail(for: asset, network: true) {
                 [weak self] fraction in
                 Task { @MainActor in
-                    self?.selectionProgress = (Double(offset) + fraction) / Double(max(1, ids.count))
+                    self?.selectionProgress = (Double(offset) + fraction) / Double(ids.count)
                 }
             }
-            selectionProgress = Double(offset + 1) / Double(max(1, ids.count))
+            selectionProgress = Double(offset + 1) / Double(ids.count)
             items.append(PhotoSelectionItem(asset: asset, preview: image))
         }
         return items
@@ -1087,7 +1086,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
     /// hash. The scan loop always supplies the outer layer (`.some(preloadedHashes[id])`), so a
     /// miss there — `.some(nil)`, "looked up, absent" — skips straight to computing a fresh hash
     /// instead of repeating a per-id store round trip the batch already answered. The single-cell
-    /// `thumbnail(_:matches:degraded:)` path never supplies it (bare `nil`, "not looked up"), so
+    /// `prioritizeMatchCheck` path never supplies it (bare `nil`, "not looked up"), so
     /// that per-id round trip still runs there.
     private func query(
         _ asset: PHAsset, preloaded: PhotoHashRecord?? = nil, persist: Bool = true
@@ -1213,22 +1212,18 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         let assets: [PHAsset]
     }
 
-    private struct PhotoAssetsByID: Sendable {
-        let assets: [String: PhotoGridAssetItem]
-    }
-
     /// Every asset's dates are read here, off the main actor, into its `PhotoGridAssetItem`:
     /// reading `creationDate`/`modificationDate` on the main actor faulted every asset in from
     /// PhotoKit's store. `previous` is compared against those items, never against `PHAsset`s.
     private static func assetBatches(
-        previous: PhotoAssetsByID,
+        previous: [String: PhotoGridAssetItem],
         installFetchResult: @escaping @Sendable (PHFetchResult<PHAsset>) -> Void
     ) -> AsyncStream<AssetBatch> {
         AsyncStream { continuation in
             let producer = Task.detached(priority: .userInitiated) {
                 func modifiedIDs(_ batch: [PhotoLibraryAsset]) -> [String] {
                     batch.compactMap { asset in
-                        guard let old = previous.assets[asset.item.id],
+                        guard let old = previous[asset.item.id],
                             old.modificationStamp != asset.item.modificationStamp
                         else { return nil }
                         return asset.item.id
@@ -1367,15 +1362,6 @@ nonisolated package final class PhotoLibraryChangeWorker<
         queue.async {
             guard self.expectedGeneration == generation else { return }
             self.current = (generation, boxed.value)
-        }
-    }
-
-    /// Releases the stored snapshot and queued changes on the background queue.
-    package func clear(nextGeneration: UUID) {
-        queue.async {
-            self.expectedGeneration = nextGeneration
-            self.current = nil
-            self.pendingChanges = []
         }
     }
 

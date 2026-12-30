@@ -136,20 +136,18 @@ export interface McpActionSpec<
   readonly telemetryEntity?: (input: McpInput) => string | undefined;
 }
 
+type McpActionOverrideKey =
+  | "input"
+  | "mapInput"
+  | "project"
+  | "output"
+  | "batch"
+  | "page"
+  | "telemetryEntity";
+
 /** MCP-only shaping stays beside the adapter, keyed by operation id. */
 export type McpActionOverride<Op extends OperationMember = OperationMember> =
-  Partial<
-    Pick<
-      McpActionSpec<Op, ErasedMcpType, ErasedMcpType>,
-      | "input"
-      | "mapInput"
-      | "project"
-      | "output"
-      | "batch"
-      | "page"
-      | "telemetryEntity"
-    >
-  >;
+  McpActionOverrideInput<Op, ErasedMcpType, ErasedMcpType>;
 
 // SAFETY: per-member callbacks are checked by mcpActionOverride before the
 // heterogeneous generated catalog erases their operation and projection types.
@@ -160,10 +158,7 @@ type McpActionOverrideInput<
   Op extends OperationMember,
   Projected,
   McpInput,
-> = Omit<
-  McpActionSpec<Op, Projected, McpInput>,
-  "op" | "description" | "destructive" | "openWorld" | "modelBacked"
->;
+> = Pick<McpActionSpec<Op, Projected, McpInput>, McpActionOverrideKey>;
 
 /** Use the operation only to infer the adapter override's schema types. */
 export const mcpActionOverride = <
@@ -211,12 +206,6 @@ export const kernelAction = <const K extends Kind>(
   kernel: KernelActionName,
   kind: K,
 ): KernelActionRef<K> => ({ kernel, kind });
-
-export const defineMcpTools = <
-  const Tools extends Readonly<Record<string, McpToolDeclaration>>,
->(
-  tools: Tools,
-): Tools => tools;
 
 export const isKernelActionRef = (
   op: OperationMember | KernelActionRef,

@@ -71,13 +71,14 @@ public struct PhotoFile: Sendable, Hashable {
         guard size <= Self.maximumByteCount else {
             throw Failure.tooLarge(actual: size, maximum: Self.maximumByteCount)
         }
-        guard Self.supportedMIMETypes.contains(contentType.lowercased()) else {
+        let normalizedContentType = contentType.lowercased()
+        guard Self.supportedMIMETypes.contains(normalizedContentType) else {
             throw Failure.unsupportedContentType(contentType)
         }
         guard size >= 0, width > 0, height > 0 else { throw Failure.unreadable }
         self.url = url
         self.filename = filename
-        self.contentType = contentType.lowercased()
+        self.contentType = normalizedContentType
         self.size = size
         self.width = width
         self.height = height
@@ -101,22 +102,10 @@ public struct PhotoFile: Sendable, Hashable {
         guard data.count <= maximumByteCount else {
             throw Failure.tooLarge(actual: data.count, maximum: maximumByteCount)
         }
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CubbyPhotos", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        // Keep source names as metadata: adding a prefix can exceed the filesystem component limit.
-        let destination = directory.appendingPathComponent(UUID().uuidString)
-        do {
+        return try materializeTemporary(
+            filename: filename, declaredContentType: contentType, capturedAt: capturedAt
+        ) { destination in
             try data.write(to: destination, options: .atomic)
-            return try inspect(
-                destination, filename: filename, declaredContentType: contentType, capturedAt: capturedAt,
-                ownsTemporaryFile: true)
-        } catch let failure as Failure {
-            try? FileManager.default.removeItem(at: destination)
-            throw failure
-        } catch {
-            try? FileManager.default.removeItem(at: destination)
-            throw Failure.cannotMaterialize
         }
     }
 
@@ -136,15 +125,30 @@ public struct PhotoFile: Sendable, Hashable {
         capturedAt: Date? = nil
     ) throws -> Self {
         let source = try importing(sourceURL, filename: filename)
+        return try materializeTemporary(
+            filename: source.filename, declaredContentType: source.contentType,
+            capturedAt: capturedAt ?? source.capturedAt
+        ) { destination in
+            try FileManager.default.copyItem(at: sourceURL, to: destination)
+        }
+    }
+
+    private static func materializeTemporary(
+        filename: String,
+        declaredContentType: String?,
+        capturedAt: Date?,
+        write: (URL) throws -> Void
+    ) throws -> Self {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("CubbyPhotos", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Keep source names as metadata: adding a prefix can exceed the filesystem component limit.
         let destination = directory.appendingPathComponent(UUID().uuidString)
         do {
-            try FileManager.default.copyItem(at: sourceURL, to: destination)
+            try write(destination)
             return try inspect(
-                destination, filename: source.filename, declaredContentType: source.contentType,
-                capturedAt: capturedAt ?? source.capturedAt, ownsTemporaryFile: true)
+                destination, filename: filename, declaredContentType: declaredContentType,
+                capturedAt: capturedAt, ownsTemporaryFile: true)
         } catch let failure as Failure {
             try? FileManager.default.removeItem(at: destination)
             throw failure
@@ -190,18 +194,7 @@ public struct PhotoFile: Sendable, Hashable {
     /// Deliberate full-resolution edit support. Picker previews and hashing use `thumbnail` so
     /// normal library browsing never expands a large photograph into a full bitmap.
     public func decodeFullResolution() throws -> CGImage {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
-            throw Failure.cannotDecode
-        }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(width, height),
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        else { throw Failure.cannotDecode }
-        return image
+        try thumbnail(maxPixelSize: max(width, height))
     }
 
     private static let supportedMIMETypes: Set<String> = [
@@ -228,9 +221,9 @@ public struct PhotoFile: Sendable, Hashable {
 
         let detected = UTType(typeIdentifier)?.preferredMIMEType?.lowercased()
         let contentType = detected ?? declaredContentType?.lowercased()
-        guard let contentType, supportedMIMETypes.contains(contentType),
-            detected == nil || supportedMIMETypes.contains(detected!)
-        else { throw Failure.unsupportedContentType(declaredContentType ?? detected) }
+        guard let contentType, supportedMIMETypes.contains(contentType) else {
+            throw Failure.unsupportedContentType(declaredContentType ?? detected)
+        }
 
         let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
         let swapsDimensions = (5...8).contains(orientation)
@@ -379,7 +372,7 @@ extension PhotoFile.Failure: LocalizedError {
         case .tooLarge(let actual, let maximum):
             "This photo is \(ByteCountFormatter.string(fromByteCount: Int64(actual), countStyle: .file)). The per-file limit is \(maximum / 1024 / 1024) MiB. Choose another file; Cubby will not shrink it."
         case .unsupportedContentType(let type):
-            "This file's format (\(type ?? "unknown")) is not supported. Choose a JPEG, HEIC, HEIF, PNG, WebP, or GIF image."
+            "This file's format (\(type ?? "unknown")) is not supported. Choose a JPEG, HEIC, HEIF, PNG, WebP, GIF, or AVIF image."
         case .unreadable:
             "This photo could not be read. Choose the file again."
         case .cannotMaterialize:

@@ -32,6 +32,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityExternalId, ledgerParty, outing } from "~/server/db/schema";
 
+import { loadHouseholdMemberShortcodes } from "./calendar-members";
 import { UID_DOMAIN } from "./contracts";
 import {
   type ExpandedOccurrence,
@@ -41,9 +42,8 @@ import {
 import { readEventRecords } from "./google-calendar-sync";
 
 /**
- * Google Calendar events for the unified calendar range. Only
- * `getCalendarRange` reads these: the entity item read behind the ICS and
- * CalDAV feeds never sees them, so imported events never publish back out.
+ * Google Calendar events for the unified calendar. Feed reads use entity
+ * items and exclude imported Google events to prevent publishing them back out.
  */
 
 const DEFAULT_COLOR = "#4285f4";
@@ -171,7 +171,9 @@ export function consolidateCalendarEvents(
     // an unrelated all-day event sharing a person's name never merges with it.
     if (isBirthdaySource(sorted[root]!)) continue;
     const key = exactTimeKey(sorted[root]!.occurrence);
-    byTime.set(key, [...(byTime.get(key) ?? []), root]);
+    const bucket = byTime.get(key);
+    if (bucket) bucket.push(root);
+    else byTime.set(key, [root]);
   }
   for (const roots of byTime.values()) {
     const groups: number[] = [];
@@ -194,7 +196,9 @@ export function consolidateCalendarEvents(
   const grouped = new Map<number, EventContribution[]>();
   sorted.forEach((contribution, index) => {
     const root = sets.find(index);
-    grouped.set(root, [...(grouped.get(root) ?? []), contribution]);
+    const bucket = grouped.get(root);
+    if (bucket) bucket.push(contribution);
+    else grouped.set(root, [contribution]);
   });
   const items: CalendarEventItem[] = [];
   for (const group of grouped.values()) {
@@ -347,14 +351,6 @@ async function expandOnDemand(
     calendarTimeZone: source.timeZone,
   });
 }
-
-const loadHouseholdMembers = async (db: Database) =>
-  (
-    await getDb(db)
-      .select({ shortcode: ledgerParty.shortcode })
-      .from(ledgerParty)
-      .where(and(notDeleted(ledgerParty), eq(ledgerParty.kind, "member")))
-  ).map((row) => row.shortcode);
 
 const loadLinkedOutingOccurrenceIds = async (
   db: Database,
@@ -566,7 +562,7 @@ async function loadCalendarEventSnapshot(
   });
   const items = consolidateCalendarEvents(filtered);
   if (!input.members?.length && !input.membersExclude?.length) return items;
-  const household = await loadHouseholdMembers(db);
+  const household = await loadHouseholdMemberShortcodes(db);
   return items.filter((item) =>
     eventMatchesMembers(item, household, input.members, input.membersExclude),
   );

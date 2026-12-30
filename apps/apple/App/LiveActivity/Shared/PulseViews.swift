@@ -104,7 +104,7 @@ struct HouseholdPulseContent: View {
     @ViewBuilder
     private func arriving(_ count: Int) -> some View {
         if count > 0 {
-            Label(count == 1 ? "1 arriving" : "\(count) arriving", systemImage: CubbyIcon.shipment.systemName)
+            Label("\(count) arriving", systemImage: CubbyIcon.shipment.systemName)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .labelStyle(.titleAndIcon)

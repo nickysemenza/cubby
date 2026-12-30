@@ -23,7 +23,6 @@ import {
   createAppError,
 } from "./app-error";
 
-const unparsedDatabaseErrorSchema = z.unknown();
 const databaseErrorNodeSchema = z
   .object({
     code: z.string().optional(),
@@ -37,30 +36,49 @@ const databaseErrorNodeSchema = z
       .optional(),
   })
   .passthrough();
-const postgresErrorSchema = databaseErrorNodeSchema.extend({
-  code: z.string().regex(/^[0-9A-Z]{5}$/),
-});
+const databaseErrorCauseSchema = z.object({ cause: z.unknown().optional() });
+export type UnparsedDatabaseError = unknown;
+type DatabaseErrorNode = z.output<typeof databaseErrorNodeSchema>;
+type PgError = DatabaseErrorNode & { code: string };
+const SQLSTATE = /^[0-9A-Z]{5}$/u;
 
-export type UnparsedDatabaseError = z.input<typeof unparsedDatabaseErrorSchema>;
-type PgError = z.output<typeof postgresErrorSchema>;
-
-/** Walk an error's `cause` chain for a Postgres error (5-digit SQLSTATE code). */
-export function findPgError(
+function findDatabaseCause<T>(
   error: UnparsedDatabaseError,
-  depth = 0,
-): PgError | null {
-  if (depth >= 8) return null;
+  match: (node: DatabaseErrorNode) => T | null,
+  skipMalformedWrappers = false,
+): T | null {
+  let current = error;
   try {
-    const parsedPostgresError = postgresErrorSchema.safeParse(error);
-    if (parsedPostgresError.success) return parsedPostgresError.data;
-
-    const parsedNode = databaseErrorNodeSchema.safeParse(error);
-    if (!parsedNode.success || parsedNode.data.cause === undefined) return null;
-    return findPgError(parsedNode.data.cause, depth + 1);
+    for (let depth = 0; depth < 8 && current !== undefined; depth += 1) {
+      const node = databaseErrorNodeSchema.safeParse(current);
+      if (node.success) {
+        const result = match(node.data);
+        if (result !== null) return result;
+        current = node.data.cause;
+      } else {
+        if (!skipMalformedWrappers) return null;
+        const wrapper = databaseErrorCauseSchema.safeParse(current);
+        if (!wrapper.success) return null;
+        current = wrapper.data.cause;
+      }
+    }
   } catch {
     // Driver error properties can be accessors; diagnostics must not throw.
     return null;
   }
+  return null;
+}
+
+/** Walk an error's `cause` chain for a Postgres error (5-character SQLSTATE). */
+export function findPgError(error: UnparsedDatabaseError): PgError | null {
+  return findDatabaseCause(
+    error,
+    (node) =>
+      node.code !== undefined && SQLSTATE.test(node.code)
+        ? { ...node, code: node.code }
+        : null,
+    true,
+  );
 }
 
 const DROPPED_SOCKET_CODES = new Set(["ECONNRESET", "EPIPE", "ETIMEDOUT"]);
@@ -69,32 +87,29 @@ const DROPPED_SOCKET_CODES = new Set(["ECONNRESET", "EPIPE", "ETIMEDOUT"]);
 const DROPPED_CONNECTION_MESSAGE =
   /Connection terminated unexpectedly|Connection terminated due to connection timeout|Connection to the origin database was lost|timeout exceeded when trying to connect|^Client has encountered a connection error and is not queryable$/iu;
 
-/** Walk an error's `cause` chain for a code-less driver or socket drop. */
 function isDroppedConnection(
   error: UnparsedDatabaseError,
   allowBareSocketErrors: boolean,
-  depth = 0,
 ): boolean {
-  if (depth >= 8) return false;
-  try {
-    const node = databaseErrorNodeSchema.safeParse(error);
-    if (!node.success) return false;
-    const { code, message, cause } = node.data;
-    if (
+  return (
+    findDatabaseCause(error, ({ code, message }) =>
       (allowBareSocketErrors &&
         code !== undefined &&
         DROPPED_SOCKET_CODES.has(code)) ||
       DROPPED_CONNECTION_MESSAGE.test(message ?? "")
-    )
-      return true;
-    return (
-      cause !== undefined &&
-      isDroppedConnection(cause, allowBareSocketErrors, depth + 1)
-    );
-  } catch {
-    // Driver error properties can be accessors; diagnostics must not throw.
-    return false;
-  }
+        ? true
+        : null,
+    ) === true
+  );
+}
+
+function isTransientPgConnectionError(pg: PgError | null): boolean {
+  return (
+    pg !== null &&
+    (pg.code.startsWith("08") ||
+      pg.code === "57P01" ||
+      (pg.code === "58000" && /open slot in the pool/iu.test(pg.message ?? "")))
+  );
 }
 
 /**
@@ -107,15 +122,10 @@ export function isTransientConnectionError(
   error: UnparsedDatabaseError,
   { allowBareSocketErrors = true } = {},
 ): boolean {
-  const pg = findPgError(error);
-  if (
-    pg &&
-    (pg.code.startsWith("08") ||
-      pg.code === "57P01" ||
-      (pg.code === "58000" && /open slot in the pool/iu.test(pg.message ?? "")))
-  )
-    return true;
-  return isDroppedConnection(error, allowBareSocketErrors);
+  return (
+    isTransientPgConnectionError(findPgError(error)) ||
+    isDroppedConnection(error, allowBareSocketErrors)
+  );
 }
 
 // PostgreSQL's FATAL text for both expiries; a pooler or proxy can relay it
@@ -123,23 +133,16 @@ export function isTransientConnectionError(
 const TRANSACTION_TIMEOUT_MESSAGE =
   /terminating connection due to (?:transaction|idle-in-transaction(?: session)?) timeout/iu;
 
-function hasTransactionTimeoutMessage(
-  error: UnparsedDatabaseError,
-  depth = 0,
-): boolean {
-  if (depth >= 8) return false;
-  try {
-    const node = databaseErrorNodeSchema.safeParse(error);
-    if (!node.success) return false;
-    const { message, cause } = node.data;
-    if (TRANSACTION_TIMEOUT_MESSAGE.test(message ?? "")) return true;
-    return (
-      cause !== undefined && hasTransactionTimeoutMessage(cause, depth + 1)
-    );
-  } catch {
-    // Driver error properties can be accessors; diagnostics must not throw.
-    return false;
-  }
+function isPgTransactionTimeout(code: string | undefined): boolean {
+  return code === "25P04" || code === "25P03";
+}
+
+function hasTransactionTimeoutMessage(error: UnparsedDatabaseError): boolean {
+  return (
+    findDatabaseCause(error, ({ message }) =>
+      TRANSACTION_TIMEOUT_MESSAGE.test(message ?? "") ? true : null,
+    ) === true
+  );
 }
 
 /**
@@ -148,9 +151,9 @@ function hasTransactionTimeoutMessage(
  * another code.
  */
 export function isTransactionTimeout(error: UnparsedDatabaseError): boolean {
-  const code = findPgError(error)?.code;
   return (
-    code === "25P04" || code === "25P03" || hasTransactionTimeoutMessage(error)
+    isPgTransactionTimeout(findPgError(error)?.code) ||
+    hasTransactionTimeoutMessage(error)
   );
 }
 
@@ -159,9 +162,12 @@ export function isTransactionTimeout(error: UnparsedDatabaseError): boolean {
  * lock cycle (`40P01`). Either way the write rolled back whole and an
  * unchanged retry can succeed once the other writer finishes.
  */
-export function isLockContention(error: UnparsedDatabaseError): boolean {
-  const code = findPgError(error)?.code;
+function isPgLockContention(code: string | undefined): boolean {
   return code === "55P03" || code === "40P01";
+}
+
+export function isLockContention(error: UnparsedDatabaseError): boolean {
+  return isPgLockContention(findPgError(error)?.code);
 }
 
 type WriteTiming = { lane: string; waitedMs?: number };
@@ -190,18 +196,18 @@ export function databaseWriteFailure(error: UnparsedDatabaseError) {
   const timing = timingError ? writeTimings.get(timingError) : undefined;
   const pg = findPgError(error);
   const sqlstate = pg?.code;
-  const gateError = findErrorCause(error, isGateRefusal);
-  const failureClass =
-    sqlstate === "55P03" ||
-    sqlstate === "40P01" ||
-    sqlstate === "25P04" ||
-    sqlstate === "25P03" ||
-    (sqlstate === "57014" && pg?.message?.includes("statement timeout"))
-      ? sqlstate
-      : (gateError?.name ??
-        (isTransientConnectionError(error)
-          ? (sqlstate ?? "connection")
-          : undefined));
+  let failureClass: string | undefined;
+  if (isPgTransactionTimeout(sqlstate) || isPgStatementTimeout(pg))
+    failureClass = sqlstate;
+  else if (hasTransactionTimeoutMessage(error))
+    failureClass = "transaction_timeout";
+  else if (isPgLockContention(sqlstate)) failureClass = sqlstate;
+  else
+    failureClass =
+      findErrorCause(error, isGateRefusal)?.name ??
+      (isTransientPgConnectionError(pg) || isDroppedConnection(error, true)
+        ? (sqlstate ?? "connection")
+        : undefined);
   if (!failureClass) return null;
   return {
     failureClass,
@@ -209,15 +215,6 @@ export function databaseWriteFailure(error: UnparsedDatabaseError) {
     waitedMs:
       timing?.waitedMs === undefined ? null : Math.round(timing.waitedMs),
   };
-}
-
-/** A write's own execution deadline is distinct from lock contention. */
-function isWriteBudgetTimeout(error: UnparsedDatabaseError): boolean {
-  const pg = findPgError(error);
-  return (
-    isTransactionTimeout(error) ||
-    (pg?.code === "57014" && /statement timeout/iu.test(pg.message ?? ""))
-  );
 }
 
 const writeOutcome = new AsyncLocalStorage<{
@@ -268,11 +265,14 @@ export function observeDatabaseWriteStatement(statement: string | undefined) {
   if (!readOrControl) outcome.writePossible = true;
 }
 
-export function canRetryGateRefusal(error: UnparsedDatabaseError): boolean {
+function observedNoWrite(): boolean {
   const outcome = writeOutcome.getStore();
+  return !!outcome?.observed && !outcome.writePossible;
+}
+
+export function canRetryGateRefusal(error: UnparsedDatabaseError): boolean {
   return (
-    !!outcome?.observed &&
-    !outcome.writePossible &&
+    observedNoWrite() &&
     (isHouseholdGateRefusal(error) || isLockContention(error))
   );
 }
@@ -306,23 +306,29 @@ export function translateDatabaseWriteFailure(
   error: UnparsedDatabaseError,
 ): AppError | null {
   if (appErrorFromUnknown(error)) return null;
-  if (isWriteBudgetTimeout(error))
+  const pg = findPgError(error);
+  if (
+    isPgTransactionTimeout(pg?.code) ||
+    hasTransactionTimeoutMessage(error) ||
+    isPgStatementTimeout(pg)
+  )
     return createAppError(
       "DATABASE_WRITE_BUDGET_EXCEEDED",
       "This write exceeded its execution budget.",
       error,
     );
-  const gateRefusal = isHouseholdGateRefusal(error);
-  if (canRetryGateRefusal(error))
+  const gateOrLock =
+    isHouseholdGateRefusal(error) || isPgLockContention(pg?.code);
+  if (gateOrLock && observedNoWrite())
     return createAppError(
       "DATABASE_WRITE_BUSY",
       "Cubby is applying other changes. Retry the unchanged operation with the same operation ID.",
       error,
     );
   if (
-    gateRefusal ||
-    isLockContention(error) ||
-    isTransientConnectionError(error)
+    gateOrLock ||
+    isTransientPgConnectionError(pg) ||
+    isDroppedConnection(error, true)
   )
     return createAppError(
       "DATABASE_WRITE_OUTCOME_UNCERTAIN",
@@ -383,14 +389,14 @@ export function databaseFailureClass(
   if (pg?.code === "55P03") return "lock_timeout";
   if (pg?.code === "40P01") return "deadlock";
   if (pg?.code === "57014")
-    return /statement timeout/iu.test(pg.message ?? "")
-      ? "statement_timeout"
-      : "query_canceled";
-  if (isTransactionTimeout(error)) return "transaction_timeout";
+    return isPgStatementTimeout(pg) ? "statement_timeout" : "query_canceled";
+  if (isPgTransactionTimeout(pg?.code) || hasTransactionTimeoutMessage(error))
+    return "transaction_timeout";
   if (pg?.code === "58000" && /open slot in the pool/iu.test(pg.message ?? ""))
     return "pool_exhausted";
   if (pg?.code === "53200") return "pg_oom";
-  if (isTransientConnectionError(error)) return "connection_lost";
+  if (isTransientPgConnectionError(pg) || isDroppedConnection(error, true))
+    return "connection_lost";
   return pg ? `pg_${pg.code}` : null;
 }
 
@@ -411,9 +417,15 @@ export function isIntegrityViolation(error: UnparsedDatabaseError): boolean {
  */
 export const PURCHASE_ORDER_IDENTITY_CONSTRAINT =
   "Purchase_vendor_order_identity";
-/** True when Postgres cancelled the statement (`statement_timeout`). */
+function isPgStatementTimeout(error: PgError | null): boolean {
+  return (
+    error?.code === "57014" && /statement timeout/iu.test(error.message ?? "")
+  );
+}
+
+/** True when Postgres cancelled the statement after `statement_timeout`. */
 export function isStatementTimeout(error: UnparsedDatabaseError): boolean {
-  return findPgError(error)?.code === "57014";
+  return isPgStatementTimeout(findPgError(error));
 }
 
 /**
@@ -459,7 +471,7 @@ export function translateDatabaseError(
 ): AppError | null {
   const pg = findPgError(error);
   if (!pg) return null;
-  if (pg.code === "57014" && /statement timeout/iu.test(pg.message ?? "")) {
+  if (isPgStatementTimeout(pg)) {
     if (appErrorFromUnknown(error)) return null;
     return createAppError(
       "DATABASE_STATEMENT_TIMEOUT",
@@ -490,9 +502,8 @@ export function translateDatabaseError(
   switch (pg.code) {
     case "23505": {
       // unique_violation
-      // Backstop for the repository pre-checks: an identifier already held by
-      // another live record. The key detail names the kind, which picks the
-      // structured refusal (a settlement reference keeps its own reason).
+      // Backstop for an identifier held by another live record. When available,
+      // include the kind from the constraint detail in the message.
       if (pg.constraint === "EntityExternalId_source_kind_externalId_key") {
         const key = /\)=\(([^,]+), ([^,]+), (.+)\) already exists/u.exec(
           pg.detail ?? "",

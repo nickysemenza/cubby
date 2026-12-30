@@ -162,12 +162,12 @@ export function FilterPills({
                 if (!event.repeat) solo(option.value);
               }
             }}
-            title={`${shown ? "Hide" : "Show"} ${option.label} · ⌥-click, Alt+Enter or hold to show only ${option.label}`}
+            title={`${shown ? "Hide" : "Show"} ${option.label} · ⌥-click, Alt+Enter${mouseHold ? " or hold" : " (hold on touch)"} to show only ${option.label}`}
             onPointerDown={(event) => {
               if (event.button !== 0 || !event.isPrimary) return;
-              if (event.pointerType === "mouse" && !mouseHold) return;
               longPress.current.fired = false;
               cancelLongPress();
+              if (event.pointerType === "mouse" && !mouseHold) return;
               longPress.current.timer = setTimeout(() => {
                 longPress.current.fired = true;
                 solo(option.value);
@@ -175,7 +175,10 @@ export function FilterPills({
             }}
             onPointerUp={cancelLongPress}
             onPointerLeave={cancelLongPress}
-            onPointerCancel={cancelLongPress}
+            onPointerCancel={() => {
+              cancelLongPress();
+              longPress.current.fired = false;
+            }}
             onContextMenu={(event) => {
               if (longPress.current.fired) event.preventDefault();
             }}

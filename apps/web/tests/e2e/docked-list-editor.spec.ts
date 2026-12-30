@@ -17,7 +17,7 @@ test("a list record edits in a dock beside the live list and guards its draft", 
     second: await create("vendor", { name: secondName }),
   }));
   const expectStoredName = async (id: string, name: string) => {
-    const response = await entityApi(page.request).get("vendor", id, {});
+    const response = await entityApi(page.request).get("vendor", id);
     expect(response.ok(), await response.text()).toBe(true);
     expect(await response.json()).toMatchObject({ id, name });
   };

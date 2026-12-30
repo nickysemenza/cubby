@@ -15,7 +15,7 @@ import {
   mcpTestPrincipal,
   registerTestTool,
 } from "../testing/mcp-test-utils";
-import { MCP_BATCH_MAX_BYTES, runMcpBatch } from "./batch";
+import { batchOutputSchema, runMcpBatch } from "./batch";
 import { createMcpServer } from "./server";
 import { installToolCallTelemetryHandler } from "./tools/tool-call-telemetry";
 
@@ -262,7 +262,7 @@ describe("MCP batch actions", () => {
     );
   });
 
-  it("attributes a batch with parsed dates before invoking its members", async () => {
+  it("passes parsed dates to batch members", async () => {
     const server = new McpServer({ name: "batch-test", version: "1.0.0" });
     const input = z.object({
       entityId: z.string(),
@@ -493,10 +493,14 @@ describe("MCP batch actions", () => {
     );
   });
 
-  it("caps read batch output size and marks trailing items not_started", async () => {
+  it("distinguishes omitted batch reads from work that never starts", async () => {
     const bigPayload = z.object({ id: z.string(), body: z.string() });
-    const items = Array.from({ length: 6 }, (_, index) => ({
+    const items = Array.from({ length: 8 }, (_, index) => ({
       id: `item-${index}`,
+    }));
+    const run = vi.fn(async (item: { id: string }) => ({
+      id: item.id,
+      body: "x".repeat(350),
     }));
     const output = await runMcpBatch(
       {
@@ -508,27 +512,33 @@ describe("MCP batch actions", () => {
         mutation: false,
         maxOutputBytes: 1_200,
         runMany: async (batch) =>
-          batch.map((item) => ({
-            ok: true as const,
-            produced: { id: item.id, body: "x".repeat(350) },
-          })),
-        run: async (item) => ({ id: item.id, body: "x".repeat(350) }),
+          batch.map((item, index) =>
+            index < 6
+              ? {
+                  ok: true as const,
+                  produced: { id: item.id, body: "x".repeat(350) },
+                }
+              : undefined,
+          ),
+        run,
       },
       { items, resultDetail: "full", execution: undefined },
       mcpTestPrincipal({}),
     );
 
-    expect(MCP_BATCH_MAX_BYTES).toBe(100_000);
     expect(
       Buffer.byteLength(JSON.stringify(output), "utf8"),
     ).toBeLessThanOrEqual(1_200);
     expect(output.summary.succeeded).toBeGreaterThanOrEqual(1);
     expect(output.summary.succeeded).toBeLessThan(items.length);
-    expect(output.summary.notStarted).toBe(
-      items.length - output.summary.succeeded,
-    );
+    expect(output.summary.omitted).toBe(6 - output.summary.succeeded);
+    expect(output.summary.notStarted).toBe(2);
     expect(output.results[0]?.status).toBe("succeeded");
-    expect(output.results.at(-1)?.status).toBe("not_started");
+    expect(output.results[5]).toEqual({ index: 5, status: "omitted" });
+    expect(output.results[6]).toEqual({ index: 6, status: "not_started" });
+    expect(output.results[7]).toEqual({ index: 7, status: "not_started" });
+    expect(run).not.toHaveBeenCalled();
+    expect(batchOutputSchema(bigPayload).parse(output)).toEqual(output);
   });
 
   it("skips runMany for delegated and Member Pi principals on read batches", async () => {
@@ -643,5 +653,66 @@ describe("MCP batch actions", () => {
     } finally {
       now.mockRestore();
     }
+  });
+
+  it("counts failure and summaryOutput bytes against maxOutputBytes", async () => {
+    const started: number[] = [];
+    const failedOutput = await runMcpBatch(
+      {
+        name: "entity_read.get",
+        key: "items",
+        itemInput: z.object({ id: z.string() }),
+        itemOutput: itemOutputSchema,
+        reference: (item) => item.id,
+        mutation: false,
+        maxOutputBytes: 40,
+        run: async (_item, _principal, _detail, index) => {
+          started.push(index);
+          throw new Error("synthetic failure");
+        },
+      },
+      {
+        items: [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }],
+        resultDetail: "full",
+        execution: undefined,
+      },
+      mcpTestPrincipal({}),
+    );
+    expect(started.length).toBeLessThan(4);
+    expect(failedOutput.results[0]?.status).toBe("failed");
+    expect(failedOutput.results[3]).toEqual({
+      index: 3,
+      status: "not_started",
+    });
+
+    started.length = 0;
+    const summaryOutput = await runMcpBatch(
+      {
+        name: "entity_read.get",
+        key: "items",
+        itemInput: z.object({ id: z.string() }),
+        itemOutput: itemOutputSchema,
+        summaryOutput: z.object({ reference: z.string() }),
+        reference: (item) => item.id,
+        mutation: false,
+        maxOutputBytes: 150,
+        run: async (_item, _principal, _detail, index) => {
+          started.push(index);
+          return { reference: "r".repeat(250) };
+        },
+      },
+      {
+        items: [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }],
+        resultDetail: "summary",
+        execution: undefined,
+      },
+      mcpTestPrincipal({}),
+    );
+    expect(started.length).toBeLessThan(4);
+    expect(summaryOutput.results[0]?.status).toBe("succeeded");
+    expect(summaryOutput.results[3]).toEqual({
+      index: 3,
+      status: "not_started",
+    });
   });
 });

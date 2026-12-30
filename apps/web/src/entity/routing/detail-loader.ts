@@ -150,11 +150,9 @@ function startDetailSidecars(
 /**
  * Prefetch a `$shortcode` route's record, and 404 on an unknown code.
  *
- * ⚠️ `loader` is deliberately NOT in the router plugin's split groupings — it
- * has to run before the route's chunk loads, which is the whole point of a
- * prefetching loader. So everything reachable from here is eager, and this
- * module stays React-free on purpose. Page bodies belong in `./list-page` and `./detail-page`,
- * which no unsplittable route property may reference.
+ * This module stays React-free on purpose so loader code stays decoupled from
+ * page bodies (`./list-page` and `./detail-page`) even though `vite.config.ts`
+ * groups a route's loader and UI into one lazy chunk.
  */
 export async function ensureDetailRecord<
   TQueryFnData,

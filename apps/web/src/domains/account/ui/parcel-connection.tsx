@@ -298,15 +298,16 @@ export function ParcelConnection() {
 
       {data.capReachedAt ? (
         <StatusText tone="destructive" as="p">
-          Parcel's 200-delivery store is full, so Cubby stopped adding packages.
-          Clear completed deliveries in{" "}
+          Parcel's {PARCEL_STORED_DELIVERY_CAP}-delivery store is full, so Cubby
+          stopped adding packages. Clear completed deliveries in{" "}
           <ParcelWebLink>Parcel (web.parcelapp.net)</ParcelWebLink>, then clear
           the rate limit here.
         </StatusText>
       ) : data.capWarning ? (
         <StatusText tone="warning" as="p">
           Parcel holds {formatCount(data.recentDeliveryCount ?? 0)} recent
-          deliveries, near its 200 cap. Clear completed deliveries in{" "}
+          deliveries, near its {PARCEL_STORED_DELIVERY_CAP} cap. Clear completed
+          deliveries in{" "}
           <ParcelWebLink>Parcel (web.parcelapp.net)</ParcelWebLink>.
         </StatusText>
       ) : null}

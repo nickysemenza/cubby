@@ -42,6 +42,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { FoodAmountEditor, formatFoodAmount } from "../food-amount-editor";
+import { amountRange } from "../meal-measurement";
 import {
   MealNutritionEstimates,
   ServingYieldWarnings,
@@ -1095,7 +1096,10 @@ function YieldFields({
           Recipe declares{" "}
           {[
             source.recipeServings
-              ? countLabel(source.recipeServings, "serving")
+              ? source.recipeServingsUpper != null &&
+                source.recipeServingsUpper !== source.recipeServings
+                ? `${amountRange(source.recipeServings, source.recipeServingsUpper, 2).text} servings`
+                : countLabel(source.recipeServings, "serving")
               : null,
             source.recipeYield ? formatFoodAmount(source.recipeYield) : null,
           ]

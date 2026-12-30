@@ -36,12 +36,6 @@ export interface HybridIngredientParseOptions {
   ai?: AiRunContext | null;
   /** Maximum ambiguous lines per Pass B LLM call (default 30, capped at 40). */
   chunkSize?: number;
-  /** Test seam for Pass A WASM parsing. */
-  parseLines?: (lines: string[]) => readonly ReadonlyDeep<WIngredient>[];
-  /** Test seam for canonicalizing repaired item names. */
-  canonicalizeName?: (input: string) => string;
-  /** Test seam for cleaning a line's extraction artifacts before parsing. */
-  normalizeLine?: (input: string) => string;
   /** Test seam for Pass B structured repair. */
   runBatchRepair?: (
     request: AiChatRequest,
@@ -78,93 +72,6 @@ export function needsHybridRepair(parsed: ReadonlyDeep<WIngredient>): boolean {
   return false;
 }
 
-const cloneAmount = (amount: ReadonlyDeep<WAmount>): WAmount => ({
-  unit: amount.unit,
-  value: amount.value,
-  ...(amount.upper_value !== undefined
-    ? { upper_value: amount.upper_value }
-    : {}),
-});
-
-const cloneAmountExpr = (expr: ReadonlyDeep<AmountExpr>): AmountExpr => ({
-  terms: expr.terms.map((term) => ({
-    measure: cloneAmount(term.measure),
-    ...(term.per_unit ? { per_unit: cloneAmount(term.per_unit) } : {}),
-  })),
-});
-
-const cloneQuantity = (quantity: ReadonlyDeep<Quantity>): Quantity =>
-  quantity.kind === "none"
-    ? { kind: "none" }
-    : {
-        kind: "measured",
-        value: {
-          equivalents: quantity.value.equivalents.map(cloneAmountExpr),
-          ...(quantity.value.divided ? { divided: true } : {}),
-          ...(quantity.value.plus_extra
-            ? {
-                plus_extra: {
-                  text: quantity.value.plus_extra.text,
-                  ...(quantity.value.plus_extra.amount
-                    ? {
-                        amount: cloneAmountExpr(
-                          quantity.value.plus_extra.amount,
-                        ),
-                      }
-                    : {}),
-                  ...(quantity.value.plus_extra.purpose !== undefined
-                    ? { purpose: quantity.value.plus_extra.purpose }
-                    : {}),
-                },
-              }
-            : {}),
-        },
-      };
-
-const cloneWIngredient = (parsed: ReadonlyDeep<WIngredient>): WIngredient => ({
-  parser_version: parsed.parser_version,
-  raw: parsed.raw,
-  items: parsed.items.map((item) => ({
-    name: item.name,
-    canonical_name: item.canonical_name,
-    ...(item.form !== undefined ? { form: item.form } : {}),
-    ...(item.prep ? { prep: [...item.prep] } : {}),
-    ...(item.edible_state !== undefined
-      ? { edible_state: item.edible_state }
-      : {}),
-    ...(item.brand !== undefined ? { brand: item.brand } : {}),
-  })),
-  items_relation: parsed.items_relation,
-  quantity: cloneQuantity(parsed.quantity),
-  effective_amounts: parsed.effective_amounts.map(cloneAmount),
-  ...(parsed.modifier !== undefined ? { modifier: parsed.modifier } : {}),
-  ...(parsed.optional ? { optional: true } : {}),
-  usage: parsed.usage,
-  ...(parsed.density_qualifier !== undefined
-    ? { density_qualifier: parsed.density_qualifier }
-    : {}),
-  ...(parsed.sub_recipe_hint
-    ? {
-        sub_recipe_hint: {
-          referenced_title: parsed.sub_recipe_hint.referenced_title,
-          ...(parsed.sub_recipe_hint.page !== undefined
-            ? { page: parsed.sub_recipe_hint.page }
-            : {}),
-          method: parsed.sub_recipe_hint.method,
-        },
-      }
-    : {}),
-  parse_notes: {
-    confidence: parsed.parse_notes.confidence,
-    fell_back: parsed.parse_notes.fell_back,
-    unparsed_digit: parsed.parse_notes.unparsed_digit,
-    ambiguous_unit: parsed.parse_notes.ambiguous_unit,
-    compound_sum: parsed.parse_notes.compound_sum,
-    container_size: parsed.parse_notes.container_size,
-    alternate_items: parsed.parse_notes.alternate_items,
-  },
-});
-
 const sanitizeAmount = (amount: WAmount): WAmount | null => {
   if (!Number.isFinite(amount.value) || amount.value <= 0) return null;
   const upper =
@@ -179,6 +86,15 @@ const sanitizeAmount = (amount: WAmount): WAmount | null => {
     ...(upper !== undefined ? { upper_value: upper } : {}),
   };
 };
+
+const sanitizeAmountExpr = (expr: AmountExpr): AmountExpr => ({
+  terms: expr.terms.flatMap((term) => {
+    const measure = sanitizeAmount(term.measure);
+    if (!measure) return [];
+    const perUnit = term.per_unit ? sanitizeAmount(term.per_unit) : null;
+    return [{ measure, ...(perUnit ? { per_unit: perUnit } : {}) }];
+  }),
+});
 
 const resolveTermMeasure = (term: {
   measure: WAmount;
@@ -320,12 +236,8 @@ export function computeEffectiveAmounts(
           next.unit,
           first.unit,
         );
-        if (convertedHigh === null) {
-          allCombinable = false;
-          break;
-        }
         hasRange = true;
-        summedUpper += convertedHigh;
+        summedUpper += convertedHigh!;
       } else {
         summedUpper += convertedLow;
       }
@@ -383,19 +295,18 @@ export function computeEffectiveAmounts(
 }
 
 function mergeRepairedLine(
-  passA: ReadonlyDeep<WIngredient>,
+  passA: WIngredient,
   repaired: IngredientBatchLine,
-  canonicalizeName: (input: string) => string,
-  normalizeLine: (input: string) => string,
 ): WIngredient {
   const items: IngredientItem[] = repaired.items
     .map((item) => {
       // Defense in depth: a model echoing a table row must not mint
       // `Water | BAKER’S %: 85%` as an ingredient name.
-      const name = normalizeLine(item.name);
+      const name = wasm.normalize_ingredient_line(item.name);
       if (!name) return null;
       const canonical = (
-        normalizeLine(item.canonical_name ?? "") || canonicalizeName(name)
+        wasm.normalize_ingredient_line(item.canonical_name ?? "") ||
+        wasm.canonicalize_ingredient_name(name)
       ).trim();
       const prep = item.prep?.map((p) => p.trim()).filter(Boolean);
       const entry: IngredientItem = {
@@ -413,25 +324,11 @@ function mergeRepairedLine(
     .filter((item): item is IngredientItem => item !== null);
 
   if (items.length === 0) {
-    return cloneWIngredient(passA);
+    return passA;
   }
 
-  const cleanEquivalents: AmountExpr[] = repaired.equivalents
-    .map((expr) => ({
-      terms: expr.terms
-        .map((term) => {
-          const measure = sanitizeAmount(term.measure);
-          if (!measure) return null;
-          const perUnit = term.per_unit
-            ? sanitizeAmount(term.per_unit)
-            : undefined;
-          return {
-            measure,
-            ...(perUnit ? { per_unit: perUnit } : {}),
-          };
-        })
-        .filter((term): term is NonNullable<typeof term> => term !== null),
-    }))
+  const cleanEquivalents = repaired.equivalents
+    .map(sanitizeAmountExpr)
     .filter((expr) => expr.terms.length > 0);
 
   const quantity: Quantity =
@@ -448,24 +345,9 @@ function mergeRepairedLine(
                     text: repaired.plus_extra.text,
                     ...(repaired.plus_extra.amount
                       ? {
-                          amount: {
-                            terms: repaired.plus_extra.amount.terms
-                              .map((term) => {
-                                const measure = sanitizeAmount(term.measure);
-                                if (!measure) return null;
-                                const perUnit = term.per_unit
-                                  ? sanitizeAmount(term.per_unit)
-                                  : undefined;
-                                return {
-                                  measure,
-                                  ...(perUnit ? { per_unit: perUnit } : {}),
-                                };
-                              })
-                              .filter(
-                                (term): term is NonNullable<typeof term> =>
-                                  term !== null,
-                              ),
-                          },
+                          amount: sanitizeAmountExpr(
+                            repaired.plus_extra.amount,
+                          ),
                         }
                       : {}),
                     ...(repaired.plus_extra.purpose?.trim()
@@ -537,20 +419,13 @@ export async function parseIngredientLinesHybrid(
 ): Promise<WIngredient[]> {
   if (rawLines.length === 0) return [];
 
-  const parseLines =
-    options?.parseLines ??
-    ((lines: string[]) => wasm.parse_ingredient_lines(lines));
-  const canonicalizeName =
-    options?.canonicalizeName ??
-    ((input: string) => wasm.canonicalize_ingredient_name(input));
-  const normalizeLine =
-    options?.normalizeLine ??
-    ((input: string) => wasm.normalize_ingredient_line(input));
-
   // Both passes read the cleaned text (baker's-% columns stripped, EPUB-glued
   // fractions re-split), and `result.raw` carries it.
-  const passA = parseLines(rawLines.map(normalizeLine));
-  const results = passA.map(cloneWIngredient);
+  // WASM returns immutable data. Clone plain records before exposing mutable results.
+  const passA = structuredClone(
+    wasm.parse_ingredient_lines(rawLines.map(wasm.normalize_ingredient_line)),
+  ) as WIngredient[];
+  const results = [...passA];
 
   const ai = options?.ai;
   if (!ai) return results;
@@ -596,13 +471,9 @@ export async function parseIngredientLinesHybrid(
       });
       for (const repaired of output.lines) {
         if (!allowedIndices.has(repaired.index)) continue;
-        const original = passA[repaired.index];
-        if (!original) continue;
         results[repaired.index] = mergeRepairedLine(
-          original,
+          passA[repaired.index]!,
           repaired,
-          canonicalizeName,
-          normalizeLine,
         );
       }
     } catch (error) {

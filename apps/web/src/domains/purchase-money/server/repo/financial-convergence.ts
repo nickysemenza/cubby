@@ -95,8 +95,6 @@ export function relatedObservationsWhere(
             )
         ))`
     : sql``;
-  // A held Browser Companion clip never settles a bank charge until a member
-  // releases it, however exactly its total matches.
   const notHeld = sql`NOT (${extraction} ? 'browserReviewHold')
     AND coalesce(${extraction}->>'reason', '') <> ${importExtractionReviewReason.enum.browser_review_hold}`;
   return sql`((${fundedPurchase(id)}${nearbyOrder}) AND ${notHeld})`;
@@ -149,7 +147,8 @@ export async function convergeFinancialEvidence(
   );
   // The dispatcher has proved the delegated posting against its accepted order.
   // Reconsidering other orders would publish outside the current claim.
-  if (!actor.agentId?.startsWith("pi:")) {
+  const isPiActor = actor.agentId?.startsWith("pi:");
+  if (!isPiActor) {
     const observations = await observationsRelatedTo(db, id);
     if (observations.length) {
       await settleOrderEvidence(db, observations, { actor });
@@ -161,10 +160,8 @@ export async function convergeFinancialEvidence(
       { kind: "transaction", transactionId: id },
       { actor },
     );
-  const check = actor.agentId?.startsWith("pi:")
-    ? piPublicationCheck()
-    : undefined;
-  if (actor.agentId?.startsWith("pi:") && actor.runId && !check)
+  const check = isPiActor ? piPublicationCheck() : undefined;
+  if (isPiActor && actor.runId && !check)
     throw createAppError(
       "MACHINERY_DECISION_NOT_OFFERED",
       "The Run has no settlement proof.",

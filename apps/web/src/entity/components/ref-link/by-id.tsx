@@ -45,10 +45,11 @@ const namedRecordSchema = z.looseObject({
  * A detail read of a merged-away code answers with the surviving record. The
  * link then leads to the survivor and shows the code it replaced.
  */
-const survivorOf = (requested: string, record: unknown) => {
-  const id = namedRecordSchema.safeParse(record).data?.id;
-  return id && id !== requested ? id : null;
-};
+const survivorId = (requested: string, id: string | undefined) =>
+  id && id !== requested ? id : null;
+
+const survivorOf = (requested: string, record: unknown) =>
+  survivorId(requested, namedRecordSchema.safeParse(record).data?.id);
 
 // These detail records retain their richer inline relationship presentation.
 const FETCHABLE = [
@@ -65,7 +66,6 @@ const isFetchableEntity = (entity: Entity): entity is FetchableEntity =>
 type ByIdRefLinkProps = {
   entityKind: Entity;
   entityId: string;
-  name?: string | null;
   parent?: string | null;
   qualifier?: string | null;
   fact?: RecordPillFact | null;
@@ -88,12 +88,12 @@ function renderNamedRecordChip({
   fallback,
   bare,
   className,
-}: Omit<ByIdRefLinkProps, "name"> & {
+}: ByIdRefLinkProps & {
   entityKind: DetailEntity & BrowserRoutedEntity;
   data: unknown;
 }) {
   const record = namedRecordSchema.safeParse(data);
-  const survivor = survivorOf(entityId, data);
+  const survivor = survivorId(entityId, record.data?.id);
   const fetchedImages = record.success
     ? readRecordField(
         record.data,
@@ -145,7 +145,6 @@ function renderNamedRecordChip({
 export function ByIdRefLink({
   entityKind,
   entityId,
-  name,
   parent,
   qualifier,
   fact,
@@ -172,10 +171,10 @@ export function ByIdRefLink({
       : null;
   const titleQueryOptions = useMemo(
     () =>
-      titled && !legacyReference && !name
+      titled && !legacyReference
         ? referenceTitleQueryOptions(titled, entityId)
         : { queryKey: ["invalid"] as const, queryFn: skipToken },
-    [titled, entityId, name, legacyReference],
+    [titled, entityId, legacyReference],
   );
   // SAFETY: the skipped placeholder never executes; a title query is typed.
   const titleQuery = useQuery<ReferenceTitle | null>(
@@ -187,13 +186,10 @@ export function ByIdRefLink({
   const untitled = titled !== null && titleQuery.data === null;
   const queryOptions = useMemo(
     () =>
-      isNamedEntity(entityKind) &&
-      !legacyReference &&
-      !name &&
-      (!titled || untitled)
+      isNamedEntity(entityKind) && !legacyReference && (!titled || untitled)
         ? entityPreviewQueryOptions(entityKind, entityId)
         : { queryKey: ["invalid"] as const, queryFn: skipToken },
-    [entityKind, entityId, name, legacyReference, titled, untitled],
+    [entityKind, entityId, legacyReference, titled, untitled],
   );
 
   // SAFETY: the options union is narrowed by the named entity guard, but
@@ -212,24 +208,6 @@ export function ByIdRefLink({
     );
   }
 
-  if (name && isNamedEntity(entityKind)) {
-    return (
-      <ChipRefLink
-        entity={entityKind}
-        id={entityId}
-        name={name}
-        parent={parent}
-        qualifier={qualifier}
-        fact={fact}
-        displayImage={displayImage}
-        emoji={emoji}
-        fallback={fallback}
-        bare={bare}
-        className={className}
-      />
-    );
-  }
-
   // The SSR query stream may settle before hydration. Both initial renders
   // must retain the loading label rather than disagree on the linked name.
   const active = titled && !untitled ? titleQuery : query;
@@ -244,7 +222,7 @@ export function ByIdRefLink({
       </output>
     );
   }
-  if (isNamedEntity(entityKind) && active.isError && !untitled)
+  if (isNamedEntity(entityKind) && active.isError)
     return <span className="text-destructive">{active.error.message}</span>;
 
   if (titled && !(untitled && survivorOf(entityId, query.data))) {

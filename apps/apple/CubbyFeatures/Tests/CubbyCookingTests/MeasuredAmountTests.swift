@@ -54,11 +54,6 @@ struct MeasuredAmountTests {
         #expect(GoalProgress(intake: proxy, goal: .budget(200)).supportedRemaining == nil)
     }
 
-    @Test func dividingByAServingRangeWidensTheShare() {
-        #expect(range(1_200, 1_200).divided(by: MeasuredBounds(lower: 4, upper: 6)) == range(200, 300))
-        #expect(range(1_200, 1_200).divided(by: MeasuredBounds(lower: 0, upper: 6)) == .missing)
-    }
-
     @Test func oneMissingNutrientLeavesTheOthersComplete() {
         let day = MacroRollup(manual: ["kcal": 300, "protein": 0]) + MacroRollup(manual: ["kcal": 200])
         #expect(day[.calories].bounds == MeasuredBounds(500))

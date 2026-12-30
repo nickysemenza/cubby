@@ -224,6 +224,7 @@ struct DiaryCompletenessSection: View {
         let day = days[date]
         return [
             title(date), record.label,
+            day?.hasCalorieGaps == true ? "Calories incomplete" : nil,
             day.flatMap { $0.eaten > 0 ? $0.actual.spoken(.calories) : nil },
         ].compactMap { $0 }.joined(separator: ", ")
     }

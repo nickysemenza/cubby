@@ -14,18 +14,7 @@ struct PhotoImportHero: View {
     @State private var internalFocusedID = ""
     @State private var showingFullScreen = false
 
-    /// Cap on the hero's height as (points, fraction of the container). The stacked phone
-    /// layout keeps the photo to ~22% so the assignment list owns the screen; a side column
-    /// (regular width) has the height to spare and passes a larger cap.
-    let heightCap: (points: CGFloat, fraction: CGFloat)
-
-    init(
-        items: [PhotoSelectionItem],
-        heightCap: (points: CGFloat, fraction: CGFloat) = (220, 0.22)
-    ) {
-        self.items = items
-        self.heightCap = heightCap
-    }
+    init(items: [PhotoSelectionItem]) { self.items = items }
 
     private var focusedID: String {
         internalFocusedID.isEmpty ? items.first?.id ?? "" : internalFocusedID
@@ -62,7 +51,7 @@ struct PhotoImportHero: View {
                 PhotoImportProgressiveImage(item: item, maxPixelSize: 1_800)
                     .frame(maxWidth: .infinity)
                     .containerRelativeFrame(.vertical) { length, _ in
-                        min(heightCap.points, length * heightCap.fraction)
+                        min(120, length * 0.14)
                     }
                     .background(.quaternary)
                     .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous))
@@ -112,23 +101,20 @@ private struct PhotoImportFilmstripThumb: View {
     let onFocus: () -> Void
 
     var body: some View {
-        HStack(spacing: CubbyTokens.Space.xs) {
-            Button(action: onFocus) {
-                PhotoImportProgressiveImage(item: item, maxPixelSize: 220, loadsImmediately: false)
-                    .frame(width: size, height: size)
-                    .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
-                            .stroke(isFocused ? Color.accentColor : .clear, lineWidth: 3)
-                    }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("View photo \(position)")
-            .accessibilityValue(isFocused ? "Focused" : "")
-            .accessibilityHint("Changes the preview")
-            .accessibilityIdentifier("photos.import.filmstrip.\(item.id)")
-
+        Button(action: onFocus) {
+            PhotoImportProgressiveImage(item: item, maxPixelSize: 220, loadsImmediately: false)
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                        .stroke(isFocused ? Color.accentColor : .clear, lineWidth: 3)
+                }
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("View photo \(position)")
+        .accessibilityValue(isFocused ? "Focused" : "")
+        .accessibilityHint("Changes the preview")
+        .accessibilityIdentifier("photos.import.filmstrip.\(item.id)")
     }
 
 }
@@ -355,7 +341,7 @@ private struct PhotoImportFullScreenViewer: View {
     }
 
     private var title: String {
-        "Photo \(max(1, selectedIndex + 1)) of \(items.count)"
+        "Photo \(selectedIndex + 1) of \(items.count)"
     }
 
     private func moveSelection(by offset: Int) {

@@ -254,15 +254,7 @@ describe("useInfiniteTableList", () => {
             };
           }
           // Page 1 omits totals because includeTotals is false.
-          return {
-            ...page(`row-1-v${generation}`, 1, 2),
-            meta: {
-              pageIndex: 1,
-              pageSize: 1,
-              totalCount: 2,
-              hasNextPage: false,
-            },
-          };
+          return page(`row-1-v${generation}`, 1, 2);
         },
       }),
     );

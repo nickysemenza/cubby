@@ -40,9 +40,13 @@ final class HealthActivitySource: BackgroundActivitySource {
                 return nil
             }
         }
+        let progress =
+            Self.fraction(snapshot).map { fraction in
+                max(activity?.progress ?? 0, (fraction * 1000).rounded(.down) / 1000)
+            } ?? activity?.progress
         return BackgroundActivity(
             id: BackgroundActivity.healthImportID, kind: .healthImport, title: "Importing Apple Health",
-            phase: .running, progress: (Self.fraction(snapshot) * 1000).rounded(.down) / 1000,
+            phase: .running, progress: progress,
             detail: detail, startedAt: activity?.startedAt ?? run.startedAt ?? .now,
             link: .localActivity(BackgroundActivity.healthImportID), isUserInitiated: true,
             isCancellable: false)
@@ -50,12 +54,12 @@ final class HealthActivitySource: BackgroundActivitySource {
 
     /// Share of all readings uploaded, across every run of this import. The 30-day step comes
     /// before sizes are known, so it fills the first few percent by type.
-    static func fraction(_ snapshot: HealthSyncSnapshot) -> Double {
+    static func fraction(_ snapshot: HealthSyncSnapshot) -> Double? {
         let run = snapshot.run
         if run.phase == .recent {
             return 0.05 * Double(run.typesDone) / Double(max(run.typesPlanned, 1))
         }
-        guard let left = run.samplesLeft else { return 0 }
+        guard let left = run.samplesLeft else { return nil }
         let uploaded = snapshot.types.reduce(0) { $0 + $1.totalUploadedSampleCount }
         return Double(uploaded) / Double(max(uploaded + left, 1))
     }

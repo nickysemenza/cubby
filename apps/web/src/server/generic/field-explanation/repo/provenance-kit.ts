@@ -15,6 +15,7 @@ import {
   type ProvenancePartyShare,
   type ProvenanceRoleAttribution,
 } from "@cubby/schemas/field-explanation";
+import { allocateProportionalMinor } from "@cubby/schemas/values/money";
 import { z } from "zod";
 
 import { formatCurrency } from "~/lib/number-format";
@@ -67,7 +68,7 @@ export function opaqueRef(prefix: string, seed: string): string {
 export function formatMinorDollars(
   minor: bigint | number | null | undefined,
 ): string {
-  if (minor === null || minor === undefined) return formatCurrency(0);
+  if (minor === null || minor === undefined) return "Unknown cost";
   const numeric = typeof minor === "bigint" ? Number(minor) : minor;
   return formatCurrency(numeric / 100);
 }
@@ -141,14 +142,29 @@ export function makeFactRow(input: {
   whyField?: string | null;
   candidates: ProvenanceFactCandidate[];
 }): ProvenanceFactRow {
-  const bounded = input.candidates.slice(0, MAX_CANDIDATES_PER_FACT);
-  const winner =
-    bounded.find((candidate) => candidate.status === "won") ?? null;
+  const winnerIndex = input.candidates.findIndex(
+    (candidate) => candidate.status === "won",
+  );
+  const winner = winnerIndex >= 0 ? input.candidates[winnerIndex]! : null;
+  const blockedIndex =
+    winner === null
+      ? input.candidates.findIndex(
+          (candidate) => candidate.status === "blocked",
+        )
+      : -1;
+  const decisiveIndex = winnerIndex >= 0 ? winnerIndex : blockedIndex;
+  const bounded =
+    decisiveIndex >= MAX_CANDIDATES_PER_FACT
+      ? [
+          ...input.candidates.slice(0, MAX_CANDIDATES_PER_FACT - 1),
+          input.candidates[decisiveIndex]!,
+        ]
+      : input.candidates.slice(0, MAX_CANDIDATES_PER_FACT);
   const derivedState: ProvenanceFactRow["state"] =
     input.state ??
     (winner
       ? "resolved"
-      : bounded.some((candidate) => candidate.status === "blocked")
+      : blockedIndex >= 0
         ? "blocked"
         : input.effectiveValue
           ? "resolved"
@@ -194,21 +210,32 @@ export function buildPartyShares(
       partyName: string;
       weightShare: number;
       amountMinorExact: number;
-      hasAmount: boolean;
+      amountMinor: bigint;
+      incomplete: boolean;
     }
   >();
 
+  const partyKey = (row: (typeof rows)[number]) =>
+    row.partyShortcode ?? `unresolved:${row.partyName ?? "unknown"}`;
+
   for (const groupRows of groups.values()) {
-    const groupWeight = groupRows.reduce(
-      (sum, row) => sum + Math.max(0, row.weight),
-      0,
-    );
-    if (groupWeight <= 0) continue;
-    for (const row of groupRows) {
-      const normalizedWeight = Math.max(0, row.weight) / groupWeight;
-      if (normalizedWeight <= 0) continue;
-      const key =
-        row.partyShortcode ?? `unresolved:${row.partyName ?? "unknown"}`;
+    const weighted = groupRows
+      .filter((row) => row.weight > 0)
+      .sort((a, b) => partyKey(a).localeCompare(partyKey(b)));
+    if (weighted.length === 0) continue;
+    const cost = weighted[0]?.costMinor ?? null;
+    const priced =
+      cost !== null && weighted.every((row) => row.costMinor === cost);
+    const groupWeight = weighted.reduce((sum, row) => sum + row.weight, 0);
+    const allocated = priced
+      ? allocateProportionalMinor(
+          cost,
+          weighted.map((row) => BigInt(row.weight)),
+        )
+      : [];
+    for (const [index, row] of weighted.entries()) {
+      const normalizedWeight = row.weight / groupWeight;
+      const key = partyKey(row);
       const existing = byParty.get(key) ?? {
         partyRef: row.partyShortcode
           ? { entityKind: "ledgerParty" as const, entityId: row.partyShortcode }
@@ -216,12 +243,15 @@ export function buildPartyShares(
         partyName: row.partyName?.trim() || "Unresolved party",
         weightShare: 0,
         amountMinorExact: 0,
-        hasAmount: false,
+        amountMinor: 0n,
+        incomplete: false,
       };
       existing.weightShare += normalizedWeight;
-      if (row.costMinor !== null) {
-        existing.hasAmount = true;
-        existing.amountMinorExact += Number(row.costMinor) * normalizedWeight;
+      if (priced) {
+        existing.amountMinor += allocated[index]!;
+        existing.amountMinorExact += Number(cost) * normalizedWeight;
+      } else {
+        existing.incomplete = true;
       }
       byParty.set(key, existing);
     }
@@ -230,10 +260,9 @@ export function buildPartyShares(
   const entries = [...byParty.values()];
   if (entries.length === 0) return [];
 
-  const allHaveAmounts = entries.every((entry) => entry.hasAmount);
+  const allHaveAmounts = entries.every((entry) => !entry.incomplete);
   const totalAbsAmount = entries.reduce(
-    (sum, entry) =>
-      sum + (entry.hasAmount ? Math.abs(entry.amountMinorExact) : 0),
+    (sum, entry) => sum + Math.abs(entry.amountMinorExact),
     0,
   );
   const totalWeightShare = entries.reduce(
@@ -253,7 +282,7 @@ export function buildPartyShares(
           : totalWeightShare > 0
             ? Math.round((entry.weightShare / totalWeightShare) * 1000) / 10
             : 0,
-      amountMinor: entry.hasAmount ? Math.round(entry.amountMinorExact) : null,
+      amountMinor: entry.incomplete ? null : Number(entry.amountMinor),
     }))
     .sort(
       (a, b) =>

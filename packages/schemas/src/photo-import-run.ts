@@ -14,7 +14,6 @@ import {
   apnsPushToken,
   appleAppIdentity,
   type ApnsEnvironment,
-  type AppleAppIdentity,
 } from "./device-fields";
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
@@ -72,8 +71,6 @@ export const runTargetDeviceWorkState = z.enum([
 ]);
 export type RunTargetDeviceWorkState = z.infer<typeof runTargetDeviceWorkState>;
 
-export const photoRunImageState = runTargetState;
-export type PhotoRunImageState = z.infer<typeof photoRunImageState>;
 const photoRunImageOutcome = z.enum(["attached", "skipped"]);
 export type PhotoRunImageOutcome = z.infer<typeof photoRunImageOutcome>;
 const photoFieldSuggestionReferences = z.array(
@@ -175,6 +172,10 @@ const photoBrandChoiceError = {
   message: "Choose an existing Brand or create one, not both",
   path: ["brandCreate"],
 };
+const photoProductPatch = photoGroupProductFields
+  .partial()
+  .refine(onePhotoBrandChoice, photoBrandChoiceError);
+
 const commitPhotoGroupProductCreate = photoGroupProductFields.refine(
   onePhotoBrandChoice,
   photoBrandChoiceError,
@@ -190,10 +191,7 @@ export const photoGroupReview = z.object({
   /** Regrouping combines predecessor concerns without truncating their evidence. */
   unresolvedReason: z.string().trim().min(1).nullable(),
   stockIntent: photoStockIntent,
-  productChanges: photoGroupProductFields
-    .partial()
-    .refine(onePhotoBrandChoice, photoBrandChoiceError)
-    .optional(),
+  productChanges: photoProductPatch.optional(),
   /** Exact evidence names the member declined; retained across regrouping. */
   rejectedBrandNames: z.array(z.string().trim().min(1)).optional(),
   /**
@@ -220,10 +218,7 @@ export const photoGroupReview = z.object({
    * pre-binds the group to an existing Product so a later re-verification can
    * restore `create` without losing what the photos showed.
    */
-  observedIdentity: photoGroupProductFields
-    .partial()
-    .refine(onePhotoBrandChoice, photoBrandChoiceError)
-    .optional(),
+  observedIdentity: photoProductPatch.optional(),
   /** The deterministic proof behind a pre-bound existing Product, when the server bound one. */
   provenMatch: z
     .object({
@@ -735,7 +730,6 @@ const photoRunImage = z
     cutout: imageProcessingJobState.nullable(),
     /** Settled (`ready`) by either the cloud or the Apple description. */
     describe: imageProcessingJobState.nullable(),
-    /** Only an Apple description exists so far; the cloud one is still pending. */
     /** The current description job's dispatch-to-completion interval, if recorded. */
     describeStartedAt: z.iso.datetime().nullable(),
     describeCompletedAt: z.iso.datetime().nullable(),
@@ -996,7 +990,6 @@ export const photoRunLifecycle = z.object({
   describedImageCount: z.number().int().nonnegative(),
   /** Pending photos whose description failed; they block automatic grouping. */
   failedImageIds: z.array(imageShortcode),
-  /** Pending photos grouped on an Apple description while their cloud one waits. */
   /** Photos skipped with a reason (kept, never deleted). */
   skippedImageCount: z.number().int().nonnegative(),
   proposedGroupCount: z.number().int().nonnegative(),
@@ -1128,14 +1121,12 @@ export type RunPushKind = z.infer<typeof runPushKind>;
  * `APPLE_APP_IDENTITIES`: it names the APNs topic (the build's bundle id), so
  * a token is never addressed to another build's topic.
  */
-export const photoRunPushAppIdentity = appleAppIdentity;
-export type PhotoRunPushAppIdentity = AppleAppIdentity;
 export const photoRunLiveActivityRegisterInput = z.object({
   runId: runShortcode,
   pushToken: apnsPushToken,
   apnsEnvironment,
   /** Live Activities exist only in the production app; `development` is refused. */
-  appIdentity: photoRunPushAppIdentity,
+  appIdentity: appleAppIdentity,
 });
 export const photoRunLiveActivityRegisterOutput = z.object({
   registered: z.literal(true),
@@ -1155,7 +1146,7 @@ export const photoRunNotificationRegisterInput = z.object({
   runId: runShortcode,
   deviceToken: apnsPushToken,
   apnsEnvironment,
-  appIdentity: photoRunPushAppIdentity,
+  appIdentity: appleAppIdentity,
 });
 export const photoRunNotificationRegisterOutput = z.object({
   registered: z.literal(true),

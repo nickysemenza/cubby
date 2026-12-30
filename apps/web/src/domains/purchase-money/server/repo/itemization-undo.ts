@@ -120,9 +120,12 @@ async function undoneOrders(
         or(named, alike),
       ),
     );
-  const orders = rows.map((row) => undoneOrder.parse(row.value));
+  const orders = rows.map(({ subject, value }) => ({
+    subject,
+    order: undoneOrder.parse(value),
+  }));
   const liveVendors =
-    vendorIds.length && orders.some(({ seller }) => seller)
+    vendorIds.length && orders.some(({ order }) => order.seller)
       ? await repositoryQueries(tx)
           .select({
             name: vendor.name,
@@ -138,10 +141,9 @@ async function undoneOrders(
           )
       : [];
   const matches = await Promise.all(
-    rows.map(async (row, index) => {
-      const order = orders[index]!;
+    orders.map(async ({ subject, order }) => {
       const { seller } = order;
-      const isNamed = subjects.includes(row.subject);
+      const isNamed = subjects.includes(subject);
       return (
         arePurchasersCompatible(order.ledgerPartyId, ledgerPartyId) &&
         (isNamed || (unnumbered && isAlike(order, unnumbered))) &&
@@ -163,7 +165,7 @@ async function undoneOrders(
       );
     }),
   );
-  return rows.filter((_, index) => matches[index]);
+  return orders.filter((_, index) => matches[index]).map(({ order }) => order);
 }
 
 /**
@@ -196,14 +198,10 @@ export async function matchUndoneOrder(
             linkedPurchaseId: scope.linkedPurchaseId,
           },
     )
-  ).filter(
-    ({ value }) =>
-      !scope.distinctFrom?.includes(undoneOrder.parse(value).purchaseId),
-  );
+  ).filter((order) => !scope.distinctFrom?.includes(order.purchaseId));
   if (!found.length) return null;
   const { date } = scope.booking;
-  const isReused = found.every(({ value }) => {
-    const order = undoneOrder.parse(value);
+  const isReused = found.every((order) => {
     return (
       numbered &&
       scope.linkedPurchaseId !== order.purchaseId &&
@@ -225,9 +223,7 @@ export async function reusedNumberPurchases(
   date: string | null,
 ): Promise<string[]> {
   if (!normalizeOrderKey(scope.candidate?.orderId ?? "") || !date) return [];
-  const orders = (await undoneOrders(tx, scope)).map(({ value }) =>
-    undoneOrder.parse(value),
-  );
+  const orders = await undoneOrders(tx, scope);
   return orders.every((order) => isFarFrom(order, date))
     ? [...new Set(orders.map((order) => order.purchaseId))]
     : [];
@@ -268,12 +264,11 @@ export async function releaseUndoneOrder(
   asked?: Evidence,
 ): Promise<void> {
   const found = (await undoneOrders(tx, scope, asked)).filter(
-    ({ value }) =>
-      !purchaseIds || purchaseIds.includes(undoneOrder.parse(value).purchaseId),
+    (order) => !purchaseIds || purchaseIds.includes(order.purchaseId),
   );
   if (!found.length) return;
   const receipts = requestedRows(
-    found.map(({ value }) => undoneOrder.parse(value)),
+    found,
     { receiptRef: "text", purchaseId: "text" },
     "undone_receipts",
   );

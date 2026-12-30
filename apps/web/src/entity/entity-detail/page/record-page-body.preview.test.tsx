@@ -142,6 +142,8 @@ const fullCategory = (description = "Couplings kept for repairs.") =>
         name: "Synthetic fittings",
         description,
         aliases: ["pipe parts"],
+        inventoryTagPresets: [],
+        hiddenInventoryTagPresets: [],
         parentId: PARENT,
         sortOrder: 0,
         groupOnly: false,
@@ -183,6 +185,8 @@ const sparseCategory = () =>
         name: "Synthetic netting",
         description: null,
         aliases: [],
+        inventoryTagPresets: [],
+        hiddenInventoryTagPresets: [],
         parentId: null,
         sortOrder: 0,
         groupOnly: false,
@@ -1161,6 +1165,8 @@ it("keeps fallback-only images visible and supports viewer order, keyboard and t
       name: "Fallback category",
       description: null,
       aliases: [],
+      inventoryTagPresets: [],
+      hiddenInventoryTagPresets: [],
       parentId: null,
       sortOrder: 0,
       groupOnly: false,
@@ -1871,7 +1877,12 @@ it("offers no Add anywhere to a member who may not create", async () => {
 it("adds a first record from the empty section, a revealed one, and More", async () => {
   open(sparseCategory());
   const dialogFor = async (name: RegExp) => {
-    const dialog = await screen.findByRole("dialog", { name });
+    // Opening the first editor also loads its lazy dialog and field chunks.
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name },
+      { timeout: 10_000 },
+    );
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     return dialog;

@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   type BlockedReason,
+  MAX_PROJECT_TREE_DEPTH,
   projectStatusSchema,
   type ProjectStatus,
   taskStatusSchema,
@@ -31,7 +32,7 @@ type OpenTaskNode = {
   blockers: TaskId[];
 };
 
-/** The subset of a live, non-done project's fields the chain walk needs. */
+/** The subset of a live project's fields the chain walk needs. */
 type OpenProjectNode = {
   id: ProjectId;
   shortcode: string;
@@ -42,6 +43,7 @@ type OpenProjectNode = {
 };
 
 type ChainNode = BlockedReason["chain"][number];
+type ProjectBlocker = { candidate: ProjectId; blocker: ProjectId };
 
 const doneTask = sqlEnumConstant(taskStatusSchema, taskStatusSchema.enum.done);
 const doneProject = sqlEnumConstant(
@@ -49,17 +51,13 @@ const doneProject = sqlEnumConstant(
   projectStatusSchema.enum.done,
 );
 const MAX_CHAIN_DEPTH = 10;
-/** Defensive cap on the ancestor walk — mirrors project/subtree.ts's
- * `MAX_PROJECT_TREE_DEPTH`. A well-formed tree (cycles rejected at
- * create/update time — see repo/project/crud.ts) never gets close to it. */
-const MAX_ANCESTOR_DEPTH = 100;
 
 /**
  * `startId`'s live ancestor project ids, walking `parentProjectId` up
- * (nearest first), depth-capped and cycle-guarded via a visited set. Does
- * NOT filter by done/non-done — the caller checks that against `projectsById`
- * per candidate (a done ancestor doesn't propagate its edges, but the walk
- * still continues past it).
+ * (nearest first), depth-capped at {@link MAX_PROJECT_TREE_DEPTH} and
+ * cycle-guarded via a visited set. Does NOT filter by done/non-done — the
+ * caller checks that against `projectsById` per candidate (a done ancestor
+ * doesn't propagate its edges, but the walk still continues past it).
  */
 function ancestorProjectIds(
   startId: ProjectId,
@@ -69,7 +67,7 @@ function ancestorProjectIds(
   const visited = new Set<ProjectId>([startId]);
   let currentId = parentProjectById.get(startId) ?? null;
   let hops = 0;
-  while (currentId && hops < MAX_ANCESTOR_DEPTH) {
+  while (currentId && hops < MAX_PROJECT_TREE_DEPTH) {
     if (visited.has(currentId)) break;
     visited.add(currentId);
     out.push(currentId);
@@ -95,6 +93,7 @@ function buildChain(
   seedVisitedKey: string,
   tasksById: Map<TaskId, OpenTaskNode>,
   projectsById: Map<ProjectId, OpenProjectNode>,
+  projectBlockers: (projectId: ProjectId) => Generator<ProjectBlocker, void>,
 ): ChainNode[] {
   const chain: ChainNode[] = [];
   const visited = new Set<string>([seedVisitedKey]);
@@ -119,14 +118,12 @@ function buildChain(
       const nextTask = t.blockers[0];
       if (nextTask) {
         currentId = nextTask;
-        currentType = "task";
         continue;
       }
 
-      const ownProject = t.projectId
-        ? projectsById.get(t.projectId)
+      const nextProject = t.projectId
+        ? projectBlockers(t.projectId).next().value?.blocker
         : undefined;
-      const nextProject = ownProject?.blockers[0];
       if (nextProject) {
         currentId = nextProject;
         currentType = "project";
@@ -147,7 +144,6 @@ function buildChain(
     const nextProject = p.blockers[0];
     if (!nextProject) break;
     currentId = nextProject;
-    currentType = "project";
   }
 
   return chain;
@@ -232,6 +228,16 @@ function taskBlockerResolver(
   const parentProjectById = new Map(
     projects.map((row) => [row.id, row.parentProjectId]),
   );
+  function* projectBlockers(projectId: ProjectId) {
+    for (const candidate of [
+      projectId,
+      ...ancestorProjectIds(projectId, parentProjectById),
+    ]) {
+      for (const blocker of projectsById.get(candidate)?.blockers ?? []) {
+        yield { candidate, blocker };
+      }
+    }
+  }
 
   const blockedReasonsFor = (row: OpenTaskNode) => {
     const reasons: BlockedReason[] = [];
@@ -245,30 +251,25 @@ function taskBlockerResolver(
           `task:${row.id}`,
           tasksById,
           projectsById,
+          projectBlockers,
         ),
       });
     }
     if (!row.projectId) return reasons;
-    // A task inherits blockers from every live ancestor. Done ancestors are
-    // skipped as blockers, but traversal continues through them.
-    const candidateProjectIds = [
-      row.projectId,
-      ...ancestorProjectIds(row.projectId, parentProjectById),
-    ];
-    for (const candidateProjectId of candidateProjectIds) {
-      for (const blockerProjectId of projectsById.get(candidateProjectId)
-        ?.blockers ?? []) {
-        reasons.push({
-          kind: "project",
-          chain: buildChain(
-            blockerProjectId,
-            "project",
-            `project:${candidateProjectId}`,
-            tasksById,
-            projectsById,
-          ),
-        });
-      }
+    const seenProjectReasons = new Set<string>();
+    for (const { candidate, blocker } of projectBlockers(row.projectId)) {
+      const chain = buildChain(
+        blocker,
+        "project",
+        `project:${candidate}`,
+        tasksById,
+        projectsById,
+        projectBlockers,
+      );
+      const key = chain.map(({ id }) => id).join(":");
+      if (seenProjectReasons.has(key)) continue;
+      seenProjectReasons.add(key);
+      reasons.push({ kind: "project", chain });
     }
     return reasons;
   };

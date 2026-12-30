@@ -1,5 +1,11 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import type { RunDetail } from "~/domains/run/run.contract";
@@ -160,9 +166,16 @@ describe("FinanceTriagePage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start drain" }));
     const progress = await screen.findByTestId("drain-progress");
     expect(await screen.findByText("Stopped: AI budget spent.")).toBeVisible();
-    expect(progress).toHaveTextContent("9");
-    expect(progress).toHaveTextContent("3");
-    expect(progress).toHaveTextContent("2");
+    const counts = within(progress);
+    expect(
+      counts.getByText("Accepted").nextElementSibling?.textContent?.trim(),
+    ).toBe("9");
+    expect(
+      counts.getByText("Attached").nextElementSibling?.textContent?.trim(),
+    ).toBe("3");
+    expect(
+      counts.getByText("Held for you").nextElementSibling?.textContent?.trim(),
+    ).toBe("2");
   });
 
   it("pre-filters TriageRulesSection when navigated to with domain='finance'", async () => {

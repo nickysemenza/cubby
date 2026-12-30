@@ -131,8 +131,9 @@ describe("visual identification coverage", () => {
         "Category hint: Synthetic produce · 3 candidates retrieved · 0 with an independent reference",
     });
     // Observations retained before coverage existed keep their outcome only.
-    expect(
-      describeImageIdentificationCoverage({ ...base, outcome: "no_match" }),
-    ).toEqual({ reason: null, facts: "Category hint: Synthetic produce" });
+    expect(describeImageIdentificationCoverage(base)).toEqual({
+      reason: null,
+      facts: "Category hint: Synthetic produce",
+    });
   });
 });

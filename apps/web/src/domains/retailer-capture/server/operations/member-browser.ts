@@ -168,8 +168,7 @@ async function enqueueMemberPage(
       generation,
       input.pageRef,
     );
-    if (!observation || observation.challenge.detected)
-      throw refused("Choose an accessible completed page.");
+    if (!observation) throw refused("Choose an accessible completed page.");
     if (input.kind === "follow") {
       const links = observation.links.filter(
         (link) => link.ref === input.linkRef,

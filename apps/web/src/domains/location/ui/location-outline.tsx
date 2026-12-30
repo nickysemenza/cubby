@@ -25,27 +25,18 @@ function locationAction(
   node: OutlineNode<LocationOutlineData>,
   name: ReactNode,
 ) {
-  return node.data.kind === "location" ? (
+  const isLocation = node.data.kind === "location";
+  return (
     <Link
       data-tree-action
       tabIndex={-1}
-      to="/locations/$shortcode"
+      to={isLocation ? "/locations/$shortcode" : "/inventory/$shortcode"}
       params={{ shortcode: node.id }}
       aria-label={node.name}
       title={node.name}
-      className="hover:underline"
-    >
-      <span className="truncate">{name}</span>
-    </Link>
-  ) : (
-    <Link
-      data-tree-action
-      tabIndex={-1}
-      to="/inventory/$shortcode"
-      params={{ shortcode: node.id }}
-      aria-label={node.name}
-      title={node.name}
-      className="text-muted-foreground hover:underline"
+      className={
+        isLocation ? "hover:underline" : "text-muted-foreground hover:underline"
+      }
     >
       <span className="truncate">{name}</span>
     </Link>

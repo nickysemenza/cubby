@@ -78,8 +78,9 @@ describe("AiProposalList accept all", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Accept all/ }));
 
-    await waitFor(() => expect(onAccept).toHaveBeenCalledTimes(3));
-    expect(onAccept.mock.calls.map(([id]) => id)).toEqual(["a", "b", "c"]);
+    await waitFor(() =>
+      expect(onAccept.mock.calls.map(([id]) => id)).toEqual(["a", "b", "c"]),
+    );
   });
 
   it("skips rows already rejected", async () => {

@@ -122,7 +122,8 @@ const edgeColumn = <E extends Entity>(
   edgeKey: IncomingEdgeKey<E>,
 ): AnyColumn => {
   const edges: Readonly<Record<string, IncomingEdge>> = INCOMING_EDGES[entity];
-  const edge = Object.entries(edges).find(([key]) => key === edgeKey)?.[1];
+  const key = String(edgeKey);
+  const edge = Object.hasOwn(edges, key) ? edges[key] : undefined;
   if (!edge) {
     throw new Error(`No incoming edge ${String(edgeKey)} on ${entity}`);
   }
@@ -218,9 +219,6 @@ export const finalizeMerge = async <E extends RemovableEntity>(
   if (loserIds.length === 0) return { removed: 0 };
   const ids = [...loserIds];
   await assertNoOrdinaryReferences(tx, entity, ids);
-  // Field, Email link and import finding projections follow the survivor; a
-  // duplicate open finding is retired there, never deleted.
-
   // The row removal stays here rather than moving into `cascadeRemoval`:
   // removal differs per entity (soft for products/purchases/vendors, hard for
   // ingredients) and its position relative to a caller's own writes can be
@@ -301,6 +299,8 @@ export async function mergeByPolicy<E extends RemovableEntity>(
     survivorChanges?: MergeAuditChanges;
   },
 ): Promise<{ removed: number; repointed: Record<string, number> }> {
+  // Field, Email link and import finding projections follow the survivor;
+  // duplicate open findings retire.
   const repointed = await applyMergePolicy(tx, { ...args, liveOnly: false });
   const { removed } = await finalizeMerge(tx, {
     ...args,

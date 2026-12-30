@@ -1,34 +1,27 @@
-import {
-  type QueryClient,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { compileEntityListInput } from "~/entity/entity-list";
 import { useServerTree } from "~/entity/hooks/use-server-tree";
 import { useEntityMetadata } from "~/entity/metadata";
-import { getFeatureColor } from "~/entity/presentation/category-theme";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
 
-import {
-  buildCategoryHierarchy,
-  type CategoryHierarchyNode,
-} from "./category-tree";
-
-const categoryTreeInput = (queryClient: QueryClient) =>
-  compileEntityListInput(
-    queryClient,
-    "productCategory",
-    {},
-    { defaultSort: { orderBy: "sortOrder", direction: "asc" } },
-  );
+import { buildCategoryHierarchy } from "./category-tree";
 
 /** The server-nested category tree, joined with each category's own products. */
 export function useCategoryHierarchy() {
   const queryClient = useQueryClient();
   useEntityMetadata("productCategory");
-  const input = useMemo(() => categoryTreeInput(queryClient), [queryClient]);
+  const input = useMemo(
+    () =>
+      compileEntityListInput(
+        queryClient,
+        "productCategory",
+        {},
+        { defaultSort: { orderBy: "sortOrder", direction: "asc" } },
+      ),
+    [queryClient],
+  );
   const categories = useServerTree("productCategory", input);
   const distribution = useQuery(product.categoryDistribution.queryOptions());
   const data = useMemo(() => {
@@ -50,6 +43,3 @@ export function useCategoryHierarchy() {
     },
   };
 }
-
-export const categoryNodeColor = (node: CategoryHierarchyNode): string =>
-  getFeatureColor(node.feature);

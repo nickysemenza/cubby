@@ -42,6 +42,54 @@ import {
 const ctx = withTestDb();
 
 describe("product category hierarchy", () => {
+  it("attributes an inherited spending-category block to the category that set it", async () => {
+    const base = {
+      spendingCategoryId: null,
+      aliases: [],
+      description: null,
+      sortOrder: 0,
+      feature: null,
+    };
+    const { output: parent } = await createProductCategory(
+      ctx.db,
+      {
+        ...base,
+        name: "Synthetic category with explicit block",
+        parentId: taxonomyShortcode("tools"),
+        spendingCategoryMode: "blocked",
+      },
+      ctx.actor,
+    );
+    const { output: child } = await createProductCategory(
+      ctx.db,
+      {
+        ...base,
+        name: "Synthetic inheriting category",
+        parentId: parent.id,
+        spendingCategoryMode: "inherit",
+      },
+      ctx.actor,
+    );
+    const readResolution = async (id: ProductCategoryShortcode) =>
+      (await readProductCategory(ctx.db, id))?.fieldResolutions
+        ?.effectiveSpendingCategory;
+
+    expect(await readResolution(parent.id)).toMatchObject({
+      mode: "none",
+      source: "Set on this category",
+      value: null,
+    });
+    expect(await readResolution(child.id)).toMatchObject({
+      mode: "inherit",
+      value: null,
+      sourceEntity: {
+        entityKind: "productCategory",
+        entityId: parent.id,
+        name: parent.name,
+      },
+    });
+  });
+
   it("persists stock tag decisions and resolves suggestions per descendant", async () => {
     const apparel = taxonomyShortcode("apparel");
     await updateProductCategory(
@@ -301,8 +349,9 @@ describe("product category hierarchy", () => {
       ).rejects.toThrow(
         "A category behavior binding cannot be cleared or replaced",
       );
-      expect((await read())?.feature).toBe("tools");
-      expect((await read())?.effectiveFeature).toBe("tools");
+      const afterRejected = await read();
+      expect(afterRejected?.feature).toBe("tools");
+      expect(afterRejected?.effectiveFeature).toBe("tools");
     }
     await updateProductCategory(
       ctx.db,
@@ -316,20 +365,18 @@ describe("product category hierarchy", () => {
       fallbackValue: "electronics",
       canReset: false,
     });
-    expect(
-      (await readProductCategory(ctx.db, inheriting.output.id))
-        ?.fieldResolutions?.feature,
-    ).toMatchObject({
+    const inheritedBooks = await readProductCategory(
+      ctx.db,
+      inheriting.output.id,
+    );
+    expect(inheritedBooks?.fieldResolutions?.feature).toMatchObject({
       mode: "inherit",
       storedValue: null,
       value: "books",
       canReset: false,
       sourceEntity: { entityId: parent.output.id },
     });
-    expect(
-      (await readProductCategory(ctx.db, inheriting.output.id))
-        ?.effectiveFeature,
-    ).toBe("books");
+    expect(inheritedBooks?.effectiveFeature).toBe("books");
     await updateProductCategory(
       ctx.db,
       inheriting.output.id,

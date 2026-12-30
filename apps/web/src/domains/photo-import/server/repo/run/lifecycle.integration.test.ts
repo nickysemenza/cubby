@@ -68,7 +68,6 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 import {
   admitPhotoRunBatch,
   advancePhotoRun,
-  advancePhotoRunsForImage,
   advanceWaitingPhotoRuns,
   EXCLUDED_FAILED_DESCRIPTION_REASON,
   excludeFailedPhotoRunImages,
@@ -77,6 +76,7 @@ import {
   sealPhotoRunBatch,
   setPhotoRunProcessor,
 } from "./lifecycle";
+import { advancePhotoRunsForImageWithRepair } from "./photo-run-advance";
 import { schedulePhotoRunImageProcessing } from "./photo-run-schedule";
 import { listPhotoGroupProposals, proposePhotoGroups } from "./proposals";
 import {
@@ -196,9 +196,7 @@ describe("photo run lifecycle", () => {
         agentSessionId: `photo-lifecycle-test:${id}`,
         dispatchEventId: input.generation ? crypto.randomUUID() : null,
         coordinatorStartedAt: input.generation ? new Date() : null,
-        purpose: "photo_inventory",
         coordinatorModel: coordinatorModelFor("photo_inventory"),
-        trigger: "manual",
         status: "running",
         input: runInput,
       })
@@ -365,7 +363,11 @@ describe("photo run lifecycle", () => {
         runId: run.id,
       },
     ]);
-    await advancePhotoRunsForImage(ctx.db, source.id);
+    await advancePhotoRunsForImageWithRepair(
+      ctx.db,
+      source.id,
+      schedulePhotoRunImageProcessing,
+    );
     expect((await readRun(run.id)).dispatchError).toMatch(
       /Connect the Cubby agent/,
     );
@@ -1127,6 +1129,25 @@ describe("photo run lifecycle", () => {
     });
   });
 
+  const syntheticCredentials = async (
+    keyId = "SYNTHKEY03",
+    teamId = "SYNTHTEAM3",
+  ) => {
+    const key = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign"],
+    );
+    const der = new Uint8Array(
+      await crypto.subtle.exportKey("pkcs8", key.privateKey),
+    );
+    return {
+      keyId,
+      teamId,
+      privateKey: `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----`,
+    };
+  };
+
   it("never dispatches Pi for an external Run", async () => {
     const { run } = await seedRun({ processor: "external", describe: "ready" });
     const lifecycle = await advancePhotoRun(ctx.db, run.shortcode);
@@ -1216,19 +1237,7 @@ describe("photo run lifecycle", () => {
       input,
     );
 
-    const key = await crypto.subtle.generateKey(
-      { name: "ECDSA", namedCurve: "P-256" },
-      true,
-      ["sign"],
-    );
-    const der = new Uint8Array(
-      await crypto.subtle.exportKey("pkcs8", key.privateKey),
-    );
-    const credentials = {
-      keyId: "SYNTHKEY01",
-      teamId: "SYNTHTEAM1",
-      privateKey: `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----`,
-    };
+    const credentials = await syntheticCredentials("SYNTHKEY01", "SYNTHTEAM1");
     const requests: Parameters<ApnsTransport>[0][] = [];
     let status = 400;
     const transport: ApnsTransport = async (request) => {
@@ -1446,19 +1455,7 @@ describe("photo run lifecycle", () => {
       apnsEnvironment: "development",
       appIdentity: "production",
     });
-    const key = await crypto.subtle.generateKey(
-      { name: "ECDSA", namedCurve: "P-256" },
-      true,
-      ["sign"],
-    );
-    const der = new Uint8Array(
-      await crypto.subtle.exportKey("pkcs8", key.privateKey),
-    );
-    const credentials = {
-      keyId: "SYNTHKEY02",
-      teamId: "SYNTHTEAM2",
-      privateKey: `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----`,
-    };
+    const credentials = await syntheticCredentials("SYNTHKEY02", "SYNTHTEAM2");
     // The device re-registers a fresh token while the old delivery is in flight.
     const transport: ApnsTransport = async () => {
       await getDb(ctx.db)
@@ -1489,22 +1486,6 @@ describe("photo run lifecycle", () => {
     expect(row?.endedAt).toBeNull();
     expect(row?.lastStateKey).toBeNull();
   });
-
-  const syntheticCredentials = async () => {
-    const key = await crypto.subtle.generateKey(
-      { name: "ECDSA", namedCurve: "P-256" },
-      true,
-      ["sign"],
-    );
-    const der = new Uint8Array(
-      await crypto.subtle.exportKey("pkcs8", key.privateKey),
-    );
-    return {
-      keyId: "SYNTHKEY03",
-      teamId: "SYNTHTEAM3",
-      privateKey: `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----`,
-    };
-  };
 
   /** An external, described Run started on a synthetic phone with alerts on. */
   const seedAlertRun = async () => {
@@ -1927,21 +1908,29 @@ describe("photo run lifecycle", () => {
     expect(cloudImageJobWakes()).toEqual([]);
   });
 
+  const markUploaded = async (codes: readonly string[], startDigit: number) => {
+    const updated = [];
+    for (const [index, code] of codes.entries()) {
+      const [row] = await getDb(ctx.db)
+        .update(image)
+        .set({
+          status: "UPLOADED",
+          sha256: `${index + startDigit}`.repeat(64),
+        })
+        .where(eq(image.shortcode, code))
+        .returning({ id: image.id, shortcode: image.shortcode });
+      updated.push(row!);
+    }
+    return updated;
+  };
+
   it("drops cloud_image_jobs wakes on rollback and coalesces repeated wakes per commit or scope", async () => {
     const { run, codes } = await seedRun({
       processor: "external",
       images: 2,
       describe: "none",
     });
-    for (const [index, code] of codes.entries()) {
-      await getDb(ctx.db)
-        .update(image)
-        .set({
-          status: "UPLOADED",
-          sha256: `${index + 1}`.repeat(64),
-        })
-        .where(eq(image.shortcode, code));
-    }
+    await markUploaded(codes, 1);
 
     backgroundQueue.messages.length = 0;
     await expect(
@@ -1980,15 +1969,7 @@ describe("photo run lifecycle", () => {
       images: 2,
       describe: "none",
     });
-    for (const [index, code] of repairRun.codes.entries()) {
-      await getDb(ctx.db)
-        .update(image)
-        .set({
-          status: "UPLOADED",
-          sha256: `${index + 4}`.repeat(64),
-        })
-        .where(eq(image.shortcode, code));
-    }
+    await markUploaded(repairRun.codes, 4);
     backgroundQueue.messages.length = 0;
     await advancePhotoRun(ctx.db, repairRun.run.shortcode);
     expect(cloudImageJobWakes()).toEqual([
@@ -2100,15 +2081,7 @@ describe("photo run lifecycle", () => {
       images: 2,
       describe: "none",
     });
-    for (const [index, code] of unscheduledRun.codes.entries()) {
-      await getDb(ctx.db)
-        .update(image)
-        .set({
-          status: "UPLOADED",
-          sha256: `${index + 5}`.repeat(64),
-        })
-        .where(eq(image.shortcode, code));
-    }
+    await markUploaded(unscheduledRun.codes, 5);
     backgroundQueue.messages.length = 0;
     await sealPhotoRunBatch(ctx.db, {
       runId: unscheduledRun.run.shortcode,

@@ -62,7 +62,6 @@ async function reprocessCarrierFeeds(
   };
 }
 
-/** See `recoverMailTrackingInputSchema`. */
 export async function recoverMailTracking(
   db: Database,
   actor: ActorContext,

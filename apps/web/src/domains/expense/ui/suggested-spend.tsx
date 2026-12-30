@@ -79,13 +79,12 @@ export function SuggestedCategoriesNote({
 }: {
   categories: readonly { label: string; amount: number | null | undefined }[];
 }) {
-  const suggested = categories.filter(({ amount }) => amount != null);
+  const suggested = categories.flatMap(({ label, amount }) =>
+    amount == null ? [] : [`${label} ${formatCurrency(amount)}`],
+  );
   return suggested.length ? (
     <p className="text-xs text-muted-foreground">
-      Suggested:{" "}
-      {suggested
-        .map(({ label, amount }) => `${label} ${formatCurrency(amount ?? 0)}`)
-        .join(", ")}{" "}
+      Suggested: {suggested.join(", ")}{" "}
       <Link
         to="/categories/suggested"
         className="text-link underline-offset-4 hover:underline"

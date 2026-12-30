@@ -19,7 +19,11 @@ import {
 import { createLogger } from "~/server/observability/log";
 
 import { createOidcJwksVerifier } from "./oidc-id-token";
-import { chatGptPlanOutcome, type ChatGptPlanOutcome } from "./rpc";
+import {
+  chatGptInferenceDeadline,
+  chatGptPlanOutcome,
+  type ChatGptPlanOutcome,
+} from "./rpc";
 import { chatGptRequest } from "./transport";
 
 const log = createLogger("chatgpt-plan");
@@ -70,18 +74,16 @@ const connection = z.object({
   expiresAt: z.number(),
 });
 export type ChatGptConnection = z.infer<typeof connection>;
-type Connection = ChatGptConnection;
 const activeConnection = connection.extend({
   clientId: z.string(),
   accessToken: z.string(),
   refreshToken: z.string(),
 });
-export type StoredPlanValue = Connection | ChatGptPlanOutcome | string;
+export type StoredPlanValue = ChatGptConnection | ChatGptPlanOutcome | string;
 
 export interface CredentialStore {
   get(key: string): Promise<StoredPlanValue | undefined>;
   put(key: string, value: StoredPlanValue): Promise<void>;
-  delete(key: string): Promise<boolean>;
 }
 
 /**
@@ -118,12 +120,10 @@ function outcomeAvailability(
     : { state: "available", until: null, reason: null };
 }
 
-function permission(scope: string | undefined) {
-  if (!scope?.split(" ").includes("chatgpt.tokens.use.direct")) {
-    throw new Error(
-      "ChatGPT plan permission was not granted. Reconnect and allow plan usage.",
-    );
-  }
+function planPermissionIssue(scope: string): string | null {
+  return scope.split(" ").includes("chatgpt.tokens.use.direct")
+    ? null
+    : "ChatGPT plan permission was not granted. Reconnect and allow plan usage.";
 }
 
 const planError = z.object({
@@ -171,12 +171,12 @@ export class ChatGptSession {
       fetch(input, init),
   ) {}
 
-  private async read(): Promise<Connection | null> {
+  private async read(): Promise<ChatGptConnection | null> {
     const saved = await this.store.get("connection");
     return saved ? connection.parse(saved) : null;
   }
 
-  private summary(saved: Connection | null): ChatGptStatus {
+  private summary(saved: ChatGptConnection | null): ChatGptStatus {
     return {
       connected: saved?.connected ?? false,
       email: saved?.connected ? saved.email : null,
@@ -256,7 +256,7 @@ export class ChatGptSession {
         loginHint: saved?.email ?? null,
         permissionRecovery:
           saved?.scopes !== undefined &&
-          !saved.scopes.split(" ").includes("chatgpt.tokens.use.direct"),
+          planPermissionIssue(saved.scopes) !== null,
       };
     });
   }
@@ -298,7 +298,8 @@ export class ChatGptSession {
       const result = tokens.parse(await response.json());
       if (!result.scope)
         throw new Error("OpenAI did not return granted scopes");
-      permission(result.scope);
+      const issue = planPermissionIssue(result.scope);
+      if (issue) throw new Error(issue);
       if (!result.id_token)
         throw new Error("OpenAI did not return an ID token");
       const { payload } = await verifyOpenAiIdToken(result.id_token, {
@@ -313,7 +314,7 @@ export class ChatGptSession {
         .parse(payload);
       const previous = await this.read();
       // Authorization is validated before replacing a working registration.
-      const saved: Connection = {
+      const saved: ChatGptConnection = {
         connected: true,
         scopes: result.scope,
         welcomeDismissed: previous?.welcomeDismissed ?? false,
@@ -383,12 +384,7 @@ export class ChatGptSession {
       // Older stored connections already passed the direct-scope check at sign-in.
       const scopes =
         refreshed.scope ?? saved.scopes ?? "chatgpt.tokens.use.direct";
-      let issue: string | null = null;
-      try {
-        permission(scopes);
-      } catch (error) {
-        issue = error instanceof Error ? error.message : String(error);
-      }
+      const issue = planPermissionIssue(scopes);
       const next = {
         ...saved,
         scopes,
@@ -541,7 +537,7 @@ export class ChatGptSession {
     body: GatewayQuery,
     model: string,
     signal?: AbortSignal,
-    deadlineAt = Date.now() + 5 * 60_000,
+    deadlineAt = Date.now() + chatGptInferenceDeadline(),
   ): Promise<Response> {
     signal?.throwIfAborted();
     const saved = await this.active();
@@ -585,12 +581,11 @@ export class ChatGptSession {
     // request once without breakpoints; when that succeeds, this session keeps
     // sending none. Delete this guard once production plan calls succeed with
     // breakpoints.
-    const plain = request(false);
-    if (
-      breakpoints &&
-      plain !== first &&
-      isBreakpointRefusal(response.status, failure)
-    ) {
+    const plain =
+      breakpoints && isBreakpointRefusal(response.status, failure)
+        ? request(false)
+        : first;
+    if (plain !== first) {
       log.warn("plan refused cache breakpoints; retrying without", {
         model,
         status: response.status,

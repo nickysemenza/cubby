@@ -918,13 +918,28 @@ export function WorthItView({
       <ReportChart
         title="Ticket cost vs outing rating"
         meta="Uses member-attributed net ticket shares; never multiplies cost by artist credits."
-        rows={rows.map((r, idx) => ({
-          key: worthItRowKey(r, idx),
-          label: r.outing.name,
-          value: r.ticketCostCents !== null ? r.ticketCostCents / 100 : null,
-          detail: `${r.rating !== null ? `Rating ${formatDecimal(r.rating, 1)}/10` : "Unrated"} · ${r.costPerAttendedSetCents !== null ? `${formatCurrency(r.costPerAttendedSetCents / 100)}/set` : "Incomplete attendance"}`,
-          color: tokens.palette[r.tier === "vip" ? 1 : 0],
-        }))}
+        rows={rows.map((row, index) => {
+          const rating =
+            row.rating === null
+              ? "Unrated"
+              : `Rating ${formatDecimal(row.rating, 1)}/10`;
+          let costPerSet = "Cost per set unavailable";
+          if (row.costPerAttendedSetCents !== null) {
+            costPerSet = `${formatCurrency(row.costPerAttendedSetCents / 100)}/set`;
+          } else if (row.ticketCostCents === null) {
+            costPerSet = "Missing ticket price";
+          } else if (row.attendanceIncomplete) {
+            costPerSet = "Incomplete attendance";
+          }
+          return {
+            key: worthItRowKey(row, index),
+            label: row.outing.name,
+            value:
+              row.ticketCostCents !== null ? row.ticketCostCents / 100 : null,
+            detail: `${rating} · ${costPerSet}`,
+            color: tokens.palette[row.tier === "vip" ? 1 : 0],
+          };
+        })}
         rowsLabel="Outing ticket cost and rating"
         total={null}
         legend={[

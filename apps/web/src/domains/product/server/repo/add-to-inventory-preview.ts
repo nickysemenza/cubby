@@ -36,11 +36,6 @@ const kitsAccountedByParts = (
   return complete;
 };
 
-/**
- * What an "add to inventory" flow proposes and warns about, so web and native
- * show one verdict. Proposals and warnings only: the operator confirms the
- * write, and nothing here decrements anything.
- */
 /** An amount as every client prints it (`3 each`), from the shared Rust formatter. */
 const amountLabel = (amount: Amount): string => {
   const request: Pick<WAmount, "value" | "unit" | "upper_value"> = {
@@ -51,6 +46,11 @@ const amountLabel = (amount: Amount): string => {
   return wasm.format_amount_labeled(request);
 };
 
+/**
+ * What an "add to inventory" flow proposes and warns about, so web and native
+ * show one verdict. Proposals and warnings only: the operator confirms the
+ * write, and nothing here decrements anything.
+ */
 const describeAddToInventory = (input: {
   expectedQuantity: number;
   ownOnHandUnits: number | null;

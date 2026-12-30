@@ -48,7 +48,6 @@ describe("groupSections", () => {
           { id: "b", path: ["beta"] },
         ],
         collapsed: new Set([JSON.stringify(["alpha"])]),
-        onToggle: () => {},
       },
       id,
       nested,

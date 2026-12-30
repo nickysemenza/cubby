@@ -478,6 +478,20 @@ describe("derived sweeps by ID", () => {
     }, 60_000);
   });
 
+  /** Compute, then run `during` before the page can publish. */
+  const interrupted = (during: () => Promise<void>): DerivedComputes => {
+    const compute = derivedComputes[ROLLUPS];
+    if (typeof compute !== "function") throw new Error("Expected a compute");
+    return {
+      ...derivedComputes,
+      [ROLLUPS]: async (db, ids) => {
+        const values = await compute(db, ids);
+        await during();
+        return values;
+      },
+    };
+  };
+
   describe("late pages", () => {
     afterEach(() => vi.restoreAllMocks());
     /** Move the clock past a page's limit, as a stall does. */
@@ -486,19 +500,6 @@ describe("derived sweeps by ID", () => {
       vi.spyOn(Date, "now").mockImplementation(
         () => now() + SWEEP_PAGE_MAX_MS + 1_000,
       );
-    };
-    /** Compute, then run `during` before the page can publish. */
-    const interrupted = (during: () => Promise<void>): DerivedComputes => {
-      const compute = derivedComputes[ROLLUPS];
-      if (typeof compute !== "function") throw new Error("Expected a compute");
-      return {
-        ...derivedComputes,
-        [ROLLUPS]: async (db, ids) => {
-          const values = await compute(db, ids);
-          await during();
-          return values;
-        },
-      };
     };
 
     it("stop publishing while the chain still holds its slot", () => {
@@ -831,18 +832,11 @@ describe("derived sweeps by ID", () => {
       const item = await project("page");
       await settle();
       await requestTargetSweep(ctx.db, ROLLUPS, undefined, [item.id]);
-      const compute = derivedComputes[ROLLUPS];
-      if (typeof compute !== "function") throw new Error("Expected a compute");
       const page = await sweepDerivedTargetPage(
         ctx.db,
-        {
-          ...derivedComputes,
-          [ROLLUPS]: async (db, ids) => {
-            const values = await compute(db, ids);
-            await drainDerivedWrites(ctx.db, derivedComputes);
-            return values;
-          },
-        },
+        interrupted(async () => {
+          await drainDerivedWrites(ctx.db, derivedComputes);
+        }),
         ROLLUPS,
         null,
       );

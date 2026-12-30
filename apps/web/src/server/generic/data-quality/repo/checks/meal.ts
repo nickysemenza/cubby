@@ -110,14 +110,15 @@ async function loadMealQualityRecords(
         SELECT 1 FROM "MealRecipe" dq_meal_cost
         JOIN "Recipe" dq_recipe_cost
           ON dq_recipe_cost."id" = dq_meal_cost."recipeId"
+        CROSS JOIN LATERAL (SELECT ${mealRecipeCost} AS cost OFFSET 0) priced
         WHERE dq_meal_cost."mealId" = ${mealColumn("id")}
           AND ${notDeleted("dq_meal_cost")}
           AND ${notDeleted("dq_recipe_cost")}
           AND (
-            ${mealRecipeCost} ->> 'status' = ${partialCost}
+            priced.cost ->> 'status' = ${partialCost}
             OR (
-              ${mealRecipeCost} ->> 'status' = ${unavailableCost}
-              AND COALESCE((${mealRecipeCost} #>> '{coverage,total}')::int, 0) > 0
+              priced.cost ->> 'status' = ${unavailableCost}
+              AND COALESCE((priced.cost #>> '{coverage,total}')::int, 0) > 0
             )
           )
       )`,

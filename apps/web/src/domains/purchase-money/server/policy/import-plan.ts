@@ -97,10 +97,7 @@ export function buildPurchaseImportPlan(
   extraction: ImportWriterInput["extraction"],
 ) {
   const candidate = extraction.candidate;
-  const foreignWritable =
-    !!candidate &&
-    candidate.currency !== "USD" &&
-    isWritableForeignOrder(candidate);
+  const foreignWritable = !!candidate && isWritableForeignOrder(candidate);
   // A held Browser Companion clip books nothing (no Purchase, Expense,
   // allocation or enrichment) until a member releases it.
   const writeBlockReason = isBrowserReviewHeld(extraction)
@@ -163,9 +160,7 @@ export function importLineWritePolicy(
   // the USD, then snaps it to the settled charge, and later imports keep
   // that USD rather than clearing it.
   const foreignPriced =
-    semanticPlan.writeBlockReason === null &&
-    semanticPlan.currency !== null &&
-    semanticPlan.currency !== "USD";
+    semanticPlan.writeBlockReason === null && semanticPlan.currency !== "USD";
   // An unsupported currency (or one whose lines are not exact in it) still
   // writes its items unpriced beside any USD settlement, as before.
   const unpricedForeign =

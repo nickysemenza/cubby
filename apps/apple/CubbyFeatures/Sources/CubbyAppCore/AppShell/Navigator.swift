@@ -370,7 +370,6 @@ package final class Navigator {
 
     package var restoration: Restoration {
         Restoration(
-            version: Restoration.currentVersion,
             browseKey: browseKey, paths: paths, selectedRecords: selectedRecords,
             selectedActivity: selectedActivity)
     }
@@ -617,20 +616,18 @@ package final class Navigator {
 
 /// One request to open Explore to a specific query. A fresh `token` makes reopening the same link
 /// after editing the report in the web view force a fresh load.
-package struct ExploreRequest: Hashable, Identifiable {
+package struct ExploreRequest: Hashable {
     package let token = UUID()
     package var query: [String: String]
-    package var id: UUID { token }
 
     package init(query: [String: String] = [:]) {
         self.query = query
     }
 }
 
-/// One request to show Browser Companion settings. A fresh `token` makes a repeated link a new request.
+/// One request to show Browser Companion settings. A fresh ID distinguishes repeated links.
 package struct BrowserCompanionRequest: Hashable, Identifiable {
-    package let token = UUID()
-    package var id: UUID { token }
+    package let id = UUID()
 }
 
 #if os(iOS)

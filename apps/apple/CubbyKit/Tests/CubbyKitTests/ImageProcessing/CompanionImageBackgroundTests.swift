@@ -587,7 +587,7 @@ private actor BackgroundTransportFixture: CompanionImageBackgroundTransport {
     enum Failure: Error { case network, invalidClaim }
     var commands: [ImageProcessingCommand]
     var failFirstCompletion: Bool
-    var waitDuringCompletion: Bool
+    private let waitDuringCompletion: Bool
     let validateDescriptionClaims: Bool
     let adopted: Bool
     let renewal: CompanionLeaseRenewal

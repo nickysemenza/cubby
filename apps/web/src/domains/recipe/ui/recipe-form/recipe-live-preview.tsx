@@ -1,4 +1,3 @@
-import { recipeYieldSchema } from "@cubby/schemas/recipe-shared";
 import type { FC } from "react";
 import { type Control, useWatch } from "react-hook-form";
 
@@ -16,20 +15,34 @@ import {
   IngredientQuantities,
 } from "../ingredient-quantities";
 import { RecipePartHeading } from "../recipe-part-heading";
+import { parseDraftYield } from "./recipe-form-utils";
 import type { RecipeFormValues } from "./types";
 
 /** Safe quantity formatting over possibly-partial draft amounts. */
 function formatDraftQty(
-  amounts: Array<{ value?: number | null; unit?: string | null }> | undefined,
+  amounts:
+    | Array<{
+        value?: number | null;
+        upperValue?: number | null;
+        unit?: string | null;
+      }>
+    | undefined,
 ): DisplayQuantity[] {
-  if (!amounts) return [];
-  return amounts
-    .filter((a) => a?.value != null)
-    .map((a) => ({
-      text: tryFormatAmount({ value: a.value ?? 0, unit: a.unit ?? "" }),
-      derived: false,
-      estimated: false,
-    }));
+  return (amounts ?? []).flatMap((a) =>
+    a?.value == null
+      ? []
+      : [
+          {
+            text: tryFormatAmount({
+              value: a.value,
+              upperValue: a.upperValue ?? undefined,
+              unit: a.unit ?? "",
+            }),
+            derived: false,
+            estimated: false,
+          },
+        ],
+  );
 }
 
 /**
@@ -43,10 +56,10 @@ export const RecipeLivePreview: FC<{
   const values = useWatch({ control });
 
   const sections = values.sections ?? [];
-  const parsedYield = recipeYieldSchema.safeParse(values.yield);
+  const parsedYield = parseDraftYield(values.yield);
   const kicker = buildRecipeKicker({
     yield: values.yield,
-    servings: values.servings ?? recipeYieldServingBounds(parsedYield.data),
+    servings: values.servings ?? recipeYieldServingBounds(parsedYield),
   }).join(" · ");
 
   // Steps number continuously across sections.

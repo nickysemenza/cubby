@@ -38,7 +38,7 @@ import {
   canHotkeyApproveRepair,
   highlightPackageUnitInTitle,
   parseNutritionSource,
-  partitionProductComparisons,
+  visibleProductComparisons,
 } from "./nutrition-repair-model";
 
 type BreakdownMode = "changes" | "all";
@@ -136,7 +136,6 @@ interface ProductRowModel {
   sharedGroup: SharedUsdaGroup | undefined;
   allComparisons: RepairComparisonRow[];
   visibleChanges: RepairComparisonRow[];
-  hiddenRows: RepairComparisonRow[];
 }
 
 function ProductSourceCell({ row }: { row: ProductRowModel }) {
@@ -147,7 +146,9 @@ function ProductSourceCell({ row }: { row: ProductRowModel }) {
     (part) => !isRedundantSharedUsdaNote(part, sharedGroup),
   );
   const showGenericNote =
-    Boolean(item.genericReference) && !sharedGroup?.genericReference;
+    row.selected &&
+    Boolean(item.change.fdcId && item.genericReference) &&
+    item.genericReference !== sharedGroup?.genericReference;
 
   return (
     <div className="flex min-w-0 flex-col gap-1">
@@ -292,7 +293,7 @@ function NutritionImpactCell({
       <span className="text-xs text-muted-foreground">
         {row.sharedGroup && row.sharedGroup.sharedComparisons.length > 0
           ? "Matches shared USDA link"
-          : "Weight only (nutrition unchanged)"}
+          : "No displayed nutrition changes"}
       </span>
     );
   }
@@ -332,16 +333,20 @@ export function NutritionRepair({
   const save = useMutation(product.approveNutritionRepair.mutationOptions());
 
   const data = read.data;
+  const products = data?.products;
+  const bulkSelectableIds = useMemo(
+    () =>
+      products
+        ?.filter((product) => !product.deliberateSelection)
+        .map((product) => product.id) ?? [],
+    [products],
+  );
   const chosen = useMemo(() => {
-    if (!data) return [];
-    if (selected === undefined) {
-      return data.products
-        .filter((p) => !p.deliberateSelection)
-        .map((p) => p.id);
-    }
-    const validIds = new Set(data.products.map((p) => p.id));
+    if (selected === undefined) return bulkSelectableIds;
+    if (!products) return [];
+    const validIds = new Set(products.map((product) => product.id));
     return selected.filter((id) => validIds.has(id));
-  }, [data, selected]);
+  }, [bulkSelectableIds, products, selected]);
   const chosenSet = useMemo(() => new Set(chosen), [chosen]);
   const busy =
     disabled || read.isFetching || read.isPlaceholderData || save.isPending;
@@ -402,22 +407,19 @@ export function NutritionRepair({
       const allComparisons = data.comparisons.filter(
         (c) => c.productId === item.id,
       );
-      const { visibleChanges, hiddenRows } = partitionProductComparisons(
-        allComparisons,
-        sharedGroup,
-      );
       return {
         product: item,
         selected: isSelected,
         sharedGroup,
         allComparisons,
-        visibleChanges,
-        hiddenRows,
+        visibleChanges: visibleProductComparisons(allComparisons, sharedGroup),
       };
     });
   }, [chosenSet, data, sharedByFdc]);
 
-  const totalHiddenRows = rows.reduce((sum, r) => sum + r.hiddenRows.length, 0);
+  const hasHiddenRows = rows.some(
+    (row) => row.visibleChanges.length < row.allComparisons.length,
+  );
   const anyVisibleNutritionChange = rows.some(
     (r) => r.selected && r.visibleChanges.length > 0,
   );
@@ -437,6 +439,22 @@ export function NutritionRepair({
     [chosen],
   );
 
+  const renderInclusion = useCallback(
+    (row: ProductRowModel) => (
+      <div className="pt-0.5">
+        <Checkbox
+          aria-label={`Include ${row.product.name}`}
+          checked={row.selected}
+          disabled={busy}
+          onCheckedChange={(include) =>
+            toggleProduct(row.product.id, Boolean(include))
+          }
+        />
+      </div>
+    ),
+    [busy, toggleProduct],
+  );
+
   const columns: StaticTableColumn<ProductRowModel>[] = useMemo(() => {
     const cols: StaticTableColumn<ProductRowModel>[] = [
       {
@@ -444,18 +462,7 @@ export function NutritionRepair({
         header: "",
         headClassName: "w-9 px-2.5",
         cellClassName: "w-9 px-2.5 align-top",
-        cell: (row) => (
-          <div className="pt-0.5">
-            <Checkbox
-              aria-label={`Include ${row.product.name}`}
-              checked={row.selected}
-              disabled={busy}
-              onCheckedChange={(include) =>
-                toggleProduct(row.product.id, Boolean(include))
-              }
-            />
-          </div>
-        ),
+        cell: renderInclusion,
       },
       {
         id: "product",
@@ -485,7 +492,7 @@ export function NutritionRepair({
       });
     }
     return cols;
-  }, [busy, read.isPlaceholderData, showAll, showImpactColumn, toggleProduct]);
+  }, [read.isPlaceholderData, renderInclusion, showAll, showImpactColumn]);
 
   const approveLabel = save.isPending
     ? "Saving…"
@@ -550,9 +557,6 @@ export function NutritionRepair({
 
   const { before, after } = data.coverage;
   const multiProduct = data.products.length > 1;
-  const bulkSelectableIds = data.products
-    .filter((p) => !p.deliberateSelection)
-    .map((p) => p.id);
   const allBulkSelected =
     bulkSelectableIds.length > 0 &&
     bulkSelectableIds.every((id) => chosenSet.has(id));
@@ -619,7 +623,7 @@ export function NutritionRepair({
             ) : null}
             <span className="text-muted-foreground tabular-nums">
               ({formatCount(group.selectedCount)} of{" "}
-              {formatCount(group.productIds.length)} selected)
+              {formatCount(group.productCount)} selected)
             </span>
             {group.confirmRawForm ? (
               <Badge variant="secondary" size="sm">
@@ -675,7 +679,7 @@ export function NutritionRepair({
             </div>
           ) : null}
         </div>
-        {totalHiddenRows > 0 ? (
+        {hasHiddenRows ? (
           <Picker
             mode="segmented"
             compact
@@ -723,16 +727,7 @@ export function NutritionRepair({
               !row.selected && "opacity-60",
             )}
           >
-            <div className="pt-0.5">
-              <Checkbox
-                aria-label={`Include ${row.product.name}`}
-                checked={row.selected}
-                disabled={busy}
-                onCheckedChange={(include) =>
-                  toggleProduct(row.product.id, Boolean(include))
-                }
-              />
-            </div>
+            {renderInclusion(row)}
             <div className="flex min-w-0 flex-1 flex-col gap-2">
               <ProductSourceCell row={row} />
               <div className="rounded bg-well/60 px-2.5 py-1.5">

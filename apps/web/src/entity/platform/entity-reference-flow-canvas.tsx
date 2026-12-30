@@ -248,7 +248,7 @@ const SchemaEntityNode = memo(function SchemaEntityNode({
               <EntityIcon entity={data.entity} className="size-4" />
             ) : (
               <span className="font-mono text-2xs font-semibold uppercase">
-                {data.abbreviation || data.entity.slice(0, 2)}
+                {data.abbreviation}
               </span>
             )}
           </span>
@@ -394,7 +394,7 @@ const SchemaRelationEdge = memo(function SchemaRelationEdge({
         style={strokeStyle}
       />
 
-      {isActive && !isDimmed ? (
+      {isActive ? (
         <path
           d={edgePath}
           fill="none"
@@ -411,7 +411,7 @@ const SchemaRelationEdge = memo(function SchemaRelationEdge({
             className="nodrag nopan pointer-events-auto absolute"
             style={{
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
-              zIndex: isEdgeHovered ? 20 : isActive ? 10 : 1,
+              zIndex: isEdgeHovered ? 20 : 10,
             }}
             onMouseEnter={() => actions.onHoverEdge(id)}
             onMouseLeave={() => actions.onHoverEdge(undefined)}
@@ -519,6 +519,7 @@ function SchemaCanvasDock({
               variant={layoutMode === option.value ? "secondary" : "ghost"}
               size="sm"
               mobileSize="compact"
+              aria-label={option.label}
               aria-pressed={layoutMode === option.value}
               onClick={() => onLayoutModeChange(option.value)}
               className="gap-1 px-2 text-2xs"
@@ -647,7 +648,6 @@ export function EntityReferenceFlowCanvas({
     [],
   );
 
-  // Extract normalized inter-node edges, self-references, and incoming/outgoing degree counts.
   const topology = useMemo(() => {
     const validEntities = new Set<Entity>(graph.map((entry) => entry.entity));
     const incomingCounts = new Map<Entity, number>();
@@ -704,7 +704,6 @@ export function EntityReferenceFlowCanvas({
     };
   }, [graph]);
 
-  // Synchronous deterministic layout via placeGraphMap.
   const basePositions = useMemo(() => {
     const ordered = [...graph].sort((a, b) => {
       const degA =

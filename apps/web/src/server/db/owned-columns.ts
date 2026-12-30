@@ -275,9 +275,7 @@ export async function guardOwnedWrites(
     if (
       observations &&
       [...columns].some(
-        (column) =>
-          column !== "factKeys" &&
-          (observations === "*" || observations.includes(column)),
+        (column) => observations === "*" || observations.includes(column),
       )
     )
       throw new OwnedColumnWriteError(

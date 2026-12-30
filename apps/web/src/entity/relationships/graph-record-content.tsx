@@ -88,13 +88,7 @@ function LoadedGraphRecordFacts({
   ) : null;
 }
 
-function LoadedGraphRecordContent({
-  node,
-  compact = false,
-}: {
-  node: EntityGraphNode;
-  compact?: boolean;
-}) {
+function LoadedGraphRecordContent({ node }: { node: EntityGraphNode }) {
   const queryClient = useQueryClient();
   const metadata = useEntityMetadata(node.entityKind);
   const chip = metadata.fields.fields.find(
@@ -102,17 +96,13 @@ function LoadedGraphRecordContent({
   );
   return (
     <>
-      <div className="graph-record-identity" data-compact={compact}>
+      <div className="graph-record-identity">
         {node.image ? (
           <Image
             src={node.image.url}
             alt=""
-            displayWidth={compact ? 40 : 56}
-            className={
-              compact
-                ? "size-10 shrink-0 rounded object-contain"
-                : "size-14 shrink-0 rounded object-contain"
-            }
+            displayWidth={56}
+            className="size-14 shrink-0 rounded object-contain"
           />
         ) : null}
         <div className="min-w-0">
@@ -136,7 +126,7 @@ function LoadedGraphRecordContent({
           </div>
         </div>
       </div>
-      <GraphRecordFacts node={node} limit={compact ? 2 : 8} />
+      <GraphRecordFacts node={node} />
     </>
   );
 }

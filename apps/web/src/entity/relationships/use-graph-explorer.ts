@@ -16,7 +16,6 @@ import {
   GRAPH_EDGE_LIMIT,
   GRAPH_BRANCH_PAGE_SIZE,
   mergeGraphPages,
-  moveGraphVisit,
   visitGraphRecord,
 } from "./entity-graph-state";
 import {
@@ -147,10 +146,25 @@ export function useGraphExplorer(
       old.trail[old.cursor] === key ? old : visitGraphRecord(old, key),
     );
   };
+  const visibleKeys = new Set(map.nodes.map(graphRefKey));
+  const visitIndex = (offset: -1 | 1) => {
+    for (
+      let index = history.cursor + offset;
+      index >= 0 && index < history.trail.length;
+      index += offset
+    ) {
+      const key = history.trail[index];
+      if (key && visibleKeys.has(key)) return index;
+    }
+    return undefined;
+  };
+  const canGoBack = visitIndex(-1) !== undefined;
+  const canGoForward = visitIndex(1) !== undefined;
   const back = (offset: -1 | 1) => {
-    const next = moveGraphVisit(history, offset);
-    setHistory(next);
-    setSelected(next.trail[next.cursor] ?? rootKey);
+    const cursor = visitIndex(offset);
+    if (cursor === undefined) return;
+    setHistory({ ...history, cursor });
+    setSelected(history.trail[cursor] ?? rootKey);
   };
   const request = async (
     key: string,
@@ -188,7 +202,19 @@ export function useGraphExplorer(
   const expand = async (ref: EntityRef) => {
     const version = generation.current;
     const key = graphRefKey(ref);
-    if (expanded.has(key) || key === rootKey) return;
+    if (expanded.has(key) || key === rootKey) {
+      const branch = data.branches.find((candidate) => {
+        if (graphRefKey(candidate.root) !== key) return false;
+        const visible = graphBranchCount(candidate, counts, root, showSiblings);
+        return (
+          visible < candidate.totalCount &&
+          (visible < candidate.items.length ||
+            (!atCapacity && candidate.nextOffset !== null))
+        );
+      });
+      if (branch) await more(branch);
+      return;
+    }
     if (atCapacity) return;
     const page = await request(key, () =>
       queryClient.fetchQuery(
@@ -295,7 +321,7 @@ export function useGraphExplorer(
       extraRoots,
     );
     if (!projection.nodes.some((node) => graphRefKey(node) === selected))
-      setSelected(graphRefKey(branch.root));
+      select(graphRefKey(branch.root));
     setCounts(next);
   };
   const restart = () => {
@@ -376,6 +402,8 @@ export function useGraphExplorer(
     selected,
     select,
     history,
+    canGoBack,
+    canGoForward,
     back,
     expanded,
     extraRoots,

@@ -42,7 +42,7 @@ type SubRecipeDefaultInfo = {
   defaultSubId: IngredientShortcode | null;
   defaultSubName: string | null;
   defaultOptionIdx: number;
-  hasSyntheticDefaultChip: boolean;
+  syntheticDefaultId: IngredientShortcode | null;
   candidateStoreBoughtId: IngredientShortcode | null;
 };
 
@@ -66,7 +66,7 @@ function resolveSubRecipeDefaultInfo(
       defaultSubId: null,
       defaultSubName: null,
       defaultOptionIdx: -1,
-      hasSyntheticDefaultChip: false,
+      syntheticDefaultId: null,
       candidateStoreBoughtId: null,
     };
   }
@@ -100,7 +100,7 @@ function resolveSubRecipeDefaultInfo(
     defaultSubId,
     defaultSubName,
     defaultOptionIdx,
-    hasSyntheticDefaultChip: Boolean(defaultSubId && defaultOptionIdx < 0),
+    syntheticDefaultId: defaultOptionIdx < 0 ? defaultSubId : null,
     candidateStoreBoughtId,
   };
 }
@@ -169,15 +169,15 @@ function buildOptionChips(
     });
   });
 
-  if (subDefault.hasSyntheticDefaultChip && subDefault.defaultSubId) {
+  if (subDefault.syntheticDefaultId) {
     const isActive =
       !resolved.excluded &&
       resolved.decisionSource === "recipe_default" &&
       resolved.activeOptionIndex === null;
     chips.push({
-      key: `default-${subDefault.defaultSubId}`,
+      key: `default-${subDefault.syntheticDefaultId}`,
       entity: "ingredient",
-      id: subDefault.defaultSubId,
+      id: subDefault.syntheticDefaultId,
       label: subDefault.defaultSubName ?? "store-bought",
       isActive,
       isDefaultBadge: isActive,
@@ -385,14 +385,13 @@ export function RecipeLineChoiceControls({
   }, [subRecipeId, rootRecipe, recipeMap, decisions, linePath]);
 
   const hasOptionChips =
-    (row.options?.length ?? 0) > 0 || subDefault.hasSyntheticDefaultChip;
+    (row.options?.length ?? 0) > 0 || subDefault.syntheticDefaultId != null;
   const isOptional = row.optional === true;
   const canMarkAlreadyMade =
     Boolean(onDecisionsChange) &&
     !resolved.excluded &&
     resolved.kind === "recipe";
 
-  // Single-option required ingredient line: zero clutter.
   if (
     !hasOptionChips &&
     !isOptional &&
@@ -424,8 +423,11 @@ export function RecipeLineChoiceControls({
       ? buildOptionChips(row, resolved, subDefault, applyLinePatch)
       : [];
   const hasMixedChipKinds = new Set(chips.map((chip) => chip.entity)).size > 1;
-  const hasMultipleOccurrences =
-    subRecipeId !== null && subRecipePaths.length > 1;
+  const canToggleScope =
+    subRecipeId !== null &&
+    subRecipePaths.length > 1 &&
+    onDecisionsChange != null &&
+    (hasOptionChips || canMarkAlreadyMade);
   const isOnHand = resolved.subRecipeMode === "on_hand";
 
   return (
@@ -538,18 +540,10 @@ export function RecipeLineChoiceControls({
         excluded={resolved.excluded}
         subDefault={subDefault}
         isMutating={isMutating}
-        occurrenceCount={
-          hasMultipleOccurrences &&
-          onDecisionsChange &&
-          (hasOptionChips || canMarkAlreadyMade)
-            ? subRecipePaths.length
-            : undefined
-        }
+        occurrenceCount={canToggleScope ? subRecipePaths.length : undefined}
         singleOnly={singleOnly}
         onToggleSingleOnly={
-          hasMultipleOccurrences &&
-          onDecisionsChange &&
-          (hasOptionChips || canMarkAlreadyMade)
+          canToggleScope
             ? () => setSingleOnly((current) => !current)
             : undefined
         }

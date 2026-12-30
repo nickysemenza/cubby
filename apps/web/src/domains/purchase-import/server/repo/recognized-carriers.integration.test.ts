@@ -111,9 +111,10 @@ describe("applyRecognizedCarriers", () => {
     expect(audits.map((row) => row.entityId).sort()).toEqual(
       [open.id, extra.id].sort(),
     );
-    expect(audits[0]?.changes).toMatchObject({
-      carrierId: { from: null, to: carrier.id },
-    });
+    for (const audit of audits)
+      expect(audit.changes).toMatchObject({
+        carrierId: { from: null, to: carrier.id },
+      });
 
     // A second pass finds nothing left to fill.
     expect(

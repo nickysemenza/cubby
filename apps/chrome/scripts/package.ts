@@ -14,9 +14,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { parseCaptureOrigins } from "./capture-origins.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(root, "dist");
@@ -53,24 +55,21 @@ function isLocalHost(hostname: string) {
 }
 
 function releaseOrigins() {
-  const origins = (process.env["CUBBY_CAPTURE_ORIGINS"] ?? "")
-    .split(",")
-    .map((origin) => origin.trim())
-    .filter(Boolean);
+  let origins: URL[];
+  try {
+    origins = parseCaptureOrigins(process.env["CUBBY_CAPTURE_ORIGINS"] ?? "");
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+  }
   if (origins.length === 0)
     fail(
       "--release needs CUBBY_CAPTURE_ORIGINS (comma-separated https:// origins of your Cubby deployments)",
     );
-  for (const origin of origins) {
-    if (!URL.canParse(origin) || new URL(origin).origin !== origin)
-      fail(`CUBBY_CAPTURE_ORIGINS: ${origin} is not an origin`);
-    const url = new URL(origin);
-    if (url.protocol !== "https:")
-      fail(`CUBBY_CAPTURE_ORIGINS: ${origin} is not https`);
+  for (const url of origins) {
     if (isLocalHost(url.hostname))
-      fail(`CUBBY_CAPTURE_ORIGINS: ${origin} is a local origin`);
+      fail(`CUBBY_CAPTURE_ORIGINS: ${url.origin} is a local origin`);
   }
-  return origins;
+  return origins.map((url) => url.origin);
 }
 
 async function listFiles(dir: string): Promise<string[]> {
@@ -149,6 +148,7 @@ const build = spawnSync(process.execPath, [join(root, "scripts/build.ts")], {
     ...(release ? { CUBBY_CAPTURE_RELEASE: "1" } : {}),
   },
 });
+if (build.error) fail(build.error.message);
 if (build.status !== 0) {
   if (jsonOut && build.stdout) process.stderr.write(build.stdout);
   process.exit(build.status ?? 1);
@@ -170,6 +170,7 @@ const zip = spawnSync("zip", ["-r", "-X", "-q", stagingArchive, "."], {
   cwd: dist,
   stdio: "inherit",
 });
+if (zip.error) fail(zip.error.message);
 if (zip.status !== 0) process.exit(zip.status ?? 1);
 
 if (!release) {
@@ -179,7 +180,6 @@ if (!release) {
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const digestArchive = join(out, `cubby-capture-${sha256}.zip`);
   await rm(digestArchive, { force: true });
-  const { rename } = await import("node:fs/promises");
   await rename(stagingArchive, digestArchive);
   if (workingTreeDirty() && !jsonOut)
     console.warn(

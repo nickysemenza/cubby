@@ -12,8 +12,7 @@ import { cva, type VariantProps } from "class-variance-authority";
  * dense list cells). Dense UI uses these named variants instead of scattering
  * one-off sub-scale classes across pages.
  *
- * Consumed by the Row / Grid / Stack / Section primitives in
- * ~/ui/layout. Pages should reach for those, not raw flex/grid/space-y.
+ * Shared variants for Row, Grid and Stack.
  */
 
 /** Shared `gap-*` scale used by Row and Grid. */

@@ -89,10 +89,9 @@ export function findDirectedDependencyCycles<T extends string>(
       return null;
     };
 
-    for (const node of component) {
-      const cycle = visited.has(node) ? null : walk(node);
-      if (cycle) return cycle;
-    }
+    // Every member is reachable from the first node of this cyclic component.
+    const cycle = walk(component[0]!);
+    if (cycle) return cycle;
     throw new Error("A cyclic dependency component had no cycle path.");
   };
 

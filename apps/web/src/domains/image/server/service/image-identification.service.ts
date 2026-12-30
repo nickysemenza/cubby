@@ -259,10 +259,9 @@ export async function identifyOriginalImage(
       categoryId: null,
       preferredIds: visualMatches.map((match) => match.productId),
     });
-    const visualWithImages = visualRoster.candidates.filter(
-      (candidate) => candidate.imageUrl !== null,
-    );
-    if (visualWithImages.length > 0) {
+    if (
+      visualRoster.candidates.some((candidate) => candidate.imageUrl !== null)
+    ) {
       const match = await evaluateVisualProductCandidates({
         source: original.media,
         // The whole roster, so coverage counts what was retrieved, not only
@@ -277,7 +276,7 @@ export async function identifyOriginalImage(
           ...base,
           ...match,
           category: null,
-          considered: visualWithImages.length,
+          considered: match.coverage.referenced,
           truncated: visualRoster.truncated,
         }),
         fingerprint,

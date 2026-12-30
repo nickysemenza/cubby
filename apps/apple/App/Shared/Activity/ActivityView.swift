@@ -14,6 +14,7 @@ struct ActivityView: View {
     @State private var inProgress: GenericEntityListModel?
     @State private var attention: GenericEntityListModel?
     @State private var needsYou: TodayNeedsYouModel?
+    @State private var loadedSession: Int?
     @State private var showingStandingRules = false
     @State private var showingHouseholdWork = false
 
@@ -104,17 +105,15 @@ struct ActivityView: View {
             }
         }
         .refreshControl { await load() }
-        .task(id: "\(appModel.host)-\(scenePhase == .active)-\(hasLocalWork)") {
+        .task(id: "\(appModel.sessionGeneration)-\(scenePhase == .active)-\(hasLocalWork)") {
             guard scenePhase == .active else { return }
             await load()
         }
-        .onChange(of: appModel.host) { _, _ in
-            needsYou = nil
-            inProgress = nil
-            attention = nil
-        }
         .onChange(of: needsYou?.householdBadgeCount) { _, count in
-            if let count { appModel.needsYouCount = count }
+            guard appModel.phase == .signedIn, loadedSession == appModel.sessionGeneration,
+                let count
+            else { return }
+            appModel.needsYouCount = count
         }
         .task(id: activePollInterval) {
             guard let interval = activePollInterval else { return }
@@ -187,19 +186,30 @@ struct ActivityView: View {
     }
 
     private func load() async {
-        guard appModel.phase == .signedIn else { return }
+        guard appModel.phase == .signedIn, !Task.isCancelled else { return }
+        let session = appModel.sessionGeneration
+        if loadedSession != session {
+            needsYou = nil
+            inProgress = nil
+            attention = nil
+            loadedSession = session
+        }
         if needsYou == nil { needsYou = TodayNeedsYouModel(client: appModel.client, scope: .work) }
         await needsYou?.refresh()
+        guard session == appModel.sessionGeneration else { return }
         await loadRuns()
     }
 
     private func loadRuns() async {
-        guard !Task.isCancelled, appModel.phase == .signedIn else { return }
+        guard !Task.isCancelled, appModel.phase == .signedIn,
+            loadedSession == appModel.sessionGeneration
+        else { return }
         if inProgress == nil { inProgress = Self.runs(phase: "active", client: appModel.client) }
         if attention == nil { attention = Self.runs(phase: "needs", client: appModel.client) }
         // The active rows set the next polling interval, which can restart the polling task.
+        let session = appModel.sessionGeneration
         await attention?.refresh()
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, session == appModel.sessionGeneration else { return }
         await inProgress?.refresh()
     }
 
@@ -329,24 +339,22 @@ struct ActivityView: View {
             if worker.showsStatusInWork {
                 CompanionWorkerStatusRow(activity: worker)
             }
-            if !activities.isEmpty {
-                ForEach(activities) { activity in
-                    let row = LocalActivityRow(activity: activity) {
-                        appModel.backgroundActivity.cancel(id: activity.id)
-                    }
-                    if case .serverRun(let runID) = activity.link {
-                        Button {
-                            appModel.navigator.selectedActivity = .serverRun(runID)
-                            #if os(macOS)
-                                appModel.navigator.paths[.activity] = []
-                            #endif
-                        } label: {
-                            row
-                        }
-                        .buttonStyle(.plain)
-                    } else {
+            ForEach(activities) { activity in
+                let row = LocalActivityRow(activity: activity) {
+                    appModel.backgroundActivity.cancel(id: activity.id)
+                }
+                if case .serverRun(let runID) = activity.link {
+                    Button {
+                        appModel.navigator.selectedActivity = .serverRun(runID)
+                        #if os(macOS)
+                            appModel.navigator.paths[.activity] = []
+                        #endif
+                    } label: {
                         row
                     }
+                    .buttonStyle(.plain)
+                } else {
+                    row
                 }
             }
             Toggle("Automatic work on this device", isOn: automaticWorkBinding)

@@ -638,11 +638,12 @@ export function bookingFoldBlockers(folds: BookingFold[]): string[] {
   );
 }
 
-export function assertBookingFolds(folds: BookingFold[]): void {
-  const blockers = bookingFoldBlockers(folds);
-  if (blockers.length)
+export function assertBookingFolds(
+  folds: BookingFold[],
+): asserts folds is Exclude<BookingFold, { rule: "c" }>[] {
+  if (folds.some((fold) => fold.rule === "c"))
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      `Purchase bookings require review before merging:\n${blockers.join("\n")}`,
+      `Purchase bookings require review before merging:\n${bookingFoldBlockers(folds).join("\n")}`,
     );
 }

@@ -74,7 +74,6 @@ const browserRunErrorSchema = z.object({
   errors: z.array(
     z.object({
       message: z.string(),
-      code: z.number().optional(),
       detail: z.string().optional(),
     }),
   ),

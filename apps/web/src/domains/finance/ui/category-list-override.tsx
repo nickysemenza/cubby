@@ -97,14 +97,15 @@ export function defineCategoryListOverride<E extends CategoryEntity>({
                     numeric: true,
                   },
                   cell: ({ getValue, row }) => {
-                    if (getValue() === null)
+                    const value = getValue();
+                    if (value === null)
                       return spending.isLoading ? "Loading…" : "Unavailable";
                     const suggested = spending.totals?.suggestedCents.get(
                       row.original.id,
                     );
                     return (
                       <>
-                        {formatCurrency(getValue() ?? 0, 2, {
+                        {formatCurrency(value, 2, {
                           fixedCents: true,
                         })}
                         {spending.totals?.incomplete.has(row.original.id)

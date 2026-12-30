@@ -295,7 +295,8 @@ final class RecordPageLoadStore {
             }
             for (relation, list) in runRelations {
                 guard let target = Self.runRelationTargets[relation]?.entity,
-                    changedKeys.contains(target)
+                    changedKeys.contains(target),
+                    !deferredRunRelations.contains(relation) || list.phase != .idle
                 else { continue }
                 group.addTask { await list.refresh() }
             }
@@ -385,6 +386,7 @@ final class RecordPageLoadStore {
             olderActivityError = nil
         } catch  where Task.isCancelled || error.isCancellation {
         } catch {
+            guard cursor == activityCursor else { return }
             olderActivityError = error.userMessage
         }
     }

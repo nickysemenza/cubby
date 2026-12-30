@@ -29,12 +29,16 @@ import { digestValue } from "~/domains/financial-transaction/server/policy/booki
 import { updateFinancialTransaction } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
-import { loadFinancialBookingLineage } from "~/domains/purchase-money/server/repo/financial-booking";
+import {
+  loadFinancialBookingLineage,
+  refreshBookingExpenseFingerprint,
+} from "~/domains/purchase-money/server/repo/financial-booking";
 import {
   pendingPostedPair,
   tipEvidence,
   tipRevisionDelta,
 } from "~/domains/purchase-money/server/repo/financial-revision-policy";
+import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import { resolveRawDescription } from "~/domains/transaction-import/server/policy/source-intake-plan";
 import { updateSourceObservationJudgments } from "~/domains/transaction-import/server/repo/source-occurrence";
 import type { Database } from "~/server/db";
@@ -109,16 +113,6 @@ const undoReceipt = z.object({
   revisionId: z.string(),
   undone: z.literal(true),
   result: financialAmountRevisionUndoResult,
-});
-
-const actorColumns = (actor: ActorContext) => ({
-  actorKind:
-    actor.channel === "system"
-      ? ("system" as const)
-      : actor.agentId
-        ? ("agent" as const)
-        : ("member" as const),
-  actorId: actor.agentId ?? actor.userId,
 });
 
 async function latestRevision(db: Database, id: FinancialTransactionId) {
@@ -694,14 +688,11 @@ export async function commitFinancialAmountRevision(
       }
     }
     if (fingerprintCurrent)
-      await getDb(database)
-        .update(financialTransaction)
-        .set({
-          bookingExpenseFingerprint: digestValue(
-            await loadFinancialBookingLineage(database, reviewed.transactionId),
-          ),
-        })
-        .where(eq(financialTransaction.id, transactionUuid));
+      await refreshBookingExpenseFingerprint(
+        database,
+        transactionUuid,
+        reviewed.transactionId,
+      );
 
     const result = financialAmountRevisionResult.parse({
       revision: revisionId,
@@ -744,8 +735,8 @@ export async function commitFinancialAmountRevision(
         slot: REVISION_FIELD,
         field: REVISION_FIELD,
         value: receipt,
-        other: null,
-        ...actorColumns(actor),
+
+        ...decisionActor(actor),
       });
     return result;
   });
@@ -897,8 +888,8 @@ export async function undoFinancialAmountRevision(
             slot: change.slot,
             field: change.slot,
             value: change.previous?.value ?? null,
-            other: null,
-            ...actorColumns(actor),
+
+            ...decisionActor(actor),
           })),
         );
     const [owner] = await getDb(database)
@@ -926,14 +917,11 @@ export async function undoFinancialAmountRevision(
         .where(eq(sourceTransactionRecord.id, owner.id));
     }
     if (receipt.before.bookingExpenseFingerprintCurrent)
-      await getDb(database)
-        .update(financialTransaction)
-        .set({
-          bookingExpenseFingerprint: digestValue(
-            await loadFinancialBookingLineage(database, input.transactionId),
-          ),
-        })
-        .where(eq(financialTransaction.id, transactionUuid));
+      await refreshBookingExpenseFingerprint(
+        database,
+        transactionUuid,
+        input.transactionId,
+      );
 
     const result = financialAmountRevisionUndoResult.parse({
       revision: receipt.revisionId,
@@ -951,8 +939,8 @@ export async function undoFinancialAmountRevision(
         slot: REVISION_FIELD,
         field: REVISION_FIELD,
         value: { revisionId: receipt.revisionId, undone: true, result },
-        other: null,
-        ...actorColumns(actor),
+
+        ...decisionActor(actor),
       });
     return result;
   });

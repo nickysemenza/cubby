@@ -205,16 +205,13 @@ export type P2pClassification = {
   confidence: number;
 };
 
-/** The days around a repayment a household charge it repaid may fall. */
-const CREDIT_MATCH_WINDOW = { daysBefore: 14, daysAfter: 2 } as const;
+/** Days around a P2P reimbursement a paid Purchase it repaid may fall. */
+export const P2P_REIMBURSEMENT_MATCH_WINDOW = {
+  daysBefore: 30,
+  daysAfter: 2,
+} as const;
 
 type P2pApplied =
-  | {
-      kind: "pass_through_ignore";
-      disposition: "ignored";
-      dispositionReason: "duplicate_of_other_source";
-      dispositionNote: string;
-    }
   | { kind: "own_account_transfer"; transactionKind: "account_transfer" }
   | {
       kind: "member_transfer";
@@ -228,7 +225,7 @@ type P2pApplied =
       /** The settle-up Purchase's Vendor when no one household charge matches. */
       settleUpVendorName: PaymentAppVendorName;
       orderEvidence: "not_expected";
-      matchWindow: typeof CREDIT_MATCH_WINDOW;
+      matchWindow: typeof P2P_REIMBURSEMENT_MATCH_WINDOW;
       name: string;
     }
   | {
@@ -249,10 +246,7 @@ type P2pBookingPlan =
       kind: "hold_for_review";
       reason: "low_confidence" | "over_cap" | "unnamed_person";
       /** What the row would book as, for a member's one-click approval. */
-      recommendation: Exclude<
-        P2pApplied,
-        { kind: "pass_through_ignore" }
-      > | null;
+      recommendation: P2pApplied | null;
     };
 
 /** `Person — memo`, the Expense or Credit name for a person's payment. */
@@ -262,8 +256,7 @@ function personLine(personName: string, memo: string | null): string {
 }
 
 /**
- * How one payment-app row books. A pass-through is ignored before any
- * classification. Otherwise the classifier's counterparty decides, and the
+ * How one classified payment-app row books. The counterparty decides, and the
  * row books only when that answer is confident and under its cap: a person
  * outflow below $1,000 (spending), an inflow or transfer below $5,000.
  * Anything else holds with the plan as its recommendation.
@@ -272,20 +265,10 @@ export function planP2pBooking(input: {
   /** Cubby convention: positive is money out of the account. */
   amountMinor: bigint;
   vendorName: PaymentAppVendorName;
-  passThrough: boolean;
-  classification: P2pClassification | null;
-  threshold?: number;
+  classification: P2pClassification;
 }): P2pBookingPlan {
-  if (input.passThrough) {
-    return {
-      kind: "pass_through_ignore",
-      disposition: "ignored",
-      dispositionReason: "duplicate_of_other_source",
-      dispositionNote: `${input.vendorName} row mirrors a card or bank charge.`,
-    };
-  }
   const { classification } = input;
-  if (!classification || classification.counterparty === "uncertain") {
+  if (classification.counterparty === "uncertain") {
     return {
       kind: "hold_for_review",
       reason: "low_confidence",
@@ -295,7 +278,7 @@ export function planP2pBooking(input: {
   const outflow = input.amountMinor > 0n;
   const absAmountMinor = outflow ? input.amountMinor : -input.amountMinor;
 
-  let plan: Exclude<P2pApplied, { kind: "pass_through_ignore" }>;
+  let plan: P2pApplied;
   let gate: Parameters<typeof isAutoApplyEligible>[0]["kind"];
   switch (classification.counterparty) {
     case "own_account":
@@ -318,7 +301,7 @@ export function planP2pBooking(input: {
         kind: "business_purchase",
         transactionKind: outflow ? "purchase" : "refund",
       };
-      gate = outflow ? "purchase" : "refund";
+      gate = plan.transactionKind;
       break;
     case "person": {
       if (!classification.personName?.trim()) {
@@ -343,14 +326,14 @@ export function planP2pBooking(input: {
             economicRole: "reimbursement",
             settleUpVendorName: input.vendorName,
             orderEvidence: "not_expected",
-            matchWindow: CREDIT_MATCH_WINDOW,
+            matchWindow: P2P_REIMBURSEMENT_MATCH_WINDOW,
             name,
           };
       gate = outflow ? "p2p_outflow" : "income";
       break;
     }
   }
-  const threshold = input.threshold ?? HIGH_CONFIDENCE_PROBABILITY;
+  const threshold = HIGH_CONFIDENCE_PROBABILITY;
   if (classification.confidence < threshold) {
     return {
       kind: "hold_for_review",
@@ -367,12 +350,6 @@ export function planP2pBooking(input: {
     ? plan
     : { kind: "hold_for_review", reason: "over_cap", recommendation: plan };
 }
-
-/** Days around a P2P reimbursement a paid Purchase it repaid may fall. */
-export const P2P_REIMBURSEMENT_MATCH_WINDOW = {
-  daysBefore: 30,
-  daysAfter: 2,
-} as const;
 
 const GENERIC_P2P_MEMO_WORDS = new Set([
   "dinner",
@@ -423,7 +400,7 @@ const normalizeMatchText = (value: string) =>
     .replace(/\s+/gu, " ");
 
 const wholePhraseContains = (haystack: string, needle: string) =>
-  needle.length >= 4 && ` ${haystack} `.includes(` ${needle} `);
+  ` ${haystack} `.includes(` ${needle} `);
 
 /** Candidate Purchase for automatic P2P reimbursement matching. */
 export type P2pReimbursementPurchaseCandidate = {

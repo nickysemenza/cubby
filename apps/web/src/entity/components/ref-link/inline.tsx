@@ -13,7 +13,6 @@ import type {
 import { PROJECT_STATUS_LABELS } from "@cubby/schemas/project-fields";
 import { selectControlOptions } from "@cubby/schemas/select-control-options";
 import type { DataType } from "@cubby/schemas/usda-food";
-import type { ProductCategory } from "@cubby/schemas/values/category-theme";
 import {
   getMiscDisplayName,
   isMiscProduct,
@@ -39,7 +38,6 @@ type MinimalEntityData = {
 };
 
 export type InlineRefLinkProps = {
-  openInNewTab?: boolean;
   /** Optional sizing/layout classes applied to the actual anchor. */
   className?: string;
   /** Text only; primary table names select this centrally. */
@@ -66,14 +64,8 @@ export type InlineRefLinkProps = {
   | { entity: "meal"; data: MinimalEntityData & { date?: string | null } }
   | {
       entity: "location";
-      // `product.category` is declared because `LocationIcon` reads it; image
-      // selection is supplied only by the canonical display-image contract.
       data: MinimalEntityData & {
         type?: LocationType | null;
-        product?: {
-          category: ProductCategory | null;
-          fields?: Record<string, ReadableFieldEnvelope>;
-        } | null;
       };
     }
   | { entity: "inventory"; data: MinimalEntityData }
@@ -208,12 +200,7 @@ const inlineSpec = (props: InlineRefLinkProps): InlineSpec =>
         )?.label ??
         (data.status ? PROJECT_STATUS_LABELS[data.status] : undefined),
     }))
-    .with({ entity: "task" }, ({ data }) => ({
-      id: data.id,
-      name: data.name,
-      metadata: data.projectName ?? undefined,
-    }))
-    .with({ entity: "expense" }, ({ data }) => ({
+    .with({ entity: "task" }, { entity: "expense" }, ({ data }) => ({
       id: data.id,
       name: data.name,
       metadata: data.projectName ?? undefined,
@@ -237,12 +224,15 @@ const inlineSpec = (props: InlineRefLinkProps): InlineSpec =>
     }))
     .exhaustive();
 
+const recordEmojiSchema = z.object({ emoji: z.string().nullish() });
+
 /** Entity-specific data supplies a name; the shared record link owns appearance. */
 export function InlineRefLink(props: InlineRefLinkProps) {
   const { id, name, metadata } = inlineSpec(props);
-  const emoji = z
-    .object({ emoji: z.string().nullish() })
-    .parse(props.data).emoji;
+  const emoji =
+    props.emoji !== undefined
+      ? props.emoji
+      : recordEmojiSchema.parse(props.data).emoji;
   const derivedQualifier =
     [
       props.context,
@@ -255,15 +245,15 @@ export function InlineRefLink(props: InlineRefLinkProps) {
   return (
     <ChipRefLink
       entity={props.entity}
+      record={props.data}
       id={id}
       name={name}
       parent={props.parent}
       displayImage={props.displayImage}
-      emoji={props.emoji ?? emoji}
+      emoji={emoji}
       fallback={props.fallback}
       bare={props.bare}
       className={props.className}
-      openInNewTab={props.openInNewTab}
       replaced={props.replaced}
       qualifier={props.qualifier ?? derivedQualifier}
       fact={

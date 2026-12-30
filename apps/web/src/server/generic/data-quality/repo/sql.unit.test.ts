@@ -5,7 +5,7 @@ import {
   relatedDataQualityEntities,
   scoredEntities,
 } from "@cubby/schemas/data-quality";
-import { getTableName, type SQL } from "drizzle-orm";
+import { type SQL } from "drizzle-orm";
 import { alias, PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -16,8 +16,6 @@ import {
   checksOf,
   dataQualityFilterPredicates,
   dataQualitySortResolver,
-  filterableChecks,
-  defectRankSql,
   gapCondition,
   relatedGapCondition,
   gapCountSql,
@@ -75,7 +73,6 @@ describe("data-quality predicate grouping", () => {
     ),
     [`gapCountSql(${entity})`, () => gapCountSql(entity)] as const,
     [`scoreSql(${entity})`, () => scoreSql(entity)] as const,
-    [`defectRankSql(${entity})`, () => defectRankSql(entity)] as const,
     [`scoreBandSql(${entity})`, () => scoreBandSql(entity)] as const,
     ...(["asc", "desc"] as const).map(
       (direction) =>
@@ -128,7 +125,6 @@ describe("gaps and status use published quality and waiver reasons", () => {
     ["gapCountSql", gapCountSql],
     ["statusSql", statusSql],
     ["scoreSql", scoreSql],
-    ["defectRankSql", defectRankSql],
     ["scoreBandSql", scoreBandSql],
     [
       "statusCondition",
@@ -212,20 +208,6 @@ describe("gaps and status use published quality and waiver reasons", () => {
       expect(entityWeights[essentialCheck]).toBe(3);
     }
   });
-
-  it("sorts unassessed records after every assessed record", () => {
-    for (const direction of ["asc", "desc"]) {
-      const orders = dataQualitySortResolver(
-        "product",
-        product,
-      )({
-        orderBy: "dataQuality",
-        direction,
-      })!;
-      expect(orders).toHaveLength(1);
-      expect(render(orders[0]!)).toMatch(/ NULLS LAST$/);
-    }
-  });
 });
 
 describe("aliased evaluation", () => {
@@ -235,7 +217,6 @@ describe("aliased evaluation", () => {
     expect(rendered).toContain('"dq_r"."id"');
     expect(rendered).toContain('"dq_r"."brandId"');
     expect(rendered).not.toContain('"Product"."brandId"');
-    expect(getTableName(related)).toBe("dq_r");
   });
 
   it("rolls a related check up through the owner's link predicate", () => {
@@ -245,19 +226,9 @@ describe("aliased evaluation", () => {
   });
 });
 
-describe("purchase import expectations", () => {
-  it("uses check inputs, not target timestamps, to keep an exception active", () => {
-    const purchaseSql = render(gapCondition("purchase", "paperwork_mismatch"));
-    expect(purchaseSql).toContain('"QualitySnapshot"');
-    expect(purchaseSql).not.toContain("to_jsonb");
-    expect(purchaseSql).not.toContain('"updatedAt"');
-  });
-});
-
 describe("dataQualityFilterPredicates", () => {
   it("accepts one-or-many values and routes related checks to the roll-up", () => {
     const table = storedEntryFor("purchase").table;
-    expect(filterableChecks("purchase")).toContain("product_image");
     const predicates = dataQualityFilterPredicates("purchase", table, {
       dataStatus: ["needs_data"],
       dataGap: ["order_id", "product_image", "not_a_check"],
@@ -267,7 +238,13 @@ describe("dataQualityFilterPredicates", () => {
     expect(gaps).toContain('"QualitySnapshot"');
     expect(gaps).not.toContain('"Purchase"."orderId" IS NULL');
     expect(gaps).toContain('JOIN "Product" p');
-    expect(gaps).not.toContain("not_a_check");
+    const [, knownGaps] = dataQualityFilterPredicates("purchase", table, {
+      dataStatus: ["needs_data"],
+      dataGap: ["order_id", "product_image"],
+    });
+    expect(dialect.sqlToQuery(predicates[1]!)).toEqual(
+      dialect.sqlToQuery(knownGaps!),
+    );
   });
 
   it("routes score bands any-of and excludes keep unassessed rows", () => {

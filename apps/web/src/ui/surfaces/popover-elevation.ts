@@ -1,5 +1,2 @@
-import { cn } from "cn";
-
-export const popoverElevationClassName = cn(
-  "shadow-[var(--brand-elevation-popover)]",
-);
+export const popoverElevationClassName =
+  "shadow-[var(--brand-elevation-popover)]";

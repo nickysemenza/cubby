@@ -149,6 +149,45 @@ test("only a rendered, settled empty history ends the wait", async ({
     expect.soft((await read(html)).readiness?.ready, html).toBe(false);
 });
 
+test("a rejected tab navigation reports an open failure", async () => {
+  const harness = await launch("consented");
+  const { mock, worker } = harness;
+  const host = "shop.example.com";
+  const url = `https://${host}/order/details`;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(url, "<main>Synthetic order</main>");
+    await worker.evaluate((destination) => {
+      const update = chrome.tabs.update.bind(chrome.tabs);
+      Object.defineProperty(chrome.tabs, "update", {
+        value: (
+          id: number,
+          changes: Parameters<typeof chrome.tabs.update>[1],
+        ) => {
+          if ("url" in changes && changes.url === destination)
+            return Promise.reject(
+              new Error("Synthetic tab navigation failure"),
+            );
+          return update(id, changes);
+        },
+      });
+    }, url);
+    queueRead(mock, url, host);
+    await connect(harness);
+    await expect
+      .poll(() => mock.results[0])
+      .toMatchObject({
+        outcome: "failed",
+        errorCode: "other",
+        errorMessage: "Could not open background tab.",
+      });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("a Run rereads the loaded document and opens its next pages in the same tab", async () => {
   test.setTimeout(90_000);
   const harness = await launch("consented");
@@ -279,7 +318,6 @@ test("a Run rereads the loaded document and opens its next pages in the same tab
     expect(context.pages().filter((tab) => tab.url() === detail)).toEqual([
       owned,
     ]);
-    expect(owned.isClosed()).toBe(false);
     await page.close();
   } finally {
     await harness.cleanup();
@@ -2749,7 +2787,6 @@ test("Pi reads printed rows without building a second receipt", async ({
 
   await page.evaluate(() => {
     document.title = "Cup";
-    document.querySelector("h1")!.textContent = "Cup";
   });
   const heading = page.locator("h1");
   await heading.evaluate(
@@ -3815,13 +3852,10 @@ test("investigation reads structural disclosures and order-detail proximity on u
       ["https://cdn.shop.example/assets/tray.png", "Wooden Tray"],
     ]);
     expect(obs.images.every((img) => Boolean(img.stagedMediaKey))).toBe(true);
-    // Duplicate shared photo is uploaded once, while both query variants stay distinct.
-    expect(
-      obs.images.filter((img) => img.src.endsWith("/shared.png")),
-    ).toHaveLength(1);
-    expect(
-      obs.images.filter((img) => img.src.endsWith("/cup.png")),
-    ).toHaveLength(2);
+    // Separate ranked candidates get separate staged uploads.
+    expect(new Set(obs.images.map((image) => image.stagedMediaKey)).size).toBe(
+      obs.images.length,
+    );
     // Order-detail positions retain visible DOM photo/link proximity in monotonic text order.
     const positions = obs.positions ?? [];
     expect(positions.length).toBeGreaterThan(0);

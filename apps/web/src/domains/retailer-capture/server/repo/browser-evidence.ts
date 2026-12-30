@@ -71,11 +71,7 @@ async function resolveTarget(
   db: Database,
   member: CaptureMember,
   approval: BrowserEvidenceApproval,
-): Promise<{
-  target: BrowserEvidenceTarget;
-  binding: string;
-  covered: boolean;
-} | null> {
+) {
   // Only parcels are checked. An order search from an older browser ends here.
   if (approval.kind !== "carrier_tracking") return null;
   const parcel = await readBrowserCarrierTarget(db, member, approval.shipment, {
@@ -84,6 +80,7 @@ async function resolveTarget(
   return (
     parcel && {
       target: parcel.target,
+      shipment: approval.shipment,
       binding: await sha256Hex(JSON.stringify(parcel.row)),
       covered: parcel.covered,
     }
@@ -109,22 +106,18 @@ async function authorizedTarget(
     return null;
   const destination = browserEvidenceDestination(resolved.target);
   if (!destination || isForbiddenBrowserHost(destination.hostname)) return null;
-  const { target } = resolved;
-  if (
-    savedLink &&
-    target.destinationUrl &&
-    input.approval.kind === "carrier_tracking"
-  ) {
+  const { target, shipment } = resolved;
+  if (savedLink) {
     const sourceUrl = await savedCarrierLink(
       db,
       grant.member,
-      input.approval.shipment,
+      shipment,
       target.destinationUrl,
       target.trackingNumber,
     );
     if (sourceUrl) return { ...target, sourceUrl };
   }
-  return target;
+  return target as typeof target & { sourceUrl?: string };
 }
 
 async function endAttempt(
@@ -373,17 +366,18 @@ const activeLease = (grant: ActiveGrant, now: Date) =>
     sql`${active.input}->>'leaseUntil' > ${now.toISOString()}`,
   );
 
-async function busyEvidenceScopes(tx: Database, grant: ActiveGrant, now: Date) {
+async function busyEvidenceOrigins(
+  tx: Database,
+  grant: ActiveGrant,
+  now: Date,
+): Promise<ReadonlySet<string>> {
   const rows = await repositoryQueries(tx)
     .select({
       origin: sql<string | null>`${activeApproval}->>'origin'`,
     })
     .from(active)
     .where(activeLease(grant, now));
-  return {
-    tracking: (origin: string) =>
-      rows.some((row) => row.origin !== null && row.origin === origin),
-  };
+  return new Set(rows.flatMap((row) => (row.origin ? [row.origin] : [])));
 }
 
 async function claimBrowserEvidence(
@@ -476,6 +470,7 @@ async function resumeParcelClaim(
   tx: Database,
   grant: ActiveGrant,
   request: Extract<BrowserEvidenceRequest, { action: "claim" }>,
+  resumeParcel: NonNullable<ClaimRequest["resumeParcel"]>,
   now: Date,
   owner: SQL | undefined,
   grantScope: SQL,
@@ -486,7 +481,6 @@ async function resumeParcelClaim(
     version: request.version,
     claim: null,
   };
-  if (!request.resumeParcel) return none;
   // An explicit retry is bound to the failed attempt, never the next item in
   // discovery. Re-resolve the current parcel and require its original client key.
   const [prior] = await repositoryQueries(tx)
@@ -497,7 +491,7 @@ async function resumeParcelClaim(
         owner,
         grantScope,
         evidenceRuns,
-        eq(run.shortcode, request.resumeParcel),
+        eq(run.shortcode, resumeParcel),
         eq(run.status, "failed"),
       ),
     )
@@ -530,10 +524,10 @@ async function resumeParcelClaim(
     )
     .orderBy(desc(run.createdAt), desc(run.id))
     .limit(1);
-  if (latest?.code !== request.resumeParcel) return none;
+  if (latest?.code !== resumeParcel) return none;
   // Creating a successor retires the retry button's Run. Keep it
   // current if the tracking origin cannot take a lease under this grant lock.
-  if ((await busyEvidenceScopes(tx, grant, now)).tracking(resolved.origin))
+  if ((await busyEvidenceOrigins(tx, grant, now)).has(resolved.origin))
     return none;
   const resumed = await approveBrowserEvidence(
     tx,
@@ -544,7 +538,7 @@ async function resumeParcelClaim(
       origin: resolved.origin,
     },
     now,
-    request.resumeParcel,
+    resumeParcel,
   );
   if (resumed.state !== "waiting" || !resumed.run) return none;
   return claimBrowserEvidence(
@@ -574,6 +568,7 @@ async function discoverEvidence(
       tx,
       grant,
       request,
+      request.resumeParcel,
       now,
       owner,
       grantScope,
@@ -591,7 +586,7 @@ async function discoverEvidence(
   const pending = await claimBrowserEvidence(tx, grant, scope, now);
   if (pending.claim || request.pendingOnly || !trackingOrigins.length)
     return pending;
-  const busy = await busyEvidenceScopes(tx, grant, now);
+  const busyOrigins = await busyEvidenceOrigins(tx, grant, now);
   let skippedBusy = false;
   const finishClaim = (result: typeof pending) =>
     skippedBusy && !result.claim ? { ...result, busy: true as const } : result;
@@ -604,7 +599,7 @@ async function discoverEvidence(
     origins: allowedOrigins,
   });
   for (const { code, origin } of candidates) {
-    if (busy.tracking(origin)) {
+    if (busyOrigins.has(origin)) {
       skippedBusy = true;
       continue;
     }
@@ -757,78 +752,68 @@ async function transition(
     }
     if (action === "check") return { action, version, accepted: true };
 
-    const saveReport = async (): Promise<BrowserEvidenceResponse> => {
-      const result = request.result;
-      if (result.kind === "refused") {
-        // Try a different saved link only on the first attempt. An empty
-        // tracking page can then recover on the carrier's usual route.
-        // Keep the same approval, profile, scope and finite retry budget.
-        const transient =
-          result.reason === "timeout" ||
-          ((result.reason === "unavailable" || result.reason === "redirect") &&
-            target.sourceUrl !== undefined &&
-            target.sourceUrl !== target.destinationUrl);
-        if (transient && input.attempts < ATTEMPT_LIMIT) {
-          const retryAfter = isoAfter(now, RETRY_MS * input.attempts);
-          await q
-            .update(run)
-            .set({
-              dispatchEventId: null,
-              input: {
-                ...input,
-                leaseUntil: null,
-                retryAfter,
-              },
-              updatedAt: now,
-            })
-            .where(eq(run.id, row.id));
-        } else {
-          await endAttempt(tx, row, input, now, result);
-        }
-        return { action, version, accepted: true };
-      }
-
-      if (result.kind === "parcel_page") {
-        if (
-          !internal?.reserved ||
-          target.trackingNumber !== result.trackingNumber ||
-          !singleParcelExcerpt(result.excerpt, result.trackingNumber) ||
-          !browserEvidenceUrlMatches(target, result.finalUrl)
-        )
-          return { action, version, accepted: false };
+    const result = request.result;
+    if (result.kind === "refused") {
+      // Try a different saved link only on the first attempt. An empty
+      // tracking page can then recover on the carrier's usual route.
+      // Keep the same approval, profile, scope and finite retry budget.
+      const transient =
+        result.reason === "timeout" ||
+        ((result.reason === "unavailable" || result.reason === "redirect") &&
+          target.sourceUrl !== undefined &&
+          target.sourceUrl !== target.destinationUrl);
+      if (transient && input.attempts < ATTEMPT_LIMIT) {
+        const retryAfter = isoAfter(now, RETRY_MS * input.attempts);
         await q
           .update(run)
           .set({
-            dispatchEventId: await evidenceDispatchId(
-              internal.lease,
-              target,
-              binding === "ordinary" ? undefined : binding,
-            ),
+            dispatchEventId: null,
+            input: {
+              ...input,
+              leaseUntil: null,
+              retryAfter,
+            },
             updatedAt: now,
           })
           .where(eq(run.id, row.id));
-        internal.reserved.id = row.id;
-        return { action, version, accepted: true };
+      } else {
+        await endAttempt(tx, row, input, now, result);
       }
+      return { action, version, accepted: true };
+    }
+
+    if (result.kind === "parcel_page") {
       if (
-        !internal ||
-        result.kind !== target.kind ||
+        !internal?.reserved ||
+        target.trackingNumber !== result.trackingNumber ||
+        !singleParcelExcerpt(result.excerpt, result.trackingNumber) ||
         !browserEvidenceUrlMatches(target, result.finalUrl)
       )
         return { action, version, accepted: false };
-      if (
-        result.kind === "carrier_tracking" &&
-        result.trackingNumber === target.trackingNumber
-      ) {
-        await endAttempt(tx, row, input, now, {
-          kind: result.kind,
-          status: result.status,
-        });
-        return { action, version, accepted: true };
-      }
+      await q
+        .update(run)
+        .set({
+          dispatchEventId: await evidenceDispatchId(
+            internal.lease,
+            target,
+            binding === "ordinary" ? undefined : binding,
+          ),
+          updatedAt: now,
+        })
+        .where(eq(run.id, row.id));
+      internal.reserved.id = row.id;
+      return { action, version, accepted: true };
+    }
+    if (!internal || !browserEvidenceUrlMatches(target, result.finalUrl))
       return { action, version, accepted: false };
-    };
-    return saveReport();
+    if (result.trackingNumber === target.trackingNumber) {
+      await endAttempt(tx, row, input, now, {
+        kind: result.kind,
+        status: result.status,
+      });
+      return { action, version, accepted: true };
+    }
+    return { action, version, accepted: false };
   });
 }
 

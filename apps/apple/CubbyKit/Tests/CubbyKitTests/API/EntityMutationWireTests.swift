@@ -43,10 +43,22 @@ struct EntityMutationWireTests {
         let seen = Mutex<[Seen]>([])
         JSONNullStub.handler.withLock { handler in
             handler = { request in
-                let data = (try? StubNetworking.requestBody(request)) ?? Data()
+                let data: Data
+                do {
+                    data = try StubNetworking.requestBody(request) ?? Data()
+                } catch {
+                    Issue.record("Failed to read request body: \(error)")
+                    data = Data()
+                }
                 let encoding = request.value(forHTTPHeaderField: "Content-Encoding")
                 let json = encoding == "gzip" ? Self.gunzip(data) : data
-                let envelope = (try? JSONDecoder().decode(JSONValue.self, from: json)) ?? .null
+                let envelope: JSONValue
+                do {
+                    envelope = try JSONDecoder().decode(JSONValue.self, from: json)
+                } catch {
+                    Issue.record("Failed to decode operation envelope: \(error)")
+                    envelope = .null
+                }
                 let operation = request.url?.lastPathComponent
                 if envelope["operation"]?.stringValue != operation {
                     Issue.record("Operation envelope id did not match the request path")
@@ -69,9 +81,12 @@ struct EntityMutationWireTests {
 
     private static func gunzip(_ body: Data) -> Data {
         var stream = z_stream()
-        guard
-            inflateInit2_(&stream, 15 + 16, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK
-        else { return Data() }
+        let initStatus = inflateInit2_(
+            &stream, 15 + 16, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+        guard initStatus == Z_OK else {
+            Issue.record("inflateInit2_ failed with zlib status \(initStatus)")
+            return Data()
+        }
         defer { inflateEnd(&stream) }
         var output = Data(count: 4 << 20)
         let status = body.withUnsafeBytes { input in
@@ -84,7 +99,11 @@ struct EntityMutationWireTests {
                 return inflate(&stream, Z_FINISH)
             }
         }
-        return status == Z_STREAM_END ? output.prefix(Int(stream.total_out)) : Data()
+        guard status == Z_STREAM_END else {
+            Issue.record("inflate failed with zlib status \(status)")
+            return Data()
+        }
+        return output.prefix(Int(stream.total_out))
     }
 
     @Test func clearedKeysBecomeNullBesideTheTypedValues() async throws {
@@ -104,7 +123,6 @@ struct EntityMutationWireTests {
                 "action": "update", "entity": "product", "id": "PRD-2345",
                 "data": ["notes": "Polished", "brandId": .null, "categoryId": .null],
             ])
-        // The declared length is the sent body's own.
         #expect(request.contentLength == String(request.byteCount))
     }
 

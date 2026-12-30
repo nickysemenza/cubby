@@ -6,7 +6,7 @@ import type {
 
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 
-import type { PlotEventRecord } from "./event-bands";
+import { normalizedEventSpan, type PlotEventRecord } from "./event-bands";
 
 export type EventWellnessReport = "sleep-after-concerts" | "festival-activity";
 
@@ -76,6 +76,23 @@ export function wellnessQueryWindow(
   };
 }
 
+/** Split long wellness reads below the daily Plot spine cap of 1,826 buckets. */
+export function wellnessHealthWindows(
+  report: EventWellnessReport,
+  dateFrom: string,
+  dateTo: string,
+): Array<{ dateFrom: string; dateTo: string }> {
+  const window = wellnessQueryWindow(report, dateFrom, dateTo);
+  const windows: Array<{ dateFrom: string; dateTo: string }> = [];
+  for (let from = window.dateFrom; from <= window.dateTo;) {
+    const chunkEnd = shiftPlainDate(from, 1799);
+    const to = chunkEnd < window.dateTo ? chunkEnd : window.dateTo;
+    windows.push({ dateFrom: from, dateTo: to });
+    from = shiftPlainDate(to, 1);
+  }
+  return windows;
+}
+
 /**
  * Map a daily `plot.query` series to observed numeric values keyed by civil
  * date (`bucket.start`). Null/missing buckets are omitted, never converted to 0.
@@ -112,15 +129,6 @@ function mean(values: readonly number[]): number | null {
   return sum / values.length;
 }
 
-function normalizedSpan(event: PlotEventRecord): {
-  start: string;
-  end: string;
-} {
-  return event.start <= event.end
-    ? { start: event.start, end: event.end }
-    : { start: event.end, end: event.start };
-}
-
 export function wellnessReportEvents(
   events: readonly PlotEventRecord[],
   report: EventWellnessReport,
@@ -130,7 +138,7 @@ export function wellnessReportEvents(
   const kind = report === "sleep-after-concerts" ? "concert" : "festival";
   return events.filter((event) => {
     if (event.kind !== kind) return false;
-    const { start, end } = normalizedSpan(event);
+    const { start, end } = normalizedEventSpan(event);
     if (
       report === "sleep-after-concerts" &&
       event.attendedSetDates.length > 0
@@ -152,8 +160,6 @@ function uniqueSortedDates(dates: readonly string[]): string[] {
 interface ConcertSleepNight {
   showDate: string;
   wakeDate: string;
-  wakeWeekday: number;
-  wakeWeekdayLabel: string;
   events: PlotEventRecord[];
   sleepHours: number | null;
   baselineHours: number | null;
@@ -177,7 +183,6 @@ interface ConcertWeekdayComparison {
 export interface SleepAfterConcertsAnalysis {
   dateFrom: string;
   dateTo: string;
-  totalConcerts: number;
   candidateNights: number;
   observedNights: number;
   missingSleepNights: number;
@@ -185,6 +190,7 @@ export interface SleepAfterConcertsAnalysis {
   unmatchedWeekdayNights: number;
   unconfirmedMultiDayConcerts: PlotEventRecord[];
   concertMeanHours: number | null;
+  pairedConcertMeanHours: number | null;
   /** Weighted by the weekday mix of observed concert nights that have a non-event baseline. */
   matchedBaselineHours: number | null;
   deltaHours: number | null;
@@ -221,7 +227,7 @@ export function analyzeSleepAfterConcerts(input: {
   // Map showDate -> concerts confirmed on that show date.
   const concertsByShowDate = new Map<string, PlotEventRecord[]>();
   for (const concert of concerts) {
-    const { start, end } = normalizedSpan(concert);
+    const { start, end } = normalizedEventSpan(concert);
     let confirmedDates: string[];
     if (concert.attendedSetDates.length > 0) {
       confirmedDates = uniqueSortedDates(concert.attendedSetDates).filter(
@@ -246,17 +252,17 @@ export function analyzeSleepAfterConcerts(input: {
   const anyOutingDates = new Set<string>();
   const normalizedOutings = events.map((event) => ({
     event,
-    ...normalizedSpan(event),
+    ...normalizedEventSpan(event),
   }));
+  // Include one day before `dateFrom` if an outing overlaps it, because its
+  // following wake date is `dateFrom`.
+  const dayBeforeWindow = shiftPlainDate(dateFrom, -1);
   for (const { start, end } of normalizedOutings) {
     const clippedStart = start < dateFrom ? dateFrom : start;
     const clippedEnd = end > dateTo ? dateTo : end;
     for (const d of enumeratePlainDates(clippedStart, clippedEnd)) {
       anyOutingDates.add(d);
     }
-    // Include one day before `dateFrom` if an outing overlaps it, because its
-    // following wake date is `dateFrom`.
-    const dayBeforeWindow = shiftPlainDate(dateFrom, -1);
     if (start <= dayBeforeWindow && end >= dayBeforeWindow) {
       anyOutingDates.add(dayBeforeWindow);
     }
@@ -287,7 +293,6 @@ export function analyzeSleepAfterConcerts(input: {
 
   const nights: ConcertSleepNight[] = [];
   const concertSleepByWeekday = new Map<number, number[]>();
-  const matchedWeekdaysUsed = new Set<number>();
 
   let observedNights = 0;
   let missingSleepNights = 0;
@@ -302,7 +307,6 @@ export function analyzeSleepAfterConcerts(input: {
     const dayConcerts = concertsByShowDate.get(showDate)!;
     const wakeDate = shiftPlainDate(showDate, 1);
     const wakeWeekday = plainDateWeekday(wakeDate);
-    const wakeWeekdayLabel = WEEKDAY_LABELS[wakeWeekday]!;
 
     const prevDay = shiftPlainDate(showDate, -1);
     const nextDay = wakeDate;
@@ -337,7 +341,7 @@ export function analyzeSleepAfterConcerts(input: {
     if (hasAdjacentEvent) adjacentEventNights += 1;
 
     const sleepHours = sleepByWakeDate.get(wakeDate) ?? null;
-    const weekdayBaseline = baselineByWeekday.get(wakeWeekday) ?? [];
+    const weekdayBaseline = baselineByWeekday.get(wakeWeekday)!;
     const baselineHours = mean(weekdayBaseline);
     const baselineCount = weekdayBaseline.length;
     const deltaHours =
@@ -351,7 +355,6 @@ export function analyzeSleepAfterConcerts(input: {
       const list = concertSleepByWeekday.get(wakeWeekday) ?? [];
       list.push(sleepHours);
       concertSleepByWeekday.set(wakeWeekday, list);
-      matchedWeekdaysUsed.add(wakeWeekday);
 
       if (baselineHours !== null) {
         pairedConcertSleeps.push(sleepHours);
@@ -366,8 +369,6 @@ export function analyzeSleepAfterConcerts(input: {
     nights.push({
       showDate,
       wakeDate,
-      wakeWeekday,
-      wakeWeekdayLabel,
       events: dayConcerts,
       sleepHours,
       baselineHours,
@@ -378,12 +379,14 @@ export function analyzeSleepAfterConcerts(input: {
     });
   }
 
-  const byWeekday: ConcertWeekdayComparison[] = [...matchedWeekdaysUsed]
+  const byWeekday: ConcertWeekdayComparison[] = [
+    ...concertSleepByWeekday.keys(),
+  ]
     .sort((a, b) => a - b)
     .map((wakeWeekday) => {
       const showWeekday = (wakeWeekday + 6) % 7;
       const concertVals = concertSleepByWeekday.get(wakeWeekday) ?? [];
-      const baseVals = baselineByWeekday.get(wakeWeekday) ?? [];
+      const baseVals = baselineByWeekday.get(wakeWeekday)!;
       const concertMean = mean(concertVals);
       const baseMean = mean(baseVals);
       return {
@@ -402,8 +405,8 @@ export function analyzeSleepAfterConcerts(input: {
     });
 
   let baselineNightsTotal = 0;
-  for (const w of matchedWeekdaysUsed) {
-    baselineNightsTotal += baselineByWeekday.get(w)?.length ?? 0;
+  for (const w of concertSleepByWeekday.keys()) {
+    baselineNightsTotal += baselineByWeekday.get(w)!.length;
   }
 
   const concertMeanHours = mean(observedConcertSleeps);
@@ -418,7 +421,6 @@ export function analyzeSleepAfterConcerts(input: {
   return {
     dateFrom,
     dateTo,
-    totalConcerts: concerts.length,
     candidateNights,
     observedNights,
     missingSleepNights,
@@ -426,6 +428,7 @@ export function analyzeSleepAfterConcerts(input: {
     unmatchedWeekdayNights,
     unconfirmedMultiDayConcerts,
     concertMeanHours,
+    pairedConcertMeanHours: pairedConcertMean,
     matchedBaselineHours,
     deltaHours,
     baselineNightsTotal,
@@ -496,12 +499,24 @@ export interface FestivalActivityAnalysis {
     duringSteps: number | null;
     duringActiveEnergy: number | null;
     duringSleep: number | null;
-    postSteps: number | null;
-    postActiveEnergy: number | null;
-    postSleep: number | null;
   };
   alignedSlots: AlignedFestivalSlot[];
   festivals: FestivalActivityRow[];
+}
+
+function recordDayObservations(
+  day: string,
+  target: { steps: number[]; energy: number[]; sleep: number[] },
+  stepsByDay: ReadonlyMap<string, number>,
+  energyByDay: ReadonlyMap<string, number>,
+  sleepByWakeDate: ReadonlyMap<string, number>,
+): void {
+  const s = stepsByDay.get(day);
+  if (s !== undefined) target.steps.push(s);
+  const e = energyByDay.get(day);
+  if (e !== undefined) target.energy.push(e);
+  const sl = sleepByWakeDate.get(shiftPlainDate(day, 1));
+  if (sl !== undefined) target.sleep.push(sl);
 }
 
 function summarizePhase(
@@ -511,41 +526,24 @@ function summarizePhase(
   energyByDay: ReadonlyMap<string, number>,
   sleepByWakeDate: ReadonlyMap<string, number>,
 ): FestivalPhaseMetrics {
-  const steps: number[] = [];
-  const energy: number[] = [];
-  const sleep: number[] = [];
-
+  const obs = {
+    steps: [] as number[],
+    energy: [] as number[],
+    sleep: [] as number[],
+  };
   for (const day of days) {
-    const s = stepsByDay.get(day);
-    if (s !== undefined) steps.push(s);
-    const e = energyByDay.get(day);
-    if (e !== undefined) energy.push(e);
-    const sl = sleepByWakeDate.get(shiftPlainDate(day, 1));
-    if (sl !== undefined) sleep.push(sl);
+    recordDayObservations(day, obs, stepsByDay, energyByDay, sleepByWakeDate);
   }
 
   return {
     expectedDays: days.length,
     excludedOverlapDays,
-    stepsAvg: mean(steps),
-    stepsCount: steps.length,
-    activeEnergyAvg: mean(energy),
-    activeEnergyCount: energy.length,
-    sleepAvg: mean(sleep),
-    sleepCount: sleep.length,
-  };
-}
-
-function emptyPhase(): FestivalPhaseMetrics {
-  return {
-    expectedDays: 0,
-    excludedOverlapDays: 0,
-    stepsAvg: null,
-    stepsCount: 0,
-    activeEnergyAvg: null,
-    activeEnergyCount: 0,
-    sleepAvg: null,
-    sleepCount: 0,
+    stepsAvg: mean(obs.steps),
+    stepsCount: obs.steps.length,
+    activeEnergyAvg: mean(obs.energy),
+    activeEnergyCount: obs.energy.length,
+    sleepAvg: mean(obs.sleep),
+    sleepCount: obs.sleep.length,
   };
 }
 
@@ -583,7 +581,7 @@ export function analyzeFestivalActivity(input: {
   );
   const allOutingSpans = events.map((event) => ({
     outingId: event.outingId,
-    ...normalizedSpan(event),
+    ...normalizedEventSpan(event),
   }));
 
   const isOverlappedByOtherOuting = (day: string, selfId: string): boolean =>
@@ -641,8 +639,11 @@ export function analyzeFestivalActivity(input: {
     return slot;
   };
 
+  const makeEmptyPhase = () =>
+    summarizePhase([], 0, stepsByDay, activeEnergyByDay, sleepByWakeDate);
+
   for (const festival of festivals) {
-    const { start, end } = normalizedSpan(festival);
+    const { start, end } = normalizedEventSpan(festival);
     const calendarDays = enumeratePlainDates(start, end);
     const calendarDayCount = calendarDays.length;
 
@@ -676,9 +677,9 @@ export function analyzeFestivalActivity(input: {
         unconfirmedDays,
         attendanceStatus,
         coverageStatus: "missing",
-        pre: emptyPhase(),
-        during: emptyPhase(),
-        post: emptyPhase(),
+        pre: makeEmptyPhase(),
+        during: makeEmptyPhase(),
+        post: makeEmptyPhase(),
       });
       continue;
     }
@@ -697,24 +698,26 @@ export function analyzeFestivalActivity(input: {
       preDays.push(day);
       const slot = touchSlot("pre", offset);
       slot.eligibleFestivals += 1;
-      const s = stepsByDay.get(day);
-      if (s !== undefined) slot.steps.push(s);
-      const e = activeEnergyByDay.get(day);
-      if (e !== undefined) slot.energy.push(e);
-      const sl = sleepByWakeDate.get(shiftPlainDate(day, 1));
-      if (sl !== undefined) slot.sleep.push(sl);
+      recordDayObservations(
+        day,
+        slot,
+        stepsByDay,
+        activeEnergyByDay,
+        sleepByWakeDate,
+      );
     }
 
     for (const day of confirmedDays) {
       const dayNumber = Math.max(1, plainDateDaysBetween(start, day) + 1);
       const slot = touchSlot("during", dayNumber);
       slot.eligibleFestivals += 1;
-      const s = stepsByDay.get(day);
-      if (s !== undefined) slot.steps.push(s);
-      const e = activeEnergyByDay.get(day);
-      if (e !== undefined) slot.energy.push(e);
-      const sl = sleepByWakeDate.get(shiftPlainDate(day, 1));
-      if (sl !== undefined) slot.sleep.push(sl);
+      recordDayObservations(
+        day,
+        slot,
+        stepsByDay,
+        activeEnergyByDay,
+        sleepByWakeDate,
+      );
     }
 
     const postDays: string[] = [];
@@ -728,12 +731,13 @@ export function analyzeFestivalActivity(input: {
       postDays.push(day);
       const slot = touchSlot("post", offset);
       slot.eligibleFestivals += 1;
-      const s = stepsByDay.get(day);
-      if (s !== undefined) slot.steps.push(s);
-      const e = activeEnergyByDay.get(day);
-      if (e !== undefined) slot.energy.push(e);
-      const sl = sleepByWakeDate.get(shiftPlainDate(day, 1));
-      if (sl !== undefined) slot.sleep.push(sl);
+      recordDayObservations(
+        day,
+        slot,
+        stepsByDay,
+        activeEnergyByDay,
+        sleepByWakeDate,
+      );
     }
 
     allPreDays.push(...preDays);
@@ -852,9 +856,6 @@ export function analyzeFestivalActivity(input: {
       duringSteps: diff(during.stepsAvg, pre.stepsAvg),
       duringActiveEnergy: diff(during.activeEnergyAvg, pre.activeEnergyAvg),
       duringSleep: diff(during.sleepAvg, pre.sleepAvg),
-      postSteps: diff(post.stepsAvg, pre.stepsAvg),
-      postActiveEnergy: diff(post.activeEnergyAvg, pre.activeEnergyAvg),
-      postSleep: diff(post.sleepAvg, pre.sleepAvg),
     },
     alignedSlots,
     festivals: rows,

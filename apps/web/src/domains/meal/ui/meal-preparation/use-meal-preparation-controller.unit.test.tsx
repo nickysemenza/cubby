@@ -115,7 +115,7 @@ it("loads allocation choices only after an editor opens", async () => {
   }
 });
 
-it("offers another meal from the same day as a leftovers source", () => {
+it("numbers open leftovers from another meal on the same day", () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -173,12 +173,24 @@ it("offers another meal from the same day as a leftovers source", () => {
     createdAt: new Date("2026-03-15T12:00:00Z"),
     updatedAt: new Date("2026-03-15T12:00:00Z"),
   });
+  const secondOpenBatch = mealRecipeOut.parse({
+    ...sourceRecipe,
+    id: "00000000-0000-4000-8000-000000000004",
+  });
+  const closedRecipeId = testShortcode("recipe", "RCP-4444");
+  const closedBatch = mealRecipeOut.parse({
+    ...sourceRecipe,
+    id: "00000000-0000-4000-8000-000000000005",
+    recipeId: closedRecipeId,
+    recipe: { ...sourceRecipe.recipe, id: closedRecipeId, name: "Bread" },
+    closedAt: new Date("2026-03-15T12:00:00Z"),
+  });
   const sameDayMeal = mock(mealOut, {
     overrides: {
       id: otherMealId,
       date: "2026-03-15",
       name: "Lunch",
-      recipes: [sourceRecipe],
+      recipes: [closedBatch, sourceRecipe, secondOpenBatch],
       totals,
     },
   });
@@ -205,11 +217,18 @@ it("offers another meal from the same day as a leftovers source", () => {
     expect(hook.result.current.sourcePickerOpen).toBe(false);
     act(() => hook.result.current.beginAddPreparedPortion());
     expect(hook.result.current.sourcePickerOpen).toBe(true);
-    expect(hook.result.current.sourceChoices).toHaveLength(1);
-    expect(hook.result.current.sourceChoices[0]).toMatchObject({
-      mealId: otherMealId,
-      mealRecipeId: sourceRecipe.id,
-    });
+    expect(hook.result.current.sourceChoices).toEqual([
+      expect.objectContaining({
+        mealId: otherMealId,
+        mealRecipeId: sourceRecipe.id,
+        label: "Soup · 1 · Lunch",
+      }),
+      expect.objectContaining({
+        mealId: otherMealId,
+        mealRecipeId: secondOpenBatch.id,
+        label: "Soup · 2 · Lunch",
+      }),
+    ]);
   } finally {
     hook.unmount();
     client.clear();

@@ -15,7 +15,7 @@ nonisolated enum HealthBodyCompositionRange: String, CaseIterable, Hashable, Sen
         switch self {
         case .ninetyDays: "90D"
         case .oneYear: "1Y"
-        case .all: "All"
+        case .all: "10Y"
         }
     }
 
@@ -49,7 +49,7 @@ nonisolated enum HealthBodyCompositionRange: String, CaseIterable, Hashable, Sen
         switch self {
         case .ninetyDays: "90d avg"
         case .oneYear: "1y avg"
-        case .all: "All-time avg"
+        case .all: "10y avg"
         }
     }
 }
@@ -69,6 +69,7 @@ final class HealthBodyCompositionModel {
     var range: HealthBodyCompositionRange = .oneYear
     var selection = MarkSelection()
     private(set) var frame: PlotFrame?
+    private(set) var loadedRange: HealthBodyCompositionRange?
     private(set) var failure: String?
     /// Keeps the range picker visible once the member has shown data, even if a narrower range is empty.
     private(set) var hasObservedData = false
@@ -132,6 +133,7 @@ final class HealthBodyCompositionModel {
     ) async {
         generation += 1
         let current = generation
+        let requestedRange = range
         selection.release()
         do {
             let catalog = try await client.cachedPlotCatalog(
@@ -142,12 +144,14 @@ final class HealthBodyCompositionModel {
                 let request = Self.request(
                     catalog: catalog,
                     member: member,
-                    range: range,
+                    range: requestedRange,
                     today: HouseholdDay.string(for: now)
                 )
             else {
                 frame = nil
+                loadedRange = nil
                 failure = nil
+                if !catalog.healthAuthorized { hasObservedData = false }
                 return
             }
             let output = try await client.plotQuery(request)
@@ -155,6 +159,7 @@ final class HealthBodyCompositionModel {
             guard current == generation else { return }
             let loaded = PlotAdapter.frame(output)
             frame = loaded
+            loadedRange = requestedRange
             if !Self.lanes(loaded).isEmpty {
                 hasObservedData = true
             }
@@ -162,15 +167,21 @@ final class HealthBodyCompositionModel {
         } catch {
             guard !error.isCancellation, current == generation else { return }
             frame = nil
+            loadedRange = nil
             selection.release()
             failure = Self.failureMessage(for: error)
-            if failure != nil { Diagnostics.report(error, context: "health.body-composition") }
+            if failure != nil {
+                Diagnostics.report(error, context: "health.body-composition")
+            } else {
+                hasObservedData = false
+            }
         }
     }
 
     func reset() {
         generation += 1
         frame = nil
+        loadedRange = nil
         failure = nil
         hasObservedData = false
         selection.release()
@@ -195,7 +206,7 @@ struct HealthBodyCompositionSection: View {
                         options: HealthBodyCompositionRange.allCases.map { ($0, $0.label) }
                     )
 
-                    if let frame = model.frame, !lanes.isEmpty {
+                    if let frame = model.frame, let loadedRange = model.loadedRange, !lanes.isEmpty {
                         VStack(spacing: CubbyTokens.Space.sm) {
                             ForEach(Array(lanes.enumerated()), id: \.element.id) { index, lane in
                                 if index > 0 {
@@ -206,7 +217,7 @@ struct HealthBodyCompositionSection: View {
                                 BodyCompositionLaneRow(
                                     lane: lane,
                                     frame: frame,
-                                    spanLabel: model.range.spanLabel,
+                                    spanLabel: loadedRange.spanLabel,
                                     selection: $model.selection
                                 )
                             }

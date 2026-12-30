@@ -385,7 +385,7 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
                                 emptyLabel: "None")
                         }
                     }
-                    if let original = request.item.colorway {
+                    if let original = current.colorway {
                         LabeledContent("Original colorway", value: original)
                     }
                 }
@@ -760,8 +760,7 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
             guard section.canOpenEditor(for: current), !requiresReopen, !needsRefresh, !isSaving,
                 let change = change(confirmedShared: confirmedShared)
             else { return }
-            let previous = pending
-            let retryID = previous.flatMap {
+            let retryID = pending.flatMap {
                 $0.change == change && $0.version == current.version ? $0.requestId : nil
             }
             let input = EditInventoryShelfInput(

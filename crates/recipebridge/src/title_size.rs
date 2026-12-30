@@ -4,7 +4,7 @@
 //! scan, `parse_amount`, and dual-unit (imperial/metric) equivalence checks
 //! natively in Rust without bouncing per-match across WASM.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use ingredient::unit::MeasureKind;
@@ -205,14 +205,9 @@ pub fn size_unit_alternation() -> String {
 }
 
 fn normalize_token(token: &str) -> String {
-    let mut out = String::with_capacity(token.len());
-    for part in token.split_whitespace() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(&part.to_ascii_lowercase());
-    }
-    out
+    let mut normalized = crate::parse::collapse_whitespace(token);
+    normalized.make_ascii_lowercase();
+    normalized
 }
 
 fn is_metric_size_unit(unit: &str) -> bool {
@@ -315,12 +310,11 @@ fn find_unambiguous_size_match(name: &str) -> Option<TokenMatch> {
         return None;
     }
 
-    let mut by_norm: HashMap<String, TokenMatch> = HashMap::new();
+    let mut seen = HashSet::new();
     let mut distinct: Vec<TokenMatch> = Vec::new();
     for m in matches {
         let key = normalize_token(&name[m.start..m.end]);
-        if let std::collections::hash_map::Entry::Vacant(entry) = by_norm.entry(key) {
-            entry.insert(m);
+        if seen.insert(key) {
             distinct.push(m);
         }
     }

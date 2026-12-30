@@ -36,10 +36,9 @@ export type FinancialTransactionKind = z.infer<typeof financialTransactionKind>;
  * returned", and is separately needed on sale Purchases for real refunds to
  * buyers) and not a `purchase` (which is validated positive).
  *
- * The DB CHECK `FinancialTransaction_purchase_settlement_check` in
- * apps/web/src/server/db/schema.ts is generated from this constant and the sign
- * table in `financial-transaction.ts`, via `purchaseSettlementCheckExpression` — nothing about the rule
- * is written twice.
+ * The database allocation integrity rules reuse this roster and the sign table
+ * through purchaseSettlementKindAllowedExpression and
+ * purchaseSettlementSignSatisfiedExpression in financial-transaction.ts.
  */
 export const purchaseSettlementKinds = [
   "purchase",
@@ -107,7 +106,7 @@ export const financialTransactionSourceRefs = z
     ),
   );
 
-export const financialTransactionAllocation = z.object({
+const financialTransactionAllocation = z.object({
   purchaseId: purchaseShortcode,
   amount: settledMoney,
   confirmsMerchant: z

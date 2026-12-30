@@ -27,7 +27,6 @@ function harness(upstream: typeof fetch, initial = credential()) {
     put: async (key, value) => {
       records.set(key, value);
     },
-    delete: async (key) => records.delete(key),
   };
   return { records, session: new ChatGptSession(store, upstream), store };
 }

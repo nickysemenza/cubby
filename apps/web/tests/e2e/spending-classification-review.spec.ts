@@ -362,6 +362,7 @@ test("reviews historical item classification and preserves explicit purpose", as
     exact: true,
   });
   const roots = await spendingTree.getByRole("link").allTextContents();
+  expect(roots).toEqual(expect.arrayContaining([giftsName, purposeRootName]));
   expect(roots.indexOf(giftsName)).toBeLessThan(roots.indexOf(purposeRootName));
   await page
     .getByRole("textbox", { name: /Search/ })

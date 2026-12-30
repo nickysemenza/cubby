@@ -436,29 +436,16 @@ describe("createCubbyGatewayFetch", () => {
   // Subscription responses must not acquire API prices in the persisted pi
   // transcript, and a subsequent paid response must retain its API price.
   it("normalizes subscription costs before forwarding terminal events", async () => {
-    const response = () =>
-      new Response(
-        `data: ${JSON.stringify({
-          type: "response.completed",
-          response: {
-            id: "example-response",
-            status: "completed",
-            output: [],
-            usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 },
-          },
-        })}\n\n`,
-        { headers: { "content-type": "text/event-stream" } },
-      );
     let subscribed = true;
     const models = createModels();
     for (const provider of cubbyAgentProviders({
       policy: { mode: "direct" },
-      gateway: () => gateway(async () => response()),
+      gateway: () => gateway(async () => completedResponse()),
       recorder: createContextRecorder(),
       subscription: async (_body, options) => {
         if (!subscribed) return null;
         options?.onSelected?.();
-        return response();
+        return completedResponse();
       },
     }))
       models.setProvider(provider);

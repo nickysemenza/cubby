@@ -3,10 +3,7 @@ import type { RecipeShortcode } from "@cubby/schemas/identifiers";
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
-import {
-  recipeYieldSchema,
-  type RecipeServingBounds,
-} from "@cubby/schemas/recipe-shared";
+import { type RecipeServingBounds } from "@cubby/schemas/recipe-shared";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -57,6 +54,8 @@ import { FieldArrayItemControls } from "./field-array-item-controls";
 import { EditorTally, YieldServingsFields } from "./form-strips";
 import {
   ImportToolsPanel,
+  MAX_STAGED_IMAGES,
+  MAX_STAGED_PDF_BYTES,
   type ImportToolTab,
   type OpenTool,
   type StagedImportImage,
@@ -69,7 +68,10 @@ import {
 } from "./ingredient-preview-table";
 import { InstructionFieldArray } from "./instruction-field-array";
 import { RecipeCookbookField } from "./recipe-cookbook-field";
-import { extractCanonicalUrlFromHtml } from "./recipe-form-utils";
+import {
+  parseDraftYield,
+  extractCanonicalUrlFromHtml,
+} from "./recipe-form-utils";
 import { RecipeLivePreview } from "./recipe-live-preview";
 import { TagInput } from "./tag-input";
 import {
@@ -79,8 +81,6 @@ import {
 } from "./types";
 import { UnsavedEditsGuard } from "./unsaved-edits-guard";
 
-const MAX_STAGED_IMAGES = 4;
-const MAX_STAGED_PDF_BYTES = 20 * 1024 * 1024;
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
   "image/jpeg",
   "image/png",
@@ -147,6 +147,12 @@ const RecipeDefaultSubstituteField: FC<{
   );
 };
 
+const normalizeImportLines = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
 export const RecipeForm: FC<RecipeFormProps> = (props) => {
   const { mode, isPending, error, onCancel } = props;
   const tagsId = useId();
@@ -211,11 +217,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     wait: 200,
   });
   const ingredientLines = useMemo(
-    () =>
-      debouncedIngredients
-        .split("\n")
-        .map((l) => l.trim())
-        .filter((l) => l.length > 0),
+    () => normalizeImportLines(debouncedIngredients),
     [debouncedIngredients],
   );
 
@@ -223,11 +225,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     wait: 200,
   });
   const instructionLines = useMemo(
-    () =>
-      debouncedInstructions
-        .split("\n")
-        .map((l) => l.trim())
-        .filter((l) => l.length > 0),
+    () => normalizeImportLines(debouncedInstructions),
     [debouncedInstructions],
   );
 
@@ -274,15 +272,15 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
   const cookbookChanged = form.formState.dirtyFields.cookbookId;
   const draftServings = useWatch({ control: form.control, name: "servings" });
   const draftYield = useWatch({ control: form.control, name: "yield" });
-  const parsedYield = recipeYieldSchema.safeParse(
-    draftYield && {
-      ...draftYield,
-      upperValue: draftYield.upperValue ?? undefined,
-    },
-  );
+  const sectionNames = useWatch({
+    control: form.control,
+    name: "sections",
+    compute: (sections) => sections.map((section) => section.name),
+  });
+  const parsedYield = parseDraftYield(draftYield);
   const draftServingBounds = resolveRecipeServingBounds({
     servings: draftServings,
-    yield: parsedYield.data,
+    yield: parsedYield,
   });
   const originalRange = recipe && recipeYieldServingBounds(recipe.yield);
   const previousServingBounds = recipe
@@ -354,9 +352,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
       notes: form.getValues("notes"),
     });
 
-    if (!form.getValues("name")) {
-      form.setValue("name", patch.name, markDirty);
-    }
+    form.setValue("name", patch.name, markDirty);
 
     replaceSections(
       patch.sections.map((section, i) => ({
@@ -384,9 +380,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     }
 
     // Surface the scraped headnote and notes unless the user already has some.
-    if (patch.notes && !form.getValues("notes")?.trim()) {
-      form.setValue("notes", patch.notes, markDirty);
-    }
+    form.setValue("notes", patch.notes, markDirty);
 
     const ingredientCount = ingredientGroups.reduce(
       (sum, group) => sum + group.length,
@@ -798,19 +792,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
                       !getImageData().removeImageIds?.includes(
                         originalCover.id,
                       ),
-                    recipe: {
-                      ...draft,
-                      sections: draft.sections?.map((section) => ({
-                        ...section,
-                        ingredients: section.ingredients?.map((ingredient) => ({
-                          ...ingredient,
-                          id: undefined,
-                        })),
-                        instructions: section.instructions?.map(
-                          (instruction) => ({ ...instruction, id: undefined }),
-                        ),
-                      })),
-                    },
+                    recipe: draft,
                   });
                 })();
               }}
@@ -912,7 +894,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
                 <Section
                   key={sectionField.id}
                   className="border-t border-border pt-4"
-                  title={`Section ${sectionIndex + 1}${sectionField.name ? `: ${sectionField.name}` : ""}`}
+                  title={`Section ${sectionIndex + 1}${sectionNames[sectionIndex] ? `: ${sectionNames[sectionIndex]}` : ""}`}
                   headingAs="h4"
                   compact
                   actions={
@@ -936,7 +918,6 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
                   />
 
                   <div className="grid min-w-0 gap-5 @2xl:grid-cols-2">
-                    {/* Ingredients */}
                     <div className="min-w-0">
                       <h5 className="mb-2 eyebrow font-medium">Ingredients</h5>
                       <IngredientFieldArray
@@ -945,7 +926,6 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
                       />
                     </div>
 
-                    {/* Instructions */}
                     <div className="min-w-0">
                       <h5 className="mb-2 eyebrow font-medium">Instructions</h5>
                       <InstructionFieldArray

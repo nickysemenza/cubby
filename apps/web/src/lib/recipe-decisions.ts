@@ -93,7 +93,6 @@ export type ResolvedLineChoice = (
   decisionSource: DecisionSource;
 };
 
-/** Join a parent path prefix and child line id with `"/"`. */
 export const joinLinePath = (prefix: string, lineId: string): string => {
   if (!prefix) return lineId;
   if (!lineId) return prefix;
@@ -107,23 +106,8 @@ export const joinLinePath = (prefix: string, lineId: string): string => {
  */
 export const hasNutritionAffectingDecisions = (
   decisions: RecipeDecisions | null | undefined,
-): boolean => {
-  if (!decisions) return false;
-  for (const d of Object.values(decisions)) {
-    if (
-      d.optionIndex !== undefined ||
-      d.excluded !== undefined ||
-      d.subRecipeMode === "on_hand" ||
-      d.substituteIngredientId !== undefined ||
-      d.productId !== undefined ||
-      (d.amountsOverride !== undefined && d.amountsOverride.length > 0) ||
-      d.retainedFraction !== undefined
-    ) {
-      return true;
-    }
-  }
-  return false;
-};
+): boolean =>
+  decisions ? Object.keys(pruneDefaultDecisions(decisions)).length > 0 : false;
 
 /**
  * Strip default-only fields (`subRecipeMode: "expand"`, empty `amountsOverride`)
@@ -552,6 +536,10 @@ export const applySubRecipeDecision = (
     if ("amountsOverride" in patch) {
       if (patch.amountsOverride === undefined) delete merged.amountsOverride;
       else merged.amountsOverride = patch.amountsOverride;
+    }
+    if ("retainedFraction" in patch) {
+      if (patch.retainedFraction === undefined) delete merged.retainedFraction;
+      else merged.retainedFraction = patch.retainedFraction;
     }
     next[path] = merged;
   }

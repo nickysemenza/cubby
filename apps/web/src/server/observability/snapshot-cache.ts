@@ -36,22 +36,22 @@ function parseComputedAtMs(computedAt: string): number {
   return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms;
 }
 
-function pickFresherSnapshot(
+function snapshotsByFreshness(
   pgSnap: StoredSnapshot | null,
   doSnap: StoredSnapshot | null,
-): StoredSnapshot | null {
-  if (!pgSnap) return doSnap;
-  if (!doSnap) return pgSnap;
+): StoredSnapshot[] {
+  if (!pgSnap || !doSnap)
+    return [pgSnap, doSnap].filter((item) => item !== null);
   const pgMs = parseComputedAtMs(pgSnap.computedAt);
   const doMs = parseComputedAtMs(doSnap.computedAt);
-  if (doMs > pgMs) return doSnap;
-  if (pgMs > doMs) return pgSnap;
-  // Equal computedAt: preserve dirty marks from either store (DatabaseFreshnessDO
-  // marks snapshots dirty on database mutations without updating Postgres).
-  return {
-    ...pgSnap,
-    dirty: pgSnap.dirty || doSnap.dirty,
-  };
+  if (doMs > pgMs) return [doSnap, pgSnap];
+  if (pgMs > doMs) return [pgSnap, doSnap];
+  // Carry invalidations from either store when both copies cover the same time.
+  const dirty = pgSnap.dirty || doSnap.dirty;
+  return [
+    { ...pgSnap, dirty },
+    { ...doSnap, dirty },
+  ];
 }
 
 async function readPostgresSnapshot(
@@ -59,7 +59,7 @@ async function readPostgresSnapshot(
   key: string,
 ): Promise<StoredSnapshot | null> {
   try {
-    const [row] = await repositoryQueries(strongSnapshotDb(db))
+    const [row] = await repositoryQueries(db)
       .select({
         version: observabilitySnapshot.version,
         payload: observabilitySnapshot.payload,
@@ -109,7 +109,7 @@ async function writePostgresSnapshot(
   computedAt: Date,
 ): Promise<void> {
   try {
-    await repositoryQueries(strongSnapshotDb(db))
+    await repositoryQueries(db)
       .insert(observabilitySnapshot)
       .values({
         key,
@@ -154,24 +154,26 @@ export async function readWithNightSnapshot<T>(
     snapshotDb ? readPostgresSnapshot(snapshotDb, key) : Promise.resolve(null),
     port ? readDoSnapshot(port, key) : Promise.resolve(null),
   ]);
-  const snapshot = pickFresherSnapshot(pgSnap, doSnap);
-
   const version = 1;
-  let cached: T | null = null;
-  const stale =
-    !!snapshot &&
-    (snapshot.dirty ||
-      !(now.getTime() - Date.parse(snapshot.computedAt) < 300_000));
-  if (
-    snapshot?.version === version &&
-    (serveNightSnapshot || (!forceRefresh && (preferSnapshot || !stale)))
-  ) {
+  let cached: { data: T; computedAt: string; stale: boolean } | null = null;
+  for (const snapshot of snapshotsByFreshness(pgSnap, doSnap)) {
+    const stale =
+      snapshot.dirty ||
+      !(now.getTime() - parseComputedAtMs(snapshot.computedAt) < 300_000);
+    if (
+      snapshot.version !== version ||
+      (!serveNightSnapshot && (forceRefresh || (!preferSnapshot && stale)))
+    )
+      continue;
     try {
       const raw =
         typeof snapshot.payload === "string"
           ? JSON.parse(snapshot.payload)
           : snapshot.payload;
-      cached = schema.parse(raw);
+      const data = schema.parse(raw);
+      if (data === null) continue;
+      cached = { data, computedAt: snapshot.computedAt, stale };
+      break;
     } catch (error) {
       log.warn("Observability snapshot failed schema parse", { key, error });
     }
@@ -210,8 +212,7 @@ export async function readWithNightSnapshot<T>(
     if (
       preferSnapshot &&
       !nightMode &&
-      stale &&
-      cached !== null &&
+      cached?.stale &&
       (snapshotDb || port) &&
       !refreshing.has(key) &&
       now.getTime() >= backoffUntil
@@ -231,11 +232,11 @@ export async function readWithNightSnapshot<T>(
       });
     }
     return {
-      data: cached,
+      data: cached?.data ?? null,
       meta: {
         ...flags,
-        ...(cached !== null && stale ? { stale: true } : {}),
-        computedAt: cached === null ? null : snapshot!.computedAt,
+        ...(cached?.stale ? { stale: true } : {}),
+        computedAt: cached?.computedAt ?? null,
         fromCache: true,
       },
     };

@@ -96,8 +96,6 @@ const SENTINELS = new Set([FILTER_ANY, FILTER_NONE]);
 const DISPLAY_READ_PATH =
   /^[A-Za-z_]\w*(?:\[\d*\])*(?:\.[A-Za-z_]\w*(?:\[\d*\])*)*$/u;
 
-const filterKinds = FILTER_KINDS;
-
 const FIELD_ACRONYMS = new Set([
   "AI",
   "API",
@@ -493,6 +491,13 @@ const storedFieldExplanation = (
   };
 };
 
+const effectiveReadKey = (field: EntityFieldModelMetadata["fields"][number]) =>
+  field.readKey === undefined
+    ? field.validation.read === null
+      ? null
+      : field.key
+    : field.readKey;
+
 const validateFieldOverrides = (
   field: EntityFieldModelMetadata["fields"][number],
   context: string,
@@ -524,10 +529,24 @@ const validateFieldOverrides = (
     throw new EntityDeclarationError(
       `${context}.display.columnId is redundant with the field key.`,
     );
-  if (field.display.listOrder === (key === titleField ? 0 : index + 1))
+  if (
+    field.display.listOrder ===
+    (effectiveReadKey(field) === titleField ? 0 : index + 1)
+  )
     throw new EntityDeclarationError(
       `${context}.display.listOrder is redundant with model order.`,
     );
+};
+
+const unwrapFieldSchema = (input: z.ZodType): z.ZodType => {
+  let schema = input;
+  while (
+    schema instanceof z.ZodOptional ||
+    schema instanceof z.ZodNullable ||
+    schema instanceof z.ZodDefault
+  )
+    schema = z.instanceof(z.ZodType).parse(schema.unwrap());
+  return schema;
 };
 
 const validateEnumField = (
@@ -559,9 +578,11 @@ const validateEnumField = (
         `${fieldContext}: declare enum options and presentation.`,
       );
     if (read instanceof z.ZodEnum) {
-      const expected = [...read.options].sort((a, b) =>
-        String(a).localeCompare(String(b)),
-      );
+      const expected = [...read.options].sort((left, right) => {
+        const a = String(left);
+        const b = String(right);
+        return a < b ? -1 : a > b ? 1 : 0;
+      });
       const actual = options.map((option) => option.value).sort();
       if (
         expected.length !== actual.length ||
@@ -579,7 +600,7 @@ const validateFanoutSelections = (
   model: EntityFieldModelMetadata,
   context: string,
 ) => {
-  for (const [key, entry] of Object.entries(model.derived ?? {}))
+  for (const [key, entry] of Object.entries(model.derived))
     if (
       "stored" in entry &&
       entry.stored?.inputs.some((input) => input.selection)
@@ -587,7 +608,7 @@ const validateFanoutSelections = (
       throw new EntityDeclarationError(
         `${context}.derived.${key}: selection requires a resultSchema in model.stored.`,
       );
-  for (const [key, stored] of Object.entries(model.stored ?? {})) {
+  for (const [key, stored] of Object.entries(model.stored)) {
     for (const input of stored.inputs) {
       if (!input.selection) continue;
       const retained = input.selection.retained;
@@ -668,12 +689,7 @@ const compileFieldModel = (
       nullable: field.nullable,
       label: field.label ?? inferredFieldLabel(key, field.reference !== null),
       description: field.description,
-      readKey:
-        field.readKey === undefined
-          ? field.validation.read === null
-            ? null
-            : key
-          : field.readKey,
+      readKey: effectiveReadKey(field),
       storedKey: field.storedKey ?? null,
       storedPath: field.storedPath ?? null,
       ...(field.storedProjection ? { storedProjection: true as const } : {}),
@@ -725,9 +741,10 @@ const compileFieldModel = (
                 : field.control.options,
             },
       display: compiledFieldDisplay(field.display, {
-        detailOrder: key === titleField ? 0 : index + 1,
+        detailOrder: effectiveReadKey(field) === titleField ? 0 : index + 1,
         listOrder:
-          field.display.listOrder ?? (key === titleField ? 0 : index + 1),
+          field.display.listOrder ??
+          (effectiveReadKey(field) === titleField ? 0 : index + 1),
         valueOptions: field.display.valueOptions
           ? compileEnumOptions(
               field.display.valueOptions,
@@ -978,36 +995,29 @@ const compileFieldModel = (
       );
     if (field.storedPath) {
       const source = model.stored[field.storedKey];
-      let schema = source?.resultSchema;
-      if (!schema)
+      const resultSchema = source?.resultSchema;
+      if (!resultSchema)
         throw new EntityDeclarationError(
           `${context}.${field.key}: fromResult requires a resultSchema on ${field.storedKey}.`,
         );
+      let schema: z.ZodType = resultSchema;
       for (const segment of field.storedPath) {
-        while (
-          schema instanceof z.ZodOptional ||
-          schema instanceof z.ZodNullable ||
-          schema instanceof z.ZodDefault
-        )
-          schema = z.instanceof(z.ZodType).parse(schema.unwrap());
-        if (!(schema instanceof z.ZodObject) || !schema.shape[segment])
+        const parent = unwrapFieldSchema(schema);
+        const child =
+          parent instanceof z.ZodObject ? parent.shape[segment] : undefined;
+        if (child === undefined)
           throw new EntityDeclarationError(
             `${context}.${field.key}: fromResult path ${field.storedPath.join(".")} is not in ${field.storedKey}.`,
           );
-        schema = schema.shape[segment];
+        schema = child;
       }
-      while (
-        schema instanceof z.ZodOptional ||
-        schema instanceof z.ZodNullable ||
-        schema instanceof z.ZodDefault
-      )
-        schema = z.instanceof(z.ZodType).parse(schema.unwrap());
+      schema = unwrapFieldSchema(schema);
       const entry = model.derived[field.key];
       const expected = entry && "type" in entry ? entry.type : null;
       if (
         (expected === "number" && !(schema instanceof z.ZodNumber)) ||
         ((expected === "text" || expected === "date") &&
-          !(schema instanceof z.ZodString)) ||
+          schema.def.type !== "string") ||
         (expected === "boolean" && !(schema instanceof z.ZodBoolean))
       )
         throw new EntityDeclarationError(
@@ -1128,12 +1138,6 @@ const compileFieldModel = (
     )
       throw new EntityDeclarationError(
         `${context}.${field.key} is derived and cannot be directly createable or updateable.`,
-      );
-  }
-  for (const field of compiled.bulk) {
-    if (!compiled.update.includes(field))
-      throw new EntityDeclarationError(
-        `${context}.bulk field ${field} must also be updateable.`,
       );
   }
   return compiled;
@@ -1544,7 +1548,7 @@ const filterDescriptor = (
   context: string,
 ): FilterDescriptor => {
   const value = inferStoredBinding(declared, storage);
-  const parsedKind = filterKinds.find((candidate) => candidate === value.kind);
+  const parsedKind = FILTER_KINDS.find((candidate) => candidate === value.kind);
   if (parsedKind === undefined) {
     throw new EntityDeclarationError(
       `${context}.kind ${String(value.kind)} is unsupported; value filters are any-of (multiselect, idMulti) or boolean.`,
@@ -1624,12 +1628,8 @@ const validateDeclarationCapabilities = (
   context: string,
 ): void => {
   const capabilities = declaration.capabilities;
-  const owners = capabilities.operationOwners;
-  const validateOwner = (operation: "delete" | "merge") => {
-    return owners[operation];
-  };
-  const deleteOwner = validateOwner("delete");
-  const mergeOwner = validateOwner("merge");
+  const { delete: deleteOwner, merge: mergeOwner } =
+    capabilities.operationOwners;
   const deleteCapability = capabilities.delete;
   if (deleteCapability !== null) {
     if (deleteOwner === null) {
@@ -1824,6 +1824,7 @@ const serializedDeclarationRelations = (
 const declarationDescriptor = (
   declaration: EntityDeclarationMetadata,
   context: string,
+  mcpActions: ReturnType<typeof compileMcpActions>,
 ): DeclarationObject => {
   const descriptor: DeclarationObject = {
     dbTable: declaration.table,
@@ -1881,7 +1882,7 @@ const declarationDescriptor = (
     delete: declaration.capabilities.delete,
     merge: declaration.capabilities.merge,
   };
-  descriptor.mcp = [...compileMcpActions(declaration, context)];
+  descriptor.mcp = [...mcpActions];
 
   return descriptor;
 };
@@ -1914,13 +1915,11 @@ const validateTitleField = (
   key: string,
   context: string,
 ) => {
-  const readProjectionKeys = new Set(
-    fieldModel.fields
-      .map((field) => field.readKey)
-      .filter((readKey): readKey is string => readKey !== null),
+  if (!fieldModel.fields.some(({ readKey }) => readKey !== null)) return;
+  const titleModel = fieldModel.fields.find(
+    ({ readKey }) => readKey === titleField,
   );
-  if (readProjectionKeys.size === 0) return;
-  if (!readProjectionKeys.has(titleField))
+  if (titleModel === undefined)
     throw new EntityDeclarationError(
       `${context}.presentation.titleField "${titleField}" for entity "${key}" must be a read-projection key (a field's readKey, or its key when readKey is unset) of a declared, readable field.`,
     );
@@ -1928,15 +1927,8 @@ const validateTitleField = (
   // title, list row, relations graph, native row) showing a bare shortcode.
   // Entities whose natural title is optional declare a storage-less
   // `displayName` (read-only, computed in the repo mapper) and point here.
-  const titleModel = fieldModel.fields.find(
-    (field) => field.readKey === titleField,
-  );
-  const readSchema = titleModel?.validation.read;
-  const readsNull =
-    readSchema != null &&
-    "safeParse" in readSchema &&
-    readSchema.safeParse(null).success;
-  if (titleModel?.kind !== "text" || titleModel.nullable || readsNull)
+  const readsNull = titleModel.validation.read?.safeParse(null).success;
+  if (titleModel.kind !== "text" || titleModel.nullable || readsNull)
     throw new EntityDeclarationError(
       `${context}.presentation.titleField "${titleField}" for entity "${key}" must be a non-nullable text field; declare a read-only computed \`displayName\` when the natural title can be empty.`,
     );
@@ -1966,10 +1958,13 @@ const validateLifecycleAndResolve = (
   const readOnly = capabilities.lifecycle === "readOnly";
   if (
     readOnly &&
-    (fields?.create != null || fields?.update != null || capabilities.merge)
+    (fields?.create != null ||
+      fields?.update != null ||
+      capabilities.merge ||
+      capabilities.operationOwners.delete === "kernel")
   )
     throw new EntityDeclarationError(
-      `${context}.capabilities.lifecycle is readOnly but the entity declares a create, update or merge capability.`,
+      `${context}.capabilities.lifecycle is readOnly but the entity declares a create, update, merge or kernel delete capability.`,
     );
   const { resolve } = capabilities;
   if (resolve === null) return;
@@ -2442,13 +2437,12 @@ const compileParsedEntity = (
 
   validateDeclarationCapabilities(declaration, context);
   normalizedDeclarationRelations(declaration.relations, context);
-  const descriptor = declarationDescriptor(declaration, context);
+  const mcpActions = compileMcpActions(declaration, context);
+  const descriptor = declarationDescriptor(declaration, context, mcpActions);
   const readSchemas = {
     output: rawReadSchemas.output,
     list:
-      declaration.fields !== null &&
-      declaration.route !== null &&
-      descriptor.browserRoutes !== false
+      declaration.fields !== null && declaration.route !== null
         ? withEntityListMedia(rawReadSchemas.list)
         : rawReadSchemas.list,
     detail:
@@ -2491,10 +2485,7 @@ const compileParsedEntity = (
   );
   const table = compileEntityTable(declaration, declaredFieldModel, context);
   validateStoredTotalResults(declaration, declaredFieldModel, context);
-  const operationOwners = {
-    delete: declaration.capabilities.operationOwners.delete,
-    merge: declaration.capabilities.operationOwners.merge,
-  };
+  const { operationOwners } = declaration.capabilities;
   validateTitleField(
     declaration.presentation.titleField,
     declaredFieldModel,
@@ -2545,7 +2536,7 @@ const compileParsedEntity = (
               columnId: field.key,
               kind: "idMulti",
               deriveSchema: true,
-              placeholder: `Filter by ${field.label ?? humanize(field.key)}...`,
+              placeholder: `Filter by ${field.label}...`,
               brandRef: { entity: reference.entity },
             },
           ];
@@ -2746,11 +2737,8 @@ const compileParsedEntity = (
     ...inheritanceFilterDescriptors(declaredFieldModel.fields),
     ...auditDescriptors,
   ];
-  const descriptorUrlKeys = filterDescriptorsWithAudit.map(
-    ({ urlKey }) => urlKey,
-  );
-  const filterUrlKeys = descriptorUrlKeys;
-  if (new Set(descriptorUrlKeys).size !== descriptorUrlKeys.length) {
+  const filterUrlKeys = filterDescriptorsWithAudit.map(({ urlKey }) => urlKey);
+  if (new Set(filterUrlKeys).size !== filterUrlKeys.length) {
     throw new EntityDeclarationError(
       `${context}.filters.descriptors contains duplicate URL keys.`,
     );
@@ -2784,11 +2772,6 @@ const compileParsedEntity = (
     required(descriptor, "auditable", `${context}.descriptor`),
     `${context}.descriptor.auditable`,
   );
-  if (descriptor.browserRoutes !== undefined)
-    booleanValue(
-      descriptor.browserRoutes,
-      `${context}.descriptor.browserRoutes`,
-    );
   booleanValue(
     required(descriptor, "searchable", `${context}.descriptor`),
     `${context}.descriptor.searchable`,
@@ -2804,8 +2787,7 @@ const compileParsedEntity = (
       ? null
       : (() => {
           const output = contractValue.output;
-          const list = contractValue.list ?? output;
-          const detail = contractValue.detail ?? output;
+          const { list, detail } = contractValue;
           return {
             create: contractValue.create,
             update: contractValue.update,
@@ -2938,7 +2920,7 @@ const compileParsedEntity = (
       readOnly: declaration.capabilities.lifecycle === "readOnly",
     },
     resolve: declaration.capabilities.resolve,
-    mcpActions: compileMcpActions(declaration, context),
+    mcpActions,
     operationOwners,
     fieldModel,
     table,
@@ -3518,8 +3500,7 @@ const validateImageVisualEvidence = (
  * No classifier label may belong to two categories' BASE lists: a label that did would make
  * a photo hit ambiguous between categories before any entity ever contributes a member label.
  * Runs once over the static category catalog (`packages/schemas/src/photo-categories.ts`),
- * independent of which entities are compiled — exported so a fixture catalog can exercise the
- * duplicate case directly, without needing a full entity declaration.
+ * independent of which entities are compiled.
  */
 const validatePhotoCategoryLabels = (
   categories: Readonly<Record<string, { classifierLabels: readonly string[] }>>,

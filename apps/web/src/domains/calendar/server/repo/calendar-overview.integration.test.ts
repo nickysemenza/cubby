@@ -357,11 +357,16 @@ describe("calendar overview, detail and timeline reads", () => {
         projectName,
       })),
     );
-    const timelineIds = timeline.plantings.map((row) => row.id);
-    expect(timelineIds).toEqual(
-      expect.arrayContaining([straddles, openSeason, undated, inside]),
+    const scheduleIds = [undated, planned.id, inside, finishedUnknown];
+    expect(schedule.plantings.map((row) => row.id).sort()).toEqual(
+      [...scheduleIds].sort(),
     );
-    expect(timelineIds).not.toContain(finishedBefore);
+    expect(timeline.plantings.map((row) => row.id).sort()).toEqual(
+      [...scheduleIds, straddles, openSeason].sort(),
+    );
+    expect(timeline.plantings.map((row) => row.id)).not.toContain(
+      finishedBefore,
+    );
     for (const rows of [timeline.plantings, schedule.plantings]) {
       expect(rows.find((row) => row.id === planned.id)).toMatchObject({
         plannedTransplantOn: "2026-11-08",
@@ -583,6 +588,29 @@ describe("calendar overview, detail and timeline reads", () => {
     );
     const unknownShipmentId = `shipment:${unknownShipmentRes.shipmentIds[0]}`;
 
+    const benOrder = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        date: "2026-11-18",
+        vendorId: seller.id,
+        purchaserOverrideId: ben.id,
+      },
+      ctx.actor,
+    );
+    await createExpense(
+      ctx.db,
+      makeExpenseInput({
+        name: "Synthetic order bought by Ben",
+        date: "2026-11-18",
+        future: false,
+        cost: 85,
+        purchaseId: benOrder.shortcode,
+        beneficiaries: [{ partyId: ada.shortcode, weight: 1 }],
+      }),
+      ctx.actor,
+    );
+
     // 4. Standalone expense (no purchase) attributed to Ben.
     const standaloneBen = await createExpense(
       ctx.db,
@@ -612,6 +640,7 @@ describe("calendar overview, detail and timeline reads", () => {
     const giftPurchaseKey = `purchase:${giftOrder.shortcode}:original:2026-11-10`;
     const groceryPurchaseKey = `purchase:${groceryOrder.shortcode}:original:2026-11-14`;
     const unknownPurchaseKey = `purchase:${unknownOrder.shortcode}:original:2026-11-16`;
+    const benPurchaseKey = `purchase:${benOrder.shortcode}:original:2026-11-18`;
     const giftPlannedKey = `expense:${giftPlanned.output.id}`;
     const giftLatePlannedKey = `expense:${giftLatePlanned.output.id}`;
     const standaloneBenKey = `expense:${standaloneBen.output.id}`;
@@ -643,7 +672,6 @@ describe("calendar overview, detail and timeline reads", () => {
       );
       return {
         range,
-        overview,
         keys: range.items.map(calendarItemKey),
       };
     };
@@ -668,6 +696,7 @@ describe("calendar overview, detail and timeline reads", () => {
         mealKey,
       ]),
     );
+    expect(adaMine.keys).not.toContain(benPurchaseKey);
     expect(adaMine.range.days["2026-11-10"]?.actualSpend).toBe(120);
     expect(adaMine.range.days["2026-11-14"]?.actualSpend).toBe(95);
     expect(adaMine.range.days[TODAY]?.plannedSpend).toBe(30);
@@ -681,6 +710,7 @@ describe("calendar overview, detail and timeline reads", () => {
     );
     expect(benMine.keys).toEqual(
       expect.arrayContaining([
+        benPurchaseKey,
         unknownPurchaseKey,
         unknownShipmentId,
         standaloneBenKey,
@@ -705,14 +735,27 @@ describe("calendar overview, detail and timeline reads", () => {
 
     // Login with no linked member sees everything under orders="mine".
     const noMemberMine = await readAll({ ...november, orders: "mine" }, null);
-    expect(noMemberMine.keys).toEqual(adaMine.keys);
+    const broadKeys = [
+      giftPurchaseKey,
+      giftPlannedKey,
+      giftLatePlannedKey,
+      giftShipmentId,
+      groceryPurchaseKey,
+      unknownPurchaseKey,
+      unknownShipmentId,
+      benPurchaseKey,
+      standaloneBenKey,
+      benTask,
+      mealKey,
+    ];
+    expect(noMemberMine.keys).toEqual(expect.arrayContaining(broadKeys));
 
     // orders="everyone" sees everything for Ben too.
     const benEveryone = await readAll(
       { ...november, orders: "everyone" },
       ben.shortcode,
     );
-    expect(benEveryone.keys).toEqual(adaMine.keys);
+    expect(benEveryone.keys).toEqual(noMemberMine.keys);
 
     // Member filter attribution: purchases, shipments and purchase-backed
     // expenses belong to who BOUGHT them (Ada), never beneficiaries (Ben/Household).
@@ -730,6 +773,7 @@ describe("calendar overview, detail and timeline reads", () => {
       ]),
     );
     for (const excluded of [
+      benPurchaseKey,
       unknownPurchaseKey,
       unknownShipmentId,
       standaloneBenKey,
@@ -739,14 +783,14 @@ describe("calendar overview, detail and timeline reads", () => {
       expect(membersAda.keys).not.toContain(excluded);
     }
 
-    // Member filter for Ben: sees Ben's standalone expense and task, NOT
-    // Ada's gift order (bought by Ada) and NOT unknown order (Shared).
+    // Ben sees his purchase, standalone expense, and task. Ada's purchase
+    // and the unknown-purchaser order have different attribution.
     const membersBen = await readAll(
       { ...november, members: [ben.shortcode] },
       ada.shortcode,
     );
     expect(membersBen.keys).toEqual(
-      expect.arrayContaining([standaloneBenKey, benTask]),
+      expect.arrayContaining([benPurchaseKey, standaloneBenKey, benTask]),
     );
     for (const excluded of [
       giftPurchaseKey,

@@ -15,6 +15,7 @@ import {
 import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
+import { formatEstimate } from "~/lib/nutrition-format";
 import type { UnitSystemPreference } from "~/lib/quantity-presentation";
 import { hasRecipeProductChoices } from "~/lib/recipe-decisions";
 import { blockReasonText } from "~/lib/sub-recipe-reason";
@@ -56,7 +57,6 @@ import { Stack } from "~/ui/surfaces/stack";
 import { SpokenMeasure } from "./meal-contributions";
 import { formatAmount, statusClass } from "./meal-format";
 import { mealEstimateText } from "./meal-measurement";
-import { formatCostEstimate } from "./meal-nutrition";
 import type { MealTreeRow } from "./meal-tree-model";
 import {
   formatDecisionBadgeText,
@@ -294,7 +294,7 @@ export interface MealDependencyTreeProps {
   rows: readonly MealTreeRow[];
   /** Unit-system preference shared across Shopping & Meal views. */
   preference?: UnitSystemPreference;
-  /** Default expansion: `"roots"` expands depth-0 rows on mount; `true` expands all; `{}` starts collapsed. */
+  /** Default expansion: `"roots"` expands depth-0 rows on mount; `"all"` expands all; `"none"` starts collapsed. */
   defaultExpanded?: "roots" | "all" | "none";
   isShoppingLoading?: boolean;
   isPending?: boolean;
@@ -523,6 +523,9 @@ export function MealDependencyTree({
                 }
 
                 if (row.kind === "subrecipe") {
+                  const reasonLabel = row.unexpandedReason
+                    ? blockReasonText(row.unexpandedReason)
+                    : null;
                   const hasChoices =
                     row.decisionNode != null &&
                     row.decisionNode.options.length > 1;
@@ -560,13 +563,13 @@ export function MealDependencyTree({
                             className={cn(row.isExcluded && "line-through")}
                           />
                         )}
-                        {row.unexpandedReason ? (
+                        {reasonLabel ? (
                           <span
                             className="inline-flex items-center gap-1 text-2xs text-warning-ink"
-                            title={blockReasonText(row.unexpandedReason)}
+                            title={reasonLabel}
                           >
                             <WarningIcon className="size-3 shrink-0" />
-                            {blockReasonText(row.unexpandedReason)}
+                            {reasonLabel}
                           </span>
                         ) : null}
                       </Row>
@@ -749,7 +752,7 @@ export function MealDependencyTree({
                   if (row.scaledTotals) {
                     return (
                       <span className="font-mono text-xs tabular-nums">
-                        {formatCostEstimate(row.scaledTotals)}
+                        {formatEstimate(row.scaledTotals.cost, "cost")}
                       </span>
                     );
                   }

@@ -10,16 +10,6 @@ import {
   type SpecialistImportMap,
 } from "./echarts-specialists";
 
-function createDeferred<T>() {
-  let resolveDeferred!: (value: T) => void;
-  let rejectDeferred!: (reason?: unknown) => void;
-  const promise = new Promise<T>((resolve, reject) => {
-    resolveDeferred = resolve;
-    rejectDeferred = reject;
-  });
-  return { promise, resolve: resolveDeferred, reject: rejectDeferred };
-}
-
 describe("detectEChartSpecialists", () => {
   it("returns an empty list for common canvas charts", () => {
     expect(
@@ -102,7 +92,7 @@ describe("detectEChartSpecialists", () => {
 
 describe("createEChartSpecialistLoader", () => {
   it("deduplicates concurrent loads, caches loaded keys, and retries after failures", async () => {
-    const heatmapDeferred = createDeferred<EChartsExtension>();
+    const heatmapDeferred = Promise.withResolvers<EChartsExtension>();
     let boxplotAttempts = 0;
     const boxplotSpy = vi.fn(async () => {
       boxplotAttempts += 1;

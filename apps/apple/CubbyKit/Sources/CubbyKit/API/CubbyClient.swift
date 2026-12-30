@@ -342,7 +342,7 @@ public actor CubbyClient {
         cursor: String? = nil, limit: Int = 50, orders: OrderScope = .everyone,
         createdAtFrom: Date? = nil
     ) async throws -> AuditLogListOut {
-        let fromString = try createdAtFrom.map { try LenientISO8601DateTranscoder().encode($0) }
+        let fromString = createdAtFrom.map { LenientISO8601DateTranscoder().encode($0) }
         return try await native_auditLog_list(
             body: .init(
                 orders: .init(rawValue: orders.rawValue), createdAtFrom: fromString,
@@ -434,6 +434,12 @@ public actor CubbyClient {
         )
     }
 
+    package func scanJSON(raw: String, at location: LocationCode) async throws -> JSONValue {
+        try await request(
+            "inventory.scanAtLocation",
+            body: ScanAtLocationInput(locationId: location, code: .value1(.scan(.init(value: raw)))))
+    }
+
     public func resolveStrays(to target: LocationCode, moves: [StrayMove]) async throws
         -> ResolveScanStraysOut
     {
@@ -488,17 +494,34 @@ public actor CubbyClient {
     public func search(_ text: String, kinds: [EntityKey]? = nil, limit: Int = 10, offset: Int = 0)
         async throws -> [SearchHit]
     {
+        guard let query = searchFindInput(text, kinds: kinds, limit: limit, offset: offset) else {
+            return []
+        }
+        return try await native_search_find(body: query)
+    }
+
+    package func searchJSON(_ text: String, kinds: [EntityKey]? = nil, limit: Int = 10, offset: Int = 0)
+        async throws -> JSONValue
+    {
+        guard let query = searchFindInput(text, kinds: kinds, limit: limit, offset: offset) else {
+            return .array([])
+        }
+        return try await request("search.find", body: query)
+    }
+
+    private func searchFindInput(
+        _ text: String, kinds: [EntityKey]?, limit: Int, offset: Int
+    ) -> SearchFindInput? {
         let trimmed = String(
             text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SearchHit.maxQueryLength))
-        guard !trimmed.isEmpty else { return [] }
+        guard !trimmed.isEmpty else { return nil }
         var query = SearchFindInput(
             query: trimmed, limit: min(max(limit, 1), SearchHit.maxLimit), offset: max(0, offset)
         )
-        // `search.find`'s body declares its own searchable-entity enum, so catalog keys are
-        // matched into it by raw value; a key it has not heard of is dropped rather than sent. Hits
-        // name their entity by raw string (`SearchHit.key` is nil for an undeclared kind).
+        // The search input takes raw catalog keys. For a hit with an undeclared kind,
+        // `SearchHit.key` is nil.
         query.entityKinds = (kinds ?? EntityCatalog.intentExposed.map(\.key)).map(\.rawValue)
-        return try await native_search_find(body: query)
+        return query
     }
 
     /// Grouped search (`search.grouped`) that folds Product size/version groups post-retrieval.
@@ -592,8 +615,7 @@ public actor CubbyClient {
         filters: EntityFilterState
     ) async throws -> ListPage<EntityRow> {
         var typedFilters = UsdaListInputFilters(foodsOnly: true)
-        for name in filters.names {
-            guard let value = filters[name] else { continue }
+        for (name, value) in filters.values.sorted(by: { $0.key < $1.key }) {
             switch name {
             case "nameFilter": typedFilters.nameFilter = try value.string(name)
             case "dataTypeFilter": typedFilters.dataTypeFilter = .value2(try value.enumCases(name))

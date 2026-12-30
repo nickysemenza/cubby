@@ -66,78 +66,72 @@ export function expenseVendorColumn(
     asPurchase?: boolean;
   },
 ) {
-  return helper.accessor(
-    (row) => {
-      const effectiveRowVendor = fieldValueOf(row.fields.vendor);
-      return effectiveRowVendor;
-    },
-    {
-      id: opts?.id ?? "vendor",
-      header: opts?.asPurchase ? "Purchase" : "Vendor",
-      filterFn: vendorIdFilterFn,
-      meta: attachCubbyColumnMeta({
-        className: opts?.asPurchase ? "w-56" : "w-40",
-        filterConfig: manifestFilterConfig(
-          queryClient,
-          "expense",
-          opts?.id ?? "vendor",
-          opts?.vendorOptions ? { vendor: opts.vendorOptions } : undefined,
-        ),
-      }),
-      cell: (info) => {
-        const expense = info.row.original;
-        const vendor = info.getValue();
-        return (
-          <EditableEntityCell<VendorName>
-            value={vendor ? { id: vendor, name: vendor } : null}
-            label="vendor"
-            clearable
-            // Keep editing outside the link trigger.
-            trigger="pencil"
-            onSave={(newVendor) => save(newVendor, expense)}
-            SearchProvider={WithVendorSearch}
-            renderValue={(v) => {
-              if (opts?.asPurchase) {
-                const purchaseId = fieldValueOf(expense.fields.purchaseId);
-                if (purchaseId) {
-                  const label = purchaseLabel({
-                    orderId: fieldValueOf(expense.fields.orderId),
-                    displayLabel: expense.purchaseDisplayLabel,
-                    vendorName: v?.name ?? fieldValueOf(expense.fields.vendor),
-                    date: expense.purchaseDate,
-                  });
-                  return (
-                    <EntityRefLink
-                      entity="purchase"
-                      id={purchaseId}
-                      name={label}
-                    />
-                  );
-                }
-                return v ? (
-                  <span className="truncate">{v.name}</span>
-                ) : (
-                  <NoneValue />
+  return helper.accessor((row) => fieldValueOf(row.fields.vendor), {
+    id: opts?.id ?? "vendor",
+    header: opts?.asPurchase ? "Purchase" : "Vendor",
+    filterFn: vendorIdFilterFn,
+    meta: attachCubbyColumnMeta({
+      className: opts?.asPurchase ? "w-56" : "w-40",
+      filterConfig: manifestFilterConfig(
+        queryClient,
+        "expense",
+        opts?.id ?? "vendor",
+        opts?.vendorOptions ? { vendor: opts.vendorOptions } : undefined,
+      ),
+    }),
+    cell: (info) => {
+      const expense = info.row.original;
+      const vendor = info.getValue();
+      return (
+        <EditableEntityCell<VendorName>
+          value={vendor ? { id: vendor, name: vendor } : null}
+          label="vendor"
+          clearable
+          // Keep editing outside the link trigger.
+          trigger="pencil"
+          onSave={(newVendor) => save(newVendor, expense)}
+          SearchProvider={WithVendorSearch}
+          renderValue={(v) => {
+            if (opts?.asPurchase) {
+              const purchaseId = fieldValueOf(expense.fields.purchaseId);
+              if (purchaseId) {
+                const label = purchaseLabel({
+                  orderId: fieldValueOf(expense.fields.orderId),
+                  displayLabel: expense.purchaseDisplayLabel,
+                  vendorName: v?.name ?? fieldValueOf(expense.fields.vendor),
+                  date: expense.purchaseDate,
+                });
+                return (
+                  <EntityRefLink
+                    entity="purchase"
+                    id={purchaseId}
+                    name={label}
+                  />
                 );
               }
               return v ? (
-                <VendorCell
-                  vendor={v.name}
-                  vendorId={persistedVendorId(v.name, {
-                    vendor: fieldValueOf(expense.fields.vendor),
-                    vendorId: expense.vendorId,
-                  })}
-                  logo={expense.vendorLogo}
-                />
+                <span className="truncate">{v.name}</span>
               ) : (
                 <NoneValue />
               );
-            }}
-          />
-        );
-      },
+            }
+            return v ? (
+              <VendorCell
+                vendor={v.name}
+                vendorId={persistedVendorId(v.name, {
+                  vendor: fieldValueOf(expense.fields.vendor),
+                  vendorId: expense.vendorId,
+                })}
+                logo={expense.vendorLogo}
+              />
+            ) : (
+              <NoneValue />
+            );
+          }}
+        />
+      );
     },
-  );
+  });
 }
 
 /** Filter linked lines by Purchase, or by order text when no Purchase is linked. */
@@ -178,9 +172,7 @@ export function expenseOrderIdColumn(
       );
     },
     editable: {
-      onSave: async (newOrderId, expense) => {
-        await save(newOrderId, expense);
-      },
+      onSave: save,
     },
   });
 }

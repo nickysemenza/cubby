@@ -309,7 +309,7 @@ package final class PhotoImportRunFlow {
         }
     }
 
-    package func startNewRun(items: [PhotoSelectionItem], client: CubbyClient) {
+    package func startNewRun(items: [PhotoSelectionItem]) {
         let createRun = PhotoImportCreateRunInput(
             ledgerPartyId: selectedOwnerID, notes: notes.isEmpty ? nil : notes,
             defaults: .init(stockIntent: ownsItemsNow ? .receive : .evidence, locationId: selectedLocationID),

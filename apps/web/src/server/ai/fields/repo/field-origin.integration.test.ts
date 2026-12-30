@@ -361,7 +361,7 @@ describe("field-origin provenance and guess isolation", () => {
       "2026-09-01",
     );
     const category = fieldTarget("expense", line.id, "spendingCategoryId");
-    const { predictionHash, researchHash } = await currentHashes(
+    const { predictionHash } = await currentHashes(
       "expense",
       line.id,
       "spendingCategoryId",
@@ -396,7 +396,6 @@ describe("field-origin provenance and guess isolation", () => {
       inputHash: predictionHash,
       result: "review",
     });
-    expect(outcome?.inputHash).not.toBe(researchHash);
     expect(await category.guess()).toMatchObject({
       value: predicted.shortcode,
       confidence: 0.91,
@@ -1207,7 +1206,6 @@ describe("field-origin provenance and guess isolation", () => {
       .where(eq(vendor.id, merchant.id));
     expect(savedVendor?.defaultSpendingCategoryId).toBeNull();
 
-    // The newly stored guess is readable via readFieldGuess with its low probability.
     expect(
       await readFieldGuess(ctx.db, "expense", line.id, "spendingCategoryId"),
     ).toMatchObject({

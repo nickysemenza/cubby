@@ -318,8 +318,8 @@ struct TodayView: View {
     @State private var orders = OrderScope.mine
     @State private var needsYou: TodayNeedsYouModel?
     @State private var trends: TodayTrendsModel?
-    /// The host `today`, `nutrition`, `pulse`, `needsYou` and `trends` were built for.
-    @State private var loadedHost: String?
+    /// The session the dashboard models were built for.
+    @State private var loadedSession: Int?
     @State private var householdDay = HouseholdDay.string(for: .now)
     @State private var creation: TodayCreation?
     @State private var activeSync: (host: String, day: String, session: Int, task: Task<Void, Never>)?
@@ -373,23 +373,9 @@ struct TodayView: View {
                 }
             }
         #endif
-        .task(id: model.host) {
-            // A tab switch re-runs this task with the same host: keep what is on screen and
-            // refresh it only if the minute pulse would have. A new host starts clean.
-            let hostChanged = loadedHost != model.host
-            if hostChanged {
-                activeSync?.task.cancel()
-                activeSync = nil
-                lastSyncCompleted = nil
-                today = nil
-                nutrition = nil
-                pulse = nil
-                needsYou = nil
-                trends = nil
-                orders = .mine
-                loadedHost = model.host
-            }
-            await synchronizeDay(trigger: hostChanged ? .initial : .pulse)
+        .task(id: model.sessionGeneration) {
+            let sessionChanged = loadedSession != model.sessionGeneration
+            await synchronizeDay(trigger: sessionChanged ? .initial : .pulse)
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(for: .seconds(60))
@@ -432,7 +418,10 @@ struct TodayView: View {
         // The iPhone Work badge and the Mac sidebar read the same live alert count; quiet
         // missing facts never raise a badge.
         .onChange(of: needsYou?.badgeCount, initial: true) { _, count in
-            if let count { model.needsYouCount = count }
+            guard model.phase == .signedIn, loadedSession == model.sessionGeneration,
+                let count
+            else { return }
+            model.needsYouCount = count
         }
     }
 
@@ -441,10 +430,24 @@ struct TodayView: View {
     }
 
     /// Keeps the visible day, nutrition query, and breakdown link on one household-day value.
-    /// Coalesces overlapping launch triggers (`.task(id: model.host)` + `.onChange(of: scenePhase)`)
+    /// Coalesces overlapping launch triggers (`.task(id: model.sessionGeneration)` + `.onChange(of: scenePhase)`)
     /// onto one in-flight `batch~` read, and reuses `CubbyClient`'s shared 15-minute
     /// shared 15-minute `plot.catalog` cache on routine launches and activations.
     private func synchronizeDay(trigger: SyncTrigger) async {
+        guard model.phase == .signedIn, !Task.isCancelled else { return }
+        let sessionChanged = loadedSession != model.sessionGeneration
+        if sessionChanged {
+            activeSync?.task.cancel()
+            activeSync = nil
+            lastSyncCompleted = nil
+            today = nil
+            nutrition = nil
+            pulse = nil
+            needsYou = nil
+            trends = nil
+            orders = .mine
+            loadedSession = model.sessionGeneration
+        }
         let now = Date.now
         let currentDay = HouseholdDay.string(for: now)
         let dayChanged = currentDay != householdDay
@@ -467,7 +470,7 @@ struct TodayView: View {
             nutrition = MealNutritionModel(query: .day(currentDay), client: model.client)
         }
 
-        guard dayChanged || trigger != .pulse,
+        guard sessionChanged || dayChanged || trigger != .pulse,
             let today, let nutrition, let pulse, let needsYou, let trends
         else { return }
 
@@ -519,6 +522,9 @@ struct TodayView: View {
             async let mealsRefresh: Void = today.refreshMeals()
             // Dedicated pulse read (never batched) so quiet-hours auth keeps Neon asleep,
             // then shared with the Home Screen widget and delivery Live Activity on iOS.
+            #if os(iOS)
+                let pulseReadStartedAt = ContinuousClock.now
+            #endif
             async let pulseOutcome: Result<HouseholdPulse, any Error> = pulse.refresh()
             do {
                 try await client.loadTodayBatch(
@@ -551,7 +557,8 @@ struct TodayView: View {
             let settledPulse = await pulseOutcome
             guard isCurrent() else { return }
             #if os(iOS)
-                await HouseholdPulseCoordinator.shared.ingest(settledPulse, now: now)
+                await HouseholdPulseCoordinator.shared.ingest(
+                    settledPulse, now: now, readStartedAt: pulseReadStartedAt)
             #else
                 _ = settledPulse
             #endif

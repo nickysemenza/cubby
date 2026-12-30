@@ -109,6 +109,8 @@ package final class BackgroundActivityCenter {
         package var summary: String? { BackgroundActivityCenter.summary(among: activities) }
     }
 
+    package var visibleSlice: Slice { Slice(activities: visibleActivities) }
+
     /// `visibleActivities` filtered to `kinds` — see `Slice`.
     package func slice(_ kinds: Set<BackgroundActivity.Kind>) -> Slice {
         Slice(activities: visibleActivities.filter { kinds.contains($0.kind) })

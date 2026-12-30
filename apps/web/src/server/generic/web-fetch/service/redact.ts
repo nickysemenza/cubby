@@ -80,8 +80,8 @@ const CREDENTIAL_ASSIGNMENT =
 /**
  * Provider text (an error, a refusal, a preview) fit for any sink: each exact
  * credential value and its URL-encoded and JSON-escaped forms are removed
- * first, then bearer tokens and `key=value` credential shapes, then the
- * shared error scrubber runs. The result is cut to `maxChars`.
+ * first, then bearer tokens and `key=value` credential shapes are redacted,
+ * and the result is truncated to `maxChars`.
  */
 export function redactCredentialText(
   text: string,

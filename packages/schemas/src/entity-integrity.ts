@@ -3,6 +3,8 @@ import { entitySchema } from "./entity-core";
 import {
   relationshipEdgeKeySchema as edgeKeySchema,
   relationshipPathStepSchema,
+  relationshipInverseSchema,
+  entityRelationMetadataSchema,
   relationshipProvenanceSchema,
   entityRelationSourceMetadataSchema as relationshipSourceSchema,
 } from "./entity-definitions/relationship-shape";
@@ -128,17 +130,16 @@ export type RelationshipProvenance = z.infer<
   typeof relationshipProvenanceSchema
 >;
 
-const sourceRefSchema = z.object({
-  module: z.string().min(1),
-  export: z.string().min(1),
-});
+const declaredMutation =
+  entityRelationMetadataSchema.shape.mutation.unwrap().shape;
+const sourceRefSchema = z.object(declaredMutation.itemSchema.shape);
 
+// Manifest readers strip extra wrapper and source-reference properties.
 const relationshipMutationSchema = z.object({
-  source: z.string().min(1),
+  ...declaredMutation,
   itemSchema: sourceRefSchema,
   rowSchema: sourceRefSchema,
   adapter: sourceRefSchema,
-  audiences: z.array(z.enum(["browser", "mcp"])).min(1),
 });
 
 /** A witnessed logical step, shared by graph edges and connected-record trails. */
@@ -157,9 +158,7 @@ export const entityRelationshipSchema = z.object({
   cardinality: z.enum(["one", "many"]),
   sourceKey: z.string().min(1).optional(),
   provenance: relationshipProvenanceSchema,
-  inverse: z
-    .object({ steps: z.array(relationshipPathStepSchema).min(1) })
-    .optional(),
+  inverse: z.object(relationshipInverseSchema.shape).optional(),
   sources: z.array(relationshipSourceSchema).default([]),
   mutation: relationshipMutationSchema.optional(),
   /** The compiler derived this `many` inverse from another entity's FK. */
@@ -250,26 +249,7 @@ const impactItemSchema = z.object({
 });
 export type ImpactItem = z.infer<typeof impactItemSchema>;
 
-/**
- * The same shape in two id spaces, kept apart by the type system.
- *
- * `byTargetId` is keyed by whatever id the producer had. Inside a planner that
- * is the RAW DATABASE UUID; on the wire it must be the public shortcode, because
- * a uuid may never cross the API boundary. One structural type served both, so
- * nothing stopped an internally-built item from being returned directly — the
- * hazard is invisible at a call site since both are `Record<string, number>`.
- *
- * The brands make them mutually unassignable, and {@link toPublicImpact} is the
- * only way to obtain a `PublicImpactItem`. So the translation cannot be
- * forgotten; it can only be performed.
- *
- * Both brands are type-level only — the runtime value is unchanged, and an
- * existing `ImpactItem` still satisfies the underlying shape.
- */
-export const internalImpactItemSchema =
-  impactItemSchema.brand("InternalImpactItem");
-export type InternalImpactItem = z.infer<typeof internalImpactItemSchema>;
-
+/** Public impact keys use shortcodes. Planners must translate database IDs with toPublicImpact. */
 export const publicImpactItemSchema =
   impactItemSchema.brand("PublicImpactItem");
 export type PublicImpactItem = z.infer<typeof publicImpactItemSchema>;

@@ -19,8 +19,7 @@ export const EMAIL_HTML_FIXTURES = {
 };
 
 /**
- * What `compact_email_html` returns for each fixture, reduced to values that
- * change with any divergence: Node and workerd must both produce exactly this.
+ * Selected compaction invariants for each fixture, checked in Node and workerd.
  */
 export const EMAIL_FIXTURE_SUMMARY = {
   forwarded: {

@@ -82,6 +82,7 @@ import {
   type BatchManyOutcome,
   batchInputSchema,
   batchOutputSchema,
+  itemsBatchInputSchema,
   MCP_BATCH_MAX_BYTES,
   type McpBatchConfig,
   runMcpBatch,
@@ -95,7 +96,6 @@ import {
   projectSelection,
   readSelection,
   type ReadSelection,
-  selectionListFields,
   selectionReadFields,
   summaryReadFields,
 } from "./entity-field-selection";
@@ -231,7 +231,7 @@ const executeMcpEntity: McpEntityExecutor = async (
   if (!selection) return executeDetail(context, command, detail);
   // A selection the list or detail reader can serve reads only its fields' groups.
   if (command.action === "list" && hasListReader(command.entity)) {
-    const fields = selectionListFields(command.entity, selection);
+    const fields = selectionReadFields(command.entity, "list", selection);
     if (fields)
       return (await listOperations(command.entity)).listFields(
         context,
@@ -283,6 +283,44 @@ const executeDetail: McpEntityExecutor = async (context, command, detail) => {
     : executeEntity(context, command);
 };
 
+const runCommandWithProjection = async (
+  execute: McpEntityExecutor,
+  raw: z.output<z.ZodType>,
+  principal: Principal,
+  forcedAction?: "get",
+) => {
+  const parsed = parseInput(commandWithDetail, raw);
+  const command = forcedAction ? { ...parsed, action: forcedAction } : parsed;
+  const detail = command.resultDetail ?? "summary";
+  const { context } = principal;
+  const selection =
+    command.action === "create" || command.action === "update"
+      ? null
+      : readSelection({
+          ...parseInput(
+            z.object({ action: z.string(), entity: z.string() }),
+            command,
+          ),
+          resultDetail: command.resultDetail,
+          fields: command.fields,
+        });
+  const result = z
+    .object({ action: z.string(), entity: z.string() })
+    .passthrough()
+    .parse(await execute(context, kernelCommand(command), detail, selection));
+  return selection
+    ? projectSelection(result, selection)
+    : // SAFETY: every kernel result names its entity; the projection reads
+      // only the manifest title field for it and the published output re-parses.
+      projectEntityResult(
+        {
+          ...command,
+          resultDetail: detail === "full" ? "full" : "summary",
+        },
+        result as Parameters<typeof projectEntityResult>[1],
+      );
+};
+
 /** A kernel command run through the executor, then projected by `resultDetail`. */
 const commandAction = (
   execute: McpEntityExecutor,
@@ -293,42 +331,7 @@ const commandAction = (
   verb,
   input,
   output,
-  run: async (raw, principal) => {
-    const command = parseInput(commandWithDetail, raw);
-    const detail = command.resultDetail ?? "summary";
-    const { context } = principal;
-    const selection =
-      command.action === "create" || command.action === "update"
-        ? null
-        : readSelection({
-            ...parseInput(
-              z.object({ action: z.string(), entity: z.string() }),
-              command,
-            ),
-            resultDetail: command.resultDetail,
-            fields: command.fields,
-          });
-    const project = (result: z.output<z.ZodType>) =>
-      selection
-        ? projectSelection(result, selection)
-        : // SAFETY: every kernel result names its entity; the projection reads
-          // only the manifest title field for it and the published output re-parses.
-          projectEntityResult(
-            {
-              ...command,
-              resultDetail: detail === "full" ? "full" : "summary",
-            },
-            result as Parameters<typeof projectEntityResult>[1],
-          );
-    return project(
-      z
-        .object({ action: z.string(), entity: z.string() })
-        .passthrough()
-        .parse(
-          await execute(context, kernelCommand(command), detail, selection),
-        ),
-    );
-  },
+  run: (raw, principal) => runCommandWithProjection(execute, raw, principal),
 });
 
 const batchCommandItemInput = z.union([
@@ -373,41 +376,11 @@ const batchGetReference = z
   .passthrough();
 type BatchGetItem = z.output<typeof batchGetItemInput>;
 
-const runSingleGet = async (
+const runSingleGet = (
   execute: McpEntityExecutor,
   raw: z.output<z.ZodType>,
   principal: Principal,
-) => {
-  const command = {
-    ...parseInput(commandWithDetail, raw),
-    action: "get" as const,
-  };
-  const detail = command.resultDetail ?? "summary";
-  const { context } = principal;
-  const selection = readSelection({
-    ...parseInput(
-      z.object({ action: z.string(), entity: z.string() }),
-      command,
-    ),
-    resultDetail: command.resultDetail,
-    fields: command.fields,
-  });
-  const result = z
-    .object({ action: z.string(), entity: z.string() })
-    .passthrough()
-    .parse(await execute(context, kernelCommand(command), detail, selection));
-  return selection
-    ? projectSelection(result, selection)
-    : // SAFETY: every kernel result names its entity; the projection reads
-      // only the manifest title field for it and the published output re-parses.
-      projectEntityResult(
-        {
-          ...command,
-          resultDetail: detail === "full" ? "full" : "summary",
-        },
-        result as Parameters<typeof projectEntityResult>[1],
-      );
-};
+) => runCommandWithProjection(execute, raw, principal, "get");
 
 /**
  * Group `get` items sharing one entity, detail level, and requested field list
@@ -475,7 +448,7 @@ const runGetsAsSet =
           entity: group.entity,
           items: group.entries.map(({ item }) => ({
             id: item.id,
-            missing: item.missing ?? "error",
+            missing: item.missing,
           })),
           detail: group.detail,
           selection: group.selection,
@@ -497,10 +470,11 @@ const runGetsAsSet =
     return outcomes;
   };
 
-const getReferenceOf = (result: unknown) => {
-  const parsed = batchGetReference.parse(result);
-  return parsed.item?.id ?? `${parsed.entity}:null`;
-};
+const formatGetReference = (parsed: z.output<typeof batchGetReference>) =>
+  parsed.item?.id ?? `${parsed.entity}:null`;
+
+const getReferenceOf = (result: unknown) =>
+  formatGetReference(batchGetReference.parse(result));
 
 const getsBatch = (
   execute: McpEntityExecutor,
@@ -510,7 +484,7 @@ const getsBatch = (
   itemInput: batchGetItemInput,
   itemOutput: singleGetOutput,
   summaryOutput: batchGetReference.transform((result) => ({
-    reference: result.item?.id ?? `${result.entity}:null`,
+    reference: formatGetReference(result),
   })),
   reference: getReferenceOf,
   resultDetail: "full",
@@ -521,8 +495,7 @@ const getsBatch = (
   run: (item, itemPrincipal) => runSingleGet(execute, item, itemPrincipal),
 });
 
-const getBatchInput = batchInputSchema({
-  key: "items",
+const getBatchInput = itemsBatchInputSchema({
   itemInput: batchGetItemInput,
   resultDetail: "full",
 });
@@ -541,11 +514,7 @@ const runCommandsAsSet =
     context: BatchManyContext,
   ): Promise<BatchManyOutcome[] | null> => {
     const { principal } = context;
-    if (
-      principal.delegation ||
-      principal.context.headers.has("idempotency-key")
-    )
-      return null;
+    if (principal.context.headers.has("idempotency-key")) return null;
     const updates = items.filter(
       (item): item is Extract<BatchCommand, { action: "update" }> =>
         item.action === "update",
@@ -634,7 +603,10 @@ const previewBatch: BatchSpec<
   ) => previewEntity(principal.context, item),
 };
 
-const previewBatchInput = batchInputSchema(previewBatch);
+const previewBatchInput = itemsBatchInputSchema({
+  itemInput: previewBatch.itemInput,
+  resultDetail: previewBatch.resultDetail,
+});
 const previewOperationInput = z.strictObject({
   operation: generatedMcpEntityRelationPreviewInputSchema,
 });
@@ -732,18 +704,13 @@ export const createKernelMcpActions = (
         batchOutputSchema(singleGetOutput),
       ]),
       run: async (raw, principal, name) => {
-        if (getBatchInput.safeParse(raw).success) {
-          const batch = z
-            .object({
-              items: z.array(batchGetItemInput),
-              resultDetail: z.enum(["summary", "full"]),
-            })
-            .parse(raw);
+        const batch = getBatchInput.safeParse(raw);
+        if (batch.success) {
           return runMcpBatch(
             { ...getsBatch(execute, executeGets), name },
             {
-              items: batch.items,
-              resultDetail: batch.resultDetail,
+              items: batch.data.items,
+              resultDetail: batch.data.resultDetail,
               execution: undefined,
             },
             principal,
@@ -832,9 +799,6 @@ export const createKernelMcpActions = (
         );
       },
     },
-    /**
-     * A read-only preview of creation, relation changes, or a Vendor or FinancialTransaction merge.
-     */
     renderCards: {
       input: entityCardsInput,
       output: entityCardsOutput,
@@ -845,6 +809,9 @@ export const createKernelMcpActions = (
           execute,
         ),
     },
+    /**
+     * A read-only preview of creation, relation changes, or a Vendor or FinancialTransaction merge.
+     */
     preview: {
       input: z.union([
         entityPreviewInputSchema,
@@ -893,18 +860,13 @@ export const createKernelMcpActions = (
             ),
             new Date(),
           );
-        if (previewBatchInput.safeParse(raw).success) {
-          const batch = z
-            .object({
-              items: z.array(entityPreviewInputSchema),
-              resultDetail: z.enum(["summary", "full"]),
-            })
-            .parse(raw);
+        const batch = previewBatchInput.safeParse(raw);
+        if (batch.success) {
           return runMcpBatch(
             { ...previewBatch, name },
             {
-              items: batch.items,
-              resultDetail: batch.resultDetail,
+              items: batch.data.items,
+              resultDetail: batch.data.resultDetail,
               execution: undefined,
             },
             principal,

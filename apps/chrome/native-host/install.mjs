@@ -27,22 +27,34 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-let extensionId = "";
+if (args[0] === "--") args.shift();
+
+function usage() {
+  console.error(
+    "Usage: pnpm --dir apps/chrome native-host:install [32-char-chrome-extension-id] [--host-path <path>]",
+  );
+  process.exit(1);
+}
+
+let extensionId;
 let customHostPath = "";
 for (let i = 0; i < args.length; i += 1) {
   const arg = args[i];
-  if (arg === "--host-path" && args[i + 1]) {
-    customHostPath = args[i + 1];
-    i += 1;
-  } else if (!extensionId && !arg.startsWith("-")) {
+  if (arg === "--host-path") {
+    const path = args[++i];
+    if (customHostPath || !path?.trim() || path.startsWith("-")) usage();
+    customHostPath = path;
+  } else if (extensionId === undefined && !arg.startsWith("-")) {
     extensionId = arg.trim();
+  } else {
+    usage();
   }
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
 // Unpacked Capture and the updater use the same manifest key. Do not
 // require a member to copy the ID from a previous installation.
-if (!extensionId) {
+if (extensionId === undefined) {
   const { key } = JSON.parse(
     readFileSync(join(here, "../manifest.json"), "utf8"),
   );
@@ -54,12 +66,7 @@ if (!extensionId) {
       String.fromCharCode(97 + Number.parseInt(digit, 16)),
     );
 }
-if (!extensionId || !/^[a-p]{32}$/u.test(extensionId)) {
-  console.error(
-    "Usage: pnpm --dir apps/chrome native-host:install <32-char-chrome-extension-id> [--host-path <path>]",
-  );
-  process.exit(1);
-}
+if (!/^[a-p]{32}$/u.test(extensionId)) usage();
 
 const hostPath = resolve(customHostPath || join(here, "host.mjs"));
 try {

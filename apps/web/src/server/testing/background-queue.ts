@@ -100,7 +100,6 @@ export async function withTestRunExecution<T>(
   work: (generation: number) => Promise<T>,
   options: {
     generation?: number;
-    memberRequested?: boolean;
     attempts?: number;
     isCancelled?: () => boolean;
   } = {},

@@ -9,26 +9,22 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 
-import {
-  openRecipeRecomputeAllStream,
-  openRecipeRecomputeStaleStream,
-} from "~/domains/recipe/ui/recipe-streams";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
 import { problems } from "~/integrations/tanstack-query/generated/domains/problems.gen";
+import { problemsStreams } from "~/integrations/tanstack-query/generated/domains/problemsStreams.gen";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
+import { recipeStreams } from "~/integrations/tanstack-query/generated/domains/recipeStreams.gen";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -40,10 +36,6 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { BackfillButton } from "./backfill-button";
 import { BACKFILL } from "./backfill-registry";
-import {
-  openProblemsPruneAliasesStream,
-  openProblemsReparseStream,
-} from "./maintenance-streams";
 import { PendingButton } from "./pending-button";
 import { openSearchIndexRepairStream } from "./search-streams";
 
@@ -107,13 +99,11 @@ function MaintenanceDryRunRow({
   summary,
   onDryRun,
   dryRunPending,
-  dryRunLabel = "Preview",
   backfill,
 }: {
   summary: ReactNode;
   onDryRun: () => void;
   dryRunPending: boolean;
-  dryRunLabel?: string;
   backfill: ReactNode;
 }) {
   return (
@@ -129,7 +119,7 @@ function MaintenanceDryRunRow({
         onClick={onDryRun}
         disabled={dryRunPending}
       >
-        {dryRunPending ? "Checking…" : dryRunLabel}
+        {dryRunPending ? "Checking…" : "Preview"}
       </Button>
       {backfill}
     </Row>
@@ -141,8 +131,6 @@ function MaintenanceDryRunRow({
 // The force-recompute button stays — it's the only path that catches
 // logic-change drift the stale flag misses. It publishes bounded queue tasks
 // rather than holding one request open for the full CPU-heavy pass.
-const MaintenanceActive = createContext(true);
-
 export function RecomputeAction({
   operations = {
     dryRunRecomputeTotals: recipe.dryRunRecomputeTotals.queryOptions,
@@ -152,7 +140,6 @@ export function RecomputeAction({
     dryRunRecomputeTotals: typeof recipe.dryRunRecomputeTotals.queryOptions;
   };
 } = {}) {
-  const active = useContext(MaintenanceActive);
   const queryClient = useQueryClient();
   const abortRef = useRef<AbortController | null>(null);
   const [dryRunPending, setDryRunPending] = useState(false);
@@ -200,13 +187,11 @@ export function RecomputeAction({
     }
   }, [operations, queryClient]);
 
-  // Cheap always-on count of recipes whose totals are stale — shares the
-  // card's cached query, so no extra round-trip. The Awaiting-work card is
-  // where a lingering count gets settled.
-  const { data: counts } = useQuery({
-    ...problems.getMaintenanceCounts.queryOptions(),
-    enabled: active,
-  });
+  // Cheap always-on count of recipes whose totals are stale — shares
+  // MaintenanceTools' cached query, so no extra round-trip.
+  const { data: counts } = useQuery(
+    problems.getMaintenanceCounts.queryOptions(),
+  );
   const summary = dryRunProgress
     ? dryRunProgress.done
       ? `${dryRunProgress.wouldChange} of ${dryRunProgress.total} would change`
@@ -222,7 +207,9 @@ export function RecomputeAction({
         dryRunPending={dryRunPending}
         backfill={
           <BackfillButton<{ enqueued: number; total: number }>
-            run={(signal) => openRecipeRecomputeAllStream(signal)}
+            run={(signal) =>
+              recipeStreams.recomputeAllDurable.open(undefined, { signal })
+            }
             invalidateTags={ripple.recipe}
             idleLabel="Run"
             pendingLabel="Publishing…"
@@ -251,7 +238,9 @@ export function RecomputeAction({
 function RecomputeStaleAction() {
   return (
     <BackfillButton<{ enqueued: number; total: number }>
-      run={(signal) => openRecipeRecomputeStaleStream(signal)}
+      run={(signal) =>
+        recipeStreams.recomputeStaleDurable.open(undefined, { signal })
+      }
       invalidateTags={ripple.recipeList}
       idleLabel="Run"
       pendingLabel="Publishing…"
@@ -295,6 +284,10 @@ function ReparseAction() {
     ...problems.dryRunReparse.queryOptions(),
     enabled: false,
   });
+  const runPreview = () => {
+    setPreviewed(false);
+    void dryRun.refetch().then((result) => setPreviewed(result.isSuccess));
+  };
   return (
     <Stack gap="sm">
       <MaintenanceDryRunRow
@@ -303,12 +296,7 @@ function ReparseAction() {
             ? `${dryRun.data.wouldChange} of ${dryRun.data.total} would change`
             : null
         }
-        onDryRun={() => {
-          setPreviewed(false);
-          void dryRun
-            .refetch()
-            .then((result) => setPreviewed(result.isSuccess));
-        }}
+        onDryRun={runPreview}
         dryRunPending={dryRun.isFetching}
         backfill={
           <BackfillButton<{ updated: number; recipesAffected: number }>
@@ -317,7 +305,7 @@ function ReparseAction() {
             }
             run={(signal) => {
               setPreviewed(false);
-              return openProblemsReparseStream(signal);
+              return problemsStreams.reparseStale.open(undefined, { signal });
             }}
             invalidateTags={ripple.recipe}
             foreground
@@ -338,12 +326,7 @@ function ReparseAction() {
           title="Recipe reparse preview"
           error={dryRun.error}
           live="alert"
-          onRetry={() => {
-            setPreviewed(false);
-            void dryRun
-              .refetch()
-              .then((result) => setPreviewed(result.isSuccess));
-          }}
+          onRetry={runPreview}
         />
       ) : null}
       {previewed && dryRun.data ? (
@@ -439,7 +422,9 @@ function PruneAliasesAction() {
             }
             run={(signal) => {
               setPreviewed(false);
-              return openProblemsPruneAliasesStream(signal);
+              return problemsStreams.pruneAllUnusedAliases.open(undefined, {
+                signal,
+              });
             }}
             invalidateTags={ripple.ingredient}
             foreground
@@ -490,7 +475,7 @@ function PruneAliasesAction() {
 function RepairIndexAction() {
   return (
     <BackfillButton<SearchRebuildResult>
-      run={(signal) => openSearchIndexRepairStream(signal)}
+      run={openSearchIndexRepairStream}
       invalidateTags={ripple.search}
       idleLabel="Run"
       pendingLabel="Repairing…"
@@ -688,40 +673,34 @@ const MAINTENANCE_GROUPS: { group: string; tools: MaintenanceTool[] }[] = [
   },
 ];
 
-/**
- * One-off repair tools in Activity → Advanced maintenance. Routine upkeep runs
- * automatically; Activity supplies the heading.
- */
-export function MaintenanceTools({ active = true }: { active?: boolean }) {
+/** Settings tools for repairs outside the routine maintenance pass. */
+export function MaintenanceTools() {
   // Always-on "N to do" figures — one cheap DB query (no USDA/UPC network).
-  const { data: counts } = useQuery({
-    ...problems.getMaintenanceCounts.queryOptions(),
-    enabled: active,
-  });
+  const { data: counts } = useQuery(
+    problems.getMaintenanceCounts.queryOptions(),
+  );
 
   return (
-    <MaintenanceActive value={active}>
-      <Stack gap="lg">
-        {MAINTENANCE_GROUPS.map(({ group, tools }) => (
-          <Stack key={group} gap="tight">
-            <Eyebrow>{group}</Eyebrow>
-            <div className="divide-y divide-border/60">
-              {tools.map((t) => (
-                <MaintenanceRow
-                  key={t.label}
-                  label={t.label}
-                  description={t.description}
-                  showCount={!!t.count}
-                  count={t.count && counts ? t.count(counts) : undefined}
-                  approximate={t.approximate}
-                  action={t.action}
-                  actionPlacement={t.actionPlacement}
-                />
-              ))}
-            </div>
-          </Stack>
-        ))}
-      </Stack>
-    </MaintenanceActive>
+    <Stack gap="lg">
+      {MAINTENANCE_GROUPS.map(({ group, tools }) => (
+        <Stack key={group} gap="tight">
+          <Eyebrow>{group}</Eyebrow>
+          <div className="divide-y divide-border/60">
+            {tools.map((t) => (
+              <MaintenanceRow
+                key={t.label}
+                label={t.label}
+                description={t.description}
+                showCount={!!t.count}
+                count={t.count && counts ? t.count(counts) : undefined}
+                approximate={t.approximate}
+                action={t.action}
+                actionPlacement={t.actionPlacement}
+              />
+            ))}
+          </div>
+        </Stack>
+      ))}
+    </Stack>
   );
 }

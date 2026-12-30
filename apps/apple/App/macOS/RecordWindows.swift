@@ -97,7 +97,7 @@ struct MacRecordCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .newItem) {
             Button("Open in New Window") {
-                if case .record(let record) = scene?.target {
+                if let record = focusedRecord {
                     openWindow(id: RecordWindowScene.id, value: record)
                 }
             }

@@ -75,7 +75,6 @@ function Choice<T extends string>({
   );
 }
 
-const money = (value: number) => formatCurrency(value);
 const tableMoney = (value: number) =>
   formatCurrency(value, 2, { fixedCents: true }).replace("$", "");
 
@@ -93,7 +92,7 @@ function chartSummary(data: CashFlowProjectionOut, showNet: boolean): string {
   const peak = data.months.reduce((max, month) =>
     month.outflow > max.outflow ? month : max,
   );
-  return `Projected outflow ${money(data.totals.horizonOutflow)} from ${monthLabel(first.month)} to ${monthLabel(last.month)}, with a flat baseline of ${money(data.totals.baselineMonthly)} a month. Highest month ${monthLabel(peak.month)} at ${money(peak.outflow)}.${showNet ? ` Modeled net ${money(data.totals.netAfterScenarios)}.` : ""}`;
+  return `Projected outflow ${formatCurrency(data.totals.horizonOutflow)} from ${monthLabel(first.month)} to ${monthLabel(last.month)}, with a flat baseline of ${formatCurrency(data.totals.baselineMonthly)} a month. Highest month ${monthLabel(peak.month)} at ${formatCurrency(peak.outflow)}.${showNet ? ` Modeled net ${formatCurrency(data.totals.netAfterScenarios)}.` : ""}`;
 }
 
 type ScenarioDraft = Omit<CashFlowScenario, "amount" | "until"> & {
@@ -140,7 +139,13 @@ function ScenarioEditor({
       {scenarios.length > 0 ? (
         <StaticTable
           rows={scenarios}
-          rowKey={(scenario) => JSON.stringify(scenario)}
+          rowKey={(scenario, index) => {
+            const value = JSON.stringify(scenario);
+            const occurrence = scenarios
+              .slice(0, index)
+              .filter((previous) => JSON.stringify(previous) === value).length;
+            return JSON.stringify([value, occurrence]);
+          }}
           columns={(col) => [
             col.text("Scenario", (scenario) => scenario.label),
             col.text(
@@ -378,7 +383,7 @@ export function CashFlowView({
       >
         <Choice
           label="Horizon"
-          value={String(input.horizonMonths ?? 12)}
+          value={String(input.horizonMonths)}
           options={[
             { value: "6", label: "6M" },
             { value: "12", label: "12M" },
@@ -392,7 +397,7 @@ export function CashFlowView({
         />
         <Choice
           label="Irregular categories"
-          value={input.irregular ?? "grouped"}
+          value={input.irregular}
           options={[
             { value: "grouped", label: "Group irregular" },
             { value: "separate", label: "Separate irregular" },
@@ -409,7 +414,7 @@ export function CashFlowView({
         >
           <Switch
             id={notStartedId}
-            checked={input.includeNotStarted ?? false}
+            checked={input.includeNotStarted}
             onCheckedChange={(checked: boolean) =>
               onSearchChange({ notStarted: checked ? true : undefined })
             }
@@ -601,6 +606,7 @@ function CashFlowProjection({
   );
   const scenarioDelta =
     data.totals.horizonOutflow - data.totals.currentPlanOutflow;
+  const summary = chartSummary(data, scenarioCount > 0);
 
   return (
     <Stack gap="sm">
@@ -608,7 +614,7 @@ function CashFlowProjection({
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="text-base font-semibold tracking-[-0.02em] text-foreground-strong">
             {peakMonth
-              ? `${money(data.totals.horizonOutflow)} projected outflow over ${countLabel(data.months.length, "month")}, peaking in ${monthLabel(peakMonth.month)} at ${money(peakMonth.outflow)}`
+              ? `${formatCurrency(data.totals.horizonOutflow)} projected outflow over ${countLabel(data.months.length, "month")}, peaking in ${monthLabel(peakMonth.month)} at ${formatCurrency(peakMonth.outflow)}`
               : "No upcoming cash flow projected"}
           </h2>
           {horizonRange ? (
@@ -618,7 +624,7 @@ function CashFlowProjection({
           ) : null}
         </div>
         <p className="my-0 text-xs text-muted-foreground">
-          Baseline {money(data.totals.baselineMonthly)}/mo from{" "}
+          Baseline {formatCurrency(data.totals.baselineMonthly)}/mo from{" "}
           {formatHumanDateRange(
             data.baselineWindow.from,
             data.baselineWindow.to,
@@ -630,7 +636,7 @@ function CashFlowProjection({
             ? ` · ${countLabel(data.history.incompleteMonths, "incomplete historical month")}`
             : ""}
           {scenarioCount > 0 && scenarioDelta !== 0
-            ? ` · scenarios shift outflow by ${scenarioDelta > 0 ? "+" : "−"}${money(Math.abs(scenarioDelta))}`
+            ? ` · scenarios shift outflow by ${scenarioDelta > 0 ? "+" : "−"}${formatCurrency(Math.abs(scenarioDelta))}`
             : ""}
         </p>
         <Disclosure summary="How calculated" className="text-xs">
@@ -664,7 +670,7 @@ function CashFlowProjection({
               expenses contribute $0 and mark their month incomplete; import
               completeness is unknown.
               {data.totals.upperEstimateExtra > 0
-                ? ` Upper project estimates add up to ${money(data.totals.upperEstimateExtra)} across all projects.`
+                ? ` Upper project estimates add up to ${formatCurrency(data.totals.upperEstimateExtra)} across all projects.`
                 : ""}
             </dd>
             <dt className="font-medium text-foreground">Scenarios</dt>
@@ -682,23 +688,23 @@ function CashFlowProjection({
         items={[
           {
             label: "Current plan outflow",
-            value: money(data.totals.currentPlanOutflow),
+            value: formatCurrency(data.totals.currentPlanOutflow),
             money: true,
             context: horizonRange,
           },
           {
             label: "Baseline / month",
-            value: money(data.totals.baselineMonthly),
+            value: formatCurrency(data.totals.baselineMonthly),
             money: true,
             context: "Trailing 12 months",
           },
           {
             label: "Commitments",
-            value: money(data.totals.committedInHorizon),
+            value: formatCurrency(data.totals.committedInHorizon),
             money: true,
             context:
               data.totals.committedBeyondHorizon !== 0
-                ? `${money(data.totals.committedBeyondHorizon)} beyond horizon`
+                ? `${formatCurrency(data.totals.committedBeyondHorizon)} beyond horizon`
                 : scenarioCount > 0
                   ? "With scenarios"
                   : "Within horizon",
@@ -708,16 +714,16 @@ function CashFlowProjection({
                 {
                   label: "Modeled outflow",
                   context:
-                    money(
+                    formatCurrency(
                       data.totals.horizonOutflow -
                         data.totals.currentPlanOutflow,
                     ) + " change from plan",
-                  value: money(data.totals.horizonOutflow),
+                  value: formatCurrency(data.totals.horizonOutflow),
                   money: true,
                 },
                 {
                   label: "Scenario net",
-                  value: money(data.totals.netAfterScenarios),
+                  value: formatCurrency(data.totals.netAfterScenarios),
                   money: true,
                   context: "Scenario inflow less modeled outflow",
                 },
@@ -725,11 +731,11 @@ function CashFlowProjection({
             : []),
           {
             label: "Unscheduled",
-            value: money(data.totals.unscheduledTotal),
+            value: formatCurrency(data.totals.unscheduledTotal),
             money: true,
             context:
               data.totals.beyondHorizon > 0
-                ? `${countLabel(data.unscheduled.length, "project")} · ${money(data.totals.beyondHorizon)} later`
+                ? `${countLabel(data.unscheduled.length, "project")} · ${formatCurrency(data.totals.beyondHorizon)} later`
                 : countLabel(data.unscheduled.length, "project"),
           },
         ]}
@@ -751,13 +757,8 @@ function CashFlowProjection({
                   subMessage="The current settings produce no chartable amounts."
                   height={340}
                 >
-                  <figure
-                    aria-label={chartSummary(data, scenarioCount > 0)}
-                    className="m-0 space-y-2"
-                  >
-                    <figcaption className="sr-only">
-                      {chartSummary(data, scenarioCount > 0)}
-                    </figcaption>
+                  <figure aria-label={summary} className="m-0 space-y-2">
+                    <figcaption className="sr-only">{summary}</figcaption>
                     <CashFlowChart
                       data={data}
                       onOpen={open}
@@ -847,7 +848,7 @@ function ScenarioComparison({
 const observedMonth = (
   month: CashFlowProjectionOut["history"]["minimum"],
 ): string =>
-  `${money(month.recorded)} in ${monthLabel(month.month)}${month.hasUnpricedExpenses ? " (incomplete)" : ""}`;
+  `${formatCurrency(month.recorded)} in ${monthLabel(month.month)}${month.hasUnpricedExpenses ? " (incomplete)" : ""}`;
 
 /** What a project row's figures leave out or may still change. */
 const projectNote = (
@@ -864,7 +865,7 @@ const projectNote = (
       : null,
     row.rateEstimatedSpend === 0
       ? null
-      : `${money(row.rateEstimatedSpend)} at an estimated exchange rate`,
+      : `${formatCurrency(row.rateEstimatedSpend)} at an estimated exchange rate`,
   ]
     .filter((part) => part !== null)
     .join(" · ") || null;
@@ -874,7 +875,8 @@ function HistoricalSpending({ data }: { data: CashFlowProjectionOut }) {
   return (
     <Stack gap="sm">
       <Description className="my-0">
-        {money(history.recordedTotal)} recorded across the 12 complete months.{" "}
+        {formatCurrency(history.recordedTotal)} recorded across the 12 complete
+        months.{" "}
         {history.recordedMonths > 0 ? (
           <>
             The {countLabel(history.recordedMonths, "month")} with priced
@@ -1052,7 +1054,7 @@ function BaselineTable({ rows }: { rows: CashFlowProjectionOut["baseline"] }) {
             </>
           ),
         },
-        col.number("Months with spend", (row) => <>{row.activeMonths} of 12</>),
+        col.number("Months with spend", (row) => `${row.activeMonths} of 12`),
         {
           id: "column-2",
           header: "Trailing 12 months",

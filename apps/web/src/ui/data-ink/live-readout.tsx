@@ -60,7 +60,10 @@ export function LiveReadout({
       data-state={state}
       className={cn("flex min-w-0 flex-col gap-1", className)}
     >
-      {title != null || status != null || onUnlock || action ? (
+      {title != null ||
+      status != null ||
+      (state === "locked" && onUnlock) ||
+      action ? (
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {title != null ? <Eyebrow as="span">{title}</Eyebrow> : null}

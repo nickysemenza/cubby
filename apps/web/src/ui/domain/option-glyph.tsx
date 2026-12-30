@@ -37,12 +37,13 @@ function loadOptionGlyph(name: OptionGlyphName): Promise<Icon | null> {
   const inFlight = pending.get(name);
   if (inFlight) return inFlight;
   const loader = LAZY.get(name);
-  const promise = loader
-    ? loader().then((icon) => {
-        loaded.set(name, icon);
-        return icon;
-      })
-    : Promise.resolve(null);
+  if (!loader) return Promise.resolve(null);
+  const promise = loader()
+    .then((icon) => {
+      loaded.set(name, icon);
+      return icon;
+    })
+    .finally(() => pending.delete(name));
   pending.set(name, promise);
   return promise;
 }
@@ -56,15 +57,20 @@ function useOptionGlyph(name: OptionGlyphName): Icon | null {
   }>(() => ({ name, icon: loaded.get(name) ?? null }));
   const current = loaded.get(name) ?? (state.name === name ? state.icon : null);
   useEffect(() => {
-    if (loaded.has(name)) return;
+    if (current) return;
     let live = true;
-    void loadOptionGlyph(name).then((icon) => {
-      if (live) setState({ name, icon });
-    });
+    void loadOptionGlyph(name).then(
+      (icon) => {
+        if (live && icon) setState({ name, icon });
+      },
+      () => {
+        // A later mount can retry; keep the glyph's reserved space meanwhile.
+      },
+    );
     return () => {
       live = false;
     };
-  }, [name]);
+  }, [name, current]);
   return current;
 }
 
@@ -123,11 +129,7 @@ export function KindTag({
       className="ps-1.25 pe-1.5 text-foreground"
     >
       {glyph ? (
-        <OptionGlyph
-          name={glyph}
-          weight="bold"
-          className="size-3 text-muted-foreground"
-        />
+        <OptionGlyph name={glyph} className="text-muted-foreground" />
       ) : null}
       {option.label}
     </Badge>

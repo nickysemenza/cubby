@@ -164,6 +164,7 @@ export interface ReferenceSuggestSpec<C> extends ReferenceSuggestDecision {
   renderLine(c: C): string;
   /** A tree roster's parent link, used to suppress ancestor corrections. */
   parentIdOf?(c: C): string | null;
+  ancestorIdsOf?(c: C): readonly string[];
 }
 
 interface TextRosterSuggestSpec extends TextRosterSuggestDecision {
@@ -363,10 +364,24 @@ function pruneCandidates(raw: RawBasis, arrayKey: string): readonly string[] {
 const spendingCategoryRoster = async (
   db: Database,
   options?: readonly SpendingCategoryCandidate[],
-) =>
-  (options ?? (await spendingSuggestionOptions(db))).filter(
-    (row) => !row.groupOnly,
-  );
+) => {
+  const rows = options ?? (await spendingSuggestionOptions(db));
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  return rows
+    .filter((row) => !row.groupOnly)
+    .map((row) => {
+      const seen = new Set<string>([row.id]);
+      let parent = row.parentId ? byId.get(row.parentId) : undefined;
+      while (parent?.groupOnly && !seen.has(parent.id)) {
+        seen.add(parent.id);
+        parent = parent.parentId ? byId.get(parent.parentId) : undefined;
+      }
+      return {
+        ...row,
+        parentId: parent && !seen.has(parent.id) ? parent.id : null,
+      };
+    });
+};
 
 const spendingCategoryRuntime = {
   roster: (db: Database) => spendingCategoryRoster(db),
@@ -384,6 +399,15 @@ const sellerVendors = (db: Database, basis: ResolvedBasis) =>
     limit: VENDOR_ROSTER_CAP,
   });
 
+const lexicalProductSuggestionSpec = {
+  roster: (db: Database, basis: ResolvedBasis) =>
+    lexicalProductCandidates(db, basis.name ?? null),
+  idOf: (c: InternalSearchCandidate) => c.id,
+  labelOf: (c: InternalSearchCandidate) => c.title,
+  detailOf: (c: InternalSearchCandidate) => c.subtitle,
+  renderLine: renderProductCandidate,
+};
+
 const FIELD_SUGGEST_OVERRIDES = {
   "financialAccount.primaryCardholderId": {
     ...FIELD_SUGGEST_DECISIONS["financialAccount.primaryCardholderId"],
@@ -397,7 +421,7 @@ const FIELD_SUGGEST_OVERRIDES = {
   >,
   "financialAccount.providerVendorId": {
     ...FIELD_SUGGEST_DECISIONS["financialAccount.providerVendorId"],
-    roster: async (db) => await accountProviderVendors(db),
+    roster: accountProviderVendors,
     idOf: (candidate) => candidate.id,
     labelOf: (candidate) => candidate.name,
     renderLine: (candidate) => candidate.name,
@@ -431,7 +455,7 @@ const FIELD_SUGGEST_OVERRIDES = {
     detailOf: productCategoryPath,
     // Aliases and descriptions rank candidates locally. Send every path once.
     renderLine: productCategoryPath,
-    parentIdOf: (c) => c.ancestorIds.at(-1) ?? null,
+    ancestorIdsOf: (c) => c.ancestorIds,
   } satisfies ReferenceSuggestSpec<ProductCategorySuggestionOption>,
   "product.ingredientId": {
     ...FIELD_SUGGEST_DECISIONS["product.ingredientId"],
@@ -518,19 +542,11 @@ const FIELD_SUGGEST_OVERRIDES = {
   } satisfies ReferenceSuggestSpec<ProjectOptionsOut>,
   "cookbook.productId": {
     ...FIELD_SUGGEST_DECISIONS["cookbook.productId"],
-    roster: (db, basis) => lexicalProductCandidates(db, basis.name ?? null),
-    idOf: (c) => c.id,
-    labelOf: (c) => c.title,
-    detailOf: (c) => c.subtitle,
-    renderLine: renderProductCandidate,
+    ...lexicalProductSuggestionSpec,
   } satisfies ReferenceSuggestSpec<InternalSearchCandidate>,
   "device.productId": {
     ...FIELD_SUGGEST_DECISIONS["device.productId"],
-    roster: (db, basis) => lexicalProductCandidates(db, basis.name ?? null),
-    idOf: (c) => c.id,
-    labelOf: (c) => c.title,
-    detailOf: (c) => c.subtitle,
-    renderLine: renderProductCandidate,
+    ...lexicalProductSuggestionSpec,
   } satisfies ReferenceSuggestSpec<InternalSearchCandidate>,
   "expense.projectId": {
     ...FIELD_SUGGEST_DECISIONS["expense.projectId"],
@@ -542,11 +558,7 @@ const FIELD_SUGGEST_OVERRIDES = {
   } satisfies ReferenceSuggestSpec<ExpenseProjectOption>,
   "expense.productId": {
     ...FIELD_SUGGEST_DECISIONS["expense.productId"],
-    roster: (db, basis) => lexicalProductCandidates(db, basis.name ?? null),
-    idOf: (c) => c.id,
-    labelOf: (c) => c.title,
-    detailOf: (c) => c.subtitle,
-    renderLine: renderProductCandidate,
+    ...lexicalProductSuggestionSpec,
   } satisfies ReferenceSuggestSpec<InternalSearchCandidate>,
   "expense.vendor": {
     ...FIELD_SUGGEST_DECISIONS["expense.vendor"],
@@ -644,8 +656,6 @@ export function fieldSuggestSpecFor(
       ...FIELD_SUGGEST_REGISTRY[key],
       roster: (db: Database) => expenseProjectRoster(db, entityId),
     };
-  // SAFETY: `Object.hasOwn` just proved `key` names one of
-  // `FIELD_SUGGEST_REGISTRY`'s own declared keys, not an arbitrary string.
   if (!Object.hasOwn(FIELD_SUGGEST_REGISTRY, key)) return undefined;
   // SAFETY: Object.hasOwn above proves this dynamic key belongs to the
   // registry, while TypeScript retains only its full literal union.

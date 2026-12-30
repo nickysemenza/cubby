@@ -56,6 +56,7 @@ import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { SortableHead, type SortState } from "~/ui/primitives/sortable-head";
 import {
@@ -285,8 +286,9 @@ function useSelectionEvidence(
   );
 
   const periodText =
-    plan.kind === "expense_rows" && plan.isCumulative && plan.cumulativeThrough
-      ? `${formatHumanDateRange(plan.effectiveRange.start, plan.effectiveRange.end)} (${cumulativeLabel} ${formatCalendarDay(plan.cumulativeThrough, "dateShort")})`
+    plan.kind === "expense_rows" &&
+    plan.input.metric === "expense.spending_cumulative"
+      ? `${formatHumanDateRange(plan.effectiveRange.start, plan.effectiveRange.end)} (${cumulativeLabel} ${formatCalendarDay(plan.effectiveRange.end, "dateShort")})`
       : bucket
         ? `${bucket.label}${bucket.isPartial ? " (so far)" : ""}`
         : formatHumanDateRange(range.start, range.end);
@@ -553,12 +555,14 @@ function EvidencePaginationBar({
   noun,
   onPrev,
   onNext,
+  canOpen,
 }: {
   pageSummary: EvidencePageSummary;
   totalCount: number | null;
   noun: readonly [string, string];
   onPrev: () => void;
   onNext: () => void;
+  canOpen: boolean;
 }) {
   return (
     <>
@@ -606,7 +610,8 @@ function EvidencePaginationBar({
       </div>
 
       <p className="text-2xs text-muted-foreground/80">
-        ↑/↓ rows · Enter open · [/] page
+        ↑/↓ rows{canOpen ? " · Enter open" : ""}
+        {pageSummary.hasPrev || pageSummary.hasNext ? " · [/] page" : ""}
       </p>
     </>
   );
@@ -886,7 +891,11 @@ function EvidenceTable<Row, Field extends string>({
           </TableBody>
         </Table>
       </div>
-      <EvidencePaginationBar {...view.pagination} noun={noun} />
+      <EvidencePaginationBar
+        {...view.pagination}
+        noun={noun}
+        canOpen={Boolean(records)}
+      />
     </>
   );
 }
@@ -1101,8 +1110,10 @@ function SleepReadingsEvidence({
       failure={firstError && HEALTH_READINGS_FAILURE}
       loading={isLoading}
       notice={
-        isTruncated &&
-        `This period exceeds the ${formatCount(SLEEP_EVIDENCE_MAX_PAGES * plan.input.limit)}-interval evidence limit, so overlapping sleep stages cannot be reconciled exactly. Narrow the date range or select a single bucket to inspect exact sleep intervals.`
+        hasRepeatedCursor
+          ? "The health read repeated a page cursor, so overlapping sleep stages cannot be reconciled exactly. Try a smaller date range or a single bucket."
+          : isTruncated &&
+            `This period exceeds the ${formatCount(SLEEP_EVIDENCE_MAX_PAGES * plan.input.limit)}-interval evidence limit, so overlapping sleep stages cannot be reconciled exactly. Narrow the date range or select a single bucket to inspect exact sleep intervals.`
       }
       empty={noHealthReadings(plan)}
       view={view({
@@ -1850,6 +1861,7 @@ function ShipmentRowsEvidence({
           view={view({
             itemCount: rows.length,
             totalCount: data?.filteredTotal ?? null,
+            stale: query.isPlaceholderData,
           })}
           noun={["shipment", "shipments"]}
           records={{
@@ -1982,6 +1994,10 @@ function PlotDrillEvidence({
             drill={drill}
             range={range}
           />
+        ) : metadata.isError ? (
+          <div className="px-4 pb-3">
+            <QueryError query={metadata} title="list filter details" />
+          </div>
         ) : (
           <Skeleton className="mx-4 mb-3 h-5 w-40" />
         )}
@@ -2046,9 +2062,13 @@ function DrillRecordTable({
   const { pageIndex, reset, view } = useEvidencePaging(sliceKey);
   useEffect(() => setSort(null), [sliceKey]);
 
-  const activeFilterIds = useMemo(
-    () => new Set(drillListFilters(drill, range).map((filter) => filter.id)),
+  const compiledFilters = useMemo(
+    () => drillListFilters(drill, range),
     [drill, range],
+  );
+  const activeFilterIds = useMemo(
+    () => new Set(compiledFilters.map((filter) => filter.id)),
+    [compiledFilters],
   );
 
   const columns = useMemo(() => {
@@ -2063,7 +2083,7 @@ function DrillRecordTable({
 
   const input = useMemo(() => {
     const search = entityListSearch(queryClient, entity, {
-      filters: drillListFilters(drill, range),
+      filters: compiledFilters,
     });
     const compiled = compileEntityListInput(queryClient, entity, search, {
       pageSize: EVIDENCE_PAGE_SIZE,
@@ -2079,7 +2099,7 @@ function DrillRecordTable({
         ? { sort: [{ orderBy: sort.key, direction: sort.direction }] }
         : {}),
     };
-  }, [drill, entity, pageIndex, queryClient, range, sort]);
+  }, [compiledFilters, entity, pageIndex, queryClient, sort]);
 
   const query = useQuery({
     ...entityListFor(entity).queryOptions(input),
@@ -2124,6 +2144,7 @@ function DrillRecordTable({
         view={view({
           itemCount: items.length,
           totalCount: query.data.meta.totalCount ?? null,
+          stale: query.isPlaceholderData,
         })}
         noun={countNoun}
         records={{

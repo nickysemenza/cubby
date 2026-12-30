@@ -237,6 +237,15 @@ export async function loadInventoryShelfVersions(
     ]);
     impact.set(stock.productId, siblings);
   }
+  const assignmentIdsBySubject = new Map<string, string[]>();
+  for (const assignment of assignments) {
+    let idsForSubject = assignmentIdsBySubject.get(assignment.subject);
+    if (!idsForSubject) {
+      idsForSubject = [];
+      assignmentIdsBySubject.set(assignment.subject, idsForSubject);
+    }
+    idsForSubject.push(assignment.id);
+  }
   const requested = new Set(ids);
   return new Map(
     await Promise.all(
@@ -265,12 +274,10 @@ export async function loadInventoryShelfVersions(
               feature,
               owner: owners.get(stock.id)?.evidenceFingerprint,
               impact: impact.get(stock.productId),
-              assignments: assignments
-                .filter(
-                  ({ subject }) =>
-                    subject === assignmentSubject(stock.productId),
-                )
-                .map(({ id }) => id),
+              assignments:
+                assignmentIdsBySubject.get(
+                  assignmentSubject(stock.productId),
+                ) ?? [],
             }),
           ).then((version) => [stock.id, version] as const),
         ];

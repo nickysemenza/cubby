@@ -478,53 +478,51 @@ export const runFindingBlocks = (
 
 export const importTargetsBlocks = (
   run: TargetedRun<RunDetail["targets"][number]>,
-): ReportBlock[] =>
-  run.targets.length === 0
-    ? []
-    : [
-        note(
-          (isResearchRun(run)
-            ? researchSummary(run)
-            : targetOutcomeSummary(targetCounts(run))) ??
-            "The selected source and target are frozen for this run.",
-        ),
-        records(
-          run.targets.map((target) =>
-            row(target.id, {
-              title:
-                target.targetName ??
-                target.targetShortcode ??
-                target.targetType,
-              badges: [targetBadge(target, isResearchRun(run))],
-              lines: [
-                line(
-                  `${target.sourceLabel ?? "No source selected"}${target.vendorAccountLabel ? ` · ${target.vendorAccountLabel}` : ""}`,
-                  "muted",
-                ),
-                ...(target.outcome
-                  ? [
-                      line(
-                        `Outcome: ${target.outcome}${target.category ? ` · ${target.category}` : ""}`,
-                      ),
-                    ]
-                  : []),
-                ...(target.warning ? [line(target.warning, "warning")] : []),
-              ],
-              detail:
-                target.diff === null
-                  ? undefined
-                  : {
-                      label: "Recorded difference",
-                      text: JSON.stringify(target.diff, null, 2),
-                    },
-              ref: target.targetShortcode
-                ? { entity: target.targetType, id: target.targetShortcode }
-                : undefined,
-            }),
-          ),
-          { empty: "No explicit targets were recorded for this run." },
-        ),
-      ];
+): ReportBlock[] => {
+  if (run.targets.length === 0) return [];
+  const research = isResearchRun(run);
+  return [
+    note(
+      (research
+        ? researchSummary(run)
+        : targetOutcomeSummary(targetCounts(run))) ??
+        "The selected source and target are frozen for this run.",
+    ),
+    records(
+      run.targets.map((target) =>
+        row(target.id, {
+          title:
+            target.targetName ?? target.targetShortcode ?? target.targetType,
+          badges: [targetBadge(target, research)],
+          lines: [
+            line(
+              `${target.sourceLabel ?? "No source selected"}${target.vendorAccountLabel ? ` · ${target.vendorAccountLabel}` : ""}`,
+              "muted",
+            ),
+            ...(target.outcome
+              ? [
+                  line(
+                    `Outcome: ${target.outcome}${target.category ? ` · ${target.category}` : ""}`,
+                  ),
+                ]
+              : []),
+            ...(target.warning ? [line(target.warning, "warning")] : []),
+          ],
+          detail:
+            target.diff === null
+              ? undefined
+              : {
+                  label: "Recorded difference",
+                  text: JSON.stringify(target.diff, null, 2),
+                },
+          ref: target.targetShortcode
+            ? { entity: target.targetType, id: target.targetShortcode }
+            : undefined,
+        }),
+      ),
+    ),
+  ];
+};
 
 export const runTimelineBlocks = (
   run: Pick<RunDetail, "operations">,
@@ -755,11 +753,11 @@ export function importPreparedOrdersBlocks(
   run: PreparedRun & Pick<RunDetail, "preparedOrders">,
 ): ReportBlock[] {
   const batches = new Map<string, PreparedOrder[]>();
-  for (const order of run.preparedOrders)
-    batches.set(order.prepareOperationId, [
-      ...(batches.get(order.prepareOperationId) ?? []),
-      order,
-    ]);
+  for (const order of run.preparedOrders) {
+    const batch = batches.get(order.prepareOperationId);
+    if (batch) batch.push(order);
+    else batches.set(order.prepareOperationId, [order]);
+  }
   if (batches.size === 0) return [note("No orders were prepared.")];
   return [...batches].map(([id, orders], index) =>
     preparedBatch(

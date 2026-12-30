@@ -83,8 +83,10 @@ struct NativeHTTPTransportTests {
 
     @Test func batchSendsOneRequestAndOrdersSettledResultsByIndex() async throws {
         let (credentials, _) = try provider(with: .bearer("synthetic-token"))
+        let handlerCalls = Mutex(0)
         NativeTransportStub.handler.withLock {
             $0 = { request in
+                handlerCalls.withLock { $0 += 1 }
                 #expect(
                     request.url?.path
                         == "/api/operations/batch~entity.list,entity.detail,entity.list,entity.detail,entity.list"
@@ -95,6 +97,7 @@ struct NativeHTTPTransportTests {
                     JSONSerialization.jsonObject(with: try StubNetworking.requestBody(request))
                         as? [String: Any])
                 let batch = try #require(body["batch"] as? [[String: Any]])
+                try #require(batch.count == 5)
                 #expect(
                     batch.map { $0["operation"] as? String } == [
                         "entity.list", "entity.detail", "entity.list", "entity.detail", "entity.list",
@@ -119,6 +122,7 @@ struct NativeHTTPTransportTests {
             OperationBatchItem(operationID: "entity.detail"),
             OperationBatchItem(operationID: "entity.list"),
         ])
+        #expect(handlerCalls.withLock { $0 } == 1)
         guard outcomes.count == 5,
             case .success(let list) = outcomes[0], case .success(let null) = outcomes[1],
             case .failure(let refused) = outcomes[2], case .failure(let rejected) = outcomes[3],
@@ -183,7 +187,7 @@ struct NativeHTTPTransportTests {
             OperationBatchItem(operationID: "search.find"),
             OperationBatchItem(operationID: "entity.detail"),
         ])
-        #expect(outcomes.count == 3)
+        try #require(outcomes.count == 3)
         if case .success(let data) = outcomes[0] {
             #expect(String(decoding: data, as: UTF8.self).contains("synthetic-sibling-secret"))
         } else {
@@ -271,12 +275,14 @@ struct NativeHTTPTransportTests {
             let (credentials, _) = try provider(with: .bearer("before"))
             let trace = await RequestTrace()
             let gate = Gate()
+            let observer = HeaderObserver(trace: trace, gate: gate)
             // Bound a regression where body collection prevents observation of received headers.
             let timeout = Task {
-                try await Task.sleep(for: .seconds(1)); gate.open()  // clock-watchdog
+                try await Task.sleep(for: .seconds(1))  // clock-watchdog
+                observer.recordWatchdog()
+                gate.open()
             }
             defer { timeout.cancel() }
-            let observer = HeaderObserver(trace: trace, gate: gate)
             let server = try await InterruptedHTTPServer.start(status: status, gate: gate)
             defer { server.listener.cancel() }
             let client = NativeHTTPTransport(
@@ -287,6 +293,9 @@ struct NativeHTTPTransportTests {
                 _ = try await client.send(operationID: "entity.list")
                 Issue.record("Expected interrupted body")
             } catch {}
+            #expect(
+                observer.opener == "observer",
+                "Observer must receive headers before watchdog interruption for status \(status)")
             #expect(await trace.last?.status == status, "Partial HTTP status \(status)")
             #expect(await trace.clientUpdateRequired == (status == 426))
             #expect(await credentials.current() == (status == 401 ? nil : .bearer("after")))
@@ -561,11 +570,25 @@ struct NativeHTTPTransportTests {
     }
 }
 
-private struct HeaderObserver: RequestObserver {
+private final class HeaderObserver: RequestObserver {
     let trace: RequestTrace
     let gate: Gate
+    private let firstOpener = Mutex<String?>(nil)
+
+    init(trace: RequestTrace, gate: Gate) {
+        self.trace = trace
+        self.gate = gate
+    }
+
+    var opener: String? { firstOpener.withLock { $0 } }
+
+    func recordWatchdog() {
+        firstOpener.withLock { if $0 == nil { $0 = "watchdog" } }
+    }
+
     func record(operationID: String, ms: Double, status: Int) async {
         await trace.record(operationID: operationID, ms: ms, status: status)
+        firstOpener.withLock { if $0 == nil { $0 = "observer" } }
         gate.open()
     }
 }

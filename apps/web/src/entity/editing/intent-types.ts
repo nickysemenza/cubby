@@ -54,17 +54,15 @@ type EntityEditSpecification<E extends keyof EntityEditIntentCatalog> = {
 };
 
 export type TypedEditableEntity = keyof EntityEditIntentCatalog;
-export type TypedEntityEditOperation<E extends TypedEditableEntity> = Extract<
-  keyof EntityEditSpecification<E>["intents"],
-  "create" | "update" | "delete"
->;
+export type TypedEntityEditOperation<_E extends TypedEditableEntity> =
+  | "create"
+  | "update"
+  | "delete";
 export type EntityEditIntent<
   E extends TypedEditableEntity,
   O extends "create" | "update" | "delete",
 > = E extends TypedEditableEntity
-  ? O extends keyof EntityEditSpecification<E>["intents"]
-    ? EntityEditSpecification<E>["intents"][O]
-    : never
+  ? EntityEditSpecification<E>["intents"][O]
   : never;
 export type EntityEditDraft<E extends TypedEditableEntity> =
   EntityEditSpecification<E>["draft"];

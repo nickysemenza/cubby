@@ -61,11 +61,17 @@ function generateStandingRuleShortcode(): string {
   return `RUL-${body}`;
 }
 
-/** Row to wire record; null when stored JSON no longer parses. */
+/** Row to wire record; rejects invalid payloads and inconsistent domains. */
 function toStandingRuleRecord(row: StandingRuleRow): StandingRuleRecord | null {
   const match = standingRuleMatchSchema.safeParse(row.match);
   const outcome = standingRuleOutcomeSchema.safeParse(row.outcome);
-  if (!match.success || !outcome.success) return null;
+  if (
+    !match.success ||
+    !outcome.success ||
+    match.data.domain !== row.domain ||
+    outcome.data.domain !== row.domain
+  )
+    return null;
   return {
     id: row.shortcode,
     shortcode: row.shortcode,
@@ -530,7 +536,9 @@ export async function previewStandingRuleClusters(
       ORDER BY count(*) DESC, 2 NULLS LAST, 3, 4, 7
       LIMIT ${parsed.limit}
     )
-    SELECT clusters.*, ${descriptor} AS "sampleDescriptor", r.merchant, r.source,
+    SELECT clusters."accountShortcode", clusters."normalizedDescriptor", clusters.direction,
+      clusters."openCount", clusters."totalAmountMinor", clusters."sampleShortcode",
+      ${descriptor} AS "sampleDescriptor", r.merchant, r.source,
       r."rawDescription", r."providerData", r."sourceCategory" AS category,
       fa.identity->>'kind' AS "accountKind"
     FROM clusters
@@ -550,13 +558,6 @@ export async function previewStandingRuleClusters(
       ),
     );
   const rules = liveRecords(ruleRows);
-  const active = rules.filter((rule) => rule.status === "active");
-  // The matcher only evaluates active rules; present proposals as active to it.
-  const proposed = rules
-    .filter((rule) => rule.status === "proposed")
-    .map((rule) => ({ ...rule, status: "active" as const }));
-  const proposedByShortcode = new Set(proposed.map((rule) => rule.shortcode));
-
   return rows.map((row) => {
     const candidate = {
       accountId: row.accountShortcode,
@@ -568,8 +569,8 @@ export async function previewStandingRuleClusters(
       accountKind: row.accountKind,
     };
     const rule =
-      matchFinanceStandingRule(active, candidate) ??
-      matchFinanceStandingRule(proposed, candidate);
+      matchFinanceStandingRule(rules, candidate) ??
+      matchFinanceStandingRule(rules, candidate, "proposed");
     return {
       // Preview groups on the entire descriptor. The sample suffix keeps
       // distinct groups separate when the shared finance slug truncates.
@@ -588,11 +589,7 @@ export async function previewStandingRuleClusters(
       totalAmountMinor: Number(row.totalAmountMinor),
       sampleShortcode: row.sampleShortcode,
       matchingRuleShortcode: rule?.shortcode ?? null,
-      matchingRuleStatus: rule
-        ? proposedByShortcode.has(rule.shortcode)
-          ? "proposed"
-          : "active"
-        : null,
+      matchingRuleStatus: rule?.status ?? null,
     };
   });
 }

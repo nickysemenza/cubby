@@ -39,6 +39,16 @@ interface OxlintOutput {
   diagnostics: OxlintDiagnostic[];
 }
 
+function linesByCode(diagnostics: readonly OxlintDiagnostic[]) {
+  const byCode = new Map<string, number[]>();
+  for (const diagnostic of diagnostics) {
+    const lines = byCode.get(diagnostic.code) ?? [];
+    lines.push(diagnostic.labels[0]?.span.line ?? 0);
+    byCode.set(diagnostic.code, lines);
+  }
+  return byCode;
+}
+
 function runOxlint(
   fixturePath: string | string[],
   configuration = "vite.config.ts",
@@ -181,7 +191,15 @@ function lintScopedFixture(
       .get(`${scope}:${fixtureName}`)!
       .filter((diagnostic) => diagnostic.code === `${plugin}(${ruleName})`);
   const platform = matching("scoped");
-  assert.equal(matching("domain").length, platform.length, fixtureName);
+  const diagnosticLines = (items: readonly OxlintDiagnostic[]) =>
+    items
+      .map((diagnostic) => diagnostic.labels[0]?.span.line ?? 0)
+      .sort((left, right) => left - right);
+  assert.deepEqual(
+    diagnosticLines(matching("domain")),
+    diagnosticLines(platform),
+    fixtureName,
+  );
   return platform;
 }
 
@@ -206,14 +224,14 @@ test("order and tracking numbers are cleaned only by their shared normalizers", 
   );
 });
 
-test("swallowed catch checks honor comments scoped to each catch", () => {
+test("swallowed catch checks honor scoped comments and conditional exits", () => {
   const diagnostics = lintScopedFixture(
     "no-swallowed-catch",
     "no-swallowed-catch.txt",
   );
   assert.deepEqual(
     diagnostics.map((diagnostic) => diagnostic.labels[0]?.span.line),
-    [6, 12],
+    [6, 12, 17, 30],
   );
 });
 
@@ -295,14 +313,20 @@ test("Drizzle exists() over a soft-deletable table with no guard is rejected", (
 });
 
 test("moved table definitions retain soft-delete enforcement through shared factories", () => {
-  const diagnostics = lintScopedFixture(
-    "require-soft-delete-filter",
+  for (const fixture of [
     "require-soft-delete-filter-external-identifier.txt",
-  );
-  assert.deepEqual(
-    diagnostics.map((diagnostic) => diagnostic.labels[0]?.span.line),
-    [9],
-  );
+    "require-soft-delete-filter-generated-task.txt",
+  ]) {
+    const diagnostics = lintScopedFixture(
+      "require-soft-delete-filter",
+      fixture,
+    );
+    assert.deepEqual(
+      diagnostics.map((diagnostic) => diagnostic.labels[0]?.span.line),
+      [9],
+      fixture,
+    );
+  }
 });
 
 test("a raw sql EXISTS over a soft-deletable table with no guard is rejected", () => {
@@ -373,12 +397,7 @@ test("ui and clipboard rules reject unmigrated patterns", () => {
     readFileSync(join(fixtureDirectory, "cubby-ui-rules.tsx.txt"), "utf8"),
   );
   try {
-    const byCode = new Map<string, number[]>();
-    for (const d of runOxlint(fixture)) {
-      const list = byCode.get(d.code) ?? [];
-      list.push(d.labels[0]?.span.line ?? 0);
-      byCode.set(d.code, list);
-    }
+    const byCode = linesByCode(runOxlint(fixture));
     assert.deepEqual(
       byCode.get("eslint(no-restricted-properties)"),
       [8, 9, 10],
@@ -402,12 +421,7 @@ test("server safety and boundary rules reject intervals, raw pools, RQB objects,
     readFileSync(join(fixtureDirectory, "cubby-server-rules.txt"), "utf8"),
   );
   try {
-    const byCode = new Map<string, number[]>();
-    for (const d of runOxlint(fixture)) {
-      const list = byCode.get(d.code) ?? [];
-      list.push(d.labels[0]?.span.line ?? 0);
-      byCode.set(d.code, list);
-    }
+    const byCode = linesByCode(runOxlint(fixture));
     assert.deepEqual(byCode.get("eslint(no-restricted-globals)"), [10]);
     assert.deepEqual(byCode.get("cubby(no-server-process-env-mutation)"), [11]);
     assert.deepEqual(byCode.get("cubby(no-rqb-object-where)"), [12]);
@@ -455,12 +469,7 @@ test("hygiene rule rejects spawning pnpm inside tests", () => {
     readFileSync(join(fixtureDirectory, "cubby-test-hygiene.txt"), "utf8"),
   );
   try {
-    const byCode = new Map<string, number[]>();
-    for (const d of runOxlint(fixture)) {
-      const list = byCode.get(d.code) ?? [];
-      list.push(d.labels[0]?.span.line ?? 0);
-      byCode.set(d.code, list);
-    }
+    const byCode = linesByCode(runOxlint(fixture));
     assert.deepEqual(byCode.get("cubby(no-pnpm-in-tests)"), [3]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -487,11 +496,9 @@ test("the purchase agent may import only allowed modules and no ambient state", 
         "export const ambient = () => [process, globalThis, self];",
       ].join("\n"),
     );
+    const byCode = linesByCode(runOxlint(fixture));
     const lines = (code: string) =>
-      runOxlint(fixture)
-        .filter((diagnostic) => diagnostic.code === code)
-        .map(({ labels }) => labels[0]?.span.line ?? 0)
-        .sort((left, right) => left - right);
+      byCode.get(code)?.toSorted((left, right) => left - right);
     assert.deepEqual(lines("eslint(no-restricted-imports)"), [3, 4, 5, 7]);
     assert.deepEqual(lines("eslint(no-restricted-properties)"), [8, 9]);
     assert.deepEqual(lines("eslint(no-restricted-globals)"), [10, 10, 10]);
@@ -535,43 +542,50 @@ test("data-ink rules enforce formatting, chart hygiene, table primitives, and SV
     ),
   );
   try {
-    const byCode = new Map<string, number[]>();
-    for (const d of runOxlint(fixture)) {
-      const list = byCode.get(d.code) ?? [];
-      list.push(d.labels[0]?.span.line ?? 0);
-      byCode.set(d.code, list);
-    }
+    const byCode = linesByCode(runOxlint(fixture));
     assert.deepEqual(byCode.get("cubby(no-raw-table-primitive)"), [1]);
     assert.deepEqual(byCode.get("cubby(no-raw-to-fixed)"), [5]);
     assert.deepEqual(byCode.get("cubby(no-dual-y-axis)"), [10]);
     assert.deepEqual(byCode.get("cubby(no-pie-chart)"), [20]);
     assert.deepEqual(byCode.get("cubby(require-chart-card)"), [30]);
     assert.deepEqual(byCode.get("cubby(no-raw-svg-chart)"), [32]);
-    assert.deepEqual(byCode.get("cubby(no-repeated-matrix-currency)"), [46]);
+    assert.deepEqual(
+      byCode.get("cubby(no-repeated-matrix-currency)"),
+      [46, 50],
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 });
 
-test("require-chart-card passes when ChartCard or PeriodChart is imported", () => {
+test("require-chart-card recognizes shared wrapper imports only", () => {
   const root = join(repoRoot, "apps/web/src/domains/product/ui");
   const directory = mkdtempSync(join(root, ".lint-fixture-"));
   const fixture = join(directory, "fixture.tsx");
-  writeFileSync(
-    fixture,
-    [
-      'import { ChartCard } from "~/ui/data-ink/chart-card";',
-      'import { EChart } from "~/ui/data-ink/echarts";',
-      "export function OkChart() {",
-      '  return <ChartCard rows={[]} rowsLabel="r"><EChart option={{}} ariaLabel="ok" /></ChartCard>;',
-      "}",
-    ].join("\n"),
-  );
+  const source = [
+    'import { ChartCard } from "~/ui/data-ink/chart-card";',
+    'import { EChart } from "~/ui/data-ink/echarts";',
+    "export function OkChart() {",
+    '  return <ChartCard rows={[]} rowsLabel="r"><EChart option={{}} ariaLabel="ok" /></ChartCard>;',
+    "}",
+  ].join("\n");
   try {
+    writeFileSync(fixture, source);
     const hits = runOxlint(fixture).filter(
       ({ code }) => code === "cubby(require-chart-card)",
     );
     assert.deepEqual(hits, []);
+    writeFileSync(
+      fixture,
+      source.replace("~/ui/data-ink/chart-card", "./unrelated"),
+    );
+    const unrelated = runOxlint(fixture).filter(
+      ({ code }) => code === "cubby(require-chart-card)",
+    );
+    assert.deepEqual(
+      unrelated.map(({ labels }) => labels[0]?.span.line),
+      [4],
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

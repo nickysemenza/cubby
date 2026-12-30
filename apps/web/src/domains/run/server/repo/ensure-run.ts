@@ -491,17 +491,9 @@ export async function reportCookbookExtractionProgressRecord(
     finished?: boolean;
   },
 ): Promise<{ ok: true }> {
-  const runId = await resolveCookbookExtractionRunId(db, actor, input.runId);
-  await updateFileImportRunWorkProgress(db, runId, {
-    phase: input.phase,
-    label: input.label,
-    unit: input.unit,
-    processed: input.processed,
-    total: input.total,
-    failures: input.failures,
-    detail: input.detail,
-    finished: input.finished,
-  });
+  const { runId: shortcode, ...progress } = input;
+  const runId = await resolveCookbookExtractionRunId(db, actor, shortcode);
+  await updateFileImportRunWorkProgress(db, runId, progress);
   return { ok: true as const };
 }
 

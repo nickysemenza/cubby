@@ -14,6 +14,10 @@ import type {
   PlotRankingsOutput,
 } from "@cubby/schemas/plot";
 
+import {
+  classifyForgottenFavorite,
+  forgottenFavoriteCriteria,
+} from "~/domains/plot/forgotten-favorites-model";
 import { formatDecimal } from "~/lib/number-format";
 
 import {
@@ -692,11 +696,12 @@ const OUTING_HIGHLIGHT_COLLECTORS: Partial<
 };
 
 function collectRankingHighlightMatches(
-  reportId: PlotReportState["id"],
+  state: PlotReportState,
   rankings: PlotRankingsOutput,
   ctx: HighlightMatchContext,
   sink: HighlightMatchSink,
 ): void {
+  const reportId = state.id;
   if (ctx.memberKey && rankings.member.id !== ctx.memberKey) return;
 
   if (reportId === "ranking-evolution") {
@@ -713,12 +718,18 @@ function collectRankingHighlightMatches(
     return;
   }
 
-  const rankedItems =
-    reportId === "food-favorites"
-      ? (rankings.foodFavorites?.items ?? [])
-      : reportId === "forgotten-favorites"
-        ? (rankings.forgottenFavorites?.candidates ?? [])
-        : [];
+  const items = rankings.foodFavorites.items;
+  const criteria =
+    reportId === "forgotten-favorites"
+      ? forgottenFavoriteCriteria(rankings.forgottenFavorites.criteria, state)
+      : null;
+  const rankedItems = criteria
+    ? items.filter(
+        (item) => classifyForgottenFavorite(item, criteria) === "forgotten",
+      )
+    : reportId === "food-favorites"
+      ? items
+      : [];
   for (const item of rankedItems) {
     if (!matchesDateSpan(item.lastEatenDate, ctx)) continue;
     sink.matchedRowKeys.add(item.target.id);
@@ -815,7 +826,7 @@ export function resolveReportHighlight(
     OUTING_HIGHLIGHT_COLLECTORS[state.id]?.(data.outings, ctx, sink);
   }
   if (data.rankings) {
-    collectRankingHighlightMatches(state.id, data.rankings, ctx, sink);
+    collectRankingHighlightMatches(state, data.rankings, ctx, sink);
   }
   if (
     data.events &&

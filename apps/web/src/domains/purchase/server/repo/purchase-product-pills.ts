@@ -1,16 +1,15 @@
 import {
-  parseEntityId,
   parseShortcodeFor,
   type PurchaseId,
   type ShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, inArray, sql, type SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { entityLink, expense, product, shipment } from "~/server/db/schema";
-import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
+import { uuidArrayParam } from "~/server/db/helpers/query";
+import { shipment } from "~/server/db/schema";
 
 export interface ProductPill {
   id: ShortcodeFor<"product">;
@@ -22,80 +21,59 @@ export interface ShipmentPill {
   name: string;
 }
 
-/**
- * Deduplicated Product link pills per Purchase, matching the canonical
- * `Purchase ↔ Product` union: live Expenses carrying a live Product plus live
- * explicit `purchaseProduct` links.
- */
+/** Ordered candidates used by both batch and correlated Purchase reads. */
+export const purchaseProductPillRows = (
+  matches: (purchaseId: SQL) => SQL,
+) => sql`
+    SELECT e."purchaseId", 0 AS src, e."createdAt", e.id, p.shortcode, p.name
+    FROM "Expense" e
+    INNER JOIN "Product" p ON p.id = e."productId" AND ${notDeleted("p")}
+    WHERE ${matches(sql`e."purchaseId"`)} AND ${notDeleted("e")}
+    UNION ALL
+    SELECT el."fromEntityId" AS "purchaseId", 1 AS src, el."createdAt", el.id, p.shortcode, p.name
+    FROM "EntityLink" el
+    INNER JOIN "Product" p ON p.id = el."toEntityId" AND ${notDeleted("p")}
+    WHERE el.kind = 'purchaseProduct' AND ${notDeleted("el")}
+      AND ${matches(sql`el."fromEntityId"`)}
+  `;
+
+type ProductPillCandidate = { shortcode: string; name: string };
+
+export function firstProductPills(
+  rows: readonly ProductPillCandidate[],
+): ProductPill[] {
+  const seen = new Set<string>();
+  const out: ProductPill[] = [];
+  for (const { shortcode, name } of rows) {
+    if (seen.has(shortcode)) continue;
+    seen.add(shortcode);
+    out.push({ id: parseShortcodeFor("product", shortcode), name });
+  }
+  return out;
+}
+
 export async function loadProductsByPurchaseIds(
   db: Database | DrizzleTransaction,
   purchaseIds: readonly PurchaseId[],
 ): Promise<Map<PurchaseId, ProductPill[]>> {
-  const uniqueIds = [...new Set(purchaseIds)];
-  const out = new Map<PurchaseId, ProductPill[]>();
-  if (uniqueIds.length === 0) return out;
-
-  const q = unwrapDb(db);
-  const [fromExpenses, fromLinks] = await Promise.all([
-    q
-      .select({
-        purchaseId: expense.purchaseId,
-        shortcode: product.shortcode,
-        name: product.name,
-      })
-      .from(expense)
-      .innerJoin(product, eq(product.id, expense.productId))
-      .where(
-        and(
-          inArray(expense.purchaseId, uniqueIds),
-          notDeleted(expense),
-          notDeleted(product),
-        ),
-      )
-      .orderBy(asc(expense.createdAt), asc(expense.id)),
-    q
-      .select({
-        purchaseId: entityLink.fromEntityId,
-        shortcode: product.shortcode,
-        name: product.name,
-      })
-      .from(entityLink)
-      .innerJoin(product, eq(product.id, entityLink.toEntityId))
-      .where(
-        and(
-          liveLinks("purchaseProduct"),
-          inArray(entityLink.fromEntityId, uniqueIds),
-          notDeleted(product),
-        ),
-      )
-      .orderBy(asc(entityLink.createdAt), asc(entityLink.id)),
-  ]);
-
-  const seen = new Map<PurchaseId, Set<string>>();
-  const add = (
-    purchaseId: PurchaseId,
-    shortcode: string,
-    name: string,
-  ): void => {
-    let ids = seen.get(purchaseId);
-    if (!ids) {
-      ids = new Set();
-      seen.set(purchaseId, ids);
-    }
-    if (ids.has(shortcode)) return;
-    ids.add(shortcode);
-    const list = out.get(purchaseId) ?? [];
-    list.push({ id: parseShortcodeFor("product", shortcode), name });
-    out.set(purchaseId, list);
-  };
-
-  for (const row of fromExpenses) {
-    if (row.purchaseId) add(row.purchaseId, row.shortcode, row.name);
+  if (purchaseIds.length === 0) return new Map();
+  const ids = [...new Set(purchaseIds)];
+  const { rows } = await unwrapDb(db).execute<
+    ProductPillCandidate & { purchaseId: PurchaseId }
+  >(sql`
+    SELECT p."purchaseId", p.shortcode, p.name
+    FROM (${purchaseProductPillRows((id) => sql`${id} = ANY(${uuidArrayParam(ids)})`)}) p
+    ORDER BY p."purchaseId", p.src, p."createdAt", p.id
+  `);
+  const byPurchase = new Map<PurchaseId, ProductPillCandidate[]>();
+  for (const row of rows) {
+    const list = byPurchase.get(row.purchaseId);
+    if (list) list.push(row);
+    else byPurchase.set(row.purchaseId, [row]);
   }
-  for (const row of fromLinks) {
-    add(parseEntityId("purchase", row.purchaseId), row.shortcode, row.name);
-  }
-  return out;
+  return new Map(
+    [...byPurchase].map(([id, list]) => [id, firstProductPills(list)]),
+  );
 }
 
 /** Live Shipment link pills per Purchase, ordered chronologically. */

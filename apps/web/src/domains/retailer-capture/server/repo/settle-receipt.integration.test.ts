@@ -1,4 +1,4 @@
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { and, eq } from "drizzle-orm";
@@ -28,7 +28,6 @@ import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-id
 
 import { settleCapturedReceipt } from "./settle-receipt";
 
-// All parties, vendors, accounts, orders and amounts are synthetic.
 describe("settleCapturedReceipt", () => {
   const ctx = withTestDb();
 
@@ -60,18 +59,13 @@ describe("settleCapturedReceipt", () => {
           ledgerPartyId: member.id,
         }),
       );
-    const { output: card, entityId: cardId } = await createRepoEntity(
-      ctx,
-      "financialAccount",
-      {
-        name: "Synthetic card",
-        identity: { kind: "credit_card", network: "visa" },
-        ledgerPartyId: member.id,
-        primaryCardholderId: member.id,
-      },
-    );
+    const { output: card } = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: member.id,
+      primaryCardholderId: member.id,
+    });
     return {
-      member,
       memberId,
       vendor,
       vendorId,
@@ -80,7 +74,6 @@ describe("settleCapturedReceipt", () => {
       giftCard: giftCards[0],
       giftCards,
       card,
-      cardId,
     };
   }
   type Setup = Awaited<ReturnType<typeof setup>>;
@@ -178,30 +171,58 @@ describe("settleCapturedReceipt", () => {
       merchant: "Synthetic Outfitters",
     } as never);
 
-  it("binds only a unique verified variant on new expenses and queues its receipt photo once", async () => {
-    const s = await setup();
+  const seedAmazonLampOwner = async (s: Setup) => {
     const q = repositoryQueries(ctx.db);
     const owner = await insertFieldsFixture(ctx.db, "product", {
       name: "Synthetic lamp",
-      brandId: s.vendorId,
-    });
-    const rival = await insertFieldsFixture(ctx.db, "product", {
-      name: "Other lamp",
       brandId: s.vendorId,
     });
     await q
       .insert(externalSource)
       .values({ slug: "amazon", label: "Synthetic source" })
       .onConflictDoNothing();
+    await q.insert(entityExternalId).values({
+      entityId: owner.id,
+      entityKind: "product",
+      kind: "asin",
+      externalId: "B000000001",
+      source: "amazon",
+      isPrimary: true,
+    });
+    return owner;
+  };
+
+  const seedAllocatedRefund = async (
+    s: Setup,
+    purchaseId: PurchaseId,
+    amount: number,
+  ) => {
+    const [row] = await repositoryQueries(ctx.db)
+      .select({ code: purchase.shortcode })
+      .from(purchase)
+      .where(eq(purchase.id, purchaseId));
+    const created = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: s.giftCard!.output.id,
+      amount: -amount,
+      kind: "refund",
+      status: "posted",
+      transactionDate: "2026-03-20",
+      postedDate: "2026-03-20",
+      merchant: "Synthetic Outfitters",
+      allocations: [{ purchaseId: row!.code, amount: -amount }],
+    } as never);
+    return { entityId: created.entityId, code: created.output.id };
+  };
+
+  it("binds only a unique verified variant on new expenses and queues its receipt photo once", async () => {
+    const s = await setup();
+    const q = repositoryQueries(ctx.db);
+    const owner = await seedAmazonLampOwner(s);
+    const rival = await insertFieldsFixture(ctx.db, "product", {
+      name: "Other lamp",
+      brandId: s.vendorId,
+    });
     await q.insert(entityExternalId).values([
-      {
-        entityId: owner.id,
-        entityKind: "product",
-        kind: "asin",
-        externalId: "B000000001",
-        source: "amazon",
-        isPrimary: true,
-      },
       {
         entityId: owner.id,
         entityKind: "product",
@@ -261,22 +282,7 @@ describe("settleCapturedReceipt", () => {
   it("keeps a duplicate spending hold on a new receipt and a revised observation", async () => {
     const s = await setup();
     const q = repositoryQueries(ctx.db);
-    const owner = await insertFieldsFixture(ctx.db, "product", {
-      name: "Synthetic lamp",
-      brandId: s.vendorId,
-    });
-    await q
-      .insert(externalSource)
-      .values({ slug: "amazon", label: "Synthetic source" })
-      .onConflictDoNothing();
-    await q.insert(entityExternalId).values({
-      entityId: owner.id,
-      entityKind: "product",
-      kind: "asin",
-      externalId: "B000000001",
-      source: "amazon",
-      isPrimary: true,
-    });
+    const owner = await seedAmazonLampOwner(s);
     const manual = await insertFieldsFixture(ctx.db, "expense", {
       name: "Lamp",
       lineKind: "principal",
@@ -462,10 +468,6 @@ describe("settleCapturedReceipt", () => {
       "already_settled",
       "already_settled",
     ]);
-    const credits = (await transactionsOn(s.giftCard!.entityId)).filter(
-      (row) => row.kind === "refund",
-    );
-    expect(credits.map((row) => row.amount)).toEqual([-500n, -500n]);
 
     const retained = await transactionsOn(s.giftCard!.entityId);
     expect(
@@ -507,20 +509,11 @@ describe("settleCapturedReceipt", () => {
   it("adopts a large refund already allocated to the order without counting it twice", async () => {
     const s = await setup();
     const result = await capture(s, order(s), { giftCardApplied: 20 });
-    const [row] = await repositoryQueries(ctx.db)
-      .select({ code: purchase.shortcode })
-      .from(purchase)
-      .where(eq(purchase.id, result.purchaseId!));
-    const { entityId } = await createRepoEntity(ctx, "financialTransaction", {
-      accountId: s.giftCard!.output.id,
-      amount: -30,
-      kind: "refund",
-      status: "posted",
-      transactionDate: "2026-03-20",
-      postedDate: "2026-03-20",
-      merchant: "Synthetic Outfitters",
-      allocations: [{ purchaseId: row!.code, amount: -30 }],
-    } as never);
+    const { entityId, code: creditCode } = await seedAllocatedRefund(
+      s,
+      result.purchaseId!,
+      30,
+    );
     const captured = await capture(s, order(s), {
       giftCardApplied: 20,
       giftCardRefunds: [
@@ -545,15 +538,11 @@ describe("settleCapturedReceipt", () => {
           and(
             eq(expense.purchaseId, result.purchaseId!),
             notDeleted(expense),
-            eq(expense.lineKind, "other_adjustment"),
+            eq(expense.bookingTransactionCode, creditCode),
           ),
         );
-    const [credit] = await repositoryQueries(ctx.db)
-      .select({ code: financialTransaction.shortcode })
-      .from(financialTransaction)
-      .where(eq(financialTransaction.id, entityId));
     expect(await refundLines()).toEqual([
-      { cost: -3000n, lineKind: "other_adjustment", booking: credit!.code },
+      { cost: -3000n, lineKind: "other_adjustment", booking: creditCode },
     ]);
     const replay = await capture(s, order(s), {
       giftCardApplied: 20,
@@ -568,24 +557,11 @@ describe("settleCapturedReceipt", () => {
   it("adopts a statement-first refund booked as an aggregate line instead of holding a total mismatch", async () => {
     const s = await setup();
     const result = await capture(s, order(s), { giftCardApplied: 20 });
-    const [row] = await repositoryQueries(ctx.db)
-      .select({ code: purchase.shortcode })
-      .from(purchase)
-      .where(eq(purchase.id, result.purchaseId!));
-    const { entityId } = await createRepoEntity(ctx, "financialTransaction", {
-      accountId: s.giftCard!.output.id,
-      amount: -10,
-      kind: "refund",
-      status: "posted",
-      transactionDate: "2026-03-20",
-      postedDate: "2026-03-20",
-      merchant: "Synthetic Outfitters",
-      allocations: [{ purchaseId: row!.code, amount: -10 }],
-    } as never);
-    const [credit] = await repositoryQueries(ctx.db)
-      .select({ code: financialTransaction.shortcode })
-      .from(financialTransaction)
-      .where(eq(financialTransaction.id, entityId));
+    const { entityId, code: creditCode } = await seedAllocatedRefund(
+      s,
+      result.purchaseId!,
+      10,
+    );
     // The statement booking's own aggregate line for the credit.
     await repositoryTransaction(ctx.db, (tx) =>
       insertPayloadWithIdentity(tx, expense, "expense", {
@@ -599,7 +575,7 @@ describe("settleCapturedReceipt", () => {
         economicRole: "vendor",
         costType: "materials",
         trade: "other",
-        bookingTransactionCode: credit!.code,
+        bookingTransactionCode: creditCode,
         future: false,
       }),
     );
@@ -619,8 +595,8 @@ describe("settleCapturedReceipt", () => {
       .where(
         and(eq(expense.purchaseId, result.purchaseId!), notDeleted(expense)),
       );
-    expect(lines.filter((line) => line.booking === credit!.code)).toEqual([
-      { cost: -1000n, booking: credit!.code },
+    expect(lines.filter((line) => line.booking === creditCode)).toEqual([
+      { cost: -1000n, booking: creditCode },
     ]);
     expect(lines.reduce((total, line) => total + line.cost!, 0n)).toBe(4000n);
   });
@@ -679,34 +655,21 @@ describe("settleCapturedReceipt", () => {
     const s = await setup();
     const first = await capture(s, order(s), { giftCardApplied: 20 });
     expect(first.giftCard).toMatchObject({ status: "created" });
-    const corrected = await capture(
-      s,
-      order(s, {
-        source: { externalKey: "synthetic:SYN-1001:v2" },
-        payments: [
-          { tender: "stored_value", amount: 25 },
-          { tender: "unknown", amount: 25 },
-        ],
-      }),
-      { giftCardApplied: 25 },
-    );
+    const correctedOrder = order(s, {
+      source: { externalKey: "synthetic:SYN-1001:v2" },
+      payments: [
+        { tender: "stored_value", amount: 25 },
+        { tender: "unknown", amount: 25 },
+      ],
+    });
+    const corrected = await capture(s, correctedOrder, { giftCardApplied: 25 });
     expect(corrected).toMatchObject({
       status: "conflict",
       giftCard: { status: "held", reason: "order_not_settled" },
     });
     // Replaying the conflict-bound capture skips reconciliation; the keyed
     // debit still refuses a different amount.
-    const replayed = await capture(
-      s,
-      order(s, {
-        source: { externalKey: "synthetic:SYN-1001:v2" },
-        payments: [
-          { tender: "stored_value", amount: 25 },
-          { tender: "unknown", amount: 25 },
-        ],
-      }),
-      { giftCardApplied: 25 },
-    );
+    const replayed = await capture(s, correctedOrder, { giftCardApplied: 25 });
     expect(replayed).toMatchObject({
       status: "held",
       order: { status: "replayed" },

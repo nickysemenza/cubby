@@ -159,11 +159,6 @@ public struct HeroActionPlan: Decodable, Sendable, Hashable {
         return []
     }
 
-    public var operation: HeroOperationPlan? {
-        if case .operation(let plan) = kind { return plan }
-        return nil
-    }
-
     /// One explicit tap runs it: an operation with no form, no preview and nothing destructive,
     /// or a field set to a preset value.
     public var runsOnTap: Bool {

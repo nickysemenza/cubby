@@ -60,7 +60,7 @@ export function useFilterFacets(
   query: ListQueryState | null,
   facetIds: readonly string[],
 ): ReadonlyMap<string, ListFacet> {
-  const ids = [...new Set(facetIds)].sort().slice(0, 12);
+  const ids = [...new Set(facetIds)].slice(0, 12).sort();
   const result = useQuery({
     ...entityList.facetCounts.queryOptions({
       entity: query?.entity ?? "product",
@@ -113,7 +113,10 @@ export function withFacets(
 }
 
 /** Each declared saved view's count and the unfiltered total ("All"). */
-export function useViewCounts(entity: ListEntity | undefined, enabled = false) {
+export function useViewCounts(
+  entity: ListEntity | undefined,
+  enabled: boolean,
+) {
   const queryClient = useQueryClient();
   const views = useMemo(() => {
     if (!entity) return [];

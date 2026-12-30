@@ -175,6 +175,7 @@ import {
   seedReferenceUniverse,
   setAtPath,
 } from "~/server/entity-kernel/reference-universe.fixtures";
+import { AppError } from "~/server/errors/app-error";
 import { generatedEntityKernelContractCases } from "~/server/generated/entity-kernel-entities.gen";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 import { vendorAccount } from "~/server/generated/entity-table-definitions.gen";
@@ -414,6 +415,7 @@ const checkDisposition = async (
     (row) => !softDeletable || row.deletedAt === null,
   );
   let error: string | null = null;
+  let caught: unknown;
   try {
     await executeEntity(buildKernelContext(db), {
       action: "delete",
@@ -421,11 +423,40 @@ const checkDisposition = async (
       ids: [target.shortcode],
     });
   } catch (err) {
+    caught = err;
     error = describeError(err);
   }
   const { effect } = item.disposition;
-  if (effect === "block")
-    return error === null ? "delete was not refused" : null;
+  if (effect === "block") {
+    if (error === null) return "delete was not refused";
+    const isExpectedRefusal =
+      (caught instanceof AppError &&
+        (caught.code === "PRECONDITION_FAILED" ||
+          caught.code === "CONFLICT" ||
+          caught.code === "BAD_REQUEST")) ||
+      (item.entity === "productCategory" &&
+        caught instanceof Error &&
+        caught.message ===
+          "A category with a behavior binding cannot be deleted");
+    if (!isExpectedRefusal)
+      return `expected delete-block refusal, got: ${error}`;
+    const targetTable = SHORTCODE_TABLE[item.entity];
+    const targetColumns = getTableColumns(targetTable);
+    const [targetRow] = await getDb(db)
+      .select({
+        id: targetTable.id,
+        deletedAt:
+          "deletedAt" in targetColumns
+            ? (targetColumns.deletedAt as PgColumn)
+            : sql<null>`NULL`,
+      })
+      .from(targetTable)
+      .where(sql`${targetTable.id} = ${target.id}::uuid`)
+      .limit(1);
+    if (!targetRow || targetRow.deletedAt !== null)
+      return "blocked delete did not leave target live";
+    return null;
+  }
   if (error !== null) return `delete failed: ${error}`;
 
   const after = await rowsByKey(db, edge, before);

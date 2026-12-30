@@ -25,11 +25,8 @@ export interface Forest<T extends ForestNode> {
   childrenByParent: Map<string, T[]>;
   /**
    * Nodes whose ancestor chain loops without ever reaching a root — i.e. a
-   * genuine parent cycle, unreachable from {@link roots}. Kept separate rather
-   * than folded into `roots` because the two surfaces want opposite things: the
-   * WBS table promotes them so the rows still render, the Gantt leaves them out.
-   * Callers pass them (or don't) via `foldForest`'s `roots` option, which makes
-   * that policy a visible decision instead of an accident.
+   * genuine parent cycle, unreachable from {@link roots}. Callers can append
+   * these when the presentation should keep cyclic projects visible.
    */
   cyclicRoots: T[];
 }
@@ -84,28 +81,13 @@ interface FoldForestOptions<T extends ForestNode> {
  * Depth-capped, cycle-guarded post-order fold over the forest, returning one
  * result per walked root.
  *
- * Three guarantees the callers depend on:
+ * Each node folds once, using the depth and collapse state of its first
+ * encounter. A later root already covered by the walk is skipped. A later
+ * parent can reuse a child's fold, including a fold with no children at the
+ * depth cap. A cycle-closing edge is dropped when its target is on the stack.
  *
- * - **Every node is folded at most once per call**, enforced at both ends: the
- *   root loop skips a node already produced, and a node re-reached during
- *   recursion returns its memoized fold. Both are load-bearing when `roots`
- *   contains descendants — as the Gantt's extent pass does, passing every node
- *   so nodes inside a cycle still get one. Without the memo, a `roots` array
- *   that happens to list a child before its parent re-folds that whole subtree
- *   when the parent's walk reaches it: quadratic on a deep chain in leaf-first
- *   order, which server-sorted rows can trivially produce. The memo also keeps
- *   the parent's `childResults` complete — skipping an already-emitted child
- *   instead would silently drop it from its parent's fold.
- * - **A cycle-closing edge is dropped, not followed.** A child already on the
- *   current recursion stack is its own ancestor; descending again is the cycle.
- *   Dropping the edge (rather than the node) keeps every reachable node present.
- * - **At `MAX_PROJECT_TREE_DEPTH` the walk stops going deeper**, folding that
- *   node with no children rather than omitting it. So a too-deep acyclic chain
- *   is truncated, never turned into spurious extra roots. The cap and the cycle
- *   guard are independent valves for two different failure modes — a very deep
- *   but acyclic chain, and a parent loop of any length. These walks run in the
- *   browser, where an unguarded cycle is a stack overflow that takes the whole
- *   page down rather than a failed query.
+ * The default roots leave cyclic components unreachable. A caller can
+ * explicitly opt into other starting nodes.
  */
 export function foldForest<T extends ForestNode, R>(
   forest: Forest<T>,
@@ -113,30 +95,26 @@ export function foldForest<T extends ForestNode, R>(
   options?: FoldForestOptions<T>,
 ): R[] {
   const { childrenByParent } = forest;
-  const emitted = new Set<string>();
   const onStack = new Set<string>();
   const memo = new Map<string, { value: R }>();
 
   function visit(node: T, depth: number): R {
-    // `has` then `get` (not a `!= null` test): `R` may legitimately be
-    // undefined, and a memoized undefined still means "already folded".
+    // Box the result so a cached undefined still counts as folded.
     const memoized = memo.get(node.id);
     if (memoized) return memoized.value;
-    emitted.add(node.id);
-    // The two truncating exits are deliberately NOT memoized: both fold a
-    // partial view of the node (no children), and the same node reached later
-    // by a shallower or expanded path deserves its full fold.
-    if (depth >= MAX_PROJECT_TREE_DEPTH) return fold(node, [], depth);
-    if (options?.descend && !options.descend(node, depth)) {
-      return fold(node, [], depth);
-    }
-    onStack.add(node.id);
+
     const childResults: R[] = [];
-    for (const child of childrenByParent.get(node.id) ?? []) {
-      if (onStack.has(child.id)) continue;
-      childResults.push(visit(child, depth + 1));
+    if (
+      depth < MAX_PROJECT_TREE_DEPTH &&
+      (options?.descend?.(node, depth) ?? true)
+    ) {
+      onStack.add(node.id);
+      for (const child of childrenByParent.get(node.id) ?? []) {
+        if (onStack.has(child.id)) continue;
+        childResults.push(visit(child, depth + 1));
+      }
+      onStack.delete(node.id);
     }
-    onStack.delete(node.id);
     const result = fold(node, childResults, depth);
     memo.set(node.id, { value: result });
     return result;
@@ -144,7 +122,7 @@ export function foldForest<T extends ForestNode, R>(
 
   const results: R[] = [];
   for (const root of options?.roots ?? forest.roots) {
-    if (emitted.has(root.id)) continue;
+    if (memo.has(root.id)) continue;
     results.push(visit(root, 0));
   }
   return results;

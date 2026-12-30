@@ -23,6 +23,7 @@ import {
   getTableColumns,
   sql,
 } from "drizzle-orm";
+import type { infer as Infer } from "zod";
 
 import {
   AUTHORIZATION_DESCRIPTOR,
@@ -48,12 +49,12 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
  */
 const assignmentChoices = (
   scope: "point" | "population",
-  prefix: string,
+  subjectType: "sourceObservation" | "bank",
   owner: SQL,
   alias: string,
 ): SQL => {
   const name = sql.identifier(alias);
-  const subjectType = prefix.endsWith(":") ? prefix.slice(0, -1) : prefix;
+  const prefix = `${subjectType}:`;
   return scope === "point"
     ? sql`LEFT JOIN LATERAL (
     SELECT jsonb_object_agg(d.field, d.value) AS values, max(d.at) AS "updatedAt"
@@ -98,18 +99,16 @@ const observationFacts = (
       -- A replaced observation stays replaced when its successor is itself revised.
       WHEN r.id <> o."currentObservationId" AND a."supersededByObservationId" IS NOT NULL THEN o."currentObservationId"
       ELSE NULL END AS "supersededByRowId",
-    o."withdrawnAt" AS "withdrawnAt",
-    o."withdrawalImportId" AS "withdrawalImportId",
-    o."lastObservedAt" AS "lastObservedAt",
+    o."withdrawnAt", o."withdrawalImportId", o."lastObservedAt",
     greatest(a."updatedAt", judgments."updatedAt", o."updatedAt") AS "updatedAt",
     a.notes, o."reviewState" AS "storedReviewState", o.version AS "occurrenceVersion", o."acceptedTransactionId",
     ft.shortcode AS "transactionShortcode"
   FROM "SourceTransactionRecord" r
   JOIN "SourceTransactionRecord" o ON o.id = r."eventId"
-  ${assignmentChoices(scope, "sourceObservation:", sql`r.id`, "annotations")}
+  ${assignmentChoices(scope, "sourceObservation", sql`r.id`, "annotations")}
   LEFT JOIN LATERAL (SELECT (annotations.values->>'supersededByObservationId')::uuid AS "supersededByObservationId",
     annotations.values->>'notes' AS notes, annotations."updatedAt") a ON true
-  ${assignmentChoices(scope, "bank:", sql`o.id`, "judgments")}
+  ${assignmentChoices(scope, "bank", sql`o.id`, "judgments")}
   -- Both arms stay index probes; an id::text comparison alone scans Entity per row.
   LEFT JOIN "Entity" account_choice ON account_choice.kind=${sqlEnumConstant(entitySchema, entitySchema.enum.financialAccount)}
     AND ((account_choice.id=CASE WHEN pg_input_is_valid(judgments.values->>'accountId', ${"uuid"}) THEN (judgments.values->>'accountId')::uuid END
@@ -159,7 +158,7 @@ const sourceObservationRead = (
       CASE WHEN facts."storedReviewState"=${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ready)} AND unresolved.id IS NOT NULL
         THEN ${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ownership_conflict)} ELSE facts."storedReviewState" END AS "reviewState",
       ${evidence}
-    FROM ${observationIds === undefined ? observationFacts("population") : sourceObservationFacts} facts
+    FROM ${observationIds === undefined ? sourceObservationPopulationFacts : sourceObservationFacts} facts
     LEFT JOIN ${history.unresolved} unresolved ON unresolved.id=facts."eventId"
     LEFT JOIN ${history.links} history ON history."observationId"=facts.id
     ${observationIds === undefined ? sql`` : sql`WHERE facts.id=ANY(${uuidArrayParam(observationIds)})`}
@@ -176,15 +175,11 @@ export const sourceObservationsForPage = (
   observationIds: readonly SourceTransactionRecordId[],
 ): SQL => sourceObservationRead(observationIds);
 
-const occurrenceStateColumns = (
-  unresolved: SQL,
-) => sql`o.source, o.shortcode AS "chargeKey", o.id AS "eventId", CASE WHEN o."reviewState"=${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ready)} AND ${unresolved} THEN ${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ownership_conflict)} ELSE o."reviewState" END AS "reviewState", o.version, o."acceptedTransactionId",
-    o.disposition = ${sqlEnumConstant(sourceTransactionRecordDisposition, sourceTransactionRecordDisposition.enum.ignored)} AS ignored, (o."supersededByEventId" IS NOT NULL OR o."replacementObservationId" IS NOT NULL) AS superseded,
-    ft.shortcode`;
-
 /** One row per explicit owner; there is no alias lookup or observation-state fold. */
 export const sourceOccurrenceStates = sql`(
-  SELECT ${occurrenceStateColumns(sql`unresolved.id IS NOT NULL`)}
+  SELECT o.source, o.shortcode AS "chargeKey", o.id AS "eventId", CASE WHEN o."reviewState"=${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ready)} AND unresolved.id IS NOT NULL THEN ${sqlEnumConstant(sourceOccurrenceReviewState, sourceOccurrenceReviewState.enum.ownership_conflict)} ELSE o."reviewState" END AS "reviewState", o.version, o."acceptedTransactionId",
+    o.disposition = ${sqlEnumConstant(sourceTransactionRecordDisposition, sourceTransactionRecordDisposition.enum.ignored)} AS ignored, (o."supersededByEventId" IS NOT NULL OR o."replacementObservationId" IS NOT NULL) AS superseded,
+    ft.shortcode
   FROM "SourceTransactionRecord" o
   LEFT JOIN ${sourceOccurrencesWithUnresolvedHistory} unresolved ON unresolved.id=o.id
   LEFT JOIN "FinancialTransaction" ft ON ft.id = o."acceptedTransactionId" AND ${notDeleted("ft")}
@@ -243,9 +238,8 @@ export const sourceObservationColumns = {
   reviewState: projected<string | null>("reviewState"),
   transactionShortcode: projected<string | null>("transactionShortcode"),
   historicalTransactionIds: projected<string[]>("historicalTransactionIds"),
-  matchState: projected<
-    "ignored" | "superseded" | "matched" | "held" | "unmatched"
-  >("matchState"),
+  matchState:
+    projected<Infer<typeof sourceTransactionRecordMatchState>>("matchState"),
 };
 
 export const sourceObservationFrom = sql`${sourceObservations} "SourceTransactionRecord"`;

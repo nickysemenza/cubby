@@ -199,10 +199,7 @@ export const shipmentEventSummarySchema = z.object({
   eventSpanLabel: z.string().nullable(),
   eventCount: z.number().int().nonnegative(),
   shipmentStatus: shipmentStatusSchema.optional(),
-  activityDate: z
-    .string()
-    .refine((value) => z.iso.date().safeParse(value).success)
-    .optional(),
+  activityDate: z.iso.date().optional(),
 });
 
 /**

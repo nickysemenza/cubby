@@ -10,7 +10,6 @@ import type { CSSProperties } from "react";
 
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
-import { InheritedMarker } from "~/entity/fields/field-resolution";
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
@@ -27,7 +26,7 @@ import {
   calendarItemPresentation,
 } from "./calendar-kind-registry";
 
-type CalendarItemPresentationVariant = "card" | "row" | "line" | "brief";
+type CalendarItemPresentationVariant = "card" | "line" | "brief";
 
 const MONEY_TONE = {
   default: "text-foreground",
@@ -38,11 +37,45 @@ const MONEY_TONE = {
   positive: "text-positive",
 } satisfies Record<CalendarCardTone, string>;
 
+function CalendarMoney({
+  money,
+  glance = false,
+}: {
+  money: NonNullable<
+    ReturnType<typeof calendarItemPresentation>["card"]["money"]
+  >;
+  glance?: boolean;
+}) {
+  const Icon = money.icon;
+  return (
+    <span
+      title={glance ? money.text : undefined}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-0.5 font-mono text-2xs whitespace-nowrap tabular-nums",
+        MONEY_TONE[money.tone],
+        glance && "ec-item-amount",
+        glance && money.text.length > 4 && "ec-long-amount",
+      )}
+    >
+      {Icon && <Icon className="size-2.5 shrink-0" aria-hidden />}
+      {glance ? (
+        <>
+          <span>{money.text}</span>
+          <span aria-hidden className="ec-amount-hint hidden">
+            $
+          </span>
+        </>
+      ) : (
+        money.text
+      )}
+    </span>
+  );
+}
+
 type CardPersonMark = {
   id: string;
   name: string;
   role: "purchaser" | "beneficiary";
-  inherited: boolean;
 };
 
 function cardPersonMarks(
@@ -50,7 +83,6 @@ function cardPersonMarks(
     EntityCalendarItem,
     { kind: "expense" | "purchase" | "shipment" }
   >,
-  showInherited: boolean,
 ): CardPersonMark[] {
   const marks: CardPersonMark[] = [];
   const seen = new Set<string>();
@@ -62,34 +94,24 @@ function cardPersonMarks(
       id: item.purchaser.id,
       name: item.purchaser.name,
       role: "purchaser",
-      inherited: item.purchaser.inherited,
     });
     seen.add(item.purchaser.id);
   }
   if (item.kind === "shipment") return marks;
   for (const party of item.spendingContext?.parties ?? []) {
-    if (!showInherited && party.inherited) continue;
+    if (party.inherited) continue;
     if (seen.has(party.id)) continue;
     marks.push({
       id: party.id,
       name: party.name,
       role: "beneficiary",
-      inherited: party.inherited,
     });
     seen.add(party.id);
   }
   return marks;
 }
 
-function CalendarBeneficiaries({
-  item,
-  compact = false,
-  showInherited = false,
-}: {
-  item: EntityCalendarItem;
-  compact?: boolean;
-  showInherited?: boolean;
-}) {
+function CalendarBeneficiaries({ item }: { item: EntityCalendarItem }) {
   if (
     item.kind !== "expense" &&
     item.kind !== "purchase" &&
@@ -100,17 +122,10 @@ function CalendarBeneficiaries({
   // who differs. Inherited beneficiary markers stay in the
   // inspector, and so does a pending "Waiting for Cubby" beneficiary status: a
   // placeholder in a calendar cell crowds out the amount (as on record captions).
-  const marks = cardPersonMarks(item, showInherited);
+  const marks = cardPersonMarks(item);
   if (!marks.length) return null;
   return (
-    <span
-      className={cn(
-        "inline-flex shrink-0 items-center",
-        compact
-          ? "gap-0.5 [&_[data-slot=inherited-marker]_svg]:size-3"
-          : "gap-1",
-      )}
-    >
+    <span className="inline-flex shrink-0 items-center gap-0.5">
       {marks.map((mark) => {
         const label =
           mark.role === "purchaser"
@@ -119,10 +134,7 @@ function CalendarBeneficiaries({
         return (
           <span
             key={`${mark.role}:${mark.id}`}
-            className={cn(
-              "inline-flex shrink-0 items-center",
-              compact ? "gap-0.5" : "gap-1",
-            )}
+            className="inline-flex shrink-0 items-center gap-0.5"
             title={label}
           >
             <EntityIdentityMark
@@ -130,10 +142,9 @@ function CalendarBeneficiaries({
               id={mark.id}
               name={mark.name}
               displayImage={null}
-              size={compact ? "compact" : "inline"}
+              size="compact"
             />
             <span className="sr-only">{label}</span>
-            {showInherited && mark.inherited && <InheritedMarker />}
           </span>
         );
       })}
@@ -223,7 +234,7 @@ function CalendarItemGlance({
   item: EntityCalendarItem;
   brief: boolean;
 }) {
-  const today = useHouseholdToday();
+  const today = useHouseholdToday() ?? "";
   const presentation = calendarItemPresentation(item, today);
   const { card, event, metadata } = presentation;
   const late = today ? calendarItemLateDays(item, today) : null;
@@ -232,30 +243,16 @@ function CalendarItemGlance({
   // whoever carries it (a parcel's carrier), else the kind glyph.
   const picture =
     late === null ? (image ?? card.contextMark?.image ?? null) : null;
-  const pictureEntity = image ? presentation.entity : card.contextMark?.entity;
+  const pictureEntity = image ? item.kind : card.contextMark?.entity;
   const emoji = item.kind === "project" && !image ? item.emoji : undefined;
   const done = item.kind === "task" && item.status === "done";
-  const MoneyIcon = card.money?.icon;
   const trailing =
     late !== null ? (
       <span className="shrink-0 font-mono text-2xs whitespace-nowrap tabular-nums">
         {late}d<span className="ec-late-label"> late</span>
       </span>
     ) : card.money ? (
-      <span
-        title={card.money.text}
-        className={cn(
-          card.money.text.length > 4 && "ec-long-amount",
-          "ec-item-amount inline-flex shrink-0 items-center gap-0.5 font-mono text-2xs whitespace-nowrap tabular-nums",
-          MONEY_TONE[card.money.tone],
-        )}
-      >
-        {MoneyIcon && <MoneyIcon className="size-2.5 shrink-0" aria-hidden />}
-        <span>{card.money.text}</span>
-        <span aria-hidden className="ec-amount-hint hidden">
-          $
-        </span>
-      </span>
+      <CalendarMoney money={card.money} glance />
     ) : null;
   const detail =
     late !== null
@@ -277,7 +274,7 @@ function CalendarItemGlance({
         {picture || emoji ? (
           <EntityIdentityMark
             displayImage={picture}
-            entity={pictureEntity ?? presentation.entity}
+            entity={pictureEntity ?? item.kind}
             emoji={emoji}
             pixels={12}
           />
@@ -315,19 +312,15 @@ function CalendarItemGlance({
 /**
  * One calendar record. The card is up to three lines: mark and title; context
  * and money; then any record gap and detail, with the record's people. The row
- * is the same record on one line, for day lists and bars. Both draw the
- * record's 2px kind edge unless `edge` is false, as inside a tinted bar that
- * already carries the colour.
+ * is the same record on one line, for day lists and bars.
  */
 
 function CalendarItemPresentation({
   item,
   variant,
-  edge = true,
 }: {
   item: CalendarItem;
   variant: CalendarItemPresentationVariant;
-  edge?: boolean;
 }) {
   if (item.kind === "event")
     return (
@@ -344,19 +337,11 @@ function CalendarItemPresentation({
     );
   if (variant === "line" || variant === "brief")
     return <CalendarItemGlance item={item} brief={variant === "brief"} />;
-  return <CalendarItemCard item={item} variant={variant} edge={edge} />;
+  return <CalendarItemCard item={item} />;
 }
 
-function CalendarItemCard({
-  item,
-  variant,
-  edge,
-}: {
-  item: EntityCalendarItem;
-  variant: "card" | "row";
-  edge: boolean;
-}) {
-  const today = useHouseholdToday();
+function CalendarItemCard({ item }: { item: EntityCalendarItem }) {
+  const today = useHouseholdToday() ?? "";
   const presentation = calendarItemPresentation(item, today);
   const { card, event } = presentation;
   const image = useCalendarItemImage(item, card);
@@ -365,81 +350,24 @@ function CalendarItemCard({
     image || emoji ? (
       <EntityIdentityMark
         displayImage={image}
-        entity={presentation.entity}
+        entity={item.kind}
         emoji={emoji}
-        pixels={variant === "card" ? 12 : 14}
+        pixels={12}
       />
     ) : (
-      <CalendarKindGlyph
-        card={card}
-        className={cn(variant === "card" ? "size-3" : "size-3.5", "shrink-0")}
-      />
+      <CalendarKindGlyph card={card} className="size-3 shrink-0" />
     );
-  const MoneyIcon = card.money?.icon;
-  const money = card.money && (
-    <span
-      className={cn(
-        // A figure never truncates ("$2…" misreads); the title yields instead.
-        "inline-flex shrink-0 items-center gap-0.5 font-mono whitespace-nowrap tabular-nums",
-        variant === "card" ? "text-2xs" : "text-xs",
-        MONEY_TONE[card.money.tone],
-      )}
-    >
-      {MoneyIcon && <MoneyIcon className="size-2.5 shrink-0" aria-hidden />}
-      {card.money.text}
-    </span>
-  );
+  // The figure stays whole and the title yields space.
+  const money = card.money && <CalendarMoney money={card.money} />;
   const contextLead = calendarContextLead(
     card.contextMark,
     image?.url,
     item.title,
   );
-  const edgeProps = edge
-    ? {
-        className: cn("border-s-2 ps-1.5", event.dashed && "border-dashed"),
-        style: { borderColor: event.color } satisfies CSSProperties,
-      }
-    : { className: undefined, style: undefined };
-
-  if (variant === "row") {
-    return (
-      <span
-        data-slot="calendar-item-row"
-        className={cn(
-          "flex min-w-0 flex-1 items-center gap-1",
-          edgeProps.className,
-        )}
-        style={edgeProps.style}
-      >
-        {mark}
-        <span className="min-w-0 truncate font-medium" title={item.title}>
-          {item.title}
-        </span>
-        {/* Shrinks eight times faster than the title and leaves narrow columns. */}
-        {(contextLead || card.context) && (
-          <span
-            className={cn(
-              "inline-flex min-w-0 shrink-[8] items-center gap-1 truncate text-muted-foreground @max-[10rem]:hidden",
-              card.contextMono && "font-mono tabular-nums",
-            )}
-            title={card.contextFull ?? card.context ?? undefined}
-          >
-            {contextLead}
-            {card.context && <span className="truncate">{card.context}</span>}
-          </span>
-        )}
-        <span className="ms-auto flex shrink-0 items-center gap-1">
-          <CalendarBeneficiaries item={item} compact />
-          {money}
-        </span>
-      </span>
-    );
-  }
-
   // Three lines, each dropped when empty: the title, wrapping cleanly; context
   // beside the money/status; then any gap and the detail. The record's people
   // trail whichever line comes last.
-  const people = <CalendarBeneficiaries item={item} compact />;
+  const people = <CalendarBeneficiaries item={item} />;
   const contextLine = Boolean(contextLead || card.context || money);
   const detailLine = Boolean(card.gap || card.detail);
   const tentativeClass = card.tentative
@@ -447,13 +375,11 @@ function CalendarItemCard({
     : undefined;
   // Tentative cards already wear a 1px dashed outer hairline; draw their kind
   // rail as a quiet inset bar so two dashed borders never collide on the left.
-  const insetRail = Boolean(edge && card.tentative);
+  const insetRail = Boolean(card.tentative);
   // SAFETY: custom CSS property read by the inset rail pseudo-element.
-  const cardStyle: CSSProperties | undefined = insetRail
+  const cardStyle: CSSProperties = insetRail
     ? ({ "--cal-rail": event.color } as CSSProperties)
-    : edge
-      ? edgeProps.style
-      : undefined;
+    : { borderColor: event.color };
   return (
     <span
       data-slot="calendar-item-card"
@@ -463,9 +389,7 @@ function CalendarItemCard({
         tentativeClass,
         insetRail
           ? "relative ps-2.5 before:absolute before:inset-y-1 before:start-0.5 before:w-0.5 before:rounded-full before:bg-(--cal-rail) before:content-['']"
-          : edge
-            ? edgeProps.className
-            : "ps-1",
+          : cn("border-s-2 ps-1.5", event.dashed && "border-dashed"),
       )}
       style={cardStyle}
     >

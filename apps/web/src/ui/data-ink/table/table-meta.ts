@@ -193,8 +193,6 @@ export interface CubbyTableMeta {
   completeLocalData?: boolean;
   /** Primary search for a bounded, non-entity list; its key hosts a text accessor. */
   primarySearch?: { key: string; placeholder: string };
-  /** Bounded server contracts can narrow the shared pager choices. */
-  pageSizeOptions?: readonly number[];
   serverTotals?: ServerTotals;
   /** Unselected matching records inside collapsed folded Product groups. */
   closedGroupUnselectedCount?: number;
@@ -271,8 +269,8 @@ export function mobileColumnLabel<TItem extends RowData>(
   if (meta?.menuLabel) return meta.menuLabel;
   if (isNonEmptyHeaderLabel(header)) return header;
   return (
-    column.columnDef.meta?.presentation?.label ??
-    column.columnDef.meta?.filterConfig?.label ??
+    meta?.presentation?.label ??
+    meta?.filterConfig?.label ??
     (meta?.entityColumnRole === "selection"
       ? "Select"
       : meta?.entityColumnRole === "action"

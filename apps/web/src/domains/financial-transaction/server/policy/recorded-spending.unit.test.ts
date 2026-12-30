@@ -172,7 +172,7 @@ describe("recorded-spending capacity validation", () => {
   it("recognizes a later-claimed negative adjustment as refund-side in availableSpendingMinor and bookingAction", () => {
     const graphWithLaterClaimedAdj = {
       purchaseDate: "2026-01-15",
-      statedTotalMinor: 10_000n,
+      statedTotalMinor: null,
       lines: [
         vendorLine(10_000n, { date: "2026-01-15" }),
         vendorLine(-2_000n, {
@@ -183,6 +183,16 @@ describe("recorded-spending capacity validation", () => {
       ],
       settlements: [],
     };
+
+    const noClaim = {
+      ...graphWithLaterClaimedAdj,
+      lines: graphWithLaterClaimedAdj.lines.map((line) => ({
+        ...line,
+        claimDates: [],
+      })),
+    };
+    expect(availableSpendingMinor(noClaim, 10_000n)).toBe(8_000n);
+    expect(availableSpendingMinor(noClaim, -2_000n)).toBe(0n);
 
     // Charge capacity sees full $100 gross; refund capacity sees existing -$20 adjustment.
     expect(availableSpendingMinor(graphWithLaterClaimedAdj, 10_000n)).toBe(
@@ -203,7 +213,7 @@ describe("recorded-spending capacity validation", () => {
       bookingAction({
         economicRole: "vendor",
         transactionAmountMinor: 10_000n,
-        purchase: { date: "2026-01-15", statedTotalMinor: 10_000n },
+        purchase: { date: "2026-01-15", statedTotalMinor: null },
         expenses: expensesForBooking,
         previouslySettledMinor: 0n,
       }),
@@ -217,7 +227,7 @@ describe("recorded-spending capacity validation", () => {
       bookingAction({
         economicRole: "vendor",
         transactionAmountMinor: -2_000n,
-        purchase: { date: "2026-01-15", statedTotalMinor: 10_000n },
+        purchase: { date: "2026-01-15", statedTotalMinor: null },
         expenses: expensesForBooking,
         previouslySettledMinor: 0n,
       }),

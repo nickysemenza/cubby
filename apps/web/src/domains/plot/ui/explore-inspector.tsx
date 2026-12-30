@@ -84,9 +84,7 @@ function sumFiniteValues(
 function areDisjointAdditiveMatches(
   matches: readonly { series: PlotSeriesOut }[],
 ): boolean {
-  if (matches.length < 2) return false;
   const first = matches[0]!.series;
-  if (!first.additive || first.aggregation !== "sum") return false;
 
   const seenSliceKeys = new Set<string>();
   let expectedDimSig: string | null = null;
@@ -140,9 +138,8 @@ export function resolveRequestExclusions(
   series: readonly PlotSeriesOut[] | undefined,
   requestId: string,
 ): NonNullable<NonNullable<PlotSeriesOut["meta"]>["exclusions"]> {
-  if (!series || series.length === 0) return [];
-  const matching = series.filter((s) => s.requestId === requestId);
-  if (matching.length === 0) return [];
+  const matching = series?.filter((s) => s.requestId === requestId);
+  if (!matching?.length) return [];
 
   const rollup = matching.find((s) => s.role === "rollup");
   if (rollup) return rollup.meta?.exclusions ?? [];
@@ -171,9 +168,6 @@ export function resolveInspectorCrossPanelMatches(opts: {
   dataByPanelId: ReadonlyMap<string, PlotQueryOutput | undefined>;
   presets: readonly PlotPreset[];
   metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
-  filters?: readonly ExploreReportFilter[];
-  dateFrom?: string;
-  dateTo?: string;
   effectiveSeriesByPanelId?: ReadonlyMap<string, readonly PlotSeriesRequest[]>;
 }): CrossPanelHighlightMatch[] {
   const {
@@ -182,9 +176,6 @@ export function resolveInspectorCrossPanelMatches(opts: {
     dataByPanelId,
     presets,
     metricById,
-    filters,
-    dateFrom,
-    dateTo,
     effectiveSeriesByPanelId,
   } = opts;
   if (!highlight) return [];
@@ -198,12 +189,7 @@ export function resolveInspectorCrossPanelMatches(opts: {
     const { plotted, rollups } = splitRollupSeries(panelData.series);
     if (plotted.length === 0) continue;
 
-    const panelRequests =
-      effectiveSeriesByPanelId?.get(panel.id) ??
-      (filters && dateFrom && dateTo
-        ? evaluatePanelFilters(panel, filters, dateFrom, dateTo, metricById)
-            .effectiveSeries
-        : undefined);
+    const panelRequests = effectiveSeriesByPanelId?.get(panel.id);
 
     const effectiveLayout = resolveEffectiveLayout(panel.layout, plotted);
     const resolution = resolvePlotHighlight({
@@ -215,7 +201,7 @@ export function resolveInspectorCrossPanelMatches(opts: {
       panelId: panel.id,
       requests: panelRequests,
     });
-    if (!resolution.hasMatch || resolution.matches.length === 0) continue;
+    if (!resolution.hasMatch) continue;
 
     const panelTitle = panelDisplayTitle(panel, presets, metricById);
 
@@ -392,18 +378,18 @@ function FilterPreviewNotice({
   panels,
   presets,
   metricById,
+  totalCount,
+  matchingCount,
 }: {
   filterPreview: HighlightFilterPreview;
   panels: readonly ExplorePanelState[];
   presets: readonly PlotPreset[];
   metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
+  totalCount: number;
+  matchingCount: number;
 }) {
   if (!filterPreview.filter) return null;
   const reportPreview = filterPreview.reportPreview;
-  const totalCount = panels.length + (reportPreview ? 1 : 0);
-  const matchingCount =
-    filterPreview.matchingPanelIds.length +
-    (reportPreview?.status === "applied" ? 1 : 0);
   const partialCount = filterPreview.partialPanelIds?.length ?? 0;
   const conflictCount =
     (filterPreview.conflictingPanelIds?.length ?? 0) +
@@ -637,14 +623,12 @@ export function ExploreInspector({
       aria-label="Synchronized inspector"
       className="rounded-sheet border border-border bg-sheet"
     >
-      {/* Inspector header strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
         <Row gap="xs" align="center" className="flex-wrap">
           <h2 className="text-xs font-semibold text-foreground-strong">
             Inspector
           </h2>
-          <div
-            role="tablist"
+          <fieldset
             aria-label="Inspector view"
             className="inline-flex rounded-well bg-well p-0.5"
           >
@@ -658,8 +642,7 @@ export function ExploreInspector({
               <button
                 key={tab.id}
                 type="button"
-                role="tab"
-                aria-selected={view === tab.id}
+                aria-pressed={view === tab.id}
                 onClick={() => onViewChange(tab.id)}
                 className={cn(
                   "rounded-control px-2.5 py-0.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
@@ -671,7 +654,7 @@ export function ExploreInspector({
                 {tab.label}
               </button>
             ))}
-          </div>
+          </fieldset>
         </Row>
 
         <Button
@@ -694,7 +677,6 @@ export function ExploreInspector({
         </Button>
       </div>
 
-      {/* Highlight-first action bar */}
       {highlight ? (
         <section
           aria-label="Highlighted selection"
@@ -829,11 +811,12 @@ export function ExploreInspector({
             panels={panels}
             presets={presets}
             metricById={metricById}
+            totalCount={totalPreviewTargets}
+            matchingCount={matchingPreviewTargets}
           />
         </section>
       ) : null}
 
-      {/* How calculated provenance disclosure */}
       {showHowCalculated ? (
         <div className="border-b border-border bg-canvas/50 px-3 py-2.5 text-xs">
           <Stack gap="xs">
@@ -902,7 +885,6 @@ export function ExploreInspector({
         </div>
       ) : null}
 
-      {/* View body: Summary | Rows | Pivot */}
       <div className="@container p-3">
         {view === "pivot" ? (
           pivotSlot ? (

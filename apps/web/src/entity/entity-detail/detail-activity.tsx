@@ -168,7 +168,7 @@ export function DetailActivity({ entity, id }: { entity: Entity; id: string }) {
               at: activityInstant(event),
               node: <ActivityRecordRow event={event} />,
             })),
-            pending: activity.isPending && !activity.isError,
+            pending: activity.isPending,
           }}
         />
         {more}

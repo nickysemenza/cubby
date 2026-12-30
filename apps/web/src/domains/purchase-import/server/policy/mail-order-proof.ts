@@ -423,12 +423,11 @@ function paymentCitationError(
     )
       return "Copy every priced tender from the receipt.";
   }
-  const uncitedEndings = new Set(
-    cardEndingsIn(source.join(" ").toLowerCase()).filter(
+  if (
+    cardEndingsIn(source.join(" ").toLowerCase()).some(
       (ending) => !citedEndings.has(ending),
-    ),
-  );
-  if (uncitedEndings.size > 0)
+    )
+  )
     return "Copy the receipt's distinct payment rows so every competing card ending is explained.";
   if (payments.length && sumMinor(paymentAmounts) !== totalMinor)
     return "The printed payment amounts must add up to the final order total.";

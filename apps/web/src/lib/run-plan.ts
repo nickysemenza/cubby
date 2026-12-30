@@ -3,6 +3,7 @@ import {
   RUN_KINDS,
   isStepRunPurpose,
   type RunStepDeclaration,
+  type StepRunPurpose,
 } from "@cubby/schemas/run-fields";
 import {
   sweepRunInput,
@@ -98,6 +99,19 @@ function stepTiming(step: PlanStep | undefined, now: Date) {
   ];
 }
 
+function selectDeclaredRunSteps(
+  purpose: StepRunPurpose,
+  families: readonly StoredSweepFamilyScope[] | undefined,
+): readonly RunStepDeclaration[] {
+  const declarations: readonly RunStepDeclaration[] = RUN_KINDS[purpose].steps;
+  return declarations.filter(
+    (step) =>
+      purpose !== "sweep" ||
+      !step.family ||
+      families?.some((entry) => entry.family === step.family),
+  );
+}
+
 export function declaredRunSteps(
   purpose: string,
   input: unknown,
@@ -107,13 +121,7 @@ export function declaredRunSteps(
     purpose === "sweep"
       ? sweepRunInput.safeParse(input).data?.families
       : undefined;
-  const declarations: readonly RunStepDeclaration[] = RUN_KINDS[purpose].steps;
-  return declarations.filter(
-    (step) =>
-      purpose !== "sweep" ||
-      !step.family ||
-      families?.some((entry) => entry.family === step.family),
-  );
+  return selectDeclaredRunSteps(purpose, families);
 }
 
 const sweepFamilyLabel = (entry: StoredSweepFamilyScope) =>
@@ -154,7 +162,7 @@ export function runPlanBlocks(
       ? sweepRunInput.safeParse(run.input).data?.families
       : undefined;
   // Unreadable historical input cannot establish which families were selected.
-  const plan = declaredRunSteps(run.purpose, run.input);
+  const plan = selectDeclaredRunSteps(run.purpose, families);
   const selected = new Set(plan.map((step) => step.key));
   const historical = run.steps.filter((step) => !selected.has(step.key));
   const resultText = (step: PlanStep | undefined) => {
@@ -229,19 +237,22 @@ export function runPlanBlocks(
             kind: "table" as const,
             title: "Historical steps",
             columns: ["Step", "State", "Results", "Elapsed (wall)", "Step ETA"],
-            rows: historical.map((step): PlanTableRow => ({
-              id: step.key,
-              cells: [
-                step.label,
-                stepState(step).label,
-                resultText(step),
-                ...stepTiming(step, now),
-              ],
-              presentation: {
-                "1": { kind: "status", state: stepState(step).state },
-                "3": { kind: "figure" },
-              },
-            })),
+            rows: historical.map((step): PlanTableRow => {
+              const state = stepState(step);
+              return {
+                id: step.key,
+                cells: [
+                  step.label,
+                  state.label,
+                  resultText(step),
+                  ...stepTiming(step, now),
+                ],
+                presentation: {
+                  "1": { kind: "status", state: state.state },
+                  "3": { kind: "figure" },
+                },
+              };
+            }),
           },
         ]
       : []),

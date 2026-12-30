@@ -55,7 +55,9 @@ function normalizeCatalogSpecCell(
   const sortValue =
     typeof cell?.sortValue === "number" && Number.isFinite(cell.sortValue)
       ? cell.sortValue
-      : (LETTER_SIZE_ORDER.get(trimmed.toLowerCase()) ?? null);
+      : key === "size"
+        ? (LETTER_SIZE_ORDER.get(trimmed.toLowerCase()) ?? null)
+        : null;
   return { text: trimmed, canonical: null, sortValue };
 }
 
@@ -203,11 +205,7 @@ export function finalizeCatalogTableSection(input: {
           : null;
       specs[col.key] = { text, sortValue, filterOption };
     }
-    return {
-      ...row,
-      specs,
-      group: row.group ? { id: row.group.id, title: row.group.title } : null,
-    };
+    return { ...row, specs };
   });
 
   return {

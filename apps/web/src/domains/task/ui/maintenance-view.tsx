@@ -66,6 +66,21 @@ export function MaintenanceView({
     dateFrom: `${year}-01-01`,
     dateTo: `${year}-12-31`,
   };
+  const logCompletion = (
+    defaults?: Pick<
+      NonNullable<Parameters<typeof taskCaptureRequest>[0]>,
+      "name" | "subjectProductId"
+    >,
+  ) =>
+    setLogRequest(
+      taskCaptureRequest({
+        ...defaults,
+        status: "done",
+        completedOn: householdLocalDate(),
+        projectId: projectIds.length === 1 ? projectIds[0] : undefined,
+      }),
+    );
+
   return (
     <Stack gap="lg">
       <Description>
@@ -99,16 +114,7 @@ export function MaintenanceView({
             type="button"
             variant="outline"
             size="xs"
-            onClick={() =>
-              setLogRequest(
-                taskCaptureRequest({
-                  status: "done",
-                  completedOn: householdLocalDate(),
-                  projectId:
-                    projectIds.length === 1 ? projectIds[0] : undefined,
-                }),
-              )
-            }
+            onClick={() => logCompletion()}
           >
             Log completion…
           </Button>
@@ -206,19 +212,10 @@ export function MaintenanceView({
                                   variant="outline"
                                   size="xs"
                                   onClick={() =>
-                                    setLogRequest(
-                                      taskCaptureRequest({
-                                        status: "done",
-                                        completedOn: householdLocalDate(),
-                                        name: group.name,
-                                        subjectProductId:
-                                          group.subjectProductId,
-                                        projectId:
-                                          projectIds.length === 1
-                                            ? projectIds[0]
-                                            : undefined,
-                                      }),
-                                    )
+                                    logCompletion({
+                                      name: group.name,
+                                      subjectProductId: group.subjectProductId,
+                                    })
                                   }
                                 >
                                   Log new date…
@@ -275,24 +272,24 @@ export function MaintenanceView({
         }
       >
         {projectIds.length > 0 && (
-          <ExpenseLedgerSummary filters={expenseFilters} wrap />
-        )}
-        {projectIds.length > 0 && (
-          <EmbeddedEntityList
-            entity="expense"
-            initialColumnVisibility={{ dataQuality: false }}
-            pageSize={8}
-            sort={[{ id: "date", desc: true }]}
-            filters={expenseFilters}
-            columns={[
-              "name",
-              "cost",
-              "date",
-              "purchaseId",
-              "projectId",
-              "productId",
-            ]}
-          />
+          <>
+            <ExpenseLedgerSummary filters={expenseFilters} wrap />
+            <EmbeddedEntityList
+              entity="expense"
+              initialColumnVisibility={{ dataQuality: false }}
+              pageSize={8}
+              sort={[{ id: "date", desc: true }]}
+              filters={expenseFilters}
+              columns={[
+                "name",
+                "cost",
+                "date",
+                "purchaseId",
+                "projectId",
+                "productId",
+              ]}
+            />
+          </>
         )}
       </Section>
       <Section

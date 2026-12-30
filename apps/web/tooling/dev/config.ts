@@ -35,9 +35,6 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
     "BROWSER",
     "VECTORIZE",
     "OTLP",
-    "HYPERDRIVE",
-    "HYPERDRIVE_CACHED",
-    "HYPERDRIVE_BACKGROUND",
     "BACKGROUND_WORKER",
   ])
     delete env[key];
@@ -46,6 +43,11 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
     if (value && value.type === "durable-object")
       env[key] = bindings.durableObject({ ...value, worker: name });
   }
+  const localHyperdrive = () =>
+    bindings.hyperdrive({
+      id: "00000000000000000000000000000000",
+      dev: { connectionString: profile.databaseUrl },
+    });
   return defineWorker({
     ...production,
     name,
@@ -53,9 +55,6 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
     domains: [],
     placement: undefined,
     observability: { enabled: true },
-    exports: {
-      ...production.exports,
-    },
     triggers: (production.triggers ?? []).flatMap((trigger) => {
       if (trigger.type !== "queue") return [];
       const localName = localQueueNames.get(trigger.name);
@@ -63,6 +62,8 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
       const localDeadLetterQueue = trigger.deadLetterQueue
         ? localQueueNames.get(trigger.deadLetterQueue)
         : undefined;
+      if (trigger.deadLetterQueue && !localDeadLetterQueue)
+        throw new Error(`No local dead-letter queue for ${trigger.name}`);
       return [
         triggers.queue({
           ...trigger,
@@ -82,20 +83,11 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
       ...Object.fromEntries(
         Object.keys(profile.vars).map((key) => [key, bindings.secret()]),
       ),
-      HYPERDRIVE: bindings.hyperdrive({
-        id: "00000000000000000000000000000000",
-        dev: { connectionString: profile.databaseUrl },
-      }),
+      HYPERDRIVE: localHyperdrive(),
       HYPERDRIVE_STRONG_STATEMENT_TIMEOUT_MS: bindings.text("0"),
-      HYPERDRIVE_CACHED: bindings.hyperdrive({
-        id: "00000000000000000000000000000000",
-        dev: { connectionString: profile.databaseUrl },
-      }),
+      HYPERDRIVE_CACHED: localHyperdrive(),
       HYPERDRIVE_CACHED_STATEMENT_TIMEOUT_MS: bindings.text("0"),
-      HYPERDRIVE_BACKGROUND: bindings.hyperdrive({
-        id: "00000000000000000000000000000000",
-        dev: { connectionString: profile.databaseUrl },
-      }),
+      HYPERDRIVE_BACKGROUND: localHyperdrive(),
       MEDIA_BUCKET: bindings.r2({ name: `${name}-storage` }),
       USDA_RELEASES: bindings.r2({ name: `${name}-usda-releases` }),
       BACKGROUND_QUEUE: bindings.queue({ name: queues.background }),

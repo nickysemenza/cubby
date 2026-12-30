@@ -1,7 +1,6 @@
 import {
   DELIVERY_CODE_PATTERNS,
   OTP_DENY_PATTERNS,
-  type MessageIntakeDomain,
   type MessageIntakeRulesOut,
 } from "@cubby/schemas/message-intake";
 
@@ -37,12 +36,15 @@ const AUTOMATED_SENDER_MAX_LENGTH = 8;
 
 const compile = (patterns: readonly string[]) =>
   patterns.map((pattern) => new RegExp(pattern, "iu"));
-const DELIVERY_CODES = compile(DELIVERY_CODE_PATTERNS);
+const DELIVERY_CODES = DELIVERY_CODE_PATTERNS.map(
+  (pattern) => new RegExp(pattern, "giu"),
+);
 const OTP = compile(OTP_DENY_PATTERNS);
-const CUE_PATTERNS = CUES.map((cue) => ({
-  ...cue,
-  regex: new RegExp(cue.pattern, "iu"),
-}));
+const SHIPMENT_CUES = compile(
+  CUES.filter(({ domain }) => domain === "shipment").map(
+    ({ pattern }) => pattern,
+  ),
+);
 
 /** The canonical rules the phone caches (`imports.messageIntakeRules`). */
 export function messageIntakeRules(): MessageIntakeRulesOut {
@@ -58,8 +60,7 @@ export function messageIntakeRules(): MessageIntakeRulesOut {
 /** True for an authentication or verification code text; delivery codes stay allowed. */
 export function isVerificationCodeText(content: string): boolean {
   let text = content;
-  for (const pattern of DELIVERY_CODES)
-    text = text.replace(new RegExp(pattern.source, "giu"), " ");
+  for (const pattern of DELIVERY_CODES) text = text.replace(pattern, " ");
   return OTP.some((pattern) => pattern.test(text));
 }
 
@@ -74,18 +75,10 @@ export function isAutomatedSender(sender: string): boolean {
   );
 }
 
-const TOAST_RECEIPT_URL =
+// Route plausible Toast links to receipt intake so its stricter extractor can
+// report a failed receipt when the link cannot be fetched.
+const TOAST_RECEIPT_CUE =
   /https:\/\/(?:www\.)?toasttab\.com\/receipts\/[A-Za-z0-9_-]+/iu;
-
-/** The domains whose positive cues a text matches, receipt first. */
-function messageCueDomains(content: string): MessageIntakeDomain[] {
-  const domains = new Set<MessageIntakeDomain>();
-  for (const cue of CUE_PATTERNS)
-    if (cue.regex.test(content)) domains.add(cue.domain);
-  return (["receipt", "shipment"] as const).filter((domain) =>
-    domains.has(domain),
-  );
-}
 
 /**
  * The cheap server-side gate before a model reads a text: it must talk about
@@ -118,7 +111,7 @@ export function classifyMessage(
   hint: "auto" | "shipment" | "receipt" = "auto",
 ): MessageClassification {
   if (isVerificationCodeText(content)) return { kind: "verification_code" };
-  if (TOAST_RECEIPT_URL.test(content) && hint !== "shipment")
+  if (TOAST_RECEIPT_CUE.test(content) && hint !== "shipment")
     return { kind: "receipt" };
   if (hint === "receipt") return { kind: "none" };
   if (
@@ -127,8 +120,10 @@ export function classifyMessage(
     trackingNumbersInText(content).length === 0
   )
     return { kind: "none" };
-  const domains = messageCueDomains(content);
-  if (domains.includes("shipment") || hint === "shipment")
+  if (
+    hint === "shipment" ||
+    SHIPMENT_CUES.some((pattern) => pattern.test(content))
+  )
     return { kind: "shipment" };
   return { kind: "none" };
 }

@@ -119,10 +119,6 @@ package final class PhotoClassificationSweep {
     /// Activity screen's relative timestamp perpetually say "now" — this is computed once per run
     /// instead.
     package private(set) var startedAt: Date?
-    /// The last successfully classified candidate's capture date — the plan's "resume cursor".
-    /// Skip logic itself reads the durable `classifyVersion` in the store (survives relaunch on
-    /// its own); this is kept for diagnostics/tests, not as the source of truth.
-    package private(set) var cursor: Date?
 
     /// Fired on the main actor as each photo finishes, so `PhotoMatchStore.markAnalysis` can
     /// republish that one cell's dot (and, under developer overlays, its timing/label) without the
@@ -214,8 +210,7 @@ package final class PhotoClassificationSweep {
         reconcile(force: true)
     }
 
-    /// The browser's `MonthCachingCoordinator` calls this on every visibility change so the next
-    /// batch boundary reorders around whatever is on screen now.
+    /// Records the visible months for the scheduler's next pass.
     package func updateVisibleMonths(_ ids: some Sequence<Date>) {
         visibleMonthIDs = Set(ids)
     }
@@ -236,16 +231,13 @@ package final class PhotoClassificationSweep {
             isLowPowerModeEnabled: power.isLowPowerModeEnabled)
     }
 
-    /// Re-evaluates whether the sweep should be running against its current candidate source and
-    /// system conditions. Called by every setter above, and by `PhotosRootView` whenever
-    /// `PhotoLibraryStore.monthsRevision` changes (a fresh or newly-populated `library.months` —
-    /// `run()` reads candidates once at the top of its pass, so nothing else re-checks a candidate
-    /// source that changed after a run already started, or after one finished with none to do).
     /// Returns once the current run has ended.
     package func idle() async {
         while !Task.isCancelled, let runTask { await runTask.waitUnlessCancelled() }
     }
 
+    /// Re-evaluates the gates and candidates. `CubbyPhotoPicker` calls this as new months publish;
+    /// a running pass takes another snapshot after it finishes.
     package func reconcile(force: Bool = false) {
         guard shouldRunNow else {
             runTask?.cancel()
@@ -317,18 +309,16 @@ package final class PhotoClassificationSweep {
         // child tasks can carry it without ever capturing `self` (a non-Sendable class) directly.
         let classifyFn = classify
         await withTaskGroup(of: (PhotoSweepScheduler.Candidate, Outcome?).self) { group in
-            var pendingCount = 0
             var canWrite = true
             // Cancellation (from `reconcile()`, triggered by a setter or a thermal/power
             // notification) is the only live gate here — `Task.isCancelled` is a plain,
             // unisolated read, unlike `shouldRunNow` (main-actor state this task-group body is
             // not guaranteed to run on).
             func enqueue() {
-                guard !Task.isCancelled, pendingCount < Self.concurrentClassifications,
+                guard !Task.isCancelled,
                     let id = iterator.next(),
                     let candidate = candidatesByID[id]
                 else { return }
-                pendingCount += 1
                 group.addTask {
                     let outcome = try? await classifyFn(candidate)
                     return (candidate, outcome)
@@ -336,7 +326,6 @@ package final class PhotoClassificationSweep {
             }
             for _ in 0..<Self.concurrentClassifications { enqueue() }
             while let (candidate, outcome) = await group.next() {
-                pendingCount -= 1
                 if let outcome {
                     pendingRecords.append((candidate, outcome))
                     if canWrite,
@@ -383,7 +372,6 @@ package final class PhotoClassificationSweep {
         // `PhotoMatchStore.classifiedRevision`'s cadence rather than once per photo.
         analysedCount += records.count
         for (candidate, outcome) in records {
-            cursor = candidate.creationDate
             onClassified?(
                 candidate.localIdentifier,
                 PhotoAssetSnapshot(
@@ -411,9 +399,9 @@ package extension PhotoClassificationSweep {
             isParticipating: isParticipating,
             candidateProvider: { [weak library] in
                 (library?.months ?? []).flatMap { month in
-                    month.assets.map {
+                    month.items.map {
                         PhotoSweepScheduler.Candidate(
-                            localIdentifier: $0.localIdentifier, creationDate: $0.creationDate,
+                            localIdentifier: $0.id, creationDate: $0.creationDate,
                             monthID: month.id)
                     }
                 }

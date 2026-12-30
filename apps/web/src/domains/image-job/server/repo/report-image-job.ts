@@ -94,58 +94,52 @@ export async function imageJobAttemptsReport(
     attemptCount > 0
       ? "No attempt details were recorded for this job."
       : "No attempt has claimed this job yet.";
+  const attemptsBlock: ReportBlock = {
+    kind: "records",
+    title: "Attempts",
+    empty: emptyAttempts,
+    rows: attempts.map((attempt) => {
+      const executor = executorName(attempt.executor);
+      const evidence = [
+        attempt.diagnostics === null
+          ? null
+          : `Diagnostics\n${json(attempt.diagnostics)}`,
+        attempt.result === null ? null : `Result\n${json(attempt.result)}`,
+      ].filter((part) => part !== null);
+      return row({
+        title: `Attempt #${attempt.number}`,
+        at: (attempt.completedAt ?? attempt.startedAt).toISOString(),
+        state: attemptState(attempt.state),
+        lines: [
+          ...(executor ? [{ text: executor, tone: "muted" as const }] : []),
+          ...(attempt.error
+            ? [{ text: attempt.error, tone: "destructive" as const }]
+            : []),
+          ...(evidence.length === 0
+            ? [
+                {
+                  text: "No diagnostics were recorded for this attempt.",
+                  tone: "muted" as const,
+                },
+              ]
+            : []),
+        ],
+        ...(evidence.length > 0
+          ? {
+              detail: {
+                label: "Diagnostics and result",
+                text: evidence.join("\n\n"),
+              },
+            }
+          : {}),
+      });
+    }),
+  };
   if (attempts.length === 0 && events.length === 0) {
-    return [
-      {
-        kind: "records",
-        title: "Attempts",
-        empty: emptyAttempts,
-        rows: [],
-      },
-    ];
+    return [attemptsBlock];
   }
   return [
-    {
-      kind: "records",
-      title: "Attempts",
-      empty: emptyAttempts,
-      rows: attempts.map((attempt) => {
-        const executor = executorName(attempt.executor);
-        const evidence = [
-          attempt.diagnostics === null
-            ? null
-            : `Diagnostics\n${json(attempt.diagnostics)}`,
-          attempt.result === null ? null : `Result\n${json(attempt.result)}`,
-        ].filter((part) => part !== null);
-        return row({
-          title: `Attempt #${attempt.number}`,
-          at: (attempt.completedAt ?? attempt.startedAt).toISOString(),
-          state: attemptState(attempt.state),
-          lines: [
-            ...(executor ? [{ text: executor, tone: "muted" as const }] : []),
-            ...(attempt.error
-              ? [{ text: attempt.error, tone: "destructive" as const }]
-              : []),
-            ...(evidence.length === 0
-              ? [
-                  {
-                    text: "No diagnostics were recorded for this attempt.",
-                    tone: "muted" as const,
-                  },
-                ]
-              : []),
-          ],
-          ...(evidence.length > 0
-            ? {
-                detail: {
-                  label: "Diagnostics and result",
-                  text: evidence.join("\n\n"),
-                },
-              }
-            : {}),
-        });
-      }),
-    },
+    attemptsBlock,
     {
       kind: "records",
       title: "Events",

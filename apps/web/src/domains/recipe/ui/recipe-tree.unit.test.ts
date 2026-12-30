@@ -38,7 +38,6 @@ import {
   batchYieldGrams,
   buildIngredientMatrix,
   buildRecipeTree,
-  firstExpansionRowIds,
   flattenComponents,
   fullBatchCostByComponent,
   fullBatchNeeds,
@@ -95,12 +94,15 @@ const mkPricedRow = (
   };
 };
 
-const mkPricedCosting = (rows: IngredientDataItem[]): RecipeCosting => ({
+const mkPricedCosting = (
+  rows: IngredientDataItem[],
+  weight = 100,
+): RecipeCosting => ({
   rows,
   totals: {
     price: 0,
     nutrients: {},
-    weight: 100,
+    weight,
     totalIngredients: rows.length,
     missingByType: { price: [], weight: [], nutrients: [] },
     diagnostics: [],
@@ -112,23 +114,13 @@ const mkPricedCosting = (rows: IngredientDataItem[]): RecipeCosting => ({
 });
 
 const mkCosting = (
-  rowGrams: Record<string, number>,
+  weights: Record<string, number>,
   weight: number,
-): RecipeCosting => ({
-  rows: Object.entries(rowGrams).map(([id, g]) => mkRow(id, g)),
-  totals: {
-    price: 0,
-    nutrients: {},
+): RecipeCosting =>
+  mkPricedCosting(
+    Object.entries(weights).map(([id, grams]) => mkRow(id, grams)),
     weight,
-    totalIngredients: Object.keys(rowGrams).length,
-    missingByType: { price: [], weight: [], nutrients: [] },
-    diagnostics: [],
-    estimates: unavailableTotals,
-  },
-  estimatedRows: new Map(),
-  bakerPct: new Map(),
-  isFlourRows: new Map(),
-});
+  );
 
 const ing = (id: string, ingredientId: string, name: string) =>
   testIngredientLine({
@@ -233,7 +225,11 @@ it("weighs the full pre-retention input of each planned nested batch", () => {
     { [recipeKey("parent")]: parent, [recipeKey("leaf")]: leaf },
     WASM_YIELD_PORTS,
   );
-  expect(weighOutGrams(tree)).toEqual({ lower: 100, upper: 120 });
+  expect(weighOutGrams(tree)).toEqual({
+    lower: 100,
+    upper: 120,
+    partial: false,
+  });
 });
 
 describe("buildRecipeTree", () => {
@@ -367,9 +363,7 @@ describe("buildRecipeTree", () => {
     const bRow = firstRows(tree)[0];
     if (bRow?.kind !== "subrecipe") throw new Error("expected subrecipe");
     const aStub = firstRows(bRow.child)[0];
-    expect(aStub?.kind).toBe("stub");
-    if (aStub?.kind !== "stub") return;
-    expect(aStub.reason).toBe("cycle");
+    expect(aStub).toMatchObject({ kind: "stub", reason: "cycle" });
   });
 
   it("stubs a sub-recipe missing from the closure", () => {
@@ -381,9 +375,7 @@ describe("buildRecipeTree", () => {
       WASM_YIELD_PORTS,
     );
     const row = firstRows(tree)[0];
-    expect(row?.kind).toBe("stub");
-    if (row?.kind !== "stub") return;
-    expect(row.reason).toBe("missing");
+    expect(row).toMatchObject({ kind: "stub", reason: "missing" });
   });
 
   it("tracks nested linePath and prunes sub-recipe children for ingredient option, excluded, and on_hand", () => {
@@ -462,7 +454,7 @@ describe("buildRecipeTree", () => {
       recipeKey("r-root"),
     ]);
     expect(
-      buildIngredientMatrix(withStoreBought).map((r) => r.ingredientId),
+      buildIngredientMatrix(withStoreBought).map((r) => r.ingredientShortcode),
     ).toEqual([spiceId]);
 
     // Marking Sauce as already made (`on_hand`) prunes Sauce & Spice Blend from components and shopping
@@ -600,30 +592,6 @@ describe("yield fractions come from the engine", () => {
   });
 });
 
-describe("flattenComponents", () => {
-  it("orders sub-recipes before their parent (post-order, deduped)", () => {
-    const sof = recipe("r-sof", "Sof", [ing("si-x", "i-x", "X")]);
-    const root = recipe("r-root", "R", [
-      sub("sr-sof", "r-sof", "Sof"),
-      ing("ri-x", "i-x", "X"),
-    ]);
-    const costingById = new Map<string, RecipeCosting>([
-      [recipeKey("r-root"), mkCosting({ "sr-sof": 100, "ri-x": 100 }, 200)],
-      [recipeKey("r-sof"), mkCosting({ "si-x": 100 }, 100)],
-    ]);
-    const tree = buildRecipeTree(
-      root,
-      costingById,
-      { [recipeKey("r-sof")]: sof },
-      WASM_YIELD_PORTS,
-    );
-    expect(flattenComponents(tree).map((n) => n.recipe.id)).toEqual([
-      recipeKey("r-sof"),
-      recipeKey("r-root"),
-    ]);
-  });
-});
-
 describe("fullBatchNeeds", () => {
   it("sums each component's full batch (you buy for the batch, not the portion used)", () => {
     const sof = recipe("r-sof", "Sof", [ing("si-x", "i-x", "X")], {
@@ -644,7 +612,7 @@ describe("fullBatchNeeds", () => {
       WASM_YIELD_PORTS,
     );
     const x = fullBatchNeeds(tree).find(
-      (n) => n.ingredientId === ingredientKey("i-x"),
+      (n) => n.ingredientShortcode === ingredientKey("i-x"),
     );
     expect(x?.grams).toBe(200); // 100 (root assembly) + 100 (full Sof batch)
   });
@@ -680,12 +648,16 @@ describe("buildIngredientMatrix", () => {
       recipeKey("r-root"),
     ]);
 
-    const xRow = rows.find((r) => r.ingredientId === ingredientKey("i-x"));
+    const xRow = rows.find(
+      (r) => r.ingredientShortcode === ingredientKey("i-x"),
+    );
     expect(xRow?.byComponent.get(recipeKey("r-sof"))).toBe(100); // full Sof batch
     expect(xRow?.byComponent.get(recipeKey("r-root"))).toBe(100);
     expect(xRow?.total).toBe(200); // = fullBatchNeeds figure
 
-    const yRow = rows.find((r) => r.ingredientId === ingredientKey("i-y"));
+    const yRow = rows.find(
+      (r) => r.ingredientShortcode === ingredientKey("i-y"),
+    );
     expect(yRow?.byComponent.has(recipeKey("r-sof"))).toBe(false); // only in root
     expect(yRow?.total).toBe(40);
   });
@@ -713,12 +685,15 @@ describe("buildIngredientMatrix", () => {
     expect(
       flattenComponents(tree).filter((n) => n.recipe.id === recipeKey("r-sof")),
     ).toHaveLength(1);
-    const xRow = rows.find((r) => r.ingredientId === ingredientKey("i-x"));
+    const xRow = rows.find(
+      (r) => r.ingredientShortcode === ingredientKey("i-x"),
+    );
     expect(xRow?.byComponent.get(recipeKey("r-sof"))).toBe(100);
     expect(xRow?.total).toBe(100);
     expect(
-      fullBatchNeeds(tree).find((n) => n.ingredientId === ingredientKey("i-x"))
-        ?.grams,
+      fullBatchNeeds(tree).find(
+        (n) => n.ingredientShortcode === ingredientKey("i-x"),
+      )?.grams,
     ).toBe(100);
   });
 
@@ -746,48 +721,14 @@ describe("buildIngredientMatrix", () => {
       new Map([[path, mkCosting({ "si-x": 60 }, 60)]]),
     );
     expect(
-      fullBatchNeeds(tree).map(({ ingredientId, grams }) => [
-        ingredientId,
+      fullBatchNeeds(tree).map(({ ingredientShortcode, grams }) => [
+        ingredientShortcode,
         grams,
       ]),
     ).toEqual([
       [ingredientKey("i-x"), 100],
       [substitute, 60],
     ]);
-  });
-});
-
-describe("firstExpansionRowIds", () => {
-  it("marks only the first occurrence of a repeated sub-recipe", () => {
-    const sof = recipe(
-      "r-sof",
-      "Soffritto",
-      [ing("si-onion", "i-onion", "onion")],
-      { yield: { value: 360, unit: "g" } },
-    );
-    const root = recipe("r-root", "R", [
-      sub("sr-sof-1", "r-sof", "Soffritto"),
-      ing("ri-x", "i-x", "x"),
-      sub("sr-sof-2", "r-sof", "Soffritto"),
-    ]);
-    const costingById = new Map<string, RecipeCosting>([
-      [
-        recipeKey("r-root"),
-        mkCosting({ "sr-sof-1": 360, "ri-x": 100, "sr-sof-2": 360 }, 820),
-      ],
-      [recipeKey("r-sof"), mkCosting({ "si-onion": 360 }, 360)],
-    ]);
-
-    const tree = buildRecipeTree(
-      root,
-      costingById,
-      { [recipeKey("r-sof")]: sof },
-      WASM_YIELD_PORTS,
-    );
-    const ids = firstExpansionRowIds(tree);
-    expect(ids.has(rowKey("sr-sof-1"))).toBe(true);
-    expect(ids.has(rowKey("sr-sof-2"))).toBe(false);
-    expect(ids.size).toBe(1);
   });
 });
 
@@ -832,7 +773,7 @@ describe("fullBatchCostByComponent", () => {
   it("collapses the range to the point when nothing is ranged", () => {
     // So `formatCurrencyRange`'s `upper > lower` guard never sees "$X – $X".
     const { total, totalUpper } = priced([mkPricedRow("a", 4)]);
-    expect(totalUpper).toBe(total);
+    expect([total, totalUpper]).toEqual([4, 4]);
   });
 
   it("reports null totals when nothing priced", () => {

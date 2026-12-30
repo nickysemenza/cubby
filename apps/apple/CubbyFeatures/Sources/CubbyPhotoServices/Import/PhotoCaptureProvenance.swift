@@ -4,18 +4,16 @@ import Foundation
 import MapKit
 import Observation
 
-/// A photo's reverse-geocoded locality plus the time zone that placemark reported, for the
-/// capture-date provenance caption (A2, Q15c). `timeZone` is nil exactly when `city` is (no
-/// location, or the lookup failed) — the caption then falls back to the device's zone.
+/// City and time zone reported independently by reverse geocoding. The capture-date caption
+/// falls back to the device's zone when the placemark has no time zone.
 package struct PhotoProvenanceLocality: Sendable, Equatable {
     package let city: String?
     package let timeZone: TimeZone?
 }
 
 /// Reverse-geocodes a photo's `CLLocation` for the capture-date provenance caption: "Set from the
-/// photo · taken 10:33 AM in San Francisco". One request per photo id, at most one in flight at a
-/// time; both a resolved city and a failure/no-location are cached so a bad lookup is never
-/// retried on every render.
+/// photo · taken 10:33 AM in San Francisco". Each photo ID can have one lookup in flight.
+/// Completed lookups, failures and missing locations are cached.
 @MainActor
 @Observable
 package final class PhotoCaptureProvenance {
@@ -29,9 +27,8 @@ package final class PhotoCaptureProvenance {
         cache[id]
     }
 
-    /// Starts (or joins) the reverse geocode for `location` keyed by `id`. Fire-and-forget from a
-    /// view's `.task(id:)` — SwiftUI cancels the previous task as the focused photo changes, and
-    /// `inFlight` covers a second concurrent call for the same id.
+    /// Resolves and caches the location for the photo. Returns immediately if this ID already
+    /// has a result or a lookup in flight. Use `result(for:)` to observe the result.
     package func resolve(id: String, location: CLLocation?) async {
         guard cache[id] == nil, !inFlight.contains(id) else { return }
         guard let location else {

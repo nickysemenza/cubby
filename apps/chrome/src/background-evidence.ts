@@ -12,7 +12,7 @@ type DomRead =
   | (Extract<BrowserEvidenceResult, { kind: "refused" }> & {
       accessIssue?: string;
       disclosureIssue?: string;
-      parcelIssue?: "missing" | "multiple" | "different";
+      parcelIssue?: "missing" | "multiple";
     });
 
 /** Runs in Chrome's isolated world. Check the route inside this document

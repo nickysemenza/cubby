@@ -60,7 +60,9 @@ test("capture keeps pending role controls available and saves an explicitly sele
   await page.getByRole("option", { name: /^Other(?:$| )/ }).click();
   await dialog.getByRole("button", { name: /^Create$/ }).click();
   await expect(dialog).not.toBeVisible();
-  const listed = await entityApi(page.request).list("expense");
+  const listed = await entityApi(page.request).list("expense", {
+    filters: { searchQuery: name },
+  });
   expect(listed.ok(), await listed.text()).toBe(true);
   const rows = z
     .object({

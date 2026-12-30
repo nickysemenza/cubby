@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { useState } from "react";
 
 import { work } from "~/integrations/tanstack-query/generated/domains/work.gen";
 import { formatInstant, formatRelative } from "~/lib/date-format";
@@ -20,8 +21,8 @@ import {
 import { BrowserInstallHint } from "./connected-browsers";
 
 /** Order captures held for a person to check, from the Extraction review lane. */
-function useExtractionReviewCount() {
-  const read = useQuery(
+function useExtractionReview() {
+  return useQuery(
     work.retailerShortlist.queryOptions({
       lane: "engineering",
       offset: 0,
@@ -32,12 +33,11 @@ function useExtractionReviewCount() {
       includeReceiptOnly: false,
     }),
   );
-  return read.data?.totalSessions ?? 0;
 }
 
 /**
- * Work → Laptop: whether a browser is connected, the sign-ins background work
- * is waiting on, and order captures held for review. Everything else about
+ * Work → Laptop: browser connection, site access, and order captures held
+ * for review. Everything else about
  * the companion lives in Settings.
  */
 export function BrowserCompanionStatus({
@@ -47,7 +47,9 @@ export function BrowserCompanionStatus({
   onReviewExtractions?: () => void;
 }) {
   const overview = useBrowserCompanionOverview();
-  const reviewCount = useExtractionReviewCount();
+  const review = useExtractionReview();
+  const reviewCount = review.data?.totalSessions;
+  const [mountedAt] = useState(Date.now);
   const now = useDisplayNow();
   const settingsLink = (
     <Link
@@ -59,7 +61,7 @@ export function BrowserCompanionStatus({
     </Link>
   );
   const data = overview.data;
-  const live = data ? liveGrants(data.grants) : [];
+  const live = data ? liveGrants(data.grants, now ?? mountedAt) : [];
   const lastSeen = live
     .map((grant) => grant.lastSeenAt)
     .filter((value): value is string => value !== null)
@@ -69,10 +71,18 @@ export function BrowserCompanionStatus({
   return (
     <Section headingAs="h2" title="Browser Companion" actions={settingsLink}>
       {overview.isError ? (
-        <QueryError query={overview} />
-      ) : !data ? (
+        <QueryError
+          query={overview}
+          title={data ? "browser status refresh" : "browser status"}
+        />
+      ) : null}
+      {review.isError ? (
+        <QueryError query={review} title="extraction review" />
+      ) : null}
+      {overview.isPending ? (
         <StatusText>Loading Browser Companion…</StatusText>
-      ) : (
+      ) : null}
+      {data ? (
         <Stack gap="md">
           <Row align="center" gap="sm" wrap className="text-sm">
             {live.length === 0 ? (
@@ -98,7 +108,7 @@ export function BrowserCompanionStatus({
                 Chrome missing all-sites access
               </Badge>
             ) : null}
-            {reviewCount > 0 ? (
+            {reviewCount !== undefined && reviewCount > 0 ? (
               <Button
                 type="button"
                 size="xs"
@@ -113,7 +123,7 @@ export function BrowserCompanionStatus({
           </Row>
           {live.length === 0 ? <BrowserInstallHint compact /> : null}
         </Stack>
-      )}
+      ) : null}
     </Section>
   );
 }

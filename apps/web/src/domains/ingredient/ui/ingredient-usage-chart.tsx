@@ -35,7 +35,6 @@ export function IngredientUsageChart({
       margin={{ top: 10, right: 40, bottom: 32, left: 200 }}
       color={() => "var(--chart-2)"}
       showValueLabel
-      labelSkipWidth={24}
       formatValue={(value) => countLabel(value, "recipe")}
       formatLabel={(value) => `${value}`}
       axisBottomFormat={(value) => `${value}`}

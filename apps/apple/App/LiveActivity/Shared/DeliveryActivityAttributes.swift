@@ -35,7 +35,6 @@ nonisolated struct DeliveryActivityAttributes: Codable {
         let destination: String
 
         var id: String { shipmentShortcode }
-        var hasThumbnail: Bool { thumbnailKey != nil }
     }
 
     nonisolated struct ContentState: Codable, Hashable, Sendable {

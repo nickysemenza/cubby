@@ -472,7 +472,7 @@ private struct PeriodSeriesChartSpecimen: View {
             PeriodSeriesChart(
                 points: spend, mark: .bar, label: "Example spend", selection: $selection,
                 reference: PeriodSeries.average(spend).map {
-                    PeriodReference(label: "Average", value: $0, valueText: ValueFormat.currency($0))
+                    PeriodReference(label: "Average", value: $0)
                 },
                 height: 72)
             PeriodReadout(points: spend, selection: selection, resting: "Dashed line is the average")

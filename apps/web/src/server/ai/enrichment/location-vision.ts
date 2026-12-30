@@ -6,17 +6,11 @@ import type {
   RawDetectedItem as DetectedItem,
   LocationDescription,
 } from "@cubby/schemas/ai";
-/**
- * Service for AI-powered enrichment of locations and inventory.
- *
- * Handles multi-step orchestration: fetching images, calling the AI client, persisting results.
- */
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   type LocationId,
   type ProductId,
   type ProductShortcode,
-  parseEntityId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { EMPTY_MUTATION_SIDE_EFFECTS } from "@cubby/schemas/mutation-side-effects";
@@ -97,7 +91,10 @@ import {
   sha256CanonicalJson,
 } from "~/server/lib/canonical-json";
 import { createLogger } from "~/server/observability/log";
-import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJobs,
+} from "~/server/worker/background-jobs";
 import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
 
 type Publication = <T>(work: (tx: Database) => Promise<T>) => Promise<T>;
@@ -151,7 +148,6 @@ const detectionCategory = rawProductCategorySummary.omit({ feature: true });
 type ProductCategorySummary = z.infer<typeof detectionCategory>;
 
 interface DetectedProductMatch {
-  id: ProductId;
   shortcode: ProductShortcode;
   name: string;
   brandName: string | null;
@@ -192,7 +188,6 @@ function inventoryNameTokens(name: string): Set<string> {
   const normalized = normalizedProductName(name)
     .replace(/[^a-z0-9]+/g, " ")
     .split(" ")
-    .map((token) => token.trim())
     .filter((token) => token.length > 1 && !INVENTORY_NAME_STOPWORDS.has(token))
     .map((token) =>
       token.endsWith("s") && token.length > 3 ? token.slice(0, -1) : token,
@@ -233,9 +228,11 @@ function answeringModel(feature: { model: string; tier: string }) {
   };
 }
 
-function cacheMetadata(
+function cacheMetadata<
+  F extends { feature: string; model: string; promptVersion: string },
+>(
   status: "hit" | "miss",
-  feature: typeof LOCATION_DESCRIPTION_FEATURE,
+  feature: F,
   model: string | null,
   inputFingerprint: string,
 ) {
@@ -244,20 +241,6 @@ function cacheMetadata(
     feature: feature.feature,
     model: model ?? feature.model,
     promptVersion: feature.promptVersion,
-    inputFingerprint,
-  };
-}
-
-function detectionCacheMetadata(
-  status: "hit" | "miss",
-  model: string | null,
-  inputFingerprint: string,
-) {
-  return {
-    status,
-    feature: LOCATION_INVENTORY_DETECTION_FEATURE.feature,
-    model: model ?? LOCATION_INVENTORY_DETECTION_FEATURE.model,
-    promptVersion: LOCATION_INVENTORY_DETECTION_FEATURE.promptVersion,
     inputFingerprint,
   };
 }
@@ -626,13 +609,12 @@ async function matchDetectedItems(
           productName,
           item.manufacturer,
         );
-        const exactMatchedId = exactMatched
-          ? await resolveLiveShortcode(db, exactMatched.id, "product")
-          : null;
+        const exactMatchIsLive =
+          exactMatched &&
+          (await resolveLiveShortcode(db, exactMatched.id, "product"));
         let matched: DetectedProductMatch | null =
-          exactMatched && exactMatchedId
+          exactMatched && exactMatchIsLive
             ? {
-                id: parseEntityId("product", exactMatchedId),
                 shortcode: exactMatched.id,
                 name: exactMatched.name,
                 brandName: exactMatched.brandName,
@@ -664,11 +646,9 @@ async function matchDetectedItems(
               (semanticMatch.reranked
                 ? SEMANTIC_PRODUCT_RERANK_THRESHOLD
                 : SEMANTIC_PRODUCT_COSINE_THRESHOLD) &&
-            semanticMatch.item.entityKind === "product" &&
             semanticShortcode != null
           ) {
             matched = {
-              id: parseEntityId("product", semanticEntityId),
               shortcode: semanticShortcode,
               name: semanticMatch.item.name,
               brandName: semanticMatch.item.subtitle ?? item.manufacturer,
@@ -811,8 +791,9 @@ export async function detectInventoryItems(
     },
   );
 
-  const cache = detectionCacheMetadata(
+  const cache = cacheMetadata(
     cacheStatus,
+    LOCATION_INVENTORY_DETECTION_FEATURE,
     answer.model,
     inputFingerprint,
   );
@@ -917,21 +898,16 @@ export const selectLocationDescriptionBackfill = async (
 
 /** Enqueue each selected location's description analysis job onto BACKGROUND_QUEUE. */
 export const enqueueLocationDescriptionBackfill = async (
-  _db: Database,
   locationIds: readonly LocationId[],
-): Promise<{ enqueued: number; total: number }> => {
-  let enqueued = 0;
-  for (const id of locationIds) {
-    if (
-      !(await enqueueBackgroundJob({
-        version: 4,
-        kind: "record_analysis",
-        entity: "location",
-        recordId: id,
-      }))
-    )
-      break;
-    enqueued++;
-  }
-  return { enqueued, total: locationIds.length };
+): Promise<number> => {
+  if (!locationIds.length) return 0;
+  const enqueued = await enqueueBackgroundJobs(
+    locationIds.map((id) => ({
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "record_analysis",
+      entity: "location",
+      recordId: id,
+    })),
+  );
+  return enqueued ? locationIds.length : 0;
 };

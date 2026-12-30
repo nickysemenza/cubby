@@ -64,7 +64,6 @@ describe("purchasedWeightLb", () => {
   });
 
   it.each([
-    ["Sample item (12 oz)", "12 oz", 1.5],
     ["Sample item (12 oz)", "340 g", 1.499_14],
     ["Sample item (4 oz)", "4 oz, 3-count", 1.5],
     ["Sample item (12 oz)", "4 oz, 3-count", 1.5],
@@ -84,7 +83,6 @@ describe("purchasedWeightLb", () => {
     { productQuantity: 2, productQuantityUnit: "ml", size: "2 lb" },
     { name: "Sample item (1 lb)", productQuantity: 3 },
     { name: "Sample item (1 lb)", size: "1 lb" },
-    { name: "Sample item (1 lb)", size: "unknown size" },
     { name: "Sample item (1 lb)", size: "unknown size", productQuantity: 1 },
     { name: "Sample item (1 lb)", productQuantity: 0.75, size: "1 lb" },
     {

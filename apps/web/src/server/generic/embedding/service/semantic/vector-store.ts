@@ -55,8 +55,8 @@ interface VectorQueryOptions {
 /** Deterministic `<entityKind>:<entityId>` vector slots; single-writer sync owns mutations. */
 export interface VectorStorePort {
   configured(): boolean;
-  upsert(vectors: ReadonlyArray<StoredVector>): Promise<Map<string, string>>;
-  deleteByIds(ids: readonly string[]): Promise<Map<string, string>>;
+  upsert(vectors: ReadonlyArray<StoredVector>): Promise<void>;
+  deleteByIds(ids: readonly string[]): Promise<void>;
   getByIds(ids: readonly string[]): Promise<{ id: string; values: number[] }[]>;
   query(
     vector: number[],
@@ -112,9 +112,8 @@ async function vectorizeRequest<T>(request: () => Promise<T>): Promise<T> {
 export const productionVectorStore: VectorStorePort = {
   configured: () => getVectorIndex() !== undefined,
   async upsert(vectors) {
-    const receipts = new Map<string, string>();
     for (const batch of chunk(vectors, UPSERT_BATCH)) {
-      const receipt = await vectorizeRequest(() =>
+      await vectorizeRequest(() =>
         requireIndex().upsert(
           batch.map(({ id, values, entityKind }) => ({
             id,
@@ -123,19 +122,12 @@ export const productionVectorStore: VectorStorePort = {
           })),
         ),
       );
-      for (const vector of batch) receipts.set(vector.id, receipt.mutationId);
     }
-    return receipts;
   },
   async deleteByIds(ids) {
-    const receipts = new Map<string, string>();
     for (const batch of chunk(ids, VECTOR_DELETE_BATCH)) {
-      const receipt = await vectorizeRequest(() =>
-        requireIndex().deleteByIds(batch),
-      );
-      for (const id of batch) receipts.set(id, receipt.mutationId);
+      await vectorizeRequest(() => requireIndex().deleteByIds(batch));
     }
-    return receipts;
   },
   async getByIds(ids) {
     const vectors = [];

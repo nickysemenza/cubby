@@ -38,7 +38,6 @@ type WorkflowExecution = ExecutionFence &
   Readonly<{
     runId: string | null;
     attempt: number;
-    database?: Database;
     /** The Pass supplies the live claim predicate. */
     live: SQL<boolean>;
     recovered?: boolean;

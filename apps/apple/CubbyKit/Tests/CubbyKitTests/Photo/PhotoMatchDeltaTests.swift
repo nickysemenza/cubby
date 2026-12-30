@@ -73,6 +73,10 @@ struct PhotoMatchDeltaTests {
                 height: 1000),
             ImageHashEntry(
                 id: base.id, perceptualHash: base.perceptualHash,
+                sourceFingerprint: SourceFingerprint(hash: PerceptualHash64(value: 8), aspectRatio: 1.5),
+                width: 1500, height: 1000),
+            ImageHashEntry(
+                id: base.id, perceptualHash: base.perceptualHash,
                 sourceFingerprint: SourceFingerprint(hash: PerceptualHash64(value: 7), aspectRatio: 1.25),
                 width: 1500, height: 1000),
             ImageHashEntry(

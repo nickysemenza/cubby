@@ -591,7 +591,9 @@ describe("Work quality coverage", () => {
     await publishQualityFixtures(ctx.db, "product");
     expect(await read(viewer, "product_nutrition")).toEqual(wait);
     expect(await read(viewer, "product_package_size")).toEqual([]);
-    expect(await read(buyer, "product_nutrition")).not.toEqual(wait);
+    expect(await read(buyer, "product_nutrition")).toEqual([
+      "quality:product///agent_work",
+    ]);
     expect(await read(buyer, "product_package_size")).toHaveLength(1);
   });
 
@@ -837,6 +839,18 @@ describe("Work quality coverage", () => {
       .set({ rulesVersion: 2 })
       .where(eq(qualitySnapshot.entityId, rows[0]!.id));
     await claim.fenced(next.publish);
+    const readNewerSnapshot = () =>
+      getDb(ctx.db)
+        .select({
+          rulesVersion: qualitySnapshot.rulesVersion,
+          checks: qualitySnapshot.checks,
+        })
+        .from(qualitySnapshot)
+        .where(eq(qualitySnapshot.entityId, id));
+    const newerSnapshot = [
+      { rulesVersion: 2, checks: { planting_location: "pass" } },
+    ];
+    expect(await readNewerSnapshot()).toEqual(newerSnapshot);
     // A delayed tombstone page can reach the writer after restoration.
     expect(
       await publishQualitySnapshots(ctx.db, {
@@ -845,6 +859,7 @@ describe("Work quality coverage", () => {
         rows: [],
       }),
     ).toEqual([]);
+    expect(await readNewerSnapshot()).toEqual(newerSnapshot);
     expect((await page()).causes[0]?.count).toBeNull();
     expect((await refresh()).cursor).toMatchObject({ processed: 0 });
     for (const daily of [true, false]) {
@@ -859,9 +874,6 @@ describe("Work quality coverage", () => {
         claim,
       );
       expect(lastSearch.done).toBe(true);
-      expect(lastSearch.cursor).toMatchObject({
-        phase: "search",
-      });
     }
     for (const row of rows)
       await getDb(ctx.db)

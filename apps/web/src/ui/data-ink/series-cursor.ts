@@ -21,7 +21,7 @@ import {
 export type SeriesCursorState = {
   period: string;
   locked: boolean;
-  sourceId?: string;
+  sourceId: string;
 } | null;
 
 interface SeriesCursorContextValue {
@@ -61,14 +61,10 @@ export function SeriesCursorProvider({
  *
  * Inside a `SeriesCursorProvider` the cursor is the provider's; standalone it
  * is local state checked against `hasPeriod`. */
-export function useSeriesCursor(
-  hasPeriod: (period: string) => boolean,
-  options?: { sourceId?: string },
-) {
+export function useSeriesCursor(hasPeriod: (period: string) => boolean) {
   const shared = useContext(SeriesCursorContext);
   const [local, setLocal] = useState<SeriesCursorState>(null);
-  const autoId = useId();
-  const sourceId = options?.sourceId ?? autoId;
+  const sourceId = useId();
   // Check the whole axis. A sparse peer can legitimately lack the selected date.
   if (!shared && local && !hasPeriod(local.period)) setLocal(null);
   const cursor = shared ? shared.cursor : local;
@@ -79,7 +75,6 @@ export function useSeriesCursor(
   return {
     touch,
     cursor,
-    sourceId,
     shared: shared !== null,
     preview(period: string) {
       setCursor((current) =>
@@ -94,9 +89,7 @@ export function useSeriesCursor(
     },
     leave() {
       setCursor((current) =>
-        !current ||
-        current.locked ||
-        (current.sourceId !== undefined && current.sourceId !== sourceId)
+        !current || current.locked || current.sourceId !== sourceId
           ? current
           : null,
       );

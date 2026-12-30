@@ -1,8 +1,7 @@
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
-import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 
-import { entityListFor } from "~/entity/entity-list-query";
+import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
 import { PersonAvatar } from "~/ui/domain/person-avatar";
 
 export interface Person {
@@ -12,14 +11,11 @@ export interface Person {
 
 /** The people something can belong to: members, then guests. */
 export function usePeople() {
-  const query = useQuery(
-    entityListFor("ledgerParty").queryOptions({
-      filters: { kind: ["member", "guest"] },
-      pagination: { pageIndex: 0, pageSize: 50 },
-    }),
-  );
-  const people: Person[] = (query.data?.items ?? [])
-    .filter((party) => party.kind === "member" || party.kind === "guest")
+  const roster = useAllEntityRecords("ledgerParty", {
+    filters: { kind: ["member", "guest"] },
+    pagination: { pageIndex: 0, pageSize: 50 },
+  });
+  const people: Person[] = [...roster.records]
     .sort((a, b) =>
       a.kind === b.kind
         ? a.name.localeCompare(b.name)
@@ -28,7 +24,15 @@ export function usePeople() {
           : 1,
     )
     .map((party) => ({ id: party.id, name: party.name }));
-  return { query, people };
+  return {
+    query: {
+      data: roster.isLoading ? undefined : roster.records,
+      isError: roster.error != null,
+      error: roster.error,
+      refetch: roster.refetch,
+    },
+    people,
+  };
 }
 
 /** One pick among people, with an avatar for each and none for Household. */

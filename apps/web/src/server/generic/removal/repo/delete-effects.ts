@@ -42,8 +42,8 @@ const calculateAffectedDeleteEdges = (
   }));
 
 /**
- * Run a delete with its incoming-edge accounting in one repeatable-read
- * repository transaction. The repository owns both the Drizzle transaction
+ * Run a delete with its incoming-edge accounting inside one exclusive
+ * money-lock transaction. The repository owns both the Drizzle transaction
  * adapter and the before/delete/after sequence.
  */
 export async function executeDeleteWithEffects<
@@ -72,7 +72,6 @@ export async function executeDeleteWithEffects<
           ] as IncomingEdge;
           // SAFETY: INCOMING_EDGES is built only from Postgres schema columns.
           const table = getColumnTable<PgTable>(incoming.column);
-          // SAFETY: INCOMING_EDGES is built only from Postgres schema columns.
           const column = incoming.column as PgColumn;
           const includeDeleted = !("deletedAt" in getTableColumns(table));
           return [

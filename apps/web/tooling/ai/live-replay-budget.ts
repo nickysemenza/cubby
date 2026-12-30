@@ -358,6 +358,11 @@ export async function liveReplayBudget({
         }
       })();
     });
+    if (carried.size) {
+      ledger.stopped = false;
+      delete ledger.stopReason;
+      save();
+    }
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(0, "127.0.0.1", resolve);
@@ -370,11 +375,6 @@ export async function liveReplayBudget({
       EVAL_BUDGET_URL: `http://127.0.0.1:${address.port}/${token}`,
       ...(process.env.MAIL_REPLAY_ALLOW_PAID === "1" && { ALLOW_PAID: "1" }),
     };
-    if (carried.size) {
-      ledger.stopped = false;
-      delete ledger.stopReason;
-      save();
-    }
     return {
       receiptIds: () => [...caseReceipts],
       begin(read: (receiptIds: string[]) => Promise<Usage[]>) {

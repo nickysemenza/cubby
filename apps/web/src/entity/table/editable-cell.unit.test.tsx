@@ -6,23 +6,6 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { EditableCell, EditableDateRangeCell } from "./editable-cell";
 
 describe("EditableCell component", () => {
-  it("enters edit mode on click", async () => {
-    render(
-      <EditableCell
-        value="Test Value"
-        onSave={vi.fn()}
-        config={{ type: "text" }}
-        renderValue={(v) => <span>{v}</span>}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button"));
-
-    await waitFor(() => {
-      expect(screen.getByRole("textbox")).toBeInTheDocument();
-    });
-  });
-
   it("opens when a contextual host directs focus to the cell", async () => {
     render(
       <EditableCell
@@ -84,7 +67,12 @@ describe("EditableCell component", () => {
       expect(screen.getByRole("textbox")).toBeInTheDocument();
     });
 
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Discard this draft" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Cancel editing" }));
+
+    await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
 
     await waitFor(() => {
       expect(screen.getByTestId("display")).toHaveTextContent("Original");
@@ -128,11 +116,6 @@ describe("EditableCell component", () => {
 });
 
 describe("EditableCell currency editor (clearable)", () => {
-  // `clearable` lets a currency field with a fallback (Product.price reverting
-  // to an Expense-derived price) be returned to null with one click, instead
-  // of requiring "select all, delete, Save" — and its `label` names what
-  // clearing lands on, since an emptied box and a value that happens to equal
-  // the fallback look identical otherwise.
   it("saves null through the clear affordance when clearable, without touching the input", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     render(

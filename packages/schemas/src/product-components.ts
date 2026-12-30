@@ -80,7 +80,7 @@ export const productComponentsOut = z.array(productComponentOut);
  * components under it as ordinary rows of their own table.
  *
  * Distinct from `productComponentOut` above on purpose. That one is the
- * detail-page projection — seven fields, all a panel needs. This one embeds
+ * detail-page projection — the fields a panel needs. This one embeds
  * the entire list row so a child fills every column its parent fills; anything
  * narrower renders blanks in columns the parent populates, and a blank reads
  * as "zero", not as "not fetched".

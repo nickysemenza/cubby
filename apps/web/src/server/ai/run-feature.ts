@@ -15,21 +15,14 @@ import type {
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 /**
- * The one runner for structured AI calls.
+ * The one runner for structured AI calls, driven by each feature's declaration
+ * in `features.ts` (tier ladder, error surfacing, usage accounting, and
+ * application-cache coordination).
  *
- * Every feature used to repeat the same five-step block: build a tier
- * adapter, wrap it for error surfacing, pick model options, attach usage
- * middleware, call `chat()`. That block now lives here once, driven by the
- * feature's declaration in `features.ts` (one declaration, several
- * consumers). A gateway-wide policy — the response-cache
- * TTL, a new reasoning dial, a tier's model — is one edit here instead of
- * ten.
- *
- * pi-ai has no native structured-output mode: every structured call forces
- * exactly one call to a synthetic `respond` tool whose parameters are the
- * feature's schema (made JSON-Schema-strict, as every provider's
- * constrained sampling requires), and the answer is the tool call's
- * arguments, not response text.
+ * Structured calls use a synthetic `respond` tool whose parameters are the
+ * feature's JSON-Schema-strict schema (forced when supported, or `auto` where
+ * a provider requires it) and accept the first matching `respond` call's
+ * arguments rather than response text.
  */
 import {
   type AssistantMessage,
@@ -513,6 +506,8 @@ interface AiJsonSchemaNode {
   oneOf?: AiJsonSchemaNode[];
   allOf?: AiJsonSchemaNode[];
   $defs?: Record<string, AiJsonSchemaNode>;
+  const?: JsonValue;
+  enum?: JsonValue[];
 }
 
 const aiJsonSchemaNode: z.ZodType<AiJsonSchemaNode> = z.lazy(() =>
@@ -526,34 +521,55 @@ const aiJsonSchemaNode: z.ZodType<AiJsonSchemaNode> = z.lazy(() =>
     oneOf: z.array(aiJsonSchemaNode).optional(),
     allOf: z.array(aiJsonSchemaNode).optional(),
     $defs: z.record(z.string(), aiJsonSchemaNode).optional(),
+    const: z.json().optional(),
+    enum: z.array(z.json()).optional(),
   }),
 );
 
-/** Strips the `#/$defs/<name>` prefix `z.toJSONSchema()` emits for a `$ref`. */
-function jsonSchemaDefName(ref: string): string {
-  return ref.replace(/^#\/\$defs\//, "");
+/** Whether the original Zod-generated schema already accepts a literal null. */
+function schemaAcceptsNull(
+  schema: AiJsonSchemaNode,
+  defs: Readonly<Record<string, AiJsonSchemaNode>>,
+  activeRefs: Set<string> = new Set(),
+): boolean {
+  if (schema.$ref !== undefined) {
+    const name = schema.$ref.replace(/^#\/\$defs\//, "");
+    const target = defs[name];
+    if (!target || activeRefs.has(name)) return false;
+    activeRefs.add(name);
+    const accepts = schemaAcceptsNull(target, defs, activeRefs);
+    activeRefs.delete(name);
+    return accepts;
+  }
+  if (typeof schema.type === "string" && schema.type !== "null") return false;
+  if (Array.isArray(schema.type) && !schema.type.includes("null")) return false;
+  if (Object.hasOwn(schema, "const") && schema.const !== null) return false;
+  if (schema.enum && !schema.enum.includes(null)) return false;
+  const accepts = (branch: AiJsonSchemaNode) =>
+    schemaAcceptsNull(branch, defs, activeRefs);
+  return (
+    (!schema.anyOf || schema.anyOf.some(accepts)) &&
+    (!schema.oneOf || schema.oneOf.filter(accepts).length === 1) &&
+    (!schema.allOf || schema.allOf.every(accepts))
+  );
 }
 
-/**
- * Records the dot/`[]`-path of every property pi-ai's strict mode would make
- * synthetically nullable (every optional, non-required property), without
- * mutating `schema` — pi-ai performs the actual strict transform at request
- * time from the original schema.
- */
+/** Records paths where pi-ai strict sampling introduces null for omission. */
 function collectOptionalPaths(
   schema: AiJsonSchemaNode,
   path: string,
   optionalPaths: Set<string>,
   defs: Readonly<Record<string, AiJsonSchemaNode>>,
-  seenRefs: Set<string>,
+  activeRefs: Set<string>,
 ): void {
   if (schema.$ref !== undefined) {
-    const name = jsonSchemaDefName(schema.$ref);
-    if (seenRefs.has(name)) return;
-    seenRefs.add(name);
+    const name = schema.$ref.replace(/^#\/\$defs\//, "");
+    if (activeRefs.has(name)) return;
+    activeRefs.add(name);
     const target = defs[name];
     if (target)
-      collectOptionalPaths(target, path, optionalPaths, defs, seenRefs);
+      collectOptionalPaths(target, path, optionalPaths, defs, activeRefs);
+    activeRefs.delete(name);
     return;
   }
   for (const branch of [
@@ -561,7 +577,7 @@ function collectOptionalPaths(
     ...(schema.oneOf ?? []),
     ...(schema.allOf ?? []),
   ]) {
-    collectOptionalPaths(branch, path, optionalPaths, defs, seenRefs);
+    collectOptionalPaths(branch, path, optionalPaths, defs, activeRefs);
   }
   if (schema.items) {
     collectOptionalPaths(
@@ -569,15 +585,16 @@ function collectOptionalPaths(
       `${path}[]`,
       optionalPaths,
       defs,
-      seenRefs,
+      activeRefs,
     );
   }
   if (schema.properties) {
     const required = new Set(schema.required ?? []);
     for (const [key, sub] of Object.entries(schema.properties)) {
       const childPath = path ? `${path}.${key}` : key;
-      if (!required.has(key)) optionalPaths.add(childPath);
-      collectOptionalPaths(sub, childPath, optionalPaths, defs, seenRefs);
+      if (!required.has(key) && !schemaAcceptsNull(sub, defs))
+        optionalPaths.add(childPath);
+      collectOptionalPaths(sub, childPath, optionalPaths, defs, activeRefs);
     }
   }
 }
@@ -965,7 +982,7 @@ async function structuredFeature<T>(
             if (responseFailure) recoveredFailures.push(responseFailure);
             responseFailure = undefined;
             responseWire = undefined;
-            // Cubby refused it before any provider call: nothing to record.
+            // Local pre-send refusals are suppressed inside `recordFeatureUsage`.
             if (callCtx.db)
               await recordFeatureUsage(
                 { ...spec, tier: plan.tier, model: attemptOutcome.model },
@@ -1326,8 +1343,11 @@ export async function runEmbeddingFeature(
       for (const placedVector of vectors) vector.parse(placedVector);
       const share =
         inputTokens === null ? null : Math.round(inputTokens / asked.length);
-      return asked.map((miss) => ({
-        vector: vectors[ordered.indexOf(miss)]!,
+      const vectorByIndex = new Map(
+        ordered.map(({ index }, position) => [index, vectors[position]!]),
+      );
+      return asked.map(({ index }) => ({
+        vector: vectorByIndex.get(index)!,
         inputTokens: share,
       }));
     }),

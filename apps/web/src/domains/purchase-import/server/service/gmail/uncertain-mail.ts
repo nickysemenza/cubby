@@ -224,7 +224,6 @@ function makeUncertainMailProduceSpec(
       const ownerRun = await retainedClassificationOwner(
         db,
         owner,
-        "",
         requester ?? null,
       );
       if (!ownerRun)
@@ -310,7 +309,7 @@ function makeUncertainMailProduceSpec(
         );
       });
       if (!evidence) return { output: changed ? originalChanged : ambiguous };
-      if (!(await retainedClassificationOwner(db, owner, "", runId)))
+      if (!(await retainedClassificationOwner(db, owner, runId)))
         throw refusedBeforeSending(
           new WorkEvidenceObsoleteError("Classification lost its owning Run."),
         );
@@ -404,11 +403,6 @@ export function classifyUncertainMailFor(
             return originalChanged;
           // Transient provider/slot/funding errors must propagate so the run
           // defers and retries instead of stamping dead-end uncertain rows.
-          if (
-            error instanceof WorkDeferredError ||
-            error instanceof WorkRetryableError
-          )
-            throw error;
           throw error;
         }),
       })),

@@ -24,7 +24,7 @@ struct PhotoImportRunPreparationTests {
                 guard case .file(let file) = item.source else { throw PhotoFile.Failure.unreadable }
                 return file
             })
-        flow.startNewRun(items: [first, second], client: AppModel.preview(signedIn: true).client)
+        flow.startNewRun(items: [first, second])
         await flow.waitForPreparation()
         #expect(flow.step == .preparationNeedsAttention)
         #expect(flow.preparedPhotoIDs == [first.id])

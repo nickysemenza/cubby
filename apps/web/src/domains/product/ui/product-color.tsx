@@ -33,7 +33,6 @@ const colors: Record<string, string> = {
   black: "#171717",
   white: "#ffffff",
   gray: "#808080",
-  grey: "#808080",
   red: "#c93636",
   orange: "#e87524",
   yellow: "#e5c52d",

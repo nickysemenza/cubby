@@ -7,9 +7,8 @@ import { safeSqlUtcDate } from "./sql-date-guard";
 describe("safeSqlUtcDate", () => {
   const dialect = new PgDialect();
 
-  it("guards all casts behind CASE WHEN barriers and rejects year 0000", () => {
+  it("renders a date guard and rejects year 0000 in its date patterns", () => {
     const query = dialect.sqlToQuery(safeSqlUtcDate(sql.raw("raw_date_text")));
-    // Every ::int, ::date, and ::timestamptz cast must live inside a CASE WHEN barrier.
     expect(query.sql).toContain("CASE");
     expect(query.sql).not.toMatch(/\bOR\s*\([^)]*::int/u);
     // Regex params must reject 0000 while accepting 0001..9999.

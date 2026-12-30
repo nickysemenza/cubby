@@ -71,15 +71,15 @@ function csvRow(
 
 function pairRows(
   data: ExpenseAnalyzeReadyOut,
-  recordType: ExportRecordType,
+  identity: Omit<CsvRowIdentity, "period">,
   pair: {
     current: ExpenseAnalyzeAggregate;
     previous: ExpenseAnalyzeAggregate | null;
   },
 ) {
-  const rows = [csvRow(data, { recordType, period: "current" }, pair.current)];
+  const rows = [csvRow(data, { ...identity, period: "current" }, pair.current)];
   if (pair.previous) {
-    rows.push(csvRow(data, { recordType, period: "previous" }, pair.previous));
+    rows.push(csvRow(data, { ...identity, period: "previous" }, pair.previous));
   }
   return rows;
 }
@@ -106,25 +106,24 @@ export function expenseAnalyzeCsv(data: ExpenseAnalyzeReadyOut): string {
       columnKey: cell.columnKey ?? undefined,
       columnLabel: column?.label,
     };
-    rows.push(csvRow(data, { ...identity, period: "current" }, cell.current));
-    if (cell.previous) {
-      rows.push(
-        csvRow(data, { ...identity, period: "previous" }, cell.previous),
-      );
-    }
+    rows.push(...pairRows(data, identity, cell));
   }
 
   rows.push(
-    ...pairRows(data, "scope_total", data.totals.scope),
-    ...pairRows(data, "grid_total", data.totals.grid),
-    ...pairRows(data, "reconciliation_tail", data.reconciliation.tail),
+    ...pairRows(data, { recordType: "scope_total" }, data.totals.scope),
+    ...pairRows(data, { recordType: "grid_total" }, data.totals.grid),
+    ...pairRows(
+      data,
+      { recordType: "reconciliation_tail" },
+      data.reconciliation.tail,
+    ),
   );
 
   if (data.rowDimension === "trade" || data.columnDimension === "trade") {
     rows.push(
       ...pairRows(
         data,
-        "unallocated_explanation",
+        { recordType: "unallocated_explanation" },
         data.reconciliation.causes.unallocated,
       ),
     );
@@ -133,7 +132,7 @@ export function expenseAnalyzeCsv(data: ExpenseAnalyzeReadyOut): string {
     rows.push(
       ...pairRows(
         data,
-        "unattributed_project_explanation",
+        { recordType: "unattributed_project_explanation" },
         data.reconciliation.causes.unattributedProject,
       ),
     );
@@ -142,7 +141,7 @@ export function expenseAnalyzeCsv(data: ExpenseAnalyzeReadyOut): string {
     rows.push(
       ...pairRows(
         data,
-        "unattributed_vendor_explanation",
+        { recordType: "unattributed_vendor_explanation" },
         data.reconciliation.causes.unattributedVendor,
       ),
     );

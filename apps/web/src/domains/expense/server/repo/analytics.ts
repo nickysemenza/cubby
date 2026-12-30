@@ -62,13 +62,6 @@ const summaryFields = (cost: SQL<number | null>) => ({
   plannedCount: sql<number>`count(*) filter (where ${plannedExpense()})::int`,
 });
 
-/**
- * The charge table under its own alias, for `byVendor`'s join.
- *
- * See the ⚠️ note at the join itself: the expense scaffold already
- * sub-selects the unaliased `purchase` for the vendor/order filters, so the
- * join must not reuse that name.
- */
 const chargeJoin = alias(purchase, "chargeJoin");
 
 /** The monthly slice Home renders, without the other seven analytics queries. */
@@ -234,8 +227,7 @@ export async function expenseAnalytics(
         monthly: read
           .select({ month: MONTH_BUCKET, ...read.aggregate })
           .where(datedWhereClause)
-          .groupBy(MONTH_BUCKET)
-          .orderBy(MONTH_BUCKET),
+          .groupBy(MONTH_BUCKET),
         // Only live projects receive named buckets; unassigned shares remain
         // in the summary, preserving the visible attribution gap.
         byProjectResult: shares({
@@ -387,7 +379,7 @@ export async function expenseTradeAffinity(
   const inherited = principalExpenseInheritanceSql("e", "live_purchase");
   const { rows } = await getDb(db).execute<{
     projectShortcode: string;
-    trade: Trade | null;
+    trade: Trade;
     count: number;
   }>(sql`
     WITH principal AS MATERIALIZED (
@@ -406,15 +398,9 @@ export async function expenseTradeAffinity(
     GROUP BY p."shortcode", principal.trade
   `);
 
-  return rows.flatMap((row) =>
-    row.trade === null
-      ? []
-      : [
-          {
-            projectId: parseShortcodeFor("project", row.projectShortcode),
-            trade: row.trade,
-            count: row.count,
-          },
-        ],
-  );
+  return rows.map((row) => ({
+    projectId: parseShortcodeFor("project", row.projectShortcode),
+    trade: row.trade,
+    count: row.count,
+  }));
 }

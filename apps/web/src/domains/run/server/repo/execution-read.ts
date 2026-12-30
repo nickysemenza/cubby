@@ -11,7 +11,6 @@ async function readExecutionRun(db: Database, runId: RunId, lock = false) {
   const query = unwrapDb(db)
     .select({
       status: run.status,
-      endedAt: run.endedAt,
       failureCode: run.failureCode,
       retiredAt: run.retiredAt,
       trigger: run.trigger,

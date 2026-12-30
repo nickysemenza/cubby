@@ -21,8 +21,6 @@ import {
 
 import { suggestMergeSurvivor } from "./core";
 
-const mergeEntities: readonly MergeEntity[] =
-  generatedMergeEntityKernelEntities;
 type MergeEntity = (typeof generatedMergeEntityKernelEntities)[number];
 
 /** Scalar update fields a member can pick one candidate's value for. */
@@ -67,7 +65,9 @@ async function readMergeConflicts(
   input: { entity: EntityMergePreviewInput["entity"]; ids: readonly string[] },
   readRecord: ReadMergeRecord,
 ): Promise<MergeConflicts> {
-  const entity = mergeEntities.find((candidate) => candidate === input.entity);
+  const entity = generatedMergeEntityKernelEntities.find(
+    (candidate) => candidate === input.entity,
+  );
   if (entity === undefined)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
@@ -113,11 +113,17 @@ async function readMergeConflicts(
       ? [{ field, values }]
       : [];
   });
-  // Reference values without a declared label path read their target's title.
+  const inlineLabel = (field: (typeof fields)[number], record: unknown) => {
+    const path = field.display.labelPath;
+    const label = path ? readPathValue(record, path) : null;
+    return typeof label === "string" && label ? label : null;
+  };
   const referenceCodes = drafts.flatMap(({ field, values }) =>
-    field.reference && !field.display.labelPath
-      ? values.flatMap(({ value }) =>
-          typeof value === "string" ? [value] : [],
+    field.reference
+      ? values.flatMap(({ value, record }) =>
+          typeof value === "string" && !inlineLabel(field, record)
+            ? [value]
+            : [],
         )
       : [],
   );
@@ -128,10 +134,8 @@ async function readMergeConflicts(
     value: unknown,
     record: unknown,
   ): string => {
-    if (field.display.labelPath) {
-      const label = readPathValue(record, field.display.labelPath);
-      if (typeof label === "string" && label) return label;
-    }
+    const label = inlineLabel(field, record);
+    if (label) return label;
     if (field.reference && typeof value === "string") {
       const ref = refs.get(value);
       return (

@@ -42,16 +42,15 @@ const STEP_PILL_CLASS: Record<ProgressStepState, string> = {
 
 function ProgressStepStrip({
   steps,
-  ariaLabel = "Progress steps",
+  ariaLabel,
   trailing,
   testId,
 }: {
   steps: readonly ProgressStepItem[];
-  ariaLabel?: string;
+  ariaLabel: string;
   trailing?: ReactNode;
-  testId?: string;
+  testId: string;
 }) {
-  if (steps.length === 0) return null;
   return (
     <Row
       align="center"
@@ -114,8 +113,6 @@ function ProgressStepStrip({
   );
 }
 
-type ExtractStageState = ProgressStepState;
-
 export type ExtractStageView = ProgressStepItem & {
   key: ExtractStageKey;
 };
@@ -162,24 +159,17 @@ function shouldShowExtractStageStrip(book: Book): boolean {
 export function deriveExtractStages(book: Book): ExtractStageView[] {
   const phase = book.extract;
 
-  if (phase.status === "opening") {
-    return [
-      { key: "open", label: STAGE_LABELS.open, state: "active" },
-      { key: "triage", label: STAGE_LABELS.triage, state: "pending" },
-      { key: "extract", label: STAGE_LABELS.extract, state: "pending" },
-      { key: "images", label: STAGE_LABELS.images, state: "pending" },
-      { key: "ready", label: STAGE_LABELS.ready, state: "pending" },
-    ];
-  }
-
-  if (phase.status === "opened") {
-    return [
-      { key: "open", label: STAGE_LABELS.open, state: "completed" },
-      { key: "triage", label: STAGE_LABELS.triage, state: "pending" },
-      { key: "extract", label: STAGE_LABELS.extract, state: "pending" },
-      { key: "images", label: STAGE_LABELS.images, state: "pending" },
-      { key: "ready", label: STAGE_LABELS.ready, state: "pending" },
-    ];
+  if (phase.status === "opening" || phase.status === "opened") {
+    return STAGE_ORDER.map((key) => ({
+      key,
+      label: STAGE_LABELS[key],
+      state:
+        key !== "open"
+          ? "pending"
+          : phase.status === "opening"
+            ? "active"
+            : "completed",
+    }));
   }
 
   if (phase.status === "extracting") {
@@ -236,7 +226,7 @@ export function deriveExtractStages(book: Book): ExtractStageView[] {
     const extractProg = live?.extractProgress;
 
     return STAGE_ORDER.map((key, index) => {
-      const state: ExtractStageState =
+      const state: ProgressStepState =
         index < failedIndex
           ? "completed"
           : index === failedIndex || key === "ready"
@@ -583,26 +573,18 @@ export function ExtractProgressPanel({
     phaseLabel = "extract";
   }
 
-  const stageProgressState: CountedProgressState | null =
-    live.activeStage === "triage" && live.triage.startedAtMs
-      ? {
-          done: live.triage.done,
-          total: live.triage.total,
-          active: live.triage.inFlight,
-          startedAtMs: live.triage.startedAtMs,
-          updatedAtMs: live.triage.updatedAtMs ?? live.triage.startedAtMs,
-          intervals: [],
-        }
-      : live.activeStage === "images" && live.images.startedAtMs
-        ? {
-            done: live.images.done,
-            total: live.images.total,
-            active: live.images.inFlight,
-            startedAtMs: live.images.startedAtMs,
-            updatedAtMs: live.images.updatedAtMs ?? live.images.startedAtMs,
-            intervals: [],
-          }
-        : null;
+  const counter =
+    live.activeStage === "extract" ? null : live[live.activeStage];
+  const stageProgressState: CountedProgressState | null = counter?.startedAtMs
+    ? {
+        done: counter.done,
+        total: counter.total,
+        active: counter.inFlight,
+        startedAtMs: counter.startedAtMs,
+        updatedAtMs: counter.updatedAtMs ?? counter.startedAtMs,
+        intervals: [],
+      }
+    : null;
   const stageEtaNote = stageProgressState
     ? formatCountedProgressNote(stageProgressState)
     : undefined;

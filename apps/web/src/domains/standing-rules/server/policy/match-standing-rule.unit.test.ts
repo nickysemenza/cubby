@@ -136,8 +136,20 @@ describe("matchFinanceStandingRule", () => {
     );
     expect(matchFinanceStandingRule([exact, scoped], candidate)).toBe(scoped);
 
-    const older = financeRule({ pattern: "coffee" });
-    const newer = financeRule({ pattern: "coffee" });
+    const older = financeRule(
+      { pattern: "coffee" },
+      {
+        shortcode: "RUL-T9000",
+        createdAt: "2026-01-01T00:00:01.000Z",
+      },
+    );
+    const newer = financeRule(
+      { pattern: "coffee" },
+      {
+        shortcode: "RUL-T1000",
+        createdAt: "2026-01-01T00:00:02.000Z",
+      },
+    );
     expect(matchFinanceStandingRule([newer, older], candidate)).toBe(older);
   });
 
@@ -145,6 +157,18 @@ describe("matchFinanceStandingRule", () => {
     const rules = [
       financeRule({ pattern: "coffee" }, { status: "disabled" }),
       financeRule({ pattern: "coffee" }, { status: "proposed" }),
+      financeRule(
+        { pattern: "coffee" },
+        {
+          domain: "purchase",
+          match: {
+            domain: "purchase",
+            merchantPattern: "coffee",
+            patternKind: "contains",
+          },
+          outcome: { domain: "purchase" },
+        },
+      ),
       financeRule({ pattern: "coffee", direction: "inflow" }),
       financeRule({
         pattern: "coffee",
@@ -152,6 +176,18 @@ describe("matchFinanceStandingRule", () => {
       }),
     ];
     expect(matchFinanceStandingRule(rules, candidate)).toBeNull();
+  });
+
+  it("can preview a proposed rule without making it eligible for live matching", () => {
+    const proposal = financeRule({ pattern: "coffee" }, { status: "proposed" });
+    const active = financeRule({ pattern: "coffee" });
+    expect(matchFinanceStandingRule([proposal], candidate)).toBeNull();
+    expect(matchFinanceStandingRule([proposal, active], candidate)).toBe(
+      active,
+    );
+    expect(
+      matchFinanceStandingRule([proposal, active], candidate, "proposed"),
+    ).toBe(proposal);
   });
 
   it.each(["", "   ", null])(

@@ -78,14 +78,12 @@ export function ManifestFilterBar({
       // `encodeFilters` emits `undefined` (never "") for a cleared key, which
       // is what `stripSearchParams` needs to drop it from the URL entirely.
       onSearchChange({
-        ...encodeFilters(specs, (columnId) =>
-          (() => {
-            const parsed = filterValueSchema.safeParse(
-              columnFilters.find((filter) => filter.id === columnId)?.value,
-            );
-            return parsed.success ? parsed.data : undefined;
-          })(),
-        ),
+        ...encodeFilters(specs, (columnId) => {
+          const parsed = filterValueSchema.safeParse(
+            columnFilters.find((filter) => filter.id === columnId)?.value,
+          );
+          return parsed.success ? parsed.data : undefined;
+        }),
         ...(initialFilter.length > 0 && {
           [FILTERS_KEY]: clearedFiltersParam(columnFilters, initialFilter),
         }),

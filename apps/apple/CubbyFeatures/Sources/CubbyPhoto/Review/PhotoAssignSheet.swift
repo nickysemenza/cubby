@@ -192,7 +192,6 @@ struct PhotoAssignContent: View {
     @State private var routeChoice: RouteChoice?
     @State private var replacement: ReplacementConfirmation?
     @State private var notice: String?
-    @State private var pendingTitle: String?
     @State private var appliedSeed = false
     @State private var didHandOffSort = false
 
@@ -228,7 +227,7 @@ struct PhotoAssignContent: View {
                 }
             }
             if let routeChoice { routeSection(routeChoice) }
-            if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 suggestionsSection
                 moreSection
             } else {
@@ -352,10 +351,10 @@ struct PhotoAssignContent: View {
         Section {
             if let quickCreate = quickCreateOption {
                 Button {
-                    createNew(quickCreate.option, name: query)
+                    createNew(quickCreate, name: query)
                 } label: {
                     Label(
-                        "New \u{201C}\(query)\u{201D} as \(quickCreate.option.descriptor.singular)",
+                        "New \u{201C}\(query)\u{201D} as \(quickCreate.descriptor.singular)",
                         icon: .add)
                 }
                 .accessibilityIdentifier("photos.assign.quickCreate")
@@ -393,12 +392,12 @@ struct PhotoAssignContent: View {
 
     /// The type a quick-create row offers: the analysis' suggested type when it can create its
     /// own records, else the first type that can.
-    private var quickCreateOption: (type: EntityKey, option: PhotoDestinationOption)? {
+    private var quickCreateOption: PhotoDestinationOption? {
         let types = manifest.sourceTypeOptions.map(\.source)
         let ordered = (manifest.selectedSuggestedSourceType.map { [$0] } ?? []) + types
         for type in ordered {
             if let option = PhotoImportManifest.createSelfOption(for: type), option.route.enabled {
-                return (type, option)
+                return option
             }
         }
         return nil
@@ -479,7 +478,7 @@ struct PhotoAssignContent: View {
                     finish(
                         title: body["name"]?.stringValue ?? body["title"]?.stringValue
                             ?? option.descriptor.singular)
-                }, embedded: true, prefill: prefill)
+                }, prefill: prefill)
         }
     }
 
@@ -488,7 +487,6 @@ struct PhotoAssignContent: View {
     private func applySeed() {
         guard let seed, !appliedSeed else { return }
         appliedSeed = true
-        pendingTitle = seed.row.title
         handle(seed.resolution, type: seed.type, row: seed.row, targeted: scope)
     }
 
@@ -517,7 +515,6 @@ struct PhotoAssignContent: View {
                 }
             }
         }
-        pendingTitle = row.title
         // The photos this tap targets are frozen now: a strip edit while the lookup runs makes it
         // stale rather than committing other photos under this destination's name.
         let targeted = scope

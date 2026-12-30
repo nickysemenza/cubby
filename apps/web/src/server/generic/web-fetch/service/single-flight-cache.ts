@@ -19,7 +19,6 @@ export type SingleFlightCache<T> = {
     load: (signal: AbortSignal) => Promise<T>,
     options?: { signal?: AbortSignal; cache?: boolean },
   ): Promise<T>;
-  clear(): void;
 };
 
 type Flight<T> = {
@@ -153,10 +152,6 @@ export function createSingleFlightCache<T>(options: {
           },
         );
       });
-    },
-    clear() {
-      entries.clear();
-      fallbackFlights.clear();
     },
   };
 }

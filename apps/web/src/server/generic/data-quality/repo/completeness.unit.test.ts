@@ -153,7 +153,7 @@ describe("record completeness", () => {
     ).toBe("defect");
   });
 
-  it("enforces universal invariants across all term combinations", () => {
+  it("enforces completeness invariants across representative term sets", () => {
     const samples: readonly QualityTerm[][] = [
       [],
       [defectPass],
@@ -174,18 +174,33 @@ describe("record completeness", () => {
       const { score, halved } = qualityCompleteness(terms);
       // Invariant 1: score === 100 <=> status === "complete"
       expect(score === 100).toBe(status === "complete");
-      // Invariant 2: null score never has status "complete"
-      expect(score === null && status === "complete").toBe(false);
-      // Invariant 3: open essential gap implies score <= 50 (low or defect band)
-      expect(
-        !halved ||
-          score === null ||
-          (score <= 50 &&
-            (qualityScoreBand(status, score) === "low" ||
-              qualityScoreBand(status, score) === "defect")),
-      ).toBe(true);
-      // Invariant 4: passing defect never changes the score
+      const essentialGapOpen = terms.some(
+        (term) =>
+          term.assessed &&
+          !term.defect &&
+          term.essential &&
+          term.state === "gap",
+      );
+      expect(halved).toBe(essentialGapOpen);
+      // Passing defect never changes the score
       expect(qualityCompleteness([...terms, defectPass]).score).toBe(score);
+    }
+    const essentialGapSamples = samples.filter((terms) =>
+      terms.some(
+        (term) =>
+          term.assessed &&
+          !term.defect &&
+          term.essential &&
+          term.state === "gap",
+      ),
+    );
+    expect(essentialGapSamples.length).toBeGreaterThan(0);
+    for (const terms of essentialGapSamples) {
+      const status = qualityStatusOf(terms);
+      const { score } = qualityCompleteness(terms);
+      expect(score).not.toBeNull();
+      expect(score).toBeLessThanOrEqual(50);
+      expect(["low", "defect"]).toContain(qualityScoreBand(status, score));
     }
   });
 

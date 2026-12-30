@@ -270,7 +270,7 @@ const { definition, readSchemas } = defineEntityModel({
         explanation: {
           ruleId: "image-job.state",
           description:
-            "Satisfied by cloud means a current preferred cloud description covers this source. The Apple evaluation still failed; its error, attempts and explicit image retry remain available.",
+            "Shows the stored job outcome. An active lease shows the job is processing until the lease expires.",
         },
       },
       readField("imageId", "identifier", imageShortcode, {
@@ -323,7 +323,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         provenance: {
           kind: "derived",
-          sources: [{ label: "The operation's Ask claim" }],
+          sources: [{ label: "Job and attempt holder" }],
         },
         explanation: {
           ruleId: "image-job.waiting-on",
@@ -356,7 +356,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         provenance: {
           kind: "derived",
-          sources: [{ label: "The operation's Ask claim" }],
+          sources: [{ label: "Job lease" }],
         },
         explanation: {
           ruleId: "image-job.lease-expires-at",
@@ -480,8 +480,7 @@ const { definition, readSchemas } = defineEntityModel({
     derived: {
       // Every submission that scheduled or retried the job, not only its first.
       submissionId: { via: "submissions.publicId" },
-      // Displayed state derives from the lease, failures and lane; the stored
-      // column keeps only the outcome (docs/jobs.md#image-processing).
+      // Displayed state uses the stored outcome and the current lease expiry.
       state: {
         type: "enum",
         options: [...imageProcessingJobState.options],
@@ -494,7 +493,6 @@ const { definition, readSchemas } = defineEntityModel({
     update: null,
   },
   storage: {
-    // Queue, lease and adoption state stays operational, outside the model.
     columns: [
       {
         key: "derivativeId",

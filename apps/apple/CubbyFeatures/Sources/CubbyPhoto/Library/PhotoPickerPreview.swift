@@ -130,14 +130,23 @@ private struct PhotoPreviewPage: View {
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .task(id: id) {
+                guard !Task.isCancelled else { return }
+                image = nil
+                failure = nil
                 let library = appModel.photoLibrary
-                guard let asset = library.asset(for: id) else { return }
+                guard let asset = library.asset(for: id) else {
+                    failure = "This photo is no longer available."
+                    return
+                }
                 let side = max(proxy.size.width, proxy.size.height) * displayScale
                 do {
-                    image = try await PhotoLibraryIO.shared.previewImage(
+                    let frame = try await PhotoLibraryIO.shared.previewImage(
                         for: asset, targetPixelSize: CGSize(width: side, height: side))
+                    try Task.checkCancellation()
+                    image = frame
                 } catch is CancellationError {
                 } catch {
+                    guard !Task.isCancelled else { return }
                     failure = error.userMessage
                 }
             }

@@ -119,7 +119,7 @@ describe("plotFacetStateSchema", () => {
 });
 
 describe("resolveFacetPlan eligibility and role management", () => {
-  it("rejects 0D, 1D, multi-request, and mixed-unit responses", () => {
+  it("rejects 1D and multi-request responses", () => {
     const oneDim = makePlotData([
       makeSeries({
         id: "s1",
@@ -549,10 +549,43 @@ describe("resolveFacetPlan data integrity, color keys, and display modes", () =>
     // Share is withheld when colors are capped so percentages are never distorted
     expect(plan.availableDisplayModes).not.toContain("share");
   });
+
+  it("omits colors that are drawn only in a pane outside the cap", () => {
+    const data = makePlotData([
+      shipmentLeaf({
+        id: "leading",
+        carrierKey: "carrier-a",
+        carrierLabel: "Carrier A",
+        statusKey: "status-a",
+        statusLabel: "Status A",
+        values: [10, 10, 10],
+        total: 30,
+      }),
+      shipmentLeaf({
+        id: "capped",
+        carrierKey: "carrier-b",
+        carrierLabel: "Carrier B",
+        statusKey: "status-b",
+        statusLabel: "Status B",
+        values: [1, 1, 1],
+        total: 3,
+      }),
+    ]);
+    const plan = resolveFacetPlan(data, undefined, { maxPanes: 1 });
+    expect(plan.eligible).toBe(true);
+    if (!plan.eligible) return;
+    expect(plan.colors.map((color) => color.key)).toEqual(["carrier-a"]);
+    expect(plan.density).toMatchObject({
+      shownColorCount: 1,
+      hiddenColorCount: 1,
+      hiddenPaneCount: 1,
+    });
+    expect(plan.availableDisplayModes).not.toContain("separate");
+  });
 });
 
 describe("resolveFacetPlan shared Y extents (L30 same-scale facets)", () => {
-  it("shares zero-anchored Y extents across signed stacked volume panes incl comparison, net, and average line", () => {
+  it("shares zero-anchored Y extents across signed stacked volume panes incl comparison and average line", () => {
     const p1Pos = shipmentLeaf({
       id: "catA|m1",
       carrierKey: "catA",
@@ -595,6 +628,20 @@ describe("resolveFacetPlan shared Y extents (L30 same-scale facets)", () => {
       compare: "previous_period" as const,
     };
 
+    // Without averageLine, comparison total (7300) independently sets the upper bound above positive stack (5000).
+    const compareOnlyPlan = resolveFacetPlan(
+      data,
+      { display: "volume" },
+      { showNetLine: true },
+    );
+    expect(compareOnlyPlan.eligible).toBe(true);
+    if (!compareOnlyPlan.eligible) return;
+    expect(compareOnlyPlan.sharedYScale.status).toBe("shared");
+    expect(compareOnlyPlan.sharedYScale.extent!.min).toBeLessThanOrEqual(-1800);
+    expect(compareOnlyPlan.sharedYScale.extent!.max).toBeGreaterThanOrEqual(
+      7300,
+    );
+
     const plan = resolveFacetPlan(
       data,
       { display: "volume" },
@@ -609,7 +656,7 @@ describe("resolveFacetPlan shared Y extents (L30 same-scale facets)", () => {
     expect(plan.sharedYScale.status).toBe("shared");
     expect(plan.sharedYScale.reason).toBeNull();
     expect(plan.sharedYScale.extent?.yAxisType).toBe("value");
-    // Must cover negative stack (-1800), positive stack (5000), compare total (7300), and averageLine (9200).
+    // averageLine (9200) pushes the upper bound beyond the comparison-only extent.
     expect(plan.sharedYScale.extent!.min).toBeLessThanOrEqual(-1800);
     expect(plan.sharedYScale.extent!.max).toBeGreaterThanOrEqual(9200);
   });
@@ -679,10 +726,10 @@ describe("resolveFacetPlan shared Y extents (L30 same-scale facets)", () => {
       carrierLabel: "Carrier Alpha",
       statusKey: "del",
       statusLabel: "Delivered",
-      // Rising series whose linear trend overshoots at the end (endpoint > 20)
-      values: [10, 18, 12, 20, 16, 20],
-      compareValues: [12, 15, 14, 18, 28, 19],
-      total: 16,
+      // Raw max is 20 (no-trend extent caps at 25), while linear trend overshoots to ~24.76 (padded > 25 -> 30).
+      values: [0, 0, 20, 20, 20, 20],
+      compareValues: [12, 15, 14, 18, 35, 19],
+      total: 15,
       metric: "shipment.order_to_delivery_p50_days",
       unit: "days",
       aggregation: "p50",
@@ -730,11 +777,24 @@ describe("resolveFacetPlan shared Y extents (L30 same-scale facets)", () => {
     expect(overlayPlan.eligible).toBe(true);
     if (!overlayPlan.eligible) return;
     expect(overlayPlan.sharedYScale.status).toBe("shared");
-    // Must include the 28 comparison peak.
+    // Must include the 35 comparison peak.
     expect(overlayPlan.sharedYScale.extent!.min).toBe(0);
-    expect(overlayPlan.sharedYScale.extent!.max).toBeGreaterThanOrEqual(28);
+    expect(overlayPlan.sharedYScale.extent!.max).toBeGreaterThanOrEqual(35);
 
-    // When per-series override hides comparison, the 28 compare peak is excluded.
+    // No-trend control with hidden comparison settles at the raw max extent (25).
+    const noTrendPlan = resolveFacetPlan(
+      data,
+      { display: "overlay" },
+      {
+        trendline: "none",
+        seriesDisplay: { r0: { showCompare: false } },
+      },
+    );
+    expect(noTrendPlan.eligible).toBe(true);
+    if (!noTrendPlan.eligible) return;
+
+    // When per-series override hides comparison, the 35 compare peak is excluded
+    // while the linear trend endpoint (~27.71) pushes max strictly above the no-trend extent.
     const hiddenComparePlan = resolveFacetPlan(
       data,
       { display: "overlay" },
@@ -746,11 +806,13 @@ describe("resolveFacetPlan shared Y extents (L30 same-scale facets)", () => {
     expect(hiddenComparePlan.eligible).toBe(true);
     if (!hiddenComparePlan.eligible) return;
     expect(hiddenComparePlan.sharedYScale.status).toBe("shared");
-    // Linear trend endpoint on [10, 18, 12, 20, 16, 20] is ~20.43, so max >= 20.43 and < 28.
-    expect(hiddenComparePlan.sharedYScale.extent!.max).toBeGreaterThanOrEqual(
-      20.43,
+    expect(hiddenComparePlan.sharedYScale.extent!.max).toBeGreaterThan(
+      noTrendPlan.sharedYScale.extent!.max,
     );
-    expect(hiddenComparePlan.sharedYScale.extent!.max).toBeLessThan(28);
+    expect(hiddenComparePlan.sharedYScale.extent!.max).toBeGreaterThanOrEqual(
+      24.76,
+    );
+    expect(hiddenComparePlan.sharedYScale.extent!.max).toBeLessThan(35);
 
     // Separate mode shares one extent across all lanes in all panes.
     const separatePlan = resolveFacetPlan(
@@ -761,7 +823,7 @@ describe("resolveFacetPlan shared Y extents (L30 same-scale facets)", () => {
     expect(separatePlan.eligible).toBe(true);
     if (!separatePlan.eligible) return;
     expect(separatePlan.sharedYScale.status).toBe("shared");
-    expect(separatePlan.sharedYScale.extent!.max).toBeGreaterThanOrEqual(28);
+    expect(separatePlan.sharedYScale.extent!.max).toBeGreaterThanOrEqual(35);
   });
 
   it("shares positive log bounds when all panes qualify and explains local log exception otherwise", () => {

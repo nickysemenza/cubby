@@ -1,5 +1,6 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
+import { needsYouKindSchema } from "@cubby/schemas/needs-you";
 import { runPurpose } from "@cubby/schemas/purchase-import";
 import {
   EventsError,
@@ -70,28 +71,21 @@ const eventCursorSchema = z.strictObject({
   k: z.string(),
 });
 
-function encodeBase64Url(text: string): string {
-  return Buffer.from(text, "utf8").toString("base64url");
-}
-
-function decodeBase64Url(token: string): string {
-  return Buffer.from(token, "base64url").toString("utf8");
-}
-
 /** Encode a stateless, shortcode-keyed event cursor (never embeds raw UUIDs). */
 export function encodeEventCursor(
   stream: string,
   timestamp: Date,
   key: string,
 ): string {
-  return encodeBase64Url(
+  return Buffer.from(
     JSON.stringify({
       v: 1,
       s: stream,
       ts: timestamp.toISOString(),
       k: key,
     }),
-  );
+    "utf8",
+  ).toString("base64url");
 }
 
 /** Decode and validate an event cursor for `expectedStream`. */
@@ -101,7 +95,7 @@ export function decodeEventCursor(
 ): { timestamp: Date; key: string } {
   let parsedJson: unknown;
   try {
-    parsedJson = JSON.parse(decodeBase64Url(raw));
+    parsedJson = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
   } catch {
     throw new EventsError("invalidParams", "Malformed event cursor.");
   }
@@ -173,15 +167,7 @@ function checkPage<T extends { ts: Date; key: string }, P>(
 
 const needsYouInputSchema = z.object({
   urgency: needsYouQuestionUrgency.optional(),
-  kind: z
-    .enum([
-      "unmapped_account",
-      "duplicate_or_conflict",
-      "ambiguous_purchaser",
-      "triage_decision",
-      "world_anomaly",
-    ])
-    .optional(),
+  kind: needsYouKindSchema.optional(),
 });
 
 const needsYouPayloadSchema = z.object({
@@ -302,6 +288,8 @@ export function createCubbyEventsExtension(): EventsExtension {
         ...(args.kind ? [eq(needsYouQuestion.kind, args.kind)] : []),
       ];
 
+      // Cursor timestamps have millisecond precision, including the bootstrap.
+      const openedAt = sql`date_trunc('milliseconds', ${needsYouQuestion.createdAt})`;
       if (cursor === null) {
         const [latest] = await db
           .select({
@@ -310,10 +298,7 @@ export function createCubbyEventsExtension(): EventsExtension {
           })
           .from(needsYouQuestion)
           .where(and(...basePredicates))
-          .orderBy(
-            desc(needsYouQuestion.createdAt),
-            desc(needsYouQuestion.dedupeKey),
-          )
+          .orderBy(desc(openedAt), desc(needsYouQuestion.dedupeKey))
           .limit(1);
         return {
           events: [],
@@ -329,12 +314,13 @@ export function createCubbyEventsExtension(): EventsExtension {
       const decoded = decodeEventCursor(cursor, "cubby.needs_you.opened");
       const limit = effectiveLimit(ctx);
       const floor = maxAgeFloor(ctx);
-      // A cursor keeps no microseconds, so neither does what it is compared to.
-      const openedAt = sql`date_trunc('milliseconds', ${needsYouQuestion.createdAt})`;
       const since = sql.param(decoded.timestamp, needsYouQuestion.createdAt);
-      const cursorPredicate = or(
-        gt(openedAt, since),
-        and(eq(openedAt, since), gt(needsYouQuestion.dedupeKey, decoded.key)),
+      const cursorPredicate = and(
+        gte(needsYouQuestion.createdAt, decoded.timestamp),
+        or(
+          gt(openedAt, since),
+          and(eq(openedAt, since), gt(needsYouQuestion.dedupeKey, decoded.key)),
+        ),
       );
       const [rows, skipped] = await Promise.all([
         db
@@ -418,6 +404,7 @@ export function createCubbyEventsExtension(): EventsExtension {
         ...(args.purpose ? [eq(runTable.purpose, args.purpose)] : []),
       ];
 
+      const cursorEndedAt = sql`date_trunc('milliseconds', ${runTable.endedAt})`;
       if (cursor === null) {
         const [latest] = await db
           .select({
@@ -427,7 +414,7 @@ export function createCubbyEventsExtension(): EventsExtension {
           .from(runTable)
           .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
           .where(and(...basePredicates))
-          .orderBy(desc(runTable.endedAt), desc(runTable.shortcode))
+          .orderBy(desc(cursorEndedAt), desc(runTable.shortcode))
           .limit(1);
         return {
           events: [],
@@ -443,11 +430,12 @@ export function createCubbyEventsExtension(): EventsExtension {
       const decoded = decodeEventCursor(cursor, "cubby.run.finished");
       const limit = effectiveLimit(ctx);
       const floor = maxAgeFloor(ctx);
-      const cursorPredicate = or(
-        gt(runTable.endedAt, decoded.timestamp),
-        and(
-          eq(runTable.endedAt, decoded.timestamp),
-          gt(runTable.shortcode, decoded.key),
+      const since = sql.param(decoded.timestamp, runTable.endedAt);
+      const cursorPredicate = and(
+        gte(runTable.endedAt, decoded.timestamp),
+        or(
+          gt(cursorEndedAt, since),
+          and(eq(cursorEndedAt, since), gt(runTable.shortcode, decoded.key)),
         ),
       );
       const [rows, skipped] = await Promise.all([
@@ -474,7 +462,7 @@ export function createCubbyEventsExtension(): EventsExtension {
               ...(floor ? [gte(runTable.endedAt, floor)] : []),
             ),
           )
-          .orderBy(asc(runTable.endedAt), asc(runTable.shortcode))
+          .orderBy(asc(cursorEndedAt), asc(runTable.shortcode))
           .limit(limit + 1),
         floor && floor.getTime() > decoded.timestamp.getTime()
           ? db
@@ -492,21 +480,21 @@ export function createCubbyEventsExtension(): EventsExtension {
           : Promise.resolve([]),
       ]);
 
-      const validRows = rows.flatMap((row) => {
-        if (!row.endedAt) return [];
-        const parsedStatus = z
-          .enum(FINISHED_RUN_STATUSES)
-          .safeParse(row.status);
-        if (!parsedStatus.success) return [];
-        return [
-          {
-            ...row,
-            status: parsedStatus.data,
-            endedAt: row.endedAt,
-            ts: row.endedAt,
-            key: row.shortcode,
-          },
-        ];
+      const finishedStatusSchema = z.enum(FINISHED_RUN_STATUSES);
+      const validRows = rows.map((row) => {
+        if (!row.endedAt) {
+          throw new Error(
+            `Finished run ${row.shortcode} is missing endedAt despite non-null query filter.`,
+          );
+        }
+        const status = finishedStatusSchema.parse(row.status);
+        return {
+          ...row,
+          status,
+          endedAt: row.endedAt,
+          ts: row.endedAt,
+          key: row.shortcode,
+        };
       });
 
       return checkPage(
@@ -555,6 +543,7 @@ export function createCubbyEventsExtension(): EventsExtension {
         ...(args.purpose ? [eq(runTable.purpose, args.purpose)] : []),
       ];
 
+      const cursorUpdatedAt = sql`date_trunc('milliseconds', ${runTable.updatedAt})`;
       if (cursor === null) {
         const [latest] = await db
           .select({
@@ -564,7 +553,7 @@ export function createCubbyEventsExtension(): EventsExtension {
           .from(runTable)
           .leftJoin(ledgerParty, eq(ledgerParty.id, runTable.ledgerPartyId))
           .where(and(...basePredicates))
-          .orderBy(desc(runTable.updatedAt), desc(runTable.shortcode))
+          .orderBy(desc(cursorUpdatedAt), desc(runTable.shortcode))
           .limit(1);
         return {
           events: [],
@@ -580,11 +569,12 @@ export function createCubbyEventsExtension(): EventsExtension {
       const decoded = decodeEventCursor(cursor, "cubby.run.blocked");
       const limit = effectiveLimit(ctx);
       const floor = maxAgeFloor(ctx);
-      const cursorPredicate = or(
-        gt(runTable.updatedAt, decoded.timestamp),
-        and(
-          eq(runTable.updatedAt, decoded.timestamp),
-          gt(runTable.shortcode, decoded.key),
+      const since = sql.param(decoded.timestamp, runTable.updatedAt);
+      const cursorPredicate = and(
+        gte(runTable.updatedAt, decoded.timestamp),
+        or(
+          gt(cursorUpdatedAt, since),
+          and(eq(cursorUpdatedAt, since), gt(runTable.shortcode, decoded.key)),
         ),
       );
       const [rows, skipped] = await Promise.all([
@@ -605,7 +595,7 @@ export function createCubbyEventsExtension(): EventsExtension {
               ...(floor ? [gte(runTable.updatedAt, floor)] : []),
             ),
           )
-          .orderBy(asc(runTable.updatedAt), asc(runTable.shortcode))
+          .orderBy(asc(cursorUpdatedAt), asc(runTable.shortcode))
           .limit(limit + 1),
         floor && floor.getTime() > decoded.timestamp.getTime()
           ? db
@@ -679,6 +669,7 @@ export function createCubbyEventsExtension(): EventsExtension {
           : []),
       ];
 
+      const cursorComputedAt = sql`date_trunc('milliseconds', ${qualitySnapshot.computedAt})`;
       if (cursor === null) {
         const [latest] = await db
           .select({
@@ -688,7 +679,7 @@ export function createCubbyEventsExtension(): EventsExtension {
           .from(qualitySnapshot)
           .innerJoin(purchase, eq(purchase.id, qualitySnapshot.entityId))
           .where(and(...basePredicates))
-          .orderBy(desc(qualitySnapshot.computedAt), desc(purchase.shortcode))
+          .orderBy(desc(cursorComputedAt), desc(purchase.shortcode))
           .limit(1);
         return {
           events: [],
@@ -704,11 +695,12 @@ export function createCubbyEventsExtension(): EventsExtension {
       const decoded = decodeEventCursor(cursor, "cubby.purchase.gap_detected");
       const limit = effectiveLimit(ctx);
       const floor = maxAgeFloor(ctx);
-      const cursorPredicate = or(
-        gt(qualitySnapshot.computedAt, decoded.timestamp),
-        and(
-          eq(qualitySnapshot.computedAt, decoded.timestamp),
-          gt(purchase.shortcode, decoded.key),
+      const since = sql.param(decoded.timestamp, qualitySnapshot.computedAt);
+      const cursorPredicate = and(
+        gte(qualitySnapshot.computedAt, decoded.timestamp),
+        or(
+          gt(cursorComputedAt, since),
+          and(eq(cursorComputedAt, since), gt(purchase.shortcode, decoded.key)),
         ),
       );
       const [rows, skipped] = await Promise.all([
@@ -727,7 +719,7 @@ export function createCubbyEventsExtension(): EventsExtension {
               ...(floor ? [gte(qualitySnapshot.computedAt, floor)] : []),
             ),
           )
-          .orderBy(asc(qualitySnapshot.computedAt), asc(purchase.shortcode))
+          .orderBy(asc(cursorComputedAt), asc(purchase.shortcode))
           .limit(limit + 1),
         floor && floor.getTime() > decoded.timestamp.getTime()
           ? db
@@ -794,6 +786,7 @@ export function createCubbyEventsExtension(): EventsExtension {
           : []),
       ];
 
+      const cursorUpdatedAt = sql`date_trunc('milliseconds', ${shipment.updatedAt})`;
       if (cursor === null) {
         const [latest] = await db
           .select({
@@ -802,7 +795,7 @@ export function createCubbyEventsExtension(): EventsExtension {
           })
           .from(shipment)
           .where(and(...basePredicates))
-          .orderBy(desc(shipment.updatedAt), desc(shipment.shortcode))
+          .orderBy(desc(cursorUpdatedAt), desc(shipment.shortcode))
           .limit(1);
         return {
           events: [],
@@ -818,11 +811,12 @@ export function createCubbyEventsExtension(): EventsExtension {
       const decoded = decodeEventCursor(cursor, "cubby.shipment.updated");
       const limit = effectiveLimit(ctx);
       const floor = maxAgeFloor(ctx);
-      const cursorPredicate = or(
-        gt(shipment.updatedAt, decoded.timestamp),
-        and(
-          eq(shipment.updatedAt, decoded.timestamp),
-          gt(shipment.shortcode, decoded.key),
+      const since = sql.param(decoded.timestamp, shipment.updatedAt);
+      const cursorPredicate = and(
+        gte(shipment.updatedAt, decoded.timestamp),
+        or(
+          gt(cursorUpdatedAt, since),
+          and(eq(cursorUpdatedAt, since), gt(shipment.shortcode, decoded.key)),
         ),
       );
       const [rows, skipped] = await Promise.all([
@@ -850,7 +844,7 @@ export function createCubbyEventsExtension(): EventsExtension {
               ...(floor ? [gte(shipment.updatedAt, floor)] : []),
             ),
           )
-          .orderBy(asc(shipment.updatedAt), asc(shipment.shortcode))
+          .orderBy(asc(cursorUpdatedAt), asc(shipment.shortcode))
           .limit(limit + 1),
         floor && floor.getTime() > decoded.timestamp.getTime()
           ? db

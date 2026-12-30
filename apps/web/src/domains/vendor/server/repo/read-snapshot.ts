@@ -25,16 +25,15 @@ const VENDOR_SNAPSHOT_DIRTY_COMPUTES = sql`
 
 /**
  * Set-based computation of `"VendorReadSnapshot"` rows for a scoped set of
- * live Vendor IDs (or all live Vendors when `vendorIdsSql` is omitted).
+ * live Vendor IDs.
  */
-function computeVendorReadSnapshotRowsSql(vendorIdsSql?: SQL): SQL {
-  const scopeFilter = vendorIdsSql ? sql`AND v.id IN (${vendorIdsSql})` : sql``;
+function computeVendorReadSnapshotRowsSql(vendorIdsSql: SQL): SQL {
   return sql`
     WITH scoped AS MATERIALIZED (
       SELECT v.id
       FROM "Vendor" v
       WHERE ${notDeleted("v")}
-        ${scopeFilter}
+        AND v.id IN (${vendorIdsSql})
     ),
     brand_products AS MATERIALIZED (
       SELECT
@@ -164,7 +163,6 @@ const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
 );
 const DERIVED_DELETE_OP_SQL = sqlEnumConstant(derivedWriteOpSchema, "delete");
 
-// includes-deleted: newly soft-deleted child rows must still mark parent vendor snapshots dirty
 const vendorSnapshotDirtySql = (vendorIdSql: SQL): SQL => sql`(
   -- includes-deleted: soft-deleted child rows must still invalidate parent vendor snapshot
   EXISTS (

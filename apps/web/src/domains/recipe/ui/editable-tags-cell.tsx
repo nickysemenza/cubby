@@ -48,7 +48,6 @@ export function EditableTagsCell({
   onSave,
   renderValue,
 }: EditableTagsCellProps) {
-  const displayValue = value;
   const edit = useCellEditState();
   const presentation = useCellEditTriggerPresentation();
 
@@ -60,7 +59,7 @@ export function EditableTagsCell({
           mode: "pencil",
           ref: edit.triggerRef,
           onStartEdit: edit.open,
-          children: renderValue(displayValue),
+          children: renderValue(value),
           pencilLabel: "Edit tags",
         },
         presentation,
@@ -73,8 +72,7 @@ export function EditableTagsCell({
           <EditableTagsEditor
             value={value}
             onSave={onSave}
-            onCancel={edit.cancel}
-            onCommit={edit.cancel}
+            onClose={edit.cancel}
           />
         </CellEditorOverlay>
       )}
@@ -85,19 +83,17 @@ export function EditableTagsCell({
 function EditableTagsEditor({
   value,
   onSave,
-  onCancel,
-  onCommit,
+  onClose,
 }: {
   value: string[] | null;
   onSave: (value: string[] | null) => Promise<void>;
-  onCancel: () => void;
-  onCommit: (value: string[] | null) => void;
+  onClose: () => void;
 }) {
   const [editedTags, setEditedTags] = useState<string[]>(value ?? []);
   const { isPending, commit, clearFailure } = useEditorCommit<string[] | null>({
     onSave,
-    onCommit,
-    onCancel,
+    onCommit: onClose,
+    onCancel: onClose,
   });
 
   // Sync state from prop during render (React recommended pattern), mirroring
@@ -136,7 +132,7 @@ function EditableTagsEditor({
       </fieldset>
       <InlineEditActions
         onSave={() => void handleSave()}
-        onCancel={onCancel}
+        onCancel={onClose}
         disabled={isPending}
       />
     </div>

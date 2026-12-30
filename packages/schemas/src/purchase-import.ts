@@ -22,7 +22,6 @@ import {
   mailEvent,
 } from "./mailbox-research";
 import {
-  importItemOperationId,
   importOperationId,
   importSourceIdentity,
   importSourceKind,
@@ -938,7 +937,7 @@ const preparedImportOrderInput = z
       ),
     purchaser: authenticatedPurchaserEvidence.optional(),
     stableOrderId: stableImportItemId,
-    itemOperationId: importItemOperationId,
+    itemOperationId: importOperationId,
     source: importSourceIdentity.extend({
       kind: importSourceKind.exclude(["browser_order"]),
     }),
@@ -953,13 +952,21 @@ const preparedImportOrderInput = z
           ),
         "New shipment purposes must be incoming, outgoing, return or unknown.",
       )
-      .refine(
-        (value) =>
-          (value.candidate?.shipments ?? []).every(
-            (packet) => shipmentEvidence.safeParse(packet).success,
-          ),
-        "New shipment observations require explicit timeBasis provenance.",
-      ),
+      .superRefine((value, context) => {
+        for (const [index, packet] of (
+          value.candidate?.shipments ?? []
+        ).entries()) {
+          const result = shipmentEvidence.safeParse(packet);
+          if (result.success) continue;
+          for (const issue of result.error.issues) {
+            context.addIssue({
+              code: "custom",
+              path: ["candidate", "shipments", index, ...issue.path],
+              message: issue.message,
+            });
+          }
+        }
+      }),
     lineIds: z.array(stableImportItemId).max(500),
     primaryDocumentImageId: imageShortcode.nullable().default(null),
     screenshotImageId: imageShortcode.nullable().default(null),
@@ -1065,7 +1072,7 @@ export const preparePurchaseImportOut = z.object({
     z.object({
       targetPurchaseId: purchaseShortcode.nullable().optional(),
       stableOrderId: stableImportItemId,
-      itemOperationId: importItemOperationId,
+      itemOperationId: importOperationId,
       source: importSourceIdentity,
       orderId: z.string().nullable(),
       targetFingerprint: sha256HexSchema,

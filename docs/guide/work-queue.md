@@ -26,7 +26,7 @@ request grants no permissions.
 
 | Surface                                  | Purpose                                                                                           |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Needs you (`/work`)                      | Strict 3-item member questions (`NeedsYouQuestion`) answered in place with `AuditLog` undo.       |
+| Decide (`/work`)                         | Member questions (`NeedsYouQuestion`) answered in place with `AuditLog` undo.                     |
 | Changes (`/work/handled`)                | Receipts by day with domain and record filters; Cubby's changes via `AuditLog`.                   |
 | Rules (`/work/standing-rules`)           | Standing account identities, Vendor aliases and mail purchasers.                                  |
 | System → Pipelines (`/system/pipelines`) | Schedules, stuck work and activity by component. Use `view=overview`, `view=queue` or `view=map`. |
@@ -663,10 +663,10 @@ that is once, two minutes after its first question. Everything else, and what wa
 quiet hours, comes in one notice at the first daytime check. A question settled before then is
 left out. An MCP client reads the same questions from `cubby.needs_you.opened`.
 
-These four are every change a repair Run makes by itself. A member can make
+The listed actions cover every change a repair Run makes by itself. A member can make
 each of them for the Run too. The list is `PURCHASE_REPAIR_WRITES`. The Run's
 catalog, its client, the write gate and the Run's capabilities all read it.
-Pi proposes no changes. What these four cannot save, such as another name or
+Pi proposes no changes. What these actions cannot save, such as another name or
 brand, a better photo, a parcel's contents or a price difference, it reports as
 a finding, and the Run ends without waiting. Older proposals can still be
 approved and undone. A Run that saved or asked something and then

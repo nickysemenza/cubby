@@ -24,10 +24,7 @@ export const ASLEEP_STAGE_KEYS: readonly SleepStageKey[] = [
 ];
 
 const ALL_SLEEP_STAGE_KEYS: readonly SleepStageKey[] = [
-  "asleepREM",
-  "asleepDeep",
-  "asleepCore",
-  "asleepUnspecified",
+  ...ASLEEP_STAGE_KEYS,
   "awake",
 ];
 
@@ -92,8 +89,6 @@ interface ResolvedSleepSegment<T extends SleepIntervalInput> {
 
 export interface ResolvedSleepNight<T extends SleepIntervalInput> {
   wakeDate: string;
-  nightStartMs: number;
-  nightEndMs: number;
   msByStage: Record<SleepStageKey, number>;
   asleepMs: number;
   segments: readonly ResolvedSleepSegment<T>[];
@@ -146,6 +141,7 @@ export function resolveSleepByWakeDate<T extends SleepIntervalInput>(
   samples: readonly T[],
   range: { dateFrom: string; dateTo: string },
 ): Map<string, ResolvedSleepNight<T>> {
+  if (samples.length === 0) return new Map();
   const nights = buildSleepWakeWindows(range);
   if (nights.length === 0) return new Map();
 
@@ -154,15 +150,7 @@ export function resolveSleepByWakeDate<T extends SleepIntervalInput>(
 
   const perNight = new Map<
     string,
-    {
-      night: SleepWakeWindow;
-      intervals: Array<{
-        start: number;
-        end: number;
-        stage: SleepStageKey;
-        sample: T;
-      }>;
-    }
+    Array<{ start: number; end: number; stage: SleepStageKey; sample: T }>
   >();
 
   for (const sample of samples) {
@@ -195,10 +183,10 @@ export function resolveSleepByWakeDate<T extends SleepIntervalInput>(
       if (clippedEnd <= clippedStart) continue;
       let bucket = perNight.get(night.wakeDate);
       if (!bucket) {
-        bucket = { night, intervals: [] };
+        bucket = [];
         perNight.set(night.wakeDate, bucket);
       }
-      bucket.intervals.push({
+      bucket.push({
         start: clippedStart,
         end: clippedEnd,
         stage,
@@ -210,9 +198,8 @@ export function resolveSleepByWakeDate<T extends SleepIntervalInput>(
   const results = new Map<string, ResolvedSleepNight<T>>();
 
   for (const night of nights) {
-    const bucket = perNight.get(night.wakeDate);
-    if (!bucket) continue;
-    const { intervals } = bucket;
+    const intervals = perNight.get(night.wakeDate);
+    if (!intervals) continue;
 
     const coords = new Set<number>();
     for (const iv of intervals) {
@@ -233,28 +220,24 @@ export function resolveSleepByWakeDate<T extends SleepIntervalInput>(
     for (let i = 0; i < sorted.length - 1; i++) {
       const segStart = sorted[i]!;
       const segEnd = sorted[i + 1]!;
-      if (segEnd <= segStart) continue;
       let winner: SleepStageKey | null = null;
       let bestPriority = 0;
+      const winningSamples = new Set<T>();
       for (const iv of intervals) {
         if (iv.start <= segStart && iv.end >= segEnd) {
           const prio = SLEEP_STAGE_PRIORITY[iv.stage];
           if (prio > bestPriority) {
             bestPriority = prio;
             winner = iv.stage;
+            winningSamples.clear();
+            winningSamples.add(iv.sample);
+          } else if (prio === bestPriority) {
+            winningSamples.add(iv.sample);
           }
         }
       }
       if (!winner) continue;
 
-      const winningSamples: T[] = [];
-      for (const iv of intervals) {
-        if (iv.stage === winner && iv.start <= segStart && iv.end >= segEnd) {
-          if (!winningSamples.includes(iv.sample)) {
-            winningSamples.push(iv.sample);
-          }
-        }
-      }
       msByStage[winner] += segEnd - segStart;
       segments.push({
         wakeDate: night.wakeDate,
@@ -263,7 +246,7 @@ export function resolveSleepByWakeDate<T extends SleepIntervalInput>(
         startMs: segStart,
         endMs: segEnd,
         stage: winner,
-        samples: winningSamples,
+        samples: [...winningSamples],
       });
     }
 
@@ -277,8 +260,6 @@ export function resolveSleepByWakeDate<T extends SleepIntervalInput>(
 
     results.set(night.wakeDate, {
       wakeDate: night.wakeDate,
-      nightStartMs: night.startMs,
-      nightEndMs: night.endMs,
       msByStage,
       asleepMs,
       segments,

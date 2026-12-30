@@ -413,24 +413,18 @@ it("combines completed receipts and current in-progress window counts for legacy
     // Two completed prior windows in ShopSyncWindowReceipt (3 pages, 12 orders total)
     await db.insert(shopSyncWindowReceipt).values([
       {
-        ...receipt(alphaParty.id, "backfill", at(10), at(14)),
+        ...receipt(alphaParty.id, "backfill", at(10)),
         runId,
-        windowFrom: at(1),
-        windowTo: at(15),
         pagesFetched: 2,
         nativeOrders: 8,
         emailOrders: 1,
         standaloneShipments: 1,
       },
       {
-        ...receipt(alphaParty.id, "backfill", at(12), at(28)),
+        ...receipt(alphaParty.id, "backfill", at(12), at(29)),
         runId,
         windowFrom: at(15),
-        windowTo: at(29),
-        pagesFetched: 1,
         nativeOrders: 4,
-        emailOrders: 0,
-        standaloneShipments: 0,
       },
     ]);
     // Current in-progress window on shopCursor (no shopSummary yet): +2 pages, +5 orders

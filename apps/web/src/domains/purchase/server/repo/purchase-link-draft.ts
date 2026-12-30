@@ -169,13 +169,17 @@ export function checkLinkExpenses(
   if (ids.length === 0) return refused("Select at least one expense.");
 
   const byId = new Map(lines.map((line) => [line.id, line]));
-  const selected = ids.map((id) => byId.get(id));
-  const missing = ids.filter((id) => !byId.has(id));
+  const present: (typeof lines)[number][] = [];
+  const missing: ExpenseShortcode[] = [];
+  for (const id of ids) {
+    const line = byId.get(id);
+    if (line) present.push(line);
+    else missing.push(id);
+  }
   if (missing.length > 0)
     return refused(
       `${missing.join(", ")} no longer exists. Refresh the list and select again.`,
     );
-  const present = selected.flatMap((line) => (line ? [line] : []));
   const already = present.filter((line) => line.purchaseId === purchase.id);
   if (already.length > 0)
     return refused(

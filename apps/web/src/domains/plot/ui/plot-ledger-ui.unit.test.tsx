@@ -114,6 +114,12 @@ describe("PlotLedger", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
     expect(screen.getByText("Carrier A")).toBeTruthy();
+    fireEvent.change(search, { target: { value: "Delivered" } });
+    expect(
+      screen.getByRole("button", { name: "Collapse Carrier A" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Collapse all" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
 
     // Flip axes moves Period into column header 0.
     fireEvent.click(screen.getByRole("button", { name: "Flip axes" }));
@@ -191,58 +197,7 @@ describe("PlotLedger", () => {
 
   it("expands and collapses flipped dimension columns with keyboard access, truthful subtotals, and URL-compatible expandedKeys", () => {
     const hierarchical = data([
-      series({
-        id: "r0:__rollup__",
-        role: "rollup",
-        metric: "shipment.count",
-        unit: "count",
-        countNoun: ["shipment", "shipments"],
-        label: "All shipments",
-        values: [10, 20, 5],
-        total: 35,
-        count: 35,
-      }),
-      series({
-        id: "r0:carrier_a",
-        role: "rollup",
-        metric: "shipment.count",
-        unit: "count",
-        countNoun: ["shipment", "shipments"],
-        label: "Carrier A",
-        path: [{ dimension: "carrier", key: "carrier_a", label: "Carrier A" }],
-        values: [7, 14, 3],
-        total: 24,
-        count: 24,
-        rank: 0,
-      }),
-      series({
-        id: "r0:carrier_a/delivered",
-        metric: "shipment.count",
-        unit: "count",
-        countNoun: ["shipment", "shipments"],
-        label: "Delivered",
-        path: [
-          { dimension: "carrier", key: "carrier_a", label: "Carrier A" },
-          { dimension: "status", key: "delivered", label: "Delivered" },
-        ],
-        values: [6, 12, 2],
-        total: 20,
-        count: 20,
-        rank: 0,
-      }),
-      series({
-        id: "r0:carrier_b",
-        role: "rollup",
-        metric: "shipment.count",
-        unit: "count",
-        countNoun: ["shipment", "shipments"],
-        label: "Carrier B",
-        path: [{ dimension: "carrier", key: "carrier_b", label: "Carrier B" }],
-        values: [3, 6, 2],
-        total: 11,
-        count: 11,
-        rank: 1,
-      }),
+      ...sampleHierarchicalData().series,
       series({
         id: "r0:carrier_b/open",
         metric: "shipment.count",
@@ -362,14 +317,26 @@ describe("PlotLedger", () => {
 
     render(<PlotLedger data={nonAdditive} defaultState={{ flipped: true }} />);
 
-    // Collapsed parent has no server subtotal -> shows '—', never sums 3.6 + 7.4.
-    expect(screen.queryByText("11.0d")).toBeNull();
-    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(4);
+    // Collapsed parent has no server subtotal -> Total cell shows '—', never sums 3.6 + 7.4 (11 days).
+    const totalRow = screen
+      .getByRole("button", { name: "Sort columns by Total" })
+      .closest("tr");
+    expect(totalRow).toBeTruthy();
+    const collapsedTotalCells = within(totalRow!).getAllByRole("cell");
+    expect(collapsedTotalCells.map((cell) => cell.textContent?.trim())).toEqual(
+      ["—"],
+    );
 
-    // Expanding reveals exact leaf values.
+    // Expanding reveals exact leaf total cells alongside the absent parent total.
     fireEvent.click(screen.getByRole("button", { name: "Expand Carrier A" }));
     expect(screen.getByText("Carrier A › Delivered")).toBeTruthy();
     expect(screen.getByText("Carrier A › Delayed")).toBeTruthy();
+    const expandedTotalCells = within(totalRow!).getAllByRole("cell");
+    expect(expandedTotalCells.map((cell) => cell.textContent?.trim())).toEqual([
+      "—",
+      "3.6 days",
+      "7.4 days",
+    ]);
   });
 
   it("bounds DOM columns via paging and supports whole-dataset sort, search, and period ordering in flipped mode", () => {
@@ -425,6 +392,7 @@ describe("PlotLedger", () => {
       <PlotLedger
         data={{ ...data(manySeries), buckets }}
         defaultState={{ flipped: true }}
+        state={{ heat: true }}
         pageSize={2}
         columnPageSize={3}
         onInspect={(target) => inspected.push(target)}
@@ -449,20 +417,26 @@ describe("PlotLedger", () => {
     expect(screen.getByText("Group 04")).toBeTruthy();
     expect(screen.queryByText("Group 01")).toBeNull();
 
-    // Whole-dataset sort by Total brings Group 40, 39, 38 to page 0.
+    // Whole-dataset sort by Total brings Group 40, 39, 38 in descending order on page 0.
     fireEvent.click(
       screen.getByRole("button", { name: "Sort columns by Total" }),
     );
-    expect(screen.getByText("Group 40")).toBeTruthy();
-    expect(screen.getByText("Group 39")).toBeTruthy();
-    expect(screen.getByText("Group 38")).toBeTruthy();
+    expect(
+      screen
+        .getAllByRole("columnheader")
+        .slice(1)
+        .map((th) => th.textContent?.trim()),
+    ).toEqual(["Group 40", "Group 39", "Group 38"]);
     expect(screen.queryByText("Group 01")).toBeNull();
 
-    // Reversing Period order shows 2030-04 first and drills with true bucketIndex 3.
+    // Reversing Period order shows 2030-04 then 2030-03 and drills with true bucketIndex 3.
     fireEvent.click(screen.getByRole("button", { name: "Period" }));
     expect(
-      screen.getByRole("button", { name: "Sort columns by 2030-04" }),
-    ).toBeTruthy();
+      screen
+        .getAllByRole("rowheader")
+        .slice(0, 2)
+        .map((th) => th.textContent?.trim()),
+    ).toEqual(["2030-04", "2030-03"]);
     fireEvent.click(
       screen.getByRole("button", { name: "Group 40, 2030-04: 160" }),
     );
@@ -474,7 +448,7 @@ describe("PlotLedger", () => {
 
     // Whole-dataset search finds Group 07 even though it is off-page.
     fireEvent.change(
-      screen.getByRole("searchbox", { name: "Search ledger rows" }),
+      screen.getByRole("searchbox", { name: "Search ledger columns" }),
       { target: { value: "Group 07" } },
     );
     expect(screen.getByText("Group 07")).toBeTruthy();

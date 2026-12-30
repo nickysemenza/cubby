@@ -17,7 +17,6 @@ struct SharedPortionAndLeftoversSheet: View {
     let model: NutritionDiaryModel
     let initialSlot: DiaryMealSlot
     let initialMealID: String?
-    let preselectedMealRecipeID: String?
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
@@ -46,7 +45,6 @@ struct SharedPortionAndLeftoversSheet: View {
         self.model = model
         self.initialSlot = initialSlot
         self.initialMealID = initialMealID
-        self.preselectedMealRecipeID = preselectedMealRecipeID
         let initialPrep = preselectedMealRecipeID ?? model.openPreparations.first?.id
         _targetSlot = State(initialValue: initialSlot)  // state-init-ok
         _selectedPrepID = State(initialValue: initialPrep)  // state-init-ok

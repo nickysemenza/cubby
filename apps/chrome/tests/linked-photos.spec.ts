@@ -57,12 +57,31 @@ test("loads only an unambiguous lazy photo from a known gallery", async ({
   await page.evaluate(() => {
     const stalled = document.createElement("img");
     stalled.hidden = true;
-    stalled.decode = () => new Promise<void>(() => {});
+    stalled.id = "stalled-decode";
+    stalled.dataset.decodeCalls = "0";
+    stalled.decode = () => {
+      stalled.dataset.decodeCalls = String(
+        Number(stalled.dataset.decodeCalls) + 1,
+      );
+      return new Promise<void>(() => {});
+    };
     document.body.append(stalled);
   });
   requests.length = 0;
   await page.evaluate(
-    `(${loadLinkedPhotos.toString()})(location.href,["https://cdn.example/photos/one.webp","https://cdn.example/photos/wanted.webp","https://other.example/photos/new.webp","https://cdn.example/other/item.png"])`,
+    `(${loadLinkedPhotos.toString()})(location.href, ${JSON.stringify([
+      gallery + "one.webp",
+      gallery + "wanted.webp",
+      gallery + "signed.webp?key=secret",
+      gallery + "a.png",
+      gallery + "b.png",
+      "https://other.example/photos/new.webp",
+      "https://cdn.example/other/item.png",
+    ])})`,
+  );
+  await expect(page.locator("#stalled-decode")).toHaveAttribute(
+    "data-decode-calls",
+    "0",
   );
   expect(requests.filter((url) => url !== gallery + "one.webp")).toEqual([
     gallery + "wanted.webp",

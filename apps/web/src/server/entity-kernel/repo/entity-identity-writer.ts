@@ -101,7 +101,7 @@ async function inEntityWriteTransaction<T>(
   if ("execute" in db) {
     if ("rollback" in db) return run(db);
     if (typeof db.transaction === "function") {
-      return db.transaction((tx) => run(tx));
+      return db.transaction(run);
     }
     throw new Error(
       "Entity identity writes require a transaction or transactional client",
@@ -109,7 +109,7 @@ async function inEntityWriteTransaction<T>(
   }
   const client = repositoryQueries(db);
   if ("rollback" in client) return run(client);
-  return repositoryTransaction(db, (tx) => run(tx));
+  return repositoryTransaction(db, run);
 }
 
 /**

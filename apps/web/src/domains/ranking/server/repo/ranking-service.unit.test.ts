@@ -9,10 +9,11 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   chooseMatch,
   computeRanking,
+  coverageStats,
   type RankingTarget,
   type StoredComparison,
 } from "~/domains/ranking/lib/compute-ranking";
-import { thetaSortKey } from "~/domains/ranking/lib/insights";
+import { SESSION_GAP_MS, thetaSortKey } from "~/domains/ranking/lib/insights";
 import { pairKey } from "~/domains/ranking/lib/matchmaking";
 import { createIntakeClock } from "~/lib/meal-intake";
 
@@ -52,37 +53,38 @@ function comparison(
   };
 }
 
-function showTargets(): RankingTarget[] {
+function showTargets(reverseInput = false): RankingTarget[] {
+  const rows = [
+    {
+      setId: uuid(1),
+      date: "2024-03-01",
+      setType: "live" as const,
+      publicSlug: "synthetic-band-alpha",
+      outingName: "Synthetic Fest",
+      outingShortcode: testShortcode("outing", "fest"),
+      placeName: "Test Hall",
+    },
+    {
+      setId: uuid(2),
+      date: "2024-03-02",
+      setType: "dj" as const,
+      publicSlug: null,
+      outingName: "Synthetic Fest",
+      outingShortcode: testShortcode("outing", "fest"),
+      placeName: null,
+    },
+    {
+      setId: uuid(3),
+      date: "2024-04-10",
+      setType: "comedy" as const,
+      publicSlug: "synthetic-comic",
+      outingName: "Test Comedy Night",
+      outingShortcode: testShortcode("outing", "comedy"),
+      placeName: "Test Club",
+    },
+  ];
   return buildShowTargets(
-    [
-      {
-        setId: uuid(1),
-        date: "2024-03-01",
-        setType: "live",
-        publicSlug: "synthetic-band-alpha",
-        outingName: "Synthetic Fest",
-        outingShortcode: testShortcode("outing", "fest"),
-        placeName: "Test Hall",
-      },
-      {
-        setId: uuid(2),
-        date: "2024-03-02",
-        setType: "dj",
-        publicSlug: null,
-        outingName: "Synthetic Fest",
-        outingShortcode: testShortcode("outing", "fest"),
-        placeName: null,
-      },
-      {
-        setId: uuid(3),
-        date: "2024-04-10",
-        setType: "comedy",
-        publicSlug: "synthetic-comic",
-        outingName: "Test Comedy Night",
-        outingShortcode: testShortcode("outing", "comedy"),
-        placeName: "Test Club",
-      },
-    ],
+    reverseInput ? rows.toReversed() : rows,
     new Map([
       [uuid(1), ["Synthetic Band A", "Synthetic Band B"]],
       [uuid(3), ["Test Comic"]],
@@ -93,7 +95,9 @@ function showTargets(): RankingTarget[] {
 
 describe("show targets", () => {
   it("labels by billed artists, freezes fit ids, carries entityName, and orders stably", () => {
-    const [alpha, dj, comic] = showTargets();
+    const built = showTargets();
+    expect(showTargets(true)).toEqual(built);
+    const [alpha, dj, comic] = built;
     expect(alpha).toMatchObject({
       id: uuid(1),
       fitId: "synthetic-band-alpha",
@@ -235,6 +239,53 @@ describe("ranking revision, fit cache, and recheck scheduling", () => {
     expect(pairKey(recheck?.a.id ?? "", recheck?.b.id ?? "")).toBe(
       pairKey(uuid(1), uuid(3)),
     );
+  });
+
+  it("tracks latest-session movement, ignores orphans, and reports coverage stats", () => {
+    const day1 = new Date("2024-05-01T10:00:00Z").getTime();
+    const day2 = day1 + 60_000 + SESSION_GAP_MS + 1;
+    const firstSession = [
+      comparison(uuid(1), uuid(2), "a", new Date(day1).toISOString()),
+      comparison(uuid(2), uuid(3), "a", new Date(day1 + 60_000).toISOString()),
+    ];
+    const single = computeRanking({
+      targets,
+      comparisons: firstSession,
+      rankedFitIds: targets.map((t) => t.fitId),
+      sortKey: thetaSortKey,
+    });
+    expect(single.hasPreviousSession).toBe(false);
+    expect(single.movement.size).toBe(0);
+
+    const multiSession = [
+      ...firstSession,
+      ...Array.from({ length: 6 }, (_, i) =>
+        comparison(uuid(3), uuid(1), "a", new Date(day2 + i).toISOString()),
+      ),
+      comparison(uuid(3), uuid(999), "a", new Date(day2 + 10).toISOString()),
+      comparison(uuid(1), uuid(2), "skip", new Date(day2 + 20).toISOString()),
+    ];
+    const computed = computeRanking({
+      targets,
+      comparisons: multiSession,
+      rankedFitIds: targets.map((t) => t.fitId),
+      sortKey: thetaSortKey,
+    });
+    expect(computed.hasPreviousSession).toBe(true);
+    expect(computed.movement.get("synthetic-comic")).toBe(2);
+    expect(computed.movement.get("synthetic-band-alpha")).toBe(-2);
+    expect(computed.movement.has(uuid(2))).toBe(false);
+    expect(coverageStats(targets, computed)).toEqual({
+      totalItems: 3,
+      totalComparisons: 9,
+      activeComparisons: 8,
+      skips: 1,
+      uncomparedCount: 0,
+      minComparisons: 2,
+      medianComparisons: 7,
+      targetComparisonsPerItem: 10,
+      coverageRatio: 1,
+    });
   });
 });
 

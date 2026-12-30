@@ -380,7 +380,7 @@ describe("photo import finalize", () => {
     expect(result.alreadyFinalized).toEqual([]);
     // A real submission id, not merely "some string" — production values
     // are minted as `'IPS-' || <hex uuid>`.
-    expect(result.submissionId).toMatch(/^IPS-/);
+    expect(result.submissionId).toMatch(/^IPS-[0-9A-F]{32}$/u);
 
     const [imageRow] = await getDb(ctx.db)
       .select({ status: image.status, source: image.source })

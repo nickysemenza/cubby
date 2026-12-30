@@ -1,7 +1,5 @@
 import { type LocationType, locationType } from "@cubby/schemas/location";
 
-import { Row } from "~/ui/surfaces/row";
-
 import { getLocationGlyph, getLocationTypeColor } from "./location-type-theme";
 
 /**
@@ -35,34 +33,6 @@ export function LocationIcon({
       size={size}
       style={colored ? { color: getLocationTypeColor(type) } : undefined}
     />
-  );
-}
-
-interface LocationIconWithLabelProps extends LocationIconProps {
-  label: string;
-  showLabel?: boolean;
-}
-
-export function LocationIconWithLabel({
-  type,
-  product,
-  label,
-  className,
-  size = 16,
-  showLabel = true,
-  colored,
-}: LocationIconWithLabelProps) {
-  return (
-    <Row align="center" gap="sm">
-      <LocationIcon
-        type={type}
-        product={product}
-        className={className}
-        size={size}
-        colored={colored}
-      />
-      {showLabel && <span>{label}</span>}
-    </Row>
   );
 }
 

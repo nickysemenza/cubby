@@ -140,9 +140,9 @@ export const productLabelsReport = async (
   const labels = mapImages(rows.map((entry) => entry.image));
   const reviewable = await reviewableLabels(
     db,
-    rows.map((entry, index) => ({
+    rows.map((entry) => ({
       imageId: parseEntityId("image", entry.image.id),
-      code: labels[index]?.id ?? "",
+      code: parseShortcodeFor("image", entry.image.shortcode),
     })),
     saved?.labelNutrition ?? null,
   );
@@ -169,13 +169,10 @@ export const productCookbooksReport = async (
     columns: { id: true },
     with: {
       cookbooks: {
-        orderBy: (table: PgTable) =>
-          [asc(cookbook.name)]
-            .flat()
-            .map((value) => relationalSql(table, value)),
+        orderBy: (table: PgTable) => [relationalSql(table, asc(cookbook.name))],
         with: {
           recipes: {
-            columns: { deletedAt: true },
+            columns: { id: true },
           },
         },
       },
@@ -198,7 +195,7 @@ export const productCookbooksReport = async (
  * once for the whole report. The command carries only the line's ids: the server re-parses and
  * decides what to write (`reparseRecipeLine`), so no client composes a patch.
  */
-const driftExtras = async (
+const driftExtras = (
   usages: readonly UsageForItems[],
   knownNames: readonly string[],
 ) => {
@@ -264,7 +261,7 @@ const recipeUsagesReport = async (
   const usages = (await getRecipeUsagesForIngredient(db, ingredient.id))
     .recipeUsages;
   if (usages.length === 0) return records([], "Not used in any recipes yet.");
-  const { badgesOf, commandsOf } = await driftExtras(usages, [
+  const { badgesOf, commandsOf } = driftExtras(usages, [
     ingredient.name,
     ...ingredient.aliases,
   ]);
@@ -347,12 +344,6 @@ export const imageIdentificationBlocks = (
             entity: "product",
             id: candidate.productId,
             title: candidate.name,
-            lines: [
-              {
-                text: "Confirm identity before attaching or changing inventory.",
-                tone: "muted",
-              },
-            ],
             trailing: `${Math.round(candidate.probability * 100)}%`,
             badges: [{ label: "Unconfirmed", tone: "warning" }],
           })),
@@ -431,7 +422,6 @@ export type RecordRunHistoryRow = Omit<
   publicId: string;
   purpose: string;
   startedAt: Date;
-  endedAt: Date | null;
 };
 
 /**
@@ -457,7 +447,6 @@ export const recordRunsReport = async (
         ...run,
         purpose: runPurpose.parse(run.purpose),
         startedAt: run.startedAt.toISOString(),
-        endedAt: run.endedAt?.toISOString() ?? null,
       })),
     ).map((row, index) => {
       const scoped = targets.filter(

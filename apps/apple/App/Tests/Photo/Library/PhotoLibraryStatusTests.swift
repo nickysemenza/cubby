@@ -164,9 +164,13 @@ struct PhotoLibraryStagesTests {
         #expect(stage(stages, "index").state == .done)
     }
 
-    @Test func everyStageDoneCollapsesTheWholePanel() {
+    @Test func everyStageDerivesDoneWhenComplete() {
         let stages = PhotoLibraryStages.derive(inputs())
-        for stage in stages { #expect(stage.state == .done) }
+        #expect(stages.map(\.id) == ["local", "index", "match", "categories"])
+        #expect(stage(stages, "local").state == .done)
+        #expect(stage(stages, "index").state == .done)
+        #expect(stage(stages, "match").state == .done)
+        #expect(stage(stages, "categories").state == .done)
     }
 
     @Test func finishedScanWithUncheckedCloudPhotosIsDone() {

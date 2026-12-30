@@ -32,8 +32,7 @@ pub use order_id::{extract_order_numbers, normalize_order_key, plausible_order_i
 pub use redact::{decode_strict, sanitize_url, secret_value};
 
 /// A compiled constant pattern that degrades to matching nothing instead of
-/// panicking across the wasm boundary. Every constant pattern is checked by
-/// unit tests, so the `None` branch is never reached in practice.
+/// panicking across the wasm boundary.
 pub(crate) struct StaticRegex(Option<regex::Regex>);
 
 impl StaticRegex {
@@ -86,9 +85,9 @@ pub(crate) use lazy_regex;
 
 #[cfg(test)]
 mod pattern_tests {
-    /// Every constant pattern compiles (the fallback never runs).
+    /// Shared composed patterns compile.
     #[test]
-    fn all_patterns_compile() {
+    fn shared_patterns_compile() {
         for source in [
             crate::order_id::ORDER_LABEL_SOURCE.as_str(),
             crate::classify::TOTAL_LINE_SOURCE.as_str(),

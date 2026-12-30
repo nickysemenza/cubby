@@ -109,19 +109,17 @@ export function meteredStructuredPorts(
             message.stopReason === "aborted"
           )
             usage.failedRequests++;
-          usage.inputTokens +=
+          const inputTokens =
             message.usage.input +
             message.usage.cacheRead +
             message.usage.cacheWrite;
+          usage.inputTokens += inputTokens;
           usage.cachedInputTokens += message.usage.cacheRead;
           usage.outputTokens += message.usage.output;
           usage.reasoningTokens += message.usage.reasoning ?? 0;
           if (piTokenUsage(message).inputTokens !== null)
             usage.calls.push({
-              inputTokens:
-                message.usage.input +
-                message.usage.cacheRead +
-                message.usage.cacheWrite,
+              inputTokens,
               cachedInputTokens: message.usage.cacheRead,
               outputTokens: message.usage.output,
             });

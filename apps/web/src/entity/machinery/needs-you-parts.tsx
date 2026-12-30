@@ -22,7 +22,7 @@ import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge } from "~/ui/primitives/badge";
 
 /** Compared records a card shows inline before collapsing to `+N more`. */
-const SHOWN_CANDIDATES = 3;
+export const SHOWN_CANDIDATES = 3;
 
 /**
  * The records a duplicate or conflict card compares its primary record with:
@@ -57,16 +57,8 @@ export function ComparedRefs({
   showAll?: boolean;
 }) {
   if (refs.length === 0) return null;
-  const seen = new Set<string>();
-  const unique: NeedsYouEntityRef[] = [];
-  for (const ref of refs) {
-    const key = `${ref.entity}:${ref.id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    unique.push(ref);
-  }
-  const shown = showAll ? unique : unique.slice(0, SHOWN_CANDIDATES);
-  const hidden = unique.length - shown.length;
+  const shown = showAll ? refs : refs.slice(0, SHOWN_CANDIDATES);
+  const hidden = refs.length - shown.length;
   return (
     <>
       <span aria-hidden="true" className="text-muted-foreground/80">

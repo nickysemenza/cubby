@@ -206,11 +206,7 @@ export const shipmentScaffold = listScaffold("shipment", shipment, {
           (row, loaded) => {
             const state = loaded.get(row.id);
             const activeEta =
-              state &&
-              state.status !== "delivered" &&
-              state.lifecycle === "active"
-                ? state.etaDay
-                : null;
+              state?.lifecycle === "active" ? state.etaDay : null;
             const dateWindow =
               state?.etaBounds &&
               state.etaBounds.from !== state.etaBounds.until;

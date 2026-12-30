@@ -313,7 +313,6 @@ type SourceIntakeReceipt = {
   revised: number;
   refreshed: number;
   withdrawn: number;
-  occurrenceCodes: string[];
   signWarning: string | null;
   conflicts: SourceTransactionRecordConflict[];
 };
@@ -337,8 +336,6 @@ export type SourceIntakePlan = {
     rowCountStored: number;
     completed: boolean;
     withdrawn: number;
-    chosenOwners: OwnerRef[];
-    withdrawalCodes: string[];
     conflicts: PlannedConflict[];
   };
 };
@@ -462,8 +459,8 @@ function chooseRows(
     if (
       member &&
       (!memberRepeats(member, incoming) ||
-        member.observation.eventId !== (owner?.id ?? null) ||
         !owner ||
+        member.observation.eventId !== owner.id ||
         (member.membership.rowPosition !== null &&
           incoming.row.rowPosition !== undefined &&
           member.membership.rowPosition !== incoming.row.rowPosition))
@@ -502,16 +499,15 @@ function chooseRows(
               Number(a.id === owner.currentObservationId),
           )
       : [];
-    const reexport =
-      incoming.identity.kind === "positioned" &&
-      owner &&
-      owner.identityScope !== incoming.identity.scope;
-    const observation = reexport
-      ? undefined
-      : (versions.find((saved) =>
-          matchesStoredFacts(source, saved, incoming),
-        ) ??
-        versions.find((saved) => restatesObservation(source, saved, incoming)));
+    const observation =
+      owner && reexportedPosition(incoming.identity, owner)
+        ? undefined
+        : (versions.find((saved) =>
+            matchesStoredFacts(source, saved, incoming),
+          ) ??
+          versions.find((saved) =>
+            restatesObservation(source, saved, incoming),
+          ));
     if (
       owner?.identityKind === "positioned" &&
       owner.identityScope === incoming.identity.scope &&
@@ -1209,7 +1205,7 @@ export function planSourceIntake(
     explicitlyObserved,
   );
   const chosen = rowOutcomes.map(({ row }) => row);
-  const novel = chosen.filter((row) => !row.observation);
+  const novel = rowOutcomes.filter(({ row }) => !row.observation);
   const revised = chosen.filter(
     (row) =>
       row.owner &&
@@ -1228,6 +1224,7 @@ export function planSourceIntake(
     input.confirmedWithdrawals,
     loaded,
   );
+  const completed = existingBatch?.completedAt != null;
   const receipt: SourceIntakeReceipt = {
     batchId: existingBatch?.id ?? null,
     batchCreated: false,
@@ -1239,12 +1236,10 @@ export function planSourceIntake(
       (row) => row.observation && !row.member,
     ).length,
     rowCountStored: members.length,
-    completed:
-      existingBatch?.completedAt !== null && existingBatch !== undefined,
+    completed,
     revised: revised.length,
     refreshed: refreshed.length,
     withdrawn: 0,
-    occurrenceCodes: [],
     signWarning: statementSignWarning(input.rows),
     // Nothing is minted yet, so a dry run leaves those references null.
     conflicts: conflictReceipts(conflicts, {
@@ -1270,7 +1265,7 @@ export function planSourceIntake(
   if (novel.length)
     writes.push({
       kind: "insert_observations",
-      rows: novel.map((row) => {
+      rows: novel.map(({ row, change }) => {
         const { incoming } = row;
         const owner = requiredOwner(row);
         // Every observation of one event and fact set shares the first prepared row's aliases.
@@ -1291,11 +1286,12 @@ export function planSourceIntake(
                 key: incoming.key,
                 positionedInBatch: incoming.identity.kind === "positioned",
                 values: {
-                  accountId: resolveIntakeAccountId(
-                    source,
-                    incoming.row,
-                    loaded.accounts,
-                  ),
+                  accountId: (
+                    change ??
+                    constraintViolation(
+                      "A new occurrence requires a planned head.",
+                    )
+                  ).accountId,
                   identityKind: incoming.identity.kind,
                   identityScope: incoming.identity.scope,
                   providerIdentity: incoming.identity.providerId,
@@ -1380,22 +1376,11 @@ export function planSourceIntake(
       observationRefKey(membership.observation),
     ),
   ]).size;
-  const chosenOwners = chosen.flatMap((row) => {
-    const owner = ownerRefOf(row);
-    return owner ? [owner] : [];
-  });
-  const withdrawalCodes = withdrawalOwners(
-    input.confirmedWithdrawals,
-    loaded,
-  ).map((owner) => owner.shortcode);
   const outcome = {
     batchCreated: !existingBatch,
     rowCountStored,
-    completed:
-      existingBatch?.completedAt !== null && existingBatch !== undefined,
+    completed,
     withdrawn: 0,
-    chosenOwners,
-    withdrawalCodes,
     conflicts,
   };
   const plan = { writes, receipt, outcome };

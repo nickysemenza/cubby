@@ -2,7 +2,6 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { setCfEnv } from "../../src/server/cf-env";
 import type { BackgroundQueueProducer } from "../../src/server/workflows/background-queue-types";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 import type { R2Bucket } from "@cloudflare/workers-types";
 import type { SupportedChatModel } from "@cubby/schemas/values/ai/models";
@@ -19,10 +18,7 @@ import {
   type TestHarnessOptions,
 } from "../test/test-runtime";
 
-const webRoot = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../..",
-);
+const webRoot = path.resolve(import.meta.dirname, "../..");
 const repoRoot = path.resolve(webRoot, "../..");
 
 /**
@@ -324,10 +320,6 @@ async function workerdHarnessOptions(
       `The ${options.profile} workerd profile has no model peers to replace`,
     );
   const config = await compiledWebWorkerConfig(options, profile);
-  const storage = options.objectStorage ?? {
-    endpoint: UNREACHABLE,
-    publicUrl: UNREACHABLE,
-  };
   return {
     root: webRoot,
     workers: [
@@ -340,7 +332,7 @@ async function workerdHarnessOptions(
           E2E_AUTH_TEST_MODE: "true",
 
           DATABASE_URL: options.databaseUrl,
-          R2_PUBLIC_URL: storage.publicUrl,
+          R2_PUBLIC_URL: options.objectStorage?.publicUrl ?? UNREACHABLE,
           R2_BUCKET_NAME: "e2e-bucket",
           R2_KEY_PREFIX: "e2e",
           // Seeded into the harness's USDA_RELEASES bucket after listen().

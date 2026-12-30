@@ -64,11 +64,11 @@ const runtimeOptionsKey = (
  */
 const isFreeText = (
   spec: FilterSpec,
-  runtimeOptions: RuntimeFilterOptions | undefined,
+  optionsKey: string | undefined,
+  runtimeRoster: RuntimeFilterOptions[string] | undefined,
 ): boolean => {
   if (spec.kind !== "multiselect" || spec.options?.length) return false;
-  const key = runtimeOptionsKey(spec, runtimeOptions);
-  return key === undefined || runtimeOptions?.[key] === undefined;
+  return optionsKey === undefined || runtimeRoster === undefined;
 };
 
 /**
@@ -117,11 +117,11 @@ const subtreeControl = (
 
 const resolveSpecOptions = (
   spec: FilterSpec,
-  runtimeOptions?: RuntimeFilterOptions,
+  optionsKey: string | undefined,
+  runtimeRoster: RuntimeFilterOptions[string] | undefined,
 ): PickerOption[] => {
-  const optionsKey = runtimeOptionsKey(spec, runtimeOptions);
   const resolved = optionsKey
-    ? filterOptionItems(runtimeOptions?.[optionsKey])
+    ? filterOptionItems(runtimeRoster)
     : (spec.options ?? fallbackOptions(spec));
   // A filter declaring `currentMember` offers the signed-in member as `@me`.
   const me = spec.currentMember
@@ -152,9 +152,8 @@ const specFilterConfig = (
   runtimeOptions?: RuntimeFilterOptions,
 ): FilterConfig => {
   const optionsKey = runtimeOptionsKey(spec, runtimeOptions);
-  const deferred = optionsKey
-    ? deferredFilterOptionSource(runtimeOptions?.[optionsKey])
-    : undefined;
+  const runtimeRoster = optionsKey ? runtimeOptions?.[optionsKey] : undefined;
+  const deferred = deferredFilterOptionSource(runtimeRoster);
   const reference = spec.referenceEntity;
   return {
     placeholder: spec.placeholder,
@@ -166,9 +165,9 @@ const specFilterConfig = (
     ...(reference ? { referenceEntity: reference } : {}),
     icon: filterIcon(spec),
     group: spec.group ?? filterGroup(spec),
-    ...(isFreeText(spec, runtimeOptions) ? { freeText: true } : {}),
+    ...(isFreeText(spec, optionsKey, runtimeRoster) ? { freeText: true } : {}),
     ...(spec.exclusiveGroup ? { exclusiveGroup: spec.exclusiveGroup } : {}),
-    options: resolveSpecOptions(spec, runtimeOptions),
+    options: resolveSpecOptions(spec, optionsKey, runtimeRoster),
     matchAll: spec.match === undefined ? undefined : true,
     exclude: spec.exclude === undefined ? undefined : true,
     subtree: subtreeControl(spec, specs),

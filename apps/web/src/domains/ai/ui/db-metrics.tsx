@@ -41,35 +41,8 @@ const rowKeyOf = (row: DbMetricRow) => `${row.route}::${row.workload}`;
  * duration p95. Quantiles are never summed or combined into a headline claim.
  */
 function StageBarCell({ row }: { row: DbMetricRow }) {
-  const denom = Math.max(
-    1,
-    row.durationMsP95,
-    row.acquireActiveWallMsP95,
-    row.clientQueueActiveWallMsP95,
-    row.queryActiveWallMsP95,
-  );
-  const pct = (ms: number) =>
-    `${Math.min(100, Math.max(ms > 0 ? 4 : 0, (ms / denom) * 100))}%`;
-  const bars = [
-    {
-      id: "acq",
-      short: "Acq",
-      ms: row.acquireActiveWallMsP95,
-      tone: "bg-warning-ink/70",
-    },
-    {
-      id: "queue",
-      short: "Queue",
-      ms: row.clientQueueActiveWallMsP95,
-      tone: "bg-warning-ink/45",
-    },
-    {
-      id: "sql",
-      short: "SQL",
-      ms: row.queryActiveWallMsP95,
-      tone: "bg-chart-1",
-    },
-  ] as const;
+  const bars = dbStages(row);
+  const width = stageWidth(row.durationMsP95, bars, 4);
   return (
     <div
       className="flex min-w-32 flex-col gap-0.5 py-0.5"
@@ -82,12 +55,12 @@ function StageBarCell({ row }: { row: DbMetricRow }) {
           </span>
           <span className="h-1.5 flex-1 overflow-hidden rounded-[1.5px] bg-progress-track">
             <span
-              className={`block h-full ${bar.tone}`}
-              style={{ width: pct(bar.ms) }}
+              className={`block h-full ${bar.compactTone}`}
+              style={{ width: width(bar.p95) }}
             />
           </span>
           <span className="w-10 text-right font-mono text-2xs text-muted-foreground tabular-nums">
-            {formatDuration(bar.ms)}
+            {formatDuration(bar.p95)}
           </span>
         </div>
       ))}
@@ -278,29 +251,51 @@ const dbSearch = {
   placeholder: "Filter route, workload or release…",
 };
 
-function StageBreakdownPanel({ row }: { row: DbMetricRow }) {
-  const stages = [
+function dbStages(row: DbMetricRow) {
+  return [
     {
       id: "acquire",
+      short: "Acq",
       label: "Pool acquire (checkout wait)",
       p50: row.acquireActiveWallMsP50,
       p95: row.acquireActiveWallMsP95,
       tone: "bg-warning-ink/70",
+      compactTone: "bg-warning-ink/70",
     },
     {
       id: "queue",
+      short: "Queue",
       label: "Client queue (connection wait)",
       p50: row.clientQueueActiveWallMsP50,
       p95: row.clientQueueActiveWallMsP95,
       tone: "bg-chart-3",
+      compactTone: "bg-warning-ink/45",
     },
     {
       id: "query",
+      short: "SQL",
       label: "Query active wall (SQL work)",
       p50: row.queryActiveWallMsP50,
       p95: row.queryActiveWallMsP95,
       tone: "bg-chart-1",
+      compactTone: "bg-chart-1",
     },
+  ];
+}
+
+function stageWidth(
+  duration: number,
+  stages: readonly { p95: number }[],
+  minimum: number,
+) {
+  const scale = Math.max(1, duration, ...stages.map((stage) => stage.p95));
+  return (ms: number) =>
+    `${Math.max(ms > 0 ? minimum : 0, (ms / scale) * 100)}%`;
+}
+
+function StageBreakdownPanel({ row }: { row: DbMetricRow }) {
+  const stages = [
+    ...dbStages(row),
     ...(row.queryMaxDurationMsP95 !== undefined
       ? [
           {
@@ -313,11 +308,7 @@ function StageBreakdownPanel({ row }: { row: DbMetricRow }) {
         ]
       : []),
   ];
-  const scale = Math.max(
-    1,
-    row.durationMsP95,
-    ...stages.map((stage) => stage.p95),
-  );
+  const width = stageWidth(row.durationMsP95, stages, 3);
   return (
     <Panel tone="muted" caption="Wait vs SQL work (independent quantiles)">
       <Stack gap="xs">
@@ -338,7 +329,7 @@ function StageBreakdownPanel({ row }: { row: DbMetricRow }) {
               <div
                 className={`h-full ${stage.tone}`}
                 style={{
-                  width: `${Math.min(100, Math.max(stage.p95 > 0 ? 3 : 0, (stage.p95 / scale) * 100))}%`,
+                  width: width(stage.p95),
                 }}
               />
             </div>
@@ -366,6 +357,7 @@ function ReleaseBreakdownPanel({
   onClose: () => void;
 }) {
   const releases = row.releases ?? [];
+  const releaseCount = row.releaseCount ?? releases.length;
   const maxReleaseCalls = Math.max(
     0,
     ...releases.map((item) => item.invocations),
@@ -435,12 +427,8 @@ function ReleaseBreakdownPanel({
           ) : (
             <>
               <p className="text-xs text-muted-foreground">
-                Per-release breakdown across{" "}
-                {formatCount((row.releaseCount ?? releases.length) || 1)}{" "}
-                {(row.releaseCount ?? releases.length) === 1
-                  ? "release"
-                  : "releases"}
-                .
+                Per-release breakdown across {formatCount(releaseCount)}{" "}
+                {releaseCount === 1 ? "release" : "releases"}.
               </p>
               {unevenVolume ? (
                 <p className="text-xs text-warning-ink">
@@ -498,14 +486,9 @@ function DbMetricsTable({
   observedAt?: string;
   releasesAvailable?: boolean;
   selectedOp?: string;
-  onSelectOp?: (op: string | null) => void;
+  onSelectOp: (op: string | null) => void;
 }) {
-  const [localSelectedKey, setLocalSelectedKey] = useState<string | null>(null);
-  const selectedKey = onSelectOp ? (selectedOp ?? null) : localSelectedKey;
-  const setSelectedKey = (next: string | null) => {
-    if (onSelectOp) onSelectOp(next);
-    else setLocalSelectedKey(next);
-  };
+  const selectedKey = selectedOp ?? null;
   const selectedRow = useMemo(
     () => rows.find((row) => rowKeyOf(row) === selectedKey) ?? null,
     [rows, selectedKey],
@@ -532,20 +515,18 @@ function DbMetricsTable({
         ariaLabel="Database route metrics"
         withoutImages="Rows summarize database query latency, wait stages, and HTTP errors by route and workload."
         currentRowId={selectedRow ? rowKeyOf(selectedRow) : undefined}
-        onRowClick={(row) =>
-          setSelectedKey(selectedKey === row.id ? null : row.id)
-        }
+        onRowClick={(row) => onSelectOp(selectedKey === row.id ? null : row.id)}
         inspector={{
           content: selectedRow ? (
             <ReleaseBreakdownPanel
               row={selectedRow}
               observedAt={observedAt}
               releasesAvailable={releasesAvailable}
-              onClose={() => setSelectedKey(null)}
+              onClose={() => onSelectOp(null)}
             />
           ) : null,
           title: "Database operation breakdown",
-          onClose: () => setSelectedKey(null),
+          onClose: () => onSelectOp(null),
         }}
       />
     </Stack>
@@ -566,34 +547,28 @@ export function DbMetrics({
   onSelectOp,
 }: {
   selectedOp?: string;
-  onSelectOp?: (op: string | null) => void;
-} = {}) {
+  onSelectOp: (op: string | null) => void;
+}) {
   const metrics = useQuery(ai.dbMetrics.queryOptions(undefined));
   const [lastGood, setLastGood] = useState<LastGoodMetrics | null>(null);
 
-  useEffect(() => {
-    if (metrics.data?.rows) {
-      setLastGood({
-        rows: metrics.data.rows,
-        buckets: metrics.data.buckets,
-        releasesAvailable: metrics.data.releasesAvailable ?? true,
-        observedAt: metrics.data.observedAt,
-        windowStart: metrics.data.windowStart,
-        windowEnd: metrics.data.windowEnd,
-      });
-    }
+  const snapshot = useMemo<LastGoodMetrics | null>(() => {
+    const data = metrics.data;
+    return data?.rows
+      ? {
+          rows: data.rows,
+          buckets: data.buckets,
+          releasesAvailable: data.releasesAvailable ?? true,
+          observedAt: data.observedAt,
+          windowStart: data.windowStart,
+          windowEnd: data.windowEnd,
+        }
+      : null;
   }, [metrics.data]);
-
-  const currentSnapshot: LastGoodMetrics | null = metrics.data?.rows
-    ? {
-        rows: metrics.data.rows,
-        buckets: metrics.data.buckets,
-        releasesAvailable: metrics.data.releasesAvailable ?? true,
-        observedAt: metrics.data.observedAt,
-        windowStart: metrics.data.windowStart,
-        windowEnd: metrics.data.windowEnd,
-      }
-    : lastGood;
+  useEffect(() => {
+    if (snapshot) setLastGood(snapshot);
+  }, [snapshot]);
+  const currentSnapshot = snapshot ?? lastGood;
 
   const refreshDegraded =
     currentSnapshot !== null &&
@@ -606,12 +581,11 @@ export function DbMetrics({
       windowEnd={hourlySnapshot.windowEnd}
     />
   ) : null;
+  const { windowStart, windowEnd } = hourlySnapshot ?? {};
   const windowLabel =
-    currentSnapshot?.windowStart && currentSnapshot?.windowEnd
-      ? `Window ${formatInstant(currentSnapshot.windowStart, "dateShortTime")} → ${formatInstant(currentSnapshot.windowEnd, "dateShortTime")} PT`
-      : metrics.data?.windowStart && metrics.data?.windowEnd
-        ? `Window ${formatInstant(metrics.data.windowStart, "dateShortTime")} → ${formatInstant(metrics.data.windowEnd, "dateShortTime")} PT`
-        : "Last 24 hours";
+    windowStart && windowEnd
+      ? `Window ${formatInstant(windowStart, "dateShortTime")} → ${formatInstant(windowEnd, "dateShortTime")} PT`
+      : "Last 24 hours";
 
   return (
     <Stack gap="lg">

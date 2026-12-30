@@ -80,7 +80,7 @@ function syntheticCatalog(decisionInputRate = 0.042): CatalogProviders {
   const model = (
     id: string,
     cost: CatalogCost,
-    limit: CatalogLimit = { context: 10_000, input: 9_000, output: 0 },
+    limit: CatalogLimit,
   ): CatalogModel => ({
     id,
     name: id,
@@ -146,7 +146,6 @@ describe("server AI model pricing out-of-band snapshots", () => {
       aiModelPricingEdgeCacheUrl(AI_MODEL_PRICING_SET_HASH),
       Response.json(seeded),
     );
-    edge.put.mockClear();
 
     const isolate = createServerAiModelPricing({
       fetch: fetchMock,

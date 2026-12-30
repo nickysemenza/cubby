@@ -29,9 +29,6 @@ const rawIngredientWithFoodLean = rawIngredientOutput.extend({
   product: z.array(rawProductWithMappingsAndFood),
 });
 export type RawIngredientDetail = z.output<typeof rawIngredientDetail>;
-export type RawIngredientWithRecipesAndProduct = z.output<
-  typeof rawIngredientWithRecipesAndProduct
->;
 export type RawIngredientWithFoodLean = z.output<
   typeof rawIngredientWithFoodLean
 >;

@@ -33,6 +33,7 @@ import { identityWidthClassName } from "~/entity/entity-list/identity-list-confi
 import { entitySupportsDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { readRecordField } from "~/entity/entity-references";
 import { manifestFilterConfig } from "~/entity/filter-manifest";
+import { multiSelectFilterFn } from "~/entity/filters";
 import { useEntityMetadata, listFieldPresentation } from "~/entity/metadata";
 import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { readPathValue } from "~/entity/read-path";
@@ -42,7 +43,6 @@ import {
   isImageColumnId,
   createNameColumn,
   createTimestampColumn,
-  multiSelectFilterFn,
   type RowLinkResolver,
 } from "~/entity/table/column-helpers";
 import {
@@ -75,10 +75,6 @@ interface FilterDef {
 
 /** Simple filter definition - string expands to text filter with placeholder */
 export type FilterInput = string | FilterDef;
-
-function isFilterId(value: FilterInput): value is string {
-  return typeof value === "string";
-}
 
 /** Base interface for entities in list views */
 interface BaseListRow {
@@ -116,6 +112,9 @@ function compactActorLabel(actor: KernelActor): string {
   }
 }
 
+const isQueueActor = (actor: MachinerySummary["nextActor"]) =>
+  actor === "cubby" || actor === "agent" || actor === "time";
+
 function MachineryStageCell({ work }: { work: MachinerySummary }) {
   const { mark, fill } = STAGE_PRESENTATION[work.stage];
   const stageLabel = kernelStageLabel(work.stage);
@@ -130,10 +129,7 @@ function MachineryStageCell({ work }: { work: MachinerySummary }) {
     ? `${stageLabel} · ${actorLabel}`
     : stageLabel;
   const etaText =
-    work.eta &&
-    (work.nextActor === "cubby" ||
-      work.nextActor === "agent" ||
-      work.nextActor === "time")
+    work.eta && isQueueActor(work.nextActor)
       ? machineryEtaLabel(formatInstant(work.eta, "monthDayTime"))
       : null;
 
@@ -177,7 +173,6 @@ function MachineryStageCell({ work }: { work: MachinerySummary }) {
 }
 
 const titleValueSchema = z.string().nullish().catch(null);
-const kindValueSchema = z.string().nullish().catch(null);
 
 const labelSchema = z.string().min(1);
 const labelText = <TRow extends object>(
@@ -277,13 +272,6 @@ function columnIdentifier<TData extends BaseListRow, TValue extends CellData>(
 
 /**
  * Hook for building standard columns array for entity list tables.
- *
- * Handles:
- * - Select column (if row selection enabled)
- * - Standard identity columns (image/name) plus shared Created/Updated dates
- * - Custom columns with auto-sorting based on sortable fields
- * - Unit mappings column
- * - Actions column (always last)
  */
 export function useStandardColumns<TData extends BaseListRow>({
   entity,
@@ -327,7 +315,6 @@ export function useStandardColumns<TData extends BaseListRow>({
     [hiddenFilterColumnsKey],
   );
 
-  // Memoize entity config to prevent re-renders when entity doesn't change
   const { standardColumns, shouldUseMappings, titleField } = useMemo(() => {
     const listConfig = browserEntityDefinition(entity).list;
     const resolvedTitleField = metadata.summary.titleField;
@@ -371,7 +358,7 @@ export function useStandardColumns<TData extends BaseListRow>({
     return {
       kindTag: kind
         ? (row: TData) => {
-            const value = readRecordField(row, kind.field, kindValueSchema);
+            const value = readRecordField(row, kind.field, titleValueSchema);
             const option = kindOptions.find(
               (candidate) => candidate.value === value,
             );
@@ -532,10 +519,12 @@ export function useStandardColumns<TData extends BaseListRow>({
           if (fromManifest) return fromManifest;
 
           const filterDef = stableFilters.find((filter) =>
-            isFilterId(filter) ? filter === columnId : filter.id === columnId,
+            typeof filter === "string"
+              ? filter === columnId
+              : filter.id === columnId,
           );
           if (!filterDef) return undefined;
-          if (isFilterId(filterDef)) {
+          if (typeof filterDef === "string") {
             return { placeholder: `Filter by ${filterDef}...` };
           }
           return {
@@ -575,7 +564,6 @@ export function useStandardColumns<TData extends BaseListRow>({
           return nextColumn;
         };
 
-        // Prepend select column if row selection is enabled
         if (enableRowSelection) {
           add(buildSelectColumn<TData>());
         }
@@ -640,10 +628,7 @@ export function useStandardColumns<TData extends BaseListRow>({
           "cost",
           "eta",
         ] as const) {
-          const id =
-            key === "actor"
-              ? "machineryActor"
-              : `machinery${key[0]?.toUpperCase()}${key.slice(1)}`;
+          const id = `machinery${key[0]?.toUpperCase()}${key.slice(1)}`;
           add(
             withManifestFilter(
               columnHelper.accessor(
@@ -669,11 +654,7 @@ export function useStandardColumns<TData extends BaseListRow>({
                     const work = rowMachinery(row.original);
                     if (!work) return null;
                     if (key === "eta") {
-                      const hasQueue =
-                        work.nextActor === "cubby" ||
-                        work.nextActor === "agent" ||
-                        work.nextActor === "time";
-                      if (!hasQueue)
+                      if (!isQueueActor(work.nextActor))
                         return (
                           <span className="text-muted-foreground/50">—</span>
                         );

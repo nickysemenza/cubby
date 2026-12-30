@@ -101,7 +101,7 @@ function conservedExtractionOutcome(
   order: RetailerCaptureOrderInput,
   vendorName: string,
 ): ImportExtractionOutcome {
-  const currency = order.currency.trim().toUpperCase();
+  const currency = order.currency;
   const hasUnpricedLine = order.lines.some((line) => line.amount === null);
   const pricedLinesMinor = hasUnpricedLine
     ? null
@@ -469,15 +469,7 @@ export async function ingestRetailerCapture(
   return withTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
     const existingRows = await q
-      .select({
-        id: sourceOrderObservation.id,
-        orderKey: sourceOrderObservation.orderKey,
-        vendorId: sourceOrderObservation.vendorId,
-        sourceKind: sourceOrderObservation.sourceKind,
-        sourceExternalKey: sourceOrderObservation.sourceExternalKey,
-        checksum: sourceOrderObservation.checksum,
-        purchaseId: sourceOrderObservation.purchaseId,
-      })
+      .select({ id: sourceOrderObservation.id })
       .from(sourceOrderObservation)
       .where(
         and(
@@ -535,40 +527,28 @@ export async function ingestRetailerCapture(
       })),
     );
 
-    const targetOwnersByPurchase = new Map<string, string[]>();
-
     const decisionSubjects = new Set<string>();
-    for (let index = 0; index < prepared.length; index++) {
-      const item = prepared[index]!;
-      const observation = observations[index]!;
+    for (const observation of observations) {
       const event = orderEventKey(observation);
       decisionSubjects.add(event);
       decisionSubjects.add(`purchaseEvent:${event}`);
       decisionSubjects.add(heldDecisionSubject(observation.id));
-      for (const owner of item.targetPurchaseId
-        ? (targetOwnersByPurchase.get(item.targetPurchaseId) ?? [])
-        : [])
-        decisionSubjects.add(`purchaseEvent:${owner}`);
     }
-    const existingDecisions = decisionSubjects.size
-      ? await q
-          .select({
-            id: decision.id,
-            subject: decision.subject,
-            field: decision.field,
-            kind: decision.kind,
-            value: decision.value,
-            at: decision.at,
-          })
-          .from(decision)
-          .where(
-            and(
-              eq(decision.channel, "assignment"),
-              inArray(decision.subject, [...decisionSubjects]),
-            ),
-          )
-          .orderBy(desc(decision.at), desc(decision.id))
-      : [];
+    const existingDecisions = await q
+      .select({
+        subject: decision.subject,
+        field: decision.field,
+        kind: decision.kind,
+        value: decision.value,
+      })
+      .from(decision)
+      .where(
+        and(
+          eq(decision.channel, "assignment"),
+          inArray(decision.subject, [...decisionSubjects]),
+        ),
+      )
+      .orderBy(desc(decision.at), desc(decision.id));
     const latestBySubjectField = new Map<
       string,
       (typeof existingDecisions)[number]
@@ -577,22 +557,6 @@ export async function ingestRetailerCapture(
       const slot = `${row.subject}\0${row.field}`;
       if (!latestBySubjectField.has(slot)) latestBySubjectField.set(slot, row);
     }
-    const latestDecision = (subjects: readonly string[], field: string) => {
-      let best: (typeof existingDecisions)[number] | undefined;
-      for (const subject of subjects) {
-        const candidate = latestBySubjectField.get(`${subject}\0${field}`);
-        if (
-          candidate &&
-          (!best ||
-            candidate.at.getTime() > best.at.getTime() ||
-            (candidate.at.getTime() === best.at.getTime() &&
-              candidate.id > best.id))
-        )
-          best = candidate;
-      }
-      return best;
-    };
-
     const decisions: CaptureDecisionInput[] = [];
     const assignmentsInBatch = new Map<string, string>();
     const items: RetailerCaptureIntakeItem[] = [];
@@ -610,16 +574,7 @@ export async function ingestRetailerCapture(
       }
 
       const event = orderEventKey(observation);
-      const targetOwnerScopes = item.targetPurchaseId
-        ? (targetOwnersByPurchase.get(item.targetPurchaseId) ?? [])
-        : [];
-      const scopeKeys = [
-        ...new Set([
-          event,
-          ...orderPaymentKeys(observation),
-          ...targetOwnerScopes,
-        ]),
-      ];
+      const scopeKeys = [...new Set([event, ...orderPaymentKeys(observation)])];
       const scopes = scopeKeys.map((key) => ({
         kind: "purchaseEvent",
         key,
@@ -634,28 +589,22 @@ export async function ingestRetailerCapture(
       const itemDecisions: CaptureDecisionInput[] = [];
       const maybeAssign = (
         orderSubject: string,
-        orderCheckSubjects: readonly string[],
         field: string,
         value: CaptureDecisionInput["value"],
       ) => {
         const subject = parkedSubject ?? orderSubject;
         if (parkedSubject && deps?.parkNothing) return;
-        const checkSubjects = parkedSubject
-          ? [parkedSubject]
-          : orderCheckSubjects;
         const serialized = canonicalJson(jsonSnapshot.parse(value));
         const slot = `${subject}\0${field}`;
-        const pending = checkSubjects
-          .map((key) => assignmentsInBatch.get(`${key}\0${field}`))
-          .filter((assignment) => assignment !== undefined);
-        if (pending.some((assignment) => assignment !== serialized))
+        const pending = assignmentsInBatch.get(slot);
+        if (pending !== undefined && pending !== serialized)
           throw createAppError(
             "CONSTRAINT_VIOLATION",
             `Capture batch has conflicting ${field} assignments for the same order. Review the assignments and resubmit.`,
           );
         assignmentsInBatch.set(slot, serialized);
-        if (pending.length) return;
-        const current = latestDecision(checkSubjects, field);
+        if (pending !== undefined) return;
+        const current = latestBySubjectField.get(slot);
         if (
           current?.kind === "set" &&
           canonicalJson(jsonSnapshot.parse(current.value)) === serialized
@@ -672,13 +621,9 @@ export async function ingestRetailerCapture(
       };
 
       if (item.targetPurchaseId) {
-        maybeAssign(event, [event], "purchaseId", item.targetPurchaseId);
+        maybeAssign(event, "purchaseId", item.targetPurchaseId);
       }
       const subject = `purchaseEvent:${event}`;
-      const scopeCheckSubjects = [
-        subject,
-        ...targetOwnerScopes.map((key) => `purchaseEvent:${key}`),
-      ];
       for (const [field, value] of Object.entries({
         vendorAccountId: item.vendorAccountId ?? undefined,
         defaultTrade: item.raw.defaultTrade,
@@ -686,7 +631,7 @@ export async function ingestRetailerCapture(
         defaultOutingId: item.defaultOutingId,
       })) {
         if (value !== undefined) {
-          maybeAssign(subject, scopeCheckSubjects, field, value);
+          maybeAssign(subject, field, value);
         }
       }
       for (const resolution of item.productResolutions ?? []) {
@@ -696,7 +641,6 @@ export async function ingestRetailerCapture(
         );
         maybeAssign(
           subject,
-          scopeCheckSubjects,
           `line:${binding?.stableLineId ?? resolution.lineIndex}`,
           { kind: "existing", productId: resolution.productId },
         );

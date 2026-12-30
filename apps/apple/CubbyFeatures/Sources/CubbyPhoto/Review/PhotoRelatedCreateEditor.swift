@@ -29,8 +29,6 @@ struct PhotoRelatedCreateEditor: View {
     /// The chosen option, its source (`nil` for `createSelf`, or an unresolved `createTarget`),
     /// and the create body.
     let onDraft: (PhotoDestinationOption, EntityRow?, [String: JSONValue]) -> Void
-    /// Pushed inside the Assign sheet's navigation stack rather than presented as its own sheet.
-    var embedded = false
     /// Extra starting values (the Assign sheet's quick-create name), applied over the bindings.
     var prefill: [String: JSONValue] = [:]
 
@@ -45,8 +43,7 @@ struct PhotoRelatedCreateEditor: View {
 
     private var descriptor: EntityDescriptor {
         switch mode {
-        case .createRelated(let option, _): option.descriptor
-        case .createSelf(let option): option.descriptor
+        case .createRelated(let option, _), .createSelf(let option): option.descriptor
         case .createTarget(let descriptor, _, _): descriptor
         }
     }
@@ -63,8 +60,7 @@ struct PhotoRelatedCreateEditor: View {
     /// candidate's own reference field open for the user (see `renders`).
     private var effectiveBindings: [PhotoCreateBinding] {
         switch mode {
-        case .createRelated(let option, _): option.route.bindings
-        case .createSelf(let option): option.route.bindings
+        case .createRelated(let option, _), .createSelf(let option): option.route.bindings
         case .createTarget(_, let candidates, let fallback):
             candidates.flatMap(\.route.bindings) + (fallback?.route.bindings ?? [])
         }
@@ -128,30 +124,24 @@ struct PhotoRelatedCreateEditor: View {
     }
 
     var body: some View {
-        Group {
-            if embedded {
-                content
-            } else {
-                NavigationStack { content }.nativeSheet(.editor)
+        content
+            .draftDismissal(
+                $draftDismissal, isDirty: model?.isDirty ?? false, isSaving: false,
+                confirmInteractiveDismissal: true
+            ) { dismiss() }
+            .task {
+                guard model == nil else { return }
+                let created = GenericEntityEditModel(
+                    descriptor: descriptor,
+                    mode: .create(prefill: createPrefill()),
+                    client: appModel.client,
+                    suppressDefaultKeys: captureDateBoundKeys)
+                model = created
             }
-        }
-        .draftDismissal(
-            $draftDismissal, isDirty: model?.isDirty ?? false, isSaving: false,
-            confirmInteractiveDismissal: true
-        ) { dismiss() }
-        .task {
-            guard model == nil else { return }
-            let created = GenericEntityEditModel(
-                descriptor: descriptor,
-                mode: .create(prefill: createPrefill()),
-                client: appModel.client,
-                suppressDefaultKeys: captureDateBoundKeys)
-            model = created
-        }
-        .task(id: heroItems.first?.id) {
-            guard let item = heroItems.first else { return }
-            await provenance.resolve(id: item.id, location: item.location)
-        }
+            .task(id: heroItems.first?.id) {
+                guard let item = heroItems.first else { return }
+                await provenance.resolve(id: item.id, location: item.location)
+            }
     }
 
     private var content: some View {
@@ -159,7 +149,7 @@ struct PhotoRelatedCreateEditor: View {
             if let model {
                 VStack(spacing: 0) {
                     if !heroItems.isEmpty {
-                        PhotoImportHero(items: heroItems, heightCap: (120, 0.14))
+                        PhotoImportHero(items: heroItems)
                     }
                     if developerOverlays { PhotoAnalysisDisclosure(manifest: importManifest) }
                     Form {

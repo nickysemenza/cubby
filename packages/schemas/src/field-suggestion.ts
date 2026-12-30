@@ -4,6 +4,7 @@ import {
   fieldEnvelope,
   fieldAssignment,
   fieldDecision,
+  fieldDecisionOf,
   fieldProvenance,
 } from "./field-envelope";
 
@@ -64,21 +65,27 @@ export type FieldSuggestionResolutionEvidence = z.output<
   typeof fieldSuggestionResolutionEvidence
 >;
 
+const rawResolutionContext = z.record(
+  z.string(),
+  fieldEnvelope(z.unknown(), z.unknown()),
+);
+const wireResolutionContext = z.record(
+  z.string(),
+  fieldSuggestionResolutionEvidence,
+);
+
 export function fieldSuggestionResolutionContext(
   raw: unknown,
   keys: readonly string[],
 ): string | null {
-  const parsed = z
-    .record(z.string(), fieldEnvelope(z.unknown(), z.unknown()))
-    .safeParse(raw);
+  const parsed = rawResolutionContext.safeParse(raw);
   if (!parsed.success) return null;
   const selected = new Set(keys);
   const evidence = Object.fromEntries(
     Object.entries(parsed.data)
       .filter(([key]) => selected.has(key))
       .map(([key, envelope]) => {
-        const decision =
-          envelope.result.kind === "missing" ? null : envelope.result.decision;
+        const decision = fieldDecisionOf(envelope);
         return [
           key,
           {
@@ -95,9 +102,7 @@ export function fieldSuggestionResolutionContext(
   );
   // The JSON boundary normalizes Date-valued field inputs to their wire strings.
   const encoded = JSON.stringify(evidence);
-  const normalized = z
-    .record(z.string(), fieldSuggestionResolutionEvidence)
-    .parse(JSON.parse(encoded));
+  const normalized = wireResolutionContext.parse(JSON.parse(encoded));
   return JSON.stringify(normalized);
 }
 

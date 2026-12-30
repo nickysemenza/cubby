@@ -221,7 +221,10 @@ it("migrates populated synthetic predecessor data into PR 3 projections and trig
       const trackingKeys = await client.query<{ trackingKey: string }>(
         `SELECT "trackingKey" FROM "ShipmentTrackingKey" WHERE "shipmentId" = '${shipmentId}' ORDER BY "trackingKey"`,
       );
-      expect(trackingKeys.rows).toHaveLength(2);
+      expect(trackingKeys.rows.map((r) => r.trackingKey)).toEqual([
+        "1Z999AA10123456784",
+        "9400111899223344556677",
+      ]);
 
       const sellerRes = await client.query<{
         resolvedSellerVendorId: string | null;

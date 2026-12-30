@@ -5,7 +5,7 @@ import {
   projectSelection,
   readSelection,
   rowSelection,
-  selectionListFields,
+  selectionReadFields,
   selectRow,
 } from "./entity-field-selection";
 
@@ -40,6 +40,21 @@ describe("paged row selection", () => {
     expect(() => rowSelection("test.list", row, { fields: ["lable"] })).toThrow(
       'Unknown test.list field "lable"; expected one of label',
     );
+  });
+
+  it("preserves null elements in explicitly selected arrays", () => {
+    const schema = z.object({
+      lines: z.array(z.object({ amount: z.number().optional() }).nullable()),
+    });
+    const selected = rowSelection("test.list", schema, {
+      fields: ["lines.amount"],
+    });
+    if (!selected) throw new Error("Expected a field selection");
+    expect(
+      selectRow({ lines: [null, { amount: 12 }, {}] }, schema, selected),
+    ).toEqual({
+      lines: [null, { amount: 12 }, {}],
+    });
   });
 
   it("preserves shortcode arrays and native dates in compact rows", () => {
@@ -84,7 +99,9 @@ describe("canonical governed-field selection", () => {
       fields: ["fields.type"],
     });
     if (!selection) throw new Error("Expected explicit selection");
-    expect(selectionListFields("location", selection)).toEqual(["type"]);
+    expect(selectionReadFields("location", "list", selection)).toEqual([
+      "type",
+    ]);
     const result = {
       action: "list",
       entity: "location",
@@ -155,7 +172,7 @@ describe("canonical governed-field selection", () => {
         throw new Error("Expected compact selection");
       for (const key of expectedKeys)
         expect(selection.keys).toContain(`fields.${key}`);
-      expect(selectionListFields(entity, selection)).toEqual(
+      expect(selectionReadFields(entity, "list", selection)).toEqual(
         expect.arrayContaining([...expectedKeys]),
       );
       expect(

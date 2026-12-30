@@ -2,9 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildTrendlineSeries,
-  computeLinearTrend,
   computeLinearTrendDetailed,
-  computeRollingAverage,
   computeRollingAverageDetailed,
   rollingWindowForGranularity,
 } from "./plot-trendline";
@@ -12,7 +10,9 @@ import {
 describe("plot-trendline", () => {
   it("computes gap-aware trailing rolling average without fabricating flat lines across outages", () => {
     const values = [2000, 2200, 6000, null, null, null, null, 1800, 2000];
-    const rolled = computeRollingAverage(values, 3, 2);
+    const rolled = computeRollingAverageDetailed(values, 3, 2, {
+      requireCurrent: false,
+    }).values;
     expect(rolled[0]).toBeNull(); // only 1 sample so far
     expect(rolled[1]).toBe(2100);
     expect(rolled[2]).toBe(3400);
@@ -26,7 +26,9 @@ describe("plot-trendline", () => {
 
   it("fits OLS linear trend only between first and last observed buckets", () => {
     const values = [null, 10, null, 20, 25, null, 35, null];
-    const line = computeLinearTrend(values);
+    const detail = computeLinearTrendDetailed(values);
+    expect(detail).not.toBeNull();
+    const line = detail!.values;
     expect(line[0]).toBeNull();
     expect(line[7]).toBeNull();
     expect(line[1]).toBe(10);
@@ -36,7 +38,7 @@ describe("plot-trendline", () => {
   });
 
   it("returns null linear trend when fewer than 3 finite points exist", () => {
-    expect(computeLinearTrend([100, null, 200])).toEqual([null, null, null]);
+    expect(computeLinearTrendDetailed([100, null, 200])).toBeNull();
     expect(buildTrendlineSeries([100, null, 200], "linear", "day")).toBeNull();
   });
 

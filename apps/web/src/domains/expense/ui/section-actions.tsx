@@ -64,7 +64,6 @@ export const ReceiveExpenseAction: SectionActionComponent<"expense"> = ({
     <>
       <VerbButton
         verb="receive"
-        // `VerbButton` disables on any non-null reason, so pass one only when the server gives it.
         disabledReason={action.disabledReason ?? undefined}
         onClick={() => setOpen(true)}
       />

@@ -1,3 +1,4 @@
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -11,7 +12,11 @@ import {
   imageProcessingEvent,
   imageProcessingJob,
 } from "~/server/db/image-processing-schema";
+
+import { imageJobReference } from "./image-job-state";
+
 const data = imageProcessingEvent.details;
+const diagnosticRecord = z.record(z.string(), z.unknown());
 /** Serialize merges on the owning job so a late diagnostic patch keeps the latest receipt state. */
 export async function appendExecutionReceipt(
   db: Database | DrizzleTransaction,
@@ -25,9 +30,7 @@ export async function appendExecutionReceipt(
     const jobs = await tx
       .select({ id: imageProcessingJob.id })
       .from(imageProcessingJob)
-      .where(
-        sql`(${imageProcessingJob.id}=${input.jobId}::uuid OR ${imageProcessingJob.askId}=${input.jobId}::uuid)`,
-      )
+      .where(imageJobReference(parseEntityId("imageJob", input.jobId)))
       .for("update");
     const jobId = jobs[0]?.id;
     if (!jobId) throw new Error("Missing image request receipt");
@@ -64,12 +67,10 @@ export async function appendExecutionReceipt(
           startedAt: new Date().toISOString(),
           completedAt: null,
         };
-    const previousDiagnostics = z
-      .record(z.string(), z.unknown())
-      .safeParse(base.diagnostics);
-    const patchDiagnostics = z
-      .record(z.string(), z.unknown())
-      .safeParse(input.patch.diagnostics);
+    const previousDiagnostics = diagnosticRecord.safeParse(base.diagnostics);
+    const patchDiagnostics = diagnosticRecord.safeParse(
+      input.patch.diagnostics,
+    );
     const next = receipt.parse({
       ...base,
       ...input.patch,

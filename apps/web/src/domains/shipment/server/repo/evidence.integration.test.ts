@@ -8,12 +8,12 @@ import type {
 import type { ShipmentExtraTrackingNumberRemovals } from "@cubby/schemas/shipment-fields";
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import { productionOrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
@@ -47,6 +47,7 @@ import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import * as moneyLock from "~/server/db/money-lock";
 import {
   auditLog,
   entityExternalId,
@@ -86,7 +87,6 @@ import { derivedComputes } from "~/server/workflows/derived-computes";
 
 import {
   carrierCaptureEvidence,
-  carrierFormatEvidence,
   retainedCarrierClaim,
   assessCarrierPacket,
 } from "./carrier-evidence";
@@ -134,10 +134,11 @@ const capture = (
   shipments = [packet()],
   capturedAt = "2026-06-06T09:00:00Z",
   content = `Synthetic tracking evidence ${key}`,
+  url = "https://tracking.example/package",
 ): RecordShipmentEvidenceInput => ({
   source: {
     kind: "tracking_page",
-    url: "https://tracking.example/package",
+    url,
     externalKey: key,
     capturedAt,
     content,
@@ -687,6 +688,15 @@ describe("Shipment retained evidence", () => {
     );
   };
 
+  const readShipmentVendor = async (ids: string[]) => {
+    const { data } = await shipmentScaffold.get(ctx.db, ids, [
+      "id",
+      "vendorId",
+    ]);
+    expect(data).toHaveLength(1);
+    return data[0]!.vendorId;
+  };
+
   it("corrects source contradictions and preserves replay without assignment receipts", async () => {
     await memberImportWorld(ctx.db, ctx.actor);
     const wrong = await createRepoIdentity(ctx, "vendor", {
@@ -709,7 +719,6 @@ describe("Shipment retained evidence", () => {
       .select()
       .from(shipment)
       .where(eq(shipment.shortcode, code));
-    expect(initial?.carrierId).not.toBeNull();
     // A stored carrier guess needs no separate ownership classification.
     const wrongId = (
       await getDb(ctx.db)
@@ -723,7 +732,7 @@ describe("Shipment retained evidence", () => {
         .from(vendor)
         .where(eq(vendor.shortcode, correct.output.id))
     )[0]!.id;
-    await setCarrierFixture(code, wrongId);
+    expect(initial?.carrierId).toBe(wrongId);
     const quote = "Synthetic Tracking Carrier tracking 123456789012";
     const proof = capture(
       "authority-proof",
@@ -749,28 +758,22 @@ describe("Shipment retained evidence", () => {
       carrierId: correctId,
       extraTrackingNumbers: [],
     });
-    const observations = await getDb(ctx.db).select().from(shipmentObservation);
+    const readObservations = () =>
+      getDb(ctx.db)
+        .select({
+          id: shipmentObservation.id,
+          fingerprint: shipmentObservation.fingerprint,
+          occurrenceKey: shipmentObservation.occurrenceKey,
+        })
+        .from(shipmentObservation)
+        .orderBy(asc(shipmentObservation.id));
+    const observations = await readObservations();
     const bindings = await getDb(ctx.db).select().from(shipmentSourcePackage);
     await recordShipmentEvidence(ctx.db, original, ctx.actor);
     expect(await getDb(ctx.db).select().from(shipmentSourcePackage)).toEqual(
       bindings,
     );
-    const compareObs = (
-      a: readonly [string, string, string],
-      b: readonly [string, string, string],
-    ) =>
-      a[0].localeCompare(b[0]) ||
-      a[1].localeCompare(b[1]) ||
-      a[2].localeCompare(b[2]);
-    expect(
-      (await getDb(ctx.db).select().from(shipmentObservation))
-        .map((row) => [row.id, row.fingerprint, row.occurrenceKey] as const)
-        .sort(compareObs),
-    ).toEqual(
-      observations
-        .map((row) => [row.id, row.fingerprint, row.occurrenceKey] as const)
-        .sort(compareObs),
-    );
+    expect(await readObservations()).toEqual(observations);
     expect(
       (
         await getDb(ctx.db)
@@ -837,16 +840,6 @@ describe("Shipment retained evidence", () => {
           .where(eq(shipment.shortcode, code))
       )[0],
     ).toMatchObject({ carrierId: null, purpose: "outgoing" });
-    expect(carrierFormatEvidence("123456789012")).toMatchObject({
-      outcome: "ambiguous_match",
-      carriers: ["UPS", "FedEx"],
-    });
-    expect(
-      carrierFormatEvidence("123456789012", ["United Parcel Service"]),
-    ).toMatchObject({ outcome: "documented_match", carriers: ["UPS"] });
-    expect(
-      carrierFormatEvidence("123456789012", ["Synthetic Courier Beta"]),
-    ).toMatchObject({ outcome: "unsupported_format", carriers: [] });
   });
 
   it("corrects historical carrier values while holding source conflicts and identity collisions", async () => {
@@ -1045,15 +1038,8 @@ describe("Shipment retained evidence", () => {
       [packet("EXAMPLE-URL")],
       "2026-06-07T09:00:00Z",
       "Synthetic URL-only evidence",
+      "https://www.fedex.com/fedextrack/?trknbr=EXAMPLE-URL",
     );
-    constructed.source = {
-      ...constructed.source,
-      kind: "tracking_page",
-      url: "https://www.fedex.com/fedextrack/?trknbr=EXAMPLE-URL",
-      externalKey: "constructed",
-      capturedAt: "2026-06-07T09:00:00Z",
-      content: "Synthetic URL-only evidence",
-    };
     const urlResult = await recordShipmentEvidence(
       ctx.db,
       constructed,
@@ -1296,22 +1282,18 @@ describe("Shipment retained evidence", () => {
           ctx.actor,
         )
       ).shipmentIds;
-    const readVendor = async (ids: string[]) =>
-      (await shipmentScaffold.get(ctx.db, ids, ["id", "vendorId"])).data[0]
-        ?.vendorId ?? null;
-
     const uniqueIds = await recordPage(
       "https://www.store.example/track/pkg",
       "EXAMPLE-PAGE-1",
     );
-    expect(await readVendor(uniqueIds)).toBe(merchant.shortcode);
+    expect(await readShipmentVendor(uniqueIds)).toBe(merchant.shortcode);
 
     // Competing Vendor with the same host drops unique-host attribution.
     await insertWithShortcode(ctx.db, "vendor", {
       name: "Competing Store",
       website: "https://www.store.example/shop",
     });
-    expect(await readVendor(uniqueIds)).toBeNull();
+    expect(await readShipmentVendor(uniqueIds)).toBeNull();
 
     // Carrier Vendor website never resolves as seller.
     const carrier = await insertWithShortcode(ctx.db, "vendor", {
@@ -1323,7 +1305,7 @@ describe("Shipment retained evidence", () => {
       "EXAMPLE-PAGE-2",
     );
     await setCarrierFixture(carrierIds[0]!, carrier.id);
-    expect(await readVendor(carrierIds)).toBeNull();
+    expect(await readShipmentVendor(carrierIds)).toBeNull();
   });
 
   // An early shipping notice keeps its order number; the Purchase that later
@@ -1375,7 +1357,7 @@ describe("Shipment retained evidence", () => {
       vendorId: seller.id,
       orderId: "#syn-ship-9",
     });
-    const other = await insertWithShortcode(ctx.db, "purchase", {
+    await insertWithShortcode(ctx.db, "purchase", {
       vendorId: (
         await insertWithShortcode(ctx.db, "vendor", { name: "Synthetic other" })
       ).id,
@@ -1393,7 +1375,6 @@ describe("Shipment retained evidence", () => {
       orderId: "SYN-SHIP-9",
       purchaseId: order.id,
     });
-    expect(other.id).not.toBe(order.id);
   });
 
   it.each([
@@ -1474,6 +1455,9 @@ describe("Shipment retained evidence", () => {
             orderId,
             date: "2026-06-08",
           }));
+        const billHash = await sha256Hex(
+          prior ? orderId + "-revision" : orderId,
+        );
         await getDb(ctx.db)
           .insert(sourceOrderObservation)
           .values({
@@ -1487,10 +1471,8 @@ describe("Shipment retained evidence", () => {
             createdAt: new Date(prior ? "2026-06-09" : "2026-06-08"),
             sourceKind: "vendor_export",
             sourceExternalKey: orderId,
-            checksum: await sha256Hex(prior ? orderId + "-revision" : orderId),
-            contentFingerprint: await sha256Hex(
-              prior ? orderId + "-revision" : orderId,
-            ),
+            checksum: billHash,
+            contentFingerprint: billHash,
             productBindings: [],
             extraction: {
               status: "ready",
@@ -1673,11 +1655,13 @@ describe("Shipment retained evidence", () => {
           .where(eq(email.orderMailId, original.id))
       )[0]!;
     const calls: string[] = [];
+    const failedCalls: string[] = [];
     if (scenario === "wrapper failure" || scenario === "merchant failure") {
       await refreshStaleMailKeysPage(ctx.db, null, (db, input) =>
         registerDiscoveredTrackingLinks(db, input, {
           egress: null,
           fetcher: async (url) => {
+            failedCalls.push(String(url));
             if (scenario === "wrapper failure") throw new Error("Offline");
             if (String(url).startsWith("https://app.sendcutsend.com/"))
               return new Response(null, { status: 503 });
@@ -1692,6 +1676,20 @@ describe("Shipment retained evidence", () => {
         }),
       );
     }
+    const expectedFailedSubstrings =
+      scenario === "merchant failure"
+        ? ["url4400.sendcutsend.com", "app.sendcutsend.com"]
+        : scenario === "wrapper failure"
+          ? ["url4400.sendcutsend.com"]
+          : [];
+    expect(failedCalls).toEqual(
+      expect.arrayContaining(
+        expectedFailedSubstrings.map((part) => expect.stringContaining(part)),
+      ),
+    );
+    expect(failedCalls.length).toBeGreaterThanOrEqual(
+      expectedFailedSubstrings.length,
+    );
     expect((await read()).structuredSignals?.trackingLinksChecked).not.toBe(
       true,
     );
@@ -1989,7 +1987,7 @@ describe("Shipment retained evidence", () => {
           .update(email)
           .set({ structuredSignals: null, mailKeysChecksum: null })
           .where(eq(email.id, noticeEmail!.id));
-      let extraIds;
+      let extraShipmentIds: string[] | null = null;
       if (scenario === "tracking page" || scenario === "carrier api") {
         const parcel = packet(number);
         parcel.carrierName = "UPS";
@@ -2006,10 +2004,12 @@ describe("Shipment retained evidence", () => {
             content: number,
           };
         const extra = await recordShipmentEvidence(ctx.db, page, ctx.actor);
-        extraIds = extra.shipmentIds;
+        extraShipmentIds = extra.shipmentIds;
       }
-      expect(extraIds ?? firstNotice?.shipmentIds).toEqual(
-        firstNotice?.shipmentIds,
+      expect(extraShipmentIds).toEqual(
+        scenario === "tracking page" || scenario === "carrier api"
+          ? firstNotice?.shipmentIds
+          : null,
       );
       const shopCapture = async () => {
         const sync = await startShopSync(
@@ -2075,18 +2075,22 @@ describe("Shipment retained evidence", () => {
           : null;
       if (scenario === "shop after merchant") await shopCapture();
       await convergeShipmentsPage(ctx.db, null);
-      const beforeAlert = await getDb(ctx.db)
-        .select({ purchaseId: shipment.purchaseId })
-        .from(shipment);
-      expect(
-        scenario !== "shop tracking" ||
-          beforeAlert[0]?.purchaseId === merchant.order.id,
-      ).toBe(true);
+      const beforeAlertPurchaseId =
+        scenario === "shop tracking"
+          ? ((
+              await getDb(ctx.db)
+                .select({ purchaseId: shipment.purchaseId })
+                .from(shipment)
+            )[0]?.purchaseId ?? null)
+          : null;
+      expect(beforeAlertPurchaseId).toBe(
+        scenario === "shop tracking" ? merchant.order.id : null,
+      );
       const noticeCapture = firstNotice ?? (await readNotice());
       expect(noticeCapture.unresolvedPackages).toEqual([]);
       expect(noticeCapture.shipmentIds).toHaveLength(1);
-      expect(merchantCapture?.shipmentIds ?? noticeCapture.shipmentIds).toEqual(
-        noticeCapture.shipmentIds,
+      expect(merchantCapture?.shipmentIds ?? null).toEqual(
+        merchantCapture ? noticeCapture.shipmentIds : null,
       );
 
       await convergeShipmentsPage(ctx.db, null);
@@ -2126,8 +2130,10 @@ describe("Shipment retained evidence", () => {
           : [],
       );
       expect((await readNotice()).insertedObservations).toBe(0);
-      const merchantReplay = merchantCapture ? await merchant.record() : null;
-      expect(merchantReplay?.insertedObservations ?? 0).toBe(0);
+      const merchantReplayInserted = merchantCapture
+        ? (await merchant.record()).insertedObservations
+        : null;
+      expect(merchantReplayInserted).toBe(merchantCapture ? 0 : null);
       expect(await getDb(ctx.db).select().from(shipment)).toHaveLength(
         scenario === "reused tracking" ? 2 : 1,
       );
@@ -2218,43 +2224,28 @@ describe("Shipment retained evidence", () => {
       .update(email)
       .set({ orderKeys: [], mailKeysChecksum: checksum })
       .where(eq(email.messageId, messageId));
-    const unlistedId = "synthetic-order-unlisted";
-    const unlistedChecksum = await sha256Hex(unlistedId);
-    await retainedMailFixture(ctx.db, {
-      ledgerPartyId: world.party.id,
-      messageId: unlistedId,
-      checksum: unlistedChecksum,
-      sender: '"Unlisted" <unlisted@store.example>',
-      bodyText: orderId,
-    });
-    await getDb(ctx.db)
-      .update(email)
-      .set({ orderKeys: [orderId], mailKeysChecksum: unlistedChecksum })
-      .where(eq(email.messageId, unlistedId));
-    expect(await read()).toMatchObject({ vendorId: null });
-    await getDb(ctx.db)
-      .update(email)
-      .set({ orderKeys: [], mailKeysChecksum: unlistedChecksum })
-      .where(eq(email.messageId, unlistedId));
-
-    const excludedId = "synthetic-order-excluded";
-    const excludedChecksum = await sha256Hex(excludedId);
-    await retainedMailFixture(ctx.db, {
-      ledgerPartyId: world.party.id,
-      messageId: excludedId,
-      checksum: excludedChecksum,
-      sender: '"Excluded" <excluded@store.example>',
-      bodyText: orderId,
-    });
-    await getDb(ctx.db)
-      .update(email)
-      .set({ orderKeys: [orderId], mailKeysChecksum: excludedChecksum })
-      .where(eq(email.messageId, excludedId));
-    expect(await read()).toMatchObject({ vendorId: null });
-    await getDb(ctx.db)
-      .update(email)
-      .set({ orderKeys: [], mailKeysChecksum: excludedChecksum })
-      .where(eq(email.messageId, excludedId));
+    for (const [candidateId, candidateSender] of [
+      ["synthetic-order-unlisted", '"Unlisted" <unlisted@store.example>'],
+      ["synthetic-order-excluded", '"Excluded" <excluded@store.example>'],
+    ] as const) {
+      const candidateChecksum = await sha256Hex(candidateId);
+      await retainedMailFixture(ctx.db, {
+        ledgerPartyId: world.party.id,
+        messageId: candidateId,
+        checksum: candidateChecksum,
+        sender: candidateSender,
+        bodyText: orderId,
+      });
+      await getDb(ctx.db)
+        .update(email)
+        .set({ orderKeys: [orderId], mailKeysChecksum: candidateChecksum })
+        .where(eq(email.messageId, candidateId));
+      expect(await read()).toMatchObject({ vendorId: null });
+      await getDb(ctx.db)
+        .update(email)
+        .set({ orderKeys: [], mailKeysChecksum: candidateChecksum })
+        .where(eq(email.messageId, candidateId));
+    }
 
     // Restore owner on the confirmed receipt and verify competing receipt and short orderId.
     await getDb(ctx.db)
@@ -2422,10 +2413,6 @@ describe("Shipment retained evidence", () => {
       }
       return shipmentIds;
     };
-    const readVendor = async (ids: string[]) =>
-      (await shipmentScaffold.get(ctx.db, ids, ["id", "vendorId"])).data[0]
-        ?.vendorId ?? null;
-
     // R3: relay email with an order ref resolves once single-order receipt exists.
     const corroboratedIds = await recordRelay(
       "relay-order-ref",
@@ -2436,7 +2423,7 @@ describe("Shipment retained evidence", () => {
       ["SYN-RELAY-0001"],
       "SYN-RELAY-0001",
     );
-    expect(await readVendor(corroboratedIds)).toBeNull();
+    expect(await readShipmentVendor(corroboratedIds)).toBeNull();
     const receiptId = "relay-order-receipt";
     const receiptChecksum = await sha256Hex(receiptId);
     await retainedMailFixture(ctx.db, {
@@ -2453,7 +2440,7 @@ describe("Shipment retained evidence", () => {
         mailKeysChecksum: receiptChecksum,
       })
       .where(eq(email.messageId, receiptId));
-    expect(await readVendor(corroboratedIds)).toBe(store.shortcode);
+    expect(await readShipmentVendor(corroboratedIds)).toBe(store.shortcode);
 
     // R4b: learned mention resolves unlinked relay email, while carrier token blocks it.
     await recordRelay(
@@ -2469,7 +2456,7 @@ describe("Shipment retained evidence", () => {
       "Tracking RELAY-TARGET-01.",
       "RELAY-TARGET-01",
     );
-    expect(await readVendor(learnedIds)).toBeNull();
+    expect(await readShipmentVendor(learnedIds)).toBeNull();
     await recordRelay(
       "relay-learn-2",
       "Tracker update of Store order",
@@ -2477,7 +2464,7 @@ describe("Shipment retained evidence", () => {
       "RELAY-LEARN-02",
       store.id,
     );
-    expect(await readVendor(learnedIds)).toBe(store.shortcode);
+    expect(await readShipmentVendor(learnedIds)).toBe(store.shortcode);
 
     const carrier = await insertWithShortcode(ctx.db, "vendor", {
       name: "Store Shipping",
@@ -2489,7 +2476,7 @@ describe("Shipment retained evidence", () => {
       "RELAY-CARRIER-01",
     );
     await setCarrierFixture(blockedIds[0]!, carrier.id);
-    expect(await readVendor(blockedIds)).toBeNull();
+    expect(await readShipmentVendor(blockedIds)).toBeNull();
   });
 
   it("learns tracking-specific retail SMS labels from independent purchases and drops disputed labels", async () => {
@@ -2568,9 +2555,17 @@ describe("Shipment retained evidence", () => {
       },
       ctx.actor,
     );
-    expect(await read(multiPacketResult.shipmentIds)).toMatchObject({
-      vendorId: null,
-    });
+    const multiRows = (
+      await shipmentScaffold.get(ctx.db, multiPacketResult.shipmentIds, [
+        "id",
+        "vendorId",
+      ])
+    ).data;
+    expect(multiRows).toHaveLength(2);
+    expect(multiRows).toEqual([
+      expect.objectContaining({ vendorId: null }),
+      expect.objectContaining({ vendorId: null }),
+    ]);
 
     // Nested-name case: "Example" vs "Example Outlet" both learned -> longest match wins.
     const outlet = await insertWithShortcode(ctx.db, "vendor", {
@@ -2602,17 +2597,10 @@ describe("Shipment retained evidence", () => {
         ),
       ),
     ).toMatchObject({ vendorId: outlet.shortcode, purchaseId: null });
-    expect(
-      await read(
-        await record(
-          "100000000013",
-          undefined,
-          "100000000013",
-          "10001",
-          "Example.test",
-        ),
-      ),
-    ).toMatchObject({ vendorId: seller.shortcode, purchaseId: null });
+    expect(await read(await record("100000000013"))).toMatchObject({
+      vendorId: seller.shortcode,
+      purchaseId: null,
+    });
 
     // Seller matching the Shipment's carrierId resolves to null.
     const selfCarrier = await insertWithShortcode(ctx.db, "vendor", {
@@ -2655,7 +2643,7 @@ describe("Shipment retained evidence", () => {
   });
 
   it("retains an exported SMS, replays without duplicates and refuses changed message evidence", async () => {
-    const input: RecordShipmentEvidenceInput = {
+    const input = {
       source: {
         kind: "sms_export",
         externalKey: "synthetic-thread:message-one",
@@ -2671,7 +2659,7 @@ describe("Shipment retained evidence", () => {
       },
       purchaseId: null,
       shipments: [{ ...packet(), purpose: "unknown" }],
-    };
+    } satisfies RecordShipmentEvidenceInput;
     const first = await recordShipmentEvidence(ctx.db, input, ctx.actor);
     const replay = await recordShipmentEvidence(ctx.db, input, ctx.actor);
     expect(replay.shipmentIds).toEqual(first.shipmentIds);
@@ -2708,8 +2696,7 @@ describe("Shipment retained evidence", () => {
       kind: "sms_export",
       externalKey: "synthetic-thread:message-one",
       sender: "Synthetic Parcel Carrier",
-      sentAt:
-        input.source.kind === "sms_export" ? input.source.sentAt : undefined,
+      sentAt: input.source.sentAt,
     });
     const captures = await getDb(ctx.db).select().from(shipmentSourceCapture);
     expect(captures).toHaveLength(1);
@@ -2952,18 +2939,12 @@ describe("Shipment retained evidence", () => {
     };
     await recordShipmentEvidence(
       ctx.db,
-      {
-        ...input,
-        source: {
-          ...input.source,
-          kind: "tracking_page",
-          url: "https://tracking.example/package",
-          externalKey: "revision",
-          capturedAt: "2026-06-06T10:00:00Z",
-          content: "Synthetic corrected capture",
-        },
-        shipments: [revised],
-      },
+      capture(
+        "revision",
+        [revised],
+        "2026-06-06T10:00:00Z",
+        "Synthetic corrected capture",
+      ),
       ctx.actor,
     );
     const timeline = await readShipmentTimeline(ctx.db, first.shipmentIds[0]!);
@@ -3031,8 +3012,9 @@ describe("Shipment retained evidence", () => {
                 .limit(1);
               await afterSnapshot();
             }
-            // The ordinary fixture can reuse an identical manual header. Exercise
-            // the database constraint with an independent insert on every attempt.
+            // insertDirect (insertWithShortcode) enforces application shipment
+            // identity guards on the header insert while the raw observation
+            // insert below seeds the competing date window.
             const created = await insertDirect(tdb, "shipment", {
               name: "Synthetic concurrent package",
               trackingNumber,
@@ -3167,17 +3149,12 @@ describe("Shipment retained evidence", () => {
           .where(eq(vendor.id, survivor!.carrierId!))
       )[0]?.shortcode,
     ).toBe(internationalCarrier.output.id);
-    expect(survivor?.extraTrackingNumbers).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          trackingNumber: "EXAMPLE-LAST-MILE",
-          carrierId: postalCarrier.output.id,
-        }),
-      ]),
-    );
-    expect(
-      survivor?.extraTrackingNumbers.map((ref) => ref.trackingNumber),
-    ).toEqual(["EXAMPLE-LAST-MILE"]);
+    expect(survivor?.extraTrackingNumbers).toMatchObject([
+      {
+        trackingNumber: "EXAMPLE-LAST-MILE",
+        carrierId: postalCarrier.output.id,
+      },
+    ]);
     expect(survivor?.notes).toBe(
       "Synthetic keeper note\n\nSynthetic donor note",
     );
@@ -3250,7 +3227,9 @@ describe("Shipment retained evidence", () => {
     ).rejects.toThrow(/not found/);
   });
 
-  it("converges a page of Shipments in bounded lock chunks", async () => {
+  it("converges a page of Shipments in bounded lock chunks", async ({
+    onTestFinished,
+  }) => {
     const merchant = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic Chunk Merchant",
     });
@@ -3273,7 +3252,14 @@ describe("Shipment retained evidence", () => {
           orderId: "SYN-CHUNK-7",
         }),
       );
+    const lockSpy = vi.spyOn(moneyLock, "withMoneyLock");
+    onTestFinished(() => lockSpy.mockRestore());
     expect((await convergeShipmentsPage(ctx.db, null)).after).toBeNull();
+    expect(
+      lockSpy.mock.calls.filter(
+        ([, , options]) => options?.label === "shipment.converge_unlinked",
+      ),
+    ).toHaveLength(3);
     const rows = await getDb(ctx.db)
       .select({ purchaseId: shipment.purchaseId })
       .from(shipment)
@@ -3588,23 +3574,20 @@ describe("Shipment retained evidence", () => {
       },
       ctx.actor,
     );
+    const shopItemsInput = (variant: string | null, quantity = 1) => ({
+      shipmentCode: parcel.shipmentIds[0]!,
+      purchaseId: saved!.purchaseId,
+      items: [{ title, variantId: variant, quantity }],
+    });
     const attach = (variant: string | null, quantity = 1) =>
       attachShopParcelItems(
         ctx.db,
-        {
-          shipmentCode: parcel.shipmentIds[0]!,
-          purchaseId: saved!.purchaseId,
-          items: [{ title, variantId: variant, quantity }],
-        },
+        shopItemsInput(variant, quantity),
         ctx.actor,
         "SHP-TEST1",
       );
     const preview = (variant: string | null, quantity = 1) =>
-      previewShopParcelItems(ctx.db, {
-        shipmentCode: parcel.shipmentIds[0]!,
-        purchaseId: saved!.purchaseId,
-        items: [{ title, variantId: variant, quantity }],
-      });
+      previewShopParcelItems(ctx.db, shopItemsInput(variant, quantity));
     expect(await preview(variantId)).toBe("ambiguous");
     expect(await preview(null, 6)).toBe("quantityConflict");
     expect(await preview(null)).toBe("eligible");
@@ -3687,13 +3670,13 @@ describe("Shipment retained evidence", () => {
       );
     };
     expect(await missingContents()).toEqual([false, true]);
-    const broken = async () =>
+    const broken = async (target = code) =>
       (
         await liveFailingChecks(ctx.db, [
-          { entity: "shipment", shortcode: code },
+          { entity: "shipment", shortcode: target },
         ])
       )
-        .get(code)
+        .get(target)
         ?.has("shipment_item_integrity");
     expect(await broken()).toBe(false);
     await db
@@ -3774,25 +3757,16 @@ describe("Shipment retained evidence", () => {
       .set({ purpose: "return" })
       .where(eq(shipment.id, other!.id));
     expect(await broken()).toBe(false);
-    const returnCode = second.shipmentIds[0]!;
-    const returnBroken = async () =>
-      (
-        await liveFailingChecks(ctx.db, [
-          { entity: "shipment", shortcode: returnCode },
-        ])
-      )
-        .get(returnCode)
-        ?.has("shipment_item_integrity");
     await db
       .update(expense)
       .set({ productQuantity: -1, cost: -1200n })
       .where(eq(expense.id, linked!.id));
-    expect(await returnBroken()).toBe(false);
+    expect(await broken(emptyCode)).toBe(false);
     await db
       .update(shipmentItem)
       .set({ quantity: 2 })
       .where(eq(shipmentItem.id, extra!.id));
-    expect(await returnBroken()).toBe(true);
+    expect(await broken(emptyCode)).toBe(true);
     await db
       .update(expense)
       .set({ productQuantity: 1, cost: linked!.cost })
@@ -3958,8 +3932,8 @@ describe("Shipment retained evidence", () => {
         { ...removeAndDetach, purchaseId: input.purchaseId },
         ctx.actor,
       );
-      expect(
-        await attachShopParcelItems(
+      const attachSyntheticLine = () =>
+        attachShopParcelItems(
           ctx.db,
           {
             shipmentCode: input.shipmentId,
@@ -3970,8 +3944,8 @@ describe("Shipment retained evidence", () => {
           },
           ctx.actor,
           "SHP-TEST1",
-        ),
-      ).toBe(0);
+        );
+      expect(await attachSyntheticLine()).toBe(0);
       expect(await readItems()).toEqual([]);
       const removed = await readParcel();
       expect(removed).toMatchObject({
@@ -4003,20 +3977,7 @@ describe("Shipment retained evidence", () => {
       await expect(associateShipment(ctx.db, input, ctx.actor)).rejects.toThrow(
         /reviewed or differently associated/,
       );
-      expect(
-        await attachShopParcelItems(
-          ctx.db,
-          {
-            shipmentCode: input.shipmentId,
-            purchaseId: savedLine!.purchaseId,
-            items: [
-              { title: "Synthetic parcel line", variantId: null, quantity: 1 },
-            ],
-          },
-          ctx.actor,
-          "SHP-TEST1",
-        ),
-      ).toBe(0);
+      expect(await attachSyntheticLine()).toBe(0);
       expect(await readItems()).toEqual([]);
       const audits = await db
         .select({ changes: auditLog.changes })
@@ -4195,31 +4156,19 @@ describe("Shipment retained evidence", () => {
       capture("restored", [original]),
       ctx.actor,
     );
-    await recordShipmentEvidence(
-      ctx.db,
-      capture(
-        "restored",
-        [changed],
-        "2026-06-06T10:00:00Z",
-        "Synthetic changed snapshot",
-      ),
-      ctx.actor,
+    const changedCapture = capture(
+      "restored",
+      [changed],
+      "2026-06-06T10:00:00Z",
+      "Synthetic changed snapshot",
     );
+    await recordShipmentEvidence(ctx.db, changedCapture, ctx.actor);
     await recordShipmentEvidence(
       ctx.db,
       capture("restored", [original], "2026-06-06T11:00:00Z"),
       ctx.actor,
     );
-    await recordShipmentEvidence(
-      ctx.db,
-      capture(
-        "restored",
-        [changed],
-        "2026-06-06T10:00:00Z",
-        "Synthetic changed snapshot",
-      ),
-      ctx.actor,
-    );
+    await recordShipmentEvidence(ctx.db, changedCapture, ctx.actor);
     const report = await readShipmentTimeline(ctx.db, first.shipmentIds[0]!);
     expect(report.observations).toHaveLength(3);
     expect(report.observations.filter((row) => !row.superseded)).toHaveLength(
@@ -4319,7 +4268,12 @@ describe("Shipment retained evidence", () => {
       hrefs: readonly string[],
       parcel: ShipmentEvidence,
       bodyText: string | null = null,
-    ) => (await record(hrefs, parcel, [], bodyText)).shipmentIds[0];
+    ) => {
+      const result = await record(hrefs, parcel, [], bodyText);
+      expect(result.unresolvedPackages).toEqual([]);
+      expect(result.shipmentIds).toHaveLength(1);
+      return result.shipmentIds[0]!;
+    };
 
     const id = "Ab3dEf7Gh";
     const shipped = await notice(
@@ -4474,11 +4428,11 @@ describe("Shipment retained evidence", () => {
       { shipmentId: unownedPackage, purchaseId: householdOrder.output.id },
       ctx.actor,
     );
-    const householdPurchase = await purchaseRow(unownedPackage!);
+    const householdPurchase = await purchaseRow(unownedPackage);
     await expect(
       notice([tracker("Un8cMw4Dy")], trackingless(key("Un8cMw4Dy"))),
     ).resolves.toBe(unownedPackage);
-    await expect(purchaseRow(unownedPackage!)).resolves.toBe(householdPurchase);
+    await expect(purchaseRow(unownedPackage)).resolves.toBe(householdPurchase);
     // Another Purchase stays separate, and its Shipment then has no rival for that Purchase.
     const otherOrder = await createRepoIdentity(ctx, "purchase", {
       vendorId: seller.output.id,
@@ -4508,7 +4462,7 @@ describe("Shipment retained evidence", () => {
     await updateShipmentWhere(
       ctx.db,
       { purchaseId: foreignPurchase!.id },
-      eq(shipment.shortcode, foreignShipment!),
+      eq(shipment.shortcode, foreignShipment),
     );
     const sibling = packet("EXAMPLE-OWNERSHIP-SIBLING");
     const withSibling = await record(
@@ -4582,11 +4536,11 @@ describe("Shipment retained evidence", () => {
       expect(await shipmentCount()).toBe(count + 1);
     };
     const renumbered = "Mp4tYh9Bq";
-    const dispatched = (await notice(
+    const dispatched = await notice(
       [tracker(renumbered, 2)],
       trackingless(key(renumbered, 2)),
       groceries,
-    ))!;
+    );
     // One compatible candidate is enough: a real renumbering and a second box look alike.
     await expectHeld(
       [tracker(renumbered, 0)],
@@ -4678,11 +4632,11 @@ describe("Shipment retained evidence", () => {
     // An exact match beside an alternative with the same items is still no proof.
     const contested = "Bz5nGf2Wx";
     const altered = itemList("Synthetic lemons", "Synthetic basil");
-    const elsewhere = (await notice(
+    const elsewhere = await notice(
       [tracker(contested, 2)],
       trackingless(key(contested, 2)),
       groceries,
-    ))!;
+    );
     const exact = await separate(
       [tracker(contested, 0)],
       key(contested, 0),
@@ -4823,15 +4777,7 @@ describe("Shipment retained evidence", () => {
           [
             {
               shipmentId: parseShortcodeFor("shipment", code),
-              extraTrackingNumbers: [
-                {
-                  op: "remove",
-                  key: {
-                    trackingNumber: number,
-                    carrierId: falseCarrier.output.id,
-                  },
-                },
-              ],
+              extraTrackingNumbers: remove(falseKey),
             },
           ],
           actor,

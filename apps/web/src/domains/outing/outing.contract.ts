@@ -17,11 +17,14 @@ import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
+const outingResultOut = z.object({
+  outing: outingRawOut,
+});
+
 export const outingContract = defineContract(
   "outing",
   {
     upsertSet: mutation({
-      exposure: "capability",
       input: z.strictObject({
         outingId: outingShortcode,
         set: outingSetInput,
@@ -35,58 +38,45 @@ export const outingContract = defineContract(
         "Create or update one set (and its ordered artist billing credits) on an Outing.",
     }),
     deleteSet: mutation({
-      exposure: "capability",
       input: z.strictObject({
         outingId: outingShortcode,
         setId: z.uuid(),
       }),
-      output: z.object({
-        outing: outingRawOut,
-      }),
+      output: outingResultOut,
       invalidates: ["outing"],
       description:
         "Soft-delete a set from an Outing and void any ranking comparisons referencing it.",
     }),
     upsertAttendance: mutation({
-      exposure: "capability",
       input: z.strictObject({
         outingId: outingShortcode,
         attendance: outingAttendanceInput,
       }),
-      output: z.object({
-        outing: outingRawOut,
-      }),
+      output: outingResultOut,
       invalidates: ["outing"],
       description:
         "Create or update a member's attendance, tier, rating, review, or site publishing flag on an Outing. Ticket costs come from the expense ledger.",
     }),
     deleteAttendance: mutation({
-      exposure: "capability",
       input: z.strictObject({
         outingId: outingShortcode,
         ledgerPartyId: ledgerPartyShortcode,
       }),
-      output: z.object({
-        outing: outingRawOut,
-      }),
+      output: outingResultOut,
       invalidates: ["outing"],
       description: "Remove a member's attendance record from an Outing.",
     }),
     upsertSetAttendance: mutation({
-      exposure: "capability",
       input: z.strictObject({
         outingId: outingShortcode,
         setAttendance: outingSetAttendanceInput,
       }),
-      output: z.object({
-        outing: outingRawOut,
-      }),
+      output: outingResultOut,
       invalidates: ["outing"],
       description:
         "Create or update a member's rating and notes on a specific set within an Outing.",
     }),
     setExpenses: mutation({
-      exposure: "capability",
       input: z.strictObject({
         outingId: outingShortcode,
         assignExpenseIds: z.array(expenseShortcode).max(100).default([]),
@@ -100,7 +90,6 @@ export const outingContract = defineContract(
         "Assign or unassign Expense lines to/from an Outing (order-level ticket and merch line picker).",
     }),
     setProductArtists: mutation({
-      exposure: "capability",
       input: z.strictObject({
         productId: productShortcode,
         artistIds: z.array(artistShortcode).max(50),
@@ -115,8 +104,6 @@ export const outingContract = defineContract(
         "Replace the set of Artists linked to a Product (merch, vinyl, poster, or gear). Pass auditEntryKey as undoEntryKey with the prior artistIds to revert when no later edit intervened.",
     }),
     placeOutings: query({
-      exposure: "capability",
-      readPolicy: "strong",
       input: z.strictObject({
         placeId: placeShortcode,
         includeDescendants: z.boolean().default(true),
@@ -151,8 +138,6 @@ export const outingContract = defineContract(
         "List child places and outings at a Place, optionally rolling up descendant sub-venues deduplicated by outing.",
     }),
     artistActivity: query({
-      exposure: "capability",
-      readPolicy: "strong",
       input: z.strictObject({
         artistId: artistShortcode,
       }),
@@ -182,8 +167,6 @@ export const outingContract = defineContract(
         "List all sets credited to an Artist directly or through parent group memberships.",
     }),
     expenses: query({
-      exposure: "capability",
-      readPolicy: "strong",
       input: z.strictObject({
         outingId: outingShortcode,
       }),
@@ -220,6 +203,5 @@ export const outingContract = defineContract(
   {
     exposure: "capability",
     readPolicy: "strong",
-    mcpToolGroup: "outing",
   },
 );

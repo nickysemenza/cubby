@@ -61,6 +61,7 @@ function SingleCategoryCatalogPane({
       </Row>
       <CategoryCatalogView
         categoryId={categoryId}
+        catalogQuery={catalogQuery}
         surface="list"
         headingAs="h2"
         onSelectSubcategory={onSelectCategory}
@@ -137,7 +138,6 @@ const ProductCatalogListSlot: ListSlotComponent = ({ search, navigate }) => {
       ) : (
         <CatalogHomeSections
           categories={homeQuery.data.categories}
-          headingAs="h2"
           onSelectCategory={handleSelectCategory}
         />
       )}

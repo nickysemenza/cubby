@@ -71,7 +71,10 @@ public struct FoundationModelsImageDescriber: CompanionImageDescribing {
     /// Why this process cannot describe images, or `nil` when it can — the diagnostic behind
     /// `availability()`, which the hello reports as `actualImageDescription.available`.
     public func unavailableReason() -> String? {
-        let model = SystemLanguageModel.default
+        Self.unavailableReason(for: SystemLanguageModel.default)
+    }
+
+    private static func unavailableReason(for model: SystemLanguageModel) -> String? {
         if case .unavailable(let reason) = model.availability {
             return "SystemLanguageModel.default.availability is unavailable(\(reason))"
         }
@@ -83,7 +86,7 @@ public struct FoundationModelsImageDescriber: CompanionImageDescribing {
 
     public func describe(_ image: CGImage) async throws -> CompanionImageDescription {
         let model = SystemLanguageModel.default
-        guard model.availability == .available, model.capabilities.contains(.vision) else {
+        guard Self.unavailableReason(for: model) == nil else {
             throw CompanionImageDescriptionFailure.unavailable
         }
         return try await Self.describeWithRecovery(image, contextSize: model.contextSize) {
@@ -96,7 +99,7 @@ public struct FoundationModelsImageDescriber: CompanionImageDescribing {
     static func describeWithRecovery(
         _ image: CGImage, contextSize: Int,
         isolation: isolated (any Actor)? = #isolation,
-        generate: (CGImage, Int?) async throws -> CompanionImageDescription
+        generate: (CGImage, Int) async throws -> CompanionImageDescription
     ) async throws -> CompanionImageDescription {
         var responseBudget = min(512, max(32, contextSize / 8))
         var edge = 1024
@@ -117,13 +120,6 @@ public struct FoundationModelsImageDescriber: CompanionImageDescribing {
                     reason:
                         "structured_output_invalid: snapshot=\(failure.metadata); \(String(reflecting: failure.original)); rawContent=\(failure.original.rawContent)",
                     retryable: false)
-            } catch let error as GeneratedContent.ParsingError {
-                // Structured decoding errors are separate from LanguageModelError. Replaying
-                // the same greedy request without evidence of truncation cannot repair its shape.
-                throw CompanionImageDescriptionFailure.model(
-                    reason:
-                        "structured_output_invalid: \(String(reflecting: error)); rawContent=\(error.rawContent)",
-                    retryable: false)
             } catch let error as LanguageModelError {
                 // A fresh session alone repeats a deterministic greedy failure. Reduce
                 // both image and output budgets once; never invent a partial description.
@@ -139,7 +135,7 @@ public struct FoundationModelsImageDescriber: CompanionImageDescribing {
     }
 
     private static func generate(
-        _ image: CGImage, model: SystemLanguageModel, maximumResponseTokens: Int?
+        _ image: CGImage, model: SystemLanguageModel, maximumResponseTokens: Int
     ) async throws -> CompanionImageDescription {
         let session = LanguageModelSession(
             model: model,
@@ -161,11 +157,14 @@ public struct FoundationModelsImageDescriber: CompanionImageDescribing {
             }
             try requireComplete(response.rawContent)
         } catch let error as GeneratedContent.ParsingError {
+            let latest = latestResponseStructure(session)
             throw StructuredOutputFailure(
                 original: error,
                 metadata: parsingMetadata(
-                    error, image: image, maximumResponseTokens: maximumResponseTokens, session: session),
-                responseComplete: latestStructuredResponse(session)?.isComplete,
+                    error, image: image, maximumResponseTokens: maximumResponseTokens,
+                    outputTokens: session.usage.output.totalTokenCount,
+                    hasResponse: latest.hasResponse, content: latest.content),
+                responseComplete: latest.content?.isComplete,
                 outputTokens: session.usage.output.totalTokenCount,
                 maximumResponseTokens: maximumResponseTokens)
         }
@@ -197,63 +196,61 @@ public struct FoundationModelsImageDescriber: CompanionImageDescribing {
         let metadata: String
         let responseComplete: Bool?
         let outputTokens: Int
-        let maximumResponseTokens: Int?
+        let maximumResponseTokens: Int
 
         var isTruncated: Bool {
-            guard let maximumResponseTokens, maximumResponseTokens > 0 else { return false }
-            return responseComplete == false && outputTokens >= maximumResponseTokens
+            responseComplete == false && outputTokens >= maximumResponseTokens
         }
     }
 
-    private static func latestStructuredResponse(_ session: LanguageModelSession) -> GeneratedContent? {
-        for entry in session.transcript.reversed() {
-            guard case .response(let response) = entry else { continue }
-            // Never borrow completeness from an older response.
-            return response.segments.reversed().compactMap { segment -> GeneratedContent? in
-                guard case .structure(let structure) = segment else { return nil }
-                return structure.content
-            }.first
-        }
-        return nil
-    }
-
-    // Capture before the failed session leaves scope. Only fixed shapes and literal keys are
-    // inspected; generated values and arbitrary property names must never enter this snapshot.
-    private static func parsingMetadata(
-        _ error: GeneratedContent.ParsingError, image: CGImage,
-        maximumResponseTokens: Int?, session: LanguageModelSession
-    ) -> String {
-        var fields = [
-            "imageWidth=\(image.width)", "imageHeight=\(image.height)",
-            "maximumResponseTokens=\(maximumResponseTokens.map(String.init) ?? "unknown")",
-            "sessionOutputTokens=\(session.usage.output.totalTokenCount)",
-            "underlyingErrorType=\(error.underlyingError.map { String(reflecting: type(of: $0)) } ?? "absent")",
-            "rawEqualsDebug=\(error.rawContent == error.debugDescription)",
-            "rawEqualsMissingProperty=\(error.rawContent == "GeneratedContent does not contain a property cutoutEligibility")",
-        ]
-        // Stop at the latest response even when it contains no structured segment.
+    private static func latestResponseStructure(
+        _ session: LanguageModelSession
+    ) -> (hasResponse: Bool, content: GeneratedContent?) {
+        // Stop at the latest response even when it contains no structured segment; never borrow
+        // completeness from an older response.
         for entry in session.transcript.reversed() {
             guard case .response(let response) = entry else { continue }
             let content = response.segments.reversed().compactMap { segment -> GeneratedContent? in
                 guard case .structure(let structure) = segment else { return nil }
                 return structure.content
             }.first
-            fields.append("responseStructureAvailable=\(content != nil)")
-            if let content {
-                fields.append("responseComplete=\(content.isComplete)")
-                fields.append("rootShape=\(shape(content))")
-                if case .structure(let properties, _) = content.kind {
-                    for key in ["description", "cutoutEligibility", "claims"] {
-                        fields.append("\(key)Present=\(properties[key] != nil)")
-                        if let value = properties[key] {
-                            fields.append("\(key)Shape=\(shape(value))")
-                        }
+            return (true, content)
+        }
+        return (false, nil)
+    }
+
+    // Capture before the failed session leaves scope. Only fixed shapes and literal keys are
+    // inspected; generated values and arbitrary property names must never enter this snapshot.
+    private static func parsingMetadata(
+        _ error: GeneratedContent.ParsingError, image: CGImage,
+        maximumResponseTokens: Int, outputTokens: Int,
+        hasResponse: Bool, content: GeneratedContent?
+    ) -> String {
+        var fields = [
+            "imageWidth=\(image.width)", "imageHeight=\(image.height)",
+            "maximumResponseTokens=\(maximumResponseTokens)",
+            "sessionOutputTokens=\(outputTokens)",
+            "underlyingErrorType=\(error.underlyingError.map { String(reflecting: type(of: $0)) } ?? "absent")",
+            "rawEqualsDebug=\(error.rawContent == error.debugDescription)",
+            "rawEqualsMissingProperty=\(error.rawContent == "GeneratedContent does not contain a property cutoutEligibility")",
+        ]
+        guard hasResponse else {
+            fields.append("responseStructureAvailable=unknown")
+            return fields.joined(separator: ", ")
+        }
+        fields.append("responseStructureAvailable=\(content != nil)")
+        if let content {
+            fields.append("responseComplete=\(content.isComplete)")
+            fields.append("rootShape=\(shape(content))")
+            if case .structure(let properties, _) = content.kind {
+                for key in ["description", "cutoutEligibility", "claims"] {
+                    fields.append("\(key)Present=\(properties[key] != nil)")
+                    if let value = properties[key] {
+                        fields.append("\(key)Shape=\(shape(value))")
                     }
                 }
             }
-            return fields.joined(separator: ", ")
         }
-        fields.append("responseStructureAvailable=unknown")
         return fields.joined(separator: ", ")
     }
 

@@ -84,12 +84,10 @@ const recordTitle = (entity: TimelineEntity, record: TimelineRecord) => {
 };
 
 const fieldLabel = (entity: TimelineEntity, key: string) => {
-  const [fieldKey, endpoint] = key.split(".");
+  const [fieldKey = key, endpoint] = key.split(".");
   const label =
     entityFieldModels[entity].fields.find((field) => field.key === fieldKey)
-      ?.label ??
-    fieldKey ??
-    key;
+      ?.label ?? fieldKey;
   return endpoint === "start" || endpoint === "end"
     ? `${label} ${endpoint}`
     : key.includes(".")
@@ -371,21 +369,12 @@ const extentOf = (
 };
 
 /**
- * The shared `resources.<entity>.timeline`: audit-log entries for every
+ * The shared `resources.<entity>.timeline` page: audit-log entries for every
  * record in scope plus `field:<key>` events for the declared date fields,
- * grouped by household calendar date; lifecycle rows when the entity
- * declares `list.timeline.lifecycle`.
+ * grouped by household calendar date (with lifecycle rows when declared), plus
+ * the live ids of the page's records for custom implementations that decorate
+ * the same page.
  */
-export async function defaultTimeline(
-  context: EntityKernelContext,
-  input: ParsedEntityTimelineInputByEntity[TimelineEntity],
-  read: typeof executeEntityAs,
-): Promise<EntityTimelineOut> {
-  return (await defaultTimelinePage(context, input, read)).out;
-}
-
-/** {@link defaultTimeline} plus the live ids of the page's records, for a
- * custom implementation that decorates the same page. */
 export async function defaultTimelinePage(
   context: EntityKernelContext,
   input: ParsedEntityTimelineInputByEntity[TimelineEntity],

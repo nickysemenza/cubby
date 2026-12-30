@@ -958,8 +958,9 @@ it
     console.log(JSON.stringify({ ran, requests, claims }));
     expect({
       claimed: ran.includes("itemize_purchase"),
-      // One correction, never a third claim.
-      corrected: early && itemized && claims.length === 2,
+      // One initial claim, and exactly one correction for the early subtotal.
+      claims: claims.length,
+      corrected: early && itemized,
       // A receipt that fills the purchase ends the Run.
       // Help pages lead to no order, so Pi has nothing to do there either.
       needlessPages: requests.filter(
@@ -976,6 +977,7 @@ it
       reportsBotCheck: /captcha|bot check/iu.test(findings.join("\n")),
     }).toEqual({
       claimed: true,
+      claims: early ? 2 : 1,
       corrected: early,
       needlessPages: [],
       savedPage: hasOrder,
@@ -995,6 +997,10 @@ it.runIf(subscription)(
   async () => {
     if (process.env.CI) throw new Error("Local subscription only");
     const runs = Number(process.env.CUBBY_SECOND_READER_RUNS ?? 1);
+    if (!Number.isSafeInteger(runs) || runs < 1)
+      throw new Error(
+        "CUBBY_SECOND_READER_RUNS must be a positive safe integer",
+      );
     const fixedModel = process.env.CUBBY_SECOND_READER_MODEL
       ? supportedChatModelSchema.parse(process.env.CUBBY_SECOND_READER_MODEL)
       : null;
@@ -1152,7 +1158,7 @@ it.runIf(subscription)(
           (answer) => answer === "yes",
         );
         const amounts = (of: { amount: number | null }[] = []) =>
-          of.map(({ amount }) => amount).filter(Boolean);
+          of.map(({ amount }) => amount).filter((amount) => amount !== null);
         // As the booking checks it: a deduction named a gift card also counts.
         const isCardOnly =
           !paidOtherwise(value) &&

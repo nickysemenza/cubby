@@ -18,7 +18,7 @@ import { z } from "zod";
 import { emailFinancialAssociationsReadForEmail } from "~/domains/email/server/repo/email-decision-sql";
 import { decideEmailFinancialAssociation } from "~/domains/email/server/repo/email-financial-decisions";
 import { writeUnreconciledEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
-import { paymentNoticePrefix } from "~/domains/financial-transaction/server/policy/bank-payment-notice";
+import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import { readMailFinancialSource } from "~/domains/purchase-money/server/repo/mail-financial-event";
 import {
   mailOutcomeSnapshotFor,
@@ -50,9 +50,6 @@ const admissionSchema = z.object({
 
 type Admission = z.infer<typeof admissionSchema>;
 
-const emailFor = (key: string) =>
-  parseEntityId("email", key.slice(paymentNoticePrefix.length));
-
 export async function admitBankPaymentNotice(
   db: Database,
   actor: ActorContext,
@@ -60,12 +57,6 @@ export async function admitBankPaymentNotice(
   input: Omit<Admission, "userId" | "agentId" | "channel">,
   handoff: { reason: string; workKey: string } | null,
 ) {
-  const actorKind =
-    actor.channel === "system"
-      ? ("system" as const)
-      : actor.agentId
-        ? ("agent" as const)
-        : ("member" as const);
   await repositoryQueries(db)
     .insert(decision)
     .values({
@@ -80,9 +71,7 @@ export async function admitBankPaymentNotice(
         agentId: actor.agentId ?? null,
         channel: actor.channel,
       }),
-      other: null,
-      actorKind,
-      actorId: actor.agentId ?? actor.userId,
+      ...decisionActor(actor),
     });
 
   if (!handoff) return;
@@ -119,13 +108,6 @@ function admissionWhere(id: EmailId) {
     eq(decision.channel, "assignment"),
     eq(decision.slot, noticeField),
   )!;
-}
-
-function readAdmission(rows: (typeof decision.$inferSelect)[]) {
-  const latest = rows.sort(
-    (a, b) => b.at.getTime() - a.at.getTime() || b.id.localeCompare(a.id),
-  )[0];
-  return latest?.kind === "set" ? admissionSchema.parse(latest.value) : null;
 }
 
 export async function previewBankPaymentNotice(
@@ -195,18 +177,16 @@ async function checkNotice(db: Database, id: EmailId, admission: Admission) {
 }
 
 /** Publish a proven bank payment notice directly. */
-export async function publishBankPaymentNotice(db: Database, key: string) {
-  const id = emailFor(key);
+export async function publishBankPaymentNotice(db: Database, id: EmailId) {
   const q = repositoryQueries(db);
-  const admission = readAdmission(
-    await q
-      .select()
-      .from(decision)
-      .where(admissionWhere(id))
-      .orderBy(desc(decision.at), desc(decision.id))
-      .limit(1),
-  );
-  if (!admission) return null;
+  const [latest] = await q
+    .select()
+    .from(decision)
+    .where(admissionWhere(id))
+    .orderBy(desc(decision.at), desc(decision.id))
+    .limit(1);
+  if (latest?.kind !== "set") return null;
+  const admission = admissionSchema.parse(latest.value);
   const checked = await checkNotice(db, id, admission);
   if (!checked) return null;
   if (checked.result.status !== "matched") return checked.result.reason;
@@ -267,12 +247,6 @@ export async function publishBankPaymentNotice(db: Database, key: string) {
     .orderBy(desc(decision.at), desc(decision.id))
     .limit(1);
   if (prior?.kind === "set" && prior.actorKind !== "member") {
-    const actorKind =
-      actor.channel === "system"
-        ? ("system" as const)
-        : actor.agentId
-          ? ("agent" as const)
-          : ("member" as const);
     await q.insert(decision).values({
       channel: "assignment",
       kind: "release",
@@ -280,9 +254,7 @@ export async function publishBankPaymentNotice(db: Database, key: string) {
       slot: field,
       field,
       value: null,
-      other: null,
-      actorKind,
-      actorId: actor.agentId ?? actor.userId,
+      ...decisionActor(actor),
     });
   }
   return null;

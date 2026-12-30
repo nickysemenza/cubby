@@ -44,6 +44,10 @@ import {
 } from "~/server/generic/data-quality/repo/stored-registry";
 
 import { isEnergyMapping, wholeMappingVerdict } from "./food-mapping-signals";
+import {
+  hasAcquiringExpense,
+  hasPurchaseProductLink,
+} from "./product-acquisition";
 
 const asinKind = sqlEnumConstant(externalIdKind, externalIdKind.enum.asin);
 const durableKind = sqlEnumConstant(
@@ -116,11 +120,6 @@ const hasStock = (t: Product) => sql`EXISTS (
     AND dq_stock."placement" = ${stockPlacement}
 )`;
 
-// The shared definition (live attachment, live Image, not a `label`, not a PDF
-// manual) also drives the image presence filter, the backfill selections and
-// the UPC-gap detector.
-const hasDisplayableImage = (t: Product) => productHasDisplayableImageSql(t.id);
-
 // The same cutout `representations.transparent` serves.
 const hasCutout = (t: Product) =>
   productHasDisplayableImageSql(
@@ -152,25 +151,6 @@ const hasAmazonId = (t: Product) => sql`EXISTS (
     AND dq_asin."kind" = ${asinKind}
 )`;
 
-// Only a line that brought the Product in counts as purchase evidence: an
-// eBay sale or a discard is a product-linked Expense too
-// (`expenseAcquisitionSql`).
-const hasAcquiringExpense = (t: Product) => sql`EXISTS (
-  SELECT 1 FROM "Expense" dq_acq
-  WHERE dq_acq."productId" = ${outer(t.id)} AND ${notDeleted("dq_acq")}
-    AND ${sql.raw(actualExpenseSql("dq_acq"))}
-    AND ${sql.raw(expenseAcquisitionSql("dq_acq"))}
-)`;
-
-// Identity links alone do not prove that the household acquired a Product.
-// Confirmation requires a live order; it carries no item cost or quantity.
-const hasPurchaseProductLink = (t: Product) => sql`EXISTS (
-  SELECT 1 FROM "EntityLink" dq_pp
-  JOIN "Purchase" dq_purchase ON dq_purchase."id" = dq_pp."fromEntityId" AND ${notDeleted("dq_purchase")}
-  WHERE dq_pp."toEntityId" = ${outer(t.id)} AND ${notDeleted("dq_pp")} AND dq_pp."kind" = 'purchaseProduct'
-    AND dq_pp."acquisitionConfirmed" = true
-)`;
-
 const hasExternalId = (t: Product) => sql`EXISTS (
   SELECT 1 FROM "EntityExternalId" dq_xid
   WHERE dq_xid."entityId" = ${outer(t.id)} AND ${notDeleted("dq_xid")}
@@ -193,14 +173,17 @@ const hasUnitMapping = (t: Product) => sql`EXISTS (
   WHERE dq_um."productId" = ${outer(t.id)} AND ${notDeleted("dq_um")}
 )`;
 
-// The category's own name and its ancestors' names (max depth 3), lowercased,
-// for the fresh-produce versus packaged-goods reading of a `whole` mapping.
+/** The live leaf category and up to two live ancestors. */
+const categoryRows = (t: Product, projection: SQL) => sql`
+  SELECT ${projection} FROM "ProductCategory" c0
+  LEFT JOIN "ProductCategory" c1 ON c1."id" = c0."parentId" AND ${notDeleted("c1")}
+  LEFT JOIN "ProductCategory" c2 ON c2."id" = c1."parentId" AND ${notDeleted("c2")}
+  WHERE c0."id" = ${outer(t.categoryId)} AND ${notDeleted("c0")}
+`;
+
+// Lowercase path used by the fresh-produce versus packaged-goods mapping rule.
 const categoryPath = (t: Product) => sql<string | null>`(
-  SELECT lower(concat_ws(' / ', dq_cp0."name", dq_cp1."name", dq_cp2."name"))
-  FROM "ProductCategory" dq_cp0
-  LEFT JOIN "ProductCategory" dq_cp1 ON dq_cp1."id" = dq_cp0."parentId" AND ${notDeleted("dq_cp1")}
-  LEFT JOIN "ProductCategory" dq_cp2 ON dq_cp2."id" = dq_cp1."parentId" AND ${notDeleted("dq_cp2")}
-  WHERE dq_cp0."id" = ${outer(t.categoryId)} AND ${notDeleted("dq_cp0")}
+  ${categoryRows(t, sql`lower(concat_ws(' / ', c0."name", c1."name", c2."name"))`)}
 )`;
 
 const hasNutrition = (t: Product) =>
@@ -295,7 +278,7 @@ const catalogChecks = (t: Product, applies: SQL) => ({
   product_image: sql<
     Exclude<EntityQualityCheckState, "waived">
   >`CASE WHEN NOT ${hasInventory(t)} OR ${catalogResearchDoesNotApply(t)} THEN ${entityQualityCheckState.enum.not_applicable}::text
-    WHEN ${hasDisplayableImage(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
+    WHEN ${productHasDisplayableImageSql(t.id)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
 });
 
 const nutritionCheck = (t: Product) => sql<
@@ -310,7 +293,7 @@ const memberChecks = (t: Product, visible: PurchaseVisibility) => {
   const unavailable = sql<EntityQualityCheckState>`${entityQualityCheckState.enum.not_applicable}::text`;
   return {
     product_nutrition: nutritionCheck(t),
-    product_cutout: sql<EntityQualityCheckState>`CASE WHEN ${categoryFeatureInSql(outer(t.categoryId), ["apparel"])} IS NOT TRUE OR NOT ${hasInventory(t)} OR NOT ${hasDisplayableImage(t)} THEN ${entityQualityCheckState.enum.not_applicable}::text
+    product_cutout: sql<EntityQualityCheckState>`CASE WHEN ${categoryFeatureInSql(outer(t.categoryId), ["apparel"])} IS NOT TRUE OR NOT ${hasInventory(t)} OR NOT ${productHasDisplayableImageSql(t.id)} THEN ${entityQualityCheckState.enum.not_applicable}::text
     WHEN ${hasCutout(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
     product_orphaned: unavailable,
     product_unpurchased: unavailable,
@@ -361,7 +344,7 @@ const liveChecksOverlay = (t: Product): SQL => {
       'product_category', CASE WHEN NOT p_ov.applies THEN ${na}
         WHEN p_ov.has_cat THEN ${pass} ELSE ${gap} END,
       'product_image', CASE WHEN NOT p_ov.has_inv OR p_ov.skip THEN ${na}
-        WHEN ${hasDisplayableImage(t)} THEN ${pass} ELSE ${gap} END
+        WHEN ${productHasDisplayableImageSql(t.id)} THEN ${pass} ELSE ${gap} END
     )
     FROM (
       SELECT
@@ -386,14 +369,14 @@ const liveChecksOverlay = (t: Product): SQL => {
         ) AS applies
       FROM (SELECT ${hasInventory(t)} AS has_inv) inv
       LEFT JOIN LATERAL (
-        SELECT
+        ${categoryRows(
+          t,
+          sql`
           true AS has_cat,
           COALESCE(c0."commodity", c1."commodity", c2."commodity", false) AS is_commodity,
           COALESCE(c0."feature", c1."feature", c2."feature") AS eff_feature
-        FROM "ProductCategory" c0
-        LEFT JOIN "ProductCategory" c1 ON c1."id" = c0."parentId" AND ${notDeleted("c1")}
-        LEFT JOIN "ProductCategory" c2 ON c2."id" = c1."parentId" AND ${notDeleted("c2")}
-        WHERE c0."id" = ${outer(t.categoryId)} AND ${notDeleted("c0")}
+        `,
+        )}
       ) cat ON true
     ) p_ov
   )`;
@@ -578,14 +561,14 @@ async function loadProductQualityRecords(
       model: product.model,
       hasExternalId: sql<boolean>`${hasExternalId(product)}`,
       hasLiveCategory: sql<boolean>`${hasLiveCategory(product)}`,
-      hasProductImage: sql<boolean>`${hasDisplayableImage(product)}`,
+      hasProductImage: sql<boolean>`${productHasDisplayableImageSql(product.id)}`,
       hasCutout: sql<boolean>`${hasCutout(product)}`,
       apparel: sql<boolean>`${categoryFeatureInSql(sql`${product.categoryId}`, ["apparel"])}`,
       hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql("product", sql`${product.id}`)}`,
       hasAmazonPurchase: sql<boolean>`${hasAmazonPurchase(product)}`,
       hasAmazonId: sql<boolean>`${hasAmazonId(product)}`,
-      hasAcquiringExpense: sql<boolean>`${hasAcquiringExpense(product)}`,
-      hasPurchaseProductLink: sql<boolean>`${hasPurchaseProductLink(product)}`,
+      hasAcquiringExpense: hasAcquiringExpense(outer(product.id)),
+      hasPurchaseProductLink: hasPurchaseProductLink(outer(product.id)),
       hasIngredient: sql<boolean>`${hasLiveIngredient(product)}`,
       isFood: sql<boolean>`coalesce(${categoryFeatureInSql(sql`${product.categoryId}`, ["food"])}, false)`,
       hasOpenNeedsYou: hasOpenNeedsYouQuestionSql(

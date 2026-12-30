@@ -57,13 +57,13 @@ async function selectedCoordinatorExecution(
   ) {
     const selected = await readMailImportLineage(db, runId);
     if (!selected?.ledgerPartyId) return false;
-    if (!runningOwnerMatches(selected, selected))
+    if (selected.status !== "running" || selected.retiredAt)
       throw new Error("Selected Email Run is no longer executable.");
     let current = selected;
+    let input = mailResearchRunInput.safeParse(selected.input);
     const visited = new Set<RunId>([runId]);
     while (true) {
       if (current.retiredAt || current.parentRunId) return false;
-      const input = mailResearchRunInput.safeParse(current.input);
       if (!input.success) return false;
       if (!current.predecessorRunId) {
         if (
@@ -96,6 +96,7 @@ async function selectedCoordinatorExecution(
       )
         return false;
       current = predecessor;
+      input = previousInput;
     }
     await assertSelectedMailSources(db, runId, selected.ledgerPartyId);
     const live = await readMailImportLineage(db, runId);

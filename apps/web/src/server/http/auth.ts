@@ -126,6 +126,10 @@ async function getAuthorizedGoogleUserInfo(
 
 function createAuth(env: AuthConfiguration) {
   const isDev = env.NODE_ENV !== "production";
+  const googleProviderOrigin = localGoogleProviderOrigin(
+    env.E2E_AUTH_TEST_MODE,
+    env.E2E_GOOGLE_PROVIDER_URL,
+  );
   const advancedOptions: BetterAuthAdvancedOptions = {};
   // E2E only: the production Worker artifact otherwise emits Secure cookies,
   // which Playwright's Linux WebKit rejects over the harness's localhost HTTP.
@@ -232,8 +236,8 @@ function createAuth(env: AuthConfiguration) {
       // 24h and compares against the session's *createdAt*, which a refresh never
       // moves — so with 7-day sessions the account page's session list 403s
       // (SESSION_NOT_FRESH) six days out of seven. The protection it buys is
-      // re-authentication before those operations; on a single-user instance
-      // that's not worth a permanently broken settings page.
+      // re-authentication before those operations. We prioritize keeping
+      // session management available throughout the signed-in session.
       freshAge: 0,
     },
     // The jwt plugin registers `GET /token` (mints a JWT for the current cookie
@@ -241,16 +245,10 @@ function createAuth(env: AuthConfiguration) {
     // session-JWT one, so don't expose it.
     disabledPaths: ["/token"],
     plugins: [
-      ...(localGoogleProviderOrigin(
-        env.E2E_AUTH_TEST_MODE,
-        env.E2E_GOOGLE_PROVIDER_URL,
-      )
+      ...(googleProviderOrigin
         ? [
             localGoogleProviderPlugin(
-              localGoogleProviderOrigin(
-                env.E2E_AUTH_TEST_MODE,
-                env.E2E_GOOGLE_PROVIDER_URL,
-              )!,
+              googleProviderOrigin,
               (tokens, verifier) =>
                 getAuthorizedGoogleUserInfo(
                   tokens,

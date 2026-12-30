@@ -4,10 +4,7 @@ import type {
   FilterAssembly,
   ProblemFreshness,
 } from "@cubby/schemas/entity-definitions/problems/problem-query";
-import {
-  problemQuery,
-  problemQueryDeclarations,
-} from "@cubby/schemas/entity-definitions/problems/problem-registry";
+import { problemQueryDeclarations } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import type { SortParams } from "@cubby/schemas/pagination";
 import type { ProductConversionCoverageFreshness } from "@cubby/schemas/problems";
 import type { ProblemKey } from "@cubby/schemas/problems-raw-read";
@@ -83,9 +80,6 @@ const readEntityProblem = async (
     : page;
 };
 
-const isDiagnosticKey = (value: string): value is DiagnosticKey =>
-  Object.hasOwn(diagnosticAdapters, value);
-
 // Validated on first use: the scaffolds come from the kernel bindings, which
 // import this module's callers.
 let registryValidated = false;
@@ -95,9 +89,7 @@ const validateRegistry = () => {
     listEntities: new Set(
       listEntities.filter((entity) => kernelScaffold(entity)),
     ),
-    diagnostics: new Set(
-      Object.keys(diagnosticAdapters).filter(isDiagnosticKey),
-    ),
+    diagnostics: new Set(Object.keys(diagnosticAdapters) as DiagnosticKey[]),
   });
   registryValidated = true;
 };
@@ -109,14 +101,6 @@ const toSortParams = (
     orderBy: id,
     direction: desc ? "desc" : "asc",
   }));
-
-const entityProblemForKey = (key: ProblemKey) => {
-  const definition = problemQuery(key);
-  if (definition?.source.kind !== "entity") {
-    throw new Error(`No entity Problem declares "${key}"`);
-  }
-  return { source: definition.source, freshness: definition.freshness };
-};
 
 const statusForFreshness = (freshness: ProblemFreshness): ProblemRunStatus =>
   freshness.kind === "external"
@@ -155,9 +139,10 @@ const usesConversionCoverageProjection = (key: ProblemKey): boolean =>
 export const executeEntityProblem = async (
   db: Database,
   key: ProblemKey,
+  source: EntityProblemSource,
+  freshness: ProblemFreshness,
   options: ProblemRunOptions,
 ): Promise<ProblemRunResult> => {
-  const { source, freshness } = entityProblemForKey(key);
   validateRegistry();
   const pagination = {
     pageIndex: options.pageIndex ?? 0,

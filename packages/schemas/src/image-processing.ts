@@ -156,9 +156,8 @@ const imageProcessingCapabilities = z
   .meta({ id: "ImageProcessingCapabilities" });
 
 /**
- * The device-set half of the master participation switch (PR2 adds the
- * native surface that writes it); `remotePaused` is web-set and lives only on
- * the `Device` row, never on the wire.
+ * The hello request reports the device-set participation switch. The server
+ * sets `remotePaused` separately and returns it in the pull response.
  */
 const imageProcessingParticipation = z
   .object({
@@ -402,7 +401,6 @@ export const selectedImageDescriptionEvidence = z.object({
 /** Claims and provenance always travel with the prose from the same source. */
 export function selectImageDescriptionEvidence(
   analyses: readonly {
-    analysisId: string;
     provider: string | null;
     model: string;
     createdAt: string;
@@ -410,10 +408,10 @@ export function selectImageDescriptionEvidence(
     preferred: boolean;
     result: ImageDescriptionResult;
   }[],
-  correction:
-    | (Pick<z.infer<typeof imageDescriptionCorrection>, "description"> &
-        Partial<Pick<z.infer<typeof imageDescriptionCorrection>, "owner">>)
-    | null,
+  correction: Pick<
+    z.infer<typeof imageDescriptionCorrection>,
+    "description"
+  > | null,
   sourceContentHash: string | null,
 ): z.infer<typeof selectedImageDescriptionEvidence> {
   if (correction)
@@ -603,14 +601,13 @@ export type ImportTargetSummary = z.infer<typeof importTargetSummarySchema>;
 export function imageReadSchemas<
   S extends z.ZodRawShape & { dataQuality: z.ZodType },
 >(base: z.ZodObject<S>) {
-  const field = <K extends keyof S>(key: K): S[K] => base.shape[key];
-  const { dataQuality: _quality, ...outputFields } = base.shape;
+  const { dataQuality, ...outputFields } = base.shape;
   const output = z.object(outputFields);
   const related = base.extend({
     // Optional like `processingIssue`/`importTarget`/`analysisSummary` below:
     // the generic read attaches the batch-loaded score after the row's own
     // fields, so a stored-shape parse may see it absent.
-    dataQuality: field("dataQuality").optional(),
+    dataQuality: dataQuality.optional(),
     associations: z.array(imageAssociationSchema),
     processingIssue: imageProcessingIssue.nullable().optional(),
     importTarget: importTargetSummarySchema.nullable().optional(),

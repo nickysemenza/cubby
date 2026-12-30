@@ -8,7 +8,7 @@ import {
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, sql } from "drizzle-orm";
-import { groupBy, isEqual } from "es-toolkit";
+import { countBy, groupBy, isEqual } from "es-toolkit";
 
 import {
   moneyPatchSql,
@@ -107,15 +107,18 @@ const sameAmount = (left: number | null, right: number | null) =>
 const assertClaimAmounts = (
   targetAmount: number | null,
   claims: readonly LedgerSourceClaimInput[],
-): void => {
-  if (targetAmount === null && claims.length > 0) {
+): bigint | null => {
+  if (claims.length === 0) return null;
+  if (targetAmount === null) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "An Expense needs a cost before it can claim normalized source evidence.",
     );
   }
+  const targetAmountMinor = exactClaimAmount(targetAmount);
   for (const claim of claims) {
-    const matches = sameAmount(claim.normalizedEvidence.amount, targetAmount);
+    const matches =
+      exactClaimAmount(claim.normalizedEvidence.amount) === targetAmountMinor;
     if ((claim.reconciliation.decision === "amounts_match") === matches) {
       continue;
     }
@@ -126,6 +129,7 @@ const assertClaimAmounts = (
         : "A source/target amount mismatch requires accept_target_amount with a note.",
     );
   }
+  return targetAmountMinor;
 };
 
 /**
@@ -177,13 +181,12 @@ async function resolveClaimKeys(
   held: readonly ClaimRow[],
   claims: readonly LedgerSourceClaimInput[],
 ): Promise<ResolvedKey[]> {
+  const heldByIdentity = new Map(held.map((row) => [identity(row), row]));
   const resolved = await Promise.all(
     claims.map(async (claim): Promise<ResolvedKey> => {
       if (claim.sourceKey === undefined) return newClaimKey(claim);
-      const row = held.find(
-        (candidate) =>
-          candidate.source === claim.source &&
-          candidate.sourceKey === claim.sourceKey,
+      const row = heldByIdentity.get(
+        identity({ source: claim.source, sourceKey: claim.sourceKey }),
       );
       if (!row)
         throw createAppError(
@@ -207,7 +210,7 @@ async function resolveClaimKeys(
   );
   const seen = new Set<string>();
   for (const [index, { key }] of resolved.entries()) {
-    const id = `${claims[index]!.source}\0${key}`;
+    const id = identity({ source: claims[index]!.source, sourceKey: key });
     if (seen.has(id))
       throw createAppError(
         "CONSTRAINT_VIOLATION",
@@ -245,7 +248,7 @@ async function resolveReplacement(
 ) {
   const { targetAmount } = owner;
   const keys = await resolveClaimKeys(held, claims);
-  assertClaimAmounts(targetAmount, claims);
+  const targetAmountMinor = assertClaimAmounts(targetAmount, claims);
   return claims.map((claim, index) => {
     const { key, version } = keys[index]!;
     return {
@@ -255,7 +258,7 @@ async function resolveReplacement(
       sourceKey: key,
       sourceKeyVersion: version,
       normalizedEvidence: claim.normalizedEvidence,
-      targetAmountMinor: exactClaimAmount(targetAmount),
+      targetAmountMinor: targetAmountMinor!,
       reconciliationDecision: claim.reconciliation.decision,
       reconciliationNote:
         claim.reconciliation.decision === "accept_target_amount"
@@ -270,44 +273,37 @@ async function refuseConflicts(
   tx: DrizzleTransaction,
   conflicting: ClaimRow[],
 ) {
-  if (conflicting.length > 0) {
-    const owners = conflicting.map((row) =>
-      row.expenseId
-        ? { entity: "expense" as const, id: row.expenseId }
-        : { entity: "ledgerTransfer" as const, id: row.ledgerTransferId! },
-    );
-    const shortcodes = await lookupShortcodes(tx, owners);
-    const publicIdByOwnerId = new Map(
-      owners.flatMap((owner) => {
-        const shortcode = shortcodes.get(entityRefKey(owner.entity, owner.id));
-        return shortcode ? [[owner.id, shortcode] as const] : [];
-      }),
-    );
-    const byTargetId = Object.fromEntries(
-      owners.map(({ id }) => [
-        id,
-        owners.filter((owner) => owner.id === id).length,
-      ]),
-    );
-    const blocker = toPublicImpact(
-      {
-        code: "source-claim-already-owned",
-        effect: "block",
-        label: "source claim owner",
-        description:
-          "An active ledger record already owns one or more requested source claims.",
-        total: conflicting.length,
-        byTargetId,
-      },
-      publicIdByOwnerId,
-      "throw",
-    );
-    throw createBlockedError(
-      "LEDGER_SOURCE_CLAIM_CONFLICT",
-      "A source claim is already attached to a different ledger record.",
-      [blocker],
-    );
-  }
+  const owners = conflicting.map((row) =>
+    row.expenseId
+      ? { entity: "expense" as const, id: row.expenseId }
+      : { entity: "ledgerTransfer" as const, id: row.ledgerTransferId! },
+  );
+  const shortcodes = await lookupShortcodes(tx, owners);
+  const publicIdByOwnerId = new Map(
+    owners.flatMap((owner) => {
+      const shortcode = shortcodes.get(entityRefKey(owner.entity, owner.id));
+      return shortcode ? [[owner.id, shortcode] as const] : [];
+    }),
+  );
+  const byTargetId = countBy(owners, ({ id }) => id);
+  const blocker = toPublicImpact(
+    {
+      code: "source-claim-already-owned",
+      effect: "block",
+      label: "source claim owner",
+      description:
+        "An active ledger record already owns one or more requested source claims.",
+      total: conflicting.length,
+      byTargetId,
+    },
+    publicIdByOwnerId,
+    "throw",
+  );
+  throw createBlockedError(
+    "LEDGER_SOURCE_CLAIM_CONFLICT",
+    "A source claim is already attached to a different ledger record.",
+    [blocker],
+  );
 }
 
 async function forOwner<T>(item: Replacement, run: () => Promise<T>) {

@@ -44,7 +44,7 @@ import { auditLogContract } from "~/contracts/audit-log.contract";
 import { entityGraphContract } from "~/contracts/entity-graph.contract";
 import { fieldExplanationContract } from "~/contracts/field-explanation.contract";
 import {
-  defineMcpTools,
+  type McpToolDeclaration,
   kernelAction,
   mcpAction,
   mcpActionOverride,
@@ -55,8 +55,7 @@ import {
   slimUsdaFood,
   slimUsdaFoodListItem,
 } from "~/contracts/mcp-projections";
-import { ENTITY_PREVIEW_RESOURCE } from "~/contracts/mcp.contract";
-import { mcpContract } from "~/contracts/mcp.contract";
+import { ENTITY_PREVIEW_RESOURCE, mcpContract } from "~/contracts/mcp.contract";
 import { healthContract } from "~/domains/health/health.contract";
 import { householdContributionContract } from "~/domains/household-contribution/household-contribution.contract";
 import { imageUploadContract } from "~/domains/image/image-upload.contract";
@@ -179,26 +178,12 @@ const mcpTraceInput = traceInput
     }
   });
 
-const mcpFieldExplanationInput = z
-  .strictObject({
-    entity: entitySchema,
-    id: z.string().min(1),
-    field: fieldExplanationInput.shape.field,
-    displayedResult: fieldExplanationInput.shape.displayedResult,
-    scope: mcpExplainEntityRef.optional(),
-    surface: fieldExplanationInput.shape.surface,
-  })
-  .superRefine((value, ctx) => {
-    if (value.entity === "usda-food") return;
-    const parsed = parseShortcode(value.id);
-    if (!parsed || parsed.type !== value.entity) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["id"],
-        message: "expected a shortcode for the declared entity",
-      });
-    }
-  });
+const mcpFieldExplanationInput = mcpExplainEntityRef.safeExtend({
+  field: fieldExplanationInput.shape.field,
+  displayedResult: fieldExplanationInput.shape.displayedResult,
+  scope: mcpExplainEntityRef.optional(),
+  surface: fieldExplanationInput.shape.surface,
+});
 
 /** MCP-only metadata: kernel verbs, tool descriptions, and schema/output shaping. */
 export const MCP_TOOL_DESCRIPTIONS = {
@@ -430,7 +415,7 @@ export const MCP_ACTION_OVERRIDES = {
   ),
   // Already compacted by nutrient detail. Generic row selection drops nutrition.
   "meal.intakeRange": mcpActionOverride(mealContract.ops.intakeRange, {
-    page: { items: "items", fullRows: true },
+    page: { fullRows: true },
   }),
   "meal.getShoppingList": mcpActionOverride(mealContract.ops.getShoppingList, {
     output: mealContract.ops.getShoppingList.output.extend({
@@ -442,7 +427,7 @@ export const MCP_ACTION_OVERRIDES = {
     }),
   }),
   "ranking.experiences": mcpActionOverride(rankingContract.ops.experiences, {
-    page: { items: "items", fullRows: true },
+    page: { fullRows: true },
   }),
   "health.browse": mcpActionOverride(healthContract.ops.browse, {
     page: { items: "samples", fullRows: true },
@@ -486,7 +471,7 @@ export const MCP_ACTION_OVERRIDES = {
   }),
   "entity.trace": mcpActionOverride(entityGraphContract.ops.trace, {
     input: mcpTraceInput,
-    mapInput: ({ id, referencesOnly }) => ({ id, referencesOnly }),
+    mapInput: ({ entity: _entity, ...args }) => args,
     telemetryEntity: (input) => input.entity ?? parseShortcode(input.id)?.type,
   }),
   "fieldExplanation.explain": mcpActionOverride(
@@ -762,7 +747,7 @@ export const MCP_ACTION_OVERRIDES = {
   ),
 } satisfies Readonly<Record<string, McpActionOverride>>;
 
-export const MCP_TOOLS = defineMcpTools({
+export const MCP_TOOLS = {
   entity_preview: {
     actions: {
       show: mcpAction({
@@ -778,7 +763,7 @@ export const MCP_TOOLS = defineMcpTools({
       get: mcpAction({
         op: kernelAction("get", "query"),
         description:
-          'One record by its shortcode (`{ entity, id, missing?, resultDetail?, fields? }`), or a batch of up to 50 gets (`{ items: [...], resultDetail? }`) where items for the same entity with the same fields and detail run as one set-based read. `missing: "null"` returns null instead of an error. `resultDetail: "full"` returns the complete projection — for a Product the detailed media read; the default summary is identity plus status; "compact" is the same identity-and-status row list compact returns (no child collections, labels or long notes). `fields` returns only those keys (dot paths like "financialReconciliation.status"; `id` always) of the full projection.',
+          'One record by its shortcode (`{ entity, id, missing?, resultDetail?, fields? }`), or a batch of up to 50 gets (`{ items: [...], resultDetail? }`) where items for the same entity with the same fields and detail run as one set-based read. `missing: "null"` returns null instead of an error. `resultDetail: "full"` returns the complete projection — for a Product the detailed media read; the default summary is identity plus status; "compact" returns identity and status without child collections, labels or long notes. `fields` returns only those keys (dot paths like "financialReconciliation.status"; `id` always) of the full projection.',
       }),
       list: mcpAction({
         op: kernelAction("list", "query"),
@@ -856,4 +841,4 @@ export const MCP_TOOLS = defineMcpTools({
       }),
     },
   },
-});
+} satisfies Readonly<Record<string, McpToolDeclaration>>;

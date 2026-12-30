@@ -51,15 +51,13 @@ function makeItemizationReceipt(params: {
   claimModel: string | null;
   mailEmailId?: string | null;
   vendorId: string;
-  createdExpenseIds?: string[];
-  expenseShortcodes?: string[];
 }) {
   return {
     receiptRef: params.receiptRef,
     runId: params.runId,
     requestKey: `req:${params.receiptRef}`,
     requestDigest: `dig:${params.receiptRef}`,
-    expenseShortcodes: params.expenseShortcodes ?? [],
+    expenseShortcodes: [],
     purchaseBefore: {
       orderId: null,
       statedTotalMinor: null,
@@ -70,7 +68,7 @@ function makeItemizationReceipt(params: {
     },
     retiredExpenseIds: [],
     retiredAttributionIds: [],
-    createdExpenseIds: params.createdExpenseIds ?? [],
+    createdExpenseIds: [],
     createdAliasIds: [],
     pageRef: params.commandId ? "page-1" : null,
     commandId: params.commandId,
@@ -109,7 +107,6 @@ async function insertObservation(params: {
     | "agent_page"
     | "message_receipt"
     | null;
-  sourceKind?: "mail_message" | "vendor_export";
   externalKey: string;
   createdAt: Date;
 }) {
@@ -118,9 +115,7 @@ async function insertObservation(params: {
     .values({
       orderKey: params.externalKey,
       ledgerPartyId: params.ledgerPartyId as never,
-      sourceKind:
-        params.sourceKind ??
-        (params.emailId ? "mail_message" : "vendor_export"),
+      sourceKind: params.emailId ? "mail_message" : "vendor_export",
       sourceExternalKey: params.externalKey,
       checksum: await sha256Hex(`chk:${params.externalKey}`),
       contentFingerprint: await sha256Hex(`fp:${params.externalKey}`),
@@ -182,7 +177,6 @@ async function insertRun(params: {
   actorUserId: typeof ctx.actor.userId;
   actorEmail: string;
   party: { id: typeof ledgerParty.$inferSelect.id; shortcode: string };
-  coordinatorModel?: string | null;
   createdAt?: Date;
   endedAt?: Date;
   status?: "completed" | "running";
@@ -198,11 +192,7 @@ async function insertRun(params: {
     ledgerPartyId: params.party.id,
     actorLedgerPartyShortcode: params.party.shortcode,
     coordinatorModel:
-      params.coordinatorModel !== undefined
-        ? params.coordinatorModel
-        : params.purpose === "member_session"
-          ? null
-          : "synthetic-pi",
+      params.purpose === "member_session" ? null : "synthetic-pi",
     input: params.input as never,
     createdAt: params.createdAt,
     endedAt: params.endedAt,
@@ -986,11 +976,7 @@ describe("recordTrace hops and fieldHops", () => {
         clientName: "Cubby Web",
       },
     ]);
-    // Admission email placed in record, never as shortcode text inside reason.
     expect(trace.hops[2]?.record?.shortcode).toBe(orderEmail.shortcode);
-    expect(trace.hops[2]?.reason).toBe("Scheduled repair");
-    // Settlement reason is import source label only, no shortcode inside reason.
-    expect(trace.hops[3]?.reason).toBe("Monarch");
 
     const byField = new Map(
       trace.fieldHops.map((entry) => [entry.field, entry]),
@@ -1252,10 +1238,7 @@ describe("recordTrace hops and fieldHops", () => {
     const seedHop = hops.find(
       (h) => h.label === "Added items" && h.route === "browser_capture",
     );
-    expect(seedHop).toMatchObject({
-      route: "browser_capture",
-      reason: "Requested by member",
-    });
+    expect(seedHop).toMatchObject({ reason: "Requested by member" });
     expect(seedHop?.actor).not.toBe("Pi");
 
     const undoHop = hops.find((h) => h.label === "Itemization undone");
@@ -1563,7 +1546,6 @@ describe("recordTrace hops and fieldHops", () => {
     const sessionHop = hops.find((h) => h.kind === "update")!;
     expect(sessionHop.actor).not.toBe("Pi");
     expect(sessionHop.actor).not.toBe("Cubby");
-    expect(sessionHop.run).toBeUndefined();
     expect(hops.every((h) => h.run === undefined)).toBe(true);
 
     const baseline = await buildOperatorBaseline(

@@ -23,8 +23,9 @@ export const derivedProblemQueries = [
     },
     freshness: { kind: "live" },
     title: "Duplicate product identities",
-    description: "Live Products that share one brand and model.",
-    emptyMessage: "Each brand and model belongs to one product.",
+    description:
+      "Live, non-miscellaneous Products with a known brand and a nonblank model that share both values.",
+    emptyMessage: "No Products in this check share a brand and model.",
     source: {
       kind: "derived",
       diagnostic: "duplicate-product-identities",

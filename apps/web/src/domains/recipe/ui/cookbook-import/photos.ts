@@ -36,4 +36,4 @@ export const recipePhotos = (
 export const selectedPhotoItemIds = (
   recipesById: ReadonlyMap<string, CookbookRecipe>,
   ids: readonly string[],
-): string[] => ids.filter((id) => recipePhotos(recipesById.get(id)).length > 0);
+): string[] => ids.filter((id) => heroPhoto(recipesById.get(id)) !== undefined);

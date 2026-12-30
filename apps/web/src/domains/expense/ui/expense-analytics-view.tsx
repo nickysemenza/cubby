@@ -63,11 +63,6 @@ import {
 } from "./expense-analyze-config";
 
 const expenseAnalyzeSearchSchema = z.object(expenseAnalyzeSearchFields);
-const dateSearch = (search: {
-  date?: string;
-  dateFrom?: string;
-  dateTo?: string;
-}) => ({ date: search.date, dateFrom: search.dateFrom, dateTo: search.dateTo });
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 
 import { AllocationShareNote } from "./allocation-share-note";
@@ -122,7 +117,7 @@ export function ExpenseAnalyticsView() {
   const analyzeConfig = useMemo(
     () =>
       expenseAnalyzeConfigFromSearch(
-        { ...expenseAnalyzeSearchSchema.parse(search), ...dateSearch(search) },
+        expenseAnalyzeSearchSchema.parse(search),
         filters,
       ),
     [filters, search],
@@ -150,10 +145,11 @@ export function ExpenseAnalyticsView() {
       ? { trade: soleTrade, costType: soleValue(filters.costType) ?? null }
       : null;
 
+  const activeTrade = activeCell?.trade;
+  const activeCostType = activeCell?.costType;
   const handleCellClick = useCallback(
     (trade: Trade, costType: CostType | null) => {
-      const clear =
-        activeCell?.trade === trade && activeCell.costType === costType;
+      const clear = activeTrade === trade && activeCostType === costType;
       void navigate({
         search: (prev) => ({
           ...prev,
@@ -163,8 +159,7 @@ export function ExpenseAnalyticsView() {
         replace: true,
       });
     },
-    // oxlint-disable-next-line react/exhaustive-deps -- The fresh wrapper is intentionally excluded; stable semantic members and scalar keys govern this hook.
-    [navigate, activeCell],
+    [navigate, activeTrade, activeCostType],
   );
   const handleOpenLedger = useCallback(
     (filter: Record<string, string>) => {
@@ -622,19 +617,6 @@ function ProjectRankedBars({
   byProject: ExpenseProjectAggregate[];
 }) {
   const { emojiById } = useRecordEmojiById("project");
-  const identityById = useMemo(
-    () =>
-      new Map<string, { name: string; emoji: string | null }>(
-        byProject.map((row) => [
-          row.projectId,
-          {
-            name: row.projectName,
-            emoji: emojiById.get(row.projectId) ?? null,
-          },
-        ]),
-      ),
-    [byProject, emojiById],
-  );
 
   return (
     <RankedBarBreakdown
@@ -644,18 +626,16 @@ function ProjectRankedBars({
       idKey="projectId"
       margin={{ top: 10, right: 40, bottom: 32, left: 180 }}
       formatAxisLabel={(row) => {
-        const emoji = identityById.get(row.projectId)?.emoji;
+        const emoji = emojiById.get(row.projectId);
         return emoji ? `${emoji} ${row.projectName}` : row.projectName;
       }}
       renderLabel={(row) => (
         <RecordChartLabel
           entity="project"
-          identity={
-            identityById.get(row.projectId) ?? {
-              name: row.projectName,
-              emoji: null,
-            }
-          }
+          identity={{
+            name: row.projectName,
+            emoji: emojiById.get(row.projectId) ?? null,
+          }}
         />
       )}
       emptyIcon={BuildingIcon}

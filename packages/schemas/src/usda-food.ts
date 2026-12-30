@@ -1,4 +1,3 @@
-import { capitalize } from "@cubby/schemas/values/text-case";
 import { barcodeDigits } from "@cubby/schemas/values/upc";
 import { z } from "zod";
 
@@ -51,8 +50,7 @@ export const dataTypeEnum = z.enum([
 ]);
 export type DataType = z.infer<typeof dataTypeEnum>;
 
-// Human-friendly labels for the USDA data_type enum. Anything not listed falls
-// back to a title-cased version of the raw value.
+// Human-friendly labels for the USDA data_type enum.
 const DATA_TYPE_LABELS = {
   branded_food: "Branded",
   sr_legacy_food: "SR Legacy",
@@ -63,12 +61,10 @@ const DATA_TYPE_LABELS = {
   market_acquisition: "Market",
   sample_food: "Sample",
   sub_sample_food: "Sub-sample",
-} as const satisfies Partial<Record<DataType, string>>;
+} as const satisfies Record<DataType, string>;
 
 export function dataTypeLabel(dataType: DataType): string {
-  return (
-    DATA_TYPE_LABELS[dataType] ?? dataType.split("_").map(capitalize).join(" ")
-  );
+  return DATA_TYPE_LABELS[dataType];
 }
 
 // Preference order for ranking USDA search results, lower = surfaced first.
@@ -148,7 +144,6 @@ export const foodSummary = z.object({
   nutritionInfo,
   portionInfoRaw: z.array(foodPortion),
 });
-export type BrandedFoodInfo = z.infer<typeof brandedFoodInfo>;
 export type NutrientSummary = z.infer<typeof nutrientSummary>;
 export type FoodSummary = z.infer<typeof foodSummary>;
 
@@ -323,7 +318,7 @@ const CODE_TO_NUTRIENT: Record<string, NutrientInfo> = Object.fromEntries(
   Object.values(TIER1_NUTRIENTS).map((n) => [n.code, n]),
 );
 
-const CODE_TO_KEY: Record<string, string> = Object.fromEntries(
+const CODE_TO_KEY = new Map<string, string>(
   Object.entries(TIER1_NUTRIENTS).map(([key, n]) => [n.code, key]),
 );
 
@@ -334,7 +329,7 @@ export function getNutrientUnit(code: string): string {
 export function getNutrientKey(code: NutrientCode): NutrientKey;
 export function getNutrientKey(code: string): string;
 export function getNutrientKey(code: string): string {
-  return CODE_TO_KEY[code] ?? code;
+  return CODE_TO_KEY.get(code) ?? code;
 }
 
 export function getNutrientDisplayName(code: string): string {
@@ -342,14 +337,7 @@ export function getNutrientDisplayName(code: string): string {
 }
 
 export function isTier1Nutrient(code: string): code is NutrientCode {
-  return code in CODE_TO_NUTRIENT;
-}
-
-function getNutrientValue(
-  nutrients: NutrientsPer100,
-  code: string,
-): number | undefined {
-  return nutrients[code];
+  return Object.hasOwn(CODE_TO_NUTRIENT, code);
 }
 
 export function getNutrientValueByKey(
@@ -357,7 +345,7 @@ export function getNutrientValueByKey(
   key: NutrientKey,
 ): number | undefined {
   const code = TIER1_NUTRIENTS[key].code;
-  return getNutrientValue(nutrients, code);
+  return nutrients[code];
 }
 
 /**

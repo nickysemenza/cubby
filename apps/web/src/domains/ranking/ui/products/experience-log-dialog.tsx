@@ -264,7 +264,6 @@ export function ExperienceLogDialog({
         size="md"
         title={`Which ${labels.product.toLowerCase()} is this?`}
         description="More than one could match, so nothing is saved yet."
-        pending={log.isPending}
         footer={
           <Row justify="between" gap="sm">
             <Button
@@ -289,7 +288,6 @@ export function ExperienceLogDialog({
         <CandidateList
           candidates={log.data.candidates}
           profile={profile}
-          disabled={log.isPending}
           onPick={({ id }) => {
             // Kept, so a failed save goes back to the form with this choice.
             target.choose(id);

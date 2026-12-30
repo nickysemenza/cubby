@@ -125,11 +125,10 @@ const browserPreviewPresentation: PreviewPresentationPort = {
   subscribe: subscribePreviewPresentation,
 };
 
-type PreviewIdField = "id" | "previewId" | "fdc_id";
+type PreviewIdField = "id" | "fdc_id";
 
 export interface EntityPreviewRowData {
   id?: string | number | null;
-  previewId?: string | number | null;
   fdc_id?: string | number | null;
   entityKind?: Entity | null;
 }
@@ -442,12 +441,7 @@ export function useEntityPreview(
       const rowData = row.original;
       const entityKind = fixedEntity ?? rowData.entityKind;
       if (!entityKind) return null;
-      const targetId =
-        idField === "previewId"
-          ? rowData.previewId
-          : idField === "fdc_id"
-            ? rowData.fdc_id
-            : rowData.id;
+      const targetId = rowData[idField];
       if (targetId === undefined || targetId === null) return null;
       const id = String(targetId);
       const rowKey = String(row.id ?? rowData.id ?? id);
@@ -844,6 +838,5 @@ export function useEntityPreview(
     closePreview,
     closePreviewFor,
     isInspectorOpen,
-    presentation,
   };
 }

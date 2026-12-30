@@ -17,10 +17,12 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import {
   dataExceptionRecord,
   entityExternalId,
+  entityIdentity,
   product,
   productCategory,
   purchase,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
@@ -36,9 +38,15 @@ import {
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 
-import { clearDataException, setDataException } from "./exceptions";
+import { researchDistinctReason } from "./exception-reasons";
+import {
+  clearDataException,
+  currentPairDecision,
+  setDataException,
+} from "./exceptions";
 import { loadDataQualities } from "./hydrate";
 import { evaluateRule, filled } from "./rules";
+import { currentQualityException } from "./sql";
 import { loadPublishedQuality, prepareQualityPublications } from "./stored";
 
 const page = { pageIndex: 0, pageSize: 50 };
@@ -52,6 +60,97 @@ const page = { pageIndex: 0, pageSize: 50 };
  */
 describe("data quality: list filters, sort and hydration agree", () => {
   const ctx = withTestDb();
+
+  it("invalidates a distinct-product receipt when a merged alias has a newer reversed decision", async () => {
+    const make = (name: string) =>
+      createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name }),
+        ctx.actor,
+      );
+    const owner = await make("Synthetic owner");
+    const alias = await make("Synthetic former peer");
+    const peer = await make("Synthetic current peer");
+    const db = unwrapDb(ctx.db);
+    const decide = async (
+      first: typeof owner.entityId,
+      second: typeof owner.entityId,
+      kind: "distinct" | "release",
+      at: Date,
+    ) => {
+      const [row] = await db
+        .insert(decision)
+        .values({
+          channel: "identity",
+          subject: `product:${first}`,
+          slot: `product:${second}`,
+          kind,
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+          at,
+        })
+        .returning({ id: decision.id });
+      if (!row) throw new Error("Expected a synthetic decision");
+      return row.id;
+    };
+
+    const distinctId = await decide(
+      owner.entityId,
+      alias.entityId,
+      "distinct",
+      new Date("2026-01-01"),
+    );
+    await db
+      .update(entityIdentity)
+      .set({
+        mergedIntoId: peer.entityId,
+        deletedAt: new Date(),
+      })
+      .where(eq(entityIdentity.id, alias.entityId));
+    await db
+      .update(product)
+      .set({ deletedAt: new Date() })
+      .where(eq(product.id, alias.entityId));
+    await db.insert(dataExceptionRecord).values({
+      entityId: owner.entityId,
+      entityKind: "product",
+      check: "product_brand",
+      reason: researchDistinctReason,
+      note: `Keeping these Products separate leaves the brand empty. Decision ${distinctId}`,
+    });
+    const receiptIsCurrent = async () => {
+      const [row] = await db
+        .select({ current: currentQualityException() })
+        .from(dataExceptionRecord)
+        .where(eq(dataExceptionRecord.entityId, owner.entityId));
+      return row?.current;
+    };
+    expect(
+      await currentPairDecision(
+        ctx.db,
+        "product",
+        owner.entityId,
+        peer.entityId,
+      ),
+    ).toEqual({ id: distinctId, kind: "distinct" });
+    expect(await receiptIsCurrent()).toBe(true);
+
+    const releaseId = await decide(
+      peer.entityId,
+      owner.entityId,
+      "release",
+      new Date("2026-01-02"),
+    );
+    expect(
+      await currentPairDecision(
+        ctx.db,
+        "product",
+        owner.entityId,
+        peer.entityId,
+      ),
+    ).toEqual({ id: releaseId, kind: "release" });
+    expect(await receiptIsCurrent()).toBe(false);
+  });
 
   it("treats Unicode whitespace identically in stored checks and SQL", async () => {
     for (const value of [
@@ -174,6 +273,15 @@ describe("data quality: list filters, sort and hydration agree", () => {
       },
       ctx.actor,
     );
+
+    await publishQualityFixtures(ctx.db, "vendor");
+    const [brandBefore] = await loadPublishedQuality(ctx.db, "vendor", [
+      brand.entityId,
+    ]);
+    expect(brandBefore?.checks).toMatchObject({
+      vendor_logo: "gap",
+      vendor_website: "gap",
+    });
 
     // Leave the previous snapshots and exceptions in place.
     await unwrapDb(ctx.db)
@@ -531,7 +639,6 @@ describe("data quality: list filters, sort and hydration agree", () => {
     expect(soldGaps).toContain("product_unpurchased");
     expect(soldGaps).toContain("product_category");
     expect(soldGaps).toContain("product_external_id");
-    // A missing category is indispensable identity: capped at 69.
     expect(
       hydrated.get(bought.entityId)?.gaps.map((gap) => gap.check),
     ).not.toContain("product_unpurchased");
@@ -633,15 +740,14 @@ describe("data quality: list filters, sort and hydration agree", () => {
     const gaps = (row: (typeof rows)[number]) =>
       quality(row).gaps.map((gap) => gap.check);
 
-    // Weights: name 3, brandName 2, external id 2, category 3, price 3.
-    // Name + maker + category of name + maker + external id + category.
     expect(gaps(catalog)).not.toContain("product_price");
-    // Name + maker + price of those plus external id + category.
     expect(gaps(zero)).not.toContain("product_price");
     expect(gaps(refunded)).not.toContain("product_price");
-    // Stock adds the price gap plus the weight-1 image and purchase checks.
     expect(gaps(stocked)).toContain("product_price");
-    // 10/13 weighted, but a missing category caps at 69.
+    const [pricedPublication] = await loadPublishedQuality(ctx.db, "product", [
+      priced.entityId,
+    ]);
+    expect(pricedPublication?.checks.product_price).toBe("pass");
     expect(gaps(uncategorized)).toEqual([
       "product_orphaned",
       "product_category",

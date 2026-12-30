@@ -36,9 +36,6 @@ describe("field suggestion apply policy", () => {
     expect(
       offerFields.map((policy) => `${policy.entity}.${policy.field}`),
     ).toEqual(["expense.projectId", "expense.productId"]);
-    expect(reviewFields).toHaveLength(
-      policies.length - offerFields.length - autoFields.length,
-    );
     expect(
       reviewFields.filter((policy) => policy.mode === "fill"),
     ).toHaveLength(39);

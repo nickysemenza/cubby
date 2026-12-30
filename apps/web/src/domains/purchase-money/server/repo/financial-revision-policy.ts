@@ -48,7 +48,6 @@ export type RevisionObservation = {
 };
 
 export type RevisionOccurrence = {
-  id: string;
   identityKind: string | null;
   reviewState: string | null;
   currentObservationId: string | null;
@@ -97,7 +96,7 @@ export function pendingPostedPair<O extends RevisionObservation>(
     };
   const [before] = pending as [O];
   const [after] = posted as [O];
-  if (observations.some((row) => row !== before && row !== after))
+  if (observations.length !== 2)
     return {
       ok: false,
       reason:

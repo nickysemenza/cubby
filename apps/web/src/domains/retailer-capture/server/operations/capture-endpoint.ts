@@ -328,9 +328,29 @@ async function readJson(
 ): Promise<{ ok: true; value: unknown } | { ok: false; tooLarge: boolean }> {
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (declared > limit) return { ok: false, tooLarge: true };
-  const text = await request.text();
-  if (new TextEncoder().encode(text).byteLength > limit)
-    return { ok: false, tooLarge: true };
+  const reader = request.body?.getReader();
+  if (!reader) return { ok: true, value: {} };
+
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > limit) {
+        void reader.cancel().catch(() => {
+          // SILENT: The oversized-body refusal is independent of stream cleanup.
+        });
+        return { ok: false, tooLarge: true };
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
   if (!text.trim()) return { ok: true, value: {} };
   try {
     return { ok: true, value: JSON.parse(text) };

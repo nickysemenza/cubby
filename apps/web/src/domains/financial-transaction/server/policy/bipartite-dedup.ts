@@ -1,10 +1,5 @@
 import { parseBankDescriptor } from "@cubby/schemas/financial-transaction-fields";
 
-/** A `$0.00` statement row records no money and never books. */
-export function isZeroAmountStatementRow(amountMinor: bigint): boolean {
-  return amountMinor === 0n;
-}
-
 /** Wallet markers a card prints before the merchant (`APLPAY BLUE CAFE`). */
 export const WALLET_PREFIX =
   /^[ \t]*(APLPAY|APPLE PAY|GOOGLE PAY|GPAY)[ \t]+/iu;
@@ -20,12 +15,7 @@ export function normalizeRawVsCleanDescriptor(raw: string): string {
   const merchant = parseBankDescriptor(
     raw.normalize("NFKC").replace(WALLET_PREFIX, ""),
   ).merchant;
-  return merchant
-    ? merchant
-        .replace(/[^\p{L}\p{N}]+/gu, " ")
-        .trim()
-        .replace(/\s+/gu, " ")
-    : "";
+  return merchant ? merchant.replace(/[^\p{L}\p{N}]+/gu, " ").trim() : "";
 }
 
 /** One open statement row of a charge on the caller's account. */
@@ -45,8 +35,6 @@ type BipartiteCopyMatch =
       kind: "matched";
       /** The transaction `self` records. */
       transactionId: string;
-      /** Every unbooked row of `self`'s source, paired 1:1. */
-      pairs: readonly { occurrenceId: string; transactionId: string }[];
     };
 
 const byId = (left: string, right: string) =>
@@ -81,7 +69,7 @@ export function computeBipartiteCopyMatches<T extends BipartiteCopy>(
   for (const row of group) {
     bySource.set(row.source, [...(bySource.get(row.source) ?? []), row]);
   }
-  const own = bySource.get(self.source) ?? [self];
+  const own = bySource.get(self.source)!;
   if (own.length < 2 || bySource.size < 2) return { kind: "none" };
   const others = [...bySource.entries()].filter(
     ([source]) => source !== self.source,
@@ -117,12 +105,10 @@ export function computeBipartiteCopyMatches<T extends BipartiteCopy>(
     .filter((row) => row.transactionId === null)
     .sort((left, right) => byId(left.occurrenceId, right.occurrenceId));
   if (free.length !== unbooked.length) return { kind: "ambiguous" };
-  const pairs = unbooked.map((row, index) => ({
-    occurrenceId: row.occurrenceId,
-    transactionId: free[index]!,
-  }));
-  const mine = pairs.find((pair) => pair.occurrenceId === self.occurrenceId);
-  return mine
-    ? { kind: "matched", transactionId: mine.transactionId, pairs }
-    : { kind: "none" };
+  const index = unbooked.findIndex(
+    (row) => row.occurrenceId === self.occurrenceId,
+  );
+  return index < 0
+    ? { kind: "none" }
+    : { kind: "matched", transactionId: free[index]! };
 }

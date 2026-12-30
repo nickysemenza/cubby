@@ -8,20 +8,15 @@
  * (schema.org JSON-LD, OpenGraph, labeled text, repeated rows and cards), and
  * `inspect.ts` ranks what they found in the worker.
  *
- * `compactPageBundle` never reads form fields, inline scripts, cookies, CSRF
- * or other token meta tags, hidden or editable regions, or iframes. Text is
- * visible text as the page prints it, card numbers and email addresses
- * included, and every part is bounded in size. Link labels are visible text
- * the same way. To bound its size, JSON-LD is an allowlist: only schema.org
- * types that describe a product, order, invoice or recipe, each with only
- * the fields named for it. Every URL in JSON-LD and OpenGraph keeps only its
- * origin and path.
+ * Probe and context can check identity without collecting full page evidence.
+ * Evidence reads bounded rendered text and structured data. Investigation also
+ * reads approved same-origin frames and indexes text from eligible disclosures.
+ * The reader excludes form values, inline scripts outside the JSON-LD allowlist,
+ * cookies, and token meta tags. JSON-LD and OpenGraph report bare URLs.
  *
- * A few parts serve only the worker: `lines` (short labeled lines
- * `inspect.ts` reads order numbers and totals from), each order row's
- * `imageSrc` (the fetchable thumbnail, signed query and all, which the worker
- * stages and Cubby sees only stripped), and `orderRows` (an order list's
- * detail links, which open in the worker tab).
+ * The worker uses short labeled lines to identify orders and totals. Order rows
+ * pair list entries with detail links. Image candidates and table or disclosure
+ * image references carry fetchable URLs for worker staging.
  */
 
 /** What the page itself suggests; `inspect.ts` decides the final kind. */
@@ -267,11 +262,6 @@ export function compactPageBundle(
     const last = value.charCodeAt(max - 1);
     return value.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
   };
-  /**
-   * Whether a query value is a secret rather than an identifier: a long
-   * opaque run (24 or more hex, base64url or token characters) such as a
-   * session, signature or one-time code. Such a value is dropped.
-   */
   const STILL_ENCODED = /%[0-9a-f]{2}/iu;
   const decodeStrict = (value: string): string[] | null => {
     const forms = [value];
@@ -298,6 +288,8 @@ export function compactPageBundle(
     const [, name = pair, value = ""] = /^([^=]*)=(.*)$/su.exec(pair) ?? [];
     return [name, value].map((part) => decodeStrict(part.replace(/\+/gu, " ")));
   };
+  // Treat opaque runs of 24 or more token characters and any value over
+  // 40 characters as secrets.
   const secretValue = (value: string) =>
     /[A-Za-z0-9_\-+/=.~%]{24,}/u.test(value) || value.length > 40;
   const safeUrl = (raw: string | null | undefined, keepQuery = false) => {
@@ -613,7 +605,6 @@ export function compactPageBundle(
       "og:title",
       "og:type",
       "product:price:amount",
-      "product:price:currency",
       ...productFields.keys(),
     ]);
     const values: Record<string, string> = {};
@@ -1099,8 +1090,8 @@ export function compactPageBundle(
       ...all<HTMLTableElement>("table"),
       ...all<HTMLTableElement>(roles),
     ]) {
-      if (tables.length >= 5 || !visible(table) || table.closest(CART_SIDEBAR))
-        continue;
+      if (tables.length >= 5) break;
+      if (!visible(table) || table.closest(CART_SIDEBAR)) continue;
       const rows: string[][] = [];
       for (const row of table.rows ?? partsOf(table, "[role='row']", roles)) {
         if (rows.length >= 40) break;
@@ -1115,30 +1106,33 @@ export function compactPageBundle(
           .slice(0, 20)
           .map((cell) => sliceSafe(clean(walkText(cell)), 400));
         if (!cells.some(Boolean)) continue;
-        const hrefs = new Set<string>();
-        for (const anchor of row.querySelectorAll<HTMLAnchorElement>(
-          "a[href]",
-        )) {
-          if (
-            anchor.closest("tr,[role='row']") !== row ||
-            !visible(anchor) ||
-            inactiveLink(anchor)
-          )
-            continue;
-          const href = losslessUrl(printedHref(anchor));
-          if (href && links.some((link) => link.href === href)) hrefs.add(href);
-          if (hrefs.size === 8) break;
-        }
-        const thumbnail = row.querySelector("table")
-          ? undefined
-          : lineImage(row);
-        if (hrefs.size || thumbnail) {
-          tableAssets.push({
-            table: tables.length,
-            row: rows.length,
-            hrefs: [...hrefs],
-            ...thumbnail,
-          });
+        if (investigation) {
+          const hrefs = new Set<string>();
+          for (const anchor of row.querySelectorAll<HTMLAnchorElement>(
+            "a[href]",
+          )) {
+            if (
+              anchor.closest("tr,[role='row']") !== row ||
+              !visible(anchor) ||
+              inactiveLink(anchor)
+            )
+              continue;
+            const href = losslessUrl(printedHref(anchor));
+            if (href && links.some((link) => link.href === href))
+              hrefs.add(href);
+            if (hrefs.size === 8) break;
+          }
+          const thumbnail = row.querySelector("table")
+            ? undefined
+            : lineImage(row);
+          if (hrefs.size || thumbnail) {
+            tableAssets.push({
+              table: tables.length,
+              row: rows.length,
+              hrefs: [...hrefs],
+              ...thumbnail,
+            });
+          }
         }
         rows.push(cells);
       }
@@ -1599,9 +1593,9 @@ export function compactPageBundle(
       meta: {
         width?: number;
         height?: number;
-        source?: string;
+        source: string;
         alt?: string;
-      } = {},
+      },
     ) => {
       if (typeof raw !== "string") return;
       const url = safeUrl(raw, true);
@@ -1614,7 +1608,7 @@ export function compactPageBundle(
       images.set(url, {
         width: meta.width ?? 0,
         height: meta.height ?? 0,
-        source: prior?.source ?? meta.source ?? "meta",
+        source: prior?.source ?? meta.source,
         ...(meta.alt ? { alt: sliceSafe(clean(meta.alt), 300) } : {}),
       });
     };
@@ -3307,11 +3301,7 @@ export function compactPageBundle(
           anchor.closest("li, tr, article, [role='row']") ??
           anchor.parentElement ??
           anchor;
-        if (
-          card !== document.body &&
-          !card.matches("main, html, body") &&
-          !ambiguous.has(card)
-        ) {
+        if (!card.matches("main, html, body") && !ambiguous.has(card)) {
           const entry = orderCards.get(card) ?? { orderId: pathId, links: [] };
           if (entry.orderId.toUpperCase() !== pathId.toUpperCase()) {
             ambiguous.add(card);
@@ -3451,11 +3441,7 @@ export function compactPageBundle(
         depth += 1, child = child.parentElement
       ) {
         const parent = child.parentElement;
-        if (
-          !parent ||
-          parent === document.body ||
-          parent === document.documentElement
-        )
+        if (parent === document.body || parent === document.documentElement)
           break;
         if (primaryHeading && child.contains(primaryHeading)) break;
         let set = parentChildren.get(parent);
@@ -3648,9 +3634,7 @@ export function compactPageBundle(
 
     const hasTotalLine =
       hasReceiptTotals ||
-      lines.some((line) =>
-        /^(?:order\s+|grand\s+)?total\b/iu.test(line.trim()),
-      );
+      lines.some((line) => /^(?:order\s+|grand\s+)?total\b/iu.test(line));
 
     return {
       primaryOrderIds: [...primaryIds.values()],

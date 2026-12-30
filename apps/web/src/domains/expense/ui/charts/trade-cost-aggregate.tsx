@@ -40,21 +40,20 @@ import { PurchasesIcon } from "~/ui/icons/purchases.gen";
 
 import { pivotTradeCostContributions } from "./trade-cost-pivot";
 
-const COST_KEYS = costTypeValues;
 const costTypeForKey = (value: string): CostType | undefined =>
-  COST_KEYS.find((key) => key === value);
-const tradeForKey = (value: string): Trade | undefined =>
-  Object.keys(TRADE_LABELS).find((key): key is Trade => key === value);
+  costTypeValues.find((key) => key === value);
 const UNASSIGNED_TRADE_KEY = "__unassigned__";
 const tradeLabel = (trade: Trade | null) =>
   trade === null ? "Unassigned trade" : TRADE_LABELS[trade];
 
 /** Column key is the cost type itself, so cells index `row.cells` directly. */
-const COLUMNS: RelationalMatrixColumn<CostType>[] = COST_KEYS.map((key) => ({
-  key,
-  exportLabel: COST_TYPE_LABELS[key],
-  data: key,
-}));
+const COLUMNS: RelationalMatrixColumn<CostType>[] = costTypeValues.map(
+  (key) => ({
+    key,
+    exportLabel: COST_TYPE_LABELS[key],
+    data: key,
+  }),
+);
 
 function formatUnitlessCurrency(value: number): string {
   return formatCurrency(value, 2, { fixedCents: true }).replace("$", "");
@@ -85,20 +84,16 @@ export function TradeBarsAggregate({
   const rows = useMemo(() => {
     const { rows } = buildAggregatePivot(tradeCostMatrix);
     return rows
-      .filter((row) => COST_KEYS.some((key) => (row.cells[key] ?? 0) !== 0))
+      .filter((row) =>
+        costTypeValues.some((key) => (row.cells[key] ?? 0) !== 0),
+      )
       .map((row) => ({
-        trade: row.trade ?? UNASSIGNED_TRADE_KEY,
+        trade: row.trade,
         ...row.cells,
         total: row.total,
       }))
       .reverse();
   }, [tradeCostMatrix]);
-
-  const tradeLabelForKey = (value: string) => {
-    if (value === UNASSIGNED_TRADE_KEY) return "Unassigned trade";
-    const trade = tradeForKey(value);
-    return trade ? TRADE_LABELS[trade] : value;
-  };
 
   const option = useMemo((): EChartsCoreOption => {
     const axis = orchardAxisStyle(tokens);
@@ -116,7 +111,7 @@ export function TradeBarsAggregate({
       xAxis: valueAxis(tokens, formatCurrencyAxisTick, { splitNumber: 5 }),
       yAxis: {
         type: "category",
-        data: rows.map((row) => tradeLabelForKey(row.trade)),
+        data: rows.map((row) => tradeLabel(row.trade)),
         ...axis,
         splitLine: { show: false },
         axisLabel: {
@@ -127,7 +122,7 @@ export function TradeBarsAggregate({
           overflow: "truncate",
         },
       },
-      series: COST_KEYS.map((key) => {
+      series: costTypeValues.map((key) => {
         const resolved = tokens.resolveColor(getCostTypeColor(key));
         return {
           name: COST_TYPE_LABELS[key],
@@ -139,7 +134,7 @@ export function TradeBarsAggregate({
             borderColor: tokens.card,
             borderWidth: 1,
           },
-          data: rows.map((row) => Number(row[key] ?? 0)),
+          data: rows.map((row) => row[key]),
         };
       }),
     };
@@ -156,27 +151,29 @@ export function TradeBarsAggregate({
   }
 
   const breakdown = (row: (typeof rows)[number]) =>
-    COST_KEYS.flatMap((key) => {
-      const value = Number(row[key] ?? 0);
-      return value !== 0
-        ? [`${COST_TYPE_LABELS[key]} ${formatCurrency(value, 0)}`]
-        : [];
-    }).join(" · ");
+    costTypeValues
+      .flatMap((key) => {
+        const value = row[key];
+        return value !== 0
+          ? [`${COST_TYPE_LABELS[key]} ${formatCurrency(value, 0)}`]
+          : [];
+      })
+      .join(" · ");
 
   const chartHeight = Math.max(300, rows.length * 32 + 56);
 
   return (
     <ChartCard
       rows={[...rows].reverse().map((row) => ({
-        key: row.trade,
-        label: tradeLabelForKey(row.trade),
+        key: row.trade ?? UNASSIGNED_TRADE_KEY,
+        label: tradeLabel(row.trade),
         value: row.total,
         detail: breakdown(row),
       }))}
       rowsLabel="Net spend by trade"
       legend={
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-muted-foreground">
-          {COST_KEYS.map((key) => (
+          {costTypeValues.map((key) => (
             <span key={key} className="inline-flex items-center gap-1.5">
               <ChartSwatch color={getCostTypeColor(key)} />
               {COST_TYPE_LABELS[key]}
@@ -300,10 +297,9 @@ export function TradeCostMatrixAggregate({
       renderColumnHeader={({ exportLabel }) => exportLabel}
       getRowExportLabel={({ data: row }) => tradeLabel(row.trade)}
       renderRowHeader={({ data: row }) => tradeLabel(row.trade)}
-      getCell={({ data: row }, { key }) => {
+      getCell={({ data: row }, { data: costType }) => {
         const trade = row.trade;
-        const costType = costTypeForKey(key);
-        const value = costType ? row.cells[costType] : 0;
+        const value = row.cells[costType];
         const isZero = value === 0;
         const label = isZero ? EMPTY_MARK : formatUnitlessCurrency(value);
         const heat = isZero
@@ -330,14 +326,14 @@ export function TradeCostMatrixAggregate({
             <button
               type="button"
               onClick={() => {
-                onCellClick(trade, costType ?? null);
+                onCellClick(trade, costType);
               }}
               title={isZero ? undefined : formatCurrency(value, 2)}
               className={cn(
                 cellMono,
                 heat,
                 interactiveCell,
-                isActive(trade, costType ?? null) && activeCellRing,
+                isActive(trade, costType) && activeCellRing,
               )}
             >
               {label}

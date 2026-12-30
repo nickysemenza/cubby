@@ -58,7 +58,6 @@ import {
   withHostedRunInputSnapshot,
 } from "~/domains/run/server/repo/run-step";
 import { queueRunSummary } from "~/domains/run/server/repo/run-summary-job";
-import { PASS_MEMBER_KEY } from "~/domains/run/server/repo/run-timing";
 import { checkpointRunWorkProgress } from "~/domains/run/server/repo/work-progress";
 import {
   mapShopOrder,
@@ -123,6 +122,7 @@ import {
   loadCoordinatorRuntime,
 } from "~/server/workflows/runs/hosted-coordinator";
 import {
+  hasMemberRequestProgress,
   mailDiscoveryBackpressure,
   MailDiscoveryBackpressureError,
   parkHistoricalMailDiscovery,
@@ -282,16 +282,7 @@ function isMemberRequestedRun(row: RunRow): boolean {
   ) {
     return true;
   }
-  const progress =
-    typeof row.progress === "object" && row.progress !== null
-      ? row.progress
-      : null;
-  return Boolean(
-    progress &&
-    PASS_MEMBER_KEY in progress &&
-    progress[PASS_MEMBER_KEY] !== null &&
-    progress[PASS_MEMBER_KEY] !== undefined,
-  );
+  return hasMemberRequestProgress(row.progress);
 }
 
 function attemptFromProgress(progress: unknown): number {
@@ -375,7 +366,6 @@ export function withDirectRunExecution<T>(
       {
         runId,
         attempt: generation,
-        database: db,
         live: liveSql,
         recovered: options?.recovered,
         claim: {
@@ -480,13 +470,26 @@ async function recordCoordinatorFailure(
     scope.setContext("coordinator", { runId: row.id, failures, memoryResets });
     Sentry.captureException(error);
   });
-  if (memoryReset && memoryResets >= MAX_COORDINATOR_MEMORY_RESETS) {
-    // Resuming reloads the same oversized context. Fail cleanly; the detail
-    // names no raw error so it never reads as a transient write fault.
+  // Exhausted coordinator pages fail cleanly without raw error detail so
+  // transient-looking text never causes the Mail import lifecycle to spawn a
+  // successor and restart the ladder.
+  const exhausted =
+    memoryReset && memoryResets >= MAX_COORDINATOR_MEMORY_RESETS
+      ? {
+          detail: `Coordinator isolate exceeded its memory limit ${memoryResets} times`,
+          resultDetail: "coordinator_memory_exhausted",
+        }
+      : failures >= MAX_COORDINATOR_ATTEMPTS
+        ? {
+            detail: `Coordinator page failed ${failures} consecutive times`,
+            resultDetail: "coordinator_retry_exhausted",
+          }
+        : null;
+  if (exhausted) {
     const { failed } = await markRunFailed(db, {
       runId: row.id,
       failureCode: "coordinator_retry_exhausted",
-      detail: `Coordinator isolate exceeded its memory limit ${memoryResets} times`,
+      detail: exhausted.detail,
       dispatchEventId: row.dispatchEventId,
     });
     if (!failed)
@@ -494,24 +497,7 @@ async function recordCoordinatorFailure(
     return {
       status: "terminal",
       runStatus: "failed",
-      detail: "coordinator_memory_exhausted",
-    };
-  }
-  if (failures >= MAX_COORDINATOR_ATTEMPTS) {
-    // The detail names no raw error: a transient-looking one would make the
-    // Mail import lifecycle spawn a successor and restart the ladder.
-    const { failed } = await markRunFailed(db, {
-      runId: row.id,
-      failureCode: "coordinator_retry_exhausted",
-      detail: `Coordinator page failed ${failures} consecutive times`,
-      dispatchEventId: row.dispatchEventId,
-    });
-    if (!failed)
-      return { status: "skipped", detail: "coordinator_failure_superseded" };
-    return {
-      status: "terminal",
-      runStatus: "failed",
-      detail: "coordinator_retry_exhausted",
+      detail: exhausted.resultDetail,
     };
   }
   const delaySeconds = coordinatorRetryDelaySeconds(failures);
@@ -1377,6 +1363,32 @@ async function cancelPendingShopFetch(ctx: ShopStepContext) {
   });
 }
 
+async function scheduleShopPendingFetchWithBackstop(
+  ctx: ShopStepContext,
+  request: ShopOrderSearch,
+  readyAt: number,
+  backstopAt: number,
+  reason: string,
+): Promise<number> {
+  await retryDoCall(
+    () =>
+      ctx.account.schedulePendingFetch({
+        runId: ctx.row.id,
+        generation: ctx.generation,
+        mode: ctx.parsedInput.mode,
+        request,
+        readyAt,
+      }),
+    { maxAttempts: 2 },
+  );
+  const delaySeconds = secondsUntil(backstopAt, 5);
+  await requeueRunStep(ctx.row.id, "shop_sync", {
+    delaySeconds,
+    reason,
+  });
+  return delaySeconds;
+}
+
 async function retryOrPauseShopFailure(
   ctx: ShopStepContext,
   options: {
@@ -1479,22 +1491,13 @@ async function resetExpiredFullHistoryCursor(
     },
   );
   if (!saved) return { status: "skipped", detail: "checkpoint_advanced" };
-  await retryDoCall(
-    () =>
-      ctx.account.schedulePendingFetch({
-        runId: ctx.row.id,
-        generation: ctx.generation,
-        mode: ctx.parsedInput.mode,
-        request: buildShopSearchRequest(ctx.parsedInput.mode, resetCursor),
-        readyAt,
-      }),
-    { maxAttempts: 2 },
+  const delaySeconds = await scheduleShopPendingFetchWithBackstop(
+    ctx,
+    buildShopSearchRequest(ctx.parsedInput.mode, resetCursor),
+    readyAt,
+    backstopAt,
+    "shop_cursor_reset",
   );
-  const delaySeconds = secondsUntil(backstopAt, 5);
-  await requeueRunStep(ctx.row.id, "shop_sync", {
-    delaySeconds,
-    reason: "shop_cursor_reset",
-  });
   log.warn("shop_sync_cursor_reset", {
     runId: ctx.row.id,
     pagesFetched: ctx.priorCounts.pagesFetched,
@@ -1704,22 +1707,13 @@ async function handleShopRateLimited(
     },
   );
   if (!saved) return { status: "skipped", detail: "checkpoint_advanced" };
-  await retryDoCall(
-    () =>
-      ctx.account.schedulePendingFetch({
-        runId: ctx.row.id,
-        generation: ctx.generation,
-        mode: ctx.parsedInput.mode,
-        request,
-        readyAt,
-      }),
-    { maxAttempts: 2 },
+  const delaySeconds = await scheduleShopPendingFetchWithBackstop(
+    ctx,
+    request,
+    readyAt,
+    backstopAt,
+    "shop_rate_limited_backstop",
   );
-  const delaySeconds = secondsUntil(backstopAt, 5);
-  await requeueRunStep(ctx.row.id, "shop_sync", {
-    delaySeconds,
-    reason: "shop_rate_limited_backstop",
-  });
   return {
     status: "waiting",
     delaySeconds,
@@ -1795,10 +1789,7 @@ async function fetchShopPage(
         {
           status: "paused_auth",
           failureCode: "shop_auth_required",
-          dispatchError:
-            accountStatus?.issue ??
-            getErrorMessage(error) ??
-            "Shop authorization expired. Reconnect Shop to resume.",
+          dispatchError: accountStatus?.issue ?? getErrorMessage(error),
           cursor: ctx.page,
           summary: ctx.priorSummary,
         },
@@ -1906,6 +1897,31 @@ async function commitShopSyncPage(
         const unresolvedAdditions: ShopBackfillUnresolvedSample[] = [
           ...input.unretainableFailures,
         ];
+        const retainOrderUnresolved = async (
+          mapped: MappedShopOrder,
+          reason: string,
+        ) => {
+          const retained = await withTransactionDatabase(tx, (sp) =>
+            retainUnresolvedShopOrder(
+              sp,
+              actor,
+              ctx.row.ledgerPartyId!,
+              ctx.row.id,
+              mapped,
+            ),
+          );
+          unresolvedAdditions.push({
+            shopOrder: retained.shortcode,
+            sellerName: mapped.row.sellerName,
+            reason: reason.slice(0, 240),
+          });
+          log.warn("shop_sync_order_retained_unresolved", {
+            runId: ctx.row.id,
+            shopOrderId: mapped.row.shopOrderId,
+            shopOrder: retained.shortcode,
+            error: reason,
+          });
+        };
         for (const mapped of input.mappedRecords) {
           try {
             const result = await withTransactionDatabase(tx, (sp) =>
@@ -1934,50 +1950,14 @@ async function commitShopSyncPage(
             ) {
               throw error;
             }
-            const reason = scrubText(getErrorMessage(error));
-            const retained = await withTransactionDatabase(tx, (sp) =>
-              retainUnresolvedShopOrder(
-                sp,
-                actor,
-                ctx.row.ledgerPartyId!,
-                ctx.row.id,
-                mapped,
-              ),
+            await retainOrderUnresolved(
+              mapped,
+              scrubText(getErrorMessage(error)),
             );
-            unresolvedAdditions.push({
-              shopOrder: retained.shortcode,
-              sellerName: mapped.row.sellerName,
-              reason: reason.slice(0, 240),
-            });
-            log.warn("shop_sync_order_retained_unresolved", {
-              runId: ctx.row.id,
-              shopOrderId: mapped.row.shopOrderId,
-              shopOrder: retained.shortcode,
-              error: reason,
-            });
           }
         }
         for (const fallback of input.parseFallbacks) {
-          const retained = await withTransactionDatabase(tx, (sp) =>
-            retainUnresolvedShopOrder(
-              sp,
-              actor,
-              ctx.row.ledgerPartyId!,
-              ctx.row.id,
-              fallback.mapped,
-            ),
-          );
-          unresolvedAdditions.push({
-            shopOrder: retained.shortcode,
-            sellerName: fallback.mapped.row.sellerName,
-            reason: fallback.reason.slice(0, 240),
-          });
-          log.warn("shop_sync_order_retained_unresolved", {
-            runId: ctx.row.id,
-            shopOrderId: fallback.mapped.row.shopOrderId,
-            shopOrder: retained.shortcode,
-            error: fallback.reason,
-          });
+          await retainOrderUnresolved(fallback.mapped, fallback.reason);
         }
         if (input.completeRun && ctx.parsedInput.mode !== "tracking") {
           thumbnailTasks.push(
@@ -2082,22 +2062,13 @@ async function scheduleShopBackfillPace(
   if (!waitSaved) {
     return { status: "skipped", detail: "checkpoint_advanced" };
   }
-  await retryDoCall(
-    () =>
-      ctx.account.schedulePendingFetch({
-        runId: ctx.row.id,
-        generation: ctx.generation,
-        mode: ctx.parsedInput.mode,
-        request: buildShopSearchRequest(ctx.parsedInput.mode, nextCursor),
-        readyAt,
-      }),
-    { maxAttempts: 2 },
+  const delaySeconds = await scheduleShopPendingFetchWithBackstop(
+    ctx,
+    buildShopSearchRequest(ctx.parsedInput.mode, nextCursor),
+    readyAt,
+    backstopAt,
+    "shop_backfill_pace",
   );
-  const delaySeconds = secondsUntil(backstopAt, 5);
-  await requeueRunStep(ctx.row.id, "shop_sync", {
-    delaySeconds,
-    reason: "shop_backfill_pace",
-  });
   return { status: "waiting", delaySeconds, detail: "shop_backfill_pace" };
 }
 

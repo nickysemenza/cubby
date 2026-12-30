@@ -436,7 +436,6 @@ async function offloadLegacyShipmentSourceCaptures(
   const candidates = await database
     .select({
       id: shipmentSourceCapture.id,
-      checksum: shipmentSourceCapture.checksum,
       source: shipmentSourceCapture.source,
       originalContent: shipmentSourceCapture.originalContent,
       contentObjectKey: shipmentSourceCapture.contentObjectKey,

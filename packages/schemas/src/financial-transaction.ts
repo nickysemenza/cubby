@@ -21,7 +21,7 @@ import {
   type FinancialTransactionKind,
   financialTransactionKind,
   descriptorProcessor,
-  financialTransactionAllocation,
+  financialTransactionAllocations,
   financialTransactionNonZeroAmount,
   financialTransactionItemization,
   merchantVendorCandidate,
@@ -93,13 +93,14 @@ export const financialTransactionSettlementViolation = (value: {
   amount: number;
 }): { path: "kind" | "amount"; message: string } | null => {
   const linked = value.linked;
-  if (linked && !isPurchaseSettlementKind(value.kind)) {
-    return {
-      path: "kind",
-      message: `only ${purchaseSettlementKindList} transactions may link to a Purchase`,
-    };
+  if (!isPurchaseSettlementKind(value.kind)) {
+    return linked
+      ? {
+          path: "kind",
+          message: `only ${purchaseSettlementKindList} transactions may link to a Purchase`,
+        }
+      : null;
   }
-  if (!isPurchaseSettlementKind(value.kind)) return null;
 
   const rule = purchaseSettlementSignRules[value.kind];
   if (rule.binds === "linked" && !linked) return null;
@@ -160,9 +161,6 @@ export const purchaseSettlementSignSatisfiedExpression = (columns: {
 export const purchaseSettlementKindAllowedExpression = (kindColumn: string) =>
   `${kindColumn} IN (${quoteKinds(purchaseSettlementKinds)})`;
 
-export const financialTransactionAllocationInput =
-  financialTransactionAllocation;
-
 /** Marketplace income can include selling costs withheld from the deposit. */
 export const purchaseSettlementAllowsMixedAllocations = (
   kind: FinancialTransactionKind,
@@ -173,7 +171,7 @@ const financialTransactionCreateFields =
 
 const settlementStateSchema = z.object({
   purchaseId: z.string().nullable(),
-  allocations: z.array(financialTransactionAllocationInput).optional(),
+  allocations: financialTransactionAllocations.optional(),
   kind: financialTransactionKind,
   amount: financialTransactionNonZeroAmount,
 });

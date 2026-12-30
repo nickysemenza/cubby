@@ -214,7 +214,7 @@ export const ProductBulkAddToInventoryDialog: FC<
     stockPreview.isError ||
     (sole !== undefined && singlePreview.isPlaceholderData);
   const onHandByProductId = new Map<string, string>(
-    (stock.data ?? []).map((entry) => {
+    stock.data.map((entry) => {
       const effectiveEntryAmount = fieldValueOf(entry.fields.amount);
       return [
         entry.product.id,
@@ -276,7 +276,7 @@ export const ProductBulkAddToInventoryDialog: FC<
       onOpenChange={handleOpenChange}
       size="lg"
       title="Add to inventory"
-      description={`Stock ${countLabel(products.length, "product")} at one location.`}
+      description={`Stock ${countLabel(fields.length, "product")} at one location.`}
       primary={{
         label: `Add ${countLabel(fields.length, "product")} to inventory`,
         pendingLabel: `Adding ${countLabel(fields.length, "product")}…`,

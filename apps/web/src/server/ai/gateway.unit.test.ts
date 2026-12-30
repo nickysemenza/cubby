@@ -90,8 +90,6 @@ describe("gatewayFetch provider transport", () => {
   });
 
   it("rejects a cacheTtlSeconds outside the gateway's 60s..30d range", async () => {
-    physicalRequests(new Response("{}"));
-
     expect(() =>
       gatewayFetch("anthropic", { metadata, cacheTtlSeconds: 59 }),
     ).toThrow(/cacheTtlSeconds/);
@@ -107,8 +105,6 @@ describe("gatewayFetch provider transport", () => {
   });
 
   it("accepts the gateway's boundary TTLs of 60s and 30 days", async () => {
-    physicalRequests(new Response("{}"));
-
     expect(() =>
       gatewayFetch("anthropic", { metadata, cacheTtlSeconds: 60 }),
     ).not.toThrow();
@@ -358,7 +354,6 @@ describe("gatewayFetch metadata contract", () => {
   });
 
   it("rejects diagnostic metadata instead of truncating or forwarding it", () => {
-    physicalRequests(new Response("{}"));
     for (const extra of [
       { entityId: "synthetic-entity" },
       { runId: "synthetic-run" },

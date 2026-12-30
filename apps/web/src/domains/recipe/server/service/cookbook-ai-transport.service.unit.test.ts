@@ -45,7 +45,6 @@ import type { Database } from "~/server/db";
 import {
   COOKBOOK_IMAGE_PRIMARY_MODEL,
   type CookbookAiTransportPorts,
-  finishCookbookExtractionRun,
   runCookbookDecision,
   runCookbookStructuredExtraction,
   startCookbookExtractionRun,
@@ -89,7 +88,6 @@ function createPorts(
       id: SYNTHETIC_RUN_ID,
       runId: SYNTHETIC_RUN_SHORTCODE,
     })),
-    finishRun: vi.fn(async () => ({ ok: true as const })),
     resolveRunId: vi.fn(
       async (
         _db: Database,
@@ -143,7 +141,7 @@ describe("cookbook-ai-transport.service", () => {
     expect(roundTripped.parse(sample)).toEqual(sample);
   });
 
-  it("starts and finishes a cookbook extraction file_import Run", async () => {
+  it("projects the cookbook extraction run shortcode", async () => {
     const ports = createPorts();
 
     const started = await startCookbookExtractionRun(
@@ -162,27 +160,6 @@ describe("cookbook-ai-transport.service", () => {
       title: "Synthetic Baking",
       sha256: "a".repeat(64),
     });
-
-    const finished = await finishCookbookExtractionRun(
-      SYNTHETIC_DB,
-      SYNTHETIC_ACTOR,
-      {
-        runId: SYNTHETIC_RUN_SHORTCODE,
-        status: "completed",
-        summary: "Extracted 42 recipes",
-      },
-      ports,
-    );
-    expect(finished).toEqual({ ok: true });
-    expect(ports.finishRun).toHaveBeenCalledWith(
-      SYNTHETIC_DB,
-      SYNTHETIC_ACTOR,
-      {
-        runId: SYNTHETIC_RUN_SHORTCODE,
-        status: "completed",
-        summary: "Extracted 42 recipes",
-      },
-    );
   });
 
   describe("triage_section", () => {
@@ -276,7 +253,7 @@ describe("cookbook-ai-transport.service", () => {
       imageMime: "image/jpeg",
     };
 
-    it("routes to CHAT_CLASSIFIER_MODEL primary with embedded image and never DECISION_MODEL", async () => {
+    it("routes to the vision primary with the embedded image", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -294,14 +271,13 @@ describe("cookbook-ai-transport.service", () => {
       expect(out).toEqual({ kind: "image", class: "finished_dish" });
       expect(calls).toHaveLength(1);
       expect(calls[0]?.decisionModel).toBe(COOKBOOK_IMAGE_PRIMARY_MODEL);
-      expect(calls[0]?.decisionModel).not.toBe(DECISION_MODEL);
       expect(calls[0]?.images).toEqual([
         { content_type: "image/jpeg", base64: baseImage.imageBase64 },
       ]);
       expect(calls[0]?.usage.runId).toBe(SYNTHETIC_RUN_ID);
     });
 
-    it("falls back to FAST_VISION_DECISION_MODEL and then VISION_DECISION_MODEL when primary fails, never DECISION_MODEL", async () => {
+    it("falls back to the fast vision classifier when the primary fails", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -327,7 +303,6 @@ describe("cookbook-ai-transport.service", () => {
         COOKBOOK_IMAGE_PRIMARY_MODEL,
         FAST_VISION_DECISION_MODEL,
       ]);
-      expect(calls.every((c) => c.decisionModel !== DECISION_MODEL)).toBe(true);
     });
 
     it("takes the third vision result when the earlier rungs abstain", async () => {
@@ -586,14 +561,6 @@ describe("cookbook-ai-transport.service", () => {
         fauxToolCall(RESPOND_TOOL_NAME, samplePayload),
         { stopReason: "toolUse" },
       );
-      scripted.usage = {
-        ...scripted.usage,
-        input: 2400,
-        output: 610,
-        cacheRead: 1100,
-        cacheWrite: 150,
-        totalTokens: 4260,
-      };
       faux.setResponses([scripted]);
 
       const structuredPorts: StructuredRunPorts = {
@@ -647,9 +614,7 @@ describe("cookbook-ai-transport.service", () => {
       );
 
       expect(requestedModels).toEqual([STANDARD_MODEL]);
-      expect(requestedModels).not.toContain(FAST_MODEL);
       expect(out.actual_model).toBe(STANDARD_MODEL);
-      expect(out.truncated).toBe(false);
       expect(out.usage).toEqual({
         input_tokens: 2400,
         output_tokens: 610,

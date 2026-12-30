@@ -323,7 +323,6 @@ export async function listTrackingSiteConfig(db: Database): Promise<{
     if (
       seen.has(origin) &&
       !automaticSet.has(origin) &&
-      automaticSet.size < 20 &&
       isAutomaticTrackingOrigin(origin, row)
     ) {
       automaticSet.add(origin);

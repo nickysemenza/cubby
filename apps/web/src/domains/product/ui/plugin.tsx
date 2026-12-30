@@ -3,7 +3,11 @@ import {
   productListItemOut,
 } from "@cubby/schemas/entities/product";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { productShortcode, vendorShortcode } from "@cubby/schemas/identifiers";
+import {
+  type ProductShortcode,
+  productShortcode,
+  vendorShortcode,
+} from "@cubby/schemas/identifiers";
 import { productArtistRefOut } from "@cubby/schemas/product-read-fields";
 import { lazy, Suspense, useState } from "react";
 import type { z } from "zod";
@@ -37,7 +41,10 @@ import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
 import { implemented } from "~/entity/presentation-coverage";
 
-import { ProductArtistsField } from "./product-artists-editor";
+import {
+  ProductArtistsDialog,
+  ProductArtistsField,
+} from "./product-artists-editor";
 import { productMedia } from "./product-editor-media";
 import {
   rowCategoryFeature,
@@ -61,9 +68,6 @@ const ProductUsdaFoodField = lazy(() =>
 );
 const ProductDiscardDialog = lazy(() =>
   named(import("./product-discard-dialog"), "ProductDiscardDialog"),
-);
-const ProductArtistsDialog = lazy(() =>
-  named(import("./product-artists-editor"), "ProductArtistsDialog"),
 );
 const SameItemAsDialog = lazy(() =>
   named(import("./product-group-table"), "SameItemAsDialog"),
@@ -217,24 +221,22 @@ function useLinkArtistsAction(): EntityActionHandles {
       <LinkArtistsMenuItem row={row} onSelect={() => stage(row)} />
     ),
     dialog: target !== null && (
-      <Suspense fallback={null}>
-        <ProductArtistsDialog
-          open
-          onOpenChange={(open) => {
-            if (!open) setTarget(null);
-          }}
-          productId={target.id}
-          productName={target.name}
-          initialArtists={target.initialArtists}
-        />
-      </Suspense>
+      <ProductArtistsDialog
+        open
+        onOpenChange={(open) => {
+          if (!open) setTarget(null);
+        }}
+        productId={target.id}
+        productName={target.name}
+        initialArtists={target.initialArtists}
+      />
     ),
   };
 }
 
 /** "Record sale" is a disposition expense capture seeded with the product. */
 function useRecordSaleAction(): EntityActionHandles {
-  const [productId, setProductId] = useState<string | null>(null);
+  const [productId, setProductId] = useState<ProductShortcode | null>(null);
   const stage = (row: EntityActionRow) => {
     const parsed = productShortcode.safeParse(row.id);
     if (parsed.success) setProductId(parsed.data);
@@ -261,8 +263,7 @@ function useRecordSaleAction(): EntityActionHandles {
           if (!open) setProductId(null);
         }}
         request={expenseCaptureRequest({
-          // SAFETY: parsed by `productShortcode` when staged.
-          productId: productId as never,
+          productId,
           disposition: true,
         })}
       />

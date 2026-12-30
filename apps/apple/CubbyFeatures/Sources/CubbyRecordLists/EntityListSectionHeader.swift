@@ -3,10 +3,9 @@ import CubbyKit
 import SwiftUI
 
 /// The pinned header of one grouped-list section: a disclosure button with its label and its
-/// count over the whole filtered set, and the server's totals for summed rail columns at the
-/// rail's own widths, so totals align with the values beneath them. When the grouped field
-/// declares a filter, the ••• menu offers "Filter to this" (keep only this section) and "Hide"
-/// (keep the grouping, drop this section).
+/// count over the whole filtered set, with available server totals grouped at the trailing edge.
+/// When the grouped field declares a filter, the ••• menu offers "Filter to this" (keep only
+/// this section) and "Hide" (keep the grouping, drop this section).
 package struct EntityListSectionHeader: View {
     /// Each action is present only when the list can express it.
     package struct Actions {
@@ -33,7 +32,7 @@ package struct EntityListSectionHeader: View {
     package let entity: EntityKey
     package var icon: CubbyIcon? = nil
     package var actions = Actions()
-    /// One cell per rail column; a column without a server total keeps its width blank.
+    /// Rail cells in column order. Only cells with a value are shown.
     package var totals: [RecordRailCell] = []
     /// Wide enough for either chevron, so labels stay aligned as sections toggle.
     @ScaledMetric(relativeTo: .caption) private var chevronWidth: CGFloat = 12
@@ -152,8 +151,7 @@ package struct EntityListSectionHeader: View {
     }
 }
 
-/// Rail totals flush at the trailing edge over the values they sum; columns without totals
-/// take no horizontal width.
+/// Available rail totals in a compact row at the trailing edge.
 struct RecordRailTotals: View {
     let cells: [RecordRailCell]
 
@@ -177,8 +175,7 @@ struct RecordRailTotals: View {
     }
 }
 
-/// An ungrouped list's count line: "8 products" (and "filtered"), with the summed rail columns'
-/// totals aligned over their columns. There is no group label to show, so it is not a header.
+/// An ungrouped list's count line with its filtered status and available rail totals.
 struct EntityListSummary: View {
     let text: String
     var totals: [RecordRailCell] = []

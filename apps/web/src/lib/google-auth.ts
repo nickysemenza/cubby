@@ -25,27 +25,25 @@ export type StoredGoogleAccountAccess = {
 };
 
 const googleProfile = (audience: string) =>
-  z
-    .object({
-      aud: z
-        .union([z.string(), z.array(z.string())])
-        .transform((value) =>
-          Array.isArray(value) ? (value[0] ?? audience) : value,
-        )
-        .default(audience),
-      azp: z.string().default(audience),
-      email: z.email(),
-      email_verified: z.literal(true),
-      exp: z.number().default(0),
-      family_name: z.string().default(""),
-      given_name: z.string().default(""),
-      iat: z.number().default(0),
-      iss: z.string().default("https://accounts.google.com"),
-      name: z.string().optional(),
-      picture: z.string().default(""),
-      sub: z.string(),
-    })
-    .passthrough();
+  z.object({
+    aud: z
+      .union([z.string(), z.array(z.string())])
+      .transform((value) =>
+        Array.isArray(value) ? (value[0] ?? audience) : value,
+      )
+      .default(audience),
+    azp: z.string().default(audience),
+    email: z.email(),
+    email_verified: z.literal(true),
+    exp: z.number().default(0),
+    family_name: z.string().default(""),
+    given_name: z.string().default(""),
+    iat: z.number().default(0),
+    iss: z.string().default("https://accounts.google.com"),
+    name: z.string().optional(),
+    picture: z.string().default(""),
+    sub: z.string(),
+  });
 
 export function hasGmailReadonlyScope(
   scopes: readonly string[] | null | undefined,

@@ -9,7 +9,6 @@ import {
   recordColumnsOf,
 } from "~/ui/domain/record-list";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
-import { Button } from "~/ui/primitives/button";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -17,11 +16,9 @@ import { Stack } from "~/ui/surfaces/stack";
 import type { DependencyGraphCanvas as DependencyGraphCanvasComponent } from "./dependency-graph-canvas";
 import {
   graphEdgeIdentity,
-  neighborhoodGraph,
   type GraphData,
   type GraphFilters,
   type GraphNode,
-  type GraphEdge,
   prepareGraph,
 } from "./dependency-graph-model";
 
@@ -76,25 +73,11 @@ const DependencyGraphCanvas = browserOnlyLazy<
 export function DependencyGraphViewer({
   data,
   filters,
-  onSelectNode,
-  neighborhoodRoot,
-  onSelectEdge,
-  selectedEdgeId,
 }: {
   data: GraphData;
   filters: GraphFilters;
-  neighborhoodRoot?: string;
-  /** Graph interactions can inspect or expand a record without navigating away. */
-  onSelectNode?: (node: GraphNode) => void;
-  onSelectEdge?: (edge: GraphEdge | undefined) => void;
-  selectedEdgeId?: string;
 }) {
-  const graph = useMemo(() => {
-    const prepared = prepareGraph(data, filters);
-    return neighborhoodRoot
-      ? neighborhoodGraph(prepared, neighborhoodRoot)
-      : prepared;
-  }, [data, filters, neighborhoodRoot]);
+  const graph = useMemo(() => prepareGraph(data, filters), [data, filters]);
   const kinds = useMemo(
     () => [
       ...new Map(
@@ -178,30 +161,7 @@ export function DependencyGraphViewer({
           graph={graph}
           grouped={filters.grouped}
           groupByLocation={filters.groupByLocation}
-          selectedEdgeId={selectedEdgeId}
-          onSelectEdge={
-            onSelectEdge == null
-              ? undefined
-              : (id) =>
-                  onSelectEdge(
-                    id == null
-                      ? undefined
-                      : graph.edges.find(
-                          (edge) => graphEdgeIdentity(edge) === id,
-                        ),
-                  )
-          }
-          focus={neighborhoodRoot ?? filters.focus}
-          onSelectNode={
-            onSelectNode == null
-              ? undefined
-              : (id) => {
-                  const node = graph.nodes.find(
-                    (candidate) => candidate.id === id,
-                  );
-                  if (node) onSelectNode(node);
-                }
-          }
+          focus={filters.focus}
         />
       )}
       <Disclosure
@@ -232,24 +192,11 @@ export function DependencyGraphViewer({
                   <span className="font-mono text-2xs">{node.id}</span>
                 }
                 facts={facts}
-                actions={
-                  onSelectNode && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => onSelectNode(node)}
-                    >
-                      Explore {node.name}
-                    </Button>
-                  )
-                }
                 detail={
                   outgoing.length > 0 ? (
                     <ul className="text-xs/5 text-muted-foreground">
                       {outgoing.map((edge) => (
-                        <li
-                          key={`${edge.kind}-${edge.id ?? edge.relationshipKey ?? edge.key ?? edge.label ?? ""}-${edge.target}`}
-                        >
+                        <li key={graphEdgeIdentity(edge)}>
                           {edge.kind === "hierarchy"
                             ? "Contains"
                             : (edge.label ?? "Blocks")}
@@ -257,15 +204,6 @@ export function DependencyGraphViewer({
                           {graph.nodes.find(
                             (target) => target.id === edge.target,
                           )?.name ?? edge.target}
-                          {onSelectEdge && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => onSelectEdge(edge)}
-                            >
-                              Inspect connection
-                            </Button>
-                          )}
                         </li>
                       ))}
                     </ul>

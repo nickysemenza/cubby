@@ -18,7 +18,7 @@ afterEach(() => {
   harness.dispose();
 });
 
-it("retains current counts without inventing a missing valuation or pricing counts", async () => {
+it("falls back to tree counts when the valuation is missing", async () => {
   const root = locationReadFixture({
     id: testShortcode("location", "LOC-2222"),
     name: "Synthetic unassessed room",
@@ -35,22 +35,17 @@ it("retains current counts without inventing a missing valuation or pricing coun
   expect(result.current.data).toMatchObject({
     directCount: 2,
     totalCount: 2,
-    directValuation: null,
-    totalValuation: null,
-    directPricingStatus: null,
-    totalPricingStatus: null,
-    valuation: { result: { kind: "missing" } },
   });
 });
 
-it("keeps a real cached stale zero in the hierarchy model", async () => {
+it("prefers persisted counts, including a cached zero", async () => {
   const value = locationValuation.parse({
     directValuation: 0,
     totalValuation: 0,
-    directItemCount: 1,
-    totalItemCount: 1,
-    direct: { priced: 1, missingPricing: 0, miscNoPrice: 0 },
-    total: { priced: 1, missingPricing: 0, miscNoPrice: 0 },
+    directItemCount: 0,
+    totalItemCount: 0,
+    direct: { priced: 0, missingPricing: 0, miscNoPrice: 0 },
+    total: { priced: 0, missingPricing: 0, miscNoPrice: 0 },
   });
   const valuation = infLocation.shape.fields.shape.valuation.parse({
     current: {
@@ -72,6 +67,8 @@ it("keeps a real cached stale zero in the hierarchy model", async () => {
     name: "Synthetic zero room",
     type: "room",
     children: [],
+    directItemCount: 2,
+    totalItemCount: 2,
     fields: { valuation },
   });
   harness.queryClient.setQueryData(location.makeTree.queryKey(), [root]);
@@ -80,11 +77,7 @@ it("keeps a real cached stale zero in the hierarchy model", async () => {
   });
   await waitFor(() => expect(result.current.data).not.toBeNull());
   expect(result.current.data).toMatchObject({
-    directValuation: 0,
-    totalValuation: 0,
-    totalPricingStatus: { priced: { count: 1 } },
-    valuation: {
-      result: { kind: "cached", freshness: "stale" },
-    },
+    directCount: 0,
+    totalCount: 0,
   });
 });

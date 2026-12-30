@@ -144,15 +144,7 @@ const IngredientEntityPicker: FC<{
 }> = ({ form, sectionIndex, ingredientIndex }) => {
   const path =
     `sections.${sectionIndex}.ingredients.${ingredientIndex}` as const;
-  const {
-    dialog,
-    items,
-    onSearchChange,
-    isLoading,
-    onCreateNew,
-    onOpenChange,
-    ...paging
-  } = useEntityListSource("ingredient");
+  const { dialog, ...source } = useEntityListSource("ingredient");
   return (
     <>
       {dialog}
@@ -161,12 +153,7 @@ const IngredientEntityPicker: FC<{
         entity="ingredient"
         form={form}
         name={`${path}.ingredient`}
-        items={items}
-        {...paging}
-        onSearchChange={onSearchChange}
-        isLoading={isLoading}
-        onCreateNew={onCreateNew}
-        onOpenChange={onOpenChange}
+        {...source}
         // Keep the row's aliases in sync with the picked ingredient so the
         // Re-parse drift check doesn't false-positive on an alias match.
         onSelect={(item) =>
@@ -177,10 +164,6 @@ const IngredientEntityPicker: FC<{
   );
 };
 
-/**
- * The sub-recipe target picker for one row — same extraction reason as
- * {@link IngredientEntityPicker}.
- */
 const RecipeEntityPicker: FC<{
   form: UseFormReturn<RecipeFormValues>;
   sectionIndex: number;
@@ -188,8 +171,11 @@ const RecipeEntityPicker: FC<{
 }> = ({ form, sectionIndex, ingredientIndex }) => {
   const path =
     `sections.${sectionIndex}.ingredients.${ingredientIndex}` as const;
-  const { dialog, items, onSearchChange, isLoading, onOpenChange, ...paging } =
-    useEntityListSource("recipe");
+  const {
+    dialog,
+    onCreateNew: _onCreateNew,
+    ...source
+  } = useEntityListSource("recipe");
   return (
     <>
       {dialog}
@@ -198,69 +184,33 @@ const RecipeEntityPicker: FC<{
         entity="recipe"
         form={form}
         name={`${path}.recipe`}
-        items={items}
-        {...paging}
-        onSearchChange={onSearchChange}
-        isLoading={isLoading}
-        onOpenChange={onOpenChange}
+        {...source}
       />
     </>
   );
 };
 
-const OptionIngredientPicker: FC<{
+const OptionEntityPicker: FC<{
+  entity: "ingredient" | "recipe";
   value: ComboboxItem | null;
   onSelect: (item: ComboboxItem | null) => void;
-}> = ({ value, onSelect }) => {
-  const {
-    dialog,
-    items,
-    onSearchChange,
-    isLoading,
-    onCreateNew,
-    onOpenChange,
-    ...paging
-  } = useEntityListSource("ingredient");
+}> = ({ entity, value, onSelect }) => {
+  const { dialog, onCreateNew, ...source } = useEntityListSource(entity);
   return (
     <>
       {dialog}
       <Picker
+        {...source}
         mode="search"
-        entity="ingredient"
-        items={items}
-        {...paging}
+        entity={entity}
         value={value}
         setValue={onSelect}
-        onSearchChange={onSearchChange}
-        isLoading={isLoading}
-        onCreateNew={onCreateNew}
-        onOpenChange={onOpenChange}
-        placeholder="Alternative ingredient…"
-      />
-    </>
-  );
-};
-
-const OptionRecipePicker: FC<{
-  value: ComboboxItem | null;
-  onSelect: (item: ComboboxItem | null) => void;
-}> = ({ value, onSelect }) => {
-  const { dialog, items, onSearchChange, isLoading, onOpenChange, ...paging } =
-    useEntityListSource("recipe");
-  return (
-    <>
-      {dialog}
-      <Picker
-        mode="search"
-        entity="recipe"
-        items={items}
-        {...paging}
-        value={value}
-        setValue={onSelect}
-        onSearchChange={onSearchChange}
-        isLoading={isLoading}
-        onOpenChange={onOpenChange}
-        placeholder="Alternative sub-recipe…"
+        onCreateNew={entity === "ingredient" ? onCreateNew : undefined}
+        placeholder={
+          entity === "ingredient"
+            ? "Alternative ingredient…"
+            : "Alternative sub-recipe…"
+        }
       />
     </>
   );
@@ -334,7 +284,8 @@ const IngredientOptionRow: FC<{
 
         <div className="min-w-0">
           {option.type === "ingredient" ? (
-            <OptionIngredientPicker
+            <OptionEntityPicker
+              entity="ingredient"
               value={selectedItem}
               onSelect={(item) =>
                 onChange({
@@ -345,7 +296,8 @@ const IngredientOptionRow: FC<{
               }
             />
           ) : (
-            <OptionRecipePicker
+            <OptionEntityPicker
+              entity="recipe"
               value={selectedItem}
               onSelect={(item) =>
                 onChange({
@@ -407,12 +359,49 @@ const IngredientOptionRow: FC<{
   );
 };
 
-/**
- * Ledger-style ingredient editor: one line per ingredient
- * ([qty][unit][name][⋮]), dashed rules between rows. Type switching, extra
- * amounts, alternative options, optional toggle, the entity link, and row moves
- * live in the ⋮ menu; Enter in the qty/unit of the last row appends the next one.
- */
+export function ExtraAmountInputs({
+  form,
+  sectionIndex,
+  ingredientIndex,
+  amounts,
+}: {
+  form: UseFormReturn<RecipeFormValues>;
+  sectionIndex: number;
+  ingredientIndex: number;
+  amounts: IngItem["amounts"];
+}) {
+  const { fields, remove } = useFieldArray({
+    control: form.control,
+    name: `sections.${sectionIndex}.ingredients.${ingredientIndex}.amounts`,
+  });
+  return fields.slice(1).map((field, extraIndex) => {
+    const amountIndex = extraIndex + 1;
+    return (
+      <div
+        key={field.id}
+        className="mt-1 grid grid-cols-[4.5rem_3.5rem_4rem_minmax(0,1fr)_auto] items-center gap-2"
+      >
+        <AmountInputs
+          form={form}
+          sectionIndex={sectionIndex}
+          ingredientIndex={ingredientIndex}
+          amountIndex={amountIndex}
+          showUpper={amounts[amountIndex]?.upperValue != null}
+        />
+        <span className="font-mono text-2xs text-muted-foreground">
+          alt. amount
+        </span>
+        <RemoveButton
+          type="button"
+          size="icon-sm"
+          aria-label="Remove this amount"
+          onClick={() => remove(amountIndex)}
+        />
+      </div>
+    );
+  });
+}
+
 export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
   form,
   sectionIndex,
@@ -451,9 +440,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
             const isLast = ingredientIndex === fields.length - 1;
             const linked =
               row.type === "ingredient" ? row.ingredient : row.recipe;
-            // Show the "to" input when a range is already entered, or the user
-            // revealed it via the row menu. Otherwise the row stays qty/unit and
-            // the grid drops the upper column.
+            // Show the range end once entered or explicitly revealed.
             const showUpper =
               row.amounts[0]?.upperValue != null || revealedUpper.has(field.id);
             const showRetention =
@@ -649,42 +636,13 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                   </DropdownMenu>
                 </div>
 
-                {/* Extra amounts (e.g. "250 g / 1 cup") on follow-up lines. Alt
-                    amounts are distinct unit representations, not ranges, so the
-                    "to" input only appears if one was somehow already set. */}
-                {row.amounts.slice(1).map((extra, extraIdx) => {
-                  const extraShowUpper = extra.upperValue != null;
-                  return (
-                    <div
-                      key={`${field.id}-amount-${extra.value}-${extra.upperValue ?? "point"}-${extra.unit}`}
-                      className="mt-1 grid grid-cols-[4.5rem_3.5rem_4rem_minmax(0,1fr)_auto] items-center gap-2"
-                    >
-                      <AmountInputs
-                        form={form}
-                        sectionIndex={sectionIndex}
-                        ingredientIndex={ingredientIndex}
-                        amountIndex={extraIdx + 1}
-                        showUpper={extraShowUpper}
-                      />
-                      <span className="font-mono text-2xs text-muted-foreground">
-                        alt. amount
-                      </span>
-                      <RemoveButton
-                        type="button"
-                        size="icon-sm"
-                        aria-label="Remove this amount"
-                        onClick={() => {
-                          const current = form.getValues(`${path}.amounts`);
-                          form.setValue(
-                            `${path}.amounts`,
-                            current.filter((_, i) => i !== extraIdx + 1),
-                            markDirty,
-                          );
-                        }}
-                      />
-                    </div>
-                  );
-                })}
+                <ExtraAmountInputs
+                  key={`${field.id}:${path}`}
+                  form={form}
+                  sectionIndex={sectionIndex}
+                  ingredientIndex={ingredientIndex}
+                  amounts={row.amounts}
+                />
 
                 {showRetention && (
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -754,7 +712,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                   <label className="mt-1 inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                     <input
                       type="checkbox"
-                      checked={Boolean(row.optional)}
+                      checked
                       onChange={(e) =>
                         form.setValue(
                           `${path}.optional`,
@@ -784,74 +742,63 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                       const opts = [...(current.options ?? [])];
                       const chosen = opts[optionIndex];
                       if (!chosen) return;
+                      const chosenAmounts = chosen.amounts ?? [];
                       const chosenHasAmounts =
-                        normalizeAmounts(chosen.amounts ?? []).length > 0;
+                        normalizeAmounts(chosenAmounts).length > 0;
                       const primaryAmounts = current.amounts;
                       const nextPrimaryAmounts = chosenHasAmounts
-                        ? (chosen.amounts ?? [{ value: null, unit: "" }])
+                        ? chosenAmounts
                         : primaryAmounts;
-                      const demotedOption: IngOptionDraft =
+                      const demoted = {
+                        amounts: chosenHasAmounts ? primaryAmounts : undefined,
+                        quantity: chosenHasAmounts
+                          ? (current.quantity ?? null)
+                          : null,
+                        modifier: current.modifier ?? null,
+                      };
+                      opts[optionIndex] =
                         current.type === "ingredient"
                           ? {
+                              ...demoted,
                               type: "ingredient",
                               ingredientId: current.ingredient.id,
                               name: current.ingredient.name,
-                              amounts: chosenHasAmounts
-                                ? primaryAmounts
-                                : undefined,
-                              quantity: chosenHasAmounts
-                                ? (current.quantity ?? null)
-                                : null,
-                              modifier: current.modifier ?? null,
                             }
                           : {
+                              ...demoted,
                               type: "recipe",
                               recipeId: current.recipe.id,
                               name: current.recipe.name,
-                              amounts: chosenHasAmounts
-                                ? primaryAmounts
-                                : undefined,
-                              quantity: chosenHasAmounts
-                                ? (current.quantity ?? null)
-                                : null,
-                              modifier: current.modifier ?? null,
                             };
-                      opts[optionIndex] = demotedOption;
-                      const nextModifier =
-                        chosen.modifier ?? current.modifier ?? null;
+                      const promoted = {
+                        ...current,
+                        aliases: undefined,
+                        amounts: nextPrimaryAmounts,
+                        quantity: chosenHasAmounts
+                          ? (chosen.quantity ?? null)
+                          : current.quantity,
+                        modifier: chosen.modifier ?? current.modifier ?? null,
+                        options: opts,
+                      };
                       const nextPrimary: IngItem =
                         chosen.type === "ingredient"
                           ? {
-                              ...current,
+                              ...promoted,
                               type: "ingredient",
                               ingredient: {
                                 id: chosen.ingredientId,
                                 name: chosen.name ?? "",
                               },
                               recipe: null,
-                              aliases: undefined,
-                              amounts: nextPrimaryAmounts,
-                              quantity: chosenHasAmounts
-                                ? (chosen.quantity ?? null)
-                                : current.quantity,
-                              modifier: nextModifier,
-                              options: opts,
                             }
                           : {
-                              ...current,
+                              ...promoted,
                               type: "recipe",
                               ingredient: null,
-                              aliases: undefined,
                               recipe: {
                                 id: chosen.recipeId,
                                 name: chosen.name ?? "",
                               },
-                              amounts: nextPrimaryAmounts,
-                              quantity: chosenHasAmounts
-                                ? (chosen.quantity ?? null)
-                                : current.quantity,
-                              modifier: nextModifier,
-                              options: opts,
                             };
                       update(ingredientIndex, nextPrimary);
                     }}

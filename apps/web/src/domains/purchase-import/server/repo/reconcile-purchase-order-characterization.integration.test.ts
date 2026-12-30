@@ -426,16 +426,19 @@ describe("purchase order reconciliation characterization", () => {
     await submit("twins", "e".repeat(64), twins, source);
     const recorded = await ledger();
     expect(
-      recorded.expenses.map((row) => [row.name, row.cost, row.lineKind]),
-    ).toEqual(
-      expect.arrayContaining([
-        ["Synthetic token", 1500n, "principal"],
-        ["Synthetic sleeve", 1000n, "principal"],
-      ]),
-    );
-    expect(
-      recorded.expenses.filter((row) => row.name === "Synthetic token"),
-    ).toHaveLength(2);
+      recorded.expenses
+        .map((row) => [row.name, row.cost, row.lineKind] as const)
+        .sort(
+          (a, b) =>
+            a[0].localeCompare(b[0]) ||
+            Number((a[1] ?? 0n) - (b[1] ?? 0n)) ||
+            a[2].localeCompare(b[2]),
+        ),
+    ).toEqual([
+      ["Synthetic sleeve", 1000n, "principal"],
+      ["Synthetic token", 1500n, "principal"],
+      ["Synthetic token", 1500n, "principal"],
+    ]);
     expect(recorded.allocations.map((row) => row.amountMinor)).toEqual([4000n]);
 
     // A reworded sleeve forces the line-matching path, not a byte replay.

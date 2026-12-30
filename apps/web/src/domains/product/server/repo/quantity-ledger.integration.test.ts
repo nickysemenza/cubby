@@ -46,9 +46,9 @@ import {
  * The ledger rule, exercised against a real database.
  *
  * Every case here is a shape that exists in the production ledger, and several
- * are shapes an earlier draft of the rule got wrong — the negative-cost line
- * that stores a POSITIVE quantity (302 live rows do), and the $0 line whose
- * sign is the only thing distinguishing a freebie from a discard.
+ * are shapes an earlier draft of the rule got wrong: a negative-cost line
+ * with positive quantity, and a zero-cost line whose quantity sign distinguishes
+ * a free acquisition from a discard.
  */
 
 describe("loadProductQuantityLedgers", () => {

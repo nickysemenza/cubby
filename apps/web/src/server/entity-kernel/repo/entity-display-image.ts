@@ -23,7 +23,6 @@ import {
   imageDisplayBindings,
   imageDisplayPolicy,
   localRelationshipByKey,
-  shortcodeEntities,
 } from "@cubby/schemas/entity-manifest";
 import type { RawEntityAttachmentRead } from "@cubby/schemas/entity-media-raw-read";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
@@ -538,6 +537,12 @@ const displaySourceBranch = (
       id: aliasColumn(alias, "id"),
     };
   });
+  // An explicit terminal date ranks evidence across intermediate records.
+  // Keep traversal order for attribution and subject scoping below.
+  const orderedGroups =
+    source.orderByField && groups.length > 1
+      ? [...groups.slice(-1), ...groups.slice(0, -1)]
+      : groups;
   const terminalGroup = source.groups.at(-1)!;
   const terminalAlias = traversal.hops[terminalGroup.hopIndex]?.alias ?? "s";
   const firstGroup = source.groups[0]!;
@@ -642,14 +647,11 @@ const displaySourceBranch = (
       return group.entity === "image" ? sql`i.id` : aliasColumn(alias, "id");
     }),
   ];
-  const hopIdsSql =
-    hopIdExprs.length > 0
-      ? sql`ARRAY[${sql.join(hopIdExprs, sql`, `)}]::uuid[]`
-      : sql`ARRAY[]::uuid[]`;
+  const hopIdsSql = sql`ARRAY[${sql.join(hopIdExprs, sql`, `)}]::uuid[]`;
   const meta = ownerMetadataSql(source.target, terminalAlias, "i");
 
   const projection = sql`i.key, i.shortcode, ${source.priority}::integer AS priority,
-    ${displayGroupColumns(groups)},
+    ${displayGroupColumns(orderedGroups)},
     ${subjectMatchRank} AS "subjectMatchRank",
     ${displayAttachmentPurposeRank(source.target, attachmentHop?.alias ?? "")} AS "purposeRank",
     ${sortOrder} AS "sortOrder",
@@ -805,7 +807,6 @@ function compileDisplayBranches(
       ).map((branch): DisplayBranch => ({
         ...branch,
         entity: source.entity,
-        sharedProject: undefined,
       })),
       {
         entity: source.entity,
@@ -981,7 +982,6 @@ const directAttachmentJsonRowSchema = z.object({
     .nullable(),
   capturePlaceName: z.string().nullable(),
   captureDeviceLabel: z.string().nullable(),
-  capturedByPartyId: z.string().nullable(),
   captureAttribution: z
     .enum(["none", "derived", "ambiguous", "confirmed"])
     .nullable(),
@@ -1103,7 +1103,6 @@ function partitionRankedMedia(
   entries: readonly RankedDisplayImage[],
   coverMode: EntityImageCoverMode,
 ): {
-  gallery: DisplayImageSummary[];
   fallbacks: DisplayImageSummary[];
   displayImages: DisplayImageSummary[];
   cover: DisplayCover;
@@ -1144,7 +1143,6 @@ function partitionRankedMedia(
   }
 
   return {
-    gallery,
     fallbacks,
     displayImages,
     cover: {
@@ -1279,7 +1277,7 @@ async function resolveRankedDisplayMedia(
             'viaKind', candidates."viaKind",
             'viaId', candidates."viaId"::text,
             'viaShortcode', via_identity.shortcode,
-            'hopIds', COALESCE(ARRAY(SELECT h::text FROM unnest(candidates."hopIds") h), ARRAY[]::text[]),
+            'hopIds', candidates."hopIds",
             'sourceClass', candidates."sourceClass",
             'ruleId', candidates."ruleId",
             'galleryEligible', candidates."galleryEligible",
@@ -1377,7 +1375,6 @@ async function resolveRankedDisplayMedia(
             'captureLocation', att_image."captureLocation",
             'capturePlaceName', att_image."capturePlaceName",
             'captureDeviceLabel', att_image."captureDeviceLabel",
-            'capturedByPartyId', att_image."capturedByPartyId"::text,
             'captureAttribution', att_image."captureAttribution",
             'provenanceEvidence', att_image."provenanceEvidence",
             'sourceEvidence', att_image."sourceEvidence",
@@ -1419,15 +1416,13 @@ async function resolveRankedDisplayMedia(
   );
   const counts = new Map<string, number>();
   const coverModes = new Map<string, EntityImageCoverMode>();
-  const normalized =
+  const rows =
     mode === "cover"
       ? coverRowsSchema.parse(result).map(({ cover, ...row }) => {
           counts.set(row.refKey, cover.count);
-          coverModes.set(row.refKey, row.coverMode);
           return { ...row, images: cover.image ? [cover.image] : [] };
         })
-      : result;
-  const rows = displayImageRowsSchema.parse(normalized);
+      : displayImageRowsSchema.parse(result);
   const ranked = new Map(
     rows.map((row) => {
       coverModes.set(row.refKey, row.coverMode);
@@ -1502,14 +1497,7 @@ async function resolveRankedDisplayMedia(
         entityId: row.entityId,
       })),
     );
-    const representations = imageRepresentationsFromRows(
-      flatAttachmentRows.map((row) => ({
-        shortcode: row.shortcode,
-        key: row.key,
-        useOriginal: row.useOriginal,
-        derivativeKey: row.derivativeKey,
-      })),
-    );
+    const representations = imageRepresentationsFromRows(flatAttachmentRows);
     return {
       ranked,
       counts,
@@ -1657,8 +1645,6 @@ function publicDisplayMediaRefs(refs: readonly PublicEntityRef[]) {
   const supported = [
     ...new Map(
       refs.flatMap((ref) => {
-        if (!shortcodeEntities.some((entity) => entity === ref.entityKind))
-          return [];
         const parsed = parseShortcode(ref.entityId);
         if (!parsed || parsed.type !== ref.entityKind) return [];
         const refKey = entityRefKey(ref.entityKind, ref.entityId);
@@ -1745,7 +1731,13 @@ export async function resolveEntityDisplayImageLists(
   db: Database | DrizzleTransaction,
   refs: readonly EntityDisplayImageRef[],
 ): Promise<Map<string, DisplayImageSummary[]>> {
-  return new Map((await resolveEntityDisplayMedia(db, refs)).displayImages);
+  const scope = displayMediaRefs(refs);
+  if (scope === null) return new Map();
+  return resolveDisplayImageListsFromSqlRefs(
+    db,
+    scope.refsSql,
+    scope.sourceTypes,
+  );
 }
 
 const publicEntityRowSchema = z.looseObject({
@@ -1918,11 +1910,10 @@ export async function withUniversalEntityMedia<
     const entityId = resolved.get(row.id);
     return entityId === undefined ? [] : [{ entityKind, entityId }];
   });
-  const entityIds = refs.map((ref) => ref.entityId);
   const attach =
     detail &&
     entityManifest[entityKind].imageStorage !== false &&
-    entityIds.length > 0;
+    refs.length > 0;
   const canReuseMedia =
     preloadedMedia !== undefined &&
     (!attach || preloadedMedia.attachments !== undefined) &&
@@ -1959,13 +1950,11 @@ export async function withUniversalEntityMedia<
       const entityId = resolved.get(row.id);
       const refKey = entityId ? entityRefKey(entityKind, entityId) : null;
       const displayImages = refKey ? (lists.get(refKey) ?? []) : [];
-      const displayCover = refKey
-        ? (covers.get(refKey) ?? {
-            image: null,
-            count: 0,
-            coverMode: "auto" as const,
-          })
-        : { image: null, count: 0, coverMode: "auto" as const };
+      const displayCover = (refKey ? covers.get(refKey) : undefined) ?? {
+        image: null,
+        count: 0,
+        coverMode: "auto" as const,
+      };
       if (!detail) return { ...row, displayImages, displayCover };
       const projected = {
         ...row,

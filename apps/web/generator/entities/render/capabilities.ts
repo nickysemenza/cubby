@@ -16,7 +16,6 @@ type EntityProjectionMaps = Readonly<{
   list: readonly ContractEntity[];
   /** List-roster entities with browser create or update actions. */
   crud: readonly ContractEntity[];
-  filters: readonly CompiledEntity[];
   routes: readonly CompiledEntity[];
 }>;
 
@@ -41,7 +40,6 @@ export const entityProjectionMaps = (
     detail,
     list,
     crud,
-    filters: entities,
     routes: entities.filter(
       ({ descriptor }) => descriptor.browserRoutes !== false,
     ),
@@ -72,7 +70,7 @@ export const kernelHttpActionsFor = (
   const projections = entityProjectionMaps(entities);
   return Object.fromEntries(
     kernelEntitiesFor(entities).flatMap((entity) => {
-      if (!entity.route || !entity.contract) return [];
+      if (!entity.route) return [];
       const executable = kernelActionsFor(entity);
       const verbs: KernelHttpAction[] = [];
       const listed = projections.list.some(
@@ -86,8 +84,7 @@ export const kernelHttpActionsFor = (
           );
         verbs.push("timeline");
       }
-      if (projections.detail.some((candidate) => candidate.key === entity.key))
-        verbs.push("get");
+      verbs.push("get");
       for (const action of [
         "create",
         "update",
@@ -101,8 +98,7 @@ export const kernelHttpActionsFor = (
   );
 };
 
-/** Kernel actions exposed over HTTP for each entity. */
-
+/** Executable entity kernel actions. */
 export const kernelActionsFor = (entity: CompiledEntity) => {
   const lifecycle = entity.lifecycle;
   const reads = [

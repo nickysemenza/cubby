@@ -599,7 +599,6 @@ describe("Gmail final publication concurrency", () => {
       const entered = signal<string>();
       const release = signal<void>();
       const importRun = await syntheticMailImportRun(ctx.db, ctx.actor, {
-        ledgerPartyId: f.party.id,
         mailboxId: f.mailboxId,
       });
       const pending = ingestGmailMessages(ctx.db, f.provider, {
@@ -720,7 +719,6 @@ describe("Gmail final publication concurrency", () => {
         },
       };
       const importRun = await syntheticMailImportRun(ctx.db, ctx.actor, {
-        ledgerPartyId: f.party.id,
         mailboxId: f.mailboxId,
       });
       await expect(

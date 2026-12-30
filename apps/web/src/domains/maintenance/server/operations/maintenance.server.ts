@@ -196,49 +196,27 @@ async function executeDoSql(
   name: string,
   operation: DurableSqlOperation,
 ): Promise<DoSqlOut> {
+  const failure = (error: string): DoSqlOut => ({
+    ok: false,
+    binding,
+    name,
+    columns: [],
+    rows: [],
+    rowsRead: 0,
+    rowsWritten: 0,
+    truncated: false,
+    error,
+  });
   const nameError = validateMcpDoName(binding, name);
-  if (nameError) {
-    return {
-      ok: false,
-      binding,
-      name,
-      columns: [],
-      rows: [],
-      rowsRead: 0,
-      rowsWritten: 0,
-      truncated: false,
-      error: nameError,
-    };
-  }
+  if (nameError) return failure(nameError);
   const cfEnv = getCoordinatorHostEnv();
   const namespace = cfEnv?.[binding];
-  if (!namespace) {
-    return {
-      ok: false,
-      binding,
-      name,
-      columns: [],
-      rows: [],
-      rowsRead: 0,
-      rowsWritten: 0,
-      truncated: false,
-      error: `Durable Object binding ${binding} is unavailable in this runtime.`,
-    };
-  }
+  if (!namespace)
+    return failure(
+      `Durable Object binding ${binding} is unavailable in this runtime.`,
+    );
   const result = await namespace.getByName(name).operatorSql(operation);
-  if (!result.ok) {
-    return {
-      ok: false,
-      binding,
-      name,
-      columns: [],
-      rows: [],
-      rowsRead: 0,
-      rowsWritten: 0,
-      truncated: false,
-      error: result.error,
-    };
-  }
+  if (!result.ok) return failure(result.error);
   return {
     ok: true,
     binding,

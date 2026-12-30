@@ -1,9 +1,3 @@
-import {
-  type InternalImpactItem,
-  internalImpactItemSchema,
-  type OperationDisposition,
-  type OperationEffect,
-} from "@cubby/schemas/entity-integrity";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { ENTITY_NOT_FOUND_REASON } from "@cubby/schemas/identifiers";
 import {
@@ -70,8 +64,7 @@ export function buildSearchConditions(
     conditions.push(...extraConditions);
   }
 
-  const defined = conditions.filter((c): c is SQL => c !== undefined);
-  return defined.length > 0 ? and(...defined) : undefined;
+  return and(...conditions);
 }
 
 /**
@@ -159,9 +152,10 @@ export function rangeConditions<P extends string>(
   filters: Partial<Record<`${P}Min` | `${P}Max`, number | undefined>>,
   prefix: P,
 ): Array<SQL | undefined> {
-  const valuesByField = new Map(Object.entries(filters));
-  const min = valuesByField.get(`${prefix}Min`);
-  const max = valuesByField.get(`${prefix}Max`);
+  const minKey: `${P}Min` = `${prefix}Min`;
+  const maxKey: `${P}Max` = `${prefix}Max`;
+  const min = filters[minKey];
+  const max = filters[maxKey];
   return [
     min !== undefined ? sql`${expr} >= ${min}` : undefined,
     max !== undefined ? sql`${expr} <= ${max}` : undefined,
@@ -380,6 +374,9 @@ export async function lockAndValidateForDelete<TId extends string>(
   ids: TId[],
   entityName: LockEntityName,
 ): Promise<void> {
+  if (new Set(ids).size !== ids.length)
+    throw new Error(`Cannot lock the same ${entityName} more than once`);
+
   const locked = await unwrapDb(tx)
     .select({ id: sql<string>`${table.id}` })
     .from(table)
@@ -397,89 +394,17 @@ export async function lockAndValidateForDelete<TId extends string>(
   }
 }
 
-/**
- * The blocking half of {@link assertNoDependents}, as a value.
- *
- * `assertNoDependents` had the offending ids and their dependent counts, joined
- * the names into a sentence, and returned `void` — so the structure existed for
- * exactly as long as it took to stringify. The preview path had been expressing
- * the same facts as `ImpactItem`s all along; this lets the mutation path
- * produce them too, from the same inputs.
- *
- * Returns `[]` when nothing blocks, so `.length === 0` is the "may proceed"
- * check. Deliberately does NOT throw and does NOT fetch names: a caller that
- * only needs to know *whether* it is blocked should not pay for prose.
- *
- * `byTargetId` counts occurrences, so it is dependents-per-blocked-parent.
- * Note this is finer-grained than the count the legacy message renders, which
- * is the number of distinct blocked parents — see the wrapper below, which
- * preserves the old wording exactly.
- */
-function dependentBlockers<TId extends string>(opts: {
-  offendingParentIds: ReadonlyArray<TId | null | undefined>;
-  /** The edge policy entry this blocker came from. */
-  disposition: Pick<OperationDisposition, "code" | "description"> & {
-    effect: OperationEffect;
-  };
-  /** `Table.column`, when the blocker corresponds to a declared edge. */
-  edgeKey?: string;
-  /** Short noun phrase naming the dependent rows — "inventory entries". */
-  label: string;
-}): InternalImpactItem[] {
-  const present = opts.offendingParentIds.filter((id): id is TId => id != null);
-  if (present.length === 0) return [];
-
-  const byTargetId: Record<string, number> = {};
-  for (const id of present) byTargetId[id] = (byTargetId[id] ?? 0) + 1;
-
-  const itemWithoutEdge = {
-    code: opts.disposition.code,
-    effect: opts.disposition.effect,
-    label: opts.label,
-    description: opts.disposition.description,
-    total: present.length,
-    byTargetId,
-  };
-  const item = opts.edgeKey
-    ? { ...itemWithoutEdge, edgeKey: opts.edgeKey }
-    : itemWithoutEdge;
-  return [internalImpactItemSchema.parse(item)];
-}
-
-/**
- * Guard a soft-delete against orphaning dependents.
- *
- * Genuinely built on {@link dependentBlockers}: that computes WHICH targets are
- * blocked and by how many dependents, and this adds the name fetch the prose
- * needs. Wording is unchanged — `count` is still the number of distinct blocked
- * parents, not the dependent total — so existing callers and the
- * message-asserting tests are unaffected.
- *
- * A caller that wants the structure on the wire rather than in a sentence calls
- * `dependentBlockers` directly and throws `createBlockedError` with the result;
- * `deleteFinancialAccounts` is the worked example.
- */
+/** Guard a soft-delete against orphaning dependents. */
 export async function assertNoDependents<TId extends string>(opts: {
   offendingParentIds: ReadonlyArray<TId | null | undefined>;
   fetchNames: (ids: TId[]) => Promise<ReadonlyArray<{ name: string }>>;
   reason: AppErrorReason;
   message: (count: number, names: string) => string;
 }): Promise<void> {
-  // One shared notion of "what is blocked", so the prose path and the
-  // structured path can never disagree about it.
-  const blockers = dependentBlockers({
-    offendingParentIds: opts.offendingParentIds,
-    disposition: {
-      code: "block-dependents",
-      effect: "block",
-      description: "Dependent rows still reference this entity.",
-    },
-    label: "dependents",
-  });
-  if (blockers.length === 0) return;
   const ids = uniq(
     opts.offendingParentIds.filter((id): id is TId => id != null),
   );
+  if (ids.length === 0) return;
   const offenders = await opts.fetchNames(ids);
   const names = offenders.map((o) => o.name).join(", ");
   throw createAppError(opts.reason, opts.message(offenders.length, names));
@@ -552,7 +477,7 @@ export const eqAny = <TColumn extends AnyColumn, TValue>(
  */
 export const matchesStringValues = (
   expression: SQL,
-  values: string[] | undefined,
+  values: readonly string[] | undefined,
 ): SQL => {
   if (!values || values.length === 0) return sql`TRUE`;
   if (values.length === 1) return sql`${expression} = ${values[0]}`;

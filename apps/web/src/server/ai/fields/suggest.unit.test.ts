@@ -24,10 +24,7 @@ import { buildChoiceInput } from "~/server/ai/policy/decision-choice";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { fieldDecisionRows } from "~/server/ai/policy/field-decisions";
 import { decideField } from "~/server/ai/policy/field-rules";
-import {
-  FIELD_SUGGEST_DECISIONS,
-  type RawBasis,
-} from "~/server/ai/policy/field-suggest";
+import type { RawBasis } from "~/server/ai/policy/field-suggest";
 import { runProduce } from "~/server/ai/produce-ledger";
 import * as usageModule from "~/server/ai/usage";
 import * as cfEnv from "~/server/cf-env";
@@ -55,6 +52,30 @@ const fixtureRunId = runEntityId.parse("00000000-0000-4000-8000-000000000001");
 
 type DecisionInput = Parameters<DecisionPort>[0];
 
+function choiceResponseFor(
+  criteria: Record<string, string>,
+  choiceKey: string,
+  winnerProbability: number,
+) {
+  const entries = Object.entries(criteria);
+  const rest = entries.filter(([key]) => key !== choiceKey);
+  const each = rest.length > 0 ? (1 - winnerProbability) / rest.length : 0;
+  const probabilities = Object.fromEntries([
+    [choiceKey, winnerProbability],
+    ...rest.map(([key]) => [key, each] as const),
+  ]);
+  return {
+    answers: {
+      selection: {
+        type: "choice" as const,
+        choice: choiceKey,
+        confidence: winnerProbability,
+        probabilities,
+      },
+    },
+  };
+}
+
 /**
  * A fake `DecisionPort` that picks whichever criterion's rendered label contains
  * the first matching needle, and fills every other criterion's probability
@@ -72,23 +93,11 @@ function decisionPortPicking(...needles: string[]) {
       ? entries.find(([, label]) => label.includes(needle))
       : undefined;
     const [choiceKey] = match ?? entries[0]!;
-    const rest = entries.filter(([key]) => key !== choiceKey);
-    const winnerProbability = 0.9;
-    const each = rest.length > 0 ? (1 - winnerProbability) / rest.length : 0;
-    const probabilities = Object.fromEntries([
-      [choiceKey, winnerProbability],
-      ...rest.map(([key]) => [key, each] as const),
-    ]);
-    return {
-      answers: {
-        selection: {
-          type: "choice" as const,
-          choice: choiceKey,
-          confidence: winnerProbability,
-          probabilities,
-        },
-      },
-    };
+    return choiceResponseFor(
+      input.questions.selection.criteria,
+      choiceKey,
+      0.9,
+    );
   });
 }
 
@@ -102,22 +111,11 @@ function decisionPortAt(
   return vi.fn(async (input: DecisionInput) => {
     const entries = Object.entries(input.questions.selection.criteria);
     const [choiceKey] = entries[choiceIndex]!;
-    const rest = entries.filter(([key]) => key !== choiceKey);
-    const each = rest.length > 0 ? (1 - probability) / rest.length : 0;
-    const probabilities = Object.fromEntries([
-      [choiceKey, probability],
-      ...rest.map(([key]) => [key, each] as const),
-    ]);
-    return {
-      answers: {
-        selection: {
-          type: "choice" as const,
-          choice: choiceKey,
-          confidence: probability,
-          probabilities,
-        },
-      },
-    };
+    return choiceResponseFor(
+      input.questions.selection.criteria,
+      choiceKey,
+      probability,
+    );
   });
 }
 
@@ -150,22 +148,11 @@ function decisionPortForTags(
     const { choiceIndex, probability } = responses[tag]!;
     const entries = Object.entries(input.questions.selection.criteria);
     const [choiceKey] = entries[choiceIndex]!;
-    const rest = entries.filter(([key]) => key !== choiceKey);
-    const each = rest.length > 0 ? (1 - probability) / rest.length : 0;
-    const probabilities = Object.fromEntries([
-      [choiceKey, probability],
-      ...rest.map(([key]) => [key, each] as const),
-    ]);
-    return {
-      answers: {
-        selection: {
-          type: "choice" as const,
-          choice: choiceKey,
-          confidence: probability,
-          probabilities,
-        },
-      },
-    };
+    return choiceResponseFor(
+      input.questions.selection.criteria,
+      choiceKey,
+      probability,
+    );
   });
 }
 
@@ -174,8 +161,6 @@ const tagsArraySchema = z.array(z.string());
 function rawTagsArray(raw: RawBasis): readonly string[] {
   const value = raw.tags;
   if (!value) return [];
-  // SAFETY: parsed and shape-checked by `tagsArraySchema` immediately below —
-  // an invalid/absent basis value reads as "no tags", not a thrown error.
   const parsed: unknown = JSON.parse(value);
   const result = tagsArraySchema.safeParse(parsed);
   return result.success ? result.data : [];
@@ -214,7 +199,7 @@ const FAKE_PROJECTS: FakeProject[] = [
  * never has to stand up a database — the seam `ports.registry` exists for. */
 function fakeProjectSpec(
   roster: readonly FakeProject[] = FAKE_PROJECTS,
-): FieldSuggestSpec {
+): ReferenceSuggestSpec<FakeProject> {
   return {
     kind: "reference",
     entity: "project",
@@ -230,7 +215,7 @@ function fakeProjectSpec(
         .filter((entry): entry is [string, string] => entry[1] !== null)
         .map(([key, value]) => `${key}: "${value}"`)
         .join("\n"),
-  } satisfies ReferenceSuggestSpec<FakeProject>;
+  };
 }
 
 interface TableCase {
@@ -246,7 +231,6 @@ interface TableCase {
 describe("suggestFields", () => {
   it("retains semantic unavailability on the outcome while using lexical candidates", async () => {
     const spec = fakeProjectSpec();
-    if (spec.kind !== "reference") throw new Error("Expected reference spec");
     const semanticUnavailable = {
       status: "unavailable",
       reason: "rate_limited",
@@ -604,7 +588,7 @@ describe("suggestFields", () => {
     expect(decisionPort).not.toHaveBeenCalled();
   });
 
-  it("preserves a model's leaf pick and confidence when its branch has more probability", async () => {
+  const makeCategoryTreeSpec = () => {
     interface Node {
       id: string;
       name: string;
@@ -628,6 +612,11 @@ describe("suggestFields", () => {
       subject: (basis) => String(basis.name),
       parentIdOf: (c) => c.parent,
     };
+    return spec;
+  };
+
+  it("preserves a model's leaf pick and confidence when its branch has more probability", async () => {
+    const spec = makeCategoryTreeSpec();
     // Order follows the roster: Food, Prepared, Snacks, Household.
     const decisionPort: DecisionPort = vi.fn(async () => ({
       answers: {
@@ -658,103 +647,37 @@ describe("suggestFields", () => {
     expect(out.suggestions.categoryId?.probability).toBeCloseTo(0.7);
   });
 
-  it.each([
-    {
-      name: "a directly selected parent",
-      choiceIndex: 0,
-      probabilities: [0.9, 0.02, 0.03, 0.03, 0.02],
-    },
-  ])(
-    "does not propose an ancestor of the current category for $name",
-    async ({ choiceIndex, probabilities }) => {
-      interface Node {
-        id: string;
-        name: string;
-        parent: string | null;
-      }
-      const tree: Node[] = [
-        { id: "CAT-AAAA", name: "Food", parent: null },
-        { id: "CAT-BBBB", name: "Prepared", parent: "CAT-AAAA" },
-        { id: "CAT-CCCC", name: "Snacks", parent: "CAT-AAAA" },
-        { id: "CAT-DDDD", name: "Household", parent: null },
-      ];
-      const spec: ReferenceSuggestSpec<Node> = {
-        kind: "reference",
-        entity: "productCategory",
-        rules: "Pick the one classification.",
-        maxCandidates: 10,
-        roster: async () => tree,
-        idOf: (c) => c.id,
-        labelOf: (c) => c.name,
-        renderLine: (c) => `${c.id} | ${c.name}`,
-        subject: (basis) => String(basis.name),
-        parentIdOf: (c) => c.parent,
-      };
-      const entries = probabilities
-        .slice(0, 4)
-        .map((probability, index) => [`c${index}`, probability]);
-      const decisionPort: DecisionPort = vi.fn(async () => ({
-        answers: {
-          selection: {
-            type: "choice" as const,
-            choice: `c${choiceIndex}`,
-            confidence: probabilities[choiceIndex]!,
-            probabilities: Object.fromEntries([
-              ...entries,
-              ["none", probabilities[4]],
-            ]),
-          },
-        },
-      }));
-      const out = await suggestFields(
-        fakeDb,
-        { runId: fixtureRunId },
-        {
-          entity: "product",
-          targets: ["categoryId"],
-          basis: { name: "frozen dumplings", categoryId: "CAT-BBBB" },
-          basisMode: "provided",
-        },
-        { decisionPort, registry: { "product.categoryId": spec } },
-      );
+  it("does not propose an ancestor of the current category for a directly selected parent", async () => {
+    const spec = makeCategoryTreeSpec();
+    const out = await suggestFields(
+      fakeDb,
+      { runId: fixtureRunId },
+      {
+        entity: "product",
+        targets: ["categoryId"],
+        basis: { name: "frozen dumplings", categoryId: "CAT-BBBB" },
+        basisMode: "provided",
+      },
+      {
+        decisionPort: decisionPortAt(0, 0.9),
+        registry: { "product.categoryId": spec },
+      },
+    );
 
-      expect(out.suggestions.categoryId).toBeNull();
-      expect(out.outcomes?.categoryId).toMatchObject({
-        kind: "evaluated",
-        answer: "none",
-        confidence: "low",
-        probability: null,
-        alternatives: expect.not.arrayContaining([
-          expect.objectContaining({ value: "CAT-AAAA" }),
-        ]),
-      });
-    },
-  );
+    expect(out.suggestions.categoryId).toBeNull();
+    expect(out.outcomes?.categoryId).toMatchObject({
+      kind: "evaluated",
+      answer: "none",
+      confidence: "low",
+      probability: null,
+      alternatives: expect.not.arrayContaining([
+        expect.objectContaining({ value: "CAT-AAAA" }),
+      ]),
+    });
+  });
 
   it("keeps sibling corrections and refinements while removing ancestor alternatives", async () => {
-    interface Node {
-      id: string;
-      name: string;
-      parent: string | null;
-    }
-    const tree: Node[] = [
-      { id: "CAT-AAAA", name: "Food", parent: null },
-      { id: "CAT-BBBB", name: "Prepared", parent: "CAT-AAAA" },
-      { id: "CAT-CCCC", name: "Snacks", parent: "CAT-AAAA" },
-      { id: "CAT-DDDD", name: "Household", parent: null },
-    ];
-    const spec: ReferenceSuggestSpec<Node> = {
-      kind: "reference",
-      entity: "productCategory",
-      rules: "Pick the one classification.",
-      maxCandidates: 10,
-      roster: async () => tree,
-      idOf: (c) => c.id,
-      labelOf: (c) => c.name,
-      renderLine: (c) => `${c.id} | ${c.name}`,
-      subject: (basis) => String(basis.name),
-      parentIdOf: (c) => c.parent,
-    };
+    const spec = makeCategoryTreeSpec();
     const run = async (current: string, choiceIndex: number) => {
       const probabilities =
         choiceIndex === 1
@@ -1713,16 +1636,28 @@ describe("suggestFields with Clairic enum decision models", () => {
         decisionModel,
         decisionModel,
       ]);
-      for (const call of sent) {
-        expect(call.query.fields).toMatchObject({
-          selection: {
-            type: "enum",
-            nullable: true,
-            instructions: expect.any(String),
-            enum: expect.any(Array),
-          },
-        });
-      }
+      expect(sent.map((call) => call.query.fields)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            selection: expect.objectContaining({
+              type: "enum",
+              nullable: true,
+              enum: expect.arrayContaining([
+                expect.stringContaining("Kitchen Remodel"),
+              ]),
+            }),
+          }),
+          expect.objectContaining({
+            selection: expect.objectContaining({
+              type: "enum",
+              nullable: false,
+              enum: expect.arrayContaining([
+                expect.stringMatching(/^electrical:/),
+              ]),
+            }),
+          }),
+        ]),
+      );
       expect(usageSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           feature: "field-suggestion",
@@ -1925,15 +1860,6 @@ describe("bestGuess spending category fallback", () => {
   });
 
   it("opts in only expense.spendingCategoryId and vendor.defaultSpendingCategoryId on policy", () => {
-    expect(
-      FIELD_SUGGEST_DECISIONS["expense.spendingCategoryId"].bestGuess,
-    ).toBe(true);
-    expect(
-      FIELD_SUGGEST_DECISIONS["vendor.defaultSpendingCategoryId"].bestGuess,
-    ).toBe(true);
-    expect(
-      FIELD_SUGGEST_DECISIONS["purchase.spendingCategoryId"].bestGuess,
-    ).toBeUndefined();
     const rows = fieldDecisionRows();
     expect(
       rows.find((row) => row.key === "expense.spendingCategoryId")?.bestGuess,

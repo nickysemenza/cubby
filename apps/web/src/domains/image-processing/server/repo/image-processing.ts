@@ -58,11 +58,6 @@ import { refreshImageEvidence } from "~/domains/financial-transaction/server/rep
 import { appendExecutionReceipt } from "~/domains/image-processing/server/repo/execution-receipt-write";
 import { latestImageExecutionReceipt } from "~/domains/image-processing/server/repo/execution-receipts";
 import {
-  imageRepresentationRowsSql,
-  imageRepresentationRow,
-  imageRepresentationsFromRows,
-} from "~/domains/image-processing/server/repo/image-representations";
-import {
   CLOUD_IMAGE_ATTEMPT_STARTED_EVENT,
   CLOUD_IMAGE_PROVIDER_REQUESTED_EVENT,
   cloudImageAttemptStartedKey,
@@ -118,6 +113,11 @@ import {
   repositoryParentDatabase,
 } from "~/server/db/repository-access.boundary";
 import { aiAnalysis, image, photoRunImage, run } from "~/server/db/schema";
+import {
+  imageRepresentationRowsSql,
+  imageRepresentationRow,
+  imageRepresentationsFromRows,
+} from "~/server/entity-kernel/repo/image-media-sql";
 import { createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
 import { WorkSupersededError } from "~/server/errors/work-errors";
@@ -133,6 +133,7 @@ import {
   wakeCloudImageJobsAfterCommit,
 } from "./cloud-image-wake";
 import {
+  claimableImageSource,
   imageJobClaimable,
   imageJobDisplayStateSql,
   imageJobDueAt,
@@ -329,8 +330,6 @@ export async function readClaimedImageRequester(
 
 export type ClaimedImageProcessingJob = {
   id: ImageJobId;
-  /** Immutable ImageProcessingJob.id; the same as `id`. */
-  receiptId: ImageJobId;
   imageId: ImageId;
   kind: ImageProcessingJobKind;
   sourceContentHash: string;
@@ -342,41 +341,53 @@ export type ClaimedImageProcessingJob = {
   derivativeKey: string | null;
   /** The Run that requested this job, when one was recorded at scheduling. */
   runId: RunId | null;
-  /** Database-authoritative end of this attempt's presigned capabilities. */
+  /** Database-authoritative deadline for the held lease. */
   leaseExpiresAt: Date;
 };
 
-/**
- * Durably record that a cloud image attempt is about to issue a provider request.
- * Keyed directly by the immutable `receiptId` (ImageProcessingJob.id) and
- * `attemptId` so a token replacement on the job can never make the write affect 0 rows.
- */
-export async function recordCloudImageProviderRequest(
+/** Persist a marker by immutable job ID even if its attempt later changes. */
+async function persistCloudImageAttemptMarker(
   db: Database | DrizzleTransaction,
-  input: {
-    receiptId: ImageJobId;
-    attemptId: string;
-    provider?: string;
+  marker: {
+    jobId: ImageJobId;
+    key: string;
+    event: string;
+    details: object;
+    missingMessage: string;
   },
 ): Promise<void> {
-  const q = unwrapDb(db);
-  const key = cloudImageProviderRequestedKey(input.attemptId);
-  const { rows } = await q.execute<{ id: string }>(sql`
+  const { rows } = await unwrapDb(db).execute<{ id: string }>(sql`
     INSERT INTO "ImageProcessingEvent" ("jobId", "eventKey", event, level, source, details)
     VALUES (
-      ${input.receiptId}::uuid,
-      ${key},
-      ${CLOUD_IMAGE_PROVIDER_REQUESTED_EVENT},
+      ${marker.jobId}::uuid,
+      ${marker.key},
+      ${marker.event},
       ${"info"},
       ${"cloud"},
-      ${JSON.stringify({ attemptId: input.attemptId, provider: input.provider ?? null })}::jsonb
+      ${JSON.stringify(marker.details)}::jsonb
     )
     ON CONFLICT ("jobId", "eventKey") DO UPDATE
       SET "occurredAt" = "ImageProcessingEvent"."occurredAt"
     RETURNING id`);
-  if (!rows.length) {
-    throw new Error("Cloud image provider request marker was not persisted");
-  }
+  if (!rows.length) throw new Error(marker.missingMessage);
+}
+
+/** Durably mark an attempt about to issue a provider request. */
+export function recordCloudImageProviderRequest(
+  db: Database | DrizzleTransaction,
+  input: {
+    jobId: ImageJobId;
+    attemptId: string;
+    provider?: string;
+  },
+): Promise<void> {
+  return persistCloudImageAttemptMarker(db, {
+    jobId: input.jobId,
+    key: cloudImageProviderRequestedKey(input.attemptId),
+    event: CLOUD_IMAGE_PROVIDER_REQUESTED_EVENT,
+    details: { attemptId: input.attemptId, provider: input.provider ?? null },
+    missingMessage: "Cloud image provider request marker was not persisted",
+  });
 }
 
 async function isPreviousCloudAttemptUnsent(
@@ -387,13 +398,11 @@ async function isPreviousCloudAttemptUnsent(
     leaseUntil: Date | null;
     attemptId: string | null;
   },
-  nextAttemptId: string,
 ): Promise<boolean> {
   if (
     candidate.lane !== "cloud" ||
     !candidate.leaseUntil ||
-    !candidate.attemptId ||
-    candidate.attemptId === nextAttemptId
+    !candidate.attemptId
   ) {
     return false;
   }
@@ -420,30 +429,21 @@ async function isPreviousCloudAttemptUnsent(
   return unsentCheck.rows[0]?.unsent === true;
 }
 
-async function recordCloudImageAttemptStarted(
+function recordCloudImageAttemptStarted(
   tx: DrizzleTransaction,
   input: {
-    receiptId: ImageJobId;
+    jobId: ImageJobId;
     attemptId: string;
     kind: string;
   },
 ): Promise<void> {
-  const started = await tx.execute<{ id: string }>(sql`
-    INSERT INTO "ImageProcessingEvent" ("jobId", "eventKey", event, level, source, details)
-    VALUES (
-      ${input.receiptId}::uuid,
-      ${cloudImageAttemptStartedKey(input.attemptId)},
-      ${CLOUD_IMAGE_ATTEMPT_STARTED_EVENT},
-      ${"info"},
-      ${"cloud"},
-      ${JSON.stringify({ attemptId: input.attemptId, kind: input.kind })}::jsonb
-    )
-    ON CONFLICT ("jobId", "eventKey") DO UPDATE
-      SET "occurredAt" = "ImageProcessingEvent"."occurredAt"
-    RETURNING id`);
-  if (!started.rows.length) {
-    throw new Error("Cloud image attempt start marker was not persisted");
-  }
+  return persistCloudImageAttemptMarker(tx, {
+    jobId: input.jobId,
+    key: cloudImageAttemptStartedKey(input.attemptId),
+    event: CLOUD_IMAGE_ATTEMPT_STARTED_EVENT,
+    details: { attemptId: input.attemptId, kind: input.kind },
+    missingMessage: "Cloud image attempt start marker was not persisted",
+  });
 }
 
 /**
@@ -458,7 +458,6 @@ export function withImageProcessingTransaction<T>(
   return withTransactionDatabase(db, operation);
 }
 
-/** The source must be uploaded and verified before scheduling or analysis. */
 /** Expected refusal when work is requested for an image whose upload has not been verified. */
 export function imageNotProcessable(shortcode: string) {
   return createAppError(
@@ -719,7 +718,7 @@ export async function createImageProcessingJobs(
     const isComparison = (input: JobIdentity) =>
       input.kind === "describe_image" &&
       imageProcessingLane(input) === "device";
-    const imageIds = [...new Set(inputs.map((input) => input.imageId))].sort();
+    const imageIds = [...new Set(inputs.map((input) => input.imageId))];
     const live = await tx
       .select({ id: image.id, status: image.status, sha256: image.sha256 })
       .from(image)
@@ -1123,73 +1122,6 @@ async function reopenCancelledImageJobs(
   return new Set<string>(reopened.map((row) => row.id));
 }
 
-export async function createTransparentDerivativeAndJob(
-  db: Database,
-  input: {
-    imageId: ImageId;
-    sourceContentHash: string;
-    key: string;
-    /** The Run that requested this job, when the caller has one. */
-    runId?: RunId | null;
-  },
-): Promise<{ derivativeId: string; jobId: ImageJobId } | null> {
-  return await withTransaction(db, async (tx) => {
-    const [liveImage] = await tx
-      .select({ id: image.id, status: image.status, sha256: image.sha256 })
-      .from(image)
-      .where(and(eq(image.id, input.imageId), notDeleted(image)))
-      .for("update");
-    if (
-      !liveImage ||
-      liveImage.status !== "UPLOADED" ||
-      liveImage.sha256 !== input.sourceContentHash
-    )
-      return null;
-
-    await tx
-      .insert(imageDerivative)
-      .values({
-        imageId: input.imageId,
-        purpose: "transparent",
-        status: "pending",
-        key: input.key,
-        sourceContentHash: input.sourceContentHash,
-        processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
-      })
-      .onConflictDoNothing();
-    const [derivative] = await tx
-      .select({
-        id: imageDerivative.id,
-        status: imageDerivative.status,
-        failureReason: imageDerivative.failureReason,
-      })
-      .from(imageDerivative)
-      .where(
-        and(
-          eq(imageDerivative.imageId, input.imageId),
-          eq(imageDerivative.purpose, "transparent"),
-          eq(imageDerivative.sourceContentHash, input.sourceContentHash),
-          eq(
-            imageDerivative.processorRevision,
-            IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
-          ),
-        ),
-      )
-      .limit(1);
-    if (!derivative) throw new Error("Image derivative was not persisted");
-
-    const job = await ensureImageProcessingJob(tx, {
-      imageId: input.imageId,
-      derivativeId: derivative.id,
-      kind: "subject_lift",
-      sourceContentHash: input.sourceContentHash,
-      processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
-      runId: input.runId ?? null,
-    });
-    return { derivativeId: derivative.id, jobId: job.id };
-  });
-}
-
 /**
  * Stop a cancelled Run's exclusive work in one batch. The drain also uses
  * this for jobs left behind by older cancels and uploads racing cancellation.
@@ -1539,20 +1471,12 @@ export async function readCloudImageBacklog(db: Database): Promise<{
         currentImageProcessingProcessor(),
       ),
     );
-  return row ?? { due: 0, live: 0, nextDueAt: null };
+  if (!row) throw new Error("Cloud image backlog aggregate returned no row");
+  return row;
 }
 
 const cloudDrainable = () =>
   and(eq(imageProcessingJob.lane, "cloud"), notDeleted(imageProcessingJob));
-
-/** The uploaded original a job was queued for, unchanged since. */
-const claimableImageSource = () =>
-  and(
-    eq(image.id, imageProcessingJob.imageId),
-    notDeleted(image),
-    eq(image.status, "UPLOADED"),
-    eq(image.sha256, imageProcessingJob.sourceContentHash),
-  );
 
 /**
  * Claim one job with a bounded lease. No HTTP path waits for device work.
@@ -1624,12 +1548,10 @@ export async function claimImageProcessingJob(
             sourceContentHash: imageProcessingJob.sourceContentHash,
             processorRevision: imageProcessingJob.processorRevision,
             attemptId: imageProcessingJob.attemptId,
-            attempts: imageProcessingJob.attempts,
             failures: imageProcessingJob.failures,
             leaseUntil: imageProcessingJob.leaseUntil,
             lane: imageProcessingJob.lane,
             derivativeId: imageProcessingJob.derivativeId,
-            runAt: imageProcessingJob.runAt,
             runId: imageProcessingJob.runId,
             originalKey: image.key,
             originalContentType: image.contentType,
@@ -1760,7 +1682,6 @@ export async function claimImageProcessingJob(
       const previousCloudUnsent = await isPreviousCloudAttemptUnsent(
         tx,
         candidate,
-        attemptId,
       );
       const reclaimFailure = Boolean(previousLease) && !previousCloudUnsent;
       const expiredReason = "Background execution lease expired";
@@ -1839,7 +1760,7 @@ export async function claimImageProcessingJob(
       // as the cloud claim so a failed marker write rolls back the claim too.
       if (candidate.lane === "cloud") {
         await recordCloudImageAttemptStarted(tx, {
-          receiptId: candidate.id,
+          jobId: candidate.id,
           attemptId,
           kind: candidate.kind,
         });
@@ -1862,7 +1783,6 @@ export async function claimImageProcessingJob(
       });
       return {
         id: parseEntityId("imageJob", candidate.id),
-        receiptId: parseEntityId("imageJob", candidate.id),
         imageId: parseEntityId("image", candidate.imageId),
         kind: candidate.kind,
         sourceContentHash: candidate.sourceContentHash,
@@ -1887,7 +1807,6 @@ export async function finalizeCompanionImageLeases(
   db: Database,
   input: {
     claims: readonly ImageProcessingCommand[];
-    deviceId: string;
     leaseMs: number;
   },
 ): Promise<Date> {
@@ -1960,26 +1879,13 @@ export async function getLeasedImageProcessingJobContext(
   );
   const rows = await getDb(db)
     .select({
-      imageId: imageProcessingJob.imageId,
       sourceShortcode: image.shortcode,
       sourceContentHash: imageProcessingJob.sourceContentHash,
       contentType: image.contentType,
-      kind: imageProcessingJob.kind,
-      processorRevision: imageProcessingJob.processorRevision,
-      runId: imageProcessingJob.runId,
-      inputKey: receipt.inputKey,
     })
     .from(imageProcessingJob)
     .innerJoinLateral(receipt, sql`true`)
-    .innerJoin(
-      image,
-      and(
-        eq(image.id, imageProcessingJob.imageId),
-        notDeleted(image),
-        eq(image.status, "UPLOADED"),
-        eq(image.sha256, imageProcessingJob.sourceContentHash),
-      ),
-    )
+    .innerJoin(image, claimableImageSource())
     .where(imageJobAttempt(input))
     .limit(1);
   return rows[0] ?? null;
@@ -2008,7 +1914,6 @@ export async function releaseImageProcessingLease(
         derivativeId: imageProcessingJob.derivativeId,
         lane: imageProcessingJob.lane,
         imageId: imageProcessingJob.imageId,
-        kind: imageProcessingJob.kind,
       })
       .from(imageProcessingJob)
       .where(imageJobAttempt(input))
@@ -2081,8 +1986,9 @@ export async function releaseImageProcessingLease(
 }
 
 /**
- * Retry now: an image's open jobs become due immediately, backoff cleared and
- * prior errors kept. Deterministic failures reopen only on this explicit retry.
+ * Retry now: an image's failed or requester-cancelled jobs with no active
+ * lease become due immediately, keeping prior errors. Deterministic failures
+ * reopen only on this explicit retry.
  */
 export async function retryImageProcessingNow(
   db: Database,
@@ -2207,15 +2113,35 @@ type IdentificationCompletion = Omit<ImageProcessingResult, "outcome"> & {
       };
 };
 
-type CompletionInput = {
-  result: ImageProcessingResult | IdentificationCompletion;
-  runtime?: AiAnalysisRuntime;
-  verifiedDerivative?: {
-    sha256: string;
+export type VerifiedImageDerivative = {
+  sha256: string;
+  contentType: "image/png";
+  width: number;
+  height: number;
+};
+
+export type TransparentOutputCheck = {
+  failed: string[];
+  claimed: {
     contentType: "image/png";
+    sha256: string;
     width: number;
     height: number;
   };
+  stored: {
+    contentType: string | null;
+    detectedContentType: string;
+    sha256: string;
+    width: number | null;
+    height: number | null;
+    transparency: boolean;
+  };
+};
+
+type CompletionInput = {
+  result: ImageProcessingResult | IdentificationCompletion;
+  runtime?: AiAnalysisRuntime;
+  verifiedDerivative?: VerifiedImageDerivative;
   /** Analysis insertion and artifact adoption share the current-attempt fence. */
   appleAnalysis?: DescriptionAnalysisIdentity;
   cloudAnalysis?: DescriptionAnalysisIdentity;
@@ -2226,23 +2152,7 @@ type CompletionInput = {
    * Which stored-object check failed, with the device claim beside the bytes
    * actually stored. The failed outcome replaces the claim on the job result.
    */
-  outputCheck?: {
-    failed: string[];
-    claimed: {
-      contentType: "image/png";
-      sha256: string;
-      width: number;
-      height: number;
-    };
-    stored: {
-      contentType: string | null;
-      detectedContentType: string;
-      sha256: string;
-      width: number | null;
-      height: number | null;
-      transparency: boolean;
-    };
-  };
+  outputCheck?: TransparentOutputCheck;
 };
 
 type CompletionJob = {
@@ -2343,10 +2253,7 @@ async function settleImageProcessingFailure(
   const failures = job.failures + 1;
   const input = {
     ...submitted,
-    retryable:
-      submitted.retryable &&
-      !isNonRetryableImageFailureReason(submitted.reason) &&
-      failures < IMAGE_PROCESSING_MAX_FAILURES,
+    retryable: submitted.retryable && failures < IMAGE_PROCESSING_MAX_FAILURES,
   };
   const runAt = new Date(Date.now() + imageRetryDelayMs(failures));
   // The backoff ends while devices may idle; the ring covers it.
@@ -2485,11 +2392,7 @@ async function adoptNegativeSubjectLiftCompletion(
   input: CompletionInput,
 ): Promise<boolean> {
   const outcome = input.result.outcome;
-  if (
-    outcome.kind !== "subject_lift" ||
-    outcome.status !== "skipped" ||
-    !negativeSubjectLiftReasons.some((reason) => outcome.reason === reason)
-  )
+  if (outcome.kind !== "subject_lift" || outcome.status !== "skipped")
     return false;
   if (job.derivativeId)
     await tx
@@ -2594,9 +2497,9 @@ async function adoptSuccessfulCompletion(
 }
 
 /**
- * Adopt a result only while its original bytes and lease still match. A
- * redelivered completion, expired lease, deleted image, or replaced upload is
- * a harmless stale result — its object stays in the orphan ledger for cleanup.
+ * Adopt a result only while its original bytes and attempt still match. A
+ * redelivered completion, superseded attempt, deleted image, or replaced upload
+ * is a harmless stale result — its object stays in the orphan ledger for cleanup.
  */
 async function applyImageCompletion(
   db: Database,
@@ -2610,7 +2513,6 @@ async function applyImageCompletion(
     const [job] = await tx
       .select({
         id: imageProcessingJob.id,
-        runId: imageProcessingJob.runId,
         imageId: sql<ImageId>`${imageProcessingJob.imageId}`,
         derivativeId: imageProcessingJob.derivativeId,
         kind: imageProcessingJob.kind,
@@ -2628,10 +2530,6 @@ async function applyImageCompletion(
       .innerJoin(
         image,
         and(eq(image.id, imageProcessingJob.imageId), notDeleted(image)),
-      )
-      .leftJoin(
-        imageDerivative,
-        and(eq(imageDerivative.id, imageProcessingJob.derivativeId)),
       )
       .where(eq(imageProcessingJob.id, input.result.jobId))
       .for("update", { of: [imageProcessingJob, image] });
@@ -2788,7 +2686,7 @@ export async function claimImageProcessingOrphans(
     // cleanup worker saw a temporary 404.
     const expiredBefore = sql`now() - ${PRESIGNED_URL_DEFAULT_EXPIRY_SECONDS + 60} * interval '1 second'`;
     const rows = await tx
-      .select({ id: imageProcessingOrphan.id, key: imageProcessingOrphan.key })
+      .select({ key: imageProcessingOrphan.key })
       .from(imageProcessingOrphan)
       .where(
         and(
@@ -3173,8 +3071,7 @@ async function deviceAssignment(
     .where(imageJobReference(input.jobId))
     .limit(1)
     .for("update", { of: [imageProcessingJob] });
-  if (!assignment) return { status: "obsolete" as const };
-  if (assignment.state !== "pending") return { status: "obsolete" as const };
+  if (assignment?.state !== "pending") return { status: "obsolete" as const };
   return assignment.attemptId === input.attemptId &&
     assignment.assignedUserId === input.userId &&
     assignment.executor?.kind === "device" &&
@@ -3239,15 +3136,9 @@ export async function renewAssignedImageProcessingLease(
     const [source] = await tx
       .select({ id: image.id })
       .from(image)
-      .innerJoin(imageProcessingJob, eq(imageProcessingJob.imageId, image.id))
+      .innerJoin(imageProcessingJob, claimableImageSource())
       .where(
-        and(
-          imageJobReference(input.jobId),
-          notDeleted(image),
-          eq(image.status, ImageStatus.enum.UPLOADED),
-          eq(image.sha256, imageProcessingJob.sourceContentHash),
-          currentImageProcessingProcessor(),
-        ),
+        and(imageJobReference(input.jobId), currentImageProcessingProcessor()),
       );
     if (!source) return { ok: false as const, reason: "job_obsolete" as const };
     const leaseUntil = new Date(Date.now() + DEVICE_LEASE_RENEWAL_MS);

@@ -57,7 +57,8 @@ struct EntityFilterChipBar: View {
             .task(id: countKey(chips)) {
                 // With one filter, its own chip and the list's Clear filters are the recovery.
                 guard empty, chips.count > 1 else { return }
-                await counts.load(filters, of: descriptor, query: query, client: appModel.client)
+                await counts.load(
+                    filters, of: descriptor, query: query, revision: countRevision, client: appModel.client)
             }
         }
     }
@@ -69,17 +70,20 @@ struct EntityFilterChipBar: View {
         let revision: Int
     }
 
+    private var countRevision: Int { appModel.entityRevision(of: [descriptor.key]) }
+
     /// Recounts when the filters change or a record of this entity was written.
     private func countKey(_ chips: [EntityFilterDraft.Chip]) -> CountKey {
         CountKey(
             filters: filters, query: query, counted: empty && chips.count > 1,
-            revision: appModel.entityRevision(of: [descriptor.key]))
+            revision: countRevision)
     }
 
     @ViewBuilder
     private func recovery(_ chips: [EntityFilterDraft.Chip]) -> some View {
         // Records still waiting on a derived result might match, so they are not claimed as none.
-        if empty, chips.count > 1, let total = counts.total(for: filters), total.known == 0,
+        if empty, chips.count > 1,
+            let total = counts.total(for: filters, query: query, revision: countRevision), total.known == 0,
             total.unresolved == 0, !counts.recoveries.isEmpty
         {
             VStack(alignment: .leading, spacing: 0) {

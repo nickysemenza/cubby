@@ -588,7 +588,7 @@ export const mealFoodEntry = pgTable(
     ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
     sourceKind: text("sourceKind")
       .notNull()
-      .$type<"ingredient" | "product" | "manual">(),
+      .$type<z.infer<typeof mealFoodSourceKind>>(),
     ingredientId: uuid("ingredientId").$type<IngredientId>(),
     productId: uuid("productId").$type<ProductId>(),
     amountValue: doublePrecision("amountValue"),

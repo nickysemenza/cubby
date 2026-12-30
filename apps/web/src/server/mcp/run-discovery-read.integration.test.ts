@@ -120,8 +120,8 @@ describe("member discovery readiness through MCP", () => {
       version: 1,
       baselineHistoryId: "100",
       broad: { pageToken: "synthetic-next-page", completed: false },
-      // More queries than a status read returns, the first two finished.
-      scoped: Array.from({ length: 12 }, (_, index) => ({
+      // More queries than a status read returns (QUERY_SAMPLE=10), the first two finished.
+      scoped: Array.from({ length: 13 }, (_, index) => ({
         key: `merchant:synthetic shop ${index}`,
         query: `"synthetic shop ${index}"`,
         pageToken: null,
@@ -226,10 +226,10 @@ describe("member discovery readiness through MCP", () => {
           coverage: {
             baselineHistoryId: "100",
             scoped: {
-              total: 12,
+              total: 13,
               completed: 2,
-              pending: 10,
-              nextPending: coverage.scoped.slice(2),
+              pending: 11,
+              nextPending: coverage.scoped.slice(2, 12),
             },
           },
         },

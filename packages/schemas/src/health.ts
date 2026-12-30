@@ -124,9 +124,10 @@ export const healthBrowse = healthScope.extend({
     .string()
     .max(96)
     .refine((value) => {
-      const [date, id, extra] = value.split("/");
+      const parts = value.split("/");
+      const [date, id] = parts;
       return (
-        !extra &&
+        parts.length === 2 &&
         instant.safeParse(date).success &&
         z.uuid().safeParse(id).success
       );

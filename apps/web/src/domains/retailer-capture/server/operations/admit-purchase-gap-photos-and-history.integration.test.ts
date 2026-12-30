@@ -355,10 +355,9 @@ describe("a repair Run that Cubby starts by itself", () => {
         });
         const { code } = await savedItems(links);
         for (const kind of ["read", "follow", "reread"] as const)
-          expect([kind, await visit(code, url, kind)]).toMatchObject([
-            kind,
-            { status: "refused" },
-          ]);
+          expect(await visit(code, url, kind)).toMatchObject({
+            status: "refused",
+          });
       });
 
       it("is not looked for when the Product has one", async () => {
@@ -505,18 +504,19 @@ describe("a repair Run that Cubby starts by itself", () => {
           .select()
           .from(browserAgentCommand)
           .where(eq(browserAgentCommand.id, id));
-        const others = [1, 2].map((at) => ({
-          ...asked!,
-          id: crypto.randomUUID(),
-          url: `${TRAY}-${at}`,
-          status: "failed" as const,
-        }));
-        await q().insert(browserAgentCommand).values(others[0]!);
+        await q()
+          .insert(browserAgentCommand)
+          .values({
+            ...asked!,
+            id: crypto.randomUUID(),
+            url: `${TRAY}-1`,
+            status: "failed" as const,
+          });
         const third = await visit(code, MUG, "follow");
         expect(third).toMatchObject({ status: "queued" });
         await q()
           .update(browserAgentCommand)
-          .set({ url: others[1]!.url, status: "failed" })
+          .set({ url: `${TRAY}-2`, status: "failed" })
           .where(eq(browserAgentCommand.url, MUG));
         expect(await visit(code, MUG, "follow")).toMatchObject({
           status: "refused",
@@ -530,8 +530,8 @@ describe("a repair Run that Cubby starts by itself", () => {
       const KNOWN = "SYN-0500";
       /** An order from before any day the purchases here can be of. */
       const OLD = "SYN-0400";
-      const provingText = () => `Order ${KNOWN}
-Order placed ${shiftPlainDate(today(), -5)}
+      const provingText = (anchorDay = today()) => `Order ${KNOWN}
+Order placed ${shiftPlainDate(anchorDay, -5)}
 Grand total $45.00
 Payment method
 Visa ending in 4242 $45.00`;
@@ -852,11 +852,7 @@ Visa ending in 4242 $45.00`;
           `${LIST}?page=2&variant=old`,
         ])
           for (const kind of ["read", "follow"] as const)
-            expect([url, kind, await visit(code, url, kind)]).toMatchObject([
-              url,
-              kind,
-              refused,
-            ]);
+            expect(await visit(code, url, kind)).toMatchObject(refused);
         await readList(home.primary, code, ["SYN-0900", OLD], `${LIST}?page=2`);
 
         await lead(code, [
@@ -1043,8 +1039,20 @@ Visa ending in 4242 $45.00`;
 
       it("starts nothing on a number a list shows, without a payment", async () => {
         const { home, code } = await searching();
-        await home.order("SYN-1003");
-        await readList(home.primary, code, ["SYN-1003", OLD]);
+        const unpaid = await home.order("SYN-1003");
+        const seen = await readList(home.primary, code, ["SYN-1003", OLD]);
+        expect(seen).toMatchObject({
+          status: "completed",
+          observation: {
+            visibleOrders: expect.arrayContaining([
+              expect.objectContaining({ orderId: "SYN-1003" }),
+            ]),
+          },
+        });
+        await lead(code, [
+          { purchaseShortcode: unpaid.shortcode, orderId: "SYN-1003" },
+        ]);
+        expect(await savedLeads()).toEqual([[]]);
         await finish(code);
         expect(await home.admit()).toBeNull();
       });
@@ -1405,29 +1413,45 @@ Visa ending in 5555 $20.00`;
         expect(await home.admit()).not.toBeNull();
       });
 
-      it.each([
-        ["another card", { text: provingText().replaceAll("4242", "1111") }],
-        ["no card", { text: provingText().replaceAll(" ending in 4242", "") }],
-        ["another total", { text: provingText().replaceAll("45.00", "25.00") }],
+      it.each<
+        [string, (anchorDay: string) => Partial<BrowserCommandObservation>]
+      >([
+        [
+          "another card",
+          (day) => ({ text: provingText(day).replaceAll("4242", "1111") }),
+        ],
+        [
+          "no card",
+          (day) => ({
+            text: provingText(day).replaceAll(" ending in 4242", ""),
+          }),
+        ],
+        [
+          "another total",
+          (day) => ({ text: provingText(day).replaceAll("45.00", "25.00") }),
+        ],
         [
           "another day",
-          {
-            text: provingText().replace(
-              shiftPlainDate(today(), -5),
-              shiftPlainDate(today(), -30),
+          (day) => ({
+            text: provingText(day).replace(
+              shiftPlainDate(day, -5),
+              shiftPlainDate(day, -30),
             ),
-          },
+          }),
         ],
         [
           "another order",
-          { text: provingText().replaceAll(KNOWN, "SYN-9999") },
+          (day) => ({ text: provingText(day).replaceAll(KNOWN, "SYN-9999") }),
         ],
-        ["a list of orders", { kind: "order_list" as const }],
+        ["a list of orders", () => ({ kind: "order_list" as const })],
       ])(
         "reads no order history when the known order shows %s",
-        async (_name, page) => {
+        async (_name, buildPage) => {
+          const anchorDay = today();
           const { home, code } = await searching();
-          expect(await readKnown(home.primary, code, page)).toMatchObject({
+          expect(
+            await readKnown(home.primary, code, buildPage(anchorDay)),
+          ).toMatchObject({
             status: "failed",
             errorCode: "login_unproven",
             observation: null,

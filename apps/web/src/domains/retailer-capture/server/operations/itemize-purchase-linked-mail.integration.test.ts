@@ -1,7 +1,7 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   mailSource,
@@ -753,10 +753,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
           text: `Order # ${ORDER}\nPine mug $18.00\nShipping $2.00\nTotal $20.00`,
         },
         order,
-        {
-          ...readAs(order),
-          ...readAs({ ...order, lines: [{ ...one, ...other }] }),
-        },
+        readAs({ ...order, lines: [{ ...one, ...other }] }),
       );
       expect(result.status).toBe(status);
       const booked = await lines(target.id);
@@ -988,7 +985,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       ["claim_mismatch", "Pi gives one of its own", text, {}, none, null],
       [
         "unclear_evidence",
-        "the second reader finds one",
+        "only the claim finds the printed number",
         pageText(),
         {},
         none,
@@ -1263,10 +1260,16 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
           throw new Error("Synthetic storage failure");
         },
       ],
-      ["is no PDF", async () => null, "image/png"],
     ])("books nothing when the attachment %s", async (_, readPdf, type) => {
       const { result } = await invoice({ text: BODY }, readPdf, type);
       expect(outcome(result)[0]).toBe("claim_mismatch");
+    });
+
+    it("does not send a non-PDF attachment to the PDF reader", async () => {
+      const readPdf = vi.fn(async () => null);
+      const { result } = await invoice({ text: BODY }, readPdf, "image/png");
+      expect(outcome(result)[0]).toBe("claim_mismatch");
+      expect(readPdf).not.toHaveBeenCalled();
     });
 
     it("reads the PDF of a mail that nothing links", async () => {

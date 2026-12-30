@@ -35,11 +35,7 @@ const webFetchTier = z.enum(["direct_http", "browser_run"]);
 export type WebFetchTier = z.infer<typeof webFetchTier>;
 
 /** A requested tier: `auto` starts direct and escalates when the page fails `accept`. */
-export const webFetchTierChoice = z.enum([
-  "auto",
-  "direct_http",
-  "browser_run",
-]);
+export const webFetchTierChoice = z.enum(["auto", ...webFetchTier.options]);
 export type WebFetchTierChoice = z.infer<typeof webFetchTierChoice>;
 
 export const webFetchRedirectHop = z.object({
@@ -92,16 +88,17 @@ const webFetchAttemptInput = z.object({
 });
 export type WebFetchAttemptInput = z.infer<typeof webFetchAttemptInput>;
 
-const webFetchAttemptSummary = webFetchAttemptInput
-  .omit({ contentPreview: true, redirects: true })
-  .extend({ id: z.string(), createdAt: z.string() });
-export type WebFetchAttemptSummary = z.infer<typeof webFetchAttemptSummary>;
-
 const webFetchAttempt = webFetchAttemptInput.extend({
   id: z.string(),
   createdAt: z.string(),
 });
 export type WebFetchAttempt = z.infer<typeof webFetchAttempt>;
+
+const webFetchAttemptSummary = webFetchAttempt.omit({
+  contentPreview: true,
+  redirects: true,
+});
+export type WebFetchAttemptSummary = z.infer<typeof webFetchAttemptSummary>;
 
 export const webFetchAttemptFilter = z.strictObject({
   caller: webFetchCaller.optional(),

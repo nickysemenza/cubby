@@ -235,28 +235,14 @@ function syncSeededImagesToQueryCache(
     }
     if (!data || typeof data !== "object" || query.state.isInvalidated)
       continue;
-    let changed = false;
+    let patch: EntityDisplayImageMap | undefined;
     for (const [key, value] of updated) {
       if (Object.hasOwn(data, key) && !sameImageSummary(data[key], value)) {
-        changed = true;
-        break;
+        patch ??= { ...data };
+        patch[key] = value;
       }
     }
-    if (!changed) continue;
-    client.setQueryData<EntityDisplayImageMap>(query.queryKey, (existing) => {
-      if (!existing) return existing;
-      let patch: EntityDisplayImageMap | undefined;
-      for (const [key, value] of updated) {
-        if (
-          Object.hasOwn(existing, key) &&
-          !sameImageSummary(existing[key], value)
-        ) {
-          patch ??= { ...existing };
-          patch[key] = value;
-        }
-      }
-      return patch ?? existing;
-    });
+    if (patch) client.setQueryData(query.queryKey, patch);
   }
 }
 
@@ -304,6 +290,16 @@ function flushDisplayImages() {
       })
       .catch(waiter.fail);
   }
+}
+
+function queueDisplayImages(refs: readonly EntityRef[], strong: boolean) {
+  return new Promise<EntityDisplayImageMap>((resolve, reject) => {
+    imageWaiters.push({ refs, strong, done: resolve, fail: reject });
+    if (!imageFlushScheduled) {
+      imageFlushScheduled = true;
+      queueMicrotask(flushDisplayImages);
+    }
+  });
 }
 
 /**
@@ -379,50 +375,40 @@ const coalescedDisplayImagesQueryOptions: EntityDisplayImagesQueryOptions = (
         }
       }
       const own: EntityDisplayImageMap = {};
-      const preAwaitSeeded = new Map<string, ImageUrlSummary | null>();
+      const preAwaitSeeded = new Map<
+        string,
+        { ref: EntityRef; value: ImageUrlSummary | null }
+      >();
       const missing: EntityRef[] = [];
       for (const ref of input.refs) {
         const key = entityDisplayImageKey(ref);
-        if (!entitySupportsDisplayImage(ref.entityKind)) {
-          own[key] = null;
-        } else if (Object.hasOwn(known, key)) {
+        if (Object.hasOwn(known, key)) {
           own[key] = known[key] ?? null;
-          if (!strong) {
-            const preSeed = readRegisteredSeed(client, key);
-            if (preSeed.found) preAwaitSeeded.set(key, preSeed.value);
-          }
+          const preSeed = readRegisteredSeed(client, key);
+          if (preSeed.found)
+            preAwaitSeeded.set(key, { ref, value: preSeed.value });
         } else {
           missing.push(ref);
         }
       }
       if (missing.length === 0) return own;
-      const fetched = await new Promise<EntityDisplayImageMap>(
-        (resolve, reject) => {
-          imageWaiters.push({
-            refs: missing,
-            strong,
-            done: resolve,
-            fail: reject,
-          });
-          if (!imageFlushScheduled) {
-            imageFlushScheduled = true;
-            queueMicrotask(flushDisplayImages);
-          }
-        },
-      );
+      const fetched = await queueDisplayImages(missing, strong);
       const result: EntityDisplayImageMap = Object.assign(own, fetched);
       // Reconcile only refs that were satisfied from a provider seed before
       // awaiting: never let a late seed overwrite a cover freshly returned by
       // the server for a ref in `missing`.
-      if (!strong && preAwaitSeeded.size > 0) {
-        for (const [key, priorSeed] of preAwaitSeeded) {
-          const liveSeed = readRegisteredSeed(client, key);
-          if (!liveSeed.found) continue;
-          if (!sameImageSummary(priorSeed, liveSeed.value)) {
-            result[key] = liveSeed.value;
-          }
+      const removedSeeds: EntityRef[] = [];
+      for (const [key, seed] of preAwaitSeeded) {
+        const liveSeed = readRegisteredSeed(client, key);
+        if (!liveSeed.found) {
+          delete result[key];
+          removedSeeds.push(seed.ref);
+        } else if (!sameImageSummary(seed.value, liveSeed.value)) {
+          result[key] = liveSeed.value;
         }
       }
+      if (removedSeeds.length > 0)
+        Object.assign(result, await queueDisplayImages(removedSeeds, true));
       return result;
     },
   };
@@ -577,7 +563,7 @@ export function extractSeededDisplayImages(
     }
   }
   const visit = (value: unknown, depth: number) => {
-    if (depth > 3 || value === null || typeof value !== "object") return;
+    if (value === null || typeof value !== "object") return;
     if (Array.isArray(value)) {
       for (const item of value) visit(item, depth);
       return;

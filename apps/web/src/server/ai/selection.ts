@@ -34,25 +34,18 @@ import { SELECTION_OVERFLOW_FEATURE } from "~/server/ai/policy/features";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { AiRunContext } from "~/server/ai/usage";
 
-/**
- * The run context a `runAiSelection` caller supplies. The feature record —
- * and with it the model and cache policy — comes from the spec, so a caller
- * only names the operation and the entity it is about.
- */
-export type AiSelectionUsage = AiRunContext;
-
 /** The overflow call a spec's consumer fakes in tests instead of the network. */
 export interface AiSelectionPort {
   select(args: {
     rules: string;
     subject: string;
     shortlist: string;
-    usage: AiSelectionUsage;
+    usage: AiRunContext;
   }): Promise<AiSelectionResult>;
 }
 
 const productionAiSelectionPort: AiSelectionPort = {
-  select: async ({ rules, subject, shortlist, usage }) =>
+  select: ({ rules, subject, shortlist, usage }) =>
     runStructuredFeature(
       SELECTION_OVERFLOW_FEATURE,
       SELECTION_OVERFLOW_FEATURE.request(rules, subject, shortlist),
@@ -94,7 +87,7 @@ export async function runAiSelection<C>(
   args: {
     subject: string;
     candidates: readonly C[];
-    usage: AiSelectionUsage;
+    usage: AiRunContext;
     decisionPort?: DecisionPort;
     decisionModel?: SupportedDecisionModel;
     ai?: AiSelectionPort;
@@ -173,10 +166,7 @@ export async function runAiSelection<C>(
     .filter((entry) => entry.candidate !== selectedCandidate)
     .slice(0, 3);
   return {
-    selected:
-      result.selectedIndex === null
-        ? null
-        : (shown[result.selectedIndex] ?? null),
+    selected: selectedCandidate ?? null,
     confidence: result.confidence,
     probability: result.probability,
     reasoning: "",

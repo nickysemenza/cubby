@@ -55,7 +55,7 @@ package enum PhotoRecordSearch {
     ) async throws -> ListPage<EntityRow> {
         let matches = try await matches(query: query, allowedSources: [descriptor.key], client: client)
         let start = max(0, (page - 1) * pageSize)
-        let rows = start < matches.count ? Array(matches.dropFirst(start).prefix(pageSize)).map(\.row) : []
+        let rows = matches.dropFirst(start).prefix(pageSize).map(\.row)
         return ListPage(
             items: rows,
             meta: ListPageMeta(
@@ -144,9 +144,6 @@ package enum PhotoRecordSearch {
             .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { $0.count >= 3 }
         let barcodes = analysis.barcodes.filter { $0.count >= 6 }
-        // With nothing left after trimming, the joined query would be "" and
-        // still be returned (Cubby-iOS-Tests caught this once CI ran it).
-        guard !text.isEmpty || !barcodes.isEmpty else { return [] }
         let combined = text.isEmpty ? [] : [text.prefix(4).joined(separator: " ")]
         var seen = Set<String>()
         return (barcodes + combined + text).filter { seen.insert($0.lowercased()).inserted }

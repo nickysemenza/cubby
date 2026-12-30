@@ -1,4 +1,3 @@
-import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, type FC } from "react";
@@ -62,18 +61,9 @@ const productionOperations: ExpensePurchaseOperations = {
  * other lines filed under the purchase. The purchase itself is linked from the
  * record's Purchase facts.
  *
- * The grouping is a real parent link now (`expense.purchaseId → Purchase`), not
- * a `(vendor, orderId)` string match across ledger rows — so this section shows
- * whenever there IS a purchase, not only when the vendor gave us an order id. A
- * third of vendor-bearing rows have no order id and those rows still belong to a
- * genuine transaction; under the old key they were invisible to each other, and
- * a Problems detector had to watch for lines of one order disagreeing on vendor.
- *
- * Multi-line purchases are the normal case: an aggregate row covering several
- * export lines, siblings deliberately split one-per-product, and a
- * buy-and-return pair all sit under one purchase. The server sums the purchase's
- * lines into `summaryLine`, so it doubles as the reconciliation readout the
- * import pass used to run `GROUP BY vendor, orderId` by hand for.
+ * An Expense belongs to its Purchase through `purchaseId`, including when
+ * the vendor supplies no order number. The server computes the summary from
+ * that Purchase's ledger lines.
  */
 export const ExpensePurchaseSection: FC<ExpensePurchaseSectionProps> = ({
   expense,
@@ -82,12 +72,10 @@ export const ExpensePurchaseSection: FC<ExpensePurchaseSectionProps> = ({
 }) => {
   const effectiveExpensePurchaseId = fieldValueOf(expense.fields.purchaseId);
 
-  // Called unconditionally, before the no-purchase return below: `purchaseId` can
-  // change under the same component instance (clearing a vendor detaches the
-  // Expense), and a conditional hook would break the hook order when it does.
-  const { data, isPending, isError, error, refetch } = useQuery(
-    operations.chargeContext(expense.id),
-  );
+  const { data, isPending, isError, error, refetch } = useQuery({
+    ...operations.chargeContext(expense.id),
+    enabled: effectiveExpensePurchaseId != null,
+  });
   const others = data?.siblings ?? NO_OTHER_EXPENSES;
   const purchase = data?.purchase;
   const imageRefs = useMemo(
@@ -113,9 +101,7 @@ export const ExpensePurchaseSection: FC<ExpensePurchaseSectionProps> = ({
   );
   const displayImages = useEntityDisplayImages(imageRefs);
 
-  // The caller only mounts this section for an Expense that has a Purchase; this keeps
-  // the parent link's `params` honest rather than asserting a non-null id.
-  // `purchaseId` is the purchase's shortcode (per the purchase shortcode cutover).
+  // A vendor edit can detach the Expense while this section is mounted.
   if (!effectiveExpensePurchaseId) return null;
 
   // `isPending` gates the Expense list: without it "only Expense in this Purchase"
@@ -193,8 +179,6 @@ const beneficiaryPortions = z
   .nullish()
   .catch(null);
 
-const lineKindFallback = expenseLineKindSchema.nullish().catch(null);
-
 /** Who the line is for, as the server resolved it; empty when nobody is named. */
 const beneficiaryParties = (line: ExpenseOut) =>
   (
@@ -224,8 +208,7 @@ function SiblingExpenses({
   const { principal, adjustments } = partitionReceiptLines(
     lines.map((line) => ({
       line,
-      lineKind:
-        readRecordField(line, "lineKind", lineKindFallback) ?? "unclassified",
+      lineKind: fieldValueOf(line.fields.lineKind) ?? "unclassified",
     })),
   );
   const mobile = useIsMobile();
@@ -382,9 +365,7 @@ function LineAmount({ line }: { line: ExpenseOut }) {
   return (
     <span className="inline-flex flex-col items-end gap-0.5 font-mono tabular-nums">
       <span className={line.cost < 0 ? "text-positive" : undefined}>
-        {line.cost < 0
-          ? `−${formatCurrency(Math.abs(line.cost))}`
-          : formatCurrency(line.cost)}
+        {formatCurrency(line.cost)}
       </span>
       {source}
     </span>

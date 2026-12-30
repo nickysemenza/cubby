@@ -24,11 +24,7 @@ final class PhotoDiagnosticsModel {
     private var generation = 0
     private var task: Task<Void, Never>?
 
-    /// `localIdentifier`/`analysisStore` are passed only when this is a Photos-library asset (the
-    /// library preview): the resulting full analysis is written into `PhotoAnalysisStore` so a
-    /// later Diagnostics open is instant and the classification sweep skips this photo. A Files
-    /// import (no `localIdentifier`) never persists anything here.
-    func run(file: PhotoFile, localIdentifier: String? = nil, analysisStore: PhotoAnalysisStore? = nil) {
+    func run(file: PhotoFile) {
         task?.cancel()
         generation += 1
         let generation = self.generation
@@ -49,9 +45,6 @@ final class PhotoDiagnosticsModel {
                 try Task.checkCancellation()
                 guard generation == self.generation else { return }
                 self.state = .ready(report)
-                if let localIdentifier, let analysisStore {
-                    try? await analysisStore.cacheFullAnalysis(analysis, for: localIdentifier)
-                }
             } catch is CancellationError {
                 // A newer run (or the view disappearing) owns the visible state.
             } catch {
@@ -64,8 +57,10 @@ final class PhotoDiagnosticsModel {
     }
 
     func cancel() {
+        generation += 1
         task?.cancel()
         task = nil
+        state = .idle
     }
 }
 
@@ -222,8 +217,9 @@ private struct RoutingVerdictRow: View {
     private var matchLine: String {
         guard let identifier = verdict.classifierIdentifier, let confidence = verdict.classifierConfidence
         else { return "no label matched" }
+        let comparison = verdict.meetsMinimumScore ? "≥" : "<"
         return
-            "\(identifier)  \(String(format: "%.3f", confidence)) ≥ \(String(format: "%.2f", verdict.minimumScore))"
+            "\(identifier)  \(String(format: "%.3f", confidence)) \(comparison) \(String(format: "%.2f", verdict.minimumScore))"
     }
 
     var body: some View {
@@ -326,12 +322,14 @@ final class ImageDiagnosticsCompareModel {
     private(set) var serverNote: ServerNote?
     private(set) var loading = false
     private(set) var error: String?
+    private(set) var deviceError: String?
     private var task: Task<Void, Never>?
 
     func run(id: ImageCode, detail: ImageDetailOut, client: CubbyClient) {
         guard server == nil, device == nil, !loading else { return }
         loading = true
         error = nil
+        deviceError = nil
         task = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
             defer {
@@ -347,13 +345,21 @@ final class ImageDiagnosticsCompareModel {
             let storedResult = await storedTask
             let deviceResult = await deviceTask
             guard !Task.isCancelled else { return }
+            let deviceAnalysis: PhotoLocalAnalysis?
+            switch deviceResult {
+            case .success(let result):
+                self.device = result.1
+                deviceAnalysis = result.0
+            case .failure(let error):
+                self.deviceError = error.userMessage
+                deviceAnalysis = nil
+            }
             let stored: ImageAnalysisOutputValue?
             switch storedResult {
             case .success(let value):
                 stored = value
             case .failure(let error):
                 self.error = error.userMessage
-                self.device = deviceResult?.1
                 Diagnostics.report(error, context: "photos.diagnostics.storedAnalysis")
                 return
             }
@@ -368,11 +374,7 @@ final class ImageDiagnosticsCompareModel {
                 guard !Task.isCancelled else { return }
                 self.server = report
             }
-            guard let (deviceAnalysis, deviceReport) = deviceResult else {
-                if self.server == nil { self.error = "Could not download this photo's bytes." }
-                return
-            }
-            self.device = deviceReport
+            guard let deviceAnalysis else { return }
             await self.reconcile(
                 id: id, detail: detail, stored: stored, deviceAnalysis: deviceAnalysis, client: client)
         }
@@ -394,12 +396,32 @@ final class ImageDiagnosticsCompareModel {
         }
     }
 
-    private static func analyzeDevice(detail: ImageDetailOut) async -> (
-        PhotoLocalAnalysis, PhotoDiagnosticsReport
-    )? {
-        guard let url = detail.imageURL else { return nil }
+    private enum DeviceFailure: LocalizedError {
+        case missingURL
+        case download(any Error)
+        case analysis(any Error)
+
+        var errorDescription: String? {
+            switch self {
+            case .missingURL: "This photo has no image URL."
+            case .download(let error): "Couldn't download this photo. \(error.userMessage)"
+            // device-error-ok: local file materialization and photo analysis
+            case .analysis(let error): "Couldn't analyze this photo. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private static func analyzeDevice(detail: ImageDetailOut) async
+        -> Result<(PhotoLocalAnalysis, PhotoDiagnosticsReport), DeviceFailure>
+    {
+        guard let url = detail.imageURL else { return .failure(.missingURL) }
+        let data: Data
         do {
-            let (data, _) = try await URLSession.shared.data(from: url)
+            (data, _) = try await URLSession.shared.data(from: url)
+        } catch {
+            return .failure(.download(error))
+        }
+        do {
             let file = try PhotoFile.materialize(
                 data: data, filename: detail.filename, contentType: detail.contentType)
             let analysis = try await LocalPhotoAnalyzer().analyze(
@@ -409,9 +431,9 @@ final class ImageDiagnosticsCompareModel {
             try Task.checkCancellation()
             let report = await PhotoDiagnostics.report(
                 analysis: analysis, file: file, includeFeaturePrintData: true, runSemantic: false)
-            return (analysis, report)
+            return .success((analysis, report))
         } catch {
-            return nil
+            return .failure(.analysis(error))
         }
     }
 
@@ -444,24 +466,7 @@ final class ImageDiagnosticsCompareModel {
             }
             return
         }
-        let payload = ImageAnalysisOutputValue(
-            analysisVersion: PhotoLocalAnalysis.currentVersion, analyzedAt: deviceAnalysis.analyzedAt,
-            sha256: deviceAnalysis.sha256, capturedAt: deviceAnalysis.capturedAt,
-            contentType: deviceAnalysis.contentType, width: deviceAnalysis.width,
-            height: deviceAnalysis.height,
-            classifications: deviceAnalysis.classifications.map {
-                .init(identifier: $0.identifier, confidence: $0.confidence)
-            },
-            recognizedText: deviceAnalysis.recognizedText.map {
-                .init(text: $0.text, confidence: $0.confidence)
-            },
-            featurePrint: .init(
-                revision: deviceAnalysis.featurePrint.revision,
-                data: deviceAnalysis.featurePrint.data.base64EncodedString()),
-            provenance: .init(
-                source: .init(rawValue: deviceAnalysis.provenance.source.rawValue),
-                localIdentifier: deviceAnalysis.provenance.localIdentifier,
-                filename: deviceAnalysis.provenance.filename))
+        let payload = ImageAnalysisOutputValue(deviceAnalysis)
         do {
             let saved = try await client.recordImageAnalysis(id, payload)
             guard saved, !Task.isCancelled else { return }
@@ -505,6 +510,9 @@ struct ImageDiagnosticsCompareView: View {
         if let error = model.error {
             Section { DiagnosticMessage(message: error).foregroundStyle(CubbyTokens.destructive) }
         }
+        if let error = model.deviceError {
+            Section { DiagnosticMessage(message: error).foregroundStyle(CubbyTokens.destructive) }
+        }
         if model.server != nil || model.device != nil {
             let rows = rows
             // Differences and missing values first. Matching values remain available in disclosures.
@@ -531,7 +539,8 @@ struct ImageDiagnosticsCompareView: View {
     }
 
     private static func sourceLabel(_ report: PhotoDiagnosticsReport?) -> String? {
-        guard let key = report?.suggestedSource else { return nil }
+        guard let report else { return nil }
+        guard let key = report.suggestedSource else { return "" }
         return "\(EntityCatalog[key].emoji) \(EntityCatalog[key].singular)"
     }
 }
@@ -556,8 +565,9 @@ private struct CompareRow: View {
         switch outcome {
         case .same:
             DisclosureGroup {
-                valueText(server.flatMap { $0.isEmpty ? nil : $0 } ?? "None")
-                copyButton(server.flatMap { $0.isEmpty ? nil : $0 })
+                let value = server.flatMap { $0.isEmpty ? nil : $0 }
+                valueText(value ?? "None")
+                copyButton(value)
             } label: {
                 HStack {
                     Text(label)

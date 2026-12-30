@@ -6,6 +6,7 @@ import { entityDetailFor } from "~/entity/entity-detail";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { Popover, PopoverContent } from "~/ui/primitives/popover";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 import { preloadEditDialogModules } from "./dialog-lazy-loaders";
@@ -162,14 +163,17 @@ function OpenEntityEditDialog<E extends EditableEntity>(
   const metadata = useQuery(entityMetadataQueryOptions(props.request.entity));
   const docked = props.anchor === undefined && props.presentation === "docked";
   if (!metadata.data) {
+    const body = metadata.error ? (
+      <QueryError query={metadata} />
+    ) : (
+      <output>Loading editor…</output>
+    );
+    if (props.anchor !== undefined)
+      return <AnchoredEditorPending {...props} body={body} />;
     if (docked) {
       return (
         <DockedEditorPending onCancel={() => props.onOpenChange(false)}>
-          {metadata.error ? (
-            <QueryError query={metadata} />
-          ) : (
-            <output>Loading editor…</output>
-          )}
+          {body}
         </DockedEditorPending>
       );
     }
@@ -180,11 +184,7 @@ function OpenEntityEditDialog<E extends EditableEntity>(
         onOpenChange={props.onOpenChange}
         title="Loading editor…"
       >
-        {metadata.error ? (
-          <QueryError query={metadata} />
-        ) : (
-          <output>Loading editor…</output>
-        )}
+        {body}
       </Overlay>
     );
   }
@@ -251,7 +251,9 @@ function EntityEditDialogBaseline<E extends EditableEntity>(
         : "Loading current values…"}
     </output>
   );
-  if (props.anchor === undefined && props.presentation === "docked") {
+  if (props.anchor !== undefined)
+    return <AnchoredEditorPending {...props} body={body} />;
+  if (props.presentation === "docked") {
     return (
       <DockedEditorPending onCancel={() => props.onOpenChange(false)}>
         {body}
@@ -267,5 +269,30 @@ function EntityEditDialogBaseline<E extends EditableEntity>(
     >
       {body}
     </Overlay>
+  );
+}
+
+function AnchoredEditorPending({
+  anchor,
+  open,
+  onOpenChange,
+  body,
+}: {
+  anchor?: Element | null;
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
+  body: ReactNode;
+}) {
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverContent
+        anchor={anchor}
+        side="left"
+        align="start"
+        aria-label="Loading editor"
+      >
+        {body}
+      </PopoverContent>
+    </Popover>
   );
 }

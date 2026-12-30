@@ -4,6 +4,8 @@ import type { ReactNode } from "react";
 import { Button } from "~/ui/primitives/button";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
+import type { LayoutRect } from "./graph-layout-geometry";
+
 /**
  * React Flow pieces shared by the record graph canvases: the dependency
  * graph, the entity graph map, and the entity-reference schema map. Layout
@@ -37,21 +39,15 @@ export function parallelEdgeSlots(
     if (bucket) bucket.push(index);
     else buckets.set(key, [index]);
   });
-  return edges.map((edge, index) => {
-    const bucket = buckets.get(pairKey(edge.source, edge.target)) ?? [index];
+  const slots: Array<{ parallelIndex: number; parallelCount: number }> = [];
+  for (const bucket of buckets.values()) {
     const parallelCount = bucket.length;
-    return {
-      parallelIndex: bucket.indexOf(index) - (parallelCount - 1) / 2,
-      parallelCount,
-    };
-  });
-}
-
-interface RectLike {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
+    const midpoint = (parallelCount - 1) / 2;
+    bucket.forEach((index, offset) => {
+      slots[index] = { parallelIndex: offset - midpoint, parallelCount };
+    });
+  }
+  return slots;
 }
 
 /**
@@ -60,8 +56,8 @@ interface RectLike {
  * missing rectangle counts as a centre at the origin.
  */
 export function edgeHandlesBetween(
-  source: RectLike | undefined,
-  target: RectLike | undefined,
+  source: LayoutRect | undefined,
+  target: LayoutRect | undefined,
   cardWidth: number,
   cardHeight: number,
 ): { sourceHandle: string; targetHandle: string } {
@@ -72,20 +68,13 @@ export function edgeHandlesBetween(
     (target ? target.y + target.height / 2 : 0) -
     (source ? source.y + source.height / 2 : 0);
   const horizontal = Math.abs(dx) / cardWidth > Math.abs(dy) / cardHeight;
-  const sourceSide = horizontal
+  const [sourceSide, targetSide] = horizontal
     ? dx >= 0
-      ? Position.Right
-      : Position.Left
+      ? [Position.Right, Position.Left]
+      : [Position.Left, Position.Right]
     : dy >= 0
-      ? Position.Bottom
-      : Position.Top;
-  const targetSide = horizontal
-    ? dx >= 0
-      ? Position.Left
-      : Position.Right
-    : dy >= 0
-      ? Position.Top
-      : Position.Bottom;
+      ? [Position.Bottom, Position.Top]
+      : [Position.Top, Position.Bottom];
   return {
     sourceHandle: `source-${sourceSide}`,
     targetHandle: `target-${targetSide}`,
@@ -166,26 +155,18 @@ export function parallelEdgeGeometry({
 export function HiddenNodeHandles() {
   return (
     <>
-      {HANDLE_POSITIONS.map((position) => (
-        <Handle
-          key={`target-${position}`}
-          id={`target-${position}`}
-          type="target"
-          position={position}
-          isConnectable={false}
-          className="pointer-events-none! size-2! border-0! bg-transparent! opacity-0!"
-        />
-      ))}
-      {HANDLE_POSITIONS.map((position) => (
-        <Handle
-          key={`source-${position}`}
-          id={`source-${position}`}
-          type="source"
-          position={position}
-          isConnectable={false}
-          className="pointer-events-none! size-2! border-0! bg-transparent! opacity-0!"
-        />
-      ))}
+      {(["target", "source"] as const).flatMap((type) =>
+        HANDLE_POSITIONS.map((position) => (
+          <Handle
+            key={`${type}-${position}`}
+            id={`${type}-${position}`}
+            type={type}
+            position={position}
+            isConnectable={false}
+            className="pointer-events-none! size-2! border-0! bg-transparent! opacity-0!"
+          />
+        )),
+      )}
     </>
   );
 }

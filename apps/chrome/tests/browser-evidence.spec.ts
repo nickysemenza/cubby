@@ -55,12 +55,10 @@ async function setup(
     `trackingChoice:${origin.origin}`,
   );
   const visited: string[] = [];
-  let visits = 0;
   await harness.context.route(
     (url) => url.origin === origin.origin,
     (route) => {
       visited.push(route.request().url());
-      visits += 1;
       const matched = browserEvidenceUrlMatches(target, route.request().url());
       if (!matched) return route.fulfill({ status: 404 });
       return route.fulfill({ contentType: "text/html", body: html });
@@ -94,7 +92,7 @@ async function setup(
   return {
     harness,
     visited,
-    visits: () => visits,
+    visits: () => visited.length,
     results,
     requests,
     async start() {
@@ -692,9 +690,7 @@ for (const sameOrigin of [false, true]) {
               "evidenceRunner:0",
               "evidenceRunner:1",
             ]);
-            return Object.keys(session).filter((key) =>
-              key.startsWith("evidenceRunner:"),
-            );
+            return Object.keys(session);
           }),
         )
         .toEqual([]);
@@ -736,11 +732,14 @@ for (const route of ["?number=", "/"])
     );
     try {
       await fixture.start();
-      await expect.poll(() => fixture.results.length).toBe(1);
-      expect(fixture.results[0]).toMatchObject({
-        kind: "parcel_page",
-        finalUrl: new URL(sourceUrl).origin,
-      });
+      await expect
+        .poll(() => fixture.results)
+        .toMatchObject([
+          {
+            kind: "parcel_page",
+            finalUrl: new URL(sourceUrl).origin,
+          },
+        ]);
       expect(fixture.visited[0]).toBe(sourceUrl);
       expect(fixture.requests[0]).toMatchObject({
         action: "claim",
@@ -793,7 +792,7 @@ for (const [carrier, trackingNumber] of [
             kind: "parcel_page",
             trackingNumber,
             excerpt: trackingNumber + "\nDelivered",
-            finalUrl: browserEvidenceDestination(target)!.origin,
+            finalUrl: origin,
           },
         ]);
       const [result] = fixture.results;
@@ -832,9 +831,7 @@ test("keeps the parcel binding through a canonical redirect and ignores future m
           kind: "parcel_page",
           trackingNumber,
           excerpt: trackingNumber + "\nOn the way",
-          finalUrl: browserEvidenceDestination(
-            trackingDestination("https://tools.usps.com", trackingNumber),
-          )!.origin,
+          finalUrl: "https://tools.usps.com",
         },
       ]);
     const [result] = fixture.results;

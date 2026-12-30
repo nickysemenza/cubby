@@ -83,7 +83,7 @@ describe("fetchFrankfurterRate", () => {
     expect(result).toBeNull();
   });
 
-  it("returns null gracefully on network errors or HTTP 404/500", async () => {
+  it("returns null gracefully on network errors or a non-OK HTTP response", async () => {
     const failingFetch = vi
       .fn<typeof fetch>()
       .mockRejectedValue(new Error("offline"));

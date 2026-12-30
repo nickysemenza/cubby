@@ -429,10 +429,7 @@ function InlineNumber({
 /** A figure's muted leading glyph; a value tone never reaches it. */
 function LeadingIcon({ icon }: { icon: KeyNumber["icon"] }) {
   if (icon == null) return null;
-  if (typeof icon === "string")
-    return (
-      <AttributeIcon name={icon} className="size-3.5 text-muted-foreground" />
-    );
+  if (typeof icon === "string") return <AttributeIcon name={icon} />;
   const Glyph = icon;
   return (
     <Glyph className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />

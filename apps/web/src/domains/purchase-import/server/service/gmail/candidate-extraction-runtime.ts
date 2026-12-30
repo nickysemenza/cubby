@@ -32,7 +32,6 @@ export async function productionCandidateChoice(
   if (!email) throw new Error("Email candidate owner is unavailable");
   await gmailExecutionPolicy(db, runId, email);
   let model: SupportedDecisionModel | null = null;
-  let requested = false;
   const choose: EmailCandidateChoice = async (prompt) => {
     if (!decisionChoiceFitsContext(prompt))
       return {
@@ -41,15 +40,15 @@ export async function productionCandidateChoice(
         probability: 0,
         ranked: [],
       };
-    requested = true;
+    const executionRunId = runEntityId.parse(runId);
     const question = {
       ...prompt,
       feature: MAILBOX_ORDER_CANDIDATE_FEATURE,
       usage: {
         db,
-        runId: runEntityId.parse(runId),
+        runId: executionRunId,
         operation: "mailbox-order-candidate",
-        beforePaidRequest: paidRunPreflight(db, runEntityId.parse(runId)),
+        beforePaidRequest: paidRunPreflight(db, executionRunId),
       },
     };
     model = decisionModelFor(question);
@@ -70,6 +69,5 @@ export async function productionCandidateChoice(
       return model;
     },
     promptVersion: MAILBOX_ORDER_CANDIDATE_FEATURE.promptVersion,
-    didRequest: () => requested,
   };
 }

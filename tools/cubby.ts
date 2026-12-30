@@ -153,8 +153,7 @@ async function callBatch(
     Array.from({ length: Math.min(limit, lines.length) }, async () => {
       while (next < lines.length) {
         const index = next++;
-        const line = lines[index];
-        if (line === undefined) break;
+        const line = lines[index]!;
         let id: string | number = index;
         try {
           const item: unknown = JSON.parse(line);
@@ -217,12 +216,12 @@ async function main([command, ...args]: string[]): Promise<void> {
       );
     const info = await stat(file);
     if (!info.isFile()) throw new Error("Upload path must be a file");
-    const bytes = info.size === 0 ? new Uint8Array(0) : await readFile(file);
+    const bytes = await readFile(file);
     const response = await fetch(values.url, {
       method: "PUT",
       redirect: "error",
       headers: {
-        "Content-Length": String(info.size),
+        "Content-Length": String(bytes.byteLength),
         ...(values["content-type"] && {
           "Content-Type": values["content-type"],
         }),

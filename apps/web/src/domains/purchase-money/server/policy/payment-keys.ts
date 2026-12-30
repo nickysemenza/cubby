@@ -96,17 +96,14 @@ export const orderObservationFactKeys = (
  * appended observations carry their immutable direct observation link. */
 type OrderOriginal = Pick<
   typeof sourceOrderObservation.$inferSelect,
-  | "id"
   | "ledgerPartyId"
   | "vendorId"
   | "sourceKind"
   | "sourceExternalKey"
   | "sourceClaimId"
-  | "purchaseId"
   | "orderKey"
   | "checksum"
   | "extraction"
-  | "createdAt"
 >;
 
 /** An explicit review supersedes only the named accepted captures. */

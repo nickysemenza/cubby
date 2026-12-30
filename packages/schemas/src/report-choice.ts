@@ -87,14 +87,15 @@ export function distinctFromSourceFeedback(source: {
   quote: string;
 }) {
   const url = source.url.trim();
+  const quoteSize = source.quote.trim().length;
   return {
-    quoteLength: `${source.quote.trim().length.toLocaleString("en-US")} of ${DISTINCT_FROM_QUOTE_MAX.toLocaleString("en-US")} characters.`,
+    quoteLength: `${quoteSize.toLocaleString("en-US")} of ${DISTINCT_FROM_QUOTE_MAX.toLocaleString("en-US")} characters.`,
     url:
       url && !distinctFromSource.shape.url.safeParse(url).success
         ? `Enter a full URL of at most ${DISTINCT_FROM_URL_MAX.toLocaleString("en-US")} characters.`
         : null,
     quote:
-      source.quote.trim().length > DISTINCT_FROM_QUOTE_MAX
+      quoteSize > DISTINCT_FROM_QUOTE_MAX
         ? `Shorten the quote to at most ${DISTINCT_FROM_QUOTE_MAX.toLocaleString("en-US")} characters.`
         : null,
   };

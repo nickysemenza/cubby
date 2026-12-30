@@ -24,7 +24,9 @@ import {
   eligiblePrincipalWeightSql,
   expenseSelectionConditionSql,
   expenseSelectionIdsSql,
+  decodeAllocationCents,
   parseExpenseJointAllocationRows,
+  type RawAllocationRow,
   refundAdjustmentUsesNegativePrincipalsSql,
   type ExpenseIdSelection,
   type ExpenseIdRelation,
@@ -165,11 +167,10 @@ export function expenseDerivedReadSql(
     draft === undefined &&
     preparedSource === undefined
   ) {
-    const membership = expenseProjectMembershipSql({
-      expenseIds,
-      projectIds: expenseScopeProjectIds(scope),
-    });
-    return sql`SELECT "expenseId" FROM (${membership}) allocation WHERE ${condition ?? sql`true`}`;
+    const projectIds = expenseScopeProjectIds(scope);
+    const membership = expenseProjectMembershipSql({ expenseIds, projectIds });
+    return sql`SELECT "expenseId" FROM (${membership}) allocation
+      ${projectIds === undefined && condition ? sql`WHERE ${condition}` : sql``}`;
   }
   const source =
     preparedSource ??
@@ -475,17 +476,9 @@ export async function loadExpenseProjectAllocations(
   expenseIds?: readonly ExpenseId[],
 ): Promise<ExpenseProjectAllocationRow[]> {
   const result = await unwrapDb(db).execute<
-    Omit<ExpenseProjectAllocationRow, "sourceCents" | "attributedCents"> & {
-      sourceCents: string | number | null;
-      attributedCents: string | number | null;
-    }
+    RawAllocationRow<ExpenseProjectAllocationRow>
   >(expenseDerivedReadSql("projects", { expenseIds }));
-  return result.rows.map((row) => ({
-    ...row,
-    sourceCents: row.sourceCents === null ? null : BigInt(row.sourceCents),
-    attributedCents:
-      row.attributedCents === null ? null : BigInt(row.attributedCents),
-  }));
+  return result.rows.map(decodeAllocationCents);
 }
 
 export async function loadExpenseJointAllocations(
@@ -506,7 +499,7 @@ export type DerivedProjectionQuery = SQLWrapper & {
 type DerivedProjectionResults<
   Queries extends Record<string, DerivedProjectionQuery>,
 > = {
-  [K in keyof Queries]: Queries[K]["_"]["result"];
+  [K in keyof Queries]: NonNullable<Queries[K]>["_"]["result"];
 };
 
 export type ExpenseDerivedReadContext = {
@@ -677,18 +670,44 @@ export function expenseDerivedBatchesSql<
       out.push(sql`${shareName} AS MATERIALIZED (${shares})`);
     }
     if (scope !== undefined || forceDerivedCosts) {
-      const costs = expenseDerivedReadSql("costs", {
-        scope,
-        source:
-          scope !== undefined
-            ? sql`SELECT * FROM ${shareName}`
-            : sql`SELECT * FROM expense_derived_allocation`,
-        forceSource: forceDerivedCosts,
-      });
+      const shares =
+        scope !== undefined ? shareName : sql`expense_derived_allocation`;
+      const costs = projectDerivedReadSql(
+        "costs",
+        sql`SELECT * FROM ${shares}`,
+        {
+          condition:
+            scope && expenseAllocationScopeConditionSql("allocation", scope),
+          forceSource: forceDerivedCosts,
+        },
+      );
       out.push(sql`${costName} AS MATERIALIZED (${costs})`);
     }
     return out;
   });
+  // Keep the shared SELECT order explicit across the guest-adjusted UNION.
+  const projectedAllocation = (attributedCents: SQL) => sql`
+          s."expenseId",
+          s."purchaseId",
+          s."principalExpenseId",
+          s."projectId",
+          s."projectShortcode",
+          s."projectName",
+          s."productCategoryId",
+          s."productCategoryShortcode",
+          s."productCategoryName",
+          s."productCategoryRemainder",
+          s."spendingCategoryId",
+          s."spendingCategoryShortcode",
+          s."spendingCategoryName",
+          s."sourceCents",
+          ${attributedCents} AS "attributedCents",
+          s.basis,
+          s.incomplete,
+          s."categoryIncomplete",
+          s.suggested,
+          s.trade,
+          s."costType"`;
   const guestKind = ledgerPartyKind.enum.guest;
   const allocationCtes = guestWeightsSql
     ? sql`
@@ -744,12 +763,13 @@ export function expenseDerivedBatchesSql<
           et."expenseId",
           et._exp_total,
           et._exp_unpriced,
-          coalesce(w."partyKey", '__unattributed_beneficiary__') AS _party_key,
+          w."partyKey" AS _party_key,
           w."partyKind" AS _party_kind,
-          coalesce(w.weight::numeric, 1::numeric) AS _weight,
-          sum(coalesce(w.weight::numeric, 1::numeric)) OVER (PARTITION BY et."expenseId") AS _total_weight
+          w.weight::numeric AS _weight,
+          sum(w.weight::numeric) OVER (PARTITION BY et."expenseId") AS _total_weight
         FROM _eda_exp_totals et
-        LEFT JOIN _eda_weights_scoped w ON w."expenseId" = et."expenseId"
+        -- _eda_raw only includes expenses with a guest in these scoped weights.
+        JOIN _eda_weights_scoped w ON w."expenseId" = et."expenseId"
       ),
       _eda_party_based AS (
         SELECT
@@ -866,55 +886,13 @@ export function expenseDerivedBatchesSql<
         GROUP BY c."expenseId", c._exp_share_idx
       ),
       expense_derived_allocation AS MATERIALIZED (
-        SELECT
-          s."expenseId",
-          s."purchaseId",
-          s."principalExpenseId",
-          s."projectId",
-          s."projectShortcode",
-          s."projectName",
-          s."productCategoryId",
-          s."productCategoryShortcode",
-          s."productCategoryName",
-          s."productCategoryRemainder",
-          s."spendingCategoryId",
-          s."spendingCategoryShortcode",
-          s."spendingCategoryName",
-          s."sourceCents",
-          s."attributedCents",
-          s.basis,
-          s.incomplete,
-          s."categoryIncomplete",
-          s.suggested,
-          s.trade,
-          s."costType"
+        SELECT ${projectedAllocation(sql`s."attributedCents"`)}
         FROM _eda_shares s
         WHERE NOT EXISTS (
           SELECT 1 FROM _eda_guest_expenses ge WHERE ge."expenseId" = s."expenseId"
         )
         UNION ALL
-        SELECT
-          s."expenseId",
-          s."purchaseId",
-          s."principalExpenseId",
-          s."projectId",
-          s."projectShortcode",
-          s."projectName",
-          s."productCategoryId",
-          s."productCategoryShortcode",
-          s."productCategoryName",
-          s."productCategoryRemainder",
-          s."spendingCategoryId",
-          s."spendingCategoryShortcode",
-          s."spendingCategoryName",
-          s."sourceCents",
-          h."attributedCents",
-          s.basis,
-          s.incomplete,
-          s."categoryIncomplete",
-          s.suggested,
-          s.trade,
-          s."costType"
+        SELECT ${projectedAllocation(sql`h."attributedCents"`)}
         FROM _eda_raw s
         JOIN _eda_household_share h
           ON h."expenseId" = s."expenseId" AND h._exp_share_idx = s._exp_share_idx

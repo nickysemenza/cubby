@@ -53,7 +53,11 @@ package struct FieldExplanationPresenter: ViewModifier {
 
     package func body(content: Content) -> some View {
         trigger(content)
-            .accessibilityAction(named: Text("Explain")) { presentExplanation() }
+            .accessibilityActions {
+                if field.explanation != nil {
+                    Button("Explain", action: presentExplanation)
+                }
+            }
             .contextMenu {
                 if field.explanation != nil {
                     #if os(macOS)
@@ -613,13 +617,11 @@ package struct WhyThisValueView: View {
                         if showSummary {
                             Text(interpretation.summary).font(.callout)
                         }
-                        if explanation.qualityBreakdown == nil {
-                            ForEach(interpretation.caveats, id: \.self) { caveat in
-                                Text(caveat).font(.caption).foregroundStyle(.secondary)
-                            }
-                            ForEach(interpretation.nextSteps, id: \.self) { step in
-                                Text(step).font(.caption)
-                            }
+                        ForEach(interpretation.caveats, id: \.self) { caveat in
+                            Text(caveat).font(.caption).foregroundStyle(.secondary)
+                        }
+                        ForEach(interpretation.nextSteps, id: \.self) { step in
+                            Text(step).font(.caption)
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -675,7 +677,7 @@ package struct WhyThisValueView: View {
 
     private func requestLedgerTitles(
         in evidence: FieldExplanationOutputResolutionEvidence,
-        allocationShares: [AllocationShare] = []
+        allocationShares: [AllocationShare]
     ) {
         let blocks = [evidence.chain] + (evidence.contributors ?? []).map(\.chain)
         for block in blocks {
@@ -1263,14 +1265,15 @@ private struct AllocationShareSummaryWell: View {
     }
 
     private func shareMetrics(_ share: AllocationShare) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-            if let amount = share.formattedAmount {
+        let amount = share.formattedAmount
+        return HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+            if let amount {
                 Text(amount)
                     .font(.callout.monospacedDigit().weight(.medium))
                     .foregroundStyle(CubbyTokens.foreground)
             }
             if let basis = share.displayBasis {
-                Text(share.formattedAmount == nil ? basis : "· \(basis)")
+                Text(amount == nil ? basis : "· \(basis)")
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
@@ -1441,7 +1444,7 @@ struct FieldResolutionLedgerView: View {
     @ViewBuilder
     private func chain(
         _ block: ReportRecordsBlock, steps: [FieldDecisionStep]?,
-        nextSource: FieldEnvelope.Source? = nil
+        nextSource: FieldEnvelope.Source?
     ) -> some View {
         let entries = FieldLedgerEntry.entries(
             block: block, steps: steps, nextSource: nextSource, referenceName: referenceName)
@@ -1821,7 +1824,10 @@ private struct FieldExplanationSourceContent: View {
 
     static func facts(_ value: JSONValue, reference: String?) -> JSONValue {
         guard let reference, let object = value.objectValue else { return value }
-        return .object(object.filter { $0.key != "name" && $0.value.stringValue != reference })
+        return .object(
+            object.filter { key, field in
+                key != "name" && !((key == "id" || key == "shortcode") && field.stringValue == reference)
+            })
     }
 }
 

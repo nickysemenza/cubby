@@ -42,13 +42,14 @@ export function ProductExternalIds({
                 )}
               </span>
             );
+            const key = JSON.stringify([
+              identifier.source,
+              identifier.kind,
+              identifier.externalId,
+            ]);
             return shown.url ? (
               <a
-                key={JSON.stringify([
-                  identifier.source,
-                  identifier.kind,
-                  identifier.externalId,
-                ])}
+                key={key}
                 href={shown.url}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -57,15 +58,7 @@ export function ProductExternalIds({
                 {content}
               </a>
             ) : (
-              <span
-                key={JSON.stringify([
-                  identifier.source,
-                  identifier.kind,
-                  identifier.externalId,
-                ])}
-              >
-                {content}
-              </span>
+              <span key={key}>{content}</span>
             );
           })}
         </span>

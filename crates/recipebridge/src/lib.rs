@@ -27,8 +27,7 @@
 //! both the browser and the Worker.
 //!
 //! Boundary types: `#[derive(Tsify)]` (under `wasm`) generates the `.d.ts` from
-//! the Rust structs (no hand-written `typescript_custom_section` except
-//! `AmountKind`), and the `From<upstream>` impls are the compile-time drift check
+//! the Rust structs. The `From<upstream>` impls are the compile-time drift check
 //! against ingredient-parser. The `W` prefix is the generated TypeScript name
 //! the web imports, so it stays even though native callers share the types.
 

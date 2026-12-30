@@ -262,6 +262,7 @@ export const productPresentation = defineEntityPresentation({
   list: {
     views: [
       "table",
+      "shelf",
       { kind: "slot", id: "catalog", label: "Catalog" },
       {
         kind: "slot",
@@ -612,10 +613,6 @@ export const productPresentation = defineEntityPresentation({
         id: "over-exited",
         label: "Exit exceeds history",
         description: "Recorded exits exceed the available acquisition history",
-        // This view is the `expectedQuantityMax: -1` worklist, and the detector
-        // that separately re-derived the same predicate with a grouped HAVING is
-        // gone.
-        //
         // Deliberately LOOSER than "sold but still stocked", which keys on
         // disposal Purchases. Not an inconsistency — a different question. "Was
         // this sold off entirely?" treats a refund as innocent noise, which on

@@ -6,12 +6,11 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
-  unlinkSync,
   utimesSync,
-  writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -57,19 +56,25 @@ const selectBuilds = (artifact: WasmArtifact) =>
     artifact === "wasm" ? output !== "capture-web" : output === "capture-web",
   );
 
+export const wasmOutputs = (artifact: WasmArtifact) =>
+  selectBuilds(artifact).map(({ output }) => output);
+
 /**
  * Effective Cargo/wasm-pack build environment without mutating `process.env`.
  * Fingerprinting and building share this exact environment snapshot.
  */
 export function wasmBuildEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...baseEnv };
+): NodeJS.ProcessEnv & { CARGO_TARGET_DIR: string } {
+  const env: NodeJS.ProcessEnv & { CARGO_TARGET_DIR: string } = {
+    ...baseEnv,
+    CARGO_TARGET_DIR:
+      baseEnv.CARGO_TARGET_DIR ?? join(homedir(), ".cache/cubby/cargo-target"),
+  };
   // Use the wasm-pack this checkout pins, even when run outside pnpm.
   env.PATH = [join(ROOT, "node_modules/.bin"), env.PATH]
     .filter(Boolean)
     .join(delimiter);
-  env.CARGO_TARGET_DIR ??= join(homedir(), ".cache/cubby/cargo-target");
   if (!env.CI) {
     env.CARGO_BUILD_JOBS ??= "3";
   }
@@ -101,13 +106,13 @@ export async function wasmFingerprints(): Promise<
     ),
   ];
   // Start the independent version probes before resolving the Cargo graph.
-  const run = promisify(execFile);
   const [pack, optimizer, rustc, graph] = await Promise.all([
-    run("wasm-pack", ["--version"], { cwd: ROOT, env: buildEnv }),
-    run("wasm-opt", ["--version"], { cwd: ROOT, env: buildEnv }).catch(
-      () => undefined,
-    ),
-    run("rustc", ["-vV"], { cwd: ROOT, env: buildEnv }),
+    execFileAsync("wasm-pack", ["--version"], { cwd: ROOT, env: buildEnv }),
+    execFileAsync("wasm-opt", ["--version"], {
+      cwd: ROOT,
+      env: buildEnv,
+    }).catch(() => undefined),
+    execFileAsync("rustc", ["-vV"], { cwd: ROOT, env: buildEnv }),
     Promise.resolve().then(() =>
       cargoMetadata(join(ROOT, "Cargo.toml"), features, true, buildEnv),
     ),
@@ -131,11 +136,8 @@ export async function wasmFingerprints(): Promise<
   };
 }
 
-const moduleFile = (
-  { crate, output }: (typeof WASM_BUILDS)[number],
-  root = ROOT,
-) =>
-  join(root, "packages/wasm", output, `${crate.replaceAll("-", "_")}_bg.wasm`);
+const moduleFile = (build: (typeof WASM_BUILDS)[number], root = ROOT) =>
+  join(root, "packages/wasm", build.output, wasmFileName(build));
 
 const wasmFileName = ({ crate }: (typeof WASM_BUILDS)[number]) =>
   `${crate.replaceAll("-", "_")}_bg.wasm`;
@@ -170,21 +172,33 @@ function isValidCacheEntry(
   entryDir: string,
   builds: readonly (typeof WASM_BUILDS)[number][],
 ): boolean {
-  return builds.every((build) =>
-    isValidModule(join(entryDir, build.output, wasmFileName(build))),
-  );
+  return builds.every((build) => isValidOutput(entryDir, build));
 }
 
-function pruneMachineCache(
+async function lockWasmEntry(
+  cacheRoot: string,
+  entryName: string,
+  wait: boolean,
+) {
+  const { default: lockfile } = await import("proper-lockfile");
+  return lockfile.lock(join(realpathSync(cacheRoot), entryName), {
+    realpath: false,
+    stale: 600_000,
+    retries: wait ? { forever: true, minTimeout: 100, maxTimeout: 1000 } : 0,
+  });
+}
+
+async function pruneMachineCache(
   cacheRoot: string,
   keepEntryName: string,
   maxEntries = MAX_WASM_CACHE_ENTRIES,
-): void {
+): Promise<void> {
   try {
     const entries = readdirSync(cacheRoot, { withFileTypes: true })
       .filter(
         (entry) =>
           entry.isDirectory() &&
+          entry.name !== keepEntryName &&
           /^(?:wasm|capture-web)-[a-f0-9]{32}$/.test(entry.name),
       )
       .map((entry) => {
@@ -198,9 +212,21 @@ function pruneMachineCache(
         return { name: entry.name, fullPath, mtimeMs };
       })
       .sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const stale of entries.slice(maxEntries)) {
-      if (stale.name === keepEntryName) continue;
-      rmSync(stale.fullPath, { recursive: true, force: true });
+    for (const stale of entries.slice(Math.max(0, maxEntries - 1))) {
+      const release = await lockWasmEntry(cacheRoot, stale.name, false).catch(
+        () => undefined,
+      );
+      if (!release) continue;
+      try {
+        if (
+          statSync(stale.fullPath, { throwIfNoEntry: false })?.mtimeMs ===
+          stale.mtimeMs
+        ) {
+          rmSync(stale.fullPath, { recursive: true, force: true });
+        }
+      } finally {
+        await release();
+      }
     }
   } catch {
     // Cache pruning is best-effort.
@@ -237,7 +263,7 @@ export async function buildWasmWithMachineCache(
   const root = options.root ?? ROOT;
   const fingerprint =
     options.fingerprint ??
-    readCachedKeyFile(artifact, root) ??
+    (env.CUBBY_TASK === "1" ? readCachedKeyFile(artifact, root) : undefined) ??
     (await wasmFingerprints())[artifact];
   const key = wasmMachineCacheKey(artifact, fingerprint, options.recipeSource);
   const entryName = `${artifact}-${key.slice(0, 32)}`;
@@ -247,12 +273,7 @@ export async function buildWasmWithMachineCache(
     join(homedir(), ".cache/cubby/wasm-artifacts");
   mkdirSync(cacheRoot, { recursive: true });
 
-  const { default: lockfile } = await import("proper-lockfile");
-  const release = await lockfile.lock(cacheRoot, {
-    lockfilePath: join(cacheRoot, `${entryName}.lock`),
-    stale: 600_000,
-    retries: { forever: true, minTimeout: 100, maxTimeout: 1000 },
-  });
+  const release = await lockWasmEntry(cacheRoot, entryName, true);
 
   const entryDir = join(cacheRoot, entryName);
   try {
@@ -265,9 +286,10 @@ export async function buildWasmWithMachineCache(
           recursive: true,
           force: true,
         });
-        const file = moduleFile(build, root);
-        if (!isValidModule(file)) {
-          throw new Error(`Invalid cached WASM module after restore: ${file}`);
+        if (!isValidOutput(join(root, "packages/wasm"), build)) {
+          throw new Error(
+            `Invalid cached WASM output after restore: ${destDir}`,
+          );
         }
         console.log(`wasm: restored packages/wasm/${build.output} from cache`);
       }
@@ -295,14 +317,18 @@ export async function buildWasmWithMachineCache(
           { recursive: true, force: true },
         );
       }
-      if (isValidCacheEntry(stageDir, builds)) {
-        rmSync(entryDir, { recursive: true, force: true });
-        renameSync(stageDir, entryDir);
-        pruneMachineCache(cacheRoot, entryName, options.maxEntries);
-      } else {
-        rmSync(stageDir, { recursive: true, force: true });
+      if (!isValidCacheEntry(stageDir, builds)) {
+        throw new Error("Staged WASM output is incomplete");
       }
-    } catch {
+      rmSync(entryDir, { recursive: true, force: true });
+      renameSync(stageDir, entryDir);
+      await pruneMachineCache(cacheRoot, entryName, options.maxEntries);
+    } catch (error) {
+      console.warn(
+        `wasm: could not publish machine cache entry ${entryDir}`,
+        error,
+      );
+    } finally {
       rmSync(stageDir, { recursive: true, force: true });
     }
     return "built";
@@ -319,6 +345,25 @@ function isValidModule(path: string): boolean {
   }
 }
 
+function isValidOutput(
+  root: string,
+  build: (typeof WASM_BUILDS)[number],
+): boolean {
+  const directory = join(root, build.output);
+  const stem = build.crate.replaceAll("-", "_");
+  try {
+    return (
+      isValidModule(join(directory, wasmFileName(build))) &&
+      [`${stem}.js`, `${stem}.d.ts`].every((name) => {
+        const stat = statSync(join(directory, name));
+        return stat.isFile() && stat.size > 0;
+      })
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function buildOneWasm(
   build: (typeof WASM_BUILDS)[number],
   buildEnv: NodeJS.ProcessEnv,
@@ -330,40 +375,25 @@ async function buildOneWasm(
   // Every warm command replays that log too, so quiet Cargo's progress
   // lines. Warnings and errors still print, and a failure still throws.
   try {
-    const { stdout, stderr } = await new Promise<{
-      stdout: string;
-      stderr: string;
-    }>((resolve, reject) => {
-      execFile(
-        "wasm-pack",
-        [
-          "--log-level",
-          "warn",
-          "build",
-          "--no-pack",
-          "--out-dir",
-          join(ROOT, "packages/wasm", output),
-          join(ROOT, "crates", directory),
-          ...(target ? ["--target", target] : []),
-          ...(feature ? ["--", "--features", feature] : []),
-        ],
-        {
-          cwd: ROOT,
-          env: { ...buildEnv, CARGO_TERM_QUIET: "true" },
-          maxBuffer: 20 * 1024 * 1024,
-        },
-        (error, stdout, stderr) => {
-          if (error) {
-            const err =
-              error instanceof Error ? error : new Error(String(error));
-            Object.assign(err, { stdout, stderr });
-            reject(err);
-          } else {
-            resolve({ stdout, stderr });
-          }
-        },
-      );
-    });
+    const { stdout, stderr } = await execFileAsync(
+      "wasm-pack",
+      [
+        "--log-level",
+        "warn",
+        "build",
+        "--no-pack",
+        "--out-dir",
+        join(ROOT, "packages/wasm", output),
+        join(ROOT, "crates", directory),
+        ...(target ? ["--target", target] : []),
+        ...(feature ? ["--", "--features", feature] : []),
+      ],
+      {
+        cwd: ROOT,
+        env: { ...buildEnv, CARGO_TERM_QUIET: "true" },
+        maxBuffer: 20 * 1024 * 1024,
+      },
+    );
     if (stdout) process.stdout.write(stdout);
     if (stderr) process.stderr.write(stderr);
   } catch (error) {
@@ -379,8 +409,9 @@ async function buildOneWasm(
   }
   // A zero-byte cookbook module was once restored as a successful cache
   // hit. Reject invalid wasm-pack output before the task can be cached.
-  const file = moduleFile(build);
-  if (!isValidModule(file)) throw new Error(`Invalid WASM module: ${file}`);
+  if (!isValidOutput(join(ROOT, "packages/wasm"), build)) {
+    throw new Error(`Missing or invalid WASM output: ${moduleFile(build)}`);
+  }
   console.log(`wasm: built packages/wasm/${output}`);
 }
 
@@ -402,71 +433,23 @@ async function hasWasm32Target(buildEnv: NodeJS.ProcessEnv): Promise<boolean> {
   }
 }
 
-function isLockStale(lockPath: string): boolean {
-  try {
-    const raw = readFileSync(lockPath, "utf8").trim();
-    const pid = Number.parseInt(raw, 10);
-    if (Number.isInteger(pid) && pid > 0) {
-      try {
-        process.kill(pid, 0);
-      } catch (error) {
-        if (
-          error &&
-          typeof error === "object" &&
-          "code" in error &&
-          error.code === "ESRCH"
-        ) {
-          return true;
-        }
-      }
-    }
-    return Date.now() - statSync(lockPath).mtimeMs > 120_000;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Serialize `rustup target add wasm32-unknown-unknown` across concurrent
  * `wasm --build` / `capture-web --build` processes and parallel `wasm-pack`
  * workers so fresh CI runners never race on `~/.rustup/downloads/*.partial`.
  */
 async function ensureWasmTargetInstalled(
-  buildEnv: NodeJS.ProcessEnv,
+  buildEnv: ReturnType<typeof wasmBuildEnv>,
 ): Promise<void> {
   if (await hasWasm32Target(buildEnv)) return;
-  const lockRoot = buildEnv.CARGO_TARGET_DIR ?? join(ROOT, ".cubby-tasks");
+  const lockRoot = buildEnv.CARGO_TARGET_DIR;
   mkdirSync(lockRoot, { recursive: true });
-  const lockPath = join(lockRoot, ".wasm32-target-install.lock");
-  let acquired = false;
-  const deadline = Date.now() + 180_000;
-  while (!acquired) {
-    try {
-      writeFileSync(lockPath, `${process.pid}\n`, { flag: "wx" });
-      acquired = true;
-    } catch (error) {
-      const code =
-        error && typeof error === "object" && "code" in error
-          ? error.code
-          : null;
-      if (code !== "EEXIST") throw error;
-      if (isLockStale(lockPath)) {
-        try {
-          unlinkSync(lockPath);
-        } catch {
-          // Another waiter reclaimed the stale lock first.
-        }
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(
-          `Timed out waiting for wasm32-unknown-unknown target lock: ${lockPath}`,
-          { cause: error },
-        );
-      }
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
-  }
+  const { default: lockfile } = await import("proper-lockfile");
+  const release = await lockfile.lock(lockRoot, {
+    lockfilePath: join(lockRoot, ".wasm32-target-install.dlock"),
+    stale: 120_000,
+    retries: { retries: 180, factor: 1, minTimeout: 1000, maxTimeout: 1000 },
+  });
   try {
     if (await hasWasm32Target(buildEnv)) return;
     try {
@@ -486,11 +469,7 @@ async function ensureWasmTargetInstalled(
       if (code !== "ENOENT") throw error;
     }
   } finally {
-    try {
-      unlinkSync(lockPath);
-    } catch {
-      // Already removed.
-    }
+    await release();
   }
 }
 
@@ -506,12 +485,22 @@ async function buildWasm(
   // for parallel generator/capture-web tasks and stays within CI memory bounds.
   const concurrency = Math.min(builds.length, 2);
   let nextIndex = 0;
+  let failed = false;
+  let failure: unknown;
   const worker = async () => {
-    while (nextIndex < builds.length) {
-      await buildOneWasm(builds[nextIndex++]!, buildEnv);
+    while (!failed && nextIndex < builds.length) {
+      try {
+        await buildOneWasm(builds[nextIndex++]!, buildEnv);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+      }
     }
   };
   await Promise.all(Array.from({ length: concurrency }, worker));
+  if (failed) throw failure;
 }
 
 /**
@@ -521,7 +510,9 @@ async function buildWasm(
 async function validateWasm(
   builds: readonly (typeof WASM_BUILDS)[number][],
 ): Promise<void> {
-  const broken = builds.filter((build) => !isValidModule(moduleFile(build)));
+  const broken = builds.filter(
+    (build) => !isValidOutput(join(ROOT, "packages/wasm"), build),
+  );
   for (const { output } of broken)
     console.warn(
       `wasm: packages/wasm/${output} is missing or invalid; rebuilding`,

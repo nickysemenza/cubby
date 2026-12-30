@@ -4,29 +4,55 @@ import { generateQrDataUrl } from "~/lib/label-generator";
 
 import type { LabelItem } from "./sheet-layouts";
 
-// Generate QR codes client-side (needed for sheet formats, not P-Touch)
+const NO_QR_URLS: Record<string, string> = {};
+
+type QrResult = {
+  items: LabelItem[];
+  attempt: number;
+} & (
+  | { urls: Record<string, string>; error?: never }
+  | { error: Error; urls?: never }
+);
+
+/** Generate QR codes for the current sheet's labels in the browser. */
 export function useQrUrls(items: LabelItem[], format: string) {
-  const [qrUrls, setQrUrls] = useState<Record<string, string>>({});
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<QrResult>();
+  const enabled = items.length > 0 && format !== "ptouch";
   useEffect(() => {
-    if (items.length === 0 || format === "ptouch") return;
+    if (!enabled) return;
     let cancelled = false;
     void Promise.all(
       items.map(async (item) => {
         const url = await generateQrDataUrl(item.shortcode);
         return [item.shortcode, url] as const;
       }),
-    ).then((entries) => {
-      if (!cancelled) {
-        setQrUrls(Object.fromEntries(entries));
-      }
-    });
+    ).then(
+      (entries) => {
+        if (!cancelled)
+          setResult({ items, attempt, urls: Object.fromEntries(entries) });
+      },
+      (error: unknown) => {
+        if (cancelled) return;
+        setResult({
+          items,
+          attempt,
+          error: error instanceof Error ? error : new Error(String(error)),
+        });
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [items, format]);
+  }, [items, enabled, attempt]);
 
-  const allQrReady =
-    items.length > 0 && items.every((item) => qrUrls[item.shortcode]);
-
-  return { qrUrls, allQrReady };
+  const current =
+    enabled && result?.items === items && result.attempt === attempt
+      ? result
+      : undefined;
+  return {
+    qrUrls: current?.urls ?? NO_QR_URLS,
+    error: current?.error ?? null,
+    retry: () => setAttempt((previous) => previous + 1),
+  };
 }

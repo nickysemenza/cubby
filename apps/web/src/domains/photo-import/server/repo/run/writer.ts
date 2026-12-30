@@ -442,8 +442,6 @@ async function resolveProduct(
       );
       if (input.review.productChanges.brandCreate) {
         const createdBrandSuggestions = await photoProductSuggestions(txDb, {
-          runId: input.runId,
-          groupKey: input.groupKey,
           productId: input.product.existingId,
           review: {
             ...input.review,

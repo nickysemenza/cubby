@@ -25,17 +25,15 @@ export const Route = createFileRoute("/_authenticated/rankings")({
     }
     if (deps.view === "consensus" || deps.member) return;
     const scope = deps.scope ?? "outing_sets:shows";
-    void Promise.allSettled([
-      context.queryClient.prefetchQuery(
-        ranking.nextMatch.queryOptions({ scope }),
-      ),
-      context.queryClient.prefetchQuery(
-        ranking.leaderboard.queryOptions({
-          scope,
-          includeRecency: scope === "outing_sets:shows",
-        }),
-      ),
-    ]);
+    void context.queryClient.prefetchQuery(
+      ranking.nextMatch.queryOptions({ scope }),
+    );
+    void context.queryClient.prefetchQuery(
+      ranking.leaderboard.queryOptions({
+        scope,
+        includeRecency: scope === "outing_sets:shows",
+      }),
+    );
   },
   component: RankingsPage,
   head: () => ({ meta: [{ title: pageTitle("Rankings") }] }),

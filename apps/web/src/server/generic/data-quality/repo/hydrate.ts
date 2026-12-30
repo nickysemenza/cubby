@@ -51,7 +51,7 @@ import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
 import type { PageStoredMeta } from "~/server/generic/derived/repo/read-context";
 
 import { storedEntryFor } from "./entry";
-import { checksOf, currentQualityException } from "./sql";
+import { checksOf } from "./sql";
 import {
   applyLiveExceptions,
   evaluateLiveQuality,
@@ -62,7 +62,8 @@ import {
   loadExceptionsBatch,
   loadPublishedQuality,
   mediaOverrideExistsSql,
-  parseExceptionsJson,
+  parseQualityExceptions,
+  qualityExceptionJsonSql,
   qualityDirtyExistsSql,
   qualityExceptionKey,
   type QualityExceptionScope,
@@ -253,7 +254,7 @@ const breakdownOf = async (
   entity: ScoredEntity,
   id: string,
 ) => {
-  const [row] = await loadEvaluations(db, entity, [id], "live");
+  const [row] = await evaluateLiveQuality(db, storedEntryFor(entity), [id]);
   if (!row) throw new Error("Quality evaluation was not loaded");
   const evaluation = evaluateRow(entity, row);
   const expected = checksOf(entity).filter((check) => isExpected(row, check));
@@ -270,17 +271,6 @@ const breakdownOf = async (
     evaluation.exceptions,
   );
 };
-
-/** Published rows for list pages, or the same TypeScript checks evaluated live. */
-const loadEvaluations = async (
-  db: Database | DrizzleTransaction,
-  entity: ScoredEntity,
-  ids: readonly string[],
-  source: "stored" | "live" = "stored",
-): Promise<Array<StoredEvaluation & { score?: number | null }>> =>
-  source === "live"
-    ? evaluateLiveQuality(db, storedEntryFor(entity), ids)
-    : loadPublishedQuality(db, entity, ids);
 
 type Evaluated = ReturnType<typeof evaluateRow>;
 
@@ -314,6 +304,36 @@ const relatedPairRowSchema = z.object({
   ownerId: z.string(),
   relatedId: z.string(),
 });
+
+const relatedIdsPerTarget = (
+  pairs: readonly z.infer<typeof relatedPairRowSchema>[],
+) => {
+  const groups = new Map<ScoredEntity, Set<string>>();
+  for (const { target, relatedId } of pairs) {
+    const ids = groups.get(target);
+    if (ids) ids.add(relatedId);
+    else groups.set(target, new Set([relatedId]));
+  }
+  return [...groups].map(([target, ids]): [ScoredEntity, string[]] => [
+    target,
+    [...ids],
+  ]);
+};
+
+function relatedEvaluationsByOwner(
+  pairs: readonly z.infer<typeof relatedPairRowSchema>[],
+  evaluatedByTarget: ReadonlyMap<ScoredEntity, ReadonlyMap<string, Evaluated>>,
+) {
+  const related = new Map<string, Evaluated[]>();
+  for (const { target, relatedId, ownerId } of pairs) {
+    const quality = evaluatedByTarget.get(target)?.get(relatedId);
+    if (!quality) continue;
+    const values = related.get(ownerId);
+    if (values) values.push(quality);
+    else related.set(ownerId, [quality]);
+  }
+  return related;
+}
 
 const ownerAndRelatedProbeSchema = z.object({
   owners: z.array(
@@ -384,38 +404,20 @@ async function evaluateSingleEntityLiveWithSnapshotFastPath(
       string,
       z.infer<typeof checkStateRecordSchema>
     >();
-    let sawDirtyOrMissing = false;
     for (const id of ids) {
       const read = storedMeta.get(id)?.get("dataQuality");
-      if (!read) {
-        sawDirtyOrMissing = false;
-        cleanChecks.clear();
-        break;
-      }
-      if (!read.resultExists) {
-        sawDirtyOrMissing = true;
-        break;
-      }
+      if (!read) break;
+      if (!read.resultExists) return evaluateLiveQuality(db, entry, ids);
       if (read.stale) {
-        if (hasScopedDirtyChecks(entity)) {
-          // Coarse `loadStoredDerived` checks table presence without column or
-          // predicate scoping; fall through to the scoped probe below.
-          sawDirtyOrMissing = false;
-          cleanChecks.clear();
-          break;
-        }
-        sawDirtyOrMissing = true;
-        break;
+        // Coarse stored metadata lacks column and predicate scoping.
+        if (hasScopedDirtyChecks(entity)) break;
+        return evaluateLiveQuality(db, entry, ids);
       }
       const parsed = storedSnapshotPayloadSchema.safeParse(read.value);
       if (!parsed.success || parsed.data.rulesVersion !== entry.rulesVersion) {
-        sawDirtyOrMissing = true;
-        break;
+        return evaluateLiveQuality(db, entry, ids);
       }
       cleanChecks.set(id, parsed.data.checks);
-    }
-    if (sawDirtyOrMissing) {
-      return evaluateLiveQuality(db, entry, ids);
     }
     if (cleanChecks.size === ids.length) {
       const rows = z.array(overrideCheckRowSchema).parse(
@@ -435,7 +437,7 @@ async function evaluateSingleEntityLiveWithSnapshotFastPath(
         ),
       );
       if (!rows.length) return [];
-      const exceptionsByKey = parseExceptionsJson(rows[0]!.exceptions);
+      const exceptionsByKey = parseQualityExceptions(rows[0]!.exceptions);
       const overrideIds = rows
         .filter((row) => row.hasMediaOverride)
         .map((row) => row.id);
@@ -503,7 +505,7 @@ async function evaluateSingleEntityLiveWithSnapshotFastPath(
     ),
   );
   if (!rows.length) return [];
-  const exceptionsByKey = parseExceptionsJson(rows[0]!.exceptions);
+  const exceptionsByKey = parseQualityExceptions(rows[0]!.exceptions);
   const needsLiveIds = rows
     .filter((row) => !row.usable || row.checks === null)
     .map((row) => row.id);
@@ -513,13 +515,25 @@ async function evaluateSingleEntityLiveWithSnapshotFastPath(
       : []
     ).map((row) => [row.id, row]),
   );
+  return resolveQualityProbeRows(entity, rows, exceptionsByKey, liveById);
+}
+
+function resolveQualityProbeRows(
+  entity: ScoredEntity,
+  rows: readonly Pick<
+    z.infer<typeof singleEntityProbeRowSchema>,
+    "id" | "shortcode" | "usable" | "checks"
+  >[],
+  exceptions: ReturnType<typeof parseQualityExceptions>,
+  liveById: ReadonlyMap<string, StoredEvaluation>,
+): StoredEvaluation[] {
   return rows.flatMap((row) => {
     if (row.usable && row.checks !== null) {
       return [
         applyLiveExceptions(
           entity,
           { id: row.id, shortcode: row.shortcode, checks: row.checks },
-          exceptionsByKey.get(qualityExceptionKey(entity, row.id)) ?? [],
+          exceptions.get(qualityExceptionKey(entity, row.id)) ?? [],
           true,
         ),
       ];
@@ -557,16 +571,7 @@ export const loadDataQualities = async <E extends ScoredEntity>(
       uniqueIds,
       options?.stored,
     );
-    const result = new Map<EntityId<E>, DataQuality>();
-    for (const row of rows) {
-      // SAFETY: the row was selected by `id = ANY(ids)` from the entity's table.
-      result.set(row.id as EntityId<E>, {
-        ...evaluateRow(entity, row),
-        relatedGaps: [],
-        relatedExceptions: [],
-      });
-    }
-    return result;
+    return assembleQualityMap(entity, rows, new Map());
   }
   return hydrateLiveRelatedQualityRows(db, entity, uniqueIds);
 };
@@ -583,11 +588,10 @@ export const loadPageDataQualities = async <E extends ScoredEntity>(
 ) => {
   const result = new Map<EntityId<E>, DataQuality>();
   for (const batch of chunk(uniq(ids), MAX_PAGE_SIZE))
-    for (const [id, quality] of await loadDataQualities(
+    for (const [id, quality] of await hydrateStoredQualityRows(
       db,
       entity,
       batch,
-      "stored",
     ))
       result.set(id, quality);
   return result;
@@ -645,18 +649,10 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
   const pairs = z
     .array(relatedPairRowSchema)
     .parse(await unwrapDb(db).execute(pairUnionSql, "objects"));
-  const targetIdsByKind = new Map<ScoredEntity, string[]>();
-  for (const [target] of activeLinks) {
-    const targetIds = uniq(
-      pairs
-        .filter((pair) => pair.target === target)
-        .map((pair) => pair.relatedId),
-    );
-    if (targetIds.length) targetIdsByKind.set(target, targetIds);
-  }
+  const targetIdsByKind = relatedIdsPerTarget(pairs);
   const exceptionScopes: QualityExceptionScope[] = [
     { kind: entity, ids },
-    ...[...targetIdsByKind].map(([kind, targetIds]) => ({
+    ...targetIdsByKind.map(([kind, targetIds]) => ({
       kind,
       ids: targetIds,
     })),
@@ -664,7 +660,7 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
   const exceptionsByKey = await loadExceptionsBatch(db, exceptionScopes);
   const [ownerRows, ...relatedEntries] = await Promise.all([
     loadPublishedQuality(db, entity, ids, exceptionsByKey),
-    ...[...targetIdsByKind].map(
+    ...targetIdsByKind.map(
       async ([target, targetIds]) =>
         [
           target,
@@ -672,23 +668,17 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
         ] as const,
     ),
   ]);
-  const ownerIdSet = new Set(ownerRows.map((row) => row.id));
   const evaluatedByTarget = new Map<ScoredEntity, Map<string, Evaluated>>(
     relatedEntries.map(([target, evaluations]) => [
       target,
       new Map(evaluations.map((row) => [row.id, evaluateRow(target, row)])),
     ]),
   );
-  const related = new Map<string, Evaluated[]>();
-  for (const pair of pairs) {
-    if (!ownerIdSet.has(pair.ownerId)) continue;
-    const quality = evaluatedByTarget.get(pair.target)?.get(pair.relatedId);
-    if (!quality) continue;
-    const values = related.get(pair.ownerId) ?? [];
-    values.push(quality);
-    related.set(pair.ownerId, values);
-  }
-  return assembleQualityMap(entity, ownerRows, related);
+  return assembleQualityMap(
+    entity,
+    ownerRows,
+    relatedEvaluationsByOwner(pairs, evaluatedByTarget),
+  );
 };
 
 const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
@@ -875,15 +865,7 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
             '[]'::json
           ) AS "cleanRelated",
           COALESCE(
-            (SELECT json_agg(json_build_object(
-              'entityKind', ${dataExceptionRecord.entityKind},
-              'entityId', ${dataExceptionRecord.entityId}::text,
-              'check', ${dataExceptionRecord.check},
-              'reason', ${dataExceptionRecord.reason},
-              'note', ${dataExceptionRecord.note},
-              'recordedAt', to_char(${dataExceptionRecord.updatedAt}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-              'waitCurrent', ${currentQualityException()}
-            ))
+            (SELECT json_agg(${qualityExceptionJsonSql()})
             FROM exc_targets et
             JOIN "DataException"
               ON ${dataExceptionRecord.entityId} = et."entityId"
@@ -901,21 +883,12 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
       .filter((row) => !row.usable || row.checks === null)
       .map((row) => row.id);
 
-    const relatedIdsByTarget = new Map<ScoredEntity, string[]>();
-    for (const [target] of activeLinks) {
-      const targetIds = uniq(
-        probe.pairs
-          .filter((pair) => pair.target === target)
-          .map((pair) => pair.relatedId),
-      );
-      if (targetIds.length) relatedIdsByTarget.set(target, targetIds);
-    }
-
-    const dirtyTargetEntries = [...relatedIdsByTarget].filter(([target]) =>
+    const relatedIdsByTarget = relatedIdsPerTarget(probe.pairs);
+    const dirtyTargetEntries = relatedIdsByTarget.filter(([target]) =>
       dirtyKinds.has(target),
     );
 
-    const exceptionsByKey = parseExceptionsJson(probe.exceptions);
+    const exceptionsByKey = parseQualityExceptions(probe.exceptions);
     const cleanRelatedRaw = new Map<
       ScoredEntity,
       Map<
@@ -968,7 +941,6 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
           liveOwnerById = new Map(evaluatedOwners.map((row) => [row.id, row]));
         }
         for (const [target, liveIds] of targetNeedsLive) {
-          if (!liveIds.length) continue;
           const evaluated = await evaluateLiveQuality(
             tx,
             storedEntryFor(target),
@@ -988,20 +960,12 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
       }
     }
 
-    const ownerEvaluations: StoredEvaluation[] = probe.owners.flatMap((row) => {
-      if (row.usable && row.checks !== null) {
-        return [
-          applyLiveExceptions(
-            entity,
-            { id: row.id, shortcode: row.shortcode, checks: row.checks },
-            exceptionsByKey.get(qualityExceptionKey(entity, row.id)) ?? [],
-            true,
-          ),
-        ];
-      }
-      const live = liveOwnerById.get(row.id);
-      return live ? [live] : [];
-    });
+    const ownerEvaluations = resolveQualityProbeRows(
+      entity,
+      probe.owners,
+      exceptionsByKey,
+      liveOwnerById,
+    );
 
     const evaluatedByTarget = new Map<ScoredEntity, Map<string, Evaluated>>();
     for (const [target] of relatedIdsByTarget) {
@@ -1026,15 +990,11 @@ const hydrateLiveRelatedQualityRows = async <E extends ScoredEntity>(
       evaluatedByTarget.set(target, byId);
     }
 
-    const related = new Map<string, Evaluated[]>();
-    for (const pair of probe.pairs) {
-      const quality = evaluatedByTarget.get(pair.target)?.get(pair.relatedId);
-      if (!quality) continue;
-      const values = related.get(pair.ownerId) ?? [];
-      values.push(quality);
-      related.set(pair.ownerId, values);
-    }
-    return assembleQualityMap(entity, ownerEvaluations, related);
+    return assembleQualityMap(
+      entity,
+      ownerEvaluations,
+      relatedEvaluationsByOwner(probe.pairs, evaluatedByTarget),
+    );
   };
 
   return hasDetailOnlyLink

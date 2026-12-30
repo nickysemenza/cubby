@@ -83,11 +83,6 @@ export class BucketSync {
   private synced: number | null = null;
   private syncing = false;
 
-  /** The currently synced bucket index, or null when cleared. */
-  current(): number | null {
-    return this.synced;
-  }
-
   /** Forget the shown bucket (a new option dropped the tip). */
   reset() {
     this.synced = null;
@@ -96,6 +91,7 @@ export class BucketSync {
   /** Show `next` on the chart; a no-op when it already shows it. */
   apply(chart: SyncableChart, next: number | null) {
     if (chart.isDisposed() || next === this.synced) return;
+    if (next !== null && chart.getHeight() <= 0) return;
     this.syncing = true;
     try {
       if (this.synced !== null) {
@@ -111,14 +107,14 @@ export class BucketSync {
       } else {
         const height = chart.getHeight();
         const x = chart.convertToPixel({ xAxisIndex: 0 }, next);
-        if (height > 0 && Number.isFinite(x)) {
+        if (Number.isFinite(x)) {
           chart.dispatchAction({
             type: "showTip",
             // A gap on the first series has no y coordinate. Anchor to the axis.
             x,
             y: height / 2,
           });
-        } else if (height > 0) {
+        } else {
           chart.dispatchAction({
             type: "showTip",
             seriesIndex: 0,

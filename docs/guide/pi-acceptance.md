@@ -147,11 +147,10 @@ For edits to the preview alone, import
 `summarizeObservationForModel` from
 [`browser-preview.ts`](../../apps/web/src/domains/purchase-agent/server/service/browser-preview.ts)
 directly in a private Node script. Pass a page reference, a frozen scoped
-observation and `true` for compact mode. Use `"auto"` to reproduce a single
-`browser_read` without an explicit compact setting. Large histories with
-complete link and photo positions can use an interleaved preview. Other
-single reads retain the full result. Pass `compact: false` for the full
-history. Compare the entire result with
+observation. Omit the third argument or pass `false` for the ordinary bounded
+preview a single `browser_read` uses. Pass `true` for the compact preview.
+Large histories with complete link and photo positions can use an interleaved
+preview. Compare the result with
 the saved preview locally and report only differences in counts and size.
 This skips agent startup and cannot test permissions or model behavior.
 
@@ -590,7 +589,7 @@ J1, J2 and G3–G4 · Local subscription harness based on `32ca32b1b5`, with rea
 
 The revised cases provide a real choice of evidence. Pi must check five listings and an order page once each. Each case passed with one context read, two browser tool selections and three model turns. The forward and reversed orders took 13.15 and 13.56 seconds. Both left the undocumented parcel unknown. With a packing slip, Pi identified the item in 14.36 seconds. All three excluded the pending refund, distinguished an estimate from delivery and withheld the wrong variant's weight while preserving its recorded parcel membership.
 
-A matched local run on `760fc4b157` gave Pi and Codex CLI 0.178.0 the same three fictional orders, pages and prompt using GPT-6.3 Astra at low effort. Both returned three correct answers. Pi took 10.22, 12.44 and 11.22 seconds, respectively. Codex took 21.02, 19.11 and 21.75 seconds and repeated the saved context read on the first case. The median paired ratio was 1.74× on the two cases with exact read counts. Pi timing starts at submission, Codex timing includes CLI startup, and backend caches were uncontrolled. This small sample cannot establish end-to-end speed.
+A matched local run on `760fc4b157` gave Pi and Codex CLI 0.178.0 the same three fictional orders, pages and prompt using GPT-6.3 Astra at low effort. Both returned three correct answers. Pi took 10.22, 12.44 and 11.22 seconds, respectively. Codex took 21.02, 19.11 and 21.75 seconds and repeated the saved context read on the first case. The median paired ratio was 1.94× across all three verified cases and 1.74× on the two with exact read counts. Pi timing starts at submission, Codex timing includes CLI startup, and backend caches were uncontrolled. This small sample cannot establish end-to-end speed.
 
 The fourth case gives one parcel two units against a one-unit expense. Pi left its contents unknown and identified the other parcel correctly. All four passed in 10.46–11.36 seconds each with one context read, one batch of six pages and two model turns. A separate PostgreSQL test checks that correcting the quantity clears the warning.
 
@@ -619,7 +618,7 @@ decisions took 7.07–8.10 seconds. The timers include simulated approval for
 the two attachments. They exclude the independent readback and Undo checks.
 These local results do not measure installed browser latency.
 
-Run the read-only cases with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres src/domains/purchase-import/server/operations/agent-services.integration.test.ts -t 'checks Pi parcel proposals' --silent=false`.
+The parcel proposal selector above exercises the current five-case table, including reviewed attachment, replay and reversal for the complete case.
 
 ### Order evidence expectations
 
@@ -649,7 +648,7 @@ These times end at the answer. Each CLI session started fresh, provider caches w
 | Reversed    |    15.757 s |   11.851 s | 14.354 s |
 | Manifest    |    14.363 s |   10.045 s | 15.588 s |
 
-Both returned the expected JSON on 3/3. Codex read context twice on Reversed, leaving two pairs with no repeat reads and a median paired speedup of 1.51×. The three maxima are also the nearest-rank p95s. The small sample cannot establish a 10× improvement.
+Both returned the expected JSON on 3/3, with a median paired speedup of 1.46×. Codex read context twice on Reversed. The two pairs with exact read counts had a median paired speedup of 1.51×. The three maxima are also the nearest-rank p95s. The small sample cannot establish a 10× improvement.
 
 The [browser investigation suite](../../apps/web/tooling/ai/browser-investigation.live-eval.test.ts) passed 8/8 with real inference, simulated sources and no intervention during execution. Pi needed two turns for each browser case and one for each saved-evidence answer. No installed client or write participated. Actual cost and production verification remain open.
 
@@ -2962,6 +2961,10 @@ message and a script containing the same words. A blank page alone proves
 neither a challenge nor an empty history. On installed clients compare the
 printed rows, links, image references and account proof separately.
 
+In the Chrome fixture, animate a header and footer while the page is ready.
+Check that busy indicators and changes to the primary content still delay
+capture. A synthetic animation alone cannot explain a slow live visit.
+
 ### Photos in long order histories
 
 A compact history can keep every order link while losing most of the photos.
@@ -3004,10 +3007,6 @@ image reads with no repeated keys (18.74 and 24.19 seconds). A simulated
 writer recorded proposals. Neither trial measured live verification.
 Three separate trials with labeled images or a rejected cover still failed
 the single context read target.
-
-In the Chrome fixture, animate a header and footer while the page is ready.
-Check that busy indicators and changes to the primary content still delay
-capture. A synthetic animation alone cannot explain a slow live visit.
 
 ### Multi-parcel partial-fulfillment mail · J2
 

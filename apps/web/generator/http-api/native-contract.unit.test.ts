@@ -144,6 +144,11 @@ describe("operation contract wire collection", () => {
           input: z.object({ value: z.string() }),
           output: error,
         },
+        plainRead: {
+          kind: "query",
+          input: z.undefined(),
+          output: z.number(),
+        },
         stream: {
           kind: "subscription",
           input: z.undefined(),
@@ -151,6 +156,11 @@ describe("operation contract wire collection", () => {
         },
       }),
     );
+    expect(native.catalog).toEqual([
+      { id: "example.nullQuery", kind: "query", input: "null" },
+      { id: "example.plainRead", kind: "query", input: "none" },
+      { id: "example.write", kind: "mutation", input: "body" },
+    ]);
     expect(native.operations.map(({ id }) => id)).toEqual([
       "example.nullQuery",
       "example.write",

@@ -11,13 +11,11 @@ import {
 } from "~/domains/expense/server/repo/spending-category-root";
 import { AppError } from "~/server/errors/app-error";
 
-import {
-  EXPENSE_GROUP_FILTER_IDS,
-  type ExpensePlotDimension,
-  type ExpensePlotMetricId,
+import type {
+  ExpensePlotDimension,
+  ExpensePlotMetricId,
 } from "./expense-drill";
 import {
-  encodeInternalPathKey,
   EXACT_PIVOT_TOP_N,
   materializeExpensePivotSeries,
   planExpensePivotTree,
@@ -254,6 +252,7 @@ describe("expense pivot engine", () => {
     expect(net.get(OTHER_BUCKET)).toBe(1500);
     expect(net.get(ROLLUP_BUCKET)).toBe(10500);
     const all = run(["spendingCategory"], "expense.spending_net", 10);
+    expect(all.has("CAT-3")).toBe(true);
     expect(all.get("CAT-3")).toBeUndefined();
     const credits = run(["spendingCategory"], "expense.spending_credits", 10);
     expect(credits.get("CAT-2")).toBe(500);
@@ -709,22 +708,83 @@ describe("expense pivot engine", () => {
     const other = series.find((s) => s.role === "other")!;
     expect(other.count).toBe(1);
     expect(other.meta?.sampleCounts).toEqual([1, 0]);
-    const isExpensePlotDimension = (
-      value: string,
-    ): value is ExpensePlotDimension =>
-      Object.hasOwn(EXPENSE_GROUP_FILTER_IDS, value);
-    const otherPath = (other.path ?? []).map((segment) => {
-      if (!isExpensePlotDimension(segment.dimension)) {
-        throw new Error(`Unexpected expense dimension: ${segment.dimension}`);
-      }
-      return {
-        dimension: segment.dimension,
-        key: segment.key,
-      };
+    expect(other.path).toEqual([
+      {
+        dimension: "spendingCategory",
+        key: OTHER_BUCKET,
+        label: "Other (1)",
+      },
+    ]);
+  });
+
+  it("emits exact Other for non-zero root bucket residuals even without named children", () => {
+    const plan = planExpensePivotTree({
+      dimensions: ["spendingCategory"],
+      metric: "expense.spending_net",
+      topN: 7,
+      spine,
+      compareSpine: null,
+      currentRows: [
+        {
+          depth: 0,
+          bucketKey: "2025-01",
+          keys: [],
+          labels: [],
+          grossCents: 1,
+          creditsCents: 0,
+          netCents: 1,
+          grossCount: 1,
+          creditsCount: 0,
+          netCount: 1,
+          unpricedCount: 0,
+        },
+        {
+          depth: 0,
+          bucketKey: "2025-02",
+          keys: [],
+          labels: [],
+          grossCents: 0,
+          creditsCents: -1,
+          netCents: -1,
+          grossCount: 0,
+          creditsCount: 1,
+          netCount: 1,
+          unpricedCount: 0,
+        },
+        {
+          depth: 0,
+          bucketKey: null,
+          keys: [],
+          labels: [],
+          grossCents: 1,
+          creditsCents: -1,
+          netCents: 0,
+          grossCount: 1,
+          creditsCount: 1,
+          netCount: 2,
+          unpricedCount: 0,
+        },
+      ],
+      previousRows: null,
     });
-    expect(encodeInternalPathKey(otherPath)).toBe(
-      `spendingCategory=${OTHER_BUCKET}`,
-    );
+
+    const series = materializeExpensePivotSeries({
+      plan,
+      ctx: makeCtx({
+        metric: "expense.spending_net",
+        dimensions: ["spendingCategory"],
+        topN: 7,
+        spine,
+      }),
+    });
+    const other = series.find((s) => s.role === "other");
+    const rollup = series.find((s) => s.role === "rollup");
+    expect(other).toMatchObject({
+      breakdownKey: OTHER_BUCKET,
+      values: [1, -1],
+      total: 0,
+    });
+    expect(rollup?.values).toEqual([1, -1]);
   });
 
   it("marks partial buckets in meta.quality and computes cumulative 0D series", () => {
@@ -1093,7 +1153,6 @@ describe("expense pivot engine", () => {
       "vendor",
       "project",
     ];
-    // Synthetic 25x25x25-like fan-out (10x10x10 = 1,000 leaves -> 1 + 10 + 100 = 111 Other groups at topN=7).
     const denseShares: SyntheticShare[] = [];
     for (let c = 0; c < 10; c++) {
       for (let v = 0; v < 10; v++) {
@@ -1409,7 +1468,6 @@ describe("expense pivot engine", () => {
       [2n, 1n, 0n],
       [0n, 1n, 0n],
     ]);
-    expect(pos.flat().every((c) => c >= 0n)).toBe(true);
 
     // Negative credit mirror: -3¢ + -1¢ never manufactures positive cents.
     const neg = apportionSharesAcrossParties([-3n, -1n], [3n, 3n, 1n]);
@@ -1417,7 +1475,6 @@ describe("expense pivot engine", () => {
       [-2n, -1n, 0n],
       [0n, -1n, 0n],
     ]);
-    expect(neg.flat().every((c) => c <= 0n)).toBe(true);
 
     // Two 1¢ shares with weights [1, 2]: exact party totals [1, 1] and share totals [1, 1].
     expect(apportionSharesAcrossParties([1n, 1n], [1n, 2n])).toEqual([

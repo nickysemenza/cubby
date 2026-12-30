@@ -540,7 +540,11 @@ export function syncRecordStatus(
   serverStatus: string | undefined,
   shownStatus: string | undefined,
 ) {
-  if (!serverStatus || !shownStatus || serverStatus === shownStatus) return;
+  if (!serverStatus || !shownStatus) return;
+  if (serverStatus === shownStatus) {
+    syncedStatus.get(client)?.delete(id);
+    return;
+  }
   const seen = syncedStatus.get(client) ?? new Map<string, string>();
   syncedStatus.set(client, seen);
   if (seen.get(id) === serverStatus) return;

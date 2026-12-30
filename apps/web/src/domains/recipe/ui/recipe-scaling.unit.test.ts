@@ -107,7 +107,7 @@ const amountsOf = (r: RecipeOut, i = 0) =>
   r.sections[0]!.ingredients[i]!.amounts;
 
 describe("scaleRecipe", () => {
-  it("scales weight and volume amounts", () => {
+  it("scales a weight amount", () => {
     const scaled = scaleRecipe(
       recipe([row("flour", [{ value: 100, unit: "g" }])]),
       2.5,
@@ -192,6 +192,14 @@ describe("scaleRecipe", () => {
     );
     expect(scaled.yield?.value).toBe(6);
     expect(fieldValueOf(scaled.fields.servings)).toBe(6);
+    expect(scaled.fields.servings.current.assignment).toMatchObject({
+      kind: "value",
+      value: 4,
+    });
+    expect(scaled.fields.servings.result).toMatchObject({
+      kind: "live",
+      decision: { provenance: { kind: "own" } },
+    });
   });
 
   it("scales the canonical serving resolution while preserving its assignment intent", () => {

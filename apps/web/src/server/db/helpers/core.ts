@@ -48,7 +48,19 @@ type KeyedAfterCommit = {
 };
 type AfterCommitEntry = AfterCommitEffect | KeyedAfterCommit;
 const afterCommitQueues = new WeakMap<object, AfterCommitEntry[]>();
-const afterCommitScope = new AsyncLocalStorage<AfterCommitEntry[]>();
+type ScopedAfterCommit = KeyedAfterCommit & { db: Database };
+const afterCommitScope = new AsyncLocalStorage<ScopedAfterCommit[]>();
+
+async function flushOrScopeAfterCommit(
+  db: Database,
+  entry: KeyedAfterCommit,
+): Promise<void> {
+  const scope = afterCommitScope.getStore();
+  if (!scope) return entry.flush(db, entry.items);
+  const existing = scope.find((item) => item.key === entry.key);
+  if (existing) existing.items.push(...entry.items);
+  else scope.push({ ...entry, db });
+}
 
 const enrollAfterCommit = (
   queue: AfterCommitEntry[],
@@ -72,16 +84,15 @@ export async function withAfterCommitScope<T>(
   finish: (flush: () => Promise<void>) => Promise<void> = (flush) => flush(),
 ): Promise<T> {
   if (afterCommitScope.getStore()) return fn();
-  const pending: AfterCommitEntry[] = [];
+  const pending: ScopedAfterCommit[] = [];
   return afterCommitScope.run(pending, async () => {
     try {
       return await fn();
     } finally {
       await finish(async () => {
         for (const entry of pending) {
-          if (typeof entry === "function") continue;
           try {
-            await entry.flush(scopeDatabases.get(entry)!, entry.items);
+            await entry.flush(entry.db, entry.items);
           } catch (error) {
             transactionLog.error("After-commit scoped effect failed", {
               error: String(error),
@@ -92,7 +103,6 @@ export async function withAfterCommitScope<T>(
     }
   });
 }
-const scopeDatabases = new WeakMap<KeyedAfterCommit, Database>();
 const committedChanges = new WeakMap<object, DatabaseChanges>();
 
 /** Changes follow savepoint ownership; only a successful outer commit publishes. */
@@ -111,8 +121,9 @@ export async function recordCommittedChanges(
   await notifyDatabaseChanges(changes);
 }
 type BeforeCommitEffect = (tx: DrizzleTransaction) => Promise<void>;
+type BeforeCommitPhase = "validation" | "fence" | "capture" | "publication";
 type KeyedBeforeCommit = {
-  phase: "validation" | "fence" | "capture" | "publication";
+  phase: BeforeCommitPhase;
   key: string;
   items: unknown[];
   flush: (tx: DrizzleTransaction, items: unknown[]) => Promise<void>;
@@ -120,9 +131,7 @@ type KeyedBeforeCommit = {
 type BeforeCommitEntry =
   | {
       effect: BeforeCommitEffect;
-      phase: "validation" | "fence" | "capture" | "publication";
-      /** One enrollment per outer transaction, including released savepoints. */
-      key?: string;
+      phase: BeforeCommitPhase;
     }
   | KeyedBeforeCommit;
 const beforeCommitQueues = new WeakMap<object, BeforeCommitEntry[]>();
@@ -140,19 +149,7 @@ const enrollBeforeCommit = (
       existing.items.push(...entry.items);
       return;
     }
-    queue.push(entry);
-    return;
   }
-  if (
-    entry.key !== undefined &&
-    queue.some(
-      (existing) =>
-        !("flush" in existing) &&
-        existing.key === entry.key &&
-        existing.phase === entry.phase,
-    )
-  )
-    return;
   queue.push(entry);
 };
 
@@ -242,18 +239,11 @@ export async function withBeforeCommitSavepoint<T>(
 const runBeforeCommit = async (
   db: Database | RepositoryQueryTransaction,
   effect: BeforeCommitEffect,
-  options: {
-    phase?: "validation" | "fence" | "capture" | "publication";
-    key?: string;
-  } = {},
+  phase: BeforeCommitPhase,
 ): Promise<void> => {
   const pending = beforeCommitQueues.get(db);
   if (pending) {
-    enrollBeforeCommit(pending, {
-      effect,
-      phase: options.phase ?? "capture",
-      key: options.key,
-    });
+    pending.push({ effect, phase });
     return;
   }
   if ("rollback" in db)
@@ -271,8 +261,8 @@ const transactionParents = new WeakMap<object, Database>();
 export const runBeforeCommitDatabase = (
   db: Database,
   effect: (tx: Database) => Promise<void>,
-  phase: "validation" | "fence" | "capture" | "publication",
-) => runBeforeCommit(db, (tx) => effect(databaseForTransaction(tx)), { phase });
+  phase: BeforeCommitPhase,
+) => runBeforeCommit(db, (tx) => effect(databaseForTransaction(tx)), phase);
 
 /**
  * Run `effect` now on a pool-bound handle; on a handle inside a
@@ -317,17 +307,8 @@ export async function runAfterCommit<T>(
     return;
   }
   if (!("rollback" in db)) {
-    const scope = afterCommitScope.getStore();
     if (typeof entry === "function") await entry(db);
-    else if (scope) {
-      if (
-        !scope.some(
-          (item) => typeof item !== "function" && item.key === entry.key,
-        )
-      )
-        scopeDatabases.set(entry, db);
-      enrollAfterCommit(scope, entry);
-    } else await entry.flush(db, entry.items);
+    else await flushOrScopeAfterCommit(db, entry);
   } else {
     const parent = transactionParents.get(db);
     if (!parent)
@@ -348,16 +329,7 @@ const flushAfterCommit = async (
   for (const effect of effects) {
     try {
       if (typeof effect === "function") await effect(db);
-      else {
-        const scope = afterCommitScope.getStore();
-        if (scope) {
-          const existing = scope.find(
-            (item) => typeof item !== "function" && item.key === effect.key,
-          );
-          if (!existing) scopeDatabases.set(effect, db);
-          enrollAfterCommit(scope, effect);
-        } else await effect.flush(db, effect.items);
-      }
+      else await flushOrScopeAfterCommit(db, effect);
     } catch (error) {
       failures.push(error);
     }
@@ -545,10 +517,9 @@ export const withTransactionOn = async <T>(
  * together without every repository learning a second parameter type.
  */
 export const databaseForTransaction = (tx: DrizzleTransaction): Database => {
-  const client = tx;
   const database = createDatabase(() => ({
-    client,
-    withConnection: (fn) => fn(client),
+    client: tx,
+    withConnection: (fn) => fn(tx),
   }));
   const pending = afterCommitQueues.get(tx);
   if (pending) afterCommitQueues.set(database, pending);

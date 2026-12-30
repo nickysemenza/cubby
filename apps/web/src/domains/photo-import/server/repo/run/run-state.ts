@@ -16,6 +16,7 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 
 import {
+  loadPhotoRunForCommit,
   loadPhotoRunRow,
   loadRunImageRows,
   parsePhotoRunRow,
@@ -30,15 +31,15 @@ export async function loadPhotoRun(
   publicId: string,
   readAction?: "run_context" | "proposals",
 ) {
+  if (!readAction) return loadPhotoRunForCommit(db, publicId);
   const row = await loadPhotoRunRow(db, publicId);
-  if (readAction && (!row || row.deletedAt !== null))
+  if (!row || row.deletedAt !== null)
     throw createAppError(
       "RUN_NOT_FOUND",
       `Photo-inventory run ${publicId} was not found`,
     );
-  if (!row) throw new PhotoRunNotFoundError(publicId);
   const purpose = runPurpose.parse(row.purpose);
-  if (readAction && purpose !== "photo_inventory") {
+  if (purpose !== "photo_inventory") {
     const context =
       purpose === "purchase_repair" ? "run_read.repair_context or " : "";
     throw createAppError(

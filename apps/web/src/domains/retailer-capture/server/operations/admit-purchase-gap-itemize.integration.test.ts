@@ -155,10 +155,12 @@ describe("a repair Run that Cubby starts by itself", () => {
         );
         const { from = HOST, authentication = provenBy(from) } = shape;
         // The store wrote to the member's own address, so the order is theirs.
-        const [{ to } = { to: "" }] = await q()
+        const [recipient] = await q()
           .select({ to: user.email })
           .from(user)
           .where(eq(user.id, home.primary.member.userId));
+        if (!recipient?.to?.trim())
+          throw new Error("Missing synthetic mail recipient");
         const mail = await retainedMailFixture(ctx.db, {
           ledgerPartyId: shape.owner ?? home.party.id,
           messageId: `synthetic-confirmation-${key}`,
@@ -172,7 +174,7 @@ describe("a repair Run that Cubby starts by itself", () => {
             bodyHtml: null,
             headers: {
               from: `orders@${from}`,
-              to,
+              to: recipient.to,
               ...(authentication && {
                 "authentication-results": authentication,
               }),
@@ -275,7 +277,7 @@ describe("a repair Run that Cubby starts by itself", () => {
           postedDate: today(),
           merchant: home.vendor.name,
         });
-        const outcome = await convergeFinancialEvidence(
+        await convergeFinancialEvidence(
           ctx.db,
           {
             transactionId: parseShortcodeFor(
@@ -285,7 +287,7 @@ describe("a repair Run that Cubby starts by itself", () => {
           },
           systemActor(),
         );
-        return { charge, outcome };
+        return { charge };
       }
       const linesOf = async (id: PurchaseId) =>
         (
@@ -664,10 +666,11 @@ describe("a repair Run that Cubby starts by itself", () => {
         expect(input).toMatchObject({ admission: { orderNumber: "SYN-1001" } });
         // Its payment let it start, which is no one mail.
         expect(JSON.stringify(input)).not.toContain("confirmationEmailId");
-        const save = () => saveFrom(ready);
-        await expect(save()).rejects.toThrow(/Itemize this purchase first/);
+        await expect(saveFrom(ready)).rejects.toThrow(
+          /Itemize this purchase first/,
+        );
         expect(await itemize()).toMatchObject({ status: "applied" });
-        expect(await save()).toMatchObject({ status: "applied" });
+        expect(await saveFrom(ready)).toMatchObject({ status: "applied" });
       });
 
       it.each([
@@ -1291,7 +1294,20 @@ describe("a repair Run that Cubby starts by itself", () => {
             .update(purchase)
             .set({ orderId: "SYN-2002" })
             .where(eq(purchase.id, target.id));
-        await expect(itemize()).rejects.toThrow(/no longer active|purchase/i);
+        const liveLines = () =>
+          q()
+            .select()
+            .from(expense)
+            .where(and(eq(expense.purchaseId, target.id), notDeleted(expense)))
+            .orderBy(expense.id);
+        const before = await liveLines();
+        await expect(itemize()).rejects.toMatchObject({
+          reason: "RUN_CONTROL_REFUSED",
+          message: expect.stringMatching(
+            /^(?:This private repair Run is no longer active\.|The purchase is no longer available to this member\.)$/u,
+          ),
+        });
+        expect(await liveLines()).toEqual(before);
       },
     );
   });

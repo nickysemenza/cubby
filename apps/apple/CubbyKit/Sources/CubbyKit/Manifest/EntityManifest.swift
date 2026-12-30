@@ -107,18 +107,15 @@ extension EntityCatalog {
     /// declaration order).
     public static func pinnedSavedViews(surface: String) -> [PinnedSavedView] {
         all.flatMap { descriptor in
-            descriptor.presentation.savedViews.compactMap { savedView in
-                savedView.pin?.surface == surface
-                    ? PinnedSavedView(entity: descriptor.key, savedView: savedView) : nil
+            descriptor.presentation.savedViews.compactMap {
+                savedView -> (order: Int, view: PinnedSavedView)? in
+                guard let pin = savedView.pin, pin.surface == surface else { return nil }
+                return (pin.order, PinnedSavedView(entity: descriptor.key, savedView: savedView))
             }
         }
         .enumerated()
-        .sorted {
-            ($0.element.savedView.pin?.order ?? 0, $0.offset) < (
-                $1.element.savedView.pin?.order ?? 0, $1.offset
-            )
-        }
-        .map(\.element)
+        .sorted { ($0.element.order, $0.offset) < ($1.element.order, $1.offset) }
+        .map(\.element.view)
     }
 }
 

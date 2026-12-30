@@ -66,7 +66,6 @@ type ProjectMatrixAxis = "trade" | "vendor" | "spendingCategory" | "costType";
 type ProjectRow = ListRowOf<"project">;
 
 interface ProjectMatrixColumnData {
-  key: string;
   label: string;
   emoji: string | null;
   icon: ReactNode;
@@ -162,6 +161,7 @@ function ProjectMatrixSliceExpenses({
       pagination: { pageIndex: 0, pageSize: SLICE_PAGE_SIZE },
       sort: [{ orderBy: "date", direction: "desc" }],
     }),
+    enabled: !unsupportedVendorSlice,
   });
 
   const ledgerSearch = useMemo(() => {
@@ -206,18 +206,18 @@ function ProjectMatrixSliceExpenses({
   return (
     <Stack gap="sm">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <Description className="text-xs">
-          {totalCount != null && rows
-            ? totalCount > rows.length
+        {totalCount != null && rows ? (
+          <Description className="text-xs">
+            {totalCount > rows.length
               ? `Showing the latest ${rows.length} of ${formatCount(totalCount)} matching expenses.`
-              : `${formatCount(totalCount)} matching ${totalCount === 1 ? "expense" : "expenses"}`
-            : "Loading matching expenses…"}
-        </Description>
+              : `${formatCount(totalCount)} matching ${totalCount === 1 ? "expense" : "expenses"}`}
+          </Description>
+        ) : null}
         {!(isUnassigned && axis === "costType") && (
           <Link
             to="/finance/expenses"
             search={ledgerSearch}
-            className="inline-flex items-center gap-1 text-link hover:underline"
+            className="ml-auto inline-flex items-center gap-1 text-link hover:underline"
           >
             Open Ledger
             <ExternalLinkIcon aria-hidden="true" className="size-3" />
@@ -433,7 +433,6 @@ function ProjectMatrixWorkspace() {
           title: label,
           exportLabel: label,
           data: {
-            key,
             label,
             emoji: meta?.emoji ?? null,
             icon,
@@ -490,10 +489,13 @@ function ProjectMatrixWorkspace() {
   const selectedColumn = selection?.columnKey
     ? (columns.find((col) => col.key === selection.columnKey) ?? null)
     : null;
-  const selectedSubtreeIds = selectedProject
-    ? ((rollup.subtreeIdsByProject.get(selectedProject.id) ?? [
-        selectedProject.id,
-      ]) as ProjectShortcode[])
+  const selectedSubtreeIds: ProjectShortcode[] | null = selectedProject
+    ? (() => {
+        const subtree = rollup.subtreeIdsByProject.get(selectedProject.id);
+        if (!subtree)
+          throw new Error(`Missing matrix subtree for ${selectedProject.id}`);
+        return subtree;
+      })()
     : null;
 
   const isLoading =

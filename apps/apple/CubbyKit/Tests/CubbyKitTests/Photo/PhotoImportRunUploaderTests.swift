@@ -361,11 +361,11 @@ struct PhotoImportRunUploaderTests {
         let puts = Mutex<Int>(0)
         let put: PresignedUpload.FilePut = { _, _, _ in puts.withLock { $0 += 1 } }
         let first = PhotoImportRunUploader(client: try makeClient(), checkpointURL: checkpoint, put: put)
-        do {
+        await #expect(throws: CubbyAPIError.self) {
             _ = try await first.upload(
                 [try photo("recovery")], runID: "RUN-TEST", performLocalAnalysis: false)
-            Issue.record("Expected finalize to fail")
-        } catch {}
+        }
+        #expect(script.requests(matching: "/photoImport/finalize").count == 1)
         let second = PhotoImportRunUploader(
             client: try makeClient(), checkpointURL: checkpoint, put: put,
             analyze: { input in fakeAnalysis(for: input.id) })
@@ -954,10 +954,13 @@ struct PhotoImportRunUploaderTests {
 
         let runID = try await uploader.upload([try photo("resilient")], runID: "RUN-TEST")
         #expect(runID == "RUN-TEST")
+        await uploader.reportsSettled()
 
         let progress = await uploader.progress
         #expect(progress.analyzed == 1)
         #expect(progress.failedIDs.isEmpty)
         #expect(script.analysisCallCount(forImageID: "IMG-resilient") == 1)
+        #expect(
+            script.deviceWorkReports(forImageID: "IMG-resilient").map(\.state) == ["queued", "running"])
     }
 }

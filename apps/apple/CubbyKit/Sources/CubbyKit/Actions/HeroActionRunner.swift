@@ -104,30 +104,6 @@ public struct HeroActionRunner: Sendable {
             .map { ($0.key, $0.value) }
     }
 
-    /// The quick actions `row` offers, in declared order (at most two): each with a plan for
-    /// `entity` whose requirement the record meets. A preset write the record already carries
-    /// (Done on a done task) is left out rather than offered as a no-op.
-    public static func quickActions(
-        _ ids: [EntityHeroActionID], on entity: EntityKey, row: EntityRow
-    ) -> [(EntityHeroActionID, HeroActionPlan)] {
-        ids.prefix(2).compactMap { id in
-            guard let plan = plan(for: id, on: entity), unmet(plan, in: row.raw) == nil else { return nil }
-            if case .setField(let field, let value?) = plan.kind, row.raw[field]?.stringValue == value {
-                return nil
-            }
-            return (id, plan)
-        }
-    }
-
-    /// The generated HTTP operation id the plan executes for `entity`.
-    public static func operationID(for plan: HeroActionPlan, on entity: EntityKey) -> String? {
-        switch plan.kind {
-        case .operation(let operation): return operation.operation
-        case .delete, .create, .setField, .editField, .toggleField: return "entity.mutate"
-        case .flow, .handoff: return nil
-        }
-    }
-
     /// Operation ids with a typed handler in `perform`, and previews in `preview`.
     public static let handledOperations: Set<String> = WorkflowCommandCatalog.operations.union([
         "ai.describeLocation", "image.attachExisting", "imageProcessing.status",
@@ -303,12 +279,8 @@ public struct HeroActionRunner: Sendable {
                 return .completed(presentation.message(for: result) ?? presentation.label, changed: changed)
             }
         case .create(let target, let seed, let editor):
-            var prefill: [String: JSONValue] = [:]
-            for (key, value) in seed {
-                let filled = Self.fill(value, rowID: row.id, values: values)
-                // An explicit null stays: it overrides a default the editor would otherwise seed.
-                prefill[key] = filled
-            }
+            // An explicit null stays: it overrides a default the editor would otherwise seed.
+            let prefill = seed.mapValues { Self.fill($0, rowID: row.id, values: values) }
             return .editor(entity: target, prefill: prefill, context: editor)
         case .setField(let field, let preset):
             // A preset value is the plan's, never the form's: one tap writes exactly it.
@@ -343,14 +315,15 @@ public struct HeroActionRunner: Sendable {
         guard let target, !target.isEmpty else { throw HeroActionError.missing("targetId") }
         fields["targetId"] = .string(target)
         // `purpose` is optional, not nullable: a non-product target omits the key.
-        if EntityCatalog.descriptor(forShortcode: target)?.key != .product {
+        let targetEntity = EntityCatalog.descriptor(forShortcode: target)?.key
+        if targetEntity != .product {
             fields.removeValue(forKey: "purpose")
         }
         let result: ImageAttachExistingOutput = try await client.request(
             "image.attachExisting", body: JSONValue.object(fields))
         let reused = result.reused
         var touched: Set<EntityKey> = [changed]
-        if let key = EntityCatalog.descriptor(forShortcode: target)?.key { touched.insert(key) }
+        if let targetEntity { touched.insert(targetEntity) }
         return .completed(reused ? "Image was already attached" : "Image attached", changed: touched)
     }
 
@@ -359,8 +332,9 @@ public struct HeroActionRunner: Sendable {
     private func reviewDetectedValue(
         row: EntityRow, entity: EntityKey, imageID: String, continuation: HeroOperationPlan.Continuation
     ) async throws -> HeroActionOutcome {
-        guard case .editRecord(let field) = continuation else {
-            throw HeroActionError.unsupported("continuation")
+        let field: String
+        switch continuation {
+        case .editRecord(let path): field = path
         }
         let status: JSONValue = try await client.request(
             "imageProcessing.status", body: ImageProcessingStatusInput(id: .init(imageID)))

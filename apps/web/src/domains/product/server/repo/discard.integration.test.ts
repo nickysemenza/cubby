@@ -374,6 +374,14 @@ describe("trade-free Product discards", () => {
       removed: false,
       remainingValue: 0.2,
     });
+    const [stock] = await getDb(ctx.db)
+      .select({
+        amountValue: inventoryEntry.amountValue,
+        deletedAt: inventoryEntry.deletedAt,
+      })
+      .from(inventoryEntry)
+      .where(eq(inventoryEntry.id, entry.entityId));
+    expect(stock).toEqual({ amountValue: 0.2, deletedAt: null });
     expect(
       (await loadInventoryShelfCare(ctx.db, [entry.entityId])).get(
         entry.entityId,

@@ -319,7 +319,6 @@ describe("EChartClient real ECharts browser lifecycle", () => {
       await waitFor(() => expect(getInstanceByDom(plot)).toBeTruthy());
       const initialChart = getInstanceByDom(plot)!;
 
-      // Apply a zoom window.
       initialChart.dispatchAction({ type: "dataZoom", start: 25, end: 75 });
       await waitFor(() => expect(zoomEvents.length).toBeGreaterThan(0));
 
@@ -780,7 +779,13 @@ describe("EChartClient real ECharts browser lifecycle", () => {
               Math.max(1, Math.abs(yBot - yTop)),
             );
             for (let p = 0; p < data.length; p += 4) {
-              if (data[p + 3]! > 20 && data[p + 2]! > 100) {
+              const [red, green, blue, alpha] = data.subarray(p, p + 4);
+              if (
+                alpha! > 20 &&
+                blue! > 100 &&
+                blue! > red! + 20 &&
+                blue! > green! + 20
+              ) {
                 hasBlue = true;
                 break;
               }

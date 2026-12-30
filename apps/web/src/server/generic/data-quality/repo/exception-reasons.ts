@@ -35,7 +35,9 @@ const protectedResearchChecks = new Set<DataCheck>([
 ]);
 
 /** The one source of the reasons each exemptible check accepts. */
-const EXCEPTION_REASONS = {
+const EXCEPTION_REASONS: Partial<
+  Record<DataCheck, readonly DataExceptionReason[]>
+> = {
   email_original_missing: ["unavailable"],
   order_id: ["not_issued", "unavailable"],
   stated_total: ["not_issued", "unavailable"],
@@ -105,7 +107,7 @@ const EXCEPTION_REASONS = {
   // Checks whose gap is closed by classifying the record (category origin,
   // itemization expectation, transaction kind, duplicate ids) declare
   // `exceptions: "forbidden"` instead of carrying a reason list.
-} satisfies Partial<Record<DataCheck, readonly DataExceptionReason[]>>;
+};
 
 export const exceptionReasonsFor = (
   check: DataCheck,
@@ -113,9 +115,7 @@ export const exceptionReasonsFor = (
   dataCheckExemptible[check] &&
   dataQualityExceptionEntities[dataCheckEntity[check]]
     ? [
-        ...(Object.entries(EXCEPTION_REASONS).find(
-          ([key]) => key === check,
-        )?.[1] ?? []),
+        ...(EXCEPTION_REASONS[check] ?? []),
         ...(researchChecks.has(check) && !protectedResearchChecks.has(check)
           ? researchWaitReasons
           : []),

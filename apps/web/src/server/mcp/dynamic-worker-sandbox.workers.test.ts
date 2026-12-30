@@ -101,12 +101,16 @@ describe("DynamicWorkerCodemodeSandbox", () => {
 
   it("isolates state across runs and blocks host calls when the fence rejects", async () => {
     let fenced = false;
+    const received: unknown[] = [];
     const sandbox = createDynamicWorkerCodemodeSandbox({
       loader: env.LOADER,
       tools: [
         {
           name: "mcp__cubby__entity_read",
-          execute: () => ({ ok: true }),
+          execute: (args) => {
+            received.push(args);
+            return { ok: true };
+          },
         },
       ],
       fence: () => {
@@ -142,6 +146,7 @@ describe("DynamicWorkerCodemodeSandbox", () => {
     if (blocked.ok) return;
     expect(blocked.error.kind).toBe("aborted");
     expect(blocked.error.message).toContain("Coordinator lost Pass claim");
+    expect(received).toEqual([{ step: 1 }, { step: 2 }]);
   });
 
   it("supports pi-durable deterministic start/deliver/idle protocol with virtual clock and seed", async () => {
@@ -159,11 +164,19 @@ describe("DynamicWorkerCodemodeSandbox", () => {
       const run = sandbox.start(
         `
         const t0 = Date.now();
+        class SampleDate extends Date {
+          milliseconds() { return this.getTime(); }
+        }
+        const implicit = new SampleDate();
+        const explicit = new SampleDate(123);
+        const dates = [implicit, explicit].map((date) => [
+          date instanceof SampleDate, date.milliseconds(),
+        ]);
         const r0 = Math.random();
         const first = await tools.mcp__cubby__entity_read({ query: "mug" });
         const t1 = Date.now();
         const r1 = Math.random();
-        text({ t0, t1, r0, r1, first });
+        text({ t0, t1, r0, r1, first, dates });
         return "done";
         `,
         {
@@ -219,6 +232,10 @@ describe("DynamicWorkerCodemodeSandbox", () => {
       t0: 1_767_225_600_000,
       t1: 1_767_225_600_500,
       first: { found: true },
+      dates: [
+        [true, 1_767_225_600_000],
+        [true, 123],
+      ],
     });
   });
 
@@ -278,6 +295,29 @@ describe("DynamicWorkerCodemodeSandbox", () => {
         kind: "aborted",
         message: expect.stringContaining("Synthetic cancel"),
       },
+    });
+  });
+
+  it("keeps a resource failure mentioning the script out of syntax diagnostics", async () => {
+    const sandbox = createDynamicWorkerCodemodeSandbox({
+      loader: {
+        get: (name, getCode) => env.LOADER.get(name, getCode),
+        load: () =>
+          ({
+            getEntrypoint: () => ({
+              execute: async () => {
+                throw new Error("Worker exceeded CPU limit in script.js");
+              },
+            }),
+          }) as unknown as ReturnType<WorkerLoader["load"]>,
+      },
+      tools: [],
+      timeoutMs: 10_000,
+    });
+
+    await expect(sandbox.execute("return 1")).resolves.toMatchObject({
+      ok: false,
+      error: { kind: "timeout" },
     });
   });
 });

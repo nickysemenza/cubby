@@ -88,21 +88,20 @@ function ReportCollectionActions<E extends GenericDetailEntity>({
 /** Explicit row exceptions: an attempt is diagnostic context for its owning Run. */
 export type ReportDetailActionPlacement = {
   rows?: readonly string[];
-  commands?: boolean;
   verbs?: boolean;
 };
 type ReportDetailActionRegistry = Partial<
   Record<ReportSlot, ReportDetailActionPlacement>
 >;
-const reportDetailActions = {
+const reportDetailActions: ReportDetailActionRegistry = {
   "purchase.financial-settlement": { verbs: true },
   "purchase.reconciliation": { verbs: true },
   "expense.settlement": { verbs: true },
   "run.live-progress": { rows: ["workflow"] },
-} satisfies ReportDetailActionRegistry;
+};
 
 export function reportDetailActionsFor(
   slot: ReportSlot,
 ): ReportDetailActionPlacement | undefined {
-  return Object.entries(reportDetailActions).find(([key]) => key === slot)?.[1];
+  return reportDetailActions[slot];
 }

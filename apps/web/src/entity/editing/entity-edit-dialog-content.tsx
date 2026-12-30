@@ -522,6 +522,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
           columns={ledger ? { spread, media } : undefined}
           entity={request.entity}
           intent={request.intent}
+          resolvedFieldIds={intentFields}
           mode={request.operation === "create" ? "create" : "edit"}
           record={record}
         />
@@ -660,7 +661,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
             anchor={anchor}
             side="left"
             align="start"
-            aria-label={typeof title === "string" ? title : undefined}
+            aria-label={title}
             className="max-h-[min(36rem,var(--available-height))] w-[min(24rem,calc(100vw-1rem))] space-y-2 overflow-y-auto"
           >
             <div ref={formHostRef} className="space-y-2">

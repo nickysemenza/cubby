@@ -172,6 +172,7 @@ export function requestedRows<C extends Record<string, ColumnType>>(
 ): RequestedRows<C> {
   // SAFETY: `Object.keys` of `C` returns exactly its own string keys.
   const names = Object.keys(columns) as (keyof C & string)[];
+  if (names.length === 0) throw new Error("Requested rows require columns");
   const cast = (name: keyof C & string) => sql.raw(columns[name] ?? "text");
   const arrays = names.map((name) => {
     const values = rows.map((row) => {
@@ -182,17 +183,10 @@ export function requestedRows<C extends Record<string, ColumnType>>(
   });
   const table = sql.identifier(alias);
   return {
-    from: rows.length
-      ? sql`unnest(${sql.join(arrays, sql`, `)}) AS ${table}(${sql.join(
-          names.map((name) => sql.identifier(name)),
-          sql`, `,
-        )})`
-      : sql`(SELECT ${sql.join(
-          names.map(
-            (name) => sql`NULL::${cast(name)} AS ${sql.identifier(name)}`,
-          ),
-          sql`, `,
-        )} WHERE false) AS ${table}`,
+    from: sql`unnest(${sql.join(arrays, sql`, `)}) AS ${table}(${sql.join(
+      names.map((name) => sql.identifier(name)),
+      sql`, `,
+    )})`,
     col: (name) => sql`${table}.${sql.identifier(name)}`,
   };
 }

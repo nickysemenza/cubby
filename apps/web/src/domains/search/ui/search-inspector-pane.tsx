@@ -3,7 +3,7 @@ import type {
   SearchResultGroup,
 } from "@cubby/schemas/search";
 import { cn } from "cn";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   foldedSiblingFactText,
@@ -84,8 +84,24 @@ export function SearchInspectorPane({
       dwellKey === activeProduct.key,
   );
 
+  const activeKeyRef = useRef<string | null>(activeKey);
+  activeKeyRef.current = activeKey;
+  const copyTokenRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
+    copyTokenRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
     setCopiedKey(null);
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
   }, [activeKey]);
 
   const shellClass =
@@ -123,11 +139,25 @@ export function SearchInspectorPane({
     activeProduct !== null && productFamilyHasPlacements(activeProduct);
 
   const handleCopy = (key: string, value: string) => {
+    const targetKey = activeKey;
+    const token = ++copyTokenRef.current;
     void copyText(value).then((copied) => {
-      if (!copied) return;
+      if (
+        !copied ||
+        activeKeyRef.current !== targetKey ||
+        copyTokenRef.current !== token
+      ) {
+        return;
+      }
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
       setCopiedKey(key);
-      setTimeout(() => {
-        setCopiedKey((current) => (current === key ? null : current));
+      copyTimerRef.current = setTimeout(() => {
+        if (copyTokenRef.current === token) {
+          copyTimerRef.current = null;
+          setCopiedKey(null);
+        }
       }, 1500);
     });
   };

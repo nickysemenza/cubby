@@ -1,6 +1,7 @@
 import { aiUsageStatus } from "@cubby/schemas/ai";
 import { mailReclassificationCheckpoint } from "@cubby/schemas/email-actions";
 import { runShortcode } from "@cubby/schemas/identifiers";
+import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import {
   runTargetDeviceWorkState,
   storedPhotoRunInput,
@@ -18,7 +19,6 @@ import {
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
 import {
-  mailDiscoveryRunProgress,
   runStatus,
   productResearchRunInput,
   purchaseValidationResearchRunInput,
@@ -243,7 +243,7 @@ function checkpointWorkItems(
 ): RunWorkItems {
   const mail =
     purpose === "mail_discovery"
-      ? mailDiscoveryRunProgress.safeParse(owner.progress).data
+      ? mailboxDiscoveryProgress.safeParse(owner.progress).data
       : undefined;
   const reclassification =
     purpose === "mail_reclassify"
@@ -490,7 +490,7 @@ export async function getRunWorkProgress(
   if (!owner) return null;
   const status = runStatus.parse(owner.status);
   const purpose = runPurpose.parse(owner.purpose);
-  const hold = owner.waitingOn ?? runPauseHold(owner);
+  const hold = runPauseHold(owner) ?? owner.waitingOn;
   const previous = runWorkSamples.safeParse(owner.work).data;
   const steps =
     countSourceOf(purpose) === "steps" ? await readRunSteps(db, owner.id) : [];

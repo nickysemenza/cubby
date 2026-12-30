@@ -122,9 +122,7 @@ const estimateColumn =
                 );
               const perItem = getServingBasis(recipe);
               const fullLabel = fieldValueOf(recipe.fields[labelKey]);
-              const coverageNote = hasKnownEstimate(estimate)
-                ? `${estimate.coverage.covered}/${estimate.coverage.total} ingredient rows covered`
-                : undefined;
+              const coverageNote = `${estimate.coverage.covered}/${estimate.coverage.total} ingredient rows covered`;
               const tooltip = [fullLabel, coverageNote]
                 .filter(Boolean)
                 .join(" · ");
@@ -133,10 +131,9 @@ const estimateColumn =
                   ? compactCostText(value)
                   : compactEstimateText(value, "kcal");
               const primaryText = formatCompact(estimate);
-              const perText =
-                perItem && hasKnownEstimate(estimate)
-                  ? formatCompact(estimatePerRecipeUnit(estimate, perItem))
-                  : null;
+              const perText = perItem
+                ? formatCompact(estimatePerRecipeUnit(estimate, perItem))
+                : null;
               return (
                 <span
                   className="inline-flex items-baseline gap-1 font-mono whitespace-nowrap tabular-nums"

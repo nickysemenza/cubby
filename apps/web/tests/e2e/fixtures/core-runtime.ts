@@ -12,10 +12,8 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { Database } from "~/server/db";
 import * as schema from "~/server/db/schema";
-import {
-  entityBrowserMutationCommandSchema,
-  type EntityBrowserMutationCommand,
-} from "~/server/entity-kernel/contracts";
+import { type EntityBrowserMutationCommand } from "~/server/entity-kernel/contracts";
+import { generatedEntityCreateCommandSchema } from "~/server/generated/entity-bindings.gen";
 import { executeEntityMutationRead } from "~/server/entity-kernel/execute";
 import {
   type CreatableEntity,
@@ -33,17 +31,16 @@ installBuildConstants();
 type CreatedEntity = { id: string };
 
 /** Fixture callers consume an identity, not the mutation's detail projection. */
-async function createIdentityFixture<Input>(
+async function createIdentityFixture(
   context: ReturnType<typeof buildKernelContext>,
   entity: Extract<EntityBrowserMutationCommand, { action: "create" }>["entity"],
-  input: Input,
+  input: unknown,
 ): Promise<CreatedEntity> {
-  const command = entityBrowserMutationCommandSchema.parse({
+  const command = generatedEntityCreateCommandSchema.parse({
     action: "create",
     entity,
     data: input,
   });
-  if (command.action !== "create") throw new Error("Expected fixture create");
   const result = await executeEntityMutationRead(context, command, ["id"]);
   return z.object({ id: z.string().min(1) }).parse(result.item);
 }

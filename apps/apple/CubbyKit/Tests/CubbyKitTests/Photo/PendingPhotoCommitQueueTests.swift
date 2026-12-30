@@ -399,7 +399,10 @@ struct PendingPhotoCommitQueueTests {
         let resumed = try #require(seen.withLock { $0.last })
         #expect(resumed.0 == .commit)
         #expect(resumed.1.committedClientIDs.count == 100)
-        #expect(resumed.1.unconfirmedClientIDs == ["big-100"])
+        #expect(
+            resumed.1.payload.items.map(\.clientID).filter {
+                !resumed.1.committedClientIDs.contains($0)
+            } == ["big-100"])
         guard case .committed = relaunched.job(id)?.phase else {
             Issue.record("expected committed")
             return
@@ -428,8 +431,10 @@ struct PendingPhotoCommitQueueTests {
 
     /// Two taps that create the same Garden entry (same bed, same day) never create it twice:
     /// the later job waits, then attaches to the record the earlier job created.
-    @Test func aSecondJobForTheSameDraftAttachesToTheFirstJobsRecord() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func aSecondJobForTheSameDraftAttachesToTheFirstJobsRecord() async throws {
         let gate = Gate()
+        defer { gate.open() }
         let journals = Mutex<[String: PhotoImportCommitTransaction.Journal]>([:])
         let queue = PendingPhotoCommitQueue(store: temporaryStore(), sleep: { _ in }) { journal, _, _ in
             journals.withLock { $0[journal.payload.id] = journal }
@@ -443,7 +448,7 @@ struct PendingPhotoCommitQueueTests {
         let second = queue.enqueue(.group(createPayload(id: "second", count: 1)), title: "Second")
         await gate.arrivals()
         // The second job's (instant) window ends while the first is still committing.
-        for _ in 0..<200 where queue.job(second)?.phase != .waiting(onJobID: first) { await Task.yield() }
+        await observe(until: { queue.job(second)?.phase == .waiting(onJobID: first) })
         #expect(queue.job(second)?.phase == .waiting(onJobID: first))
         #expect(journals.withLock { $0["second"] } == nil)
 

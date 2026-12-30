@@ -20,11 +20,18 @@ export function epochDayOfCivil(
   month: number,
   day: number,
 ): EpochDay {
-  return Math.round(Date.UTC(year, month - 1, day) / MILLISECONDS_PER_DAY);
+  const date = new Date(0);
+  return Math.round(
+    date.setUTCFullYear(year, month - 1, day) / MILLISECONDS_PER_DAY,
+  );
+}
+
+export function utcDateOfEpochDay(day: EpochDay): Date {
+  return new Date(day * MILLISECONDS_PER_DAY);
 }
 
 export function civilOfEpochDay(day: EpochDay): CivilDate {
-  const date = new Date(day * MILLISECONDS_PER_DAY);
+  const date = utcDateOfEpochDay(day);
   return {
     year: date.getUTCFullYear(),
     month: date.getUTCMonth() + 1,

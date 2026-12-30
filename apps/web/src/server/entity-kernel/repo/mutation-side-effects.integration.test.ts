@@ -1,8 +1,7 @@
-import type { BackgroundTaskInput } from "@cubby/schemas/background-tasks";
 import { projectCreateInput } from "@cubby/schemas/entities/project";
 import { taskCreateInput } from "@cubby/schemas/entities/task";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
-import type { EntityRef } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { expenseCreateInput } from "@cubby/schemas/project";
 import type { SearchableEntity } from "@cubby/schemas/search";
 import { testUserId } from "@cubby/schemas/testing";
@@ -25,13 +24,11 @@ afterEach(() => backgroundQueue.restore());
 
 import { createExpense } from "~/domains/expense/server/repo/crud";
 import { deleteProducts } from "~/domains/product/server/repo/crud";
-import {
-  createProject,
-  updateProject,
-} from "~/domains/project/server/repo/crud";
+import { createProject } from "~/domains/project/server/repo/crud";
 import { createTask } from "~/domains/task/server/repo/crud";
 import { mock } from "~/lib/test/mock-schema";
 import type { Database } from "~/server/db";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   getSearchDocumentDeletedAtForRef,
@@ -48,59 +45,6 @@ import {
   renameFixtureRaw,
 } from "~/server/testing/repo.fixtures";
 
-import {
-  registerLocationImageChange,
-  type LocationImageChangePorts,
-} from "./mutation-side-effects";
-
-type MutationSideEffectEvent = {
-  action: "created" | "updated" | "deleted";
-  entity: EntityRef;
-  source: string;
-  locationImagesChanged?: boolean;
-};
-
-/** Capture only external AI intent; derived search publication uses its real Job. */
-function capturingPorts(): LocationImageChangePorts & {
-  published: BackgroundTaskInput[][];
-} {
-  const published: BackgroundTaskInput[][] = [];
-  return {
-    published,
-    publishTasks: async (_db, tasks) => {
-      published.push([...tasks]);
-    },
-  };
-}
-
-const drain = (db: Database) => drainDerivedRefreshFrontier(db);
-
-async function captureSideEffects(
-  db: Database,
-  event: MutationSideEffectEvent,
-  ports = capturingPorts(),
-) {
-  await recordChange(db, { kind: "source", categories: [event.entity.entity] });
-  if (
-    event.entity.entity === "location" &&
-    event.locationImagesChanged &&
-    event.action !== "deleted"
-  )
-    await registerLocationImageChange(
-      db,
-      { locationId: event.entity.id },
-      ports,
-    );
-}
-
-async function runMutationSideEffects(
-  db: Database,
-  event: MutationSideEffectEvent,
-  ports = capturingPorts(),
-) {
-  await captureSideEffects(db, event, ports);
-  await drain(db);
-}
 /**
  * Seeds through the entity kernel (the browser's write path) and returns the
  * private id that side-effect events carry.
@@ -113,7 +57,7 @@ function kernelSeeder(db: Database) {
     overrides: EntityOverrides<E>,
   ) => {
     const created = await createEntity(context, entity, overrides, { faker });
-    await drain(db);
+    await drainDerivedRefreshFrontier(db);
     const id = await resolveLiveShortcode(db, created.id, entity);
     if (!id) throw new Error(`${entity} ${created.id} was not created`);
     return { code: created.id, id };
@@ -132,7 +76,7 @@ describe("mutation side effects integration", () => {
   const ctx = withTestDb();
 
   it("project rename refreshes Task and Expense search projections in the background", async () => {
-    const { output: project, entityId: projectId } = await createProject(
+    const { output: project } = await createProject(
       ctx.db,
       mock(projectCreateInput, {
         overrides: { name: "Manifest Tracker Project" },
@@ -164,23 +108,22 @@ describe("mutation side effects integration", () => {
       ctx.actor,
     );
 
+    await drainDerivedRefreshFrontier(ctx.db);
+    expect(await embeddingText(ctx.db, "task", taskId)).toContain(
+      "Manifest Tracker Project",
+    );
+    expect(await embeddingText(ctx.db, "expense", expenseId)).toContain(
+      "Manifest Tracker Project",
+    );
+
     // Financial entities refresh search text without generating embeddings.
-    await updateProject(
-      ctx.db,
-      project.id,
-      { name: "Manifest Tracker Project Renamed" },
-      ctx.actor,
-    );
-    const ports = capturingPorts();
-    await runMutationSideEffects(
-      ctx.db,
-      {
-        action: "updated",
-        entity: { entity: "project", id: projectId },
-        source: "test.project.rename",
-      },
-      ports,
-    );
+    await executeEntity(buildKernelContext(ctx.db, testUserId(TEST_USER_ID)), {
+      action: "update",
+      entity: "project",
+      id: parseShortcodeFor("project", project.id),
+      data: { name: "Manifest Tracker Project Renamed" },
+    });
+    await drainDerivedRefreshFrontier(ctx.db);
 
     expect(await embeddingText(ctx.db, "task", taskId)).toContain(
       "Manifest Tracker Project Renamed",
@@ -218,22 +161,12 @@ describe("mutation side effects integration", () => {
     const seed = kernelSeeder(ctx.db);
     const kit = await seed("product", { name: "Fanout kit" });
     await renameFixtureRaw(ctx.db, "product", kit.id, "Fanout bundle");
-
-    const ports = capturingPorts();
-    await captureSideEffects(
-      ctx.db,
-      {
-        action: "updated",
-        entity: { entity: "product", id: kit.id },
-        source: "test.product.skip",
-      },
-      ports,
-    );
+    await recordChange(ctx.db, { kind: "source", categories: ["product"] });
 
     expect(await embeddingText(ctx.db, "product", kit.id)).toContain(
       "Fanout kit",
     );
-    await drain(ctx.db);
+    await drainDerivedRefreshFrontier(ctx.db);
     expect(await embeddingText(ctx.db, "product", kit.id)).toContain(
       "Fanout bundle",
     );

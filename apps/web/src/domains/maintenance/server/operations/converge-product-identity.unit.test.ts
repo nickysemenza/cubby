@@ -5,7 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   agreedStructuredIdentity,
   planStructuredBackfill,
-} from "~/domains/maintenance/server/operations/converge-product-identity";
+} from "~/domains/maintenance/server/operations/structured-backfill";
 
 const BRAND_A = "00000000-0000-4000-8000-0000000000a1" as VendorId;
 const BRAND_B = "00000000-0000-4000-8000-0000000000b2" as VendorId;

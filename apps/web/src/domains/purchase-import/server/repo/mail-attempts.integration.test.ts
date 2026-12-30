@@ -606,6 +606,7 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
       arguments: { action: "prepare", input: { orders: [order] } },
       decisions,
     });
+    expect(await budget()).toMatchObject({ hasPendingCommit: false });
 
     const changed = await attempt(
       proposal({ products: [null] }, "SYN-201"),

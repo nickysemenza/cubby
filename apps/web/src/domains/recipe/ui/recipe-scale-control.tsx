@@ -23,16 +23,18 @@ import {
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { resolveScaleFactor, type ScaleAnchor } from "./recipe-scaling";
+import {
+  resolveScaleFactor,
+  scaleAmountList,
+  type ScaleAnchor,
+} from "./recipe-scaling";
 
-const QUICK_FACTORS = [0.5, 1, 2, 3] as const;
-
-const factorLabel = (f: number): string =>
-  f === 0.5 ? "½×" : `${Number.isInteger(f) ? f : roundTo(f, 2)}×`;
-
-const QUICK_FACTOR_OPTIONS: readonly PickerOption[] = QUICK_FACTORS.map(
-  (f) => ({ value: String(f), label: factorLabel(f) }),
-);
+const QUICK_FACTOR_OPTIONS = [
+  { value: "0.5", label: "½×" },
+  { value: "1", label: "1×" },
+  { value: "2", label: "2×" },
+  { value: "3", label: "3×" },
+] as const;
 
 type AnchorMode = ScaleAnchor["type"] | "servings";
 
@@ -49,7 +51,7 @@ const ANCHOR_OPTIONS: readonly (PickerOption & { value: AnchorMode })[] = [
  * form when the ingredient resolves to exactly one product, else the ingredient
  * hub (which lists its products).
  */
-export interface MissingWeightLink {
+interface MissingWeightLink {
   ingredientShortcode: string;
   name: string;
   /** Single-product ingredient links straight to the product instead. */
@@ -109,6 +111,8 @@ export function RecipeScaleControl({
         s.ingredients.flatMap((row) => {
           const amt = row.amounts[0];
           if (!amt || amt.value <= 0) return [];
+          const [scaled] = scaleAmountList([amt], 2);
+          if (scaled?.value === amt.value) return [];
           return [
             {
               id: row.id,
@@ -139,6 +143,8 @@ export function RecipeScaleControl({
     : ANCHOR_OPTIONS.filter((option) => option.value !== "servings");
   const selectedRow = ingredientRows.find((r) => r.id === ingredientRowId);
 
+  const hasWeight = (totals?.weight ?? 0) > 0;
+
   const applyAnchor = () => {
     const value = draft;
     if (value == null || value <= 0) return;
@@ -153,6 +159,7 @@ export function RecipeScaleControl({
         anchor = { type: "multiplier", value: value / exactServings };
         break;
       case "totalWeight":
+        if (!hasWeight) return;
         anchor = { type: "totalWeight", grams: value };
         break;
       case "ingredient":
@@ -166,7 +173,9 @@ export function RecipeScaleControl({
 
   // Highlight the matching quick chip when the current factor is one of them;
   // otherwise nothing in the chip group is selected (it's a custom factor).
-  const activeChip = QUICK_FACTORS.find((f) => f === factor);
+  const activeChip = QUICK_FACTOR_OPTIONS.find(
+    (option) => option.value === String(factor),
+  );
 
   return (
     <Row align="center" wrap gap="sm" className="max-sm:w-full">
@@ -177,10 +186,12 @@ export function RecipeScaleControl({
         mode="segmented"
         label="Scale recipe"
         options={QUICK_FACTOR_OPTIONS}
-        value={activeChip != null ? String(activeChip) : null}
+        value={activeChip?.value ?? null}
         onValueChange={(next) => {
-          const chip = QUICK_FACTORS.find((f) => String(f) === next);
-          if (chip != null) onFactorChange(chip);
+          const chip = QUICK_FACTOR_OPTIONS.find(
+            (option) => option.value === next,
+          );
+          if (chip) onFactorChange(Number(chip.value));
         }}
       />
 
@@ -278,7 +289,12 @@ export function RecipeScaleControl({
                 disabled={mode === "ingredient" && !selectedRow}
               />
             </Stack>
-            <Button type="submit" size="sm" className="max-sm:min-h-11">
+            <Button
+              type="submit"
+              size="sm"
+              className="max-sm:min-h-11"
+              disabled={mode === "totalWeight" && !hasWeight}
+            >
               Apply
             </Button>
           </Row>

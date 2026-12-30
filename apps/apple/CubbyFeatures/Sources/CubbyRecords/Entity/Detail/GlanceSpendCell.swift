@@ -240,7 +240,7 @@ private struct SpendTrendView: View {
                 PeriodSeriesChart(
                     points: shown, mark: .bar, label: title, selection: $selection,
                     reference: average.map {
-                        PeriodReference(label: "Average", value: $0, valueText: ValueFormat.currency($0))
+                        PeriodReference(label: "Average", value: $0)
                     },
                     height: 120)
                 PeriodReadout(

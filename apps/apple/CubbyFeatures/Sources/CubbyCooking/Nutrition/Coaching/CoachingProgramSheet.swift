@@ -1,4 +1,5 @@
 import CubbyAppCore
+import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
 import Foundation
@@ -24,6 +25,7 @@ package struct CoachingProgramEditorSheet: View {
     @State private var saveError: String?
     @State private var history: [CoachingProgramOut] = []
     @State private var isLoadingHistory = false
+    @State private var historyError: String?
 
     package init(
         memberId: LedgerPartyShortcode,
@@ -87,7 +89,7 @@ package struct CoachingProgramEditorSheet: View {
                 scheduleAndCutoverSection
                 notesSection
 
-                if !history.isEmpty || isLoadingHistory {
+                if !history.isEmpty || isLoadingHistory || historyError != nil {
                     historySection
                 }
             }
@@ -269,7 +271,7 @@ package struct CoachingProgramEditorSheet: View {
                     draft.coachingMode == .manual ? "Daily calorie target" : "Manual target override"
                 ) {
                     TextField(
-                        draft.coachingMode == .manual ? "Required kcal" : "Optional kcal",
+                        "Optional kcal",
                         text: $draft.manualTargetKcalText
                     )
                     .multilineTextAlignment(.trailing)
@@ -493,6 +495,11 @@ package struct CoachingProgramEditorSheet: View {
 
     private var historySection: some View {
         Section("Program history") {
+            if let historyError {
+                InlineLoadFailure(message: historyError, isRetrying: isLoadingHistory) {
+                    await loadHistory()
+                }
+            }
             if isLoadingHistory, history.isEmpty {
                 LoadingIndicator(label: "Loading program versions")
             } else {
@@ -590,17 +597,20 @@ package struct CoachingProgramEditorSheet: View {
     }
 
     private func loadHistory() async {
+        guard !isLoadingHistory else { return }
         isLoadingHistory = true
         defer { isLoadingHistory = false }
         do {
             let result = try await appModel.client.coachingProgram(
                 GetCoachingProgramInput(memberId: memberId, includeHistory: true)
             )
-            if !Task.isCancelled {
-                history = result.history
-            }
+            try Task.checkCancellation()
+            history = result.history
+            historyError = nil
+        } catch  where Task.isCancelled || error.isCancellation {
         } catch {
-            // Version history is optional context.
+            historyError = error.userMessage
+            Diagnostics.report(error, context: "nutrition.coaching.programHistory")
         }
     }
 
@@ -632,13 +642,13 @@ package struct CoachingProgramEditorSheet: View {
                 DayCalorieDistributionInput(
                     mode: .custom,
                     dayWeights: DayCalorieDistributionDayWeights(
-                        sun: draft.customWeights[.sun] ?? 1.0,
-                        mon: draft.customWeights[.mon] ?? 1.0,
-                        tue: draft.customWeights[.tue] ?? 1.0,
-                        wed: draft.customWeights[.wed] ?? 1.0,
-                        thu: draft.customWeights[.thu] ?? 1.0,
-                        fri: draft.customWeights[.fri] ?? 1.0,
-                        sat: draft.customWeights[.sat] ?? 1.0
+                        sun: draft.customWeight(for: .sun),
+                        mon: draft.customWeight(for: .mon),
+                        tue: draft.customWeight(for: .tue),
+                        wed: draft.customWeight(for: .wed),
+                        thu: draft.customWeight(for: .thu),
+                        fri: draft.customWeight(for: .fri),
+                        sat: draft.customWeight(for: .sat)
                     )
                 )
             case .unrecognized:

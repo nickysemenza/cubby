@@ -65,7 +65,7 @@ const ROLE_PATH =
 const EXEMPT = /\.(?:test|spec)\.tsx?$|\.fixtures\.tsx?$|\.live-eval\.ts$/u;
 
 const ENTRY_PATH =
-  /^apps\/web\/src\/server\/(?:http|mcp|worker|workflows|kernel\/modules\.ts$)(?:[./]|$)/u;
+  /^apps\/web\/src\/server\/(?:(?:http|mcp|worker|workflows)(?:[./]|$)|kernel\/modules(?:\.ts)?$)/u;
 
 const SERVER_CORE = /^apps\/web\/src\/server\/(?:entity-kernel|generic|mcp)\//u;
 /** Plugin registries that dispatch lazily into domains, then a shrink-only baseline of leaks. */
@@ -320,7 +320,13 @@ export const domainLayersRule = defineRule({
       ExportNamedDeclaration(node) {
         if (!node.source) return;
         if (barrel) context.report({ node, messageId: "barrel" });
-        check(node, node.source, node.exportKind === "type");
+        const typeOnly =
+          node.exportKind === "type" ||
+          (node.specifiers.length > 0 &&
+            node.specifiers.every(
+              (specifier) => specifier.exportKind === "type",
+            ));
+        check(node, node.source, typeOnly);
       },
       ExportAllDeclaration(node) {
         if (barrel) context.report({ node, messageId: "barrel" });

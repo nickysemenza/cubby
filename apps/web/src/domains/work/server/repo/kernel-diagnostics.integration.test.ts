@@ -81,10 +81,6 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
       ids: [memberA.id],
     });
 
-    const actorA: ActorContext = {
-      ...ctx.actor,
-      userId: ctx.actor.userId,
-    };
     const actorB: ActorContext = {
       ...ctx.actor,
       userId: otherUserId,
@@ -95,7 +91,7 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
 
     const [diagA, diagB, healthDay, healthQuiet, freshnessDay, freshnessQuiet] =
       await Promise.all([
-        readKernelDiagnostics(ctx.db, actorA),
+        readKernelDiagnostics(ctx.db, ctx.actor),
         readKernelDiagnostics(ctx.db, actorB),
         readKernelHealth(ctx.db, dayTime),
         readKernelHealth(ctx.db, quietTime),
@@ -133,7 +129,6 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
     const sqlFailure = diagA.failures.find(
       (f) => f.record?.id === sqlDumpRun.shortcode,
     );
-    expect(sqlFailure).toBeDefined();
     expect(sqlFailure?.failureClass).toBe("agent_transient");
     expect(sqlFailure?.error).toBe(rawSqlError);
 

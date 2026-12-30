@@ -1,4 +1,3 @@
-import { z } from "zod";
 import type {
   EdgeDefinition,
   EdgePolicyReference,
@@ -50,9 +49,7 @@ export const renderDeclaredEdges = (
     map.set(key, [...(map.get(key) ?? []), value]);
   for (const entity of entities) {
     ordinary.set(entity.key, []);
-    const life = z
-      .object({ delete: z.object({}).nullable(), merge: z.boolean() })
-      .parse(entity.descriptor.lifecycle);
+    const life = entity.lifecycle;
     groups.set(entity.key, []);
     if (life.delete !== null) deletes.set(entity.key, []);
     if (life.merge) merges.set(entity.key, []);
@@ -158,12 +155,17 @@ export const renderDeclaredEdges = (
           ["beforeLock", policy.beforeLock],
           ["expand", policy.expand],
         ] as const;
-        for (const [stage, handler] of refs)
-          if (handler)
-            hooks.set(end.entity, [
-              ...(hooks.get(end.entity) ?? []),
-              { key: end.key, handler, stage },
-            ]);
+        for (const [stage, handler] of refs) {
+          if (!handler) continue;
+          if (handler.member !== undefined && handler.argument !== undefined)
+            throw new EntityDeclarationError(
+              `${edge.key}: ${stage} handler cannot declare both a factory member and an argument.`,
+            );
+          hooks.set(end.entity, [
+            ...(hooks.get(end.entity) ?? []),
+            { key: end.key, handler, stage },
+          ]);
+        }
       }
     }
   }
@@ -211,7 +213,7 @@ export const renderDeclaredEdges = (
               values
                 .filter((e) => e.stage === stage)
                 .map((e) => [
-                  `${e.handler.module}#${e.handler.export}#${e.handler.argument ?? ""}`,
+                  `${e.handler.module}#${e.handler.export}#${e.handler.member ?? ""}#${e.handler.argument ?? ""}`,
                   e,
                 ]),
             ).values(),

@@ -26,6 +26,10 @@ function ImportMailHistory({ scope }: { scope: Scope }) {
     success: "Mail history import requested",
     error: "Couldn't import mail history",
   });
+  const changeOpen = (nextOpen: boolean) => {
+    if (!nextOpen) start.reset();
+    setOpen(nextOpen);
+  };
   const mailboxes = mail.data?.mailboxes ?? [];
   const mailboxId =
     mailboxes.find((mailbox) => mailbox.mailboxId === selectedMailbox)
@@ -33,7 +37,7 @@ function ImportMailHistory({ scope }: { scope: Scope }) {
   return (
     <Overlay
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={changeOpen}
       title="Import mail history"
       description={
         scope.vendorAccountId
@@ -41,7 +45,7 @@ function ImportMailHistory({ scope }: { scope: Scope }) {
           : "Searches this Vendor’s history in the selected mailbox. Other automatic imports on that mailbox pause until you resume them. Paid AI uses the household budget."
       }
       trigger={
-        <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+        <Button variant="outline" size="sm" onClick={() => changeOpen(true)}>
           Import mail history
         </Button>
       }

@@ -236,8 +236,7 @@ export const expenseFilters = defineEntityFilters({
         to: "productQuantityMax",
         presence: "productQuantityPresenceFilter",
       },
-      // Signed, like cost: a negative quantity is a real $0 discard, and
-      // `productQuantityMax: -1` is the "everything written off" worklist.
+      // Negative quantities represent exits, including zero-cost discards.
       range: {
         describe: {
           lower: "Inclusive lower bound on recorded product quantity",

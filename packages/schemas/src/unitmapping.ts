@@ -57,15 +57,7 @@ export const unitMappingWithMetadata = z.object({
 
 export const unitMappingOut = z.object({
   id: z.uuid(),
-  a: amount.describe('left side of the pair, e.g. { value: 8, unit: "oz" }'),
-  b: amount.describe(
-    'right side of the pair, e.g. { value: 10, unit: "dollar" }',
-  ),
-  source: z
-    .string()
-    .nullable()
-    .describe('provenance note (null if unknown), e.g. "manual"'),
-  sourceMetadata,
+  ...unitMappingWithMetadata.shape,
   createdAt: dateTime,
   updatedAt: dateTime,
 });

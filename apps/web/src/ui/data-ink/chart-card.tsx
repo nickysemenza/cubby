@@ -159,12 +159,14 @@ export function ChartRows({
   totalLabel?: string;
   polarity?: ValuePolarity;
 }) {
-  const numericValues = rows
-    .map((row) => row.value)
-    .filter((v): v is number => v !== null && Number.isFinite(v));
-  const maximum = Math.max(1, ...numericValues.map((v) => Math.abs(v)));
-  const mostPositive = Math.max(0, ...numericValues);
-  const mostNegative = Math.max(0, ...numericValues.map((v) => -v));
+  let mostPositive = 0;
+  let mostNegative = 0;
+  for (const { value } of rows) {
+    if (value === null || !Number.isFinite(value)) continue;
+    mostPositive = Math.max(mostPositive, value);
+    mostNegative = Math.max(mostNegative, -value);
+  }
+  const maximum = Math.max(1, mostPositive, mostNegative);
   const mixed = mostPositive > 0 && mostNegative > 0;
   const zero = mixed ? (mostNegative / (mostNegative + mostPositive)) * 100 : 0;
   const span = mixed ? mostNegative + mostPositive : maximum;
@@ -188,7 +190,7 @@ export function ChartRows({
             row.color ??
             (negative ? negativeChartColor(polarity) : "var(--chart-1)");
           const share = isNull ? 0 : (Math.abs(val) / span) * 100;
-          const width = `${isNull || val === 0 ? 0 : Math.max(1.5, share)}%`;
+          const width = `${share}%`;
           const formatted = row.formatValue
             ? row.formatValue(val)
             : isNull
@@ -368,11 +370,12 @@ export function ChartCard({
   const panelId = useId();
   const shownTotal =
     total === undefined
-      ? rows.reduce(
+      ? rows.reduce<number | null>(
           (sum, row) =>
-            sum +
-            (row.value !== null && Number.isFinite(row.value) ? row.value : 0),
-          0,
+            row.value !== null && Number.isFinite(row.value)
+              ? (sum ?? 0) + row.value
+              : sum,
+          null,
         )
       : total;
   const content = (

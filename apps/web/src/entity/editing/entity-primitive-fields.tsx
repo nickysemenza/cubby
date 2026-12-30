@@ -70,17 +70,8 @@ const syncEntityFieldExtensions: EntityFieldExtensions = {
   EntityMultiSelectField,
   VendorNameField,
   StructuredFieldRenderer: SyncStructuredFieldRenderer,
-  AutoSuggestSlot: ({ form, name, field, disabled }) => (
-    <AutoSuggestSlot
-      form={form}
-      name={name}
-      field={field}
-      disabled={disabled}
-    />
-  ),
-  FormFieldResolution: ({ entity, form, field }) => (
-    <FormFieldResolution entity={entity} form={form} field={field} />
-  ),
+  AutoSuggestSlot,
+  FormFieldResolution,
   DateRangeField,
   FieldProvenance,
   suspendSpecializedInParent: false,

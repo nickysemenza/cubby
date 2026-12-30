@@ -101,9 +101,9 @@ describe("removeCachedListItems", () => {
         {
           items: [row("a")],
           count: 4,
-          meta: { totalCount: 4, cursor: "next" },
+          meta: { totalCount: 3, cursor: "next" },
         },
-        { data: [], count: 4, meta: { totalCount: 4 } },
+        { data: [], count: 4, meta: { totalCount: 3 } },
       ],
       pageParams: [0, 1],
     });

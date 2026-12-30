@@ -88,8 +88,11 @@ struct CompanionCommand: AsyncParsableCommand {
         do {
             lock = try CompanionOwnerLock.acquire(guarding: outboxURL)
         } catch let failure as CompanionOwnerLock.Failure {
-            throw CLIError.message(
-                "Another `cubby companion` already serves \(context.host) (\(failure)); stop it first.")
+            if case .held = failure {
+                throw CLIError.message(
+                    "Another `cubby companion` already serves \(context.host) (\(failure)); stop it first.")
+            }
+            throw CLIError.message(failure.description)
         }
         defer { lock.release() }
         let outbox = CompanionResultOutbox<ImageProcessingResult>(fileURL: outboxURL)

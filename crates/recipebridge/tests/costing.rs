@@ -187,6 +187,8 @@ fn calculates_totals_with_all_data_available() {
     assert_eq!(r.total_ingredients, 2);
     assert_close(r.price, 10.99, 0.005, "price"); // 5.99 + 5.00
     assert_close(r.weight, 853.592, 0.05, "weight"); // 1 lb = 453.592 g, + 400
+    assert_close(nutrient(&r, "208"), 1427.18, 0.05, "kcal");
+    assert_close(nutrient(&r, "203"), 118.718, 0.05, "protein");
     assert!(r.missing_by_type.price.is_empty());
     assert!(r.missing_by_type.weight.is_empty());
     assert!(r.missing_by_type.nutrients.is_empty());
@@ -1379,7 +1381,9 @@ fn baker_percentages_null_without_flour() {
         vec![water],
         vec![],
     );
-    assert!(r.baker_percentages.iter().all(|b| b.pct.is_none()));
+    assert_eq!(r.baker_percentages.len(), 1);
+    assert_eq!(r.baker_percentages[0].row_id, "water");
+    assert_eq!(r.baker_percentages[0].pct, None);
 }
 
 // ─── Diagnostics (the zod rowDiagnostic contract) ───────────────────────────

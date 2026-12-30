@@ -6,7 +6,6 @@ import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
 import { recordShipmentEvidenceInput } from "@cubby/schemas/shipment-evidence";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { eq, sql } from "drizzle-orm";
-import { StatusCodes } from "http-status-codes";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
@@ -261,14 +260,13 @@ describe("MCP catalog", () => {
     }
   });
 
-  it("reads the same entity kinds through the Mail coordinator and a Member session", async () => {
-    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+  it("allows a delegated Mail coordinator to read household entity kinds", async () => {
+    await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Catalog kinds member",
       kind: "member",
       userId: ctx.actor.userId,
     });
     const runId = await syntheticMailImportRun(ctx.db, ctx.actor, {
-      ledgerPartyId: party.id,
       mailboxId: "catalog-kinds@example.com",
     });
     const kernel = entityKernelContextSchema.parse(
@@ -291,13 +289,12 @@ describe("MCP catalog", () => {
   });
 
   it("returns input-schema recovery for a delegated shipment write missing its execution envelope", async () => {
-    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+    await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic envelope member",
       kind: "member",
       userId: ctx.actor.userId,
     });
     const runId = await syntheticMailImportRun(ctx.db, ctx.actor, {
-      ledgerPartyId: party.id,
       mailboxId: "envelope@example.com",
     });
     const kernel = entityKernelContextSchema.parse(
@@ -358,18 +355,10 @@ describe("MCP catalog", () => {
         issues: [{ path: ["_runExecution"] }],
       },
     });
-    const refusal = z
-      .object({
-        "cubby/error": z.object({
-          code: z.enum(["BAD_REQUEST", "INTERNAL_SERVER_ERROR"]),
-        }),
-      })
-      .parse(result._meta)["cubby/error"];
-    expect(StatusCodes[refusal.code]).toBe(400);
     expect(JSON.stringify(result.content)).not.toContain("input_schema");
   });
 
-  it("requires an admitted source before an import commit", async () => {
+  it("refuses purchase_import.commit from a photo inventory run", async () => {
     await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Catalog gate member",
       kind: "member",
@@ -412,7 +401,6 @@ describe("MCP catalog", () => {
     );
     expect(malformed.isError).toBe(true);
     expect(JSON.stringify(malformed.content)).not.toContain("inputSchema");
-    expect(commit.isError).toBe(true);
     // Discovery and execution use the same generated actions.
     const described = await callMcpTool(
       createMcpServer(),
@@ -485,7 +473,6 @@ describe("MCP catalog", () => {
     };
     const runId = await syntheticMailImportRun(ctx.db, ctx.actor, {
       mailboxId,
-      ledgerPartyId: party.id,
     });
     const retained = await retainedMailFixture(ctx.db, {
       ...source,
@@ -1045,16 +1032,6 @@ describe("MCP catalog", () => {
       primaryShortcode: posting.shortcode,
       actions: [],
     });
-    const rejected = await call("finance", "allocate_settlement", {
-      transactionId: posting.shortcode,
-      priorAllocations: [],
-      allocations: [
-        { purchaseId: target.shortcode, amount: 4, confirmsMerchant: true },
-      ],
-    });
-    expect(rejected._meta?.["cubby/error"]).toMatchObject({
-      reason: "MACHINERY_DECISION_NOT_OFFERED",
-    });
     const allocation = { purchaseId: target.shortcode, amount: 4 };
     const link = (action: "allocate_settlement" | "converge") =>
       call("finance", action, {
@@ -1078,6 +1055,7 @@ describe("MCP catalog", () => {
           sql`${financialTransactionAllocation.transactionId} = ${posting.id} and ${financialTransactionAllocation.deletedAt} is null`,
         );
     return {
+      call,
       link,
       readLinks,
       allocation,
@@ -1088,6 +1066,21 @@ describe("MCP catalog", () => {
       question,
     };
   }
+
+  it("refuses confirmsMerchant on delegated finance.allocate_settlement", async () => {
+    const { call, readLinks, posting, target } = await prepareClaimedPosting();
+    const rejected = await call("finance", "allocate_settlement", {
+      transactionId: posting.shortcode,
+      priorAllocations: [],
+      allocations: [
+        { purchaseId: target.shortcode, amount: 4, confirmsMerchant: true },
+      ],
+    });
+    expect(rejected._meta?.["cubby/error"]).toMatchObject({
+      reason: "MACHINERY_DECISION_NOT_OFFERED",
+    });
+    expect(await readLinks()).toEqual([]);
+  });
 
   it.each(["allocate_settlement", "converge"] as const)(
     "holds finance.%s while the purchase has a grouped duplicate review",

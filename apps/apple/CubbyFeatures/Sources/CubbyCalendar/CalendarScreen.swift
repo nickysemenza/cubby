@@ -193,6 +193,17 @@ private struct CalendarContent: View {
         #endif
         .sheet(isPresented: sheetPresented) { sheet }
         .task(id: model.windowKey) { await model.load() }
+        .onChange(of: model.range.active) {
+            let active = model.range.active
+            switch detail {
+            case .day(let day) where !active.contains(day) && model.selectedDay != day:
+                closeDetail()
+            case .range(let days) where !active.contains(days.start) || !active.contains(days.end - 1):
+                closeDetail()
+            default:
+                break
+            }
+        }
         .refreshesCalendarDay(model)
         .task { await model.refreshStaleGoogleCalendars() }
         .onChange(of: appModel.entityMutationRevision) { _, _ in

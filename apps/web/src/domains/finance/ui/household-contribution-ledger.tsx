@@ -1,7 +1,4 @@
-import {
-  type HouseholdContributionLedgerOut,
-  type HouseholdContributionTerm,
-} from "@cubby/schemas/household-contribution";
+import type { HouseholdContributionLedgerOut } from "@cubby/schemas/household-contribution";
 import type { LedgerPartyKind } from "@cubby/schemas/ledger-party";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
@@ -18,6 +15,7 @@ import {
   groupContributionGaps,
 } from "~/domains/finance/ui/contribution-gap-summary";
 import {
+  type ContributionTermEvidenceRenderProps,
   ContributionTermEvidenceTable,
   PartyEquationBreakdown,
 } from "~/domains/finance/ui/household-contribution-evidence";
@@ -55,15 +53,12 @@ import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { formatSignedPosition } from "./household-contribution-format";
+
 type PartyRow = HouseholdContributionLedgerOut["parties"][number];
 
-function PartyIdentityIcon({
-  kind,
-  className = "size-3.5 shrink-0 text-muted-foreground",
-}: {
-  kind: LedgerPartyKind;
-  className?: string;
-}) {
+function PartyIdentityIcon({ kind }: { kind: LedgerPartyKind }) {
+  const className = "size-3.5 shrink-0 text-muted-foreground";
   if (kind === "member") {
     return <PersonIcon className={className} aria-hidden="true" />;
   }
@@ -92,17 +87,8 @@ const FRAME = "mx-auto w-full max-w-6xl px-4 py-4 md:px-6";
 
 const AMOUNT_CELL = "text-right font-mono text-xs tabular-nums";
 
-/** Signed exact currency for party positions (+$X.XX, −$X.XX, $0.00). */
-export function formatSignedPosition(value: number): string {
-  const cents = Math.round(value * 100);
-  if (cents === 0) return formatCurrency(0, 2, { fixedCents: true });
-  const abs = formatCurrency(Math.abs(cents) / 100, 2, { fixedCents: true });
-  return cents > 0 ? `+${abs}` : `−${abs}`;
-}
-
-/** A ledger column figure: blank when unknown, quiet at zero so movement stands out. */
-function ledgerAmount(value: number | undefined) {
-  if (value === undefined) return null;
+/** A ledger column figure that keeps zero quiet so movement stands out. */
+function ledgerAmount(value: number) {
   const text = formatCurrency(value, 2, { fixedCents: true });
   return Math.round(value * 100) === 0 ? (
     <span className="text-muted-foreground">{text}</span>
@@ -189,6 +175,11 @@ function partitionPartiesByRole(parties: readonly PartyRow[]) {
   return { members, households };
 }
 
+// Member roles are sorted by descending position by partitionPartiesByRole.
+function allMembersPositive(members: readonly PartyRow[]) {
+  return Math.round((members.at(-1)?.position ?? 0) * 100) > 0;
+}
+
 /**
  * Synthesizes the one-line takeaway for the Contributions report header.
  * Separates Members from the Shared household pool so Household consumption
@@ -201,19 +192,12 @@ export function buildContributionTakeaway(
   const allZero = data.parties.every(
     (row) => Math.round(row.position * 100) === 0,
   );
-  if (data.parties.length === 0 || allZero) {
+  if (allZero) {
     return `${formatCurrency(data.checks.expenseTotal)} tracked across ${countLabel(data.parties.length, "party")} — all positions are settled at $0`;
   }
 
-  const positiveMembers = members.filter(
-    (row) => Math.round(row.position * 100) > 0,
-  );
-  const negativeMembers = members.filter(
-    (row) => Math.round(row.position * 100) < 0,
-  );
-
   // Two or more members jointly funding the shared household pot: lead with the real split.
-  if (members.length >= 2 && positiveMembers.length === members.length) {
+  if (members.length >= 2 && allMembersPositive(members)) {
     const totalShared = members.reduce((sum, row) => sum + row.position, 0);
     const shareParts = members.map(
       (row) =>
@@ -231,23 +215,21 @@ export function buildContributionTakeaway(
   }
 
   // Fallback for member-only ledgers with mixed signs (e.g. one ahead, one behind).
-  if (positiveMembers.length > 0 || negativeMembers.length > 0) {
-    const highest = members[0];
-    const lowest = members.at(-1);
-    const parts: string[] = [];
-    if (highest && Math.round(highest.position * 100) > 0) {
-      parts.push(
-        `${highest.party.name} is ${formatSignedPosition(highest.position)} ahead`,
-      );
-    }
-    if (lowest && Math.round(lowest.position * 100) < 0) {
-      parts.push(
-        `${lowest.party.name} is ${formatSignedPosition(lowest.position)} behind`,
-      );
-    }
-    if (parts.length > 0) {
-      return `${formatCurrency(data.checks.expenseTotal)} tracked — ${parts.join(", ")}`;
-    }
+  const highest = members[0];
+  const lowest = members.at(-1);
+  const parts: string[] = [];
+  if (highest && Math.round(highest.position * 100) > 0) {
+    parts.push(
+      `${highest.party.name} is ${formatSignedPosition(highest.position)} ahead`,
+    );
+  }
+  if (lowest && Math.round(lowest.position * 100) < 0) {
+    parts.push(
+      `${lowest.party.name} is ${formatSignedPosition(lowest.position)} behind`,
+    );
+  }
+  if (parts.length > 0) {
+    return `${formatCurrency(data.checks.expenseTotal)} tracked — ${parts.join(", ")}`;
   }
 
   return `${formatCurrency(data.checks.expenseTotal)} tracked across ${countLabel(data.parties.length, "party")}`;
@@ -272,13 +254,6 @@ function SharedPotSplitHero({
   onSelectParty: (partyId: string) => void;
 }) {
   const memberSharedTotal = members.reduce((sum, row) => sum + row.position, 0);
-  const allMembersPositive =
-    members.length > 0 &&
-    members.every((row) => Math.round(row.position * 100) > 0);
-  const positiveMemberSum = members.reduce(
-    (sum, row) => sum + Math.max(0, row.position),
-    0,
-  );
 
   const sharedConsumed = households.reduce((sum, row) => sum + row.consumed, 0);
   const sharedNetContribution = households.reduce(
@@ -309,20 +284,20 @@ function SharedPotSplitHero({
             {formatCurrency(memberSharedTotal, 2, { fixedCents: true })}
           </p>
 
-          {allMembersPositive && positiveMemberSum > 0 ? (
+          {allMembersPositive(members) ? (
             <div className="mt-3 space-y-1.5">
               <div className="relative">
                 <figure
                   aria-label={members
                     .map(
                       (row) =>
-                        `${row.party.name} ${formatPercent(row.position / positiveMemberSum, { maximumFractionDigits: 1 })}`,
+                        `${row.party.name} ${formatPercent(row.position / memberSharedTotal, { maximumFractionDigits: 1 })}`,
                     )
                     .join(", ")}
                   className="m-0 flex h-3.5 w-full gap-0.5 overflow-hidden rounded-control bg-well"
                 >
                   {members.map((row, idx) => {
-                    const share = row.position / positiveMemberSum;
+                    const share = row.position / memberSharedTotal;
                     return (
                       <div
                         key={row.party.id}
@@ -347,7 +322,7 @@ function SharedPotSplitHero({
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 {members.map((row, idx) => {
-                  const share = row.position / positiveMemberSum;
+                  const share = row.position / memberSharedTotal;
                   return (
                     <span
                       key={row.party.id}
@@ -557,14 +532,7 @@ function ContributionTermEvidencePanel({
   asOf,
   expectedAmountCents,
   onClose,
-}: {
-  partyId: string;
-  term: HouseholdContributionTerm;
-  since: string | null;
-  asOf: string;
-  expectedAmountCents: number;
-  onClose: () => void;
-}) {
+}: ContributionTermEvidenceRenderProps) {
   const input = {
     partyId,
     term,
@@ -751,8 +719,6 @@ function HouseholdContributionLedgerReport({
       : []),
   ];
 
-  const showChecksExpanded = !allChecksPass || checksOpen;
-
   return (
     <Stack gap="lg">
       <div className="space-y-1.5 border-b border-border pb-3">
@@ -763,7 +729,7 @@ function HouseholdContributionLedgerReport({
           <Row align="center" gap="xs" className="flex-wrap">
             <button
               type="button"
-              aria-expanded={showChecksExpanded}
+              aria-expanded={checksOpen}
               onClick={() => setChecksOpen((prev) => !prev)}
               className={cn(
                 "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
@@ -779,7 +745,7 @@ function HouseholdContributionLedgerReport({
               <ChevronDownIcon
                 className={cn(
                   "size-3 transition-transform",
-                  showChecksExpanded && "rotate-180",
+                  checksOpen && "rotate-180",
                 )}
                 aria-hidden="true"
               />
@@ -800,7 +766,7 @@ function HouseholdContributionLedgerReport({
             {formatCurrency(data.checks.expenseTotal)}
           </span>{" "}
           tracked {dateRangeLabel.toLowerCase()}
-          {distanceFromEven !== null && Math.round(distanceFromEven * 100) > 0
+          {distanceFromEven !== null
             ? ` · ${formatCurrency(distanceFromEven)} from an even 50/50 split`
             : ""}
         </p>
@@ -846,7 +812,7 @@ function HouseholdContributionLedgerReport({
           </dl>
         </Disclosure>
 
-        {showChecksExpanded ? (
+        {checksOpen ? (
           <div className="pt-2">
             <AccountingChecks checks={checks} />
           </div>
@@ -1068,49 +1034,33 @@ function HouseholdContributionLedgerReport({
 
 /** The household-wide report, streamed beneath its date-range controls. */
 export function HouseholdContributionLedger({
-  since: controlledSince,
-  asOf: controlledAsOf,
+  since,
+  asOf,
   onRangeChange,
 }: {
-  since?: string | null;
-  asOf?: string | null;
-  onRangeChange?: (next: {
+  since: string | null;
+  asOf: string | null;
+  onRangeChange: (next: {
     since?: string | null;
     asOf?: string | null;
   }) => void;
-} = {}) {
+}) {
   const sinceId = useId();
   const asOfId = useId();
-  const [localSince, setLocalSince] = useState<string | null>(null);
-  const [localAsOf, setLocalAsOf] = useState<string | null>(null);
-  const since = onRangeChange ? (controlledSince ?? null) : localSince;
-  const asOf = onRangeChange ? (controlledAsOf ?? null) : localAsOf;
-
-  const updateRange = (next: {
-    since?: string | null;
-    asOf?: string | null;
-  }) => {
-    if (onRangeChange) {
-      onRangeChange(next);
-      return;
-    }
-    if (next.since !== undefined) setLocalSince(next.since);
-    if (next.asOf !== undefined) setLocalAsOf(next.asOf);
-  };
 
   const handleSinceChange = (nextSince: string | null) => {
     if (nextSince && asOf && nextSince > asOf) {
-      updateRange({ since: nextSince, asOf: nextSince });
+      onRangeChange({ since: nextSince, asOf: nextSince });
     } else {
-      updateRange({ since: nextSince });
+      onRangeChange({ since: nextSince });
     }
   };
 
   const handleAsOfChange = (nextAsOf: string | null) => {
     if (nextAsOf && since && nextAsOf < since) {
-      updateRange({ since: nextAsOf, asOf: nextAsOf });
+      onRangeChange({ since: nextAsOf, asOf: nextAsOf });
     } else {
-      updateRange({ asOf: nextAsOf });
+      onRangeChange({ asOf: nextAsOf });
     }
   };
 
@@ -1146,7 +1096,7 @@ export function HouseholdContributionLedger({
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => updateRange({ since: null })}
+          onClick={() => onRangeChange({ since: null })}
           disabled={since === null}
         >
           All time
@@ -1155,7 +1105,7 @@ export function HouseholdContributionLedger({
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => updateRange({ asOf: null })}
+          onClick={() => onRangeChange({ asOf: null })}
           disabled={asOf === null}
         >
           <TransferIcon className="size-3" />

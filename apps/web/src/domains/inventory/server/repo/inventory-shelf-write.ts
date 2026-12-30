@@ -85,14 +85,7 @@ export async function editInventoryShelf(
       [id],
     );
     const entry = siblings.find((row) => row.id === id);
-    if (
-      !variant ||
-      variant.deletedAt ||
-      !entry ||
-      entry.deletedAt ||
-      entry.amountValue <= 0
-    )
-      throw inventoryShelfStale();
+    if (!variant || !entry) throw inventoryShelfStale();
     const { isApparel } = await assertInventoryShelfStock(tx, id, variant.id);
     const { change } = input;
 

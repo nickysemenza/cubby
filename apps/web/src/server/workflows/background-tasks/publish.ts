@@ -49,9 +49,9 @@ export async function publishBackgroundTasks(
         );
         await publishPreparedSearchDocuments(tx, prepared);
       }
-      await scheduleEmbeddingSync(tx, { memberRequested: true });
+      await scheduleEmbeddingSync(tx);
       if (embeddingTasks.some((task) => task.entityKind === "image")) {
-        await schedulePhotoEmbeddingSync(tx, { memberRequested: true });
+        await schedulePhotoEmbeddingSync(tx);
       }
     }
     for (const task of parsed) {

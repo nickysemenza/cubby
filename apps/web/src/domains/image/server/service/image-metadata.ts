@@ -26,7 +26,7 @@ export interface ImageEmbeddedMetadata {
  * caps the inspected prefix to 4 MiB, and returns `null` rather than throwing
  * on unrecognized, missing, or malformed metadata.
  */
-const MAX_METADATA_PREFIX_BYTES = 4 * 1024 * 1024;
+export const MAX_METADATA_PREFIX_BYTES = 4 * 1024 * 1024;
 
 export function extractImageMetadata(
   bytes: Uint8Array,

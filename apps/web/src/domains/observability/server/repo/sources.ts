@@ -436,16 +436,20 @@ export async function readSourcesOverview(
   db: Database,
   ports: SourcesOverviewPorts,
 ): Promise<NonNullable<SourcesOverview["data"]>> {
-  const { shopGate: gate, readProviderGates } = ports;
+  const [providerGates, reports] = await Promise.all([
+    ports.readProviderGates?.() ?? Promise.resolve([]),
+    readSourceReports(db, ports),
+  ]);
+  return { ...reports, providerGates };
+}
+
+async function readSourceReports(db: Database, ports: SourcesOverviewPorts) {
   // Run Neon queries sequentially so MCP's 1-connection bounded-stale pool
-  // never queues parallel scans into acquire timeouts; overlap DO gate RPCs.
-  const providerGatesPromise = readProviderGates
-    ? readProviderGates()
-    : Promise.resolve([]);
+  // never queues parallel scans into acquire timeouts.
   const email = await readEmailFunnels(db);
   const mailImportQueue = await readMailImportQueueStats(db);
   const coverageCalendar = await readCoverageCalendar(db);
-  const shop = await shopTimeline(db, gate);
+  const shop = await shopTimeline(db, ports.shopGate);
   const parcel = await parcelTimeline(db, ports.parcelAccount);
   const googleCalendar = await googleCalendarTimeline(db);
   const messageIntakeTimeline = await readMessageIntakeTimeline(db);
@@ -465,7 +469,6 @@ export async function readSourcesOverview(
     googleCalendarConnected: googleCalendar.connectedAccounts > 0,
     googleCalendarLastSuccessAt: googleCalendar.lastSuccessAt,
   });
-  const providerGates = await providerGatesPromise;
   return {
     sources,
     ...email,
@@ -476,7 +479,6 @@ export async function readSourcesOverview(
     googleCalendarTimeline: googleCalendar,
     messageIntakeTimeline,
     ...history,
-    providerGates,
     purchaseConvergence,
     orderRecoveryInbox,
     bankBalanceSheet,

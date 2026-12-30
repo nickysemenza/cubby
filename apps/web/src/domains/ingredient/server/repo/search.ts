@@ -78,7 +78,7 @@ import { nameOrAliasSql } from "~/server/lib/name-alias-match";
 import { buildIngredientWhere } from "./internal-types";
 import { loadIngredientRecipeUsages } from "./recipe-usages";
 
-/** Load costing ingredients through the declared read without recipe bodies. */
+/** Read public ingredient rows with lean products and without recipe bodies. */
 export const getIngredientsByIDsLean = async (
   db: Database,
   ids: IngredientId[],
@@ -99,7 +99,7 @@ export const findIngredientIdByName = async (
   const [row] = await getDb(db)
     .select({ id: ingredient.id })
     .from(ingredient)
-    .where(buildIngredientWhere(true, name))
+    .where(buildIngredientWhere(name))
     .limit(1);
   return row?.id ?? null;
 };
@@ -122,18 +122,16 @@ export const getIngredientMatches = async (
   names: string[],
 ): Promise<Record<string, IngredientNameMatch | null>> => {
   const map: Record<string, IngredientNameMatch | null> = {};
-  for (const n of names) map[n] = null;
   if (names.length === 0) return map;
 
   const rows = await getDb(db)
     .select({
-      id: ingredient.id,
       shortcode: ingredient.shortcode,
       name: ingredient.name,
       aliases: ingredient.aliases,
     })
     .from(ingredient)
-    .where(buildIngredientWhere(true, names[0]!, names.slice(1)));
+    .where(buildIngredientWhere(names[0]!, names.slice(1)));
 
   // Index each row by its lowercased name + aliases, then assign every requested
   // name that matches. Aliases are returned so callers (e.g. instruction
@@ -161,6 +159,12 @@ export interface ExactIngredientMatch {
   name: string;
   aliases: string[];
 }
+
+const liveProductCountSql = sql<number>`(
+  SELECT count(*) FROM "Product" p
+  WHERE p."ingredientId" = "Ingredient"."id" AND ${sql.raw(liveAliasSqlText("p"))}
+)`;
+const productCountSql = sql<number>`${liveProductCountSql}::int`;
 
 export interface IngredientMergeCandidate {
   id: IngredientId;
@@ -244,10 +248,6 @@ export const findLexicalIngredientCandidatesBatch = async (
   ];
   const byQuery = new Map<string, IngredientMergeCandidate[]>();
   if (uniqueQueries.length === 0) return byQuery;
-
-  const productCountSql = sql.raw(
-    `(SELECT count(*) FROM "Product" p WHERE p."ingredientId" = "Ingredient"."id" AND ${liveAliasSqlText("p")})::int`,
-  );
 
   for (
     let offset = 0;
@@ -336,7 +336,6 @@ export const loadIngredientMergeCandidatesByIds = async (
   const uniqueIds = [...new Set(ids)];
   if (uniqueIds.length === 0) return new Map();
 
-  const productCountSql = sql<number>`(SELECT count(*) FROM "Product" p WHERE p."ingredientId" = "Ingredient"."id" AND ${sql.raw(liveAliasSqlText("p"))})::int`;
   const rows = await unwrapDb(db)
     .select({
       id: ingredient.id,
@@ -436,8 +435,6 @@ const loadIngredientProducts = async <S extends z.ZodObject>(
   ids: readonly string[],
   schema: S,
 ) => {
-  // The kernel registry imports every repository. Costing needs only Product;
-  // retain lazy loading here to avoid the Ingredient/Product initialization cycle.
   const links = await unwrapDb(db)
     .select({
       shortcode: product.shortcode,
@@ -480,8 +477,6 @@ const loadIngredientProducts = async <S extends z.ZodObject>(
   );
 };
 
-/** Each ingredient's live recipe-line usages, by ingredient id. */
-/** The recipe a recipe-as-ingredient row stands for, while it is live. */
 /**
  * The Ingredient read, stated once: list pages, selected projections and the
  * single-record read all select through it.
@@ -499,10 +494,7 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
     product: ingredientSnapshotOrLiveSql(
       sql`"Ingredient"."id"`,
       sql`irs."liveProductCount"`,
-      sql.raw(
-        `(SELECT count(*) FROM "Product" p ` +
-          `WHERE p."ingredientId" = "Ingredient"."id" AND ${liveAliasSqlText("p")})`,
-      ),
+      liveProductCountSql,
     ),
     hasProduct: ingredientSnapshotOrLiveSql(
       sql`"Ingredient"."id"`,
@@ -681,14 +673,15 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
               )
                 ? "ml"
                 : "g";
+            const naKinds = rawIngredientOutput.shape.naKinds.parse(
+              exclusions.get(row.id) ?? [],
+            );
             const per100 = calculateFoodAmount(
               { value: 100, unit },
               {
                 kind: "ingredient",
                 ingredient: {
-                  naKinds: rawIngredientOutput.shape.naKinds.parse(
-                    exclusions.get(row.id) ?? [],
-                  ),
+                  naKinds,
                   product: products,
                 },
               },
@@ -710,9 +703,7 @@ export const ingredientScaffold = listScaffold("ingredient", ingredient, {
                 unit,
                 per100,
                 serving: ingredientServingComparison({
-                  naKinds: rawIngredientOutput.shape.naKinds.parse(
-                    exclusions.get(row.id) ?? [],
-                  ),
+                  naKinds,
                   product: products,
                 }),
                 products: products.map((p) => ({

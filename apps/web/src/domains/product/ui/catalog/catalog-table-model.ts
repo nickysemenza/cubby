@@ -27,7 +27,6 @@ export interface CatalogTablesProps {
   readonly onOpen?: (row: CatalogRowOut) => void;
   readonly selectedRowId?: string | null;
   readonly headingAs?: "h2" | "h3" | "h4";
-  readonly photoSizeStorageKey?: string;
   readonly className?: string;
   /** Set flat on a page section's own surface instead of in panels. */
   readonly flat?: boolean;
@@ -250,18 +249,13 @@ function compareCatalogRows(
   if (left.empty) return 1;
   if (right.empty) return -1;
 
-  let base: number;
+  let base = 0;
   if (left.numeric !== null && right.numeric !== null) {
     base = left.numeric - right.numeric;
   } else if (left.numeric !== null) {
     base = -1;
   } else if (right.numeric !== null) {
     base = 1;
-  } else {
-    base = left.text.localeCompare(right.text, undefined, {
-      sensitivity: "base",
-      numeric: true,
-    });
   }
   if (base === 0) {
     base = left.text.localeCompare(right.text, undefined, {
@@ -291,10 +285,7 @@ export function filterAndSortCatalogTable(
   const filtered = table.rows.filter((row) => rowMatchesFilters(row, filters));
 
   if (sort) {
-    const sorted =
-      filtered.length <= 1
-        ? filtered
-        : [...filtered].sort((a, b) => compareCatalogRows(a, b, sort));
+    const sorted = filtered.sort((a, b) => compareCatalogRows(a, b, sort));
     return {
       totalRowCount: table.rows.length,
       matchingRowCount: sorted.length,
@@ -442,12 +433,7 @@ interface ProductCatalogSearchState {
   readonly clearOtherFiltersPatch: ListSearch;
 }
 
-const CATEGORY_SENTINELS = new Set<string>([
-  FILTER_ANY,
-  FILTER_NONE,
-  FILTER_EXACT,
-  FILTER_SUBTREE,
-]);
+const CATEGORY_SENTINELS = new Set<string>([FILTER_ANY, FILTER_NONE]);
 
 /**
  * Inspect Products list URL search params for the Catalog view:
@@ -493,11 +479,10 @@ export function analyzeProductCatalogSearch(
   const hasNonCategoryFilter = decoded.some(
     (filter) => filter.id !== "categoryId",
   );
+  const unsupportedCategories =
+    validCategories.length > 1 || excluded.length > 0 || hasCategorySentinel;
   const hasOtherFilters =
-    hasSearchQuery ||
-    hasNonCategoryFilter ||
-    excluded.length > 0 ||
-    hasCategorySentinel;
+    hasSearchQuery || hasNonCategoryFilter || unsupportedCategories;
 
   const clearOtherFiltersPatch: Record<string, string | undefined> = {
     searchQuery: undefined,
@@ -506,7 +491,7 @@ export function analyzeProductCatalogSearch(
     if (key === "category") {
       if (singleCategoryId !== null) {
         clearOtherFiltersPatch[key] = singleCategoryId;
-      } else if (hasCategorySentinel) {
+      } else if (unsupportedCategories) {
         clearOtherFiltersPatch[key] = undefined;
       }
       continue;

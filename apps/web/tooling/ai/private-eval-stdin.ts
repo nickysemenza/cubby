@@ -8,17 +8,18 @@ export function privateEvalStdin(options: {
   inputVariable: "MAIL_PROMPT_INPUT_URL" | "MAIL_REPLAY_INPUT_URL";
 }) {
   let buffer = "";
-  let started = false;
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (chunk: string) => {
     buffer += chunk;
+  });
+  process.stdin.once("end", () => {
     try {
-      JSON.parse(buffer);
+      if (!Array.isArray(JSON.parse(buffer))) throw new Error("Expected array");
     } catch {
+      console.error("Expected a complete JSON array on stdin");
+      process.exitCode = 1;
       return;
     }
-    started = true;
-    process.stdin.pause();
     const route = `/${randomUUID()}`;
     const server = createServer((request, response) => {
       if (request.method !== "GET" || request.url !== route) {
@@ -41,20 +42,12 @@ export function privateEvalStdin(options: {
       });
       child.stdout?.pipe(process.stdout);
       child.stderr?.pipe(process.stderr);
-      const close = (code: number) => {
+      child.once("error", (error) => console.error(error));
+      child.once("close", (code) => {
         buffer = "";
-        process.stdin.destroy();
         server.close();
-        process.exitCode = code;
-      };
-      child.on("error", () => close(1));
-      child.on("exit", (code) => close(code ?? 1));
+        process.exitCode = code ?? 1;
+      });
     });
-  });
-  process.stdin.on("end", () => {
-    if (!started) {
-      console.error("Expected a complete JSON array on stdin");
-      process.exitCode = 1;
-    }
   });
 }

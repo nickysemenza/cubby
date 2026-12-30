@@ -5,6 +5,7 @@ import {
   PLOT_METRICS,
   PLOT_PRESETS,
   plotCatalogOutputSchema,
+  plotEventsInputSchema,
   plotMetricCapabilitiesSchema,
   plotMetricIdSchema,
   plotQueryInputSchema,
@@ -90,7 +91,6 @@ describe("plot schema & compiled entity analytics measures", () => {
       expect(SHIPMENT_TIMING_METRIC_BY_ID.get(timing.id)).toBe(timing);
       expect(plotMetricIdSchema.safeParse(timing.id).success).toBe(true);
       const desc = PLOT_METRIC_BY_ID.get(timing.id);
-      expect(desc).toBeDefined();
       expect(desc).toMatchObject({
         id: timing.id,
         source: "shipment",
@@ -121,22 +121,18 @@ describe("plot schema & compiled entity analytics measures", () => {
   });
 
   it("validates every preset series against its metric descriptor capabilities", () => {
-    const groupedRequests = PLOT_PRESETS.flatMap((preset) =>
-      preset.series.flatMap((req) =>
-        req.groupBy ? [{ preset, req, groupBy: req.groupBy }] : [],
-      ),
-    );
+    const unsupportedGroupBys: string[] = [];
     for (const preset of PLOT_PRESETS) {
       for (const req of preset.series) {
         const desc = PLOT_METRIC_BY_ID.get(req.metric);
-        expect(desc, `missing descriptor for ${req.metric}`).toBeDefined();
+        expect(desc).toBeDefined();
         expect(desc!.supportedGranularities).toContain(preset.granularity);
+        if (req.groupBy && !desc!.supportedGroupBys.includes(req.groupBy)) {
+          unsupportedGroupBys.push(`${preset.id}:${req.metric}:${req.groupBy}`);
+        }
       }
     }
-    for (const { req, groupBy } of groupedRequests) {
-      const desc = PLOT_METRIC_BY_ID.get(req.metric);
-      expect(desc!.supportedGroupBys).toContain(groupBy);
-    }
+    expect(unsupportedGroupBys).toEqual([]);
   });
 
   it("marks non-additive percentile/average/cumulative metrics as additive=false", () => {
@@ -204,13 +200,7 @@ it("binds formulas only to declared measures and keeps output IDs distinct", () 
 describe("plot metric catalog capabilities (§5.1)", () => {
   it("populates valid grain, timeBasis, eligibility, drill, and freshness on every catalog metric", () => {
     for (const metric of PLOT_METRICS) {
-      const parsed = plotMetricCapabilitiesSchema.safeParse({
-        grain: metric.grain,
-        timeBasis: metric.timeBasis,
-        eligibility: metric.eligibility,
-        drill: metric.drill,
-        freshness: metric.freshness,
-      });
+      const parsed = plotMetricCapabilitiesSchema.safeParse(metric);
       expect(parsed.success, `invalid capabilities for ${metric.id}`).toBe(
         true,
       );
@@ -310,5 +300,77 @@ describe("plot metric catalog capabilities (§5.1)", () => {
       healthAuthorized: false,
     });
     expect(parsed.success).toBe(true);
+  });
+});
+
+describe("report date inputs", () => {
+  it("validates and measures plot ranges across early years", () => {
+    expect(
+      plotEventsInputSchema.safeParse({
+        dateFrom: "0099-12-31",
+        dateTo: "0100-01-01",
+      }).success,
+    ).toBe(true);
+    expect(() =>
+      plotEventsInputSchema.parse({
+        dateFrom: "0099-01-01",
+        dateTo: "0120-01-01",
+      }),
+    ).toThrow("Date range cannot exceed");
+  });
+
+  it("rejects impossible days and accepts leap days in all report inputs", async () => {
+    const { plotOutingsInputSchema } = await import("./plot-outings");
+    const { plotRankingsInputSchema } = await import("./plot-rankings");
+    const { plotShipmentRowsInputSchema } =
+      await import("./plot-shipment-rows");
+    for (const schema of [
+      plotOutingsInputSchema,
+      plotRankingsInputSchema,
+      plotShipmentRowsInputSchema,
+    ]) {
+      expect(
+        schema.safeParse({ dateFrom: "2026-02-30", dateTo: "2026-03-01" })
+          .success,
+      ).toBe(false);
+      expect(
+        schema.safeParse({ dateFrom: "2024-02-29", dateTo: "2024-03-01" })
+          .success,
+      ).toBe(true);
+      expect(
+        schema.safeParse({ dateFrom: "0001-01-01", dateTo: "0001-01-02" })
+          .success,
+      ).toBe(true);
+    }
+  });
+});
+
+it("applies report date ordering without imposing the ordinary plot span cap", async () => {
+  const { plotOutingsInputSchema } = await import("./plot-outings");
+  const { plotRankingsInputSchema } = await import("./plot-rankings");
+  for (const schema of [plotOutingsInputSchema, plotRankingsInputSchema]) {
+    const reversed = schema.safeParse({
+      dateFrom: "0100-01-01",
+      dateTo: "0099-12-31",
+    });
+    expect(reversed.error?.issues).toEqual([
+      expect.objectContaining({
+        path: ["dateTo"],
+        message: "dateTo must be on or after dateFrom",
+      }),
+    ]);
+    expect(
+      schema.safeParse({ dateFrom: "0099-12-31", dateTo: "2026-01-01" })
+        .success,
+    ).toBe(true);
+  }
+});
+
+it("declares synchronized lanes for weekly spending and meal counts", () => {
+  expect(
+    PLOT_PRESETS.find(({ id }) => id === "finance-grocery-vs-meals"),
+  ).toMatchObject({
+    granularity: "week",
+    layout: "lanes",
   });
 });

@@ -32,6 +32,7 @@ import {
   type UseFormReturn,
 } from "react-hook-form";
 
+import { allowGroupOnlyReferenceField } from "~/entity/editing/field-edit-policy";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import type { EntitySearchScope } from "~/entity/picker/entity-search-hooks";
 import type { SearchProviderProps } from "~/entity/picker/with-search-hook";
@@ -772,11 +773,11 @@ function specializedRendererFor(
   return undefined;
 }
 
-/** Looks up one named field on `entity`'s model — the lookup `renderIntentField`
- * callers outside this module need before they can pass a `PrimitiveFieldModel`
- * to it. Throws rather than returning `undefined` so the field's presence is a
- * load-time invariant, not a per-render null check: the generator would have
- * already failed (`pnpm generate`) had the manifest dropped this key. */
+/** Looks up one named field on `entity`'s model — the runtime lookup
+ * `renderIntentField` callers outside this module need before they can pass a
+ * `PrimitiveFieldModel` to it. Throws if the runtime metadata cache does not
+ * declare `key` (handwritten caller keys are validated here at runtime rather
+ * than by manifest codegen). */
 export function requiredFieldModel(
   queryClient: QueryClient,
   entity: Entity,
@@ -827,9 +828,7 @@ function renderSingularReference({
   }
   const referenceEntity = reference.entity;
   const scope = referenceScopeFor(reference, scopedValueRecord);
-  const allowGroupOnly =
-    (entity === "productCategory" || entity === "spendingCategory") &&
-    field.key === "parentId";
+  const allowGroupOnly = allowGroupOnlyReferenceField(entity, field.key);
   const SingularReferenceField = extensions.SingularReferenceField;
   const Provenance = extensions.FieldProvenance;
   return (
@@ -1172,12 +1171,14 @@ function EditorSection({
 export function EntityIntentFieldsCore({
   entity,
   intent,
+  resolvedFieldIds,
   mode = "create",
   record,
   columns,
 }: {
   entity: Entity;
   intent: string;
+  resolvedFieldIds?: readonly string[];
   mode?: EditMode;
   record?: EntityEditRecord | undefined;
   /** The record editor's own columns (`entity-editor.css`): `media` closes the
@@ -1196,9 +1197,11 @@ export function EntityIntentFieldsCore({
     Object.entries(declaredIntents?.fields ?? {}).find(
       ([key]) => key === intent,
     )?.[1] ?? [];
-  const intentFieldKeys = fieldScope
-    ? declaredFieldKeys.filter((key) => key === fieldScope)
-    : declaredFieldKeys;
+  const intentFieldKeys =
+    resolvedFieldIds ??
+    (fieldScope
+      ? declaredFieldKeys.filter((key) => key === fieldScope)
+      : declaredFieldKeys);
   // Read conditional visibility through the compiled presentation contract.
   const hiddenWhen: CompiledEntityPresentation["edit"]["hiddenWhen"] =
     metadata.summary.edit.hiddenWhen;
@@ -1287,14 +1290,12 @@ export function EntityIntentFieldsCore({
       !policyHiddenFields.has(field.key) &&
       !hiddenFieldKeys.has(field.key),
   );
+  const scopedFieldKey = Array.from(
+    new Set(fields.flatMap((field) => referenceScopeFields(field.reference))),
+  ).join("\0");
   const scopedFieldKeys = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          fields.flatMap((field) => referenceScopeFields(field.reference)),
-        ),
-      ),
-    [fields],
+    () => (scopedFieldKey ? scopedFieldKey.split("\0") : []),
+    [scopedFieldKey],
   );
   const scopedValues: unknown[] = useWatch({
     control: form.control,

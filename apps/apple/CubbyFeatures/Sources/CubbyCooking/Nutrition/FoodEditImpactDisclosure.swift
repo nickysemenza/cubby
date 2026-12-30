@@ -51,10 +51,8 @@ struct FoodEditImpactDisclosure: View {
                         Text(recipe.name)
                     }
                 }
-                if impact.coachingTargetsPreserved {
-                    Text("Accepted coaching targets stay unchanged.")
-                        .foregroundStyle(.secondary)
-                }
+                Text("Accepted coaching targets stay unchanged.")
+                    .foregroundStyle(.secondary)
             }
             .font(.footnote)
         } else if let errorMessage {

@@ -12,6 +12,7 @@ import {
 } from "@tanstack/react-query";
 import type { z } from "zod";
 
+import type { CacheProfile } from "~/contracts/cache-policy";
 import type {
   MutationContract,
   OperationContract,
@@ -45,7 +46,6 @@ import {
 import { type OperationCallOptions, operationCall } from "./operation-call";
 import type {
   CubbyOperationMeta,
-  OperationCacheProfile,
   OperationCacheTag,
   OperationFreshnessPolicy,
 } from "./operation-meta";
@@ -80,7 +80,7 @@ export type QueryPolicy<
   Output extends ParseableSchema,
 > = SharedPolicy<Input, Output> & {
   tags?: readonly OperationCacheTag[];
-  cache?: OperationCacheProfile;
+  cache?: CacheProfile;
 };
 
 export type MutationPolicy<
@@ -445,7 +445,6 @@ function buildSubscriptionDescriptor<
       const input = definition.input.parse(rawInput);
       const streamOptions = {
         operation: id,
-        kind: "mutation" as const,
         input,
         eventSchema: definition.event,
       };
@@ -596,12 +595,9 @@ function buildQueryDescriptor<
     ) => {
       const parsedInput = definition.input.parse(input);
       const policy = staticPolicy;
-      const infiniteKey: InfiniteOperationQueryKey<z.output<Input>> = [
-        "operation",
-        id,
-        "infinite",
-        keyPayload(entity, parsedInput),
-      ];
+      const infiniteKey = infiniteOperationQueryKey(
+        parsedQueryKey(parsedInput),
+      );
       return infiniteQueryOptions<
         z.output<Output>,
         Error,

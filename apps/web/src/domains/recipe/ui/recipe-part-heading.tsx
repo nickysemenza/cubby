@@ -3,7 +3,6 @@ import { cn } from "cn";
 /**
  * A recipe part's name, shown when a recipe has more than one part or names
  * its only one, with a "Part N" fallback, so every recipe view stays in sync.
- * Returns null when the heading should be hidden.
  */
 export function RecipePartHeading({
   sectionName,

@@ -532,9 +532,6 @@
   --suggestion-ink: var(--destructive);
   --suggestion-surface: var(--destructive-surface);
 }
-.suggestion-proposal {
-  flex: 1 1 auto;
-}
 .suggestion-disclosure {
   display: contents;
 }
@@ -546,6 +543,7 @@
 }
 
 .suggestion-proposal {
+  flex: 1 1 auto;
   padding: var(--brand-space-2) var(--brand-space-3);
   border-block: 1px solid
     color-mix(in srgb, var(--suggestion-ink) 25%, transparent);

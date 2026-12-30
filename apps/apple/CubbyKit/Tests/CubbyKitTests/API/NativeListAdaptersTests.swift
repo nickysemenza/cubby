@@ -21,6 +21,8 @@ struct NativeListAdaptersTests {
             page: 1, pageSize: 20, sort: nil, filters: filters, resultMembership: .unresolved)
         #expect(ordinary["resultMembership"] == nil)
         #expect(unresolved["resultMembership"] == .string("unresolved"))
+        #expect(ordinary["filters"] == ["ownerLedgerPartyId": ["@household"]])
+        #expect(ordinary["pagination"] == ["pageIndex": 0, "pageSize": 20])
         #expect(unresolved["filters"] == ordinary["filters"])
         #expect(unresolved["pagination"] == ordinary["pagination"])
     }
@@ -208,21 +210,20 @@ struct NativeListAdaptersTests {
         try! JSONEncoder.cubby().encode(usdaFood)
     }()
 
-    nonisolated private static func pagePayload<Item: Encodable>(_ items: [Item]) -> Data {
-        let encodedItems = items.map { try! JSONValue(encoding: $0) }
+    nonisolated private static func pagePayload(_ items: [JSONValue]) -> Data {
         let payload = JSONValue.object([
             "meta": .object([
                 "pageIndex": .number(0),
                 "pageSize": .number(20),
-                "totalCount": .number(Double(encodedItems.count)),
+                "totalCount": .number(Double(items.count)),
                 "hasNextPage": .bool(false),
             ]),
-            "items": .array(encodedItems),
+            "items": .array(items),
         ])
         return try! JSONEncoder.cubby().encode(payload)
     }
 
-    nonisolated private static func cookbook(_ id: String, _ name: String) -> JSONValue {
+    nonisolated private static func cookbook(_ id: String, _ name: String) -> [String: JSONValue] {
         [
             "id": .string(id), "name": .string(name), "author": ["Author"], "subjects": [],
             "recipeCount": 1, "sourceRecipeCount": 1, "needsReextract": false,
@@ -235,17 +236,16 @@ struct NativeListAdaptersTests {
         ]
     }
 
-    nonisolated private static let cookbooks = [
-        cookbook("CKB-1", "Alpha Cookbook"), cookbook("CKB-2", "Beta Cookbook"),
+    nonisolated private static let cookbooks: [JSONValue] = [
+        .object(cookbook("CKB-1", "Alpha Cookbook")), .object(cookbook("CKB-2", "Beta Cookbook")),
     ]
 
     /// The entity detail operation adds shared media to the cookbook summary.
     nonisolated private static let cookbookDetailPayload: Data = {
-        let summary = try! JSONEncoder.cubby().encode(cookbooks[0])
-        var object = try! JSONSerialization.jsonObject(with: summary) as! [String: Any]
-        object["attachments"] = [Any]()
-        object["sources"] = [Any]()
-        return try! JSONSerialization.data(withJSONObject: object)
+        var record = cookbook("CKB-1", "Alpha Cookbook")
+        record["attachments"] = []
+        record["sources"] = []
+        return try! JSONEncoder.cubby().encode(JSONValue.object(record))
     }()
 
     nonisolated private static func operationInput(from data: Data) throws -> JSONValue {

@@ -1,6 +1,6 @@
 import type { DisplayImageSummary } from "@cubby/schemas/display-images";
 import { testShortcode } from "@cubby/schemas/testing";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -67,7 +67,6 @@ let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
 let restore: (() => void) | undefined;
 
 afterEach(() => {
-  cleanup();
   restore?.();
   harness?.dispose();
 });

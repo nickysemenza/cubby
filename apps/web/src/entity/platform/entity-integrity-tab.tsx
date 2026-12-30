@@ -11,7 +11,11 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useCallback, useMemo, useRef, useState } from "react";
 
-import { entities, isBrowserRoutedEntity } from "~/entity/entities";
+import {
+  entities,
+  entityLabel,
+  isBrowserRoutedEntity,
+} from "~/entity/entities";
 import { REFERENTIAL_LIVENESS_INPUT } from "~/entity/entity-integrity";
 import { entityIntegrity } from "~/integrations/tanstack-query/generated/domains/entityIntegrity.gen";
 import { integrityProblems } from "~/integrations/tanstack-query/generated/domains/integrityProblems.gen";
@@ -26,6 +30,7 @@ import { RecordsIcon } from "~/ui/icons/records.gen";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Grid } from "~/ui/surfaces/grid";
@@ -61,16 +66,12 @@ const LENS_OPTIONS: readonly (PickerOption & { value: IntegrityLens })[] = [
 const EMPTY_REFERENTIAL_LIVENESS_VIOLATIONS: ReferentialLivenessViolation[] =
   [];
 
-export interface EntityIntegrityOperations {
-  catalog: typeof entityIntegrity.catalog;
-  referentialLiveness: typeof integrityProblems.getByType;
+interface EntityIntegrityOperations {
   problemsReport: typeof problems.report;
   repairReferentialLiveness: typeof maintenance.repairReferentialLiveness;
 }
 
 const productionOperations: EntityIntegrityOperations = {
-  catalog: entityIntegrity.catalog,
-  referentialLiveness: integrityProblems.getByType,
   problemsReport: problems.report,
   repairReferentialLiveness: maintenance.repairReferentialLiveness,
 };
@@ -92,16 +93,11 @@ const EFFECT_VARIANT = {
  * graph (`entityIntegrity.catalog`) cross-referenced with live referential
  * liveness findings.
  */
-export function EntityIntegrityTab({
-  operations = productionOperations,
-}: {
-  operations?: EntityIntegrityOperations;
-} = {}) {
-  const { data: catalog, isLoading: catalogLoading } = useQuery(
-    operations.catalog.queryOptions(null),
-  );
+export function EntityIntegrityTab() {
+  const catalogQuery = useQuery(entityIntegrity.catalog.queryOptions(null));
+  const catalog = catalogQuery.data;
   const referentialLivenessQuery = useQuery({
-    ...operations.referentialLiveness.queryOptions(REFERENTIAL_LIVENESS_INPUT),
+    ...integrityProblems.getByType.queryOptions(REFERENTIAL_LIVENESS_INPUT),
     select: (result) => result.items,
   });
   const violations =
@@ -123,9 +119,10 @@ export function EntityIntegrityTab({
     graphSectionRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [violations]);
 
+  const { refetch: refetchLiveness } = referentialLivenessQuery;
   const handleRepaired = useCallback(() => {
-    void referentialLivenessQuery.refetch();
-  }, [referentialLivenessQuery]);
+    void refetchLiveness();
+  }, [refetchLiveness]);
 
   const selectedRow =
     selected && catalog
@@ -142,7 +139,7 @@ export function EntityIntegrityTab({
   return (
     <Stack gap="lg">
       <IntegrityScorecard
-        operations={operations}
+        operations={productionOperations}
         onInspectReferentialLiveness={handleInspectReferentialLiveness}
         onRepaired={handleRepaired}
       />
@@ -153,7 +150,9 @@ export function EntityIntegrityTab({
         title="Entity integrity graph"
         caption="Declared relationships, physical FK edges, and delete/merge dispositions."
       >
-        {catalogLoading || !catalog ? (
+        {catalogQuery.isError && !catalog ? (
+          <QueryError query={catalogQuery} title="integrity catalog" />
+        ) : !catalog ? (
           <LoadingLine align="center" label="Loading the integrity catalog…" />
         ) : (
           <Stack gap="lg">
@@ -177,12 +176,26 @@ export function EntityIntegrityTab({
                 { label: "Operations", value: catalog.coverage.operations },
                 {
                   label: "Live violations",
-                  value: violations.length,
-                  tone: violations.length > 0 ? "destructive" : "positive",
+                  value: referentialLivenessQuery.isSuccess
+                    ? violations.length
+                    : "—",
+                  tone: referentialLivenessQuery.isSuccess
+                    ? violations.length > 0
+                      ? "destructive"
+                      : "positive"
+                    : undefined,
                 },
               ]}
             />
 
+            {referentialLivenessQuery.isError ? (
+              <QueryError
+                query={referentialLivenessQuery}
+                title="live violations"
+              />
+            ) : referentialLivenessQuery.isPending ? (
+              <LoadingLine label="Loading live violations…" />
+            ) : null}
             <Row justify="between" align="center" wrap gap="md">
               <Description>
                 One node per entity — click a node (or a chip below) to inspect
@@ -205,6 +218,10 @@ export function EntityIntegrityTab({
             <Grid cols="pair">
               {lens === "physical" ? (
                 <PhysicalRelationshipGraph catalog={catalog} />
+              ) : lens === "health" && !referentialLivenessQuery.isSuccess ? (
+                <Description>
+                  Health requires a successful live-violation read.
+                </Description>
               ) : (
                 <EntityReferenceGraph
                   selected={selected}
@@ -214,10 +231,11 @@ export function EntityIntegrityTab({
                 />
               )}
               <EntityDetailPanel
-                entity={selected}
                 row={selectedRow}
                 operations={selectedOps}
-                violations={selectedViolations}
+                violations={
+                  referentialLivenessQuery.isSuccess ? selectedViolations : []
+                }
                 onSelect={setSelected}
               />
             </Grid>
@@ -292,8 +310,6 @@ function PhysicalRelationshipGraph({ catalog }: { catalog: IntegrityCatalog }) {
     </div>
   );
 }
-
-const entityLabel = (entity: Entity) => entities[entity].label;
 
 /** One step of an FK path (column plus direction) — a dense inline token. */
 function PathStepChip({ children }: { children: ReactNode }) {
@@ -444,7 +460,8 @@ function RelationshipRow({
 }
 
 function IncomingEdgeRow({ edge }: { edge: PhysicalEdge }) {
-  const exempt = edge.semantics.liveness.kind === "allow-target-deleted";
+  const liveness = edge.semantics.liveness;
+  const exempt = liveness.kind === "allow-target-deleted";
   return (
     <HairlineRow>
       <Row gap="xs" align="center" wrap>
@@ -458,10 +475,8 @@ function IncomingEdgeRow({ edge }: { edge: PhysicalEdge }) {
       <p className="text-xs text-muted-foreground">
         {edge.semantics.description}
       </p>
-      {exempt && edge.semantics.liveness.kind === "allow-target-deleted" && (
-        <p className="text-2xs text-muted-foreground">
-          {edge.semantics.liveness.reason}
-        </p>
+      {exempt && (
+        <p className="text-2xs text-muted-foreground">{liveness.reason}</p>
       )}
     </HairlineRow>
   );
@@ -484,7 +499,6 @@ function OperationBlock({ operation }: { operation: LifecycleOperation }) {
               </Badge>
             </Row>
             <p className="text-xs">{d.disposition.description}</p>
-            {/* Raw disposition slug, secondary to the human description above. */}
             <p className="font-mono text-2xs text-muted-foreground">
               {d.disposition.code}
             </p>
@@ -514,19 +528,17 @@ function ViolationRow({
 }
 
 function EntityDetailPanel({
-  entity,
   row,
   operations,
   violations,
   onSelect,
 }: {
-  entity: Entity | null;
   row: EntityRow | undefined;
   operations: LifecycleOperation[];
   violations: ReferentialLivenessViolation[];
   onSelect: (entity: Entity) => void;
 }) {
-  if (!entity || !row) {
+  if (!row) {
     return (
       <Panel
         tone="default"
@@ -537,7 +549,7 @@ function EntityDetailPanel({
     );
   }
 
-  const label = entityLabel(entity);
+  const label = entityLabel(row.entity);
 
   return (
     <Panel

@@ -11,7 +11,7 @@ import type { UnparsedError } from "~/lib/error-utils";
 export function useInventoryInvalidation() {
   const queryClient = useQueryClient();
 
-  return <Result>(_result?: Result) => {
+  return () => {
     void invalidateOperationTags(queryClient, ripple.inventory);
   };
 }

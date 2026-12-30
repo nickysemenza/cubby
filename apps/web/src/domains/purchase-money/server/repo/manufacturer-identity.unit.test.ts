@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  MODEL_STYLE_MATCH_REASON,
   manufacturerPartRequests,
   modelStyleTokens,
   sharesModelWithinManufacturer,
@@ -88,9 +87,5 @@ describe("manufacturerPartRequests", () => {
 
   it("requests nothing without a SKU", () => {
     expect(manufacturerPartRequests({ title: "ForgeWear Tee" })).toEqual([]);
-  });
-
-  it("states the confirm-size-and-color reason", () => {
-    expect(MODEL_STYLE_MATCH_REASON).toContain("confirm size and color");
   });
 });

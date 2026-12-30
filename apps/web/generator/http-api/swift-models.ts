@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import { generatedHeader } from "../artifacts.ts";
 import type { EntityArtifacts } from "../entities/declarations.ts";
 import type { NativeContract, NativeJsonSchema } from "./native-ir.ts";
-import { swiftWireMatcher } from "./swift-wire-match.ts";
+import {
+  swiftStringLiteral as literal,
+  swiftWireMatcher,
+} from "./swift-wire-match.ts";
 
 type Schema = NativeJsonSchema;
 const pascal = (name: string): string =>
@@ -92,7 +95,6 @@ export interface SwiftModels {
   /** The same models, limited to these roots and every model they name. */
   prune: (roots: Iterable<string>) => SwiftModels;
 }
-const literal = (value: string) => JSON.stringify(value);
 const caseName = (value: string) => {
   const words = /^[A-Z0-9_]+$/u.test(value) ? value.toLowerCase() : value;
   return words
@@ -101,8 +103,22 @@ const caseName = (value: string) => {
     )
     .replace(/^[A-Z]/u, (letter) => letter.toLowerCase());
 };
-const identifier = (value: string) =>
-  `\`${value.replace(/[^A-Za-z0-9_]/gu, "_")}\``;
+const identifierName = (value: string) => {
+  const name = value.replace(/[^A-Za-z0-9_]/gu, "_");
+  if (name === "" || name === "_") return "_value";
+  return /^[0-9]/u.test(name) ? `_${name}` : name;
+};
+const identifier = (value: string) => `\`${identifierName(value)}\``;
+
+const validateCaseNames = (
+  name: string,
+  kind: "enum" | "union",
+  cases: readonly string[],
+) => {
+  const names = cases.map(identifierName);
+  if (names.includes("unrecognized") || new Set(names).size !== names.length)
+    throw new Error(`${name}: native ${kind} case collision`);
+};
 
 // Shared is large enough to split across frontend jobs. Fixed alphabetical
 // ranges keep a declaration in the same file when another model grows.
@@ -322,19 +338,7 @@ export function renderSwiftModels(
       if (visited.has(ref))
         throw new Error(`Native reference alias cycle: ${ref}`);
       visited.add(ref);
-      const [key, pointer] = ref.replace(/^native:\/\//u, "").split("#");
-      let target: Schema | boolean | undefined = contract.models[key!];
-      if (pointer) {
-        const [empty, definitions, definition, ...rest] = pointer.split("/");
-        if (
-          empty !== "" ||
-          definitions !== "$defs" ||
-          !definition ||
-          rest.length > 0
-        )
-          throw new Error(`Unsupported native reference ${ref}`);
-        target = target?.$defs?.[definition];
-      }
+      const target = lookupRef(ref);
       if (typeof target !== "object")
         throw new Error(`Missing native model ${ref}`);
       schema = target;
@@ -344,8 +348,7 @@ export function renderSwiftModels(
   const matcher = swiftWireMatcher(resolve);
   const modelName = (key: string) => {
     const [io, ...parts] = key.split("/");
-    const base = parts.map(pascal).join("");
-    const name = base;
+    const name = parts.map(pascal).join("");
     const existing = owners.get(name);
     if (existing !== undefined && existing !== key) {
       const clean = (schema: Schema | undefined) =>
@@ -508,11 +511,7 @@ export function renderSwiftModels(
         : scalar === "boolean"
           ? `${String(value)}Value`
           : caseName(String(value));
-    if (
-      values.some((value) => enumCase(value) === "unrecognized") ||
-      new Set(values.map((value) => enumCase(value))).size !== values.length
-    )
-      throw new Error(`${name}: native enum case collision`);
+    validateCaseNames(name, "enum", values.map(enumCase));
     const cases = values
       .map((value) => `    case ${identifier(enumCase(value))}`)
       .join("\n");
@@ -782,11 +781,7 @@ export function renderSwiftModels(
           ? caseName(String(values[index]![0]))
           : `value${index + 1}`,
       );
-      if (
-        cases.includes("unrecognized") ||
-        new Set(cases).size !== cases.length
-      )
-        throw new Error(`${name}: native union case collision`);
+      validateCaseNames(name, "union", cases);
       const renderUnion = ({ decode, encode }: RenderMode) => {
         const conformances =
           decode && encode
@@ -977,6 +972,10 @@ export function renderSwiftModels(
   // - Strictly input-only types drop Decodable, `.unrecognized`, and input-only NativeWireShapes.
   // - Strictly output-only types (not reachable from inputs or `x-native-codable`) drop `encode(to:)`
   //   and memberwise `public init(...)` (unless marked `x-native-constructible`).
+  const namedTypes = (source: string) =>
+    [...source.matchAll(SWIFT_TOKEN)]
+      .map(([token]) => token)
+      .filter((token) => declarations.has(token));
   const reachDeclarations = (roots: Iterable<string>) => {
     const visited = new Set<string>();
     const visit = (name: string) => {
@@ -985,14 +984,7 @@ export function renderSwiftModels(
       for (const child of dependencies.get(name) ?? []) visit(child);
       const source = declarations.get(name);
       if (source === undefined) return;
-      for (const [token] of source.matchAll(SWIFT_TOKEN)) {
-        if (
-          !token.startsWith('"') &&
-          !token.startsWith("`") &&
-          declarations.has(token)
-        )
-          visit(token);
-      }
+      for (const token of namedTypes(source)) visit(token);
     };
     for (const root of roots) {
       for (const [token] of root.matchAll(/[A-Za-z_][A-Za-z0-9_]*/gu)) {
@@ -1069,9 +1061,7 @@ export function renderSwiftModels(
     domains.set(name, used);
     const source = declarations.get(name);
     if (source === undefined) return;
-    for (const [token] of source.matchAll(/[A-Za-z_][A-Za-z0-9_]*/gu)) {
-      if (declarations.has(token)) markSharedClosure(token);
-    }
+    for (const token of namedTypes(source)) markSharedClosure(token);
   };
   const sharedVisited = new Set<string>();
   for (const name of declarations.keys()) {
@@ -1132,8 +1122,7 @@ export function renderSwiftModels(
           const source = declarations.get(name);
           if (source === undefined) return;
           reached.add(name);
-          for (const [token] of source.matchAll(/[A-Za-z_][A-Za-z0-9_]*/gu))
-            visit(token);
+          for (const token of namedTypes(source)) visit(token);
         };
         for (const root of roots) visit(root);
         return emitModels(reached);

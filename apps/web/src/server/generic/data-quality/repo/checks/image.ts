@@ -92,8 +92,6 @@ async function loadImageQualityRecords(
       contentType: image.contentType,
       width: image.width,
       height: image.height,
-      renderStatus: image.renderStatus,
-      storageStatus: image.storageStatus,
       assetUnusable: sql<boolean>`(
         ${image.storageStatus} IN (${missingStorage}, ${mismatchedStorage})
         OR (

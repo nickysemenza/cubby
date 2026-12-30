@@ -304,8 +304,6 @@ function RelationLoadingSkeleton<TItem extends RowData>({
   );
 }
 
-type RelationRow = BaseListRow;
-
 /** One descriptor key → the record's shortcode; the target's schema parses it. */
 type RelationFilters = Partial<Record<string, string | boolean>>;
 
@@ -387,7 +385,7 @@ type EntityRelationTableProps = {
 };
 
 /** The server's sum of the table's first summed money column. */
-function relationMoneyTotal(table: CubbyTable<RelationRow>) {
+function relationMoneyTotal(table: CubbyTable<BaseListRow>) {
   const sums = table.options.meta?.serverTotals?.sums;
   const money = table
     .getAllLeafColumns()
@@ -587,7 +585,7 @@ function useRelationSectionReport({
   overviewLimit,
   active,
 }: {
-  list: ReturnType<typeof useEntityList<RelationRow, RelationFilters>>;
+  list: ReturnType<typeof useEntityList<BaseListRow, RelationFilters>>;
   directCount: number | undefined;
   /** Descendants' rows are listed too: they overflow the section without joining its count. */
   widened: boolean;
@@ -664,7 +662,7 @@ function LiveEntityRelationTable({
     plan.target,
     plan.relation,
   );
-  const listQueryOptions: ListQueryOptionsFn<RelationFilters, RelationRow> =
+  const listQueryOptions: ListQueryOptionsFn<RelationFilters, BaseListRow> =
     useCallback(
       (params) =>
         // SAFETY: the filter object carries the descriptor key the entity
@@ -673,10 +671,10 @@ function LiveEntityRelationTable({
         entityListFor(target, operations.list).listQueryPlan(params as never),
       [operations.list, target],
     );
-  const helper = useMemo(() => createCubbyColumnHelper<RelationRow>(), []);
+  const helper = useMemo(() => createCubbyColumnHelper<BaseListRow>(), []);
   const selectedListQueryOptions: ListQueryOptionsFn<
     RelationFilters,
-    RelationRow
+    BaseListRow
   > = useCallback(
     (params) =>
       // SAFETY: the descriptor's target parses these filters and selected fields.
@@ -710,7 +708,7 @@ function LiveEntityRelationTable({
   });
   const columns = useMemo(
     () =>
-      createCubbyColumnCollection<RelationRow>((add) => {
+      createCubbyColumnCollection<BaseListRow>((add) => {
         if (PurchasedCell)
           add(
             helper.display({
@@ -726,7 +724,7 @@ function LiveEntityRelationTable({
               ),
             }),
           );
-        createEntityDisplayColumns<RelationRow>(
+        createEntityDisplayColumns<BaseListRow>(
           queryClient,
           target,
           helper,
@@ -796,7 +794,7 @@ function LiveEntityRelationTable({
   // Header menus regroup an embedded table for the visit; the declared
   // section grouping is the default on every mount.
   const [groupBy, setGroupBy] = useState(plan.groupBy);
-  const list = useEntityList<RelationRow, RelationFilters>({
+  const list = useEntityList<BaseListRow, RelationFilters>({
     entity: target,
     queryOptions: listQueryOptions,
     selectedQueryOptions: selectedListQueryOptions,
@@ -826,17 +824,11 @@ function LiveEntityRelationTable({
   }, [currentPageSize, effectivePageSize, setPageSize]);
   const renderedRows = list.workbench.table.getRowModel().rows;
   const targetBatches = useMemo(() => {
-    if (PurchasedCell)
-      return chunk(
-        [...new Set(list.data.map((row) => row.id))],
-        CONNECTED_RECORD_BATCH_SIZE,
-      );
-    if (plan.derived || renderedRows.length === 0) return [];
-    return [
-      renderedRows
-        .slice(0, CONNECTED_RECORD_BATCH_SIZE)
-        .map((row) => row.original.id),
-    ];
+    if (!PurchasedCell && plan.derived) return [];
+    const ids = PurchasedCell
+      ? list.data.map((row) => row.id)
+      : renderedRows.map((row) => row.original.id);
+    return chunk([...new Set(ids)], CONNECTED_RECORD_BATCH_SIZE);
   }, [PurchasedCell, list.data, plan.derived, renderedRows]);
   const connectedRecords =
     operations.connectedRecords ?? entityGraph.connectedRecords;
@@ -1012,7 +1004,7 @@ function RelationPhoneRows({
   onShowTable,
 }: {
   plan: EntityRelationTableProps["plan"];
-  list: ReturnType<typeof useEntityList<RelationRow, RelationFilters>>;
+  list: ReturnType<typeof useEntityList<BaseListRow, RelationFilters>>;
   title: string;
   onShowTable: () => void;
 }) {
@@ -1109,7 +1101,7 @@ function RelationWorkbench({
 }: {
   plan: EntityRelationTableProps["plan"];
   purchaseReceipt?: object;
-  list: ReturnType<typeof useEntityList<RelationRow, RelationFilters>>;
+  list: ReturnType<typeof useEntityList<BaseListRow, RelationFilters>>;
   title: string;
   inspectRows: boolean;
   fillViewport: boolean;
@@ -1173,7 +1165,7 @@ function RelationWorkbench({
       />
     );
   const table = (
-    <ListWorkbench<RelationRow>
+    <ListWorkbench<BaseListRow>
       model={model}
       mode="embedded"
       toolbarMode={fillViewport ? "internal" : "none"}
@@ -1183,16 +1175,14 @@ function RelationWorkbench({
       contextualStatus={
         descendants ? (
           <div className="flex items-center gap-1">
-            {descendants ? (
-              <Button
-                size="sm"
-                variant={descendants.included ? "secondary" : "outline"}
-                aria-pressed={descendants.included}
-                onClick={() => descendants.setIncluded(!descendants.included)}
-              >
-                Include descendants
-              </Button>
-            ) : null}
+            <Button
+              size="sm"
+              variant={descendants.included ? "secondary" : "outline"}
+              aria-pressed={descendants.included}
+              onClick={() => descendants.setIncluded(!descendants.included)}
+            >
+              Include descendants
+            </Button>
           </div>
         ) : undefined
       }

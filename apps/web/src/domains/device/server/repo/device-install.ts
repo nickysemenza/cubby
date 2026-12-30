@@ -127,7 +127,7 @@ export const readDeviceInstallById = deviceInstallCrud.getByID;
 
 export const createDeviceInstall = defineMutationWriter({
   entity: "deviceInstall",
-  read: async (
+  read: (
     receipt: MutationReceipt<"deviceInstall">,
     db: Database,
     _data: DeviceInstallCreateInput,

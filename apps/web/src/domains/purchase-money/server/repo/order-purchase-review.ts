@@ -194,6 +194,16 @@ const line = alias(expense, "candidate_line");
  * `limit` bounds only a display; the prepare guard reads every candidate, and
  * `lumpAmount` keeps only lumps of that exact total before any limit.
  */
+/**
+ * A mail order with no target must not silently become a second Purchase of
+ * an order Cubby already holds. When no Purchase carries its order id, every
+ * existing-order candidate (a Purchase from the same thread whose order id
+ * does not differ, a statement lump of the printed total, or a Purchase with
+ * the order's receipt identity on any member's account) must be the target
+ * or named in `distinctFromPurchases`. Candidacy alone never chooses the
+ * target. Prepare runs it and commit runs it again under the gate, where a
+ * candidate that appeared since preparation refuses.
+ */
 export async function readOrderReviewCandidates(
   db: Database,
   input: {
@@ -591,16 +601,6 @@ async function soleLinkedPurchase(
   return { id: only.id, orderId: target.orderId, byMember: linkedNow };
 }
 
-/**
- * A mail order with no target must not silently become a second Purchase of
- * an order Cubby already holds. When no Purchase carries its order id, every
- * existing-order candidate (a Purchase from the same thread whose order id
- * does not differ, a statement lump of the printed total, or a Purchase with
- * the order's receipt identity on any member's account) must be the target
- * or named in `distinctFromPurchases`. Candidacy alone never chooses the
- * target. Prepare runs it and commit runs it again under the gate, where a
- * candidate that appeared since preparation refuses.
- */
 /** An order proposed earlier in the same batch. */
 export type OrderBatch = {
   stableOrderId: string;
@@ -688,24 +688,31 @@ async function assertExistingOrdersReviewed(
   // compare them with each other. Differing itemized lines clear a match.
   if (!chosen && input.batch && total !== null && receiptDate) {
     const totalMinor = moneyToMinor(total);
-    const twin = input.batch.find(
-      (row) =>
-        row.vendorId === input.vendorId &&
-        row.totalMinor === totalMinor &&
-        (!row.orderId ||
-          !orderId ||
-          (normalizeOrderKey(row.orderId) !== normalizeOrderKey(orderId) &&
-            itemized(lineAmountsMinor) &&
-            sortedAmounts(row.lineAmountsMinor) ===
-              sortedAmounts(lineAmountsMinor))) &&
-        Math.abs(plainDateDaysBetween(row.date, receiptDate)) <= RECEIPT_DAYS &&
-        !(
-          row.lineAmountsMinor.length >= 2 &&
-          lineAmountsMinor.length >= 2 &&
-          sortedAmounts(row.lineAmountsMinor) !==
-            sortedAmounts(lineAmountsMinor)
-        ),
-    );
+    const incomingAmounts = sortedAmounts(lineAmountsMinor);
+    const incomingKey = orderId ? normalizeOrderKey(orderId) : null;
+    const twin = input.batch.find((row) => {
+      if (
+        row.vendorId !== input.vendorId ||
+        row.totalMinor !== totalMinor ||
+        !(Math.abs(plainDateDaysBetween(row.date, receiptDate)) <= RECEIPT_DAYS)
+      )
+        return false;
+      const sameAmounts =
+        sortedAmounts(row.lineAmountsMinor) === incomingAmounts;
+      if (
+        row.orderId &&
+        orderId &&
+        (normalizeOrderKey(row.orderId) === incomingKey ||
+          !itemized(lineAmountsMinor) ||
+          !sameAmounts)
+      )
+        return false;
+      return (
+        row.lineAmountsMinor.length < 2 ||
+        lineAmountsMinor.length < 2 ||
+        sameAmounts
+      );
+    });
     if (twin)
       throw createAppError(
         "ORDER_IDENTITY_CANDIDATE",
@@ -965,7 +972,7 @@ async function assertNoPartBooked(
   if (!mail || order.currency !== "USD" || order.printedGrandTotal === null)
     return null;
   const totalMinor = moneyToMinor(order.printedGrandTotal);
-  const paid = order.payments.map(({ amount }) => moneyToMinor(amount ?? 0));
+  const paid = order.payments.map(({ amount }) => moneyToMinor(amount));
   const { text } = readCompleteMail(mail.content);
   const said = new Set([...Array.from(printedAmounts(text), BigInt), ...paid]);
   const receiptDate = order.orderedAt
@@ -1922,7 +1929,6 @@ export async function readKeyedOrderTargets(
   const siblingMatch = siblingIds.length
     ? and(
         inArray(purchase.vendorId, siblingIds),
-        isNotNull(purchase.orderId),
         vendorOrderIdsSql(purchase.orderId, orderKeys),
       )
     : undefined;

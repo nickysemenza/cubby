@@ -35,6 +35,7 @@ import {
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { productHasDisplayableImageSql } from "~/domains/image/server/repo/image-displayability";
 import { comparisonPricePositions } from "~/domains/product/comparison-price-positions";
 import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
 import { loadLatestProductPaidPrices } from "~/domains/product/server/repo/pricing";
@@ -372,14 +373,9 @@ export async function writeCatalogEntries(
   return next.filter((n) => n.changed).length;
 }
 
-const savedEntrySchema = z.object({
+const savedEntrySchema = entryStateSchema.extend({
   productId,
-  tableId: z.uuid().nullable(),
-  cells: catalogCellsSchema,
-  cellsHash: z.string(),
   inputsHash: z.string(),
-  catalogAnswerHash: z.string().nullable(),
-  catalogRunId: runEntityId.nullable(),
 });
 
 /** Write one category whole-or-nothing and record one per-category audit snapshot for undo. */
@@ -411,12 +407,8 @@ export async function writeCategoryCatalog(
   if (tablesChanged || changedCount > 0) {
     const beforeEntries = placements.map(({ row }) => ({
       productId: row.id,
-      tableId: row.catalogEntry?.tableId ?? null,
-      cells: row.catalogEntry?.cells ?? {},
-      cellsHash: row.catalogEntry?.cellsHash ?? "",
+      ...(row.catalogEntry ?? EMPTY_ENTRY),
       inputsHash: row.inputsHash,
-      catalogAnswerHash: row.catalogEntry?.catalogAnswerHash ?? null,
-      catalogRunId: row.catalogEntry?.catalogRunId ?? null,
     }));
     await logAuditEntries(tx, runId ? { ...actor, runId } : actor, [
       {
@@ -886,10 +878,7 @@ export async function readProductCatalogHome(
           row_number() OVER (PARTITION BY p."categoryId" ORDER BY p."updatedAt" DESC, p.id ASC) AS rn
         FROM "Product" p
         WHERE ${notDeleted("p")} AND p."categoryId" IS NOT NULL
-          AND EXISTS (
-            SELECT 1 FROM "EntityAttachment" ea
-            JOIN "Image" i ON i.id = ea."imageId" AND ${notDeleted("i")}
-            WHERE ea."entityId" = p.id AND ea."entityKind" = ${"product"} AND ${notDeleted("ea")})
+          AND ${productHasDisplayableImageSql(sql`p.id`)}
       )
       SELECT "categoryId", "productId" FROM ranked WHERE rn <= 4 ORDER BY "categoryId", rn`),
   ]);
@@ -918,8 +907,7 @@ export async function readProductCatalogHome(
   for (const { categoryId, productId: pid } of picks) {
     const url = covers.get(pid);
     const list = coversByCat.get(categoryId) ?? [];
-    if (url && list.length < 4 && !list.includes(url))
-      coversByCat.set(categoryId, [...list, url]);
+    if (url && !list.includes(url)) coversByCat.set(categoryId, [...list, url]);
   }
 
   const byId = new Map(rows.map((r) => [r.id, r]));

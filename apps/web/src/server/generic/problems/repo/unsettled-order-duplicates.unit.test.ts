@@ -354,6 +354,9 @@ describe("buildGroupedDuplicateSettlementCandidates", () => {
     );
     expect(candidates(makeLump(1, elsewhere))).toHaveLength(1);
     expect(candidates(makeLump(1, { ...old, ...elsewhere }))).toEqual([]);
+    const alternateVendor = { ...elsewhere, vendorName: "Acme of Widgets" };
+    expect(candidates(makeLump(1, alternateVendor))).toHaveLength(1);
+    expect(candidates(makeLump(1, { ...old, ...alternateVendor }))).toEqual([]);
 
     const part = makeLump(1, { bankTotalMinor: 1500 });
     expect(
@@ -390,7 +393,7 @@ describe("buildGroupedDuplicateSettlementCandidates", () => {
         bankLumps: [twoTxLump],
         distinctPurchasePairs: new Set(),
         distinctTxPurchasePairs: new Set([
-          txPurchasePairKey(twoTxLump.transactionIds[0]!, order.id),
+          txPurchasePairKey(twoTxLump.transactionIds[1]!, order.id),
         ]),
       }),
     ).toEqual([]);

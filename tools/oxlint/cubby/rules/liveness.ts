@@ -17,7 +17,7 @@ const repoRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../../../..",
 );
-const { varNames, sqlNameToVar, varToSqlName } = softDeleteTableCatalog(
+const { sqlNames, varToSqlName } = softDeleteTableCatalog(
   readFileSync(resolve(repoRoot, "apps/web/src/server/db/schema.ts"), "utf8"),
   [
     "packages/schemas/src/entity-attachment.ts",
@@ -31,7 +31,7 @@ const { varNames, sqlNameToVar, varToSqlName } = softDeleteTableCatalog(
 
 const OPT_OUT = "includes-deleted";
 const drizzleTable = new RegExp(
-  `\\.(?:from|\\w*[Jj]oin)\\(\\s*(${[...varNames].join("|")})\\b`,
+  `\\.(?:from|\\w*[Jj]oin)\\(\\s*(${[...varToSqlName.keys()].join("|")})\\b`,
 );
 const existsPattern = /\b(NOT\s+)?EXISTS\s*\(/g;
 const tableReference =
@@ -64,10 +64,8 @@ function unguardedTables(body: string) {
     tableReference,
   )) {
     const table = quoted
-      ? sqlNameToVar.has(quoted) && quoted
-      : interpolated !== undefined &&
-        varNames.has(interpolated) &&
-        varToSqlName.get(interpolated);
+      ? sqlNames.has(quoted) && quoted
+      : interpolated !== undefined && varToSqlName.get(interpolated);
     if (!table) continue;
     const alias =
       rawAlias && !KEYWORDS.has(rawAlias.toUpperCase()) ? rawAlias : undefined;
@@ -123,10 +121,8 @@ export const requireSoftDeleteFilterRule = defineRule({
           node.arguments.length === 0
         )
           return;
-        const firstArg = node.arguments[0];
-        const lastArg = node.arguments.at(-1);
-        if (!firstArg || !lastArg) return;
-        const body = context.sourceCode.text.slice(firstArg.start, lastArg.end);
+        const query = node.arguments[0];
+        const body = context.sourceCode.text.slice(query.start, query.end);
         const table = drizzleTable.exec(body)?.[1];
         // `liveLinks(kind)` is the EntityLink live-row filter (kind + deletedAt).
         if (

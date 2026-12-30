@@ -10,6 +10,8 @@ const tokenize = (s: string): string[] => s.match(/\w+|\W+/g) ?? [];
  */
 export const diffWords = (before: string, after: string): DiffSeg[] => {
   if (before === after) return before ? [{ type: "common", text: before }] : [];
+  if (!before) return [{ type: "add", text: after }];
+  if (!after) return [{ type: "remove", text: before }];
   const a = tokenize(before);
   const b = tokenize(after);
   const n = a.length;
@@ -17,8 +19,8 @@ export const diffWords = (before: string, after: string): DiffSeg[] => {
   // A large replacement remains inspectable without allocating a quadratic table.
   if (n * m > 250_000)
     return [
-      ...(before ? [{ type: "remove" as const, text: before }] : []),
-      ...(after ? [{ type: "add" as const, text: after }] : []),
+      { type: "remove", text: before },
+      { type: "add", text: after },
     ];
   const lcs: number[][] = Array.from({ length: n + 1 }, () =>
     Array.from<number>({ length: m + 1 }).fill(0),

@@ -55,7 +55,12 @@ import {
   CalendarDayInteractionProvider,
   useCalendarDayCell,
 } from "./calendar-day-interaction";
-import { calendarEventClass } from "./calendar-event-style";
+import {
+  calendarEventClass,
+  calendarEventLabel,
+  calendarEventStyle,
+  calendarEventTitle,
+} from "./calendar-event-style";
 import {
   CALENDAR_HEAT,
   CALENDAR_SHADE_OPTIONS,
@@ -73,18 +78,14 @@ import {
   DAY_MARK_PX,
   fitDayHeader,
   overviewChipPriority,
-  overviewEventLabel,
-  overviewEventStyle,
-  overviewEventTitle,
   overviewItemColor,
   overviewSpendOf,
 } from "./calendar-overview-model";
+import type { CalendarLongPeriodKind } from "./calendar-period";
 import { CalendarRangeBar } from "./calendar-range-bar";
 import type { CalendarYearLayout } from "./calendar-search";
 
 /* oxlint-disable jsx-a11y/prefer-tag-over-role -- A CSS-grid ARIA grid, as the month grid is: rows are flex, records overlay their row, and a table cannot lay either out. */
-
-export type CalendarLongPeriodKind = "quarter" | "half-year" | "year";
 
 /** One rhythm of about fourteen rows: a week, a fortnight or four weeks to a row. */
 const WEEKS_PER_ROW = {
@@ -97,7 +98,6 @@ const WEEKS_PER_ROW = {
  * day's list rather than taking a line of the grid. The overview read applies
  * the same floors, so what it leaves out is what the grid would skip.
  */
-const SPEND_FLOOR = CALENDAR_OVERVIEW_SPEND_FLOOR;
 /** Lanes a row gives its planting seasons before they merge into one bar. */
 const SEASON_LANES = {
   quarter: 2,
@@ -179,8 +179,6 @@ const spansDays = (
   item: Pick<CalendarOverviewItem, "startDate" | "endDateExclusive">,
 ) => epochDayOf(item.endDateExclusive) - epochDayOf(item.startDate) > 1;
 
-const spendOf = overviewSpendOf;
-
 type ChipDraw = {
   key: string;
   item: CalendarOverviewItem;
@@ -258,7 +256,7 @@ function chipDraw(
 ): ChipDraw {
   const color = overviewItemColor(item, today);
   const late = calendarItemLateDays(item, today);
-  const amountValue = spendOf(item);
+  const amountValue = overviewSpendOf(item);
   const planned = item.kind === "expense" && item.future;
   const done = item.kind === "task" && item.status === "done";
   const mark: Icon | null =
@@ -277,7 +275,7 @@ function chipDraw(
     item.kind === "expense" || item.kind === "purchase"
       ? amountValue < 0
         ? `−${formatCurrency(-amountValue)}`
-        : formatCurrency(planned ? (item.cost ?? 0) : amountValue)
+        : formatCurrency(amountValue)
       : null;
   const suffix = rolled && late !== null ? `${late}d late` : null;
   return {
@@ -291,7 +289,7 @@ function chipDraw(
     amountTone: amountValue < 0 ? "positive" : planned ? "warning" : "default",
     suffix,
     label: [
-      item.kind === "event" ? overviewEventLabel(item) : item.title,
+      item.kind === "event" ? calendarEventLabel(item) : item.title,
       planned ? "planned" : null,
       late !== null ? countLabel(late, "day") + " late" : null,
       amount,
@@ -302,7 +300,7 @@ function chipDraw(
 }
 
 const chipTitle = (item: CalendarOverviewItem) =>
-  item.kind === "event" ? overviewEventTitle(item) : item.title;
+  item.kind === "event" ? calendarEventTitle(item) : item.title;
 
 /** A chip's mark and its padding, before any text. */
 const CHIP_CHROME_PX = 14;
@@ -416,10 +414,16 @@ function longPeriodLayout({
       const onRolledDay = rolled.keys.has(key);
       const planned = item.kind === "expense" && item.future;
       if (!onRolledDay && !planned) {
-        const amount = Math.abs(spendOf(item));
-        if (item.kind === "expense" && amount < SPEND_FLOOR[period].expense)
+        const amount = Math.abs(overviewSpendOf(item));
+        if (
+          item.kind === "expense" &&
+          amount < CALENDAR_OVERVIEW_SPEND_FLOOR[period].expense
+        )
           continue;
-        if (item.kind === "purchase" && amount < SPEND_FLOOR[period].purchase)
+        if (
+          item.kind === "purchase" &&
+          amount < CALENDAR_OVERVIEW_SPEND_FLOOR[period].purchase
+        )
           continue;
       }
       const day = onRolledDay ? rolled.date : item.startDate;
@@ -492,7 +496,6 @@ function longPeriodLayout({
       rowSeasons,
       seasonStack,
       merged,
-      seasonLanes,
       runs,
       stackRuns,
       chips,
@@ -672,20 +675,16 @@ function monthTotalsOf(
     string,
     { day: string; summary: CalendarOverviewDay }[]
   >();
-  const months: string[] = [];
   for (const day of placement.position.keys()) {
     const plain = plainDateOfEpochDay(day);
     const month = plain.slice(0, 7);
-    if (!byMonth.has(month)) {
-      byMonth.set(month, []);
-      months.push(month);
-    }
+    const held = byMonth.get(month) ?? [];
     const summary = summaries[plain];
-    if (summary) byMonth.get(month)?.push({ day: plain, summary });
+    if (summary) held.push({ day: plain, summary });
+    byMonth.set(month, held);
   }
   const totals = new Map<string, MonthTotal>();
-  for (const month of months) {
-    const held = byMonth.get(month) ?? [];
+  for (const [month, held] of byMonth) {
     const label = formatCalendarDay(`${month}-01`, "monthShort");
     const name = formatCalendarDay(`${month}-01`, "monthYearLong");
     if (shade === "cooking" || shade === "busyness") {
@@ -1583,7 +1582,7 @@ function LongPeriodRun({
   const { item, color } = draw;
   const style: CSSProperties =
     item.kind === "event"
-      ? { ...position, ...overviewEventStyle(item) }
+      ? { ...position, ...calendarEventStyle(item) }
       : outlined
         ? {
             ...position,
@@ -1609,10 +1608,10 @@ function LongPeriodRun({
     <button
       type="button"
       tabIndex={-1}
-      title={item.kind === "event" ? overviewEventLabel(item) : item.title}
+      title={item.kind === "event" ? calendarEventLabel(item) : item.title}
       aria-label={
         item.kind === "event"
-          ? overviewEventLabel(item)
+          ? calendarEventLabel(item)
           : `${item.title}, ${item.kind}`
       }
       onClick={() => onInspect?.(item, plainDateOfEpochDay(run.firstDay))}
@@ -1685,7 +1684,7 @@ function LongPeriodChip({
       )}
       style={{
         ...lanePosition(chip.col, chip.span, chip.lane, cols),
-        ...(event ? overviewEventStyle(event) : undefined),
+        ...(event ? calendarEventStyle(event) : undefined),
         left: `calc(${(chip.col / cols) * 100}% + 1px)`,
         width: `calc(${(chip.span / cols) * 100}% - 3px)`,
       }}
@@ -1736,14 +1735,14 @@ export function CalendarShadeControl({
 }) {
   const heat = shade === "events" ? null : shade;
   const spec = heat ? CALENDAR_HEAT[heat] : null;
-  const steps = spec ? spec.bins : [];
+  const legend = heat ? calendarHeatLegend(heat) : undefined;
   return (
     <span className="ms-auto flex flex-wrap items-center gap-x-3 gap-y-1">
       {heat && spec && (
         <span
           role="img"
-          aria-label={calendarHeatLegend(heat)}
-          title={calendarHeatLegend(heat)}
+          aria-label={legend}
+          title={legend}
           className="flex items-center gap-1.5 text-2xs whitespace-nowrap text-muted-foreground"
         >
           <span>
@@ -1753,7 +1752,7 @@ export function CalendarShadeControl({
           </span>
           <span>Less</span>
           <span className="flex gap-0.5">
-            {steps.map((bin) => (
+            {spec.bins.map((bin) => (
               <i
                 key={bin.step}
                 title={bin.tick}

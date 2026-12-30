@@ -252,7 +252,7 @@
         transition: background var(--brand-motion-fast) var(--brand-ease-cozy);
       }
 
-      .row:first-of-type {
+      .batch-head + :is(.row, .row-unavailable) {
         border-top: 0;
       }
 
@@ -344,10 +344,6 @@
         font-size: var(--orchard-text-meta);
       }
 
-      .row-unavailable:first-of-type {
-        border-top: 0;
-      }
-
       .unavailable-standalone {
         padding: 9px 14px;
         border: 1px dashed var(--brand-hairline-strong);
@@ -398,15 +394,7 @@
     </main>
     <script>
       const root = document.getElementById("root");
-      const VALID_DOMAINS = new Set([
-        "plan",
-        "cook",
-        "pantry",
-        "garden",
-        "house",
-        "purchases",
-        "finance",
-      ]);
+      const VALID_DOMAINS = new Set(/* __CUBBY_WAYFINDING_DOMAINS__ */);
 
       const safeDomain = (domain) =>
         VALID_DOMAINS.has(domain) ? domain : "house";
@@ -502,7 +490,11 @@
         const btn = el("button", "orchard-code-pill code-btn", shortcode);
         btn.type = "button";
         btn.title = "Copy shortcode";
+        let attempt = 0;
+        let resetTimer;
         btn.addEventListener("click", async () => {
+          const currentAttempt = ++attempt;
+          clearTimeout(resetTimer);
           let copied = false;
           try {
             if (navigator.clipboard?.writeText) {
@@ -512,6 +504,7 @@
           } catch {
             copied = false;
           }
+          if (currentAttempt !== attempt) return;
           if (copied) {
             btn.dataset.copied = "true";
             delete btn.dataset.copyError;
@@ -521,7 +514,7 @@
             btn.dataset.copyError = "true";
             btn.textContent = "Copy unavailable";
           }
-          setTimeout(() => {
+          resetTimer = setTimeout(() => {
             delete btn.dataset.copied;
             delete btn.dataset.copyError;
             btn.textContent = shortcode;
@@ -559,11 +552,11 @@
           standalone ? "unavailable-standalone" : "row-unavailable",
         );
         row.append(
-          el("span", "orchard-code-pill", item.shortcode || "Unknown"),
+          el("span", "orchard-code-pill", item?.shortcode || "Unknown"),
           el(
             "span",
             "",
-            item.reason === "unsupported_entity"
+            item?.reason === "unsupported_entity"
               ? "Preview not supported for this record type"
               : "Record not found",
           ),
@@ -660,11 +653,7 @@
           ...new Set(available.map((item) => item.entityLabel).filter(Boolean)),
         ].slice(0, 4);
         left.append(
-          el(
-            "strong",
-            "",
-            items.length + (items.length === 1 ? " record" : " records"),
-          ),
+          el("strong", "", items.length + " records"),
           document.createTextNode(
             labels.length ? " · " + labels.join(" · ") : "",
           ),
@@ -703,6 +692,7 @@
                     !skippedHero &&
                     typeof item.heroValue === "string" &&
                     item.heroValue &&
+                    f.mono === true &&
                     f.value === item.heroValue
                   ) {
                     skippedHero = true;
@@ -731,7 +721,14 @@
             right.append(el("span", "row-metric", item.heroValue));
           }
           const href = safeUrl(item.href);
-          if (href) right.append(openLink(href, "row-open", "↗"));
+          if (href) {
+            const link = openLink(href, "row-open", "↗");
+            link.setAttribute(
+              "aria-label",
+              "Open " + (item.name || item.shortcode),
+            );
+            right.append(link);
+          }
 
           row.append(mediaTile(item, "row-media"), main, right);
           card.append(row);

@@ -19,16 +19,6 @@ import {
 
 const resultSchema = z.object({ outcome: z.string() });
 
-function deferred<T = void>() {
-  let resolveDeferred!: (value: T | PromiseLike<T>) => void;
-  let rejectDeferred!: (reason?: unknown) => void;
-  const promise = new Promise<T>((resolve, reject) => {
-    resolveDeferred = resolve;
-    rejectDeferred = reject;
-  });
-  return { promise, resolve: resolveDeferred, reject: rejectDeferred };
-}
-
 describe("RunOperation receipt hardening", () => {
   const ctx = withTestDb();
 
@@ -320,10 +310,10 @@ describe("RunOperation receipt hardening", () => {
         kind: "leased_work",
         payload: { batch: "complete-race" },
       };
-      const attempt1Entered = deferred();
-      const attempt1Release = deferred();
-      const attempt2Entered = deferred();
-      const attempt2Release = deferred();
+      const attempt1Entered = Promise.withResolvers<void>();
+      const attempt1Release = Promise.withResolvers<void>();
+      const attempt2Entered = Promise.withResolvers<void>();
+      const attempt2Release = Promise.withResolvers<void>();
 
       const attempt1 = executeLeasedOperation(
         ctx.db,
@@ -386,10 +376,10 @@ describe("RunOperation receipt hardening", () => {
         kind: "leased_work",
         payload: { batch: "fail-race" },
       };
-      const fail1Entered = deferred();
-      const fail1Release = deferred();
-      const fail2Entered = deferred();
-      const fail2Release = deferred();
+      const fail1Entered = Promise.withResolvers<void>();
+      const fail1Release = Promise.withResolvers<void>();
+      const fail2Entered = Promise.withResolvers<void>();
+      const fail2Release = Promise.withResolvers<void>();
 
       const failingAttempt1 = executeLeasedOperation(
         ctx.db,

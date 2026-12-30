@@ -80,7 +80,6 @@ const SERIES_COLORS = 8;
 /** Root-level spend (not under any sub-project) in the phase breakdown. */
 const PROJECT_LEVEL_ID = "project-level";
 
-const money = (value: number) => formatCurrency(value);
 const columnMoney = (value: number) =>
   formatCurrency(value, 2, { fixedCents: true });
 const seriesColor = (index: number) =>
@@ -147,7 +146,7 @@ function budgetFigures(blocks: readonly ReportBlock[]): BudgetFigures | null {
 const upperHint = (budget: BudgetFigures) =>
   budget.estimateUpper == null
     ? undefined
-    : `up to ${money(budget.estimateUpper)}`;
+    : `up to ${formatCurrency(budget.estimateUpper)}`;
 
 interface SpendSplit {
   actual: number;
@@ -320,12 +319,11 @@ function vendorSegments(analytics: ExpenseAnalyticsOut) {
   const vendorNet = ranked.reduce((total, row) => total + row.net, 0);
   return {
     rows: [
-      ...top.map((row, index) => ({
+      ...top.map((row) => ({
         id: String(row.vendorId),
         vendorId: String(row.vendorId),
         label: row.vendorName,
         value: row.net,
-        color: seriesColor(index),
       })),
       ...(rest.length > 0
         ? [
@@ -334,7 +332,6 @@ function vendorSegments(analytics: ExpenseAnalyticsOut) {
               vendorId: null,
               label: countLabel(rest.length, "other vendor"),
               value: restNet,
-              color: "var(--progress-track)",
             },
           ]
         : []),
@@ -497,7 +494,7 @@ function StackedBar({
                       : "left-0 -translate-x-1/2",
                 )}
               >
-                Estimate {money(marker)}
+                Estimate {formatCurrency(marker)}
               </span>
               <span
                 className={cn(
@@ -546,7 +543,7 @@ function FundedSplit({ data }: { data: ProjectContributionOut }) {
             />
             <span className="min-w-0 truncate">{row.party.name}</span>
             <span className="ml-auto font-mono text-muted-foreground tabular-nums">
-              {money(row.initiallyFunded)}
+              {formatCurrency(row.initiallyFunded)}
             </span>
           </li>
         ))}
@@ -558,7 +555,7 @@ function FundedSplit({ data }: { data: ProjectContributionOut }) {
             />
             <span>Unattributed</span>
             <span className="ml-auto font-mono tabular-nums">
-              {money(unattributed)}
+              {formatCurrency(unattributed)}
             </span>
           </li>
         )}
@@ -576,7 +573,7 @@ function DecisionDelta({ value }: { value: number }) {
       )}
     >
       {value > 0 ? "+" : value < 0 ? "−" : ""}
-      {money(Math.abs(value))}
+      {formatCurrency(Math.abs(value))}
     </span>
   );
 }
@@ -612,7 +609,7 @@ function VendorRows({ analytics }: { analytics: ExpenseAnalyticsOut }) {
   }
   return (
     <ChartRows
-      label={`Spend by vendor, ${money(analytics.summary.net)} net`}
+      label={`Spend by vendor, ${formatCurrency(analytics.summary.net)} net`}
       rows={items}
     />
   );
@@ -806,7 +803,7 @@ function ContributionTable({ data }: { data: ProjectContributionOut }) {
       <SectionHeading
         aside={
           <span className="font-mono text-xs text-muted-foreground tabular-nums">
-            {money(data.wholeGroupCost)} whole-group cost
+            {formatCurrency(data.wholeGroupCost)} whole-group cost
           </span>
         }
       >
@@ -930,21 +927,21 @@ function FinancialsMode({
           id: "paid",
           label: "Paid",
           icon: budget.icons.actual,
-          value: money(budget.actual),
+          value: formatCurrency(budget.actual),
           money: true,
         },
         {
           id: "committed",
           label: "Committed",
           icon: budget.icons.committed,
-          value: money(budget.committed),
+          value: formatCurrency(budget.committed),
           money: true,
         },
         {
           id: "estimate",
           label: "Estimate",
           icon: budget.icons.estimate,
-          value: estimate == null ? <NoneValue /> : money(estimate),
+          value: estimate == null ? <NoneValue /> : formatCurrency(estimate),
           context: upperHint(budget),
           money: estimate != null,
         },
@@ -954,7 +951,7 @@ function FinancialsMode({
                 id: "credits",
                 label: "Credits",
                 icon: budget.icons.credits,
-                value: money(-budget.credits),
+                value: formatCurrency(-budget.credits),
                 money: true,
                 tone: "muted" as const,
               },
@@ -965,7 +962,11 @@ function FinancialsMode({
           label: "Remaining",
           icon: budget.icons.remaining,
           value:
-            budget.remaining == null ? <NoneValue /> : money(budget.remaining),
+            budget.remaining == null ? (
+              <NoneValue />
+            ) : (
+              formatCurrency(budget.remaining)
+            ),
           money: budget.remaining != null,
           tone:
             budget.remaining != null && budget.remaining < 0
@@ -1012,20 +1013,20 @@ function FinancialsMode({
         <output className="font-mono text-sm tabular-nums" aria-live="polite">
           {focused ? (
             <>
-              {focused.label}: {money(focused.value)} paid
+              {focused.label}: {formatCurrency(focused.value)} paid
               {includeCommitted && focused.committed > 0
-                ? ` · ${money(focused.committed)} committed`
+                ? ` · ${formatCurrency(focused.committed)} committed`
                 : ""}
             </>
           ) : (
             <>
-              {money(paidTotal)} paid
+              {formatCurrency(paidTotal)} paid
               {includeCommitted && committedTotal > 0
-                ? ` · ${money(committedTotal)} committed`
+                ? ` · ${formatCurrency(committedTotal)} committed`
                 : ""}
               <span className="text-muted-foreground">
                 {estimate != null
-                  ? ` of ${money(estimate)} estimate`
+                  ? ` of ${formatCurrency(estimate)} estimate`
                   : " · no estimate"}
               </span>
             </>
@@ -1039,7 +1040,7 @@ function FinancialsMode({
             includeCommitted={includeCommitted}
             highlighted={highlighted}
             onHighlight={setHighlighted}
-            label={`${money(total)} against ${estimate != null ? money(estimate) : "no"} estimate`}
+            label={`${formatCurrency(total)} against ${estimate != null ? formatCurrency(estimate) : "no"} estimate`}
           />
         ) : (
           <EmptyState size="inline">No spend recorded yet.</EmptyState>
@@ -1316,6 +1317,9 @@ export const ProjectReportSlot: DetailSlotComponent<"project"> = ({
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <ReportFailures failures={reports.failures} />
+      {images.isError ? (
+        <QueryError query={images} title="project photos" />
+      ) : null}
       <ProjectReport
         projectId={record.id}
         name={record.name}
@@ -1344,7 +1348,6 @@ export const ProjectReportSlot: DetailSlotComponent<"project"> = ({
             <FundedSplit data={contribution.data} />
           ) : null
         }
-        residence={null}
         expenseCount={paid.data?.summary.count ?? 0}
         taskCount={model?.tasksTotal ?? 0}
         onOpenPhotos={() =>
@@ -1406,7 +1409,6 @@ export const ProjectAnalyticsSlot: DetailSlotComponent<"project"> = ({
           data={analytics.data}
           id={record.id}
           residence={residence}
-          linked
         />
       ) : null}
       {contribution.isPending ? (

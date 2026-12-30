@@ -131,7 +131,7 @@ export const plugin = defineEntityWebPlugin("purchase")({
   },
   listRenderers: {
     "spending-category-summary": implemented<ListRenderer<"purchase">>(
-      (helper) => categorySummaryListRenderer(helper),
+      categorySummaryListRenderer,
     ),
     "vendor-cell": implemented(purchaseListRenderers["vendor-cell"]),
     "order-link": implemented(purchaseListRenderers["order-link"]),

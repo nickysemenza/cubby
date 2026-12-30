@@ -103,11 +103,6 @@ public actor PhotoImportRunUploader {
         }
     }
 
-    private struct StagedUpload: Sendable {
-        let imageID: ImageCode
-        let sha256: String
-    }
-
     private let waitForConditions: PhotoImportConditions.Wait?
     private let waitingReason: (@Sendable () -> String?)?
     private var waits: [UUID: String] = [:]
@@ -145,7 +140,7 @@ public actor PhotoImportRunUploader {
     public private(set) var runID: RunShortcode?
     private var photos: [PhotoImportRunPhoto] = []
     private var positions: [String: Int] = [:]
-    private var staged: [String: StagedUpload] = [:]
+    private var staged: [String: PhotoImportRunCheckpoint.Uploaded] = [:]
     private var invalidatedStaging: Set<ImageCode> = []
     private var pendingUploads: [String: PhotoImportRunCheckpoint.Pending] = [:]
     private var finalizedIDs: Set<String> = []
@@ -251,9 +246,7 @@ public actor PhotoImportRunUploader {
         checkpoint.sealed = sealed
         checkpoint.positionOffset = positionOffset
         checkpoint.legacy = legacy
-        checkpoint.uploaded = staged.mapValues {
-            PhotoImportRunCheckpoint.Uploaded(imageID: $0.imageID, sha256: $0.sha256)
-        }
+        checkpoint.uploaded = staged
         checkpoint.pending = pendingUploads
         checkpoint.finalized = finalizedIDs
         checkpoint.analyzed = analyzedIDs
@@ -372,7 +365,7 @@ public actor PhotoImportRunUploader {
         admitted = state.admitted
         sealed = state.sealed
         positionOffset = state.positionOffset
-        staged = state.uploaded.mapValues { StagedUpload(imageID: $0.imageID, sha256: $0.sha256) }
+        staged = state.uploaded
         pendingUploads = state.pending
         finalizedIDs = state.finalized
         analyzedIDs = state.analyzed
@@ -609,7 +602,7 @@ public actor PhotoImportRunUploader {
             guard let prepared = photo.staged, staged[photo.id] == nil, !finalizedIDs.contains(photo.id),
                 !invalidatedStaging.contains(prepared.imageID)
             else { continue }
-            staged[photo.id] = StagedUpload(imageID: prepared.imageID, sha256: prepared.sha256)
+            staged[photo.id] = .init(imageID: prepared.imageID, sha256: prepared.sha256)
             pendingUploads.removeValue(forKey: photo.id)
         }
         // Also retries an earlier checkpoint write before any network work resumes.
@@ -757,13 +750,11 @@ public actor PhotoImportRunUploader {
                 let perceptualHash =
                     photo.analysis?.perceptualHash
                     ?? (try? PerceptualHash64.compute(fileURL: photo.file.url))
-                return PhotoImportStageInputItemsItem(
-                    clientId: photo.id, filename: photo.file.filename, contentType: contentType,
-                    size: photo.file.size, width: photo.file.width, height: photo.file.height,
-                    sha256: hashes[photo.id] ?? "", perceptualHash: perceptualHash?.hex,
-                    sourceFingerprint: photo.analysis?.sourceFingerprint.map {
-                        .init(hash: $0.hash.hex, aspectRatio: $0.aspectRatio)
-                    })
+                return PhotoImportStaging.stageItem(
+                    clientID: photo.id, file: photo.file, contentType: contentType,
+                    sha256: hashes[photo.id] ?? "", perceptualHash: perceptualHash,
+                    sourceFingerprint: photo.analysis?.sourceFingerprint,
+                    allowExactReuse: nil)
             }
         let submitted = Set(newItems.map(\.clientId))
         let filesByID = Dictionary(
@@ -787,7 +778,7 @@ public actor PhotoImportRunUploader {
             }
             logFailures("stage images", counts: ["server rejected item": partitioned.failed.count])
             for existing in partitioned.existing {
-                staged[existing.id] = StagedUpload(
+                staged[existing.id] = .init(
                     imageID: existing.imageID, sha256: hashes[existing.id] ?? "")
             }
             for transfer in partitioned.uploads {
@@ -869,7 +860,7 @@ public actor PhotoImportRunUploader {
         report: (@Sendable (Progress) -> Void)?
     ) {
         if case .success = result.outcome {
-            staged[result.id] = StagedUpload(imageID: result.imageID, sha256: sha256)
+            staged[result.id] = .init(imageID: result.imageID, sha256: sha256)
             uploadFailures.remove(result.id)
             pendingUploads.removeValue(forKey: result.id)
         } else if case .failure(let error) = result.outcome, !error.isCancellation {
@@ -1024,9 +1015,8 @@ public actor PhotoImportRunUploader {
 }
 
 extension Array {
-    fileprivate func chunked(into size: Int) -> [[Element]] {
-        guard size > 0 else { return isEmpty ? [] : [self] }
-        return stride(from: 0, to: count, by: size).map { Array(self[$0..<Swift.min($0 + size, count)]) }
+    func chunked(into size: Int) -> [[Element]] {
+        stride(from: 0, to: count, by: size).map { Array(self[$0..<Swift.min($0 + size, count)]) }
     }
 }
 

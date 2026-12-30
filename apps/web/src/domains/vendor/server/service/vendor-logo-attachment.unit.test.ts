@@ -14,7 +14,6 @@ function fixture(replace: LogoPorts["replaceVendorLogo"]) {
   const removeNew = vi.fn(async () => {});
   const removeOld = vi.fn(async () => {});
   const service = createVendorLogoService({
-    contentTypeToExtension: () => "png",
     generateImageKey: () => "synthetic-new-key",
     deleteUploadedObject: removeNew,
     deleteDetachedObjects: removeOld,

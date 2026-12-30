@@ -118,17 +118,18 @@ export function groupSections<T>(
         )
     )
       continue;
+    const collapsed = config.collapsed?.has(group.key) ?? false;
     const section: GroupSection<T> = {
       key: group.key,
       label: group.label,
       icon: config.choice.icon,
       count: group.count,
       depth: group.path.length - 1,
-      collapsed: config.collapsed?.has(group.key) ?? false,
+      collapsed,
       onToggle: config.onToggle
         ? () => config.onToggle?.(group.key)
         : undefined,
-      items: occurrences.get(group.key) ?? [],
+      items: collapsed ? [] : (occurrences.get(group.key) ?? []),
       onFilter:
         config.onFilter &&
         (config.canFilter?.(group) ??
@@ -140,9 +141,6 @@ export function groupSections<T>(
       ...config.header?.(group),
       addRow: config.addRow?.(group) ?? undefined,
     };
-    // Consume the whole section before hiding rows, including nested children:
-    // collapse changes presentation, never the server's page membership.
-    if (section.collapsed) section.items = [];
     sections.push(section);
   }
   return sections;

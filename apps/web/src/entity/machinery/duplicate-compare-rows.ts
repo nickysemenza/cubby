@@ -1,5 +1,6 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import type { FinancialReconciliationSummary } from "@cubby/schemas/financial-reconciliation";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 
@@ -172,13 +173,10 @@ function refCell(
   };
 }
 
-function currencyCell(
-  amount: number | null | undefined,
-  note?: string,
-): CellSpec {
+function currencyCell(amount: number | null | undefined): CellSpec {
   if (amount == null || Number.isNaN(amount)) return emptyCell();
   return {
-    cell: { kind: "currency", amount, note },
+    cell: { kind: "currency", amount },
     // oxlint-disable-next-line cubby/no-raw-to-fixed -- canonical dedupe equality key
     canonical: amount.toFixed(2),
   };
@@ -238,7 +236,7 @@ function hasDistinctNonNull(
 }
 
 function settlementTone(
-  status: string | null | undefined,
+  status: FinancialReconciliationSummary["status"] | undefined,
 ): "positive" | "warning" | "destructive" | "secondary" {
   switch (status) {
     case "match":
@@ -246,9 +244,7 @@ function settlementTone(
     case "mismatch":
       return "destructive";
     case "pending":
-    case "partial":
-    case "over":
-    case "under":
+    case "partly_settled":
       return "warning";
     default:
       return "secondary";
@@ -320,8 +316,8 @@ export function buildPurchaseCompareRows(
           fieldValueOf(record.fields.financialReconciliationLabel),
         );
         const rec = fieldValueOf(record.fields.financialReconciliation);
-        if (!label && !rec) return emptyCell();
-        const text = label ?? rec?.status ?? "Unknown";
+        const text = label ?? rec?.status;
+        if (!text) return emptyCell();
         const canonical = rec
           ? `${rec.status}:${rec.transactionCount}:${rec.postedTotal}`
           : normKey(text);
@@ -804,9 +800,7 @@ export function buildProductCompareRows(
       "size",
       "Size",
       map((record) =>
-        textCell(
-          [record.size, record.sizeSystem].filter(Boolean).join(" ") || null,
-        ),
+        textCell([record.size, record.sizeSystem].filter(Boolean).join(" ")),
       ),
     ),
     makeRow(

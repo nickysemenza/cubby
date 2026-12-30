@@ -127,7 +127,6 @@ fn expands_a_sub_recipe_scaled_by_yield() {
 
 #[test]
 fn multiplies_line_scale_through_nested_fractions() {
-    // scale 2 × (half a sauce) × 400 g tomato = 400 g, two levels deep.
     let (needs, blocked) = expand(WNeedsInput {
         lines: vec![line("parent", 2.0, 0)],
         recipes: vec![
@@ -374,6 +373,7 @@ fn guards_against_cycles_without_hanging() {
     });
 
     // The non-cyclic part of `a` still lands.
+    assert_eq!(ids(&needs), vec!["salt"]);
     close(value(need(&needs, "salt")), 5.0);
     assert_eq!(blocked, vec![("a".into(), WNeedsBlockReason::Cycle)]);
 }

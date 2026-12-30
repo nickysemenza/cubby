@@ -15,11 +15,7 @@ import { productCoverageProblemQueries } from "@cubby/schemas/entity-definitions
  * Drizzle expressions, or detector callbacks.
  */
 /** Full schema roster; it makes a new ProblemKey a registry compile/test gate. */
-const isProblemKey = (key: string): key is ProblemKey =>
-  Object.hasOwn(PROBLEM_CLASS, key);
-
-export const expectedProblemKeys =
-  Object.keys(PROBLEM_CLASS).filter(isProblemKey);
+export const expectedProblemKeys = Object.keys(PROBLEM_CLASS) as ProblemKey[];
 
 const definitions: readonly ProblemQuery[] = [
   ...productCoverageProblemQueries,

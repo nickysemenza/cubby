@@ -61,12 +61,13 @@ const productCategory: CompactFieldRenderer = (record, context) =>
 
 const productExternalIds = checkedRenderer(externalIdsRow, (record) => {
   const ids = record.externalIds;
+  const sourceLabels = ids.map((id) => id.source).join(", ");
   return ids.length > 0 ? (
     <span
       className="block truncate text-xs text-muted-foreground"
-      title={ids.map((id) => id.source).join(", ")}
+      title={sourceLabels}
     >
-      {ids.map((id) => id.source).join(", ")}
+      {sourceLabels}
     </span>
   ) : (
     <NoneValue />

@@ -7,7 +7,6 @@ import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
 import { hashKey, type QueryClient } from "@tanstack/react-query";
 
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
-import { shiftPlainDate } from "~/lib/household-date";
 import { formatPlainDate } from "~/lib/plain-date";
 
 import type { CalendarFilters } from "./calendar-filters";
@@ -87,12 +86,7 @@ function calendarRead({
     filters: filters?.filters,
   });
   const startDate = formatPlainDate(range.visibleStart);
-  // Week draws the next week compact below it, so it reads both; its totals
-  // and actions stay on the one week.
-  const endDateExclusive =
-    period === "week"
-      ? shiftPlainDate(formatPlainDate(range.visibleEnd), 7)
-      : formatPlainDate(range.visibleEnd);
+  const endDateExclusive = formatPlainDate(range.visibleEnd);
   return {
     kind: isLongCalendarPeriod(period) ? "overview" : "range",
     input: {

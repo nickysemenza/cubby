@@ -116,12 +116,11 @@ function purchaseCueCheck(
   const preheaderClipped =
     (html?.preheader ?? null) !== null && preheader !== html?.preheader;
   const cues = [
-    ...new Map(
-      [...(html?.cues ?? []), ...plainCues.cues].map((cue) => [
+    ...new Set(
+      [...(html?.cues ?? []), ...plainCues.cues].map((cue) =>
         cue.toLowerCase(),
-        cue,
-      ]),
-    ).keys(),
+      ),
+    ),
   ];
   const missing = (serialized: string, bodyFull: boolean) =>
     (cuesOmitted && (!bodyFull || preheaderClipped)) ||
@@ -165,8 +164,6 @@ function bodyRendering(
     : plainReadable > 2 * html.readable_chars;
   return { text: preferPlain ? plain : htmlText, droppedAlternative: true };
 }
-
-/** Footer boilerplate is stripped in one WASM pass via `htmlWasm.strip_footer_lines`. */
 
 const urlHost = (href: string) => {
   try {
@@ -301,7 +298,7 @@ function triageView(
     if (!structuredComplete) reasons.add("structured_data_clipped");
     htmlEvidenceComplete =
       structuredComplete &&
-      !unreadableMailImages(html, plain) &&
+      !reasons.has("image_only") &&
       !reasons.has("links_clipped") &&
       !reasons.has("images_clipped");
   }

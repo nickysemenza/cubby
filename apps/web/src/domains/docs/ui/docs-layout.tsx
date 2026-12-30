@@ -3,8 +3,8 @@ import { groupBy } from "es-toolkit";
 import { useEffect, useState } from "react";
 
 import { Page } from "~/entity/page/page";
-import { Disclosure } from "~/ui/surfaces/disclosure";
 import {
+  Disclosure,
   DisclosureBody,
   DisclosureRoot,
   DisclosureTrigger,
@@ -55,11 +55,14 @@ function DocsNavGroup({
   );
 }
 
+const groupedDocSections = Object.entries(
+  groupBy(docSections, (section) => section.group),
+);
+
 function DocsNavigation({ activeSlug }: { activeSlug?: string }) {
-  const groups = groupBy(docSections, (section) => section.group);
   return (
     <Stack gap="md">
-      {Object.entries(groups).map(([group, sections]) => (
+      {groupedDocSections.map(([group, sections]) => (
         <DocsNavGroup
           key={group}
           group={group}

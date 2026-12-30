@@ -6,21 +6,10 @@ import type {
 import { calendarSourceMatches } from "@cubby/schemas/calendar";
 import type { RawCalendarItem as CalendarItem } from "@cubby/schemas/calendar-raw-read";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type { AnyColumn, SQL } from "drizzle-orm";
-import {
-  and,
-  asc,
-  eq,
-  gte,
-  isNotNull,
-  isNull,
-  lte,
-  ne,
-  or,
-  sql,
-} from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
+import { and, asc, eq, gte, isNull, lte, ne, or, sql } from "drizzle-orm";
 
-import { plantingDisplayName } from "~/domains/garden/server/repo/garden";
+import { plantingDisplayName } from "~/domains/plant/server/repo/windows";
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -30,41 +19,36 @@ import { location, plant, planting } from "~/server/db/schema";
 /** The planting lifecycle's milestone date columns, in the order they occur.
  * Shared by the "any milestone falls in range" read predicate and by
  * `mapPlantingItems`'s per-milestone emission. */
-const MILESTONE_COLUMNS = {
-  sowed: planting.sowedOn,
-  planned_transplant: planting.plannedTransplantOn,
-  transplanted: planting.transplantedOn,
-  finished: planting.finishedOn,
-} as const satisfies Record<CalendarPlantingMilestone, AnyColumn>;
+const MILESTONE_DATE = {
+  sowed: "sowedOn",
+  planned_transplant: "plannedTransplantOn",
+  transplanted: "transplantedOn",
+  finished: "finishedOn",
+} as const satisfies Record<
+  CalendarPlantingMilestone,
+  keyof CalendarPlantingRow & keyof typeof planting
+>;
 
-// SAFETY: `Object.keys` only widens to `string[]` — the keys are exactly
-// `MILESTONE_COLUMNS`'s own, which the `satisfies` above already ties to
-// `CalendarPlantingMilestone`.
-const MILESTONES = Object.keys(
-  MILESTONE_COLUMNS,
-) as CalendarPlantingMilestone[];
+const MILESTONES = Object.keys(MILESTONE_DATE) as CalendarPlantingMilestone[];
 
 const milestoneInRange = (input: CalendarRangeInput, endInclusive: string) =>
   or(
     ...MILESTONES.map((milestone) =>
       and(
-        isNotNull(MILESTONE_COLUMNS[milestone]),
-        gte(MILESTONE_COLUMNS[milestone], input.startDate),
-        lte(MILESTONE_COLUMNS[milestone], endInclusive),
+        gte(planting[MILESTONE_DATE[milestone]], input.startDate),
+        lte(planting[MILESTONE_DATE[milestone]], endInclusive),
       ),
     ),
   );
 
 const noMilestone = () =>
-  and(...MILESTONES.map((milestone) => isNull(MILESTONE_COLUMNS[milestone])));
+  and(
+    ...MILESTONES.map((milestone) =>
+      isNull(planting[MILESTONE_DATE[milestone]]),
+    ),
+  );
 
-/**
- * One bounded read of every planting with at least one lifecycle milestone
- * (`sowedOn`/`transplantedOn`/`finishedOn`) inside the queried range. A row
- * can carry more than one in-range milestone (e.g. sowed AND
- * transplanted this month) — `mapPlantingItems` is what turns each populated,
- * in-range date into its own item.
- */
+/** Loads plantings with any in-range date in MILESTONE_DATE. */
 export const loadCalendarPlantings = async (
   db: Database,
   input: CalendarRangeInput,
@@ -151,10 +135,8 @@ export const loadTimelinePlantings = async (
     .select({
       status: planting.status,
       shortcode: planting.shortcode,
-      plantShortcode: plant.shortcode,
       plantName: plant.name,
       gardenGuideKey: plant.gardenGuideKey,
-      locationShortcode: location.shortcode,
       locationName: location.name,
       plannedWindow: planting.plannedWindow,
       sowedOn: planting.sowedOn,
@@ -210,13 +192,6 @@ export interface CalendarPlantingRow {
   transplantedOn: string | null;
   finishedOn: string | null;
 }
-
-const MILESTONE_DATE = {
-  sowed: "sowedOn",
-  planned_transplant: "plannedTransplantOn",
-  transplanted: "transplantedOn",
-  finished: "finishedOn",
-} satisfies Record<CalendarPlantingMilestone, keyof CalendarPlantingRow>;
 
 /**
  * One `CalendarItem` per populated, in-range milestone — a planting sowed and
@@ -281,10 +256,8 @@ export const loadCalendarPlantingSeasons = (
   getDb(db)
     .select({
       shortcode: planting.shortcode,
-      plantShortcode: plant.shortcode,
       plantName: plant.name,
       gardenGuideKey: plant.gardenGuideKey,
-      locationShortcode: location.shortcode,
       locationName: location.name,
       startDate: seasonStart,
       finishedOn: planting.finishedOn,

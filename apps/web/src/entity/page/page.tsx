@@ -56,7 +56,7 @@ const isTextTitle = (value: ReactNode): value is string =>
 
 /** Stable slots for table-owned query tools, actions, and suggestion status. */
 export function usePageWorkbenchTarget(
-  slot: "utilities" | "actions" | "status" | "tabs" = "utilities",
+  slot: "utilities" | "actions" | "tabs" = "utilities",
   enabled = true,
 ): HTMLDivElement | null {
   const [target, setTarget] = useState<HTMLDivElement | null>(null);
@@ -326,8 +326,6 @@ function ListPageBody({
   );
 }
 
-const ignoreCount = () => undefined;
-
 function DetailPageShell(props: PageDetailProps) {
   const loadingLabel = isTextTitle(props.title)
     ? `Loading ${props.title.toLocaleLowerCase()} details…`
@@ -391,7 +389,7 @@ function DetailPageShell(props: PageDetailProps) {
         {props.workspace ? null : <DetailPageHeader {...header} />}
         <PageIdentityContext.Provider value={null}>
           <PageDetailContext.Provider value={detail}>
-            <PageCountContext.Provider value={ignoreCount}>
+            <PageCountContext.Provider value={null}>
               <Suspense fallback={<ListLoadingSkeleton label={loadingLabel} />}>
                 {props.children}
               </Suspense>

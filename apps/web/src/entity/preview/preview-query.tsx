@@ -5,8 +5,6 @@ import { QueryError } from "~/ui/primitives/error-display";
 
 import { PreviewDeleted, PreviewLoading } from "./manifest-card";
 
-type PreviewRefetchResult = object;
-
 export function PreviewQuery<T>({
   query,
   label,
@@ -18,7 +16,7 @@ export function PreviewQuery<T>({
     isLoading: boolean;
     isError: boolean;
     error?: unknown;
-    refetch: () => Promise<PreviewRefetchResult>;
+    refetch: () => Promise<object>;
   };
   label: string;
   children: (data: NonNullable<T>) => ReactNode;

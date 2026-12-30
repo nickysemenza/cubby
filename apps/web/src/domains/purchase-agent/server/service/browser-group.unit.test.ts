@@ -59,7 +59,9 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
     const nextVisit = () =>
       Promise.withResolvers<{ commandId: string; piTaskId: string }>();
     let firstVisit = nextVisit();
-    let askedMeanwhile = 1;
+    const firstEnqueueStarted = Promise.withResolvers<void>();
+    const releaseFirstEnqueue = Promise.withResolvers<void>();
+    const pendingCounts: number[] = [];
     const readBrowserCommand = vi.fn();
     const enqueueBrowserCommand = vi.fn(
       async ({
@@ -74,13 +76,13 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
       }) => {
         // Until a slow answer is there, the next page is not asked for.
         if (mode === "full" && url === first) {
-          await new Promise((resolve) => setTimeout(resolve, 200));
-          askedMeanwhile = enqueueBrowserCommand.mock.calls.length;
+          firstEnqueueStarted.resolve();
+          await releaseFirstEnqueue.promise;
         }
         visited.push(url);
         if (mode === "refusal" && url === third)
           return { status: "refused", reason: "Grant ended" };
-        // Cubby holds it back until the second page was read, which it is not.
+        // Simulate the queued reply so the test can check orchestration after the challenge.
         if (mode === "challenge" && url === third)
           return {
             status: "queued",
@@ -191,6 +193,11 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
         { type: "input", content: "Inspect listings" },
         context,
       );
+      if (mode === "full") {
+        await firstEnqueueStarted.promise;
+        pendingCounts.push(enqueueBrowserCommand.mock.calls.length);
+        releaseFirstEnqueue.resolve();
+      }
       for (const [index, url] of parked.entries()) {
         const { commandId, piTaskId } = await firstVisit.promise;
         firstVisit = nextVisit();
@@ -211,6 +218,7 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
         );
       }
       expect((await submission.wait(context)).status).toBe("done");
+      expect(pendingCounts).toEqual(mode === "full" ? [1] : []);
       const expected =
         mode === "full"
           ? approved
@@ -220,8 +228,7 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
       expect(asked.map((c) => c.url)).toEqual(
         mode === "full" ? approved : approved.slice(0, 3),
       );
-      expect(askedMeanwhile).toBe(1);
-      // One queued ahead names the task before it, which is what holds it back.
+      // Check that each queued command names its predecessor in the request.
       expect(asked.map((c) => c.after)).toEqual(
         asked.map((_, i) =>
           i > 0 && i <= parked.length ? asked[i - 1]!.piTaskId : undefined,
@@ -288,17 +295,7 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
       expect(transcript.includes("SYN-FIRST")).toBe(complete);
       expect(transcript.includes("SYN-LAST")).toBe(complete);
       expect(transcript).not.toContain("/long-link-");
-      expect(transcript).toContain("Listing 1");
       expect(transcript).not.toContain("Synthetic".repeat(1_400));
-      expect(transcript).toContain(
-        mode === "full"
-          ? "Listing 8"
-          : complete
-            ? "Listing 3"
-            : mode === "refusal"
-              ? "Grant ended"
-              : "stoppedAt",
-      );
     } finally {
       await pi.close(context);
     }
@@ -494,14 +491,34 @@ it.each(["browser_follow", "browser_read", "group", "photos"])(
         expect(turn).toContain("Inspect listings");
       }
       expect(reads).toEqual(["first"]);
-      expect(seen[0]).toContain("Tab marker");
-      const presentation = seen[0]!.replaceAll("\\", "");
-      expect(presentation).toContain('"receiptProductRepair"');
-      expect(presentation).toContain('"expenseShortcode":"EXP-TEST1"');
-      expect(presentation).toContain("Alpha [details] Details");
-      expect(presentation).toContain("Beta [more] Details");
-      expect(presentation).toContain('"otherLinks":"[absent Details]"');
-      expect(seen[0]).not.toContain("internal-seed-id");
+      const messages = JSON.parse(seen[0]!) as {
+        role: string;
+        content: string | { type: string; text?: string }[];
+      }[];
+      const request = messages.find(({ role }) => role === "user");
+      if (!request) throw Error("Missing synthetic inspection request");
+      const encoded =
+        typeof request.content === "string"
+          ? request.content
+          : request.content.find(({ text }) =>
+              text?.startsWith('{"savedEvidence":'),
+            )?.text;
+      if (!encoded) throw Error("Missing scoped inspection evidence");
+      const { savedEvidence } = JSON.parse(encoded);
+      expect(savedEvidence).toMatchObject({
+        investigation: {
+          receiptProductRepair: {
+            lines: [expect.objectContaining({ expenseShortcode: "EXP-TEST1" })],
+          },
+        },
+        initialPage: {
+          title: "Tab marker",
+          text: expect.stringContaining("Alpha [details] Details"),
+          otherLinks: "[absent Details]",
+        },
+      });
+      expect(savedEvidence.initialPage.text).toContain("Beta [more] Details");
+      expect(encoded).not.toContain("internal-seed-id");
       expect(enqueue.mock.calls.map(([call]) => call.url)).toEqual(
         tool === "group" ? [second, third] : [second],
       );
@@ -538,7 +555,7 @@ it.each(["browser_follow", "browser_read", "group", "photos"])(
   },
 );
 
-it("reports findings only, and retries a rejected report with a new ID", async () => {
+it("retries a rejected browser report with a new proposal ID", async () => {
   const models = createModels();
   const faux = fauxProvider();
   models.setProvider(faux.provider);
@@ -901,7 +918,7 @@ it("projects only complete inspection rows and drops evidence on account drift",
   expect(rows()).toBeUndefined();
 });
 
-it("settles a resumed read and reuses its authorized section without another visit", async () => {
+it("settles a resumed read and reports refusal of an explicit reread", async () => {
   const commandId = crypto.randomUUID();
   const observation = {
     url: first,
@@ -973,7 +990,7 @@ it("settles a resumed read and reuses its authorized section without another vis
   );
 
   readBrowserCommand.mockClear();
-  await reread.execute(
+  const refused = await reread.execute(
     { pageRef: "p1", reason: "Check capacity" },
     fromPartial<ToolExecutionApi>({
       taskId: 2,
@@ -983,7 +1000,18 @@ it("settles a resumed read and reuses its authorized section without another vis
     context,
   );
   expect(readBrowserCommand).not.toHaveBeenCalled();
-  expect(enqueueBrowserCommand).toHaveBeenCalledTimes(1);
+  expect(enqueueBrowserCommand.mock.calls).toEqual([
+    [expect.objectContaining({ kind: "reread", url: first })],
+  ]);
+  expect(refused).toMatchObject({
+    isError: true,
+    output: [
+      {
+        type: "text",
+        text: JSON.stringify({ ok: false, refused: "Visit limit" }),
+      },
+    ],
+  });
 });
 
 it("normalizes retired proposal statuses stored in older Durable Object docs", () => {

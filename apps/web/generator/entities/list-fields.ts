@@ -186,10 +186,15 @@ const keyPlural = (entity: CompiledEntity) => {
   return name.endsWith("y") ? `${name.slice(0, -1)}ies` : `${name}s`;
 };
 
-const titleColumn = (entity: CompiledEntity): string | null =>
-  entity.fieldModel.storage.find(
-    (stored) => stored.key === entity.inspector.titleField,
-  )?.column ?? null;
+const titleColumn = (entity: CompiledEntity): string | null => {
+  const title = entity.fieldModel.fields.find(
+    ({ readKey }) => readKey === entity.inspector.titleField,
+  );
+  return (
+    entity.fieldModel.storage.find(({ key }) => key === title?.key)?.column ??
+    null
+  );
+};
 
 /**
  * The record keys of a JSON field's item schema (`z.array(z.object(…))`),
@@ -356,8 +361,6 @@ const compileRowsVia = (
         : byKey.get(reference);
   const repositoryType =
     storage.kind === "repository" ? (storage.types[terminal] ?? null) : null;
-  const reason = (verb: "sort" | "group") =>
-    `Goes through a list of ${rowSet.label}. Only paths that lead to a single record can ${verb}.`;
   return {
     shape: "rows",
     path,
@@ -376,7 +379,7 @@ const compileRowsVia = (
             titleColumn: titleColumn(target),
             column: stored?.column ?? null,
           },
-    sort: reason("sort"),
+    sort: `Goes through a list of ${rowSet.label}. Only paths that lead to a single record can sort.`,
     group:
       target === undefined
         ? `Grouping values from ${rowSet.label} is unavailable.`
@@ -449,12 +452,11 @@ const compileVia = (
     kind: "record" as const,
     titleColumn: titleColumn(current),
   };
-  const many = toMany;
-  const reason = (verb: "sort" | "group") =>
-    many !== null
-      ? `Goes through a list of ${pluralOf(many)}. Only paths that lead to a single record can ${verb}.`
+  const sort =
+    toMany !== null
+      ? `Goes through a list of ${pluralOf(toMany)}. Only paths that lead to a single record can sort.`
       : resolved.kind === "record" && resolved.titleColumn === null
-        ? `${current.inspector.singular} has no stored title to ${verb} by.`
+        ? `${current.inspector.singular} has no stored title to sort by.`
         : null;
   return {
     shape: "via",
@@ -462,8 +464,8 @@ const compileVia = (
     steps,
     target: current.key,
     terminal: resolved,
-    many: many !== null,
-    sort: reason("sort"),
+    many: toMany !== null,
+    sort,
     group: null,
   };
 };
@@ -1169,29 +1171,29 @@ const withDistinctMenuLabels = (
 const withDerivedOptions = (
   descriptor: FilterDescriptor,
   bound: CompiledListField | undefined,
-): FilterDescriptor =>
-  descriptor.kind === "multiselect" &&
-  descriptor.options === null &&
-  descriptor.optionsRef === null &&
-  descriptor.optionsKey === null &&
-  bound?.shape === "rows" &&
-  bound.terminal.kind === "column" &&
-  bound.terminal.options !== null
-    ? { ...descriptor, options: bound.terminal.options }
-    : descriptor.kind !== "multiselect" ||
-        descriptor.options !== null ||
-        descriptor.optionsRef !== null ||
-        descriptor.optionsKey !== null ||
-        bound?.shape !== "value" ||
-        bound.options === null
-      ? descriptor
-      : {
-          ...descriptor,
-          options: bound.options.map((value) => ({
-            value,
-            label: value[0]!.toUpperCase() + value.slice(1),
-          })),
-        };
+): FilterDescriptor => {
+  if (
+    descriptor.kind !== "multiselect" ||
+    descriptor.options !== null ||
+    descriptor.optionsRef !== null ||
+    descriptor.optionsKey !== null
+  )
+    return descriptor;
+  if (
+    bound?.shape === "rows" &&
+    bound.terminal.kind === "column" &&
+    bound.terminal.options !== null
+  )
+    return { ...descriptor, options: bound.terminal.options };
+  if (bound?.shape !== "value" || bound.options === null) return descriptor;
+  return {
+    ...descriptor,
+    options: bound.options.map((value) => ({
+      value,
+      label: value[0]!.toUpperCase() + value.slice(1),
+    })),
+  };
+};
 
 /**
  * Two declarations of one request field — a list column's filter and an
@@ -1446,6 +1448,19 @@ const compileGroupChoice = (
     value: GroupValue | null,
     reason: string | null,
   ): CompiledGroupChoice => {
+    const dateKind =
+      field?.kind === "timestamp" ||
+      (bound?.shape === "via" &&
+        bound.terminal.kind === "field" &&
+        bound.terminal.fieldKind === "timestamp")
+        ? "timestamp"
+        : field?.kind === "date" ||
+            (bound?.shape === "value" && bound.type === "date") ||
+            (bound?.shape === "via" &&
+              bound.terminal.kind === "field" &&
+              bound.terminal.fieldKind === "date")
+          ? "date"
+          : null;
     const descriptor = reason === null ? filterOn(value) : undefined;
     return {
       key,
@@ -1468,28 +1483,9 @@ const compileGroupChoice = (
             (bound.many ||
               (bound.terminal.kind === "field" &&
                 bound.terminal.fieldKind === "text-array")))),
-      dateKind:
-        field?.kind === "timestamp" ||
-        (bound?.shape === "via" &&
-          bound.terminal.kind === "field" &&
-          bound.terminal.fieldKind === "timestamp")
-          ? "timestamp"
-          : field?.kind === "date" ||
-              (bound?.shape === "value" && bound.type === "date") ||
-              (bound?.shape === "via" &&
-                bound.terminal.kind === "field" &&
-                bound.terminal.fieldKind === "date")
-            ? "date"
-            : null,
+      dateKind,
       buckets:
-        field?.kind === "date" ||
-        field?.kind === "timestamp" ||
-        (bound?.shape === "value" && bound.type === "date") ||
-        (bound?.shape === "via" &&
-          bound.terminal.kind === "field" &&
-          ["date", "timestamp"].includes(bound.terminal.fieldKind))
-          ? ["day", "week", "month", "quarter", "year"]
-          : [],
+        dateKind === null ? [] : ["day", "week", "month", "quarter", "year"],
       reason,
       value,
       filter: groupFilterBinding(descriptor),
@@ -1497,7 +1493,6 @@ const compileGroupChoice = (
     };
   };
   const viaValue = (via: Extract<CompiledListField, { shape: "via" }>) => {
-    if (via.group !== null) return choice(null, via.group);
     if (byKey.get(via.target)?.table === null)
       return choice(null, `${label} has no stored records to group.`);
     if (via.terminal.kind === "field") {
@@ -2949,13 +2944,11 @@ export const compileListFields = (
           ? bound.target
           : bound?.shape === "rows" && bound.terminal.kind === "record"
             ? bound.terminal.target
-            : bound?.shape === "predicate"
+            : bound?.shape === "predicate" || descriptor.stored === null
               ? (descriptor.brandRef?.entity ?? null)
-              : descriptor.stored === null
-                ? (descriptor.brandRef?.entity ?? null)
-                : (entity.fieldModel.storage.find(
-                    ({ key }) => key === descriptor.stored?.columns[0],
-                  )?.reference ?? null);
+              : (entity.fieldModel.storage.find(
+                  ({ key }) => key === descriptor.stored?.columns[0],
+                )?.reference ?? null);
       const target = referenced === null ? undefined : byKey.get(referenced);
       if (target?.fieldModel.hierarchy == null) {
         if (descriptor.subtree !== null)
@@ -2964,9 +2957,7 @@ export const compileListFields = (
           );
         continue;
       }
-      const subtreeDefault =
-        referenced !== null &&
-        (bound !== undefined || descriptor.stored !== null);
+      const subtreeDefault = bound !== undefined || descriptor.stored !== null;
       const toggle = toggleDescriptor(target, descriptor, subtreeDefault);
       subtree[descriptor.field ?? descriptor.columnId] = {
         key: toggle.columnId,
@@ -3132,11 +3123,11 @@ export const compileListFields = (
       byKey,
     );
     const resolvedGrouping: CompiledGroupChoice[] = grouping.map((choice) => {
-      const entry = presentation[choice.key];
+      const entry = presentation[choice.key]!;
       return {
         ...choice,
-        icon: entry?.group.icon ?? entry?.icon ?? choice.icon,
-        section: entry?.section ?? choice.section,
+        icon: entry.group.icon,
+        section: entry.section,
       };
     });
     const listFields: CompiledEntityListFields = {
@@ -3145,7 +3136,7 @@ export const compileListFields = (
       derived,
       rows,
       terms,
-      inherit: inherit.get(entity.key) ?? {},
+      inherit: inherit.get(entity.key)!,
       chains: compileChains(entity, byKey),
       hierarchy:
         hierarchy === null || parentColumn === undefined

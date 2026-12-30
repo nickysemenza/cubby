@@ -123,8 +123,20 @@ export function fieldEditMode(
   surface: "detail" | "list",
 ): FieldEditMode {
   if (!isGeneratedBrowserCrudEntity(entity)) return "readonly";
-  const model: EntityFieldModel = entityMetadata(queryClient, entity).fields;
-  const updateRoster: readonly string[] = model.update;
+  return classifyField(
+    entity,
+    field,
+    surface,
+    entityMetadata(queryClient, entity).fields.update,
+  );
+}
+
+function classifyField(
+  entity: Entity,
+  field: Field,
+  surface: "detail" | "list",
+  updateRoster: readonly string[],
+): FieldEditMode {
   if (!updateRoster.includes(field.key) || field.control == null) {
     return "readonly";
   }
@@ -153,7 +165,7 @@ export function inlineEditableDetailKeys(
     const field = byKey.get(key);
     return (
       field !== undefined &&
-      fieldEditMode(queryClient, entity, field, "detail") === "inline"
+      classifyField(entity, field, "detail", model.update) === "inline"
     );
   });
 }
@@ -178,7 +190,7 @@ export function explicitEditorDetailKeys(
     const field = byKey.get(key);
     return (
       field !== undefined &&
-      fieldEditMode(queryClient, entity, field, "detail") === "explicit"
+      classifyField(entity, field, "detail", model.update) === "explicit"
     );
   });
 }

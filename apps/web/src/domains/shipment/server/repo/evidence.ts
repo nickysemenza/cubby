@@ -97,8 +97,10 @@ import {
   shipmentTrackingReferenceKey,
 } from "./carrier-references";
 import {
-  deliveredOrderMailEvidence,
   pendingDeliveredOrderMail,
+  pendingDeliveredOrderMailPage,
+  type DeliveredMailCursor,
+  type PendingDeliveredOrderMail,
   resolveDeliveredOrderMailEvidence,
 } from "./delivered-mail";
 import {
@@ -666,6 +668,8 @@ export async function convergeDeliveredOrderMail(
     actor?: ActorContext;
     discovery?: boolean;
     preloadedMail?: RetainedMail;
+    /** Background page read from the pool before taking any money locks. */
+    pendingPage?: readonly PendingDeliveredOrderMail[];
   },
 ) {
   const deferred = !input.emailId || !input.actor;
@@ -679,10 +683,12 @@ export async function convergeDeliveredOrderMail(
     });
     let recorded = 0;
     for (const item of pending) {
-      const evidence = await deliveredOrderMailEvidence(lockedDb, item, {
-        deferred,
-        preloadedMail: preloadedFor(item.email.orderMailId),
-      });
+      const evidence = (
+        await resolveDeliveredOrderMailEvidence(lockedDb, item, {
+          deferred,
+          preloadedMail: preloadedFor(item.email.orderMailId),
+        })
+      )?.evidence;
       if (!evidence) continue;
       const parsed = recordShipmentEvidenceInput.parse(evidence);
       if (!deferred && input.actor) {
@@ -731,10 +737,12 @@ export async function convergeDeliveredOrderMail(
   // Pool handle: preflight pending pairs + R2 reads outside `cubby:money`,
   // then acquire `cubby:money` only for items with concrete evidence and
   // revalidate every predicate under lock before writing.
-  const pending = await pendingDeliveredOrderMail(db, {
-    purchaseIds: input.purchaseIds,
-    emailId: input.emailId,
-  });
+  const pending =
+    input.pendingPage ??
+    (await pendingDeliveredOrderMail(db, {
+      purchaseIds: input.purchaseIds,
+      emailId: input.emailId,
+    }));
   if (!pending.length) return 0;
   const candidates: Array<{
     item: (typeof pending)[number];
@@ -772,11 +780,13 @@ export async function convergeDeliveredOrderMail(
           emailId: candidate.item.email.id,
         });
         if (!stillPending) return false;
-        const revalidated = await deliveredOrderMailEvidence(tx, stillPending, {
-          deferred,
-          preloadedMail: candidate.preloadedMail,
-          lock: "share",
-        });
+        const revalidated = (
+          await resolveDeliveredOrderMailEvidence(tx, stillPending, {
+            deferred,
+            preloadedMail: candidate.preloadedMail,
+            lock: "share",
+          })
+        )?.evidence;
         if (!revalidated) return false;
         const parsed = recordShipmentEvidenceInput.parse(revalidated);
         if (!deferred && input.actor) {
@@ -873,17 +883,23 @@ async function linkResolvableShipments(
   return linked;
 }
 
+type ShipmentDeliveryContinuation = {
+  afterShipment: ShipmentId | null;
+  afterMail: DeliveredMailCursor;
+};
+
 /**
- * One bounded catch-up page by Shipment UUID over live linked Shipments
- * (`purchaseId IS NOT NULL`), recording pending `delivered` order Emails for
- * their Purchases. Runs in its own discovery phase after `convergeShipmentsPage`
- * finishes the whole keyset so two packages of one Purchase are both linked
- * before `sole_open` delivery attribution runs.
+ * Page linked Shipments by UUID, then page pending delivery mail inside that
+ * Shipment window. Runs after all Shipment linking so all packages of a
+ * Purchase can be considered before sole-open attribution.
  */
 export async function convergeShipmentDeliveriesPage(
   db: Database,
-  after: ShipmentId | null,
-) {
+  cursor: ShipmentId | ShipmentDeliveryContinuation | null,
+): Promise<ShipmentId | ShipmentDeliveryContinuation | null> {
+  const continuation = typeof cursor === "object" ? cursor : null;
+  const after =
+    typeof cursor === "string" ? cursor : (continuation?.afterShipment ?? null);
   const size = 50;
   const rows = await getDb(db)
     .select({
@@ -905,14 +921,21 @@ export async function convergeShipmentDeliveriesPage(
   const purchaseIds = [
     ...new Set(page.flatMap((row) => (row.purchaseId ? [row.purchaseId] : []))),
   ];
-  for (let start = 0; start < purchaseIds.length; start += CONVERGE_CHUNK) {
-    const chunk = purchaseIds.slice(start, start + CONVERGE_CHUNK);
-    await convergeDeliveredOrderMail(db, { purchaseIds: chunk });
+  const pending = await pendingDeliveredOrderMailPage(db, {
+    purchaseIds,
+    after: continuation?.afterMail,
+  });
+  await convergeDeliveredOrderMail(db, {
+    purchaseIds,
+    pendingPage: pending.items,
+  });
+  if (pending.next) {
+    return { afterShipment: after, afterMail: pending.next };
   }
   return hasMore ? page.at(-1)!.id : null;
 }
 
-/** Shipments one `convergeShipmentsPage` / `convergeShipmentDeliveriesPage` lock hold converges. */
+/** Maximum Shipments handled by one linking transaction. */
 const CONVERGE_CHUNK = 10;
 
 export async function editShipmentObservation(

@@ -97,7 +97,7 @@ export const AI_USAGE_TRANSPORT_LABELS = {
   unknown: "Unknown transport",
 } as const satisfies Record<AiUsageTransport, string>;
 
-const aiUsageTelemetrySchema = z.strictObject({
+export const telemetryMessageV1Schema = z.strictObject({
   ...telemetryEnvelope,
   type: z.literal("ai_usage"),
   feature: z.string().min(1),
@@ -130,9 +130,6 @@ const aiUsageTelemetrySchema = z.strictObject({
   // Current prices and evidence are captured before enqueueing.
   ...aiCallCostFields,
 });
-export type AiUsageTelemetry = z.infer<typeof aiUsageTelemetrySchema>;
-
-export const telemetryMessageV1Schema = aiUsageTelemetrySchema;
 export type TelemetryMessageV1 = z.infer<typeof telemetryMessageV1Schema>;
 
 export const mcpTelemetryIdentitySchema = z.strictObject({

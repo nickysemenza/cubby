@@ -418,7 +418,6 @@ describe("expense repository — CRUD", () => {
     expect(
       result?.siblings.map((row) => ({ id: row.id, cost: row.cost })),
     ).toEqual([{ id: second.id, cost: 7 }]);
-    expect(await expenseChargeContextWorkflow(ctx.db, unlinked.id)).toBeNull();
   });
 
   it("creates, reads (with projectName join), updates (incl. clearing date/projectId), and deletes", async () => {

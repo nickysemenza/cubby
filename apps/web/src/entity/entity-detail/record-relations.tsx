@@ -48,7 +48,6 @@ export const connectionsPreviewOptions = (
       : { allowedIndirectViews: [...allowedIndirectViews].sort() }),
   });
 
-/** Opens the record's whole graph. */
 export function GraphLink({
   entity,
   recordId,
@@ -153,15 +152,13 @@ export function RecordConnectedPills({
           ))}
         </ul>
       </RecordPillHost>
-      {total > 0 ? (
-        <Link
-          to="/graph"
-          search={{ source: entity, id: recordId }}
-          className="w-fit text-xs text-link hover:underline"
-        >
-          All {formatCount(total)} →
-        </Link>
-      ) : null}
+      <Link
+        to="/graph"
+        search={{ source: entity, id: recordId }}
+        className="w-fit text-xs text-link hover:underline"
+      >
+        All {formatCount(total)} →
+      </Link>
     </section>
   );
 }

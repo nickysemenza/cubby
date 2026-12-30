@@ -211,7 +211,6 @@ describe("retailer shortlist and durable retailer capture intake", () => {
       smallRetailer.shortcode,
     ]);
 
-    // vendorIds filter restricts to requested retailers.
     const filtered = await readRetailerShortlist(ctx.db, {
       vendorIds: [parseShortcodeFor("vendor", smallRetailer.shortcode)],
       includeReceiptOnly: false,

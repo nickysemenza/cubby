@@ -50,6 +50,7 @@ import {
   findAttachmentsByIdempotencyKeys,
   findStagedUploads,
   getImageByKey,
+  idempotencyLookupKey,
   publishAttachedImages,
   type StagedUploadRow,
 } from "~/domains/image/server/repo/image";
@@ -386,7 +387,7 @@ const initiateDocumentUploadWithPorts = async <TDatabase>(
  * transaction (the grant fence that also reserves it). Every upload gets its
  * own object key, a fresh UUID in it, so a presigned PUT never targets a key
  * an earlier upload used, even after that upload's row is gone. Presign with
- * {@link presignStagedUploadWithPorts} only once the transaction committed.
+ * {@link presignStagedUpload} only once the transaction committed.
  */
 const stageBrowserUploadsWithPorts = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
@@ -423,15 +424,6 @@ const stageBrowserUploadsWithPorts = async <TDatabase>(
     };
   });
 };
-
-const presignStagedUploadWithPorts = <TDatabase>(
-  ports: ImageStoragePorts<TDatabase>,
-  staged: { key: string; contentType: string },
-): Promise<string> =>
-  ports.objectStorage.generatePresignedUploadUrl({
-    key: staged.key,
-    contentType: staged.contentType,
-  });
 
 const importImageFromUrlWithPorts = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
@@ -591,6 +583,11 @@ function decodeBase64File(
  * An abandoned staging row needs no special handling — PENDING with no
  * association is precisely what `findCullablePendingImages` already sweeps.
  */
+const isAllowedAttachmentContentType = (contentType: string): boolean =>
+  contentType === PDF_CONTENT_TYPE ||
+  contentType === "application/octet-stream" ||
+  ALLOWED_IMAGE_TYPES.some((allowedType) => allowedType === contentType);
+
 const createFileUploadWithPorts = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   db: TDatabase,
@@ -599,11 +596,7 @@ const createFileUploadWithPorts = async <TDatabase>(
 ): Promise<CreateFileUploadResponse> => {
   const contentType = input.contentType.toLowerCase();
   const isDocument = contentType === PDF_CONTENT_TYPE;
-  if (
-    !isDocument &&
-    contentType !== "application/octet-stream" &&
-    !ALLOWED_IMAGE_TYPES.some((allowedType) => allowedType === contentType)
-  ) {
+  if (!isAllowedAttachmentContentType(contentType)) {
     throw createAppError(
       "IMAGE_UPLOAD_FAILED",
       `Unsupported content type: ${contentType}`,
@@ -715,12 +708,24 @@ const responseSize = (response: Response) => {
 const cancelResponse = (response: Response) =>
   response.body?.cancel().catch(() => undefined) ?? Promise.resolve();
 
+type StagedAttachmentSource = {
+  bytes: Buffer;
+  contentType: string;
+  sourceFilename: string;
+  stagedImageId: ImageId;
+  stagedKey: string;
+};
+
 /** Open a checked staged upload's stored object without reading its body. */
 const openStagedSource = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   uploadId: string,
   staged: StagedUploadRow,
-): Promise<OpenedAttachmentSource> => {
+): Promise<
+  Omit<OpenedAttachmentSource, "read"> & {
+    read: (limit: number) => Promise<StagedAttachmentSource>;
+  }
+> => {
   const response = await ports.objectStorage.getObject(staged.key);
   if (!response.ok) {
     throw createAppError(
@@ -769,13 +774,7 @@ const readStagedUpload = async <TDatabase>(
   /** Set only by the Browser Companion's reservation-consuming attach. */
   browserKey?: BrowserUploadKey,
   wardrobeUploadUserId?: UserId,
-): Promise<{
-  bytes: Buffer;
-  contentType: string;
-  filename: string;
-  stagedImageId: ImageId;
-  stagedKey: string;
-}> => {
+): Promise<StagedAttachmentSource> => {
   const rows = await ports.repository.findStagedUploads(db, [uploadId]);
   const staged = checkStagedUpload(
     uploadId,
@@ -784,14 +783,7 @@ const readStagedUpload = async <TDatabase>(
     wardrobeUploadUserId,
   );
   const opened = await openStagedSource(ports, uploadId, staged);
-  const source = await opened.read(MAX_IMAGE_UPLOAD_BYTES);
-  return {
-    bytes: source.bytes,
-    contentType: staged.contentType,
-    filename: staged.filename,
-    stagedImageId: staged.id,
-    stagedKey: staged.key,
-  };
+  return opened.read(MAX_IMAGE_UPLOAD_BYTES);
 };
 
 type AttachmentSource = {
@@ -834,16 +826,6 @@ const openUrlAttachmentSource = async <TDatabase>(
           header?.toLowerCase() === "application/octet-stream"
             ? undefined
             : header;
-        if (
-          input.contentType &&
-          responseContentType &&
-          input.contentType.toLowerCase() !== responseContentType.toLowerCase()
-        ) {
-          throw createAppError(
-            "IMAGE_ATTACH_FAILED",
-            "contentType conflicts with the URL response Content-Type",
-          );
-        }
         return {
           bytes,
           contentType: responseContentType ?? input.contentType ?? header,
@@ -898,12 +880,7 @@ const validateAttachmentSource = async (source: AttachmentSource) => {
     );
   }
   const contentType = source.contentType.toLowerCase();
-  const isDocument = contentType === PDF_CONTENT_TYPE;
-  if (
-    !isDocument &&
-    contentType !== "application/octet-stream" &&
-    !ALLOWED_IMAGE_TYPES.some((allowedType) => allowedType === contentType)
-  ) {
+  if (!isAllowedAttachmentContentType(contentType)) {
     throw createAppError(
       "IMAGE_ATTACH_FAILED",
       `Unsupported content type: ${contentType}`,
@@ -976,7 +953,9 @@ async function prepareAttachmentFile<TDatabase>(
   ) {
     throw createAppError(
       "IMAGE_ATTACH_FAILED",
-      "Staged file MIME type differs from saved evidence",
+      input.url
+        ? "contentType conflicts with the URL response Content-Type"
+        : "Staged file MIME type differs from saved evidence",
     );
   }
   const { contentType, isDocument, inspected } =
@@ -1170,7 +1149,7 @@ export async function linkBoundImageUpload(
   return {
     imageId: parseShortcodeFor("image", created.row.shortcode),
     reused: created.reused,
-    detachedImageKeys: created.detachedImageKeys ?? [],
+    detachedImageKeys: created.detachedImageKeys,
   };
 }
 
@@ -1417,11 +1396,11 @@ const attachFilesWithPorts = async <TDatabase>(
 
   // Fail a bad target id before we touch R2, so we never orphan an object.
   const codesByKind = new Map<AttachableImageEntity, string[]>();
-  for (const input of inputs)
-    codesByKind.set(input.entityKind, [
-      ...(codesByKind.get(input.entityKind) ?? []),
-      input.entityId,
-    ]);
+  for (const input of inputs) {
+    const group = codesByKind.get(input.entityKind);
+    if (group) group.push(input.entityId);
+    else codesByKind.set(input.entityKind, [input.entityId]);
+  }
   const resolvedByKind = new Map<AttachableImageEntity, Map<string, string>>();
   for (const [kind, codes] of codesByKind)
     resolvedByKind.set(
@@ -1474,7 +1453,7 @@ const attachFilesWithPorts = async <TDatabase>(
   const publishedIds = new Map<number, ImageId>();
   pending = pending.filter(({ index, entity, input }) => {
     const winner = input.idempotencyKey
-      ? winners.get(`${entity.id}\u0000${input.idempotencyKey}`)
+      ? winners.get(idempotencyLookupKey(entity.id, input.idempotencyKey))
       : undefined;
     if (!winner) return true;
     if (winner.contentType.startsWith("image/"))
@@ -1548,14 +1527,14 @@ const attachFilesWithPorts = async <TDatabase>(
         item: ResolvedAttachment;
         opened: OpenedAttachmentSource;
       }> = [];
-      for (const [position, entry] of opened.entries()) {
+      for (const entry of opened) {
         if (full) {
           if ("opened" in entry) await entry.opened.cancel();
           continue;
         }
         if (!("opened" in entry)) {
           outcomes[entry.item.index] = attachFailure(entry.error);
-          cursor = pending.indexOf(entry.item) + 1;
+          cursor += 1;
           continue;
         }
         const size = entry.opened.size ?? MAX_IMAGE_UPLOAD_BYTES;
@@ -1565,13 +1544,12 @@ const attachFilesWithPorts = async <TDatabase>(
         ) {
           // Too large to share this wave: reopen it as the next wave's first.
           full = true;
-          cursor = pending.indexOf(chunk[position]!);
           await entry.opened.cancel();
           continue;
         }
         waveBytes += size;
         admitted.push(entry);
-        cursor = pending.indexOf(entry.item) + 1;
+        cursor += 1;
       }
       const read = await mapConcurrently(
         admitted,
@@ -1902,7 +1880,7 @@ const bindStagedImageUploadWithPorts = async <TDatabase>(
     ports,
     db,
     expected,
-    { ...source, sourceFilename: source.filename },
+    source,
     expected.folder,
   );
   try {
@@ -2060,7 +2038,10 @@ export function createImageStorageService<TDatabase>(
       input: Parameters<typeof stageBrowserUploadsWithPorts>[2],
     ) => stageBrowserUploadsWithPorts(ports, database, input),
     presignStagedUpload: (staged: { key: string; contentType: string }) =>
-      presignStagedUploadWithPorts(ports, staged),
+      ports.objectStorage.generatePresignedUploadUrl({
+        key: staged.key,
+        contentType: staged.contentType,
+      }),
   };
 }
 

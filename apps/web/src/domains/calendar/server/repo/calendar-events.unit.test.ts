@@ -1,3 +1,4 @@
+import { testShortcode } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -12,8 +13,8 @@ import {
 } from "./calendar-events";
 import type { ExpandedOccurrence } from "./google-calendar-recurrence";
 
-const MEMBER_A = "LPY-AAAA";
-const MEMBER_B = "LPY-BBBB";
+const MEMBER_A = testShortcode("ledgerParty", "LPY-AAAA");
+const MEMBER_B = testShortcode("ledgerParty", "LPY-BBBB");
 const HOUSEHOLD = [MEMBER_A, MEMBER_B];
 
 const source = (
@@ -158,14 +159,14 @@ describe("consolidateCalendarEvents", () => {
           endAt: new Date("2026-05-01T21:00:00Z"),
         }),
       ),
-      ...contributionsFor(
-        Array.from({ length: 29 }, (_, i) =>
-          occurrence(`standup_202605${String(i + 2).padStart(2, "0")}`, {
-            startDate: `2026-05-${String(i + 2).padStart(2, "0")}`,
-            endDateExclusive: `2026-05-${String(i + 3).padStart(2, "0")}`,
-          }),
-        ),
-      ),
+      ...contributionsFor([
+        occurrence("standup_20260502T170000Z", {
+          startDate: "2026-05-02",
+          endDateExclusive: "2026-05-03",
+          startAt: new Date("2026-05-02T17:00:00Z"),
+          endAt: new Date("2026-05-02T18:00:00Z"),
+        }),
+      ]),
     ]);
     const target = (items: typeof oneDay) =>
       items.find(
@@ -214,11 +215,23 @@ describe("consolidateCalendarEvents", () => {
           remoteCalendarId: "addressbook#contacts@group.v.calendar.google.com",
           name: "Birthdays",
         }),
-        occurrence("b1", { summary: "Sam Example", eventType: "birthday" }),
+        occurrence("b1", {
+          summary: "Sam Example",
+          eventType: "birthday",
+          allDay: true,
+          startAt: null,
+          endAt: null,
+        }),
       ),
       contribution(
         source("personal", { name: "Personal" }),
-        occurrence("p1", { summary: "Sam Example", eventType: "default" }),
+        occurrence("p1", {
+          summary: "Sam Example",
+          eventType: "default",
+          allDay: true,
+          startAt: null,
+          endAt: null,
+        }),
       ),
     ]);
     expect(items).toHaveLength(2);
@@ -226,8 +239,8 @@ describe("consolidateCalendarEvents", () => {
 });
 
 describe("eventMatchesMembers", () => {
-  const mixed = { memberIds: [MEMBER_A], shared: true } as never;
-  const personal = { memberIds: [MEMBER_A], shared: false } as never;
+  const mixed = { memberIds: [MEMBER_A], shared: true };
+  const personal = { memberIds: [MEMBER_A], shared: false };
 
   it("shows a shared event with a member when either Shared or that member is selected", () => {
     expect(eventMatchesMembers(mixed, HOUSEHOLD, ["shared"])).toBe(true);

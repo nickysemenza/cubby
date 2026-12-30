@@ -5,6 +5,7 @@ import {
   aliasList,
   entitySelect,
   optionalVal,
+  idField,
   readField,
   readOnly,
   timestampField,
@@ -164,7 +165,7 @@ const { definition, readSchemas } = defineEntityModel(
           code: "soft-delete-association",
           effect: "soft-delete",
           description:
-            "Image associations are soft-deleted with the location, and each file is\n      deleted too unless something else still references it.",
+            "Image associations are soft-deleted with the location. Each file is deleted when nothing else references it.",
         },
       }),
       fkEdge({
@@ -541,9 +542,7 @@ Rules:
             .optional()
             .describe("existing image ids in display order; first = cover"),
         }),
-        readField("id", "identifier", locationShortcode, {
-          display: { list: false, detail: false },
-        }),
+        idField(locationShortcode),
         {
           key: "product",
           kind: "json",
@@ -906,32 +905,14 @@ Rules:
           deriveSchema: true,
           stored: true,
           placeholder: "Filter recounts...",
-          options: [
-            {
-              value: "30",
-              label: "Not counted in 30 days",
-              expand: {
-                lastBulkInventoryTo: "@today-30d",
-                lastBulkInventoryPresenceFilter: "none",
-              },
+          options: [30, 60, 90].map((days) => ({
+            value: String(days),
+            label: `Not counted in ${days} days`,
+            expand: {
+              lastBulkInventoryTo: `@today-${days}d`,
+              lastBulkInventoryPresenceFilter: "none",
             },
-            {
-              value: "60",
-              label: "Not counted in 60 days",
-              expand: {
-                lastBulkInventoryTo: "@today-60d",
-                lastBulkInventoryPresenceFilter: "none",
-              },
-            },
-            {
-              value: "90",
-              label: "Not counted in 90 days",
-              expand: {
-                lastBulkInventoryTo: "@today-90d",
-                lastBulkInventoryPresenceFilter: "none",
-              },
-            },
-          ],
+          })),
         },
         {
           columnId: "children",
@@ -1185,24 +1166,21 @@ Rules:
             { table: "Location", from: "productId", to: "id" },
           ]),
           {
-            table: "Product",
-            match: { id: "id" },
-            columns: ["deletedAt", "brandId"],
-            path: [{ table: "Location", from: "productId", to: "id" }],
+            table: "InventoryEntry",
+            match: { locationId: "id" },
+            columns: ["locationId", "productId", "deletedAt"],
           },
           {
-            table: "Vendor",
+            table: "Product",
             match: { id: "id" },
             columns: ["deletedAt", "id"],
             path: [
-              { table: "Product", from: "brandId", to: "id" },
-              { table: "Location", from: "productId", to: "id" },
+              { table: "InventoryEntry", from: "productId", to: "locationId" },
             ],
           },
           ...attachedImageInputs([
-            { table: "Vendor", from: "id", to: "id" },
-            { table: "Product", from: "brandId", to: "id" },
-            { table: "Location", from: "productId", to: "id" },
+            { table: "Product", from: "id", to: "id" },
+            { table: "InventoryEntry", from: "productId", to: "locationId" },
           ]),
           {
             table: "AiAnalysis",

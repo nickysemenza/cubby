@@ -95,7 +95,7 @@ struct GenericEntityListModelTests {
             filters: EntityFilterState(["search": ["old scope"]]))
         await model.apply(savedView: mine)
         #expect(model.activeSavedView?.id == mine.id)
-        #expect(requests.withLock { $0.count } == 1)
+        try #require(requests.withLock { $0.count } == 1)
         let mineFilters = requests.withLock { $0[0] }
         #expect(mineFilters["assigneeId"] == ["@me"])
         #expect(mineFilters["search"] == nil)
@@ -103,7 +103,7 @@ struct GenericEntityListModelTests {
         await model.apply(savedView: unassigned)
         #expect(model.filters["assigneeId"] == nil)
         #expect(model.filters["assigneeIdPresenceFilter"] == ["none"])
-        #expect(requests.withLock { $0.count } == 2)
+        try #require(requests.withLock { $0.count } == 2)
         let unassignedFilters = requests.withLock { $0[1] }
         #expect(unassignedFilters["assigneeIdPresenceFilter"] == "none")
         #expect(unassignedFilters["assigneeId"] == nil)
@@ -204,9 +204,27 @@ struct GenericEntityListModelTests {
         await model.apply(sort: "-name")
         let searchModel = try #require(model.searchModel)
         await observe { searchModel.phase == .loaded }
+        staleGate.open()
+        await searchModel.settled()
         #expect(searchModel.query == "sample")
         #expect(searchModel.rows.map(\.id) == ["PRD-4567"])
-        staleGate.open()
+    }
+
+    @Test func changingPresentationKeepsLoadedSearchResults() async throws {
+        defer { ListStub.handler.withLock { $0 = nil } }
+        let list = try productPage(id: "PRD-2345", name: "Sample", page: 1, total: 1)
+        ListStub.handler.withLock { $0 = { _ in (200, list) } }
+        let model = GenericEntityListModel(
+            descriptor: EntityCatalog[.product], client: try makeClient(), view: .shelf,
+            searchDebounceNanoseconds: 0)
+        model.setSearchQuery("sample")
+        let search = try #require(model.searchModel)
+        await observe { search.phase == .loaded }
+
+        await model.select(view: .slot(id: "sample", label: "Sample", searchKeys: []))
+
+        #expect(search.phase == .loaded)
+        #expect(search.rows.map(\.id) == ["PRD-2345"])
     }
 
     /// Search results are ranked by match, not grouped: while searching, Group by reports why it
@@ -287,7 +305,7 @@ struct GenericEntityListModelTests {
         #expect(model.groupDimensions.map(\.key) == ["categoryId", "brandId", "createdAt"])
         #expect(model.groupDimensions.last?.bucket == "month")
         await model.addGroupDimension("updatedAt")
-        #expect(model.groupDimensions.count == GenericEntityListModel.maxGroupDimensions)
+        #expect(model.groupDimensions.map(\.key) == ["categoryId", "brandId", "createdAt"])
 
         await model.apply(groupBucket: "quarter", at: 2)
         await model.apply(groupBucket: "fortnight", at: 2)
@@ -594,6 +612,7 @@ struct GenericEntityListModelTests {
         await observe { searchModel.phase == .loaded }
         // The replay cancelled the unscoped request, so its answer, released now, never lands.
         staleGate.open()
+        await searchModel.settled()
 
         #expect(searchModel.query == "sample")
         #expect(searchModel.rows.map(\.id) == ["PRD-4567"])
@@ -634,10 +653,11 @@ struct GenericEntityListModelTests {
         #expect(model.rows.map(\.id) == ["PRD-2345"])
         #expect(requests.withLock { $0.last?["purchaserId"] } == ["@me"])
 
+        let seededFilter = EntityFilterState(["locationIdFilter": ["LOC-2345"]])
         let inventory = GenericEntityListModel(
-            descriptor: EntityCatalog[.inventory], client: try makeClient())
-        inventory.endVisit()
-        #expect(inventory.filters.isEmpty)
+            descriptor: EntityCatalog[.inventory], client: try makeClient(), filters: seededFilter)
+        #expect(!inventory.endVisit())
+        #expect(inventory.filters == seededFilter)
     }
 
     /// `key`'s descriptor with its declared opening filters replaced by `filters`.

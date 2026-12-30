@@ -36,41 +36,10 @@ type CreateInput = Parameters<
 type UpdateInput = Parameters<
   NonNullable<EntityRepository<"inventory">["update"]>
 >[3];
-const resolveCreate = async (ctx: EntityKernelContext, data: CreateInput) => {
-  const [
-    productId,
-    locationId,
-    ownerLedgerPartyId,
-    sourceExpenseId,
-    sourcePurchaseId,
-  ] = await Promise.all([
-    productShortcodes.one(ctx.db, data.productId),
-    locationShortcodes.one(ctx.db, data.locationId),
-    resolveOptional(ctx.db, ledgerPartyShortcodes.one, data.ownerLedgerPartyId),
-    resolveOptional(ctx.db, expenseShortcodes.one, data.sourceExpenseId),
-    resolveOptional(ctx.db, purchaseShortcodes.one, data.sourcePurchaseId),
-  ]);
-  const duplicate = await checkUniqueProductDuplicate(
-    ctx.db,
-    productId,
-    locationId,
-    data.placement,
-  );
-  if (duplicate)
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      `Unique product ${duplicate.productName} is already inventoried at ${duplicate.locationName}`,
-    );
-  return {
-    ...data,
-    productId,
-    locationId,
-    ownerLedgerPartyId,
-    sourceExpenseId,
-    sourcePurchaseId,
-  };
-};
-const resolveUpdate = async (ctx: EntityKernelContext, data: UpdateInput) => {
+const resolveRelations = async <T extends CreateInput | UpdateInput>(
+  ctx: EntityKernelContext,
+  data: T,
+) => {
   const [
     productId,
     locationId,
@@ -88,13 +57,34 @@ const resolveUpdate = async (ctx: EntityKernelContext, data: UpdateInput) => {
   ]);
   return {
     ...data,
-    productId,
-    locationId,
+    productId: productId as T extends CreateInput
+      ? NonNullable<typeof productId>
+      : typeof productId,
+    locationId: locationId as T extends CreateInput
+      ? NonNullable<typeof locationId>
+      : typeof locationId,
     ownerLedgerPartyId,
     sourceExpenseId,
     sourcePurchaseId,
   };
 };
+const resolveCreate = async (ctx: EntityKernelContext, data: CreateInput) => {
+  const resolved = await resolveRelations(ctx, data);
+  const duplicate = await checkUniqueProductDuplicate(
+    ctx.db,
+    resolved.productId,
+    resolved.locationId,
+    data.placement,
+  );
+  if (duplicate)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Unique product ${duplicate.productName} is already inventoried at ${duplicate.locationName}`,
+    );
+  return resolved;
+};
+const resolveUpdate = (ctx: EntityKernelContext, data: UpdateInput) =>
+  resolveRelations(ctx, data);
 
 export const inventoryRepository = defineRepository("inventory", {
   schemas: inventorySchemaBindings,

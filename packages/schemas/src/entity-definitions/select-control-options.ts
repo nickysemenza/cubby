@@ -247,6 +247,17 @@ const mealKindGlyphs = {
   other: "other",
 } satisfies Record<(typeof mealKindValues)[number], Glyph>;
 
+const projectKindColors = {
+  furniture: "category-2",
+  workshop: "category-7",
+  household: "domain-house",
+  residence: "category-6",
+  renovation: "category-5",
+  garden: "domain-garden",
+  trip: "category-1",
+  software: "category-3",
+} as const;
+
 const projectKindGlyphs = {
   furniture: "furniture",
   workshop: "tools",
@@ -378,19 +389,9 @@ export const selectControlOptions = {
     ),
     projectKindGlyphs,
   ).map((option) => {
-    const colorByKind = {
-      furniture: "category-2",
-      workshop: "category-7",
-      household: "domain-house",
-      residence: "category-6",
-      renovation: "category-5",
-      garden: "domain-garden",
-      trip: "category-1",
-      software: "category-3",
-    } as const;
     return {
       ...option,
-      color: colorByKind[option.value],
+      color: projectKindColors[option.value],
     };
   }),
   taskStatus: labeled(taskStatusValues, TASK_STATUS_LABELS, {

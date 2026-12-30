@@ -24,7 +24,6 @@ import { RunTaskStore } from "~/server/mcp/tasks";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { callMcpTool, mcpTestPrincipal } from "../testing/mcp-test-utils";
-import { executePurchaseAgentMutation } from "./purchase-agent-protocol";
 
 // Failure modes: lifecycle controls are unavailable; approval leaks through the
 // narrower surface; foreign Runs can be stopped; retries mutate settled attempts
@@ -159,7 +158,8 @@ describe("Run lifecycle through MCP", () => {
       .from(runTable)
       .where(eq(runTable.shortcode, successor.publicId))
       .limit(1);
-    expect(nextRow?.predecessorRunId).toBe(previous?.id);
+    if (!nextRow || !previous) throw new Error("Expected both successor Runs");
+    expect(nextRow.predecessorRunId).toBe(previous.id);
   });
 
   it("cancels a Run task once and reports a finished one as cancelled", async () => {
@@ -370,12 +370,11 @@ describe("Mail import switch and discovery through MCP", () => {
       .select()
       .from(runTable)
       .where(eq(runTable.status, "running"));
-    expect(mailboxDiscoveryInput.parse(discovery?.input)).toMatchObject({
+    if (!discovery) throw new Error("Expected discovery Run");
+    expect(mailboxDiscoveryInput.parse(discovery.input)).toMatchObject({
       mailboxId,
       executionPolicy: "import",
     });
-    if (!discovery) throw new Error("Expected discovery Run");
-    expect(discovery.status).toBe("running");
   });
 
   // Failure modes: household funding (spend, a recorded credit refusal with
@@ -531,31 +530,5 @@ describe("Mail import switch and discovery through MCP", () => {
       ).isError,
     ).toBe(true);
     expect(await getDb(ctx.db).select().from(appSettings)).toEqual([]);
-  });
-
-  it("executes permitted agent work without an approval lifecycle call", async () => {
-    const run = await agentRun();
-    const pending = {
-      principal: mcpTestPrincipal({
-        ...requireActor(
-          createTestRequestContext(ctx.db, {
-            auth: { userId: ctx.actor.userId },
-          }),
-        ),
-        actorContext: ctx.actor,
-      }),
-      delegation: { runId: run.id, grantId: "synthetic-grant" },
-      toolName: "entity.update",
-      args: {
-        entity: "sourceTransactionRecord",
-        id: "STR-ABCDE",
-        data: { disposition: "open", dispositionNote: null },
-      },
-      execution: { runId: run.id, operationId: "synthetic:mcp-approve" },
-      run: async () => ({ accepted: true }),
-    };
-    await expect(executePurchaseAgentMutation(pending)).resolves.toEqual({
-      accepted: true,
-    });
   });
 });

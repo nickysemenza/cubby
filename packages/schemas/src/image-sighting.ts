@@ -1,3 +1,4 @@
+import { imageCaptureLocation } from "./image-capture-fields";
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
 import { dateTime } from "./codec";
@@ -9,7 +10,6 @@ import {
 } from "./identifier-fields";
 import {
   imageSightingCamera,
-  imageSightingLocation,
   imageSightingMatchKind,
   imageSightingSourceType,
 } from "./image-sighting-fields";
@@ -40,7 +40,7 @@ export const imageSightingReportFields = withNativeMeta(
     capturedAt: dateTime.nullable().optional(),
     capturedAtOffsetMinutes: z.number().int().nullable().optional(),
     addedAt: dateTime.nullable().optional(),
-    location: imageSightingLocation.nullable().optional(),
+    location: imageCaptureLocation.nullable().optional(),
     placeName: optionalText,
     camera: imageSightingCamera.nullable().optional(),
     hashDistance: z.number().int().nonnegative().nullable().optional(),

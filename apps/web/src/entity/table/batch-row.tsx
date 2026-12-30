@@ -99,10 +99,9 @@ export function BatchRow<TItem extends RowData>({
     }
   };
 
-  const content = (columnId: string) => {
-    const meta = row
-      .getVisibleCells()
-      .find((cell) => cell.column.id === columnId)?.column.columnDef.meta;
+  const content = (cell: ReturnType<typeof row.getVisibleCells>[number]) => {
+    const columnId = cell.column.id;
+    const meta = cell.column.columnDef.meta;
     if (meta?.entityColumnRole === "identity")
       return (
         <span
@@ -207,7 +206,7 @@ export function BatchRow<TItem extends RowData>({
       className={cn(cellClassName, cell.column.columnDef.meta?.className)}
     >
       <div className={lines.cellContentClass}>
-        <div className="min-w-0">{content(cell.column.id)}</div>
+        <div className="min-w-0">{content(cell)}</div>
       </div>
     </TableCell>
   );
@@ -225,7 +224,10 @@ export function BatchRow<TItem extends RowData>({
       {/* The same trailing spacer as a record row, so pinned end columns
           (the actions menu) line up with the rows around the batch. */}
       <TableCell data-spacer aria-hidden className={cellClassName} />
-      {row.getEndVisibleCells().map(paint)}
+      {row
+        .getEndVisibleCells()
+        .filter((cell) => !unpaintedColumns.has(cell.column.id))
+        .map(paint)}
     </TableRow>
   );
 }

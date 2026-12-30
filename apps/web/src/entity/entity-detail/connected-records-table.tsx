@@ -1,7 +1,7 @@
 import type { ConnectedRecordsOutput } from "@cubby/schemas/connected-records";
 import type { Entity } from "@cubby/schemas/entity";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { entities, isBrowserRoutedEntity } from "~/entity/entities";
 import {
@@ -144,6 +144,11 @@ export function ConnectedRecordsTable({
   );
   const items = useMemo(() => query.data?.items ?? [], [query.data?.items]);
   const totalCount = query.data?.totalCount ?? 0;
+  useEffect(() => {
+    if (!query.isSuccess) return;
+    const lastPage = Math.max(0, Math.ceil(totalCount / PAGE_SIZE) - 1);
+    if (page > lastPage) setPage(lastPage);
+  }, [page, query.isSuccess, totalCount]);
   const ambiguous = ambiguousConnectionLabels(items.map((item) => item.target));
   const seededTargetImages = useMemo<EntityDisplayImageMap>(() => {
     const map: EntityDisplayImageMap = {};

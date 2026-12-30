@@ -7,6 +7,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   rankingLogExperienceInput,
+  rankingMoveExperiencesInput,
   rankingUpdateExperienceInput,
 } from "@cubby/schemas/ranking";
 import { eq } from "drizzle-orm";
@@ -101,15 +102,18 @@ describe("product ratings", () => {
       name: string,
       vintage?: string,
       more: { size?: string; categoryId?: string } = {},
-    ) => ({
-      facts: {
-        categoryId: rated.shortcode,
-        name,
-        brand: "Synthetic Maker",
-        attributes: vintage ? { vintage } : {},
-        ...more,
-      },
-    });
+    ) => {
+      const attributes: Record<string, string> = vintage ? { vintage } : {};
+      return {
+        facts: {
+          categoryId: rated.shortcode,
+          name,
+          brand: "Synthetic Maker",
+          attributes,
+          ...more,
+        },
+      };
+    };
     const log = (
       target: Record<string, unknown>,
       more: Omit<
@@ -203,11 +207,15 @@ describe("product ratings", () => {
     const move = (
       experienceIds: string[],
       from: string,
-      target: Record<string, unknown>,
+      target: z.input<typeof rankingMoveExperiencesInput>["target"],
     ) =>
       moveProductExperiences(
         ctx.db,
-        { experienceIds, fromProductId: from, target } as never,
+        rankingMoveExperiencesInput.parse({
+          experienceIds,
+          fromProductId: from,
+          target,
+        }),
         TEST_ACTOR,
       );
     const undo = (
@@ -662,6 +670,16 @@ describe("product ratings", () => {
     expect(await t.counted()).toBe(1);
   });
 
+  const merge = (keep: string, ...lose: string[]) =>
+    mergeProducts(
+      ctx.db,
+      {
+        keepId: parseShortcodeFor("product", keep),
+        mergeIds: lose.map((code) => parseShortcodeFor("product", code)),
+      },
+      TEST_ACTOR,
+    );
+
   it("merges duplicates with their history and refuses different years", async () => {
     const t = await setup();
     const a = await t.tried(t.facts("Synthetic Red", "2019"));
@@ -672,15 +690,6 @@ describe("product ratings", () => {
     });
     await t.restate(spare.product.id, { region: "Synthetic Valley" });
     await t.vote(spare.targetId, b.targetId);
-    const merge = async (keep: string, lose: string) =>
-      mergeProducts(
-        ctx.db,
-        {
-          keepId: parseShortcodeFor("product", keep),
-          mergeIds: [parseShortcodeFor("product", lose)],
-        },
-        TEST_ACTOR,
-      );
     await expect(merge(a.product.id, b.product.id)).rejects.toMatchObject({
       reason: "CONSTRAINT_VIOLATION",
     });
@@ -695,16 +704,6 @@ describe("product ratings", () => {
       region: "Synthetic Valley",
     });
   });
-
-  const merge = (keep: string, ...lose: string[]) =>
-    mergeProducts(
-      ctx.db,
-      {
-        keepId: parseShortcodeFor("product", keep),
-        mergeIds: lose.map((code) => parseShortcodeFor("product", code)),
-      },
-      TEST_ACTOR,
-    );
 
   it("merges a Product into its bare namesake, but never into a third one's identity", async () => {
     const t = await setup();

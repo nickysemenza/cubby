@@ -31,7 +31,6 @@ jobs:
           fetch-depth: 1
 
       - name: Run Claude Code
-        id: claude
         # This floating @v1 is the deliberate exception to the repo's
         # SHA-pinning: Renovate has digest/patch updates disabled and this
         # action ships patch releases daily, so a SHA pin would freeze it.

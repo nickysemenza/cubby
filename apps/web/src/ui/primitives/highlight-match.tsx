@@ -3,7 +3,6 @@ const REGEX_ESCAPE = /[.*+?^${}()|[\]\\]/gu;
 /** Split a free-text search query into highlightable tokens of length >= 2. */
 export function splitHighlightTerms(query: string): string[] {
   return query
-    .trim()
     .split(/\s+/u)
     .filter((term) => term.length >= 2);
 }

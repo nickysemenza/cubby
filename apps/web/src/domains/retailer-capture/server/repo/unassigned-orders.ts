@@ -42,6 +42,7 @@ import {
 } from "../policy/order-finding";
 import type { CaptureMember } from "./grants";
 import {
+  isUnclaimed,
   memberOwnsPurchase,
   purchaseWindow,
   purchaseOrderKey,
@@ -67,8 +68,7 @@ export async function unassignedOrders(
     .where(
       and(
         eq(purchase.vendorId, parseEntityId("vendor", target.vendorId)),
-        isNull(purchase.vendorAccountId),
-        isNull(purchase.purchaserOverrideId),
+        isUnclaimed,
         eq(purchase.lifecycleDisposition, "active"),
         notDeleted(purchase),
         vendorOrderIdsSql(purchase.orderId, [...pageKeys.keys()]),
@@ -142,36 +142,36 @@ export async function unassignedBookings(
     loadPurchaseFinancialAggregates(db, ids, {
       tenderOwner: member.ledgerPartyId,
     }),
-    repositoryQueries(db)
-      .select({
-        purchaseId: shipment.purchaseId,
-        number: shipment.trackingNumber,
-        extra: shipment.extraTrackingNumbers,
-      })
-      .from(shipment)
-      .where(
-        and(
-          inArray(shipment.purchaseId, ids),
-          eq(shipment.purpose, "incoming"),
-          notDeleted(shipment),
-        ),
-      ),
+    selected.length
+      ? repositoryQueries(db)
+          .select({
+            purchaseId: shipment.purchaseId,
+            number: shipment.trackingNumber,
+            extra: shipment.extraTrackingNumbers,
+          })
+          .from(shipment)
+          .where(
+            and(
+              inArray(shipment.purchaseId, ids),
+              eq(shipment.purpose, "incoming"),
+              notDeleted(shipment),
+            ),
+          )
+      : Promise.resolve([]),
   ]);
   const matches = new Map<string, Set<string>>();
-  if (selected.length && parcels.length) {
-    for (const parcel of parcels) {
-      if (!parcel.purchaseId) continue;
-      const numbers = [
-        parcel.number,
-        ...parcel.extra.map((item) => item.trackingNumber),
-      ];
-      for (const order of selected) {
-        if (!numbers.some((n) => n && quotesParcelNumber(order.text, n, n)))
-          continue;
-        const keys = matches.get(parcel.purchaseId) ?? new Set<string>();
-        keys.add(order.key);
-        matches.set(parcel.purchaseId, keys);
-      }
+  for (const parcel of parcels) {
+    if (!parcel.purchaseId) continue;
+    const numbers = [
+      parcel.number,
+      ...parcel.extra.map((item) => item.trackingNumber),
+    ];
+    for (const order of selected) {
+      if (!numbers.some((n) => n && quotesParcelNumber(order.text, n, n)))
+        continue;
+      const keys = matches.get(parcel.purchaseId) ?? new Set<string>();
+      keys.add(order.key);
+      matches.set(parcel.purchaseId, keys);
     }
   }
   return rows.flatMap((row) => {
@@ -199,7 +199,7 @@ export async function unassignedBookings(
     return [
       {
         purchaseShortcode: parseShortcodeFor("purchase", row.shortcode),
-        purchaseDate: String(row.date),
+        purchaseDate: date,
         ...lead,
         ...(matches.has(row.id) && {
           parcelOrderIds: [...matches.get(row.id)!].sort(),

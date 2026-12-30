@@ -10,49 +10,47 @@ import type { ProblemAction } from "./problem-query";
  * trusting loaded rows. `global-backfill` describes jobs whose
  * scope is broader than the displayed Problem population.
  */
-const action = <const T extends ProblemAction>(capability: T): T => capability;
-
 export const problemActionCapabilities = {
   duplicateProductIdentities: [
-    action({
+    {
       id: "merge",
       label: "Merge",
       scope: "item",
       target: "item",
-    }),
+    },
   ],
   orphanedProducts: [
-    action({
+    {
       id: "delete",
       label: "Delete",
       scope: "item",
       target: "item",
       destructive: true,
-    }),
+    },
   ],
   ingredientsWithPartialCoverage: [
-    action({
+    {
       id: "repair-coverage",
       label: "Fix conversion coverage",
       scope: "item",
       target: "guided-flow",
-    }),
+    },
   ],
   productsWithIslandedMappings: [
-    action({
+    {
       id: "add-conversion",
       label: "Add conversion",
       scope: "item",
       target: "guided-flow",
-    }),
+    },
   ],
   duplicateVendors: [
-    action({
+    {
       id: "merge",
       label: "Review Vendors",
       scope: "item",
       target: "item",
-    }),
+    },
   ],
 } as const satisfies Partial<Record<ProblemKey, readonly ProblemAction[]>>;
 

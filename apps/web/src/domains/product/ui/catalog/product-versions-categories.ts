@@ -94,11 +94,12 @@ export function versionCategoryNavigation(
   const branches = new Set<string>();
   const visit = (node: OutlineNode<CategoryCount>, path: string[]) => {
     const next = [...path, node.name];
+    const count = formatCount(node.data.count);
     options.push({
       value: node.id,
       label: next.join(" › "),
-      hint: formatCount(node.data.count),
-      hintSpoken: `${formatCount(node.data.count)} versions`,
+      hint: count,
+      hintSpoken: `${count} versions`,
     });
     if (node.children?.length) {
       branches.add(node.id);

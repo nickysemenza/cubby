@@ -51,9 +51,17 @@ describe("groupEquivalentsByFamily", () => {
       ["Weight", ["7.05 oz", "200 g"]],
       ["Volume", ["⅞ cup", "211 ml"]],
     ]);
+
+    const flOzPrimary = groupEquivalentsByFamily(equivalents, "fl oz");
+    expect(
+      flOzPrimary.map((g) => [g.label, g.items.map((i) => i.label)]),
+    ).toEqual([
+      ["Weight", ["7.05 oz", "200 g"]],
+      ["Volume", ["7.14 fl oz", "⅞ cup", "211 ml"]],
+    ]);
   });
 
-  it("keeps fl oz when it is primary or no culinary US volume is present", () => {
+  it("keeps fl oz when no culinary US volume is present", () => {
     const equivalents: FormattedEquivalent[] = [
       {
         unit: "dash",

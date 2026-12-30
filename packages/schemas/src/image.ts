@@ -227,9 +227,6 @@ export const getImageByIdSchema = z.object({
   id: imageShortcode,
 });
 
-// Input for renaming an image. `filename` is the only safely user-editable
-// column — key/url/size/contentType/status are all derived (see the repo
-// comment on `updateImage`).
 export const imageUpdateInput = z.object(generatedImageFieldSchemas.update);
 export type ImageUpdateInput = z.infer<typeof imageUpdateInput>;
 

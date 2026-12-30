@@ -291,15 +291,7 @@ it.each([1000, 1500])(
     expect(
       expenses
         .map((x) => [x.lineKind, x.cost] as const)
-        .sort(
-          (a, b) =>
-            a[0].localeCompare(b[0]) ||
-            ((a[1] ?? 0n) < (b[1] ?? 0n)
-              ? -1
-              : (a[1] ?? 0n) > (b[1] ?? 0n)
-                ? 1
-                : 0),
-        ),
+        .sort((a, b) => a[0].localeCompare(b[0])),
     ).toEqual([
       ["other_adjustment", BigInt(total - 1200)],
       ["principal", 1200n],
@@ -311,7 +303,8 @@ it.each([1000, 1500])(
       run,
       await mapShopOrder({ ...raw, delivery_status: "delivered" }),
     );
-    expect(await q.select().from(shopOrder)).toMatchObject([
+    const shopOrders = await q.select().from(shopOrder);
+    expect(shopOrders).toMatchObject([
       {
         financialChecksum: mapped.row.financialChecksum,
         deliveryStatus: "delivered",
@@ -320,7 +313,7 @@ it.each([1000, 1500])(
     ]);
     expect(await q.select().from(purchase)).toEqual(purchases);
     expect(await q.select().from(expense)).toEqual(expenses);
-    const materialized = (await q.select().from(shopOrder))[0]!;
+    const materialized = shopOrders[0]!;
     expect(
       await connectedOrderPurchaserProof(ctx.db, {
         member: party.id,
@@ -419,9 +412,13 @@ it.each([true, false])(
     await intakeShopOrder(ctx.db, ctx.actor, party.id, run, mapped);
     if (!emailFirst) await detailed();
     const q = getDb(ctx.db);
-    expect(
-      await q.select().from(purchase).where(notDeleted(purchase)),
-    ).toMatchObject([{ orderId: "SYNTHETIC-42", statedTotal: 1500n }]);
+    const purchases = await q
+      .select()
+      .from(purchase)
+      .where(notDeleted(purchase));
+    expect(purchases).toMatchObject([
+      { orderId: "SYNTHETIC-42", statedTotal: 1500n },
+    ]);
     expect(
       (await q.select().from(expense).where(notDeleted(expense)))
         .map((row) => row.lineKind)
@@ -435,8 +432,7 @@ it.each([true, false])(
         expect.objectContaining({ amountMinor: 500n, tender: "stored_value" }),
       ]),
     );
-    expect(legs.length).toBeGreaterThanOrEqual(2);
-    const [order] = await q.select().from(purchase).where(notDeleted(purchase));
+    const [order] = purchases;
     if (!order) throw new Error("Missing converged purchase");
     await q
       .update(emailPurchaseLink)
@@ -1020,6 +1016,23 @@ it("revalidates a legacy booking once after its Run operation receipt expires", 
   }
 });
 
+async function registerVariantOwner(source: string, externalId: string) {
+  const item = await createProductIdentityFixture(
+    ctx.db,
+    makeProductInput({ name: source }),
+    ctx.actor,
+  );
+  await getDb(ctx.db).insert(entityExternalId).values({
+    entityId: item.entityId,
+    entityKind: "product",
+    source,
+    kind: "item_number",
+    externalId,
+    isPrimary: true,
+  });
+  return item;
+}
+
 it("withholds conflicting variant owners from both Shop projections", async () => {
   const { party } = await memberImportWorld(ctx.db, ctx.actor);
   const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
@@ -1053,28 +1066,12 @@ it("withholds conflicting variant owners from both Shop projections", async () =
   ];
   const variant = raw.line_items[0]!.item.id;
   await ensureExternalSources(ctx.db, ["synthetic-first", "synthetic-second"]);
-  const register = async (source: string) => {
-    const item = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: source }),
-      ctx.actor,
-    );
-    await q.insert(entityExternalId).values({
-      entityId: item.entityId,
-      entityKind: "product",
-      source,
-      kind: "item_number",
-      externalId: variant,
-      isPrimary: true,
-    });
-    return item;
-  };
-  const item = await register("synthetic-first");
+  const item = await registerVariantOwner("synthetic-first", variant);
   expect(await read()).toMatchObject([
     { item: { products: [{ id: item.id }] } },
     { variantProducts: [{ variantId: variant, productId: item.id }] },
   ]);
-  await register("synthetic-second");
+  await registerVariantOwner("synthetic-second", variant);
   expect(await read()).toMatchObject([
     { item: { products: [] } },
     { variantProducts: [], conflictingVariantIds: [variant] },
@@ -1149,19 +1146,7 @@ it.each(["duplicate", "conflict", "bare identifier"])(
           : ["synthetic-first"];
       await ensureExternalSources(ctx.db, sources);
       for (const source of sources) {
-        const owner = await createProductIdentityFixture(
-          ctx.db,
-          makeProductInput({ name: source }),
-          ctx.actor,
-        );
-        await q.insert(entityExternalId).values({
-          entityId: owner.entityId,
-          entityKind: "product",
-          source,
-          kind: "item_number",
-          externalId: line.item.id,
-          isPrimary: true,
-        });
+        await registerVariantOwner(source, line.item.id);
       }
     }
     await deleteProducts(ctx.db, [blocker.entityId], ctx.actor);

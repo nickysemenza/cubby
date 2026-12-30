@@ -1,3 +1,5 @@
+import { nonEmptyTuple } from "./identifier-fields";
+import { recordKeys } from "./values/record";
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { suggestionReviewReference } from "./suggestion-reference";
 import { z } from "zod";
@@ -62,24 +64,11 @@ export type ActiveRelatednessPair = {
   ]: (typeof relatednessPairRegistry)[K]["active"] extends true ? K : never;
 }[RelatednessPair];
 
-export const activeRelatednessPairKeys = [
-  "product_to_product",
-  "ingredient_to_ingredient",
-  "recipe_to_recipe",
-  "vendor_to_vendor",
-  "location_to_location",
-  "project_to_project",
-] as const satisfies readonly [
-  ActiveRelatednessPair,
-  ...ActiveRelatednessPair[],
-];
-
-const declaredActivePairs = new Set<string>(activeRelatednessPairKeys);
-for (const [key, pair] of Object.entries(relatednessPairRegistry)) {
-  if (pair.active !== declaredActivePairs.has(key)) {
-    throw new Error(`${key} active flag disagrees with the active pair tuple`);
-  }
-}
+export const activeRelatednessPairKeys = nonEmptyTuple(
+  recordKeys(relatednessPairRegistry).filter(
+    (key): key is ActiveRelatednessPair => relatednessPairRegistry[key].active,
+  ),
+);
 
 const embeddingReadinessValues = [
   "ready",

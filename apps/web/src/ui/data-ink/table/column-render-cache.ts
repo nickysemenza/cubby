@@ -64,6 +64,7 @@ export function columnRenderMeta<TData extends RowData>(
   const { pinned, boundary, inset } = pinnedColumnPosition(table, column);
   const meta = column.columnDef.meta;
   const role = meta?.entityColumnRole;
+  const identity = role === "identity";
   const isImageCell = role === "image";
   const linksTo = meta?.linksTo ?? null;
   return {
@@ -82,9 +83,9 @@ export function columnRenderMeta<TData extends RowData>(
       pinned && "table-pinned-cell sticky z-10",
       boundary,
     ),
-    denseCell: Object.freeze({ linksTo, identity: role === "identity" }),
+    denseCell: Object.freeze({ linksTo, identity }),
     entityColumnRole: role,
-    needsDenseCellProvider: linksTo !== null || role === "identity",
+    needsDenseCellProvider: linksTo !== null || identity,
     isStructuralColumn: role === "selection" || role === "action",
     isImageCell,
     editsValue: meta?.editsValue ?? false,
@@ -98,9 +99,8 @@ export function columnRenderMeta<TData extends RowData>(
 }
 
 /**
- * Column-static cell rendering for one table layout. Callers rebuild it when
- * visible columns, pinning, sizing, metadata or `cellClassName` change:
- * pinned insets read column sizes.
+ * Column-static cell rendering for one table layout. Pinned insets track
+ * membership and order, with widths resolved from CSS variables at paint time.
  */
 export function buildColumnRenderCache<TData extends RowData>(
   table: PinnableTable<TData> &

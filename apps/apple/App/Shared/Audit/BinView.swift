@@ -34,15 +34,7 @@ struct BinView: View {
         .sheet(isPresented: $showingStrays) {
             BinStraysSheet(session: session)
         }
-        .scanFeedback(latestScanFeedbackKind, trigger: session.chips)
-    }
-
-    /// Derived from `session.chips.first` (newest first — see `RecountSession.chips`): the most
-    /// recent chip's status, reduced to a feedback kind. `session.chips` itself is the trigger
-    /// passed to `.scanFeedback`, since it changes both when a new chip is pushed and when an
-    /// existing one's status settles.
-    private var latestScanFeedbackKind: ScanFeedbackKind? {
-        session.chips.first.flatMap { ScanFeedbackKind(chipStatus: $0.status) }
+        .scanFeedback(for: session.chips)
     }
 
     private func breadcrumbText(for bin: LocationTreeNode) -> String {

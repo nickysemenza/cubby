@@ -156,7 +156,9 @@ struct TodayModelTests {
             return
         }
         #expect(records.footer == nil)
-        #expect(records.rows.first?.trailing != "2026-10-25")
+        let trailing = try #require(records.rows.first?.trailing)
+        #expect(!trailing.isEmpty)
+        #expect(trailing != "2026-10-25")
         #expect(Self.loadedTaskName(.loaded(presentation.tasks)) == "Water seedlings")
         let stats = ReportPresentation(presentation.stats).blocks
         guard case .stats(_, let figures) = try #require(stats.first) else {
@@ -291,7 +293,7 @@ struct TodayModelTests {
         await history.markCaughtUp(client: client, host: "localhost:3000", watermark: watermark)
 
         let recorded = inputs.withLock { $0 }
-        #expect(recorded.count == 4)
+        try #require(recorded.count == 4)
         #expect(recorded[0]?["orders"] == .string("mine"))
         #expect(recorded[1]?["orders"] == .string("everyone"))
         #expect(recorded[2]?["createdAtFrom"] == .string("2026-11-29T08:00:00.000Z"))

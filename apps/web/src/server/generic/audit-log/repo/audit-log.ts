@@ -1,7 +1,8 @@
 import {
   type AuditEntityKind,
   type AuditFieldChange,
-  type AuditJsonValue,
+  auditLogActionSchema,
+  auditLogChangeSchema as auditChangeSchema,
   type AuditStoredChanges,
 } from "@cubby/schemas/audit";
 import { type ActorContext, type AuditChannel } from "@cubby/schemas/context";
@@ -53,23 +54,9 @@ export async function assertRecordWorkUnchanged(
     );
 }
 
-type AuditAction = "create" | "update" | "delete";
-export const auditActionSchema = z.enum(["create", "update", "delete"]);
+type AuditAction = z.infer<typeof auditLogActionSchema>;
+export { auditLogActionSchema as auditActionSchema };
 
-const auditJsonValueSchema: z.ZodType<AuditJsonValue> = z.lazy(() =>
-  z.union([
-    z.string(),
-    z.number(),
-    z.boolean(),
-    z.null(),
-    z.array(auditJsonValueSchema),
-    z.record(z.string(), auditJsonValueSchema),
-  ]),
-);
-const auditChangeSchema = z.object({
-  from: auditJsonValueSchema.optional(),
-  to: auditJsonValueSchema.optional(),
-});
 export type AuditChanges = Record<string, z.output<typeof auditChangeSchema>>;
 const auditChangesSchema: z.ZodType<AuditChanges> = z.record(
   z.string(),
@@ -286,6 +273,43 @@ const auditSubjectShortcode = () =>
 /**
  * Insert an audit log entry.
  */
+function auditRowValues(actor: ActorContext, entry: AuditEntryInput) {
+  return {
+    entityKind: entry.entityKind,
+    entityId: entry.entityId,
+    action: entry.action,
+    changes: storedChanges(entry.changes),
+    ...auditActorColumns(actor),
+    provenance: kernelApplyProvenance(entry.entityKind, entry.entityId),
+  };
+}
+
+async function scheduleBackgroundAlertsIfEligible(
+  db: Database | DrizzleTransaction,
+  actor: ActorContext,
+  entries: readonly AuditEntryInput[],
+  insertedIds: readonly string[],
+): Promise<void> {
+  if (
+    actor.runId &&
+    entries.some(
+      (entry) =>
+        entry.action === "create" &&
+        backgroundResultAlertEntities.some(
+          (entity) => entity === entry.entityKind,
+        ),
+    ) &&
+    (await admitBackgroundAlerts(db, [...insertedIds]))
+  ) {
+    await runAfterCommit(db, async () => {
+      await enqueueBackgroundJob(
+        { version: BACKGROUND_JOB_MESSAGE_VERSION, kind: "push_deliver" },
+        { delaySeconds: 120 },
+      );
+    });
+  }
+}
+
 export async function logAuditEntry(
   db: Database | DrizzleTransaction,
   actor: ActorContext,
@@ -293,14 +317,7 @@ export async function logAuditEntry(
 ): Promise<string | null> {
   const [inserted] = await unwrapDb(db)
     .insert(auditLog)
-    .values({
-      entityKind: entry.entityKind,
-      entityId: entry.entityId,
-      action: entry.action,
-      changes: storedChanges(entry.changes),
-      ...auditActorColumns(actor),
-      provenance: kernelApplyProvenance(entry.entityKind, entry.entityId),
-    })
+    .values(auditRowValues(actor, entry))
     .returning({
       id: auditLog.id,
       createdAt: auditLog.createdAt,
@@ -309,20 +326,7 @@ export async function logAuditEntry(
   if (inserted) {
     captureAuditId(inserted.id);
     await refreshPredictionInputs(db, actor, [entry]);
-    if (
-      actor.runId &&
-      entry.action === "create" &&
-      backgroundResultAlertEntities.some(
-        (entity) => entity === entry.entityKind,
-      ) &&
-      (await admitBackgroundAlerts(db, [inserted.id]))
-    )
-      await runAfterCommit(db, async () => {
-        await enqueueBackgroundJob(
-          { version: BACKGROUND_JOB_MESSAGE_VERSION, kind: "push_deliver" },
-          { delaySeconds: 120 },
-        );
-      });
+    await scheduleBackgroundAlertsIfEligible(db, actor, [entry], [inserted.id]);
     await recordChange(db, {
       kind: "source",
       categories: [entry.entityKind, "auditLog"],
@@ -375,14 +379,7 @@ export async function logAuditEntries(
   if (entries.length === 0) return;
 
   // A kernel apply's rows carry its scope, version and inputs.
-  const auditRecords = entries.map((entry) => ({
-    entityKind: entry.entityKind,
-    entityId: entry.entityId,
-    action: entry.action,
-    changes: storedChanges(entry.changes),
-    ...auditActorColumns(actor),
-    provenance: kernelApplyProvenance(entry.entityKind, entry.entityId),
-  }));
+  const auditRecords = entries.map((entry) => auditRowValues(actor, entry));
 
   // One jsonb parameter however many rows: a layer's audit stays within the
   // per-statement bind budget.
@@ -399,26 +396,12 @@ export async function logAuditEntries(
   );
   for (const row of inserted) captureAuditId(row.id);
   await refreshPredictionInputs(db, actor, entries);
-  if (
-    actor.runId &&
-    entries.some(
-      (entry) =>
-        entry.action === "create" &&
-        backgroundResultAlertEntities.some(
-          (entity) => entity === entry.entityKind,
-        ),
-    ) &&
-    (await admitBackgroundAlerts(
-      db,
-      inserted.map((row) => row.id),
-    ))
-  )
-    await runAfterCommit(db, async () => {
-      await enqueueBackgroundJob(
-        { version: BACKGROUND_JOB_MESSAGE_VERSION, kind: "push_deliver" },
-        { delaySeconds: 120 },
-      );
-    });
+  await scheduleBackgroundAlertsIfEligible(
+    db,
+    actor,
+    entries,
+    inserted.map((row) => row.id),
+  );
   if (inHttpRequest()) {
     const changes: DatabaseChanges = { auditLog: null };
     for (const row of inserted)

@@ -36,9 +36,8 @@ describe("declared board plan", () => {
     caps: [{ field: "status", value: "done", limit: 20 }],
     sort: [{ orderBy: "sortOrder", direction: "asc" as const }],
     filters: { topLevelOnly: true },
-    reorder: { operation: "task.bulkReorder" },
   };
-  it("caps a group's cards without changing its full filtered count", () => {
+  it("caps a group's cards at its declared limit", () => {
     const group = { key: "done", label: "Done", count: 81 };
     const input = boardGroupPage(
       view,
@@ -52,7 +51,6 @@ describe("declared board plan", () => {
       filters: { assigneeId: ["@me"], topLevelOnly: true, status: ["done"] },
       pagination: { pageIndex: 0, pageSize: 20 },
     });
-    expect(group.count).toBe(81);
   });
   it("uses declared cap order for every capped page", () => {
     const capped = {

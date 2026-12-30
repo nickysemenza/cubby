@@ -422,11 +422,8 @@ export async function launchWorkflowRun(
       admissionProgress,
     });
   }).catch((error: unknown) => {
-    if (input.purpose === "mail_discovery") {
-      const deferred = mailDiscoveryBackpressure(error);
-      if (deferred) throw deferred;
-    }
-    throw activeSlotRefusal(input, error) ?? error;
+    const deferred = mailDiscoveryBackpressure(error);
+    throw deferred ?? activeSlotRefusal(input, error) ?? error;
   });
 }
 
@@ -453,7 +450,7 @@ async function runOwesWork(tx: Database, runId: RunId) {
   return pending.rows[0]?.pending ?? false;
 }
 
-function hasMemberRequestProgress(progress: unknown): boolean {
+export function hasMemberRequestProgress(progress: unknown): boolean {
   return (
     typeof progress === "object" &&
     progress !== null &&
@@ -462,6 +459,15 @@ function hasMemberRequestProgress(progress: unknown): boolean {
     progress[PASS_MEMBER_KEY] !== undefined
   );
 }
+
+const mailDiscoveryAdmissionWaitPatch = (conflict: string) => ({
+  status: "paused" as const,
+  failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+  dispatchError:
+    conflict === "broad_busy"
+      ? "Waiting for the broad mailbox crawl to release its slot"
+      : "Mail discovery is queued for shared search capacity",
+});
 
 async function launchHostedPassRunActor(
   tx: Database,
@@ -695,12 +701,7 @@ export async function recheckRunningMailDiscoveryAdmission(
       const [queued] = await getDb(tx)
         .update(runTable)
         .set({
-          status: "paused",
-          failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
-          dispatchError:
-            conflict === "broad_busy"
-              ? "Waiting for the broad mailbox crawl to release its slot"
-              : "Mail discovery is queued for shared search capacity",
+          ...mailDiscoveryAdmissionWaitPatch(conflict),
           progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'slotYield') || ${JSON.stringify(
             {
               discoveryScope: scope,
@@ -956,7 +957,7 @@ export async function resumeClaimedWorkflowRun(
         Date.parse(retry.until) > Date.now()
       )
         return new Date(retry.until);
-      const admission: Awaited<ReturnType<typeof mailDiscoveryAdmission>> =
+      const decision: Awaited<ReturnType<typeof mailDiscoveryAdmission>> =
         eligible && mailbox && scope
           ? await mailDiscoveryAdmission(tx, {
               ...mailbox,
@@ -965,7 +966,6 @@ export async function resumeClaimedWorkflowRun(
               recovery,
             })
           : "available";
-      const decision = admission;
       if (eligible && mailbox && scope && decision !== "available") {
         const progress = mailboxDiscoveryProgress.parse(mailOwner.progress);
         const previous =
@@ -985,12 +985,7 @@ export async function resumeClaimedWorkflowRun(
         const [queued] = await getDb(tx)
           .update(runTable)
           .set({
-            status: "paused",
-            failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
-            dispatchError:
-              decision === "broad_busy"
-                ? "Waiting for the broad mailbox crawl to release its slot"
-                : "Mail discovery is queued for shared search capacity",
+            ...mailDiscoveryAdmissionWaitPatch(decision),
             // The attempt names the generation that waits: admission counts
             // a waiter only while its Pass is live at that generation, and one
             // it cannot see has no place in line.

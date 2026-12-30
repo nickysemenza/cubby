@@ -48,6 +48,11 @@ export const categoryAnswerSql = sql`a.feature IN ('field-suggestion', ${history
     OR (a.feature = ${historyFeatureLiteral} AND a.producer = ${historyProducer})
   )`;
 
+const numeric = (
+  value: SQL,
+) => sql`CASE WHEN jsonb_typeof(${value}) = jsonb_typeof('0'::jsonb)
+  THEN (${value})::numeric END`;
+
 /** A model pick always counts. A model or history guess counts when its
  * probability is a JSON number from the baseline up to 1. Any other answer,
  * malformed ones included, stays out. The CASE keeps the cast away from values
@@ -56,9 +61,10 @@ const suppliesCategorySql = (output: SQL, producer: SQL): SQL => {
   const confidence = sql`(${output}->'proposal'->'confidence')`;
   return sql`CASE
     WHEN ${producer} = ${modelProducer} AND ${output}->>'outcome' = ${picked} THEN true
-    WHEN ${output}->>'outcome' = ${guessed} THEN CASE WHEN jsonb_typeof(${confidence}) = jsonb_typeof('0'::jsonb)
-      THEN ${confidence}::numeric BETWEEN ${sql.raw(String(BASELINE_GUESS_PROBABILITY))} AND 1
-      ELSE false END
+    WHEN ${output}->>'outcome' = ${guessed} THEN COALESCE(
+      (${numeric(confidence)}) BETWEEN ${sql.raw(String(BASELINE_GUESS_PROBABILITY))} AND 1,
+      false
+    )
     ELSE false END`;
 };
 
@@ -106,10 +112,6 @@ export function savedCategorySuggestionsSql(
 ): SQL {
   const canonical = (value: SQL) => redirect(mergedCategorySql(value));
   const proposal = sql`latest.output->'proposal'`;
-  const numeric = (
-    value: SQL,
-  ) => sql`CASE WHEN jsonb_typeof(${value}) = jsonb_typeof('0'::jsonb)
-    THEN (${value})::numeric END`;
   const evidenceCount = numeric(sql`latest.output->'evidenceCount'`);
   const numericConfidence = numeric(sql`${proposal}->'confidence'`);
   const offered = (alias: "category" | "second", value: SQL) => {

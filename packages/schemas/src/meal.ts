@@ -55,8 +55,6 @@ export {
   type MealRecipeYieldDetails,
 } from "./meal-fields";
 import { mealRecipeYieldDetails } from "./meal-fields";
-
-export { type MealKind, type MealType } from "./meal-classification";
 export { mealDateRange } from "./meal-shared";
 
 export const mealAddRecipeInput = z.object({
@@ -378,8 +376,6 @@ export type SaveMealRecipePreparationOut = z.infer<
   typeof saveMealRecipePreparationOut
 >;
 
-/** List-row projection: `mealOut` plus the server-resolved gallery cover(s). */
-
 /** Generic MCP entity result; MealRecipe rows have no public shortcode. */
 
 export const mealRecipeOut = mealListItemOut.shape.recipes.element;
@@ -417,6 +413,7 @@ export const shoppingListContribution = z.object({
   needUpperValue: z.number().nullable().optional(),
   amount: amount.nullable(),
   lineIndex: z.number().int().nonnegative(),
+  linePath: z.string().optional(),
   via: z.array(needViaOut),
   ...contributionAllocation,
 });

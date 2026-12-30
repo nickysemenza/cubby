@@ -100,13 +100,11 @@ import {
   requestCatalogLookup,
   requestCatalogLookups,
 } from "~/domains/product/server/repo/catalog-requests";
-import {
-  currentProductConversionCoverageCondition,
-  markProductConversionCoverageInputStale,
-} from "~/domains/product/server/repo/conversion-coverage";
+import { currentProductConversionCoverageCondition } from "~/domains/product/server/repo/conversion-coverage";
 import type { ExternalIdPair } from "~/domains/product/server/repo/find-by-external-ids";
 import {
   loadPrimaryGtins,
+  productHasAnyGtin,
   productHasGtin,
   productMatchesGtinTerm,
 } from "~/domains/product/server/repo/gtin";
@@ -187,18 +185,15 @@ import { getRelationalDb } from "~/server/db/relational";
 import {
   artist,
   cookbook,
-  device,
   entityAttachment,
   entityExternalId,
   entityLink,
-  shipmentItem,
   expense,
   image,
   ingredient,
   inventoryEntry,
   location,
   mealFoodEntry,
-  photoGroupProposal,
   planting,
   product,
   productExperience,
@@ -208,7 +203,6 @@ import {
   productConversionCoverage,
   productUnitMappings,
   task,
-  wishlistItem,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
@@ -342,11 +336,7 @@ const productIdsWithConversionCoverage = (condition: SQL) =>
 // a barcode to auto-match), or a label nutrition override, which supersedes
 // the USDA lookup outright. SQL cannot know whether the USDA worker resolves a
 // food for that key, which is why the filter is labelled "USDA key".
-const productHasUsdaKey = sql`(${product.fdc_id} IS NOT NULL OR ${product.labelNutrition} IS NOT NULL OR EXISTS (
-    SELECT 1 FROM "EntityExternalId" pei
-    WHERE pei."entityId" = ${product.id}
-      AND (pei."source" = ${GTIN_SOURCE} OR pei."kind" = ${GTIN_KIND})
-      AND ${notDeleted("pei")}))`;
+const productHasUsdaKey = sql`(${product.fdc_id} IS NOT NULL OR ${product.labelNutrition} IS NOT NULL OR ${productHasAnyGtin()})`;
 
 /** The declared read's row: stored columns plus the helper columns bindings read. */
 type ProductReadRow = typeof product.$inferSelect & {
@@ -662,10 +652,9 @@ export const productScaffold = listScaffold<
                   ),
                 ),
             },
-            orderBy: (table: PgTable) =>
-              [inventoryEntry.createdAt]
-                .flat()
-                .map((value) => relationalSql(table, value)),
+            orderBy: (table: PgTable) => [
+              relationalSql(table, inventoryEntry.createdAt),
+            ],
             with: { location: true },
           },
         );
@@ -826,19 +815,16 @@ export const productScaffold = listScaffold<
           })),
         );
         return new Map(
-          prepared.map(({ rowId, seed, food }, index) => {
+          prepared.map(({ rowId, food }, index) => {
             const projection = projections[index];
             if (!projection)
               throw new Error("Product display batch omitted a selected row");
             return [
               rowId,
               {
-                seed,
-                value: {
-                  food,
-                  unitPriceMappings: projection.unitPriceMappings,
-                  ...projection.values,
-                },
+                food,
+                unitPriceMappings: projection.unitPriceMappings,
+                ...projection.values,
               },
             ];
           }),
@@ -961,15 +947,14 @@ export const productScaffold = listScaffold<
         const linked = await ingredients.load(page);
         const database = readerDatabase(page.db);
         const byIngredient = await loadIngredientRecipeUsages(database, [
-          ...new Set([...linked.values()].map((row) => row.id)),
+          ...linked.keys(),
         ]);
-        const usages = new Map(
+        return new Map(
           page.rows.map((row) => [
             row.id,
             row.ingredientId ? (byIngredient.get(row.ingredientId) ?? []) : [],
           ]),
         );
-        return usages;
       });
       return [
         bind(
@@ -1143,7 +1128,7 @@ export const productScaffold = listScaffold<
             unitPriceLabel: true,
           }),
           (row, loaded) => {
-            const value = foodOf(loaded, row.id).value;
+            const value = foodOf(loaded, row.id);
             return {
               food: value.food,
               unitPrice: value.unitPrice,
@@ -1159,7 +1144,7 @@ export const productScaffold = listScaffold<
             nutritionDisplay: true,
           }),
           (row, loaded) => {
-            const { value } = foodOf(loaded, row.id);
+            const value = foodOf(loaded, row.id);
             return {
               unitPriceDetailLabel: value.unitPriceDetailLabel,
               nutritionDisplay: buildNutritionDisplay({
@@ -1441,23 +1426,19 @@ const hydrateProductPickerItems = async (
  */
 export const productSearch = async (
   db: Database,
-  filters: Pick<
-    ProductFilters,
-    | "nameFilter"
-    | "brandFilter"
-    | "upcFilter"
-    | "categoryFilter"
-    | "categoryFeatureFilter"
-  >,
+  filters: ProductFilters,
   sorts: SortParams[],
   pagination: PaginationParams,
 ): Promise<{ data: RawProductPickerItem[]; count: number }> => {
   const { nameFilter: name, upcFilter, ...declared } = filters;
-  // Brand and category compile from the same declarations the list applies
+  // Structured filters compile from the same declarations the list applies
   // (#2276). Two picker exceptions stay: the name search also reads notes and
   // aliases, and a UPC matches any GTIN-14 identifier, not only `gtin` ones.
+  const context = await productScaffold.context(db, { filters, sorts }, [], {
+    projection: false,
+  });
   const whereClause = and(
-    productScaffold.where(declared),
+    productScaffold.where(declared, { context }),
     name !== undefined && name.trim() !== ""
       ? or(
           formatSearchTerm(product.name, name),
@@ -1472,8 +1453,9 @@ export const productSearch = async (
     db,
     { filters, sorts, pagination },
     {
+      context,
       where: whereClause,
-      orderBy: productListOrderBy(sorts),
+      orderBy: productListOrderBy(sorts, filters),
       load: (where) =>
         getRelationalDb(db).query.product.findMany({
           where: { RAW: (table: PgTable) => relationalSql(table, where) },
@@ -1838,19 +1820,18 @@ export async function createProvenProduct(
   }
 
   if (desiredExternalIds.length > 0) {
-    await assertProductIdentifierIssuerSources(
-      tx,
-      desiredExternalIds.map((eid) => eid.source.trim().toLowerCase()),
-    );
-    await ensureExternalSources(
-      tx,
-      desiredExternalIds.map((eid) => eid.source.trim().toLowerCase()),
-    );
+    const normalizedIds = desiredExternalIds.map((eid) => ({
+      eid,
+      source: eid.source.trim().toLowerCase(),
+    }));
+    const sources = normalizedIds.map(({ source }) => source);
+    await assertProductIdentifierIssuerSources(tx, sources);
+    await ensureExternalSources(tx, sources);
     await tx.insert(entityExternalId).values(
-      desiredExternalIds.map((eid) => ({
+      normalizedIds.map(({ eid, source }) => ({
         entityId: newProduct.id,
         entityKind: "product" as const,
-        source: eid.source.trim().toLowerCase(),
+        source,
         kind: eid.kind,
         externalId: eid.externalId,
         url: storedExternalIdUrl(eid),
@@ -1962,7 +1943,7 @@ export const createProduct = async (
   db: Database,
   data: ProductRepoCreateInput,
   actor: ActorContext,
-  reads: ProductCreateReads = defaultProductCreateReads,
+  reads?: ProductCreateReads,
 ): Promise<RawProductOutput> =>
   (await createProductRecord(db, data, actor, reads)).output;
 
@@ -2212,14 +2193,10 @@ export async function updateProduct<TOutput>(
     ...productData
   } = data;
   // `externalIds` is a full replacement or a patch list (collection patching).
-  const externalIdPatchItems =
+  const { externalIdPatchItems, externalIds } =
     externalIdsInput !== undefined && isExternalIdPatch(externalIdsInput)
-      ? externalIdsInput
-      : undefined;
-  const externalIds =
-    externalIdsInput !== undefined && !isExternalIdPatch(externalIdsInput)
-      ? externalIdsInput
-      : undefined;
+      ? { externalIdPatchItems: externalIdsInput }
+      : { externalIds: externalIdsInput };
 
   const classificationRequested =
     externalIdsInput !== undefined ||
@@ -2290,10 +2267,9 @@ export async function updateProduct<TOutput>(
     incomingGtin: string | null | undefined,
     desiredExternalIds: ReturnType<typeof prepareUpdate>["desiredExternalIds"],
   ) => {
-    if (externalIds !== undefined) {
-      const desired = desiredExternalIds ?? [];
-      await assertExternalIdsAvailable(tx, desired, id);
-      await syncProductExternalIds(tx, id, desired);
+    if (desiredExternalIds !== undefined) {
+      await assertExternalIdsAvailable(tx, desiredExternalIds, id);
+      await syncProductExternalIds(tx, id, desiredExternalIds);
       return;
     }
     if (externalIdPatchItems !== undefined)
@@ -2421,15 +2397,6 @@ export async function updateProduct<TOutput>(
       // mappings land; both are projections of the resulting conversion graph.
       if (unitMappings !== undefined)
         await syncProductUnitMappings(tx, id, unitMappings);
-      if (
-        unitMappings !== undefined ||
-        data.price !== undefined ||
-        ingredientId !== undefined ||
-        data.fdc_id !== undefined ||
-        incomingGtin !== undefined ||
-        data.labelNutrition !== undefined
-      )
-        await markProductConversionCoverageInputStale(tx, [id]);
       const admittedCategoryId = classificationRequested
         ? await assertProductCategoryChange(tx, id, updated.categoryId)
         : updated.categoryId;
@@ -2455,12 +2422,11 @@ export async function updateProduct<TOutput>(
         removeImageIds,
         imageOrder,
       );
-      // Fetch all associated images (live only — just-removed ones must not
-      // reappear in the response) in display order.
-      const productImages =
-        !readOutput || galleryRequested
-          ? await liveProductAttachments(tx, [updated.id])
-          : [];
+      // Fetch associated images only when gallery intent needs before/after
+      // comparison; default output reads via readWrittenProduct.
+      const productImages = galleryRequested
+        ? await liveProductAttachments(tx, [updated.id])
+        : [];
 
       const currentExternalIdRows = resultingExternalIds;
 
@@ -2700,26 +2666,18 @@ const applyProductExternalIdPatch = async (
   id: ProductId,
   patch: ExternalIdPatch,
 ): Promise<void> => {
-  await lockProductIdentifierParents(tx, [
-    { entityId: id, entityKind: "product" },
-  ]);
   const items = normalizedExternalIdPatch(patch);
   const before = await liveProductExternalIds(tx, [id]);
   assertExternalIdPatchPreconditions(before, items);
   const adds = items.flatMap((item) => (item.op === "add" ? [item] : []));
+  const addSources = adds.map((item) => item.key.source);
   await assertExternalIdsAvailable(
     tx,
     adds.map((item) => item.key),
     id,
   );
-  await assertProductIdentifierIssuerSources(
-    tx,
-    adds.map((item) => item.key.source),
-  );
-  await ensureExternalSources(
-    tx,
-    adds.map((item) => item.key.source),
-  );
+  await assertProductIdentifierIssuerSources(tx, addSources);
+  await ensureExternalSources(tx, addSources);
 
   for (const item of items) {
     if (item.op !== "remove") continue;
@@ -2861,26 +2819,26 @@ type ProductDependentFetcher = (
   ids: ProductId[],
 ) => Promise<Array<{ productId: ProductId | null }>>;
 
-/** Live links of `kind` whose `to` end is one of the products. */
-const liveLinksToProducts =
-  (kind: EntityLinkKind): ProductDependentFetcher =>
-  async (tx, ids) =>
-    (
-      await tx
-        .select({ productId: entityLink.toEntityId })
-        .from(entityLink)
-        .where(and(inArray(entityLink.toEntityId, ids), liveLinks(kind)))
-    ).map((row) => ({ productId: parseEntityId("product", row.productId) }));
+type ProductBlockingEdgeKey = {
+  [
+    K in ProductRetainingEdgeKey
+  ]: (typeof DECLARED_EDGE_DELETE_POLICIES.product)[K]["effect"] extends "block"
+    ? K
+    : never;
+}[ProductRetainingEdgeKey];
 
-/** Live links of `kind` whose `from` end is one of the products. */
-const liveLinksFromProducts =
-  (kind: EntityLinkKind): ProductDependentFetcher =>
+/** Live links of `kind` whose given endpoint column is one of the products. */
+const liveLinksByEndpoint =
+  (
+    kind: EntityLinkKind,
+    column: typeof entityLink.toEntityId,
+  ): ProductDependentFetcher =>
   async (tx, ids) =>
     (
       await tx
-        .select({ productId: entityLink.fromEntityId })
+        .select({ productId: column })
         .from(entityLink)
-        .where(and(inArray(entityLink.fromEntityId, ids), liveLinks(kind)))
+        .where(and(inArray(column, ids), liveLinks(kind)))
     ).map((row) => ({ productId: parseEntityId("product", row.productId) }));
 
 const liveColumnDependents = <TTable extends PgTable>(
@@ -2931,41 +2889,33 @@ const PRODUCT_RETAINING_DEPENDENTS = {
   ),
   "Expense.productId": liveColumnDependents(expense, expense.productId),
   "Task.subjectProductId": liveColumnDependents(task, task.subjectProductId),
-  "EntityLink[inventorySetProduct].to": liveLinksToProducts(
+  "EntityLink[inventorySetProduct].to": liveLinksByEndpoint(
     "inventorySetProduct",
+    entityLink.toEntityId,
   ),
-  "EntityLink[projectTool].to": liveLinksToProducts("projectTool"),
-  "EntityLink[purchaseProduct].to": liveLinksToProducts("purchaseProduct"),
+  "EntityLink[projectTool].to": liveLinksByEndpoint(
+    "projectTool",
+    entityLink.toEntityId,
+  ),
+  "EntityLink[purchaseProduct].to": liveLinksByEndpoint(
+    "purchaseProduct",
+    entityLink.toEntityId,
+  ),
   "MealFoodEntry.productId": liveColumnDependents(
     mealFoodEntry,
     mealFoodEntry.productId,
   ),
   "Location.productId": liveColumnDependents(location, location.productId),
   "Cookbook.productId": liveColumnDependents(cookbook, cookbook.productId),
-  "EntityLink[productComponent].to": liveLinksToProducts("productComponent"),
-  "EntityLink[productArtist].from": liveLinksFromProducts("productArtist"),
-  // Never read: `Device.productId` and `PhotoGroupProposal.productId` have
-  // "detach" dispositions; present to satisfy exhaustiveness over every retaining edge.
-  "Device.productId": liveColumnDependents(device, device.productId),
-  "PhotoGroupProposal.productId": liveColumnDependents(
-    photoGroupProposal,
-    photoGroupProposal.productId,
-    false,
-  ),
-  "ShipmentItem.productId": liveColumnDependents(
-    shipmentItem,
-    shipmentItem.productId,
-    false,
-  ),
-  "WishlistItem.productId": liveColumnDependents(
-    wishlistItem,
-    wishlistItem.productId,
+  "EntityLink[productComponent].to": liveLinksByEndpoint(
+    "productComponent",
+    entityLink.toEntityId,
   ),
   "ProductExperience.productId": liveColumnDependents(
     productExperience,
     productExperience.productId,
   ),
-} satisfies Record<ProductRetainingEdgeKey, ProductDependentFetcher>;
+} satisfies Record<ProductBlockingEdgeKey, ProductDependentFetcher>;
 
 /**
  * Each block edge's guard is its retaining-dependent fetcher (see

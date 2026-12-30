@@ -261,9 +261,8 @@ export const expensePresentation = defineEntityPresentation({
         description: "Product-linked lines that prove a cost but not a count",
         // The editable half of the product list's view of the same name: that one
         // names the affected Products, this one selects the rows that actually
-        // carry the writable field. It's the backlog behind the `+N?` cue on the
-        // relationship summary tables, whose `unknownAcquisitionQuantityCount`
-        // counts exactly these lines.
+        // carry the writable field. The `+N?` cue counts only acquisitions.
+        // This view also shows refunds and zero-cost lines missing a quantity.
         //
         // No `lineKind`/`lineBasis`/`costType` narrowing, unlike `goods-no-product`
         // above — `product: has` already does that work. A quantity is only

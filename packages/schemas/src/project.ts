@@ -1307,7 +1307,7 @@ export const describeAttentionItem = (
   }
 };
 
-export const projectTaskStatusBreakdown = z.object({
+const projectTaskStatusBreakdown = z.object({
   projectId: projectShortcode,
   notStarted: z.number().int(),
   later: z.number().int(),

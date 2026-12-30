@@ -67,11 +67,7 @@ process.on("SIGTERM", () => cleanupAndExit(0));
 
 mkdirSync(dirname(SOCKET_PATH), { recursive: true, mode: 0o700 });
 chmodSync(dirname(SOCKET_PATH), 0o700);
-try {
-  rmSync(SOCKET_PATH, { force: true });
-} catch {
-  // Ignore missing socket.
-}
+rmSync(SOCKET_PATH, { force: true });
 
 const server = createServer((socket) => {
   let chunks = [];

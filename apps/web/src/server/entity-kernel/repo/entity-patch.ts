@@ -70,18 +70,19 @@ export async function patchEntityRows<T extends PatchTable>(
   ids: readonly string[],
   patch: Partial<InferSelectModel<T>> & PgUpdateSetSource<T>,
 ): Promise<InferSelectModel<T>[]> {
-  const keys = Object.entries(patch)
-    .filter(([, value]) => value !== undefined)
-    .map(([key]) => key);
+  const definedEntries = Object.entries(patch).filter(
+    ([, value]) => value !== undefined,
+  );
   const permitted = new Set<string>(definition.fields);
-  if (keys.some((key) => !permitted.has(key))) {
+  if (definedEntries.some(([key]) => !permitted.has(key))) {
     throw new Error(`Undeclared ${definition.entity} patch field`);
   }
-  if (ids.length === 0 || keys.length === 0) return [];
+  if (ids.length === 0 || definedEntries.length === 0) return [];
 
   // `fields` columns are decisions the kernel applies per record.
   const fieldsPlan = fieldsPlanOf(definition.entity);
-  const values = buildPartialUpdateValues(patch);
+  // SAFETY: every entry key was validated against `definition.fields` (columns of `T`).
+  const values = Object.fromEntries(definedEntries) as PgUpdateSetSource<T>;
   return withTransactionOn(db, async (tx) => {
     const { table } = definition;
     // Widen only the builder's table metadata; the same table instance owns
@@ -171,7 +172,7 @@ type BulkRow<T extends PatchTable> = InferSelectModel<T> & {
  * The derived bulk patch: one complete patch over a unique selection
  * in one transaction, with per-row audit `changes` on the bulk roster.
  * `values` resolves the patch's references; `validate` sees every locked row
- * and the resolved values before the write, `afterWrite` runs after it.
+ * and the resolved values before the write.
  */
 export async function bulkPatchEntities<
   E extends BulkEntity,
@@ -192,7 +193,6 @@ export async function bulkPatchEntities<
       before: BulkRow<T>[],
       values: Partial<InferSelectModel<T>>,
     ) => Promise<void>;
-    afterWrite?: (tx: DrizzleTransaction) => Promise<void>;
   },
   shortcodes: readonly string[],
   data: D,
@@ -261,33 +261,22 @@ export async function bulkPatchEntities<
           purchasePatchTouchesOrderIdentity,
         } = await loadPurchaseOrderIdentityGuard();
         if (purchasePatchTouchesOrderIdentity(values)) {
-          const beforeById = new Map(
-            before.map((row) => [row.id, row as Record<string, unknown>]),
-          );
           await deferPurchaseVendorOrderIdentity(
             tx,
-            ids.map((purchaseId) => {
-              const prev = beforeById.get(purchaseId);
+            before.map((row) => {
+              const prev = row as Record<string, unknown>;
               return {
-                purchaseId,
+                purchaseId: row.id,
                 baseline: {
                   kind: "update",
-                  before: prev
-                    ? {
-                        vendorId:
-                          typeof prev.vendorId === "string"
-                            ? prev.vendorId
-                            : null,
-                        orderId:
-                          typeof prev.orderId === "string"
-                            ? prev.orderId
-                            : null,
-                        deletedAt:
-                          prev.deletedAt instanceof Date
-                            ? prev.deletedAt
-                            : null,
-                      }
-                    : null,
+                  before: {
+                    vendorId:
+                      typeof prev.vendorId === "string" ? prev.vendorId : null,
+                    orderId:
+                      typeof prev.orderId === "string" ? prev.orderId : null,
+                    deletedAt:
+                      prev.deletedAt instanceof Date ? prev.deletedAt : null,
+                  },
                 },
               };
             }),
@@ -299,28 +288,30 @@ export async function bulkPatchEntities<
       (key): key is Extract<keyof BulkRow<T>, string> =>
         Object.hasOwn(values, key),
     );
-    for (const row of before)
+    const rowDiffs = before.map((row) => ({
+      id: row.id,
+      changes: computeChanges(row, { ...row, ...values }, [...fields]),
+    }));
+    for (const { id, changes } of rowDiffs)
       await settleFieldEdits(
         database,
         actor,
         fieldsPlan,
-        row.id,
-        computeChanges(row, { ...row, ...values }, [...fields]) ?? undefined,
+        id,
+        changes ?? undefined,
       );
-    await spec.afterWrite?.(tx);
-    const auditEntries = before.flatMap((row) => {
-      const changes = computeChanges(row, { ...row, ...values }, [...fields]);
-      return changes
+    const auditEntries = rowDiffs.flatMap(({ id, changes }) =>
+      changes
         ? [
             {
               entityKind: spec.entity,
-              entityId: row.id,
+              entityId: id,
               action: "update" as const,
               changes,
             },
           ]
-        : [];
-    });
+        : [],
+    );
     await logAuditEntries(tx, actor, auditEntries);
     const updatedShortcodes = before.map((row) =>
       parseShortcodeFor(spec.entity, row.shortcode),

@@ -73,15 +73,11 @@ function snapshotField<
   } as SnapshotColumns<Name, ValueCol, Sort>;
 }
 
+/** Builds disposable read results whose typed columns are published independently. */
 function readSnapshotTable<
   Name extends string,
   Columns extends Record<string, AnyPgColumnBuilder>,
->(
-  tableName: Name,
-  entity: Entity,
-  columns: Columns,
-  factsColumn?: keyof Columns & string,
-) {
+>(tableName: Name, entity: Entity, columns: Columns) {
   return pgTable(
     tableName,
     {
@@ -95,19 +91,10 @@ function readSnapshotTable<
         columns: [table.entityId, table.kind],
         foreignColumns: [entityIdentity.id, entityIdentity.kind],
       }).onDelete("cascade"),
-      ...(factsColumn
-        ? [
-            index(`${tableName}_facts_gin_idx`).using(
-              "gin",
-              sql`(${sql.identifier(factsColumn)}->'facts') jsonb_path_ops`,
-            ),
-          ]
-        : []),
     ],
   );
 }
 
-/** Disposable product read results with independently published, typed columns. */
 export const productReadSnapshot = readSnapshotTable(
   "ProductReadSnapshot",
   "product",
@@ -137,7 +124,6 @@ export const productReadSnapshot = readSnapshotTable(
   },
 );
 
-/** Disposable inventory read results with independently published, typed columns. */
 export const inventoryReadSnapshot = readSnapshotTable(
   "InventoryReadSnapshot",
   "inventory",
@@ -150,7 +136,6 @@ export const inventoryReadSnapshot = readSnapshotTable(
   },
 );
 
-/** Disposable location read results with independently published, typed columns. */
 export const locationReadSnapshot = readSnapshotTable(
   "LocationReadSnapshot",
   "location",
@@ -163,7 +148,6 @@ export const locationReadSnapshot = readSnapshotTable(
   },
 );
 
-/** Disposable project read results with independently published, typed columns. */
 export const projectReadSnapshot = readSnapshotTable(
   "ProjectReadSnapshot",
   "project",
@@ -176,7 +160,6 @@ export const projectReadSnapshot = readSnapshotTable(
   },
 );
 
-/** Disposable expense read results with independently published, typed columns. */
 export const expenseReadSnapshot = readSnapshotTable(
   "ExpenseReadSnapshot",
   "expense",
@@ -253,7 +236,6 @@ export const purchaseReadSnapshot = pgTable(
   ],
 );
 
-/** Disposable shipment read results with independently published, typed columns. */
 export const shipmentReadSnapshot = readSnapshotTable(
   "ShipmentReadSnapshot",
   "shipment",

@@ -138,7 +138,6 @@ async function attachVerifiedThumbnails(
     titleCount.set(line.title, (titleCount.get(line.title) ?? 0) + 1);
   const covers = ports.covers ?? databaseCovers(db);
   for (const raw of lines) {
-    // A title two lines share cannot name one Product; skip rather than guess.
     if ((titleCount.get(raw.title) ?? 0) > 1) continue;
     const imageUrl = verifyImageUrl(raw);
     if (!imageUrl) continue;
@@ -224,7 +223,7 @@ async function lineProduct(
       ),
     )
     .limit(2);
-  return rows.length === 1 ? (rows[0]!.productId ?? null) : null;
+  return rows.length === 1 ? rows[0]!.productId : null;
 }
 
 async function hasImage(db: Database | DrizzleTransaction, productId: string) {

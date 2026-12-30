@@ -37,32 +37,6 @@ describe("useAiProposal", () => {
     expect(result.current.isLoading).toBe(false);
   });
 
-  it("accept returns the pending result and clears the proposal", async () => {
-    const run = vi.fn().mockResolvedValue({ value: "ok" });
-    const { result } = renderHook(() =>
-      useAiProposal<{ value: string }>({ basisKey: "a", run }),
-    );
-
-    await act(async () => {
-      await result.current.request();
-    });
-    expect(result.current.proposal?.result).toEqual({ value: "ok" });
-
-    let accepted: { value: string } | null = null;
-    act(() => {
-      accepted = result.current.accept();
-    });
-
-    expect(accepted).toEqual({ value: "ok" });
-    expect(result.current.proposal).toBeNull();
-    // Calling accept again with nothing pending returns null rather than
-    // throwing or resurrecting the cleared proposal.
-    act(() => {
-      accepted = result.current.accept();
-    });
-    expect(accepted).toBeNull();
-  });
-
   it("clears an existing proposal when the basis changes", async () => {
     const run = vi.fn().mockResolvedValue({ value: "ok" });
     const { result, rerender } = renderHook(

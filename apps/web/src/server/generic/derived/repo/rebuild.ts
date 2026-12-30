@@ -20,7 +20,6 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
-  computedDecision,
   validateComputedResult,
   type DerivedComputed,
 } from "~/server/generic/derived/repo/compute";
@@ -351,14 +350,12 @@ export async function publishRebuiltValues(
   values: ReadonlyMap<string, DerivedComputed>,
   options?: {
     sourceRevisionFence?: SourceRevisionFence;
-    onFenced?: () => void;
   },
 ): Promise<void> {
   if (
     options?.sourceRevisionFence &&
     !(await isSourceRevisionFresh(db, options.sourceRevisionFence))
   ) {
-    options.onFenced?.();
     throw new StaleSourceRevision();
   }
   const rows = ids.flatMap((id) => {
@@ -372,7 +369,7 @@ export async function publishRebuiltValues(
       {
         entityId: id,
         value: value.value,
-        decidedBy: computedDecision(value),
+        decidedBy: value.decision,
         sortNumber: declaration.sort === "number" ? value.sort : null,
         sortText: declaration.sort === "text" ? value.sort : null,
         sortDate: declaration.sort === "date" ? value.sort : null,
@@ -417,12 +414,7 @@ export async function publishRebuiltValues(
         .execute(sql`UPDATE ${table} SET ${valueColumn} = NULL, ${decisionColumn} = NULL, ${sortColumn} = NULL, ${computedColumn} = NULL
       WHERE "entityId" = ANY(${uuidArrayParam(missing)})`);
     if (options?.sourceRevisionFence) {
-      try {
-        await assertSourceRevisionCommitFence(db, options.sourceRevisionFence);
-      } catch (error) {
-        if (error instanceof StaleSourceRevision) options.onFenced?.();
-        throw error;
-      }
+      await assertSourceRevisionCommitFence(db, options.sourceRevisionFence);
     }
     return;
   }
@@ -550,14 +542,6 @@ export async function recordSnapshotCursor(
   _cursor: SnapshotCursor,
 ): Promise<void> {
   await claim.fence(db);
-}
-
-/** Compatibility no-op now that derived snapshots run directly off `BACKGROUND_QUEUE`. */
-export async function carrySnapshotHistoryIntoRestart(
-  _db: Database,
-  _cursor: SnapshotCursor,
-): Promise<void> {
-  // No-op: HouseholdMachineryDO pass restarts are retired.
 }
 
 /** Enumerate stale recipes (`totalsComputedAt IS NULL OR totals IS NULL`) via partial index. */

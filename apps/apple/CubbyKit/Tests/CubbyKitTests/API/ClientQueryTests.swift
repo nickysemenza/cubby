@@ -30,15 +30,19 @@ struct ClientQueryTests {
         async throws -> (request: URLRequest, body: JSONValue)
     {
         defer { QueryStub.handler.withLock { $0 = nil } }
-        let seen = Mutex<(URLRequest, Data?)?>(nil)
+        let seen = Mutex<[(URLRequest, Result<Data?, any Error>)]>([])
         QueryStub.handler.withLock { handler in
             handler = { request in
-                seen.withLock { $0 = (request, try? StubNetworking.requestBody(request)) }
+                let capturedBody = Result<Data?, any Error> { try StubNetworking.requestBody(request) }
+                seen.withLock { $0.append((request, capturedBody)) }
                 return (200, payload)
             }
         }
         try await body(try makeClient())
-        let (request, data) = try #require(seen.withLock { $0 })
+        let captured = seen.withLock { $0 }
+        #expect(captured.count == 1)
+        let (request, bodyResult) = try #require(captured.first)
+        let data = try bodyResult.get()
         #expect(request.httpMethod == "POST")
         let envelope = try JSONDecoder().decode(JSONValue.self, from: try #require(data))
         let operation = request.url?.lastPathComponent

@@ -35,58 +35,24 @@ type RecordPillSlots = {
   wrap: RecordPillWrap;
 };
 
+type HostSlotVisibility = Pick<RecordPillSlots, "type" | "qualifier" | "fact">;
+
 const HOSTS = {
   /** Detail values and anything undeclared: what the reference already carries. */
-  default: {
-    type: false,
-    qualifier: true,
-    fact: true,
-    oneLine: true,
-    wrap: "truncate",
-  },
+  default: { type: false, qualifier: true, fact: true },
   /** A sentence or note: the pill must not outweigh the words around it. */
-  prose: {
-    type: false,
-    qualifier: false,
-    fact: false,
-    oneLine: true,
-    wrap: "truncate",
-  },
+  prose: { type: false, qualifier: false, fact: false },
   /** Lists that mix record types. */
-  mixed: {
-    type: true,
-    qualifier: true,
-    fact: true,
-    oneLine: true,
-    wrap: "truncate",
-  },
+  mixed: { type: true, qualifier: true, fact: true },
   /**
    * Activity rows: the aligned shortcode column names the type and the mark
    * carries the qualifier, so the pill adds only the fact.
    */
-  feed: {
-    type: false,
-    qualifier: false,
-    fact: true,
-    oneLine: true,
-    wrap: "truncate",
-  },
+  feed: { type: false, qualifier: false, fact: true },
   /** Rows whose columns or header already state the type and the facts. */
-  columns: {
-    type: false,
-    qualifier: false,
-    fact: false,
-    oneLine: true,
-    wrap: "truncate",
-  },
-  strip: {
-    type: false,
-    qualifier: false,
-    fact: false,
-    oneLine: true,
-    wrap: "truncate",
-  },
-} as const satisfies Record<string, RecordPillSlots>;
+  columns: { type: false, qualifier: false, fact: false },
+  strip: { type: false, qualifier: false, fact: false },
+} as const satisfies Record<string, HostSlotVisibility>;
 
 type RecordPillHostKind = keyof typeof HOSTS;
 

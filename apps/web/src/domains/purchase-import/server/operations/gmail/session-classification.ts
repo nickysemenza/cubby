@@ -45,13 +45,11 @@ export async function classifySessionMail(
       "Classification requires your own Member session.",
     );
   const q = getDb(db);
-  const runId = input.run
-    ? await (async () => {
-        const id = await resolveOrThrow(db, "run", input.run!);
-        await verifyMemberSessionRun(db, actor, id);
-        return id;
-      })()
+  const namedRun = input.run;
+  const runId = namedRun
+    ? await resolveOrThrow(db, "run", namedRun)
     : await sessionReceiptRun(db, actor);
+  if (namedRun) await verifyMemberSessionRun(db, actor, runId);
   const key = {
     runId,
     operationId: `mail-classification:${input.id}:${input.checksum}`,

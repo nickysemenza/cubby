@@ -433,8 +433,7 @@
         }
 
         private func stockQuantity(_ quantity: Double) -> String {
-            if item.isPieceStock { return inventoryShelfPieceCount(quantity) }
-            return inventoryShelfQuantity(quantity, unit: item.unit)
+            inventoryShelfQuantity(quantity, unit: item.unit)
         }
 
         private var linkedRecords: some View {

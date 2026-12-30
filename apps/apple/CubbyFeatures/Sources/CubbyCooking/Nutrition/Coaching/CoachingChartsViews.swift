@@ -4,6 +4,17 @@ import CubbyKit
 import Foundation
 import SwiftUI
 
+private struct ImportedBenchmarkToggle: View {
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle("Imported benchmark", isOn: $isOn)
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .font(.caption)
+    }
+}
+
 /// Weight trend chart: measured scale weigh-in dots, smoothed trend estimate line,
 /// optional target reference line, interactive day scrubbing, and optional imported benchmark.
 struct WeightTrendChartView: View {
@@ -218,11 +229,11 @@ struct WeightTrendChartView: View {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 titleBlock
                 Spacer(minLength: CubbyTokens.Space.sm)
-                if !benchmarkPoints.isEmpty { benchmarkToggle }
+                if !benchmarkPoints.isEmpty { ImportedBenchmarkToggle(isOn: $showImportedBenchmark) }
             }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 titleBlock
-                if !benchmarkPoints.isEmpty { benchmarkToggle }
+                if !benchmarkPoints.isEmpty { ImportedBenchmarkToggle(isOn: $showImportedBenchmark) }
             }
         }
     }
@@ -239,13 +250,6 @@ struct WeightTrendChartView: View {
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
         }
-    }
-
-    private var benchmarkToggle: some View {
-        Toggle("Imported benchmark", isOn: $showImportedBenchmark)
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .font(.caption)
     }
 
     private var chart: some View {
@@ -536,7 +540,7 @@ struct ExpenditureIntakeChartView: View {
     }
 
     private var selectedPoint: DayPoint? {
-        guard let selectedDate, !points.isEmpty else { return nil }
+        guard let selectedDate else { return nil }
         return points.min {
             abs($0.date.timeIntervalSince(selectedDate)) < abs($1.date.timeIntervalSince(selectedDate))
         }
@@ -625,7 +629,7 @@ struct ExpenditureIntakeChartView: View {
     }
 
     private var assumptions: String {
-        let hasMargin = expenditureRuns.contains { run in run.points.contains { $0.lowBand != nil } }
+        let hasMargin = points.contains { $0.lowBand != nil }
         return [CoachingFormat.pointIntakeNote, hasMargin ? CoachingFormat.modelMarginNote : nil]
             .compactMap { $0 }.joined(separator: " ")
     }
@@ -635,11 +639,11 @@ struct ExpenditureIntakeChartView: View {
             HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
                 titleBlock
                 Spacer(minLength: CubbyTokens.Space.sm)
-                if !benchmarkPoints.isEmpty { benchmarkToggle }
+                if !benchmarkPoints.isEmpty { ImportedBenchmarkToggle(isOn: $showImportedBenchmark) }
             }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 titleBlock
-                if !benchmarkPoints.isEmpty { benchmarkToggle }
+                if !benchmarkPoints.isEmpty { ImportedBenchmarkToggle(isOn: $showImportedBenchmark) }
             }
         }
     }
@@ -649,13 +653,6 @@ struct ExpenditureIntakeChartView: View {
             .font(.cubbyTitle)
             .foregroundStyle(CubbyTokens.foreground)
             .accessibilityAddTraits(.isHeader)
-    }
-
-    private var benchmarkToggle: some View {
-        Toggle("Imported benchmark", isOn: $showImportedBenchmark)
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .font(.caption)
     }
 
     private func selectionReadout(_ point: DayPoint) -> some View {

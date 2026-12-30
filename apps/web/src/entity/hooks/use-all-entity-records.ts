@@ -84,6 +84,7 @@ export function useAllEntityRecords<E extends ListEntity>(
     totalCount: query.data?.pages[0]?.meta.totalCount,
     isLoading: useHydratedLoading(
       enabled &&
+        !query.isError &&
         (query.isPending || query.hasNextPage || query.isFetchingNextPage),
     ),
     error: query.error,

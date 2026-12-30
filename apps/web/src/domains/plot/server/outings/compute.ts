@@ -113,8 +113,6 @@ interface RawOuting {
   endDate: string | null;
   placeId: PlaceId | null;
   projectId: ProjectId | null;
-  projectShortcode: ProjectShortcode | null;
-  projectName: string | null;
 }
 
 interface RawOutingSet {
@@ -227,7 +225,6 @@ function meanOf(values: readonly number[]): number | null {
 
 function quantile(sorted: readonly number[], p: number): number | null {
   if (sorted.length === 0) return null;
-  if (sorted.length === 1) return round2(sorted[0]!);
   const pos = (sorted.length - 1) * p;
   const lower = Math.floor(pos);
   const upper = Math.ceil(pos);
@@ -350,33 +347,28 @@ function buildArtistCreditGraph(edges: readonly RawArtistMemberEdge[]) {
     groupsByMember.set(edge.memberArtistId, groups);
   }
 
-  const getDescendantMembers = (groupId: ArtistId): ArtistId[] => {
+  const walkGraph = (
+    rootId: ArtistId,
+    adjacency: ReadonlyMap<ArtistId, ArtistId[]>,
+  ): ArtistId[] => {
     const seen = new Set<ArtistId>();
-    const stack = [...(membersByGroup.get(groupId) ?? [])];
+    const stack = [...(adjacency.get(rootId) ?? [])];
     while (stack.length > 0) {
       const current = stack.pop()!;
-      if (seen.has(current) || current === groupId) continue;
+      if (seen.has(current) || current === rootId) continue;
       seen.add(current);
-      for (const child of membersByGroup.get(current) ?? []) {
-        stack.push(child);
+      for (const next of adjacency.get(current) ?? []) {
+        stack.push(next);
       }
     }
     return [...seen];
   };
 
-  const getAncestorGroups = (memberId: ArtistId): ArtistId[] => {
-    const seen = new Set<ArtistId>();
-    const stack = [...(groupsByMember.get(memberId) ?? [])];
-    while (stack.length > 0) {
-      const current = stack.pop()!;
-      if (seen.has(current) || current === memberId) continue;
-      seen.add(current);
-      for (const parent of groupsByMember.get(current) ?? []) {
-        stack.push(parent);
-      }
-    }
-    return [...seen];
-  };
+  const getDescendantMembers = (groupId: ArtistId): ArtistId[] =>
+    walkGraph(groupId, membersByGroup);
+
+  const getAncestorGroups = (memberId: ArtistId): ArtistId[] =>
+    walkGraph(memberId, groupsByMember);
 
   return {
     membersByGroup,
@@ -426,7 +418,6 @@ export interface EntertainmentBucketClassification {
 export function classifyEntertainmentExpense(input: {
   name: string;
   spendingCategoryName: string | null;
-  hasOutingLink?: boolean;
 }): EntertainmentBucketClassification {
   const haystack =
     `${input.spendingCategoryName ?? ""} ${input.name}`.toLowerCase();
@@ -459,14 +450,6 @@ export function classifyEntertainmentExpense(input: {
     return { bucket: "other_trip", ambiguous: false };
   }
   return { bucket: "other_trip", ambiguous: true };
-}
-
-export function classifyEntertainmentExpenseBucket(input: {
-  name: string;
-  spendingCategoryName: string | null;
-  hasOutingLink: boolean;
-}): EntertainmentSpendBucket {
-  return classifyEntertainmentExpense(input).bucket;
 }
 
 function monthKey(date: string): string {
@@ -504,13 +487,60 @@ function outingOverlapsRange(
   return o.startDate <= dateTo && end >= dateFrom;
 }
 
+/** Validate requested member shortcodes and paired-member distinctness before reads or computation. */
+export function validateOutingsMemberInputs(
+  input: Pick<PlotOutingsInput, "member" | "compareMemberA" | "compareMemberB">,
+  memberByShortcode: ReadonlyMap<LedgerPartyShortcode, RawMember>,
+): void {
+  for (const requested of [
+    input.member,
+    input.compareMemberA,
+    input.compareMemberB,
+  ]) {
+    if (requested && !memberByShortcode.has(requested)) {
+      throw createAppError(
+        "LEDGER_PARTY_NOT_FOUND",
+        `Ledger party not found: ${requested}`,
+      );
+    }
+  }
+  if (
+    input.compareMemberA &&
+    input.compareMemberB &&
+    input.compareMemberA === input.compareMemberB
+  ) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Choose two different household members to compare.",
+    );
+  }
+}
+
+/** Resolve the effective single-member filter for personal and household outing reports. */
+export function resolveEffectiveOutingsMember(
+  report: OutingReportId,
+  requestedMember: LedgerPartyShortcode | undefined,
+  memberByShortcode: ReadonlyMap<LedgerPartyShortcode, RawMember>,
+  currentMemberShortcode: LedgerPartyShortcode | null | undefined,
+): { currentMember: RawMember | null; selectedMember: RawMember | null } {
+  const currentMember = currentMemberShortcode
+    ? (memberByShortcode.get(currentMemberShortcode) ?? null)
+    : null;
+  const selectedMember = requestedMember
+    ? (memberByShortcode.get(requestedMember) ?? null)
+    : PERSONAL_OUTING_REPORTS.has(report)
+      ? currentMember
+      : null;
+  return { currentMember, selectedMember };
+}
+
 /** Lookups and member scope every report reads. Costly fits stay lazy. */
 function buildOutingsContext(
   dataset: OutingsAnalyticsDataset,
   input: PlotOutingsInput,
   options: ComputePlotOutingsOptions,
 ) {
-  const report: OutingReportId = input.report ?? "year_in_music";
+  const report: OutingReportId = input.report;
   const warnings: string[] = [];
   const memberById = new Map<LedgerPartyId, RawMember>(
     dataset.members.map((m) => [m.id, m]),
@@ -526,45 +556,13 @@ function buildOutingsContext(
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((m) => ({ id: m.shortcode, name: m.name }));
 
-  // Reject unknown member shortcodes instead of widening to the full household.
-  if (input.member && !memberByShortcode.has(input.member)) {
-    throw createAppError(
-      "LEDGER_PARTY_NOT_FOUND",
-      `Ledger party not found: ${input.member}`,
-    );
-  }
-  if (input.compareMemberA && !memberByShortcode.has(input.compareMemberA)) {
-    throw createAppError(
-      "LEDGER_PARTY_NOT_FOUND",
-      `Ledger party not found: ${input.compareMemberA}`,
-    );
-  }
-  if (input.compareMemberB && !memberByShortcode.has(input.compareMemberB)) {
-    throw createAppError(
-      "LEDGER_PARTY_NOT_FOUND",
-      `Ledger party not found: ${input.compareMemberB}`,
-    );
-  }
-  if (
-    input.compareMemberA &&
-    input.compareMemberB &&
-    input.compareMemberA === input.compareMemberB
-  ) {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Choose two different household members to compare.",
-    );
-  }
-
-  const currentMember = options.currentMemberShortcode
-    ? (memberByShortcode.get(options.currentMemberShortcode) ?? null)
-    : null;
-
-  const selectedMember = input.member
-    ? (memberByShortcode.get(input.member) ?? null)
-    : PERSONAL_OUTING_REPORTS.has(report)
-      ? currentMember
-      : null;
+  validateOutingsMemberInputs(input, memberByShortcode);
+  const { currentMember, selectedMember } = resolveEffectiveOutingsMember(
+    report,
+    input.member,
+    memberByShortcode,
+    options.currentMemberShortcode,
+  );
 
   const selectedPartyId = selectedMember?.id ?? null;
   const memberScopeLabel = selectedMember
@@ -641,10 +639,13 @@ function buildOutingsContext(
     billedArtistIdsBySet.set(sa.outingSetId, list);
   }
 
-  const setLabel = (s: RawOutingSet): string => {
-    const billed = (billedArtistIdsBySet.get(s.id) ?? [])
+  const billedArtistNames = (setId: OutingSetId): string[] =>
+    (billedArtistIdsBySet.get(setId) ?? [])
       .map((id) => artistById.get(id)?.name)
       .filter((name): name is string => Boolean(name));
+
+  const setLabel = (s: RawOutingSet): string => {
+    const billed = billedArtistNames(s.id);
     if (billed.length > 0) return billed.join(" + ");
     return s.placeholderLabel?.trim() || "Untitled set";
   };
@@ -711,19 +712,20 @@ function buildOutingsContext(
     return setAttendanceByKey.has(`${s.id}:${partyId}`);
   };
 
+  const isEligibleShowSet = (
+    s: RawOutingSet,
+    partyId: LedgerPartyId,
+  ): boolean =>
+    outingById.has(s.outingId) &&
+    s.placeholderLabel === null &&
+    setAttendanceByKey.has(`${s.id}:${partyId}`);
+
   const computeFirstSightings = () => {
-    const allHistorySets = dataset.sets
-      .filter(
-        (s) =>
-          outingById.has(s.outingId) &&
-          memberConfirmedSetAttendance(s, selectedPartyId),
-      )
-      .sort(
-        (a, b) =>
-          a.date.localeCompare(b.date) ||
-          a.sortOrder - b.sortOrder ||
-          a.id.localeCompare(b.id),
-      );
+    const allHistorySets = dataset.sets.filter(
+      (s) =>
+        outingById.has(s.outingId) &&
+        memberConfirmedSetAttendance(s, selectedPartyId),
+    );
 
     const firstSeenDateByArtist = new Map<ArtistId, string>();
     const totalSetsEverByArtist = new Map<ArtistId, number>();
@@ -749,15 +751,10 @@ function buildOutingsContext(
     return { firstSeenDateByArtist, totalSetsEverByArtist };
   };
 
-  const computeRankingFits = () => {
+  const computeRankingFits = (includeConsensus = report === "our_taste") => {
     const artistNamesBySet = new Map<string, string[]>();
-    for (const [setId, artistIds] of billedArtistIdsBySet) {
-      artistNamesBySet.set(
-        setId,
-        artistIds
-          .map((id) => artistById.get(id)?.name)
-          .filter((name): name is string => Boolean(name)),
-      );
+    for (const setId of billedArtistIdsBySet.keys()) {
+      artistNamesBySet.set(setId, billedArtistNames(setId));
     }
 
     const storedComparisonsByMember = new Map<
@@ -800,11 +797,8 @@ function buildOutingsContext(
       // Exact #5428 attended-set eligibility (matches loadShowTargets):
       // live, non-placeholder sets on live outings where the member has an
       // explicit OutingSetAttendance row. OutingAttendance alone never qualifies.
-      const eligibleSets = dataset.sets.filter(
-        (s) =>
-          outingById.has(s.outingId) &&
-          s.placeholderLabel === null &&
-          setAttendanceByKey.has(`${s.id}:${member.id}`),
+      const eligibleSets = dataset.sets.filter((s) =>
+        isEligibleShowSet(s, member.id),
       );
       const ratingBySet = new Map<string, number | null>(
         eligibleSets.map((s) => [
@@ -863,7 +857,7 @@ function buildOutingsContext(
         }
       }
 
-      if (computation.judged.length > 0) {
+      if (includeConsensus && computation.judged.length > 0) {
         consensusMemberInputs.push({
           memberId: member.shortcode,
           items: targets.map((t) => ({
@@ -879,9 +873,11 @@ function buildOutingsContext(
       }
     }
 
-    const consensusResult = fitConsensus({ members: consensusMemberInputs });
+    const consensusResult = includeConsensus
+      ? fitConsensus({ members: consensusMemberInputs })
+      : null;
     const consensusByFitId = new Map(
-      consensusResult.entries.map((e) => [e.id, e]),
+      (consensusResult?.entries ?? []).map((e) => [e.id, e]),
     );
 
     return {
@@ -890,10 +886,9 @@ function buildOutingsContext(
       eligibleActiveCountByMember,
       fitIdBySetId,
       consensusByFitId,
-      consensusPoolCount: consensusResult.entries.length,
-      consensusSufficientCount: consensusResult.entries.filter(
-        (e) => e.sufficient,
-      ).length,
+      consensusPoolCount: consensusResult?.entries.length ?? 0,
+      consensusSufficientCount:
+        consensusResult?.entries.filter((e) => e.sufficient).length ?? 0,
     };
   };
 
@@ -927,6 +922,7 @@ function buildOutingsContext(
     setAttendanceByKey,
     outingSetAttendeeSet,
     memberAttendedOuting,
+    isEligibleShowSet,
     memberConfirmedSetAttendance,
     computeFirstSightings,
     computeRankingFits,
@@ -1266,10 +1262,16 @@ function computeFestivalRecap(args: OutingsContext): FestivalRecapReport {
     ...festivalAttendances.map((a) => a.ledgerPartyId),
     ...(args.outingSetAttendeeSet.get(selected.id) ?? []),
   ]);
-  const festivalAttendees = [...festivalAttendeeIds]
-    .map((id) => args.memberRef(id))
-    .filter((m): m is OutingMemberRef => m !== null)
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const festivalAttendeeEntries = [...festivalAttendeeIds]
+    .map((partyId) => {
+      const member = args.memberRef(partyId);
+      return member ? { partyId, member } : null;
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+    .sort((a, b) => a.member.name.localeCompare(b.member.name));
+  const festivalAttendees = festivalAttendeeEntries.map(
+    (entry) => entry.member,
+  );
 
   const festivalSetDates = new Set(festivalSets.map((s) => s.date));
   const days = [...festivalSetDates].sort((a, b) => a.localeCompare(b));
@@ -1316,27 +1318,16 @@ function computeFestivalRecap(args: OutingsContext): FestivalRecapReport {
     const setAtts = args.setAttendancesBySet.get(s.id) ?? [];
     const setAttByParty = new Map(setAtts.map((a) => [a.ledgerPartyId, a]));
 
-    // Union of all festival attendees (outing + set-only) and explicit set attendees
-    const participantPartyIds = new Set<LedgerPartyId>([
-      ...festivalAttendeeIds,
-      ...setAtts.map((a) => a.ledgerPartyId),
-    ]);
-
-    const attendees = [...participantPartyIds]
-      .map((partyId) => {
-        const member = args.memberRef(partyId);
-        if (!member) return null;
-        const sa = setAttByParty.get(partyId);
-        return {
-          member,
-          status: sa
-            ? ("recorded" as const)
-            : ("unknown_set_attendance" as const),
-          rating: sa?.rating ?? null,
-        };
-      })
-      .filter((a): a is NonNullable<typeof a> => a !== null)
-      .sort((a, b) => a.member.name.localeCompare(b.member.name));
+    const attendees = festivalAttendeeEntries.map(({ partyId, member }) => {
+      const sa = setAttByParty.get(partyId);
+      return {
+        member,
+        status: sa
+          ? ("recorded" as const)
+          : ("unknown_set_attendance" as const),
+        rating: sa?.rating ?? null,
+      };
+    });
 
     const recordedCount = attendees.filter(
       (a) => a.status === "recorded",
@@ -1914,8 +1905,7 @@ function computeWorthIt(args: OutingsContext): WorthItReport {
       const attendedSetCount = outingSets.filter((s) =>
         args.setAttendanceByKey.has(`${s.id}:${partyId}`),
       ).length;
-      const attendanceIncomplete =
-        outingSets.length === 0 || attendedSetCount === 0;
+      const attendanceIncomplete = attendedSetCount === 0;
       const costPerAttendedSetCents =
         ticketCostCents !== null && attendedSetCount > 0
           ? Math.round(ticketCostCents / attendedSetCount)
@@ -2181,16 +2171,24 @@ function computePlaces(args: OutingsContext): PlacesReport {
   const cityVenues = new Map<string, Set<PlaceId>>();
   const citySets = new Map<string, Set<OutingSetId>>();
 
+  const recordCityVisit = (
+    locality: string,
+    outingId: OutingId,
+    placeId: PlaceId,
+  ) => {
+    const oSet = cityOutings.get(locality) ?? new Set<OutingId>();
+    oSet.add(outingId);
+    cityOutings.set(locality, oSet);
+    const vSet = cityVenues.get(locality) ?? new Set<PlaceId>();
+    vSet.add(placeId);
+    cityVenues.set(locality, vSet);
+  };
+
   for (const o of windowOutings) {
     if (!o.placeId) continue;
     const resolved = args.resolvedPlaces.get(o.placeId);
     const locality = resolved?.effectiveLocality ?? "Unknown locality";
-    const oSet = cityOutings.get(locality) ?? new Set<OutingId>();
-    oSet.add(o.id);
-    cityOutings.set(locality, oSet);
-    const vSet = cityVenues.get(locality) ?? new Set<PlaceId>();
-    vSet.add(o.placeId);
-    cityVenues.set(locality, vSet);
+    recordCityVisit(locality, o.id, o.placeId);
   }
   for (const s of windowSets) {
     const outing = args.outingById.get(s.outingId);
@@ -2202,12 +2200,7 @@ function computePlaces(args: OutingsContext): PlacesReport {
     sSet.add(s.id);
     citySets.set(locality, sSet);
     if (s.placeOverrideId && outing) {
-      const oSet = cityOutings.get(locality) ?? new Set<OutingId>();
-      oSet.add(outing.id);
-      cityOutings.set(locality, oSet);
-      const vSet = cityVenues.get(locality) ?? new Set<PlaceId>();
-      vSet.add(s.placeOverrideId);
-      cityVenues.set(locality, vSet);
+      recordCityVisit(locality, outing.id, s.placeOverrideId);
     }
   }
 
@@ -2347,13 +2340,7 @@ function computeTasteOverTime(args: OutingsContext): TasteOverTimeReport {
     partyId: LedgerPartyId,
   ): RawOutingSet | null => {
     const s = args.setById.get(setId);
-    if (!s || !args.outingById.has(s.outingId) || s.placeholderLabel !== null) {
-      return null;
-    }
-    if (!args.setAttendanceByKey.has(`${s.id}:${partyId}`)) {
-      return null;
-    }
-    return s;
+    return s && args.isEligibleShowSet(s, partyId) ? s : null;
   };
 
   for (const c of activeComparisons) {
@@ -2478,8 +2465,7 @@ function computeEntertainmentSpending(
       : null;
 
     const hasOuting = linkedOuting !== null;
-    const hasOutingProject =
-      exp.projectId !== null && earliestOutingByProject.has(exp.projectId);
+    const hasOutingProject = projectOuting !== null;
     if (!hasOuting && !hasOutingProject) continue;
 
     const linkSource =
@@ -2489,12 +2475,9 @@ function computeEntertainmentSpending(
           ? ("outing_only" as const)
           : ("project_only" as const);
 
-    const outingDate =
-      linkedOuting?.startDate ?? projectOuting?.startDate ?? null;
+    const outingDate = linkedOuting?.startDate ?? projectOuting!.startDate;
     const effectiveDate =
-      input.spendingDateBasis === "outing"
-        ? (outingDate ?? exp.date)
-        : exp.date;
+      input.spendingDateBasis === "outing" ? outingDate : exp.date;
 
     if (!effectiveDate) {
       undatedExcludedCount += 1;
@@ -2520,7 +2503,6 @@ function computeEntertainmentSpending(
     const { bucket, ambiguous } = classifyEntertainmentExpense({
       name: exp.name,
       spendingCategoryName: exp.spendingCategoryName,
-      hasOutingLink: hasOuting,
     });
     if (ambiguous) {
       ambiguousClassificationCount += 1;
@@ -2612,12 +2594,12 @@ function computeEntertainmentSpending(
     monthly,
     rows,
     howCalculated: {
-      formula: `Scoped to ${args.memberScopeLabel}. Unions confirmed actual vendor expenses (including canonical purchase-adjustment allocations) linked to an Outing or an Outing's Project, deduplicating strictly by Expense ID so dual-linked expenses are counted once. Classifies net integer cents into Tickets, Travel, Lodging, and Other trip strictly from explicit name/category signals (ambiguous expenses are placed in Other trip rather than guessed as tickets).`,
+      formula: `Scoped to ${args.memberScopeLabel}. Combines actual vendor expenses, purchase adjustments and reimbursements linked to an outing or its project. Each expense counts once. Categories use explicit expense names and spending categories, with ambiguous expenses assigned to Other trip.`,
       source:
-        "Expense (actual vendor), Outing, Project, SpendingCategory, ExpenseAttribution, ExpenseContribution",
+        "Expense (vendor and reimbursement), Outing, Project, SpendingCategory, ExpenseAttribution, ExpenseContribution",
       dateBasis: dateBasisLabel,
       exclusions: [
-        "Non-vendor economic roles, planned/future expenses, and soft-deleted expenses are excluded.",
+        "Guest shares, economic roles other than vendor or reimbursement, planned expenses and deleted expenses are excluded.",
         "Expenses without a valid date under the selected date basis are excluded and counted separately.",
         ...(ambiguousClassificationCount > 0
           ? [

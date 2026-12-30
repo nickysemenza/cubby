@@ -21,7 +21,6 @@ package struct PhotoAttachment: Identifiable {
     package var transparentURL: URL? = nil
     package var isCover: Bool = false
     package var isBorrowed: Bool = false
-    package var sourceClass: String? = nil
     package var purpose: String? = nil
     package var imageSource: String? = nil
     package var ownerEntity: EntityKey? = nil
@@ -43,7 +42,6 @@ package struct PhotoAttachment: Identifiable {
         transparentURL: URL? = nil,
         isCover: Bool = false,
         isBorrowed: Bool = false,
-        sourceClass: String? = nil,
         purpose: String? = nil,
         imageSource: String? = nil,
         ownerEntity: EntityKey? = nil,
@@ -64,7 +62,6 @@ package struct PhotoAttachment: Identifiable {
         self.transparentURL = transparentURL
         self.isCover = isCover
         self.isBorrowed = isBorrowed
-        self.sourceClass = sourceClass
         self.purpose = purpose
         self.imageSource = imageSource
         self.ownerEntity = ownerEntity
@@ -252,12 +249,10 @@ package struct PhotoAttachmentImage: View {
 
 package struct PhotoBatch: View {
     package let photos: [PhotoAttachment]
-    package var onRemove: ((String) -> Void)? = nil
     @State private var selection: Selection?
 
-    package init(photos: [PhotoAttachment], onRemove: ((String) -> Void)? = nil) {
+    package init(photos: [PhotoAttachment]) {
         self.photos = photos
-        self.onRemove = onRemove
     }
     private struct Selection: Identifiable { let id: String }
 
@@ -291,11 +286,6 @@ package struct PhotoBatch: View {
                     PhotoMetadataFooter(
                         primary: photo.primaryMetadataLine,
                         secondary: photo.status ?? photo.secondaryMetadataLine)
-                    if let onRemove {
-                        Button("Remove", role: .destructive) { onRemove(photo.id) }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Remove \(photo.filename)")
-                    }
                 }
             }
         }
@@ -319,9 +309,8 @@ package struct PhotoPreview: View {
 
     package init(photos: [PhotoAttachment], selectedID: String, initialCutout: Bool = false) {
         self.photos = photos
-        // Presented via `.photoPreviewPresentation(item:)`, whose item id IS `selectedID` — the
-        // presentation identity and the value seeding `index` are the same value, so they can't
-        // diverge across a re-presentation.
+        // Each presentation seeds the index from the selected photo. The item-based callers
+        // also use selectedID as sheet identity.
         _index = State(initialValue: photos.firstIndex(where: { $0.id == selectedID }) ?? 0)  // state-init-ok
         _showCutout = State(initialValue: initialCutout)  // state-init-ok
     }

@@ -65,7 +65,10 @@ struct CollectionActionTests {
         let coverage = NativeCoverageManifest.shared
         for action in CollectionActionID.allCases {
             let plan = try #require(coverage.collectionActionPlan[action.rawValue], "\(action)")
-            let operation = try #require(plan.operation, "\(action) is an operation plan")
+            guard case .operation(let operation) = plan.kind else {
+                Issue.record("\(action) is an operation plan")
+                continue
+            }
             #expect(OperationCatalog.all.contains(operation.operation), "\(action): \(operation.operation)")
             #expect(HeroActionRunner.handledOperations.contains(operation.operation), "\(action)")
             if let preview = operation.preview {
@@ -88,7 +91,10 @@ struct CollectionActionTests {
             #expect(action.scope == .section, "\(action)")
         }
         // A row action's body reads the tapped row; none of the section actions do.
-        let review = try #require(try plan(.reviewLabelNutrition, .product).operation)
+        guard case .operation(let review) = try plan(.reviewLabelNutrition, .product).kind else {
+            Issue.record("expected operation plan for reviewLabelNutrition")
+            return
+        }
         #expect(review.body["id"] == "$item.id")
     }
 

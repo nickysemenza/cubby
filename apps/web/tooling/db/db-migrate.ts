@@ -256,8 +256,6 @@ export async function assertMigrationBookkeeping(
 
 /** A lock wait that timed out, or a deadlock Postgres broke by aborting this statement. */
 const LOCK_CONTENTION_CODES = new Set(["55P03", "40P01"]);
-/** About two minutes against live writers, then the deployment stops, fail closed. */
-const LOCK_RETRIES = 30;
 /** A whole-transaction attempt is much heavier than one idempotent statement. */
 const TRANSACTION_LOCK_RETRIES = 5;
 const TRANSACTION_LOCK_RETRY_DELAY_MS = 15_000;
@@ -278,17 +276,6 @@ const isLockContention = (error: unknown) => {
       return true;
   return false;
 };
-
-export const retryingLockContention = <T>(
-  statement: () => Promise<T>,
-  { retries = LOCK_RETRIES, delayMs = 1_000 } = {},
-): Promise<T> =>
-  retryWithBackoff(statement, {
-    delayFor: (outcome, attempt) =>
-      outcome.ok || attempt >= retries || !isLockContention(outcome.error)
-        ? null
-        : delayMs,
-  });
 
 const NAME = String.raw`(?:"[^"]+"|[A-Za-z_][\w$]*)(?:\.(?:"[^"]+"|[A-Za-z_][\w$]*))?`;
 const NAMES = String.raw`${NAME}(?:\s*,\s*${NAME})*`;
@@ -493,11 +480,6 @@ async function withLockDiagnostics(
       });
     await migratePending(tx);
   });
-  // If pool checkout times out first, avoid an unhandled rejection when txPromise
-  // later resolves/rejects upon client release.
-  txPromise.catch(() => {
-    // SILENT: timeoutPromise already rejected the caller; rollback finishes in background.
-  });
   try {
     await Promise.race([txPromise, timeoutPromise]);
   } catch (error) {
@@ -529,8 +511,8 @@ async function withLockDiagnostics(
  * transaction-wide `all_isset` flag and forces newly created `INITIALLY
  * DEFERRED` constraints in later migrations to fire immediately).
  *
- * Instead, flush every `condeferrable` constraint in accessible
- * `current_schemas(false)` by explicit qualified name (covering both
+ * Instead, flush every `condeferrable` constraint in schemas granting USAGE
+ * by explicit qualified name (covering both
  * `INITIALLY DEFERRED` constraints and any `INITIALLY IMMEDIATE` deferrable
  * constraint that a migration explicitly deferred), then restore every
  * `INITIALLY DEFERRED` (`condeferrable AND condeferred`) constraint back to
@@ -1112,6 +1094,51 @@ export async function refreshOwnershipSnapshots(
   }
 }
 
+export async function closeMigrationPoolBounded(
+  pool: Pick<ReturnType<typeof createPostgresPool>, "end">,
+  options: {
+    timeoutMs?: number;
+    hasPrimaryError?: boolean;
+    onTimeoutExit?: (code: number) => void;
+    onError?: (error: unknown) => void;
+  } = {},
+): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? 5_000;
+  let endTimer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  try {
+    await Promise.race([
+      pool.end(),
+      new Promise<never>((_resolve, reject) => {
+        endTimer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error("Timed out closing migration pool."));
+        }, timeoutMs);
+        endTimer.unref();
+      }),
+    ]);
+  } catch (closeError) {
+    (
+      options.onError ??
+      ((err: unknown) =>
+        console.error("[db-migrate] Failed to close migration pool:", err))
+    )(closeError);
+    process.exitCode = process.exitCode ?? 1;
+    if (timedOut) {
+      const code = typeof process.exitCode === "number" ? process.exitCode : 1;
+      (options.onTimeoutExit ?? ((exitCode: number) => process.exit(exitCode)))(
+        code,
+      );
+      return;
+    }
+    if (!options.hasPrimaryError) {
+      throw closeError;
+    }
+  } finally {
+    if (endTimer) clearTimeout(endTimer);
+  }
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -1130,6 +1157,7 @@ async function main(): Promise<void> {
       console.log(`[db-migrate] notice: ${notice.message ?? ""}`),
     ),
   );
+  let primaryError: unknown;
   try {
     if (values["after-deploy"]) {
       const db = drizzle({ client: pool, paramsInErrors: true });
@@ -1148,24 +1176,19 @@ async function main(): Promise<void> {
     console.log(
       `[db-migrate] ${values.target} database is current${values.through === undefined ? "" : ` through ${values.through}`}`,
     );
+  } catch (error) {
+    primaryError = error;
+    throw error;
   } finally {
-    let endTimer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        pool.end(),
-        new Promise<never>((_resolve, reject) => {
-          endTimer = setTimeout(() => {
-            reject(new Error("Timed out closing migration pool."));
-          }, 5_000);
-          endTimer.unref();
-        }),
-      ]);
-    } catch {
-      // SILENT: force process exit only if an idle/diagnostic socket refuses to close.
-      process.exitCode = process.exitCode ?? 1;
-    } finally {
-      if (endTimer) clearTimeout(endTimer);
-    }
+    await closeMigrationPoolBounded(pool, {
+      hasPrimaryError: primaryError !== undefined,
+      onTimeoutExit: (code) => {
+        if (primaryError !== undefined) {
+          console.error("[db-migrate] Migration failed:", primaryError);
+        }
+        process.exit(code);
+      },
+    });
   }
 }
 

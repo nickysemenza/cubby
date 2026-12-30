@@ -301,8 +301,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
         .select({ count: count(), earliest: min(permits.deadline) })
         .from(permits)
         .where(eq(permits.bucket, bucket))
-        .get();
-      if (!active) throw new Error("Missing permit admission aggregate");
+        .get()!;
       if (active.count >= UNIFIED_MAX_IN_FLIGHT)
         return {
           kind: "wait",
@@ -312,8 +311,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
         .select({ count: count(), earliest: min(starts.started) })
         .from(starts)
         .where(eq(starts.bucket, bucket))
-        .get();
-      if (!recent) throw new Error("Missing unified admission aggregate");
+        .get()!;
       if (recent.count >= REQUESTS_PER_WINDOW)
         return { kind: "wait", until: (recent.earliest ?? now) + WINDOW_MS };
     }

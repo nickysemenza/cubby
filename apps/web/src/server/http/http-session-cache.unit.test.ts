@@ -205,7 +205,6 @@ describe("HTTP Better Auth session cache", () => {
   it("does not fall back to an ambient session when a bearer signature is invalid", async () => {
     const harness = createAuthHarness();
     const signedIn = await signIn(harness.auth);
-    harness.resetReads();
 
     const session = await authenticateHttpSession({
       headers: new Headers({

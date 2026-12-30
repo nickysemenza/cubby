@@ -948,7 +948,7 @@ const preparationWarnings = (preparation: {
  * receives one of its portions. Source summaries and target totals then use
  * their own directions so a same-meal portion cannot be counted twice.
  */
-const getMealPreparationsRaw = async (
+export const getMealPreparations = async (
   db: Database,
   input: GetMealPreparationsInput,
   recipeCosting?: Pick<RecipeCostingService, "computeTotalsWithDecisions">,
@@ -1315,14 +1315,6 @@ const getMealPreparationsRaw = async (
     },
   });
 };
-
-export const getMealPreparations = (
-  db: Database,
-  input: GetMealPreparationsInput,
-  recipeCosting?: Pick<RecipeCostingService, "computeTotalsWithDecisions">,
-  asOf?: Date,
-): Promise<GetMealPreparationsOut> =>
-  getMealPreparationsRaw(db, input, recipeCosting, asOf);
 
 function portionServings(
   recipe: Parameters<typeof resolveRecipeServingBounds>[0],

@@ -6,7 +6,6 @@ import type {
 import { Picker, type RecordPickerProps } from "~/entity/picker/picker";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 
-import type { ProductPickerIntent } from "./combobox-builders";
 import type { EntitySearchScope } from "./entity-search-hooks";
 import { referenceEntitySearch } from "./reference-entity-search";
 import {
@@ -16,7 +15,6 @@ import {
 
 type EntityReferencePickerProps<E extends EntitySearchEntity> = {
   entity: E;
-  intent?: ProductPickerIntent;
   scope?: EntitySearchScope | null;
   /** Allow selecting `groupOnly` category rows (for `parentId` pickers only). */
   allowGroupOnly?: boolean;
@@ -68,7 +66,6 @@ const SpendingCategoryParentSearch = referenceEntitySearch("spendingCategory", {
 function SpendingCategoryReferencePickerContent({
   allowGroupOnly = false,
   creatable: _creatable,
-  intent: _intent,
   scope: _scope,
   mapItems,
   ...picker
@@ -95,7 +92,6 @@ function SpendingCategoryReferencePickerContent({
 
 function EntityReferencePickerContent<E extends EntitySearchEntity>({
   entity,
-  intent,
   scope,
   allowGroupOnly: _allowGroupOnly,
   creatable = false,
@@ -104,7 +100,7 @@ function EntityReferencePickerContent<E extends EntitySearchEntity>({
 }: EntityReferencePickerProps<E>) {
   const { dialog, items, onCreateNew, ...search } = useEntityListSource(
     entity,
-    { intent, scope },
+    { scope },
   );
   return (
     <>

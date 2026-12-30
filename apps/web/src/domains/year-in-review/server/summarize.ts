@@ -1,3 +1,5 @@
+import { runStatusLabel } from "@cubby/schemas/run-fields";
+
 import { formatCalendarDay } from "~/lib/date-format";
 import {
   plainDateDaysBetween,
@@ -62,6 +64,18 @@ function groups<T>(rows: T[], key: (row: T) => string | null) {
 
 function distinct<T>(rows: T[], key: (row: T) => string): T[] {
   return [...new Map(rows.map((row) => [key(row), row])).values()];
+}
+
+function repeatedGroups<T>(
+  grouped: Map<string, T[]>,
+  distinctKey: (row: T) => string,
+) {
+  return [...grouped].flatMap(([key, rows]) => {
+    const occurrences = distinct(rows, distinctKey);
+    return occurrences.length >= 2
+      ? [{ key, first: rows[0]!, occurrences }]
+      : [];
+  });
 }
 
 const measure = (
@@ -180,6 +194,9 @@ export function summarizeAttendance(
   const cityVisits = distinct(
     datedPlaces.filter(({ city }) => city !== null),
     ({ city, day, visit }) => `${city}/${day}/${visit.id}`,
+  );
+  const locatedVisitDays = new Set(
+    cityVisits.map(({ day, visit }) => `${visit.id}/${day}`),
   );
   const cities = groups(cityVisits, ({ city }) => city);
   const attendedDates = new Map(
@@ -317,12 +334,7 @@ export function summarizeAttendance(
             "Unlocated visits",
             annotated.flatMap((visit) =>
               visit.days
-                .filter(
-                  (day) =>
-                    !cityVisits.some(
-                      (row) => row.day === day && row.visit.id === visit.id,
-                    ),
-                )
+                .filter((day) => !locatedVisitDays.has(`${visit.id}/${day}`))
                 .map((day) => visitEvidence(visit, day)),
             ),
           ),
@@ -594,6 +606,7 @@ export function summarizeMoney({
     ),
   );
   const projectCosts = groups(shares, ({ project }) => project);
+  const repeatedProducts = repeatedGroups(productOrders, (row) => row.order!);
   return {
     projectCosts,
     spending: chapter(
@@ -638,36 +651,28 @@ export function summarizeMoney({
         ),
         count(
           "Products bought on multiple orders",
-          [...productOrders.values()].flatMap((rows) => {
-            const orders = distinct(rows, (row) => row.order!);
-            return orders.length >= 2 ? [expenseEvidence(orders[0]!)] : [];
-          }),
+          repeatedProducts.map(({ occurrences }) =>
+            expenseEvidence(occurrences[0]!),
+          ),
         ),
         count("Recorded return lines", returns.map(expenseEvidence)),
         cash("Recorded refunds", refunds),
         cash(
           "Booked resale proceeds",
-          resales.map((row) => ({ ...row, cents: -(row.cents ?? 0) })),
+          resales.map((row) => ({
+            ...row,
+            cents: row.cents === null ? null : -row.cents,
+          })),
         ),
       ],
       [
         section(
           "Repeat product buys",
           ranked(
-            [...productOrders].flatMap(([key, rows]) => {
-              const orders = distinct(rows, (row) => row.order!);
-              return orders.length < 2
-                ? []
-                : [
-                    {
-                      ...count(
-                        rows[0]!.productName!,
-                        orders.map(expenseEvidence),
-                      ),
-                      key,
-                    },
-                  ];
-            }),
+            repeatedProducts.map(({ key, first, occurrences }) => ({
+              ...count(first.productName!, occurrences.map(expenseEvidence)),
+              key,
+            })),
           ),
           "Counts distinct orders with a recorded acquisition of the same product.",
         ),
@@ -714,7 +719,10 @@ export function summarizeHousehold(
   projectCosts: Map<string, ExpenseShare[]>,
 ) {
   const mealsOnce = distinct(meals, ({ id }) => id);
-  const recipes = groups(meals, ({ recipe }) => recipe);
+  const repeatedRecipes = repeatedGroups(
+    groups(meals, ({ recipe }) => recipe),
+    ({ id }) => id,
+  );
   const mealEvidence = (row: Meal) =>
     evidence("meal", row, row.recipeName ?? undefined);
   const gardenEvidence = (row: Garden) =>
@@ -738,31 +746,17 @@ export function summarizeHousehold(
         ),
         count(
           "Recipes repeated across meals",
-          [...recipes.values()].flatMap((rows) =>
-            distinct(rows, ({ id }) => id).length >= 2
-              ? [mealEvidence(rows[0]!)]
-              : [],
-          ),
+          repeatedRecipes.map(({ first }) => mealEvidence(first)),
         ),
       ],
       [
         section(
           "Repeated recipes",
           ranked(
-            [...recipes].flatMap(([key, rows]) => {
-              const occasions = distinct(rows, ({ id }) => id);
-              return occasions.length < 2
-                ? []
-                : [
-                    {
-                      ...count(
-                        rows[0]!.recipeName!,
-                        occasions.map(mealEvidence),
-                      ),
-                      key,
-                    },
-                  ];
-            }),
+            repeatedRecipes.map(({ key, first, occurrences }) => ({
+              ...count(first.recipeName!, occurrences.map(mealEvidence)),
+              key,
+            })),
           ),
         ),
         section(
@@ -878,10 +872,7 @@ export function summarizeHousehold(
   };
 }
 
-export function summarizeRuns(
-  runs: Run[],
-  statusLabel: (status: string) => string,
-) {
+export function summarizeRuns(runs: Run[]) {
   const runEvidence = (row: Run) =>
     evidence(
       "run",
@@ -889,7 +880,7 @@ export function summarizeRuns(
         ...row,
         label: row.purpose.replaceAll(/[_-]/gu, " "),
       },
-      statusLabel(row.status),
+      runStatusLabel(row.status),
     );
   return chapter(
     [
@@ -904,7 +895,7 @@ export function summarizeRuns(
         "Run outcomes",
         ranked(
           [...groups(runs, ({ status }) => status)].map(([status, rows]) =>
-            count(statusLabel(status), rows.map(runEvidence)),
+            count(runStatusLabel(status), rows.map(runEvidence)),
           ),
         ),
       ),

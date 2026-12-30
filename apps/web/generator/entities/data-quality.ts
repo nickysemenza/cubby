@@ -30,7 +30,7 @@ const DATA_SCORE_FIELD = "dataScore";
  * The sort shares the column's id: a list column sorts by its own id, so the
  * one "Quality" column is what sorts by score (asc = defects, then lowest).
  */
-const DATA_QUALITY_SORT = "dataQuality";
+const DATA_QUALITY_SORT = DATA_QUALITY_FIELD;
 const DATA_QUALITY_LIST_RENDERER = "data-quality";
 
 const STATUS_OPTIONS = [
@@ -147,8 +147,6 @@ export const compileDataQuality = (
           {
             ...field,
             readKey: null,
-            storedKey: null,
-            storedPath: null,
             provenance: null,
             validation: { read: null, create: null, update: null },
             explanation: {
@@ -332,7 +330,7 @@ export const compileDataQuality = (
   const sort = fieldModel.sort;
   return {
     dataQuality: {
-      checks: checks.map((check) => ({ ...check })),
+      checks,
       displayImage: raw.displayImage,
       exceptions: raw.exceptions,
       listHidden: raw.listHidden,
@@ -350,7 +348,7 @@ export const compileDataQuality = (
       output: [...fieldModel.output, DATA_QUALITY_FIELD],
       sort: {
         ...sort,
-        fields: [sort.fields[0], ...sort.fields.slice(1), DATA_QUALITY_SORT],
+        fields: [...sort.fields, DATA_QUALITY_SORT],
       },
     },
     // An entity with no `filters.schema` has no list-filter surface to bind

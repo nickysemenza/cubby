@@ -55,7 +55,7 @@ export const problemsContract = defineContract(
       invalidates: ["ingredientCleanup"],
     }),
     /**
-     * Counts, one paged problem type, or the complete report (MCP `activity`).
+     * Counts or one paged problem type (MCP `activity`).
      * Counts are the snapshot computation and keep its authoritative detector
      * reads; a requested type is a paged detail read.
      */

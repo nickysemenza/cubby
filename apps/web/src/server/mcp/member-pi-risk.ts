@@ -111,10 +111,8 @@ const MONEY_TOOLS = new Set([
   "data_exception",
 ]);
 
-const listed = (list: readonly string[], name: string) => {
-  const [tool] = name.split(".");
-  return list.includes(name) || (tool !== undefined && list.includes(tool));
-};
+const listed = (list: readonly string[], name: string, tool: string) =>
+  list.includes(name) || list.includes(tool);
 
 const record = (value: unknown): Record<string, unknown> | null =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -221,7 +219,10 @@ export function classifyMemberPiCall(
       "self_approval",
       "A Pi session cannot decide or undo its own changes.",
     );
-  if (listed(MCP_PI_POLICY.never, facts.name) || facts.declared === "never")
+  if (
+    listed(MCP_PI_POLICY.never, facts.name, tool) ||
+    facts.declared === "never"
+  )
     return decide(
       "never",
       "declared",

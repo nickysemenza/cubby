@@ -70,11 +70,10 @@ struct DeliverySpecimen: View {
             items: items, totalCount: total ?? items.count,
             outForDeliveryCount: items.filter { $0.outForDelivery == true }.count,
             allDelivered: items.allSatisfy(\.delivered))
-        let thumbnails = Self.thumbnails
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             Text(title).font(.caption.bold())
             ActivitySpecimenFrame {
-                DeliveryLockScreenView(state: state, thumbnails: thumbnails)
+                DeliveryLockScreenView(state: state, thumbnails: Self.thumbnails)
             } expanded: {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     HStack {
@@ -82,10 +81,10 @@ struct DeliverySpecimen: View {
                         Spacer()
                         DeliveryOverflow(state: state)
                     }
-                    DeliveryDetails(state: state, thumbnails: thumbnails)
+                    DeliveryDetails(state: state, thumbnails: Self.thumbnails)
                 }
             } mark: {
-                DeliveryMark(state: state, thumbnails: thumbnails)
+                DeliveryMark(state: state, thumbnails: Self.thumbnails)
             } trailing: {
                 DeliveryCount(state: state)
             }

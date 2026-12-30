@@ -55,9 +55,6 @@ export const isFoldedGroupRow = (row: ProductTreeRow): boolean =>
 export const isProductTreeStatusRow = (row: ProductTreeRow): boolean =>
   serverTreeStatusOf(row) !== undefined;
 
-/** The table row key; see `ProductTreeRow.rowKey`. */
-export const productTreeRowKey = (row: ProductTreeRow): string => row.rowKey;
-
 /**
  * Group the batched component rows by the kit they belong to. Built once per
  * fetch so `nest` stays O(rows).
@@ -156,10 +153,6 @@ export const buildProductTreeRows = (
     });
     return headerRow;
   });
-
-export const productTreeSubRows = (
-  row: ProductTreeRow,
-): ProductTreeRow[] | undefined => row.subRows;
 
 export const productTreeRowCanExpand = (row: {
   original: ProductTreeRow;

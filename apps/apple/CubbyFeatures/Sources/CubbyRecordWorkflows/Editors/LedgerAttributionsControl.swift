@@ -20,16 +20,12 @@ struct LedgerAttributionsControl: View {
         model.draft[field.key]?.arrayValue ?? []
     }
 
-    private var roleNoun: String {
-        field.key == "funders" ? "funder" : "beneficiary"
-    }
-
-    private var roleLabel: String {
-        field.key == "funders" ? "Funder" : "Beneficiary"
-    }
+    private var roleNoun: String { isFunder ? "funder" : "beneficiary" }
+    private var roleLabel: String { roleNoun.capitalized }
+    private var isFunder: Bool { field.key == "funders" }
 
     private var rolePrompt: String {
-        field.key == "funders" ? "Who paid for this expense?" : "Who benefited from this expense?"
+        isFunder ? "Who paid for this expense?" : "Who benefited from this expense?"
     }
 
     var body: some View {
@@ -168,7 +164,7 @@ struct LedgerAttributionsControl: View {
     private func weightBinding(at index: Int) -> Binding<Int> {
         Binding(
             get: { weight(at: index) },
-            set: { setWeight(min(max($0, 1), maximumWeight), at: index) }
+            set: { replace(at: index, partyID: partyID(at: index), weight: min(max($0, 1), maximumWeight)) }
         )
     }
 
@@ -196,10 +192,6 @@ struct LedgerAttributionsControl: View {
         var updated = attributions
         updated.append(encoded(partyID: partyID, weight: 1))
         model.draft[field.key] = .array(updated)
-    }
-
-    private func setWeight(_ weight: Int, at index: Int) {
-        replace(at: index, partyID: partyID(at: index), weight: weight)
     }
 
     private func replace(at index: Int, partyID: String?, weight: Int) {

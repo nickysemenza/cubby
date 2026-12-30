@@ -58,8 +58,6 @@ export type GraphMapLayoutOutput = z.infer<typeof graphMapLayoutOutputSchema>;
 export const GRAPH_CARD_WIDTH = 248;
 export const GRAPH_CARD_HEIGHT = 320;
 
-const DEFAULT_WIDTH = GRAPH_CARD_WIDTH;
-const DEFAULT_HEIGHT = GRAPH_CARD_HEIGHT;
 const NODE_GAP = 44;
 const LAYER_COL_GAP = 104;
 const LAYER_ROW_GAP = 40;
@@ -67,11 +65,11 @@ const GROUP_PADDING = { top: 44, side: 20, bottom: 20 };
 const GROUP_GAP = 32;
 
 function nodeWidth(node: GraphMapLayoutNode): number {
-  return node.width ?? DEFAULT_WIDTH;
+  return node.width ?? GRAPH_CARD_WIDTH;
 }
 
 function nodeHeight(node: GraphMapLayoutNode): number {
-  return node.height ?? DEFAULT_HEIGHT;
+  return node.height ?? GRAPH_CARD_HEIGHT;
 }
 
 function graphMapAdjacency(
@@ -328,12 +326,12 @@ function placeRadial(input: GraphMapLayoutInput): Record<string, GraphMapRect> {
   for (const rect of Object.values(positions)) grid.insert(rect);
 
   const rootId = input.nodes[0]?.id ?? "";
-  const childrenOf = buildRadialChildren(input, rootId);
-  const weights = computeSubtreeWeights(input.nodes, childrenOf);
-  const wedges =
-    Object.keys(input.previous).length === 0
-      ? allocateRadialWedges(rootId, childrenOf, weights)
-      : new Map<string, RadialWedge>();
+  let wedges: ReadonlyMap<string, RadialWedge> | undefined;
+  if (Object.keys(input.previous).length === 0) {
+    const childrenOf = buildRadialChildren(input, rootId);
+    const weights = computeSubtreeWeights(input.nodes, childrenOf);
+    wedges = allocateRadialWedges(rootId, childrenOf, weights);
+  }
 
   const slots = new Map<string, number>();
   const pending = [...input.nodes];
@@ -345,14 +343,19 @@ function placeRadial(input: GraphMapLayoutInput): Record<string, GraphMapRect> {
     const node = pending.splice(Math.max(0, readyIndex), 1)[0];
     if (!node) break;
 
-    const anchorKey = node.anchor ?? "";
+    const parentId =
+      node.anchor && positions[node.anchor]
+        ? node.anchor
+        : node.id !== rootId
+          ? rootId
+          : undefined;
+    const anchorKey = parentId ?? "";
     const slotIndex = slots.get(anchorKey) ?? 0;
     slots.set(anchorKey, slotIndex + 1);
     if (positions[node.id]) continue;
 
     const width = nodeWidth(node);
     const height = nodeHeight(node);
-    const parentId = node.anchor ?? (node.id !== rootId ? rootId : undefined);
     const parent = parentId ? positions[parentId] : undefined;
 
     const placed = parent
@@ -360,7 +363,7 @@ function placeRadial(input: GraphMapLayoutInput): Record<string, GraphMapRect> {
           parent,
           width,
           height,
-          radialAngleForChild(parent, slotIndex, wedges.get(node.id)),
+          radialAngleForChild(parent, slotIndex, wedges?.get(node.id)),
           grid,
         )
       : { x: -width / 2, y: -height / 2, width, height };
@@ -381,7 +384,6 @@ function assignLayeredRanks(
   adjacency: ReadonlyMap<string, Set<string>>,
   nodeIndex: ReadonlyMap<string, number>,
 ): Map<string, number> {
-  const nodeIds = new Set(input.nodes.map((node) => node.id));
   const bfsRank = new Map<string, number>();
 
   const bfsFrom = (startId: string) => {
@@ -407,42 +409,7 @@ function assignLayeredRanks(
     if (!bfsRank.has(node.id)) bfsFrom(node.id);
   }
 
-  // DAG longest-path refinement along forward edges (strictly increasing BFS rank).
-  const rank = new Map<string, number>(bfsRank);
-  const outgoing = new Map<string, string[]>();
-  const edgeSeen = new Set<string>();
-
-  const addForward = (u: string, v: string) => {
-    if (u === v || !nodeIds.has(u) || !nodeIds.has(v)) return;
-    const ru = bfsRank.get(u) ?? 0;
-    const rv = bfsRank.get(v) ?? 0;
-    if (ru === rv) return;
-    const [src, dst] = ru < rv ? [u, v] : [v, u];
-    const key = `${src}->${dst}`;
-    if (edgeSeen.has(key)) return;
-    edgeSeen.add(key);
-    const list = outgoing.get(src);
-    if (list) list.push(dst);
-    else outgoing.set(src, [dst]);
-  };
-
-  for (const node of input.nodes) {
-    if (node.anchor) addForward(node.anchor, node.id);
-  }
-  for (const edge of input.edges ?? []) addForward(edge.source, edge.target);
-
-  const orderedByBfs = [...input.nodes].sort(
-    (a, b) =>
-      (bfsRank.get(a.id) ?? 0) - (bfsRank.get(b.id) ?? 0) ||
-      (nodeIndex.get(a.id) ?? 0) - (nodeIndex.get(b.id) ?? 0),
-  );
-  for (const node of orderedByBfs) {
-    const r = rank.get(node.id) ?? 0;
-    for (const target of outgoing.get(node.id) ?? []) {
-      if (r + 1 > (rank.get(target) ?? 0)) rank.set(target, r + 1);
-    }
-  }
-  return rank;
+  return bfsRank;
 }
 
 function stackLayeredColumns(
@@ -453,18 +420,18 @@ function stackLayeredColumns(
   const colWidths = layers.map((layer) =>
     layer.reduce((maxW, id) => {
       const node = nodeMap.get(id);
-      return Math.max(maxW, node ? nodeWidth(node) : DEFAULT_WIDTH);
-    }, DEFAULT_WIDTH),
+      return Math.max(maxW, node ? nodeWidth(node) : GRAPH_CARD_WIDTH);
+    }, GRAPH_CARD_WIDTH),
   );
 
   const colX: number[] = [];
   for (let r = 0; r < layers.length; r++) {
     if (r === 0) {
-      colX.push(-(colWidths[0] ?? DEFAULT_WIDTH) / 2);
+      colX.push(-(colWidths[0] ?? GRAPH_CARD_WIDTH) / 2);
     } else {
       colX.push(
         (colX[r - 1] ?? 0) +
-          (colWidths[r - 1] ?? DEFAULT_WIDTH) +
+          (colWidths[r - 1] ?? GRAPH_CARD_WIDTH) +
           LAYER_COL_GAP,
       );
     }
@@ -473,7 +440,7 @@ function stackLayeredColumns(
   for (let r = 0; r < layers.length; r++) {
     const layer = layers[r];
     if (!layer || layer.length === 0) continue;
-    const cw = colWidths[r] ?? DEFAULT_WIDTH;
+    const cw = colWidths[r] ?? GRAPH_CARD_WIDTH;
     const cx = colX[r] ?? 0;
 
     const rowGapAt = (idx: number): number => {
@@ -681,8 +648,8 @@ function initClusterState(
       key,
       centroids,
       slotByCluster,
-      DEFAULT_WIDTH,
-      DEFAULT_HEIGHT,
+      GRAPH_CARD_WIDTH,
+      GRAPH_CARD_HEIGHT,
     );
     cx[i] = seed.x;
     cy[i] = seed.y;
@@ -716,12 +683,13 @@ function applyPairRepulsion(
     dist = 1;
   }
   const minX =
-    ((state.widths[i] ?? DEFAULT_WIDTH) + (state.widths[j] ?? DEFAULT_WIDTH)) /
+    ((state.widths[i] ?? GRAPH_CARD_WIDTH) +
+      (state.widths[j] ?? GRAPH_CARD_WIDTH)) /
       2 +
     NODE_GAP;
   const minY =
-    ((state.heights[i] ?? DEFAULT_HEIGHT) +
-      (state.heights[j] ?? DEFAULT_HEIGHT)) /
+    ((state.heights[i] ?? GRAPH_CARD_HEIGHT) +
+      (state.heights[j] ?? GRAPH_CARD_HEIGHT)) /
       2 +
     NODE_GAP;
   const desired = Math.hypot(minX, minY) * 0.85;
@@ -790,11 +758,11 @@ function stepClusterSimulation(
     const dist = Math.hypot(dx, dy) || 1;
     const ideal =
       Math.hypot(
-        ((state.widths[i] ?? DEFAULT_WIDTH) +
-          (state.widths[j] ?? DEFAULT_WIDTH)) /
+        ((state.widths[i] ?? GRAPH_CARD_WIDTH) +
+          (state.widths[j] ?? GRAPH_CARD_WIDTH)) /
           2,
-        ((state.heights[i] ?? DEFAULT_HEIGHT) +
-          (state.heights[j] ?? DEFAULT_HEIGHT)) /
+        ((state.heights[i] ?? GRAPH_CARD_HEIGHT) +
+          (state.heights[j] ?? GRAPH_CARD_HEIGHT)) /
           2,
       ) + 72;
     const force = (dist - ideal) * 0.08;
@@ -870,8 +838,8 @@ function placeCluster(
     if (prev) {
       positions[node.id] = { ...prev };
     } else {
-      const w = state.widths[i] ?? DEFAULT_WIDTH;
-      const h = state.heights[i] ?? DEFAULT_HEIGHT;
+      const w = state.widths[i] ?? GRAPH_CARD_WIDTH;
+      const h = state.heights[i] ?? GRAPH_CARD_HEIGHT;
       positions[node.id] = {
         x: (state.cx[i] ?? 0) - w / 2,
         y: (state.cy[i] ?? 0) - h / 2,
@@ -895,6 +863,13 @@ function placeCluster(
 // ---------------------------------------------------------------------------
 // Group Frames & Separation
 // ---------------------------------------------------------------------------
+
+export function graphGroupFrame(
+  memberIds: readonly string[],
+  positions: Record<string, GraphMapRect>,
+) {
+  return frameAroundMembers(memberIds, positions, GROUP_PADDING);
+}
 
 /**
  * Compute padded group container rectangles around members sharing `groupId`,
@@ -940,10 +915,9 @@ function layoutGroupFrames(
   const frames: Record<string, GraphMapRect> = {};
   const recomputeFrames = () => {
     for (const groupId of groupIds) {
-      const frame = frameAroundMembers(
+      const frame = graphGroupFrame(
         membersByGroup.get(groupId) ?? [],
         positions,
-        GROUP_PADDING,
       );
       if (frame) frames[groupId] = frame;
     }
@@ -1001,26 +975,17 @@ export function placeGraphMap(
   const mode: GraphMapLayoutMode = input.mode ?? "radial";
   const pinned = new Set(input.pinned ?? []);
 
-  let positions: Record<string, GraphMapRect>;
-  let lockedForGroups: Set<string>;
-
-  if (mode === "layered") {
-    positions = placeLayered(input, pinned);
-    lockedForGroups = new Set(
-      [...pinned].filter((id) => input.previous[id] !== undefined),
-    );
-  } else if (mode === "cluster") {
-    positions = placeCluster(input, pinned);
-    lockedForGroups = new Set(
-      [...pinned].filter((id) => input.previous[id] !== undefined),
-    );
-  } else {
-    positions = placeRadial(input);
-    lockedForGroups = new Set([
-      ...Object.keys(input.previous),
-      ...[...pinned].filter((id) => input.previous[id] !== undefined),
-    ]);
-  }
+  const positions =
+    mode === "layered"
+      ? placeLayered(input, pinned)
+      : mode === "cluster"
+        ? placeCluster(input, pinned)
+        : placeRadial(input);
+  const lockedForGroups = new Set(
+    mode === "radial"
+      ? Object.keys(input.previous)
+      : [...pinned].filter((id) => input.previous[id] !== undefined),
+  );
 
   const groupFrames = layoutGroupFrames(
     input.nodes,

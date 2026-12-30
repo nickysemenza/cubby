@@ -30,9 +30,6 @@ import {
   useSparklines,
 } from "./spending-sparks";
 
-const financeAnomaliesQueryOptions = (input?: FinanceAnomaliesInput) =>
-  observability.financeAnomalies.queryOptions(input ?? {});
-
 /**
  * Rows each group draws before "Show more". A household with years of
  * history can carry thousands of unsettled rows; drawing them all buried the
@@ -84,7 +81,6 @@ function Group<T>({
   );
 }
 
-/** A row's twelve-month trend and range beside its own figure. */
 function RowTrend({
   sparks,
   id,
@@ -299,7 +295,9 @@ export function FinanceAnomalies({
   attribution?: FinanceAnomaliesInput;
   scopeLabel?: string;
 } = {}) {
-  const read = useQuery(financeAnomaliesQueryOptions(attribution));
+  const read = useQuery(
+    observability.financeAnomalies.queryOptions(attribution ?? {}),
+  );
   const hasParties = Boolean(
     attribution?.attributionParties &&
     attribution.attributionParties.length > 0,

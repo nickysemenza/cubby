@@ -76,7 +76,6 @@ import type { ListQueryOptionsFn } from "~/entity/table/use-paginated-table-core
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCount } from "~/lib/number-format";
-import { DataTablePagination } from "~/ui/data-ink/table/data-table-pagination";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -91,6 +90,7 @@ import { EntityShelf } from "./entity-shelf";
 import { useGroupAddRows } from "./group-add-row";
 import type { GroupDrillBack } from "./group-drill-down";
 import { GroupLabelsProvider } from "./group-value-label";
+import { ListDisplaySections } from "./list-display-sections";
 import {
   groupBySearchValue,
   PIVOT_VIEW_ID,
@@ -98,22 +98,11 @@ import {
   pivotShare,
 } from "./list-grouping";
 import { listNested, nestSearchValue } from "./list-nesting";
-import { useListGrouping } from "./use-list-grouping";
-export { listGroupBy } from "./list-grouping";
-import { ListDisplaySections } from "./list-display-sections";
-import {
-  EntityListCardDensityProvider,
-  useEntityListCardDensity,
-  useListSearch,
-} from "./list-search";
-export {
-  EntityListCardDensityProvider,
-  useEntityListCardDensity,
-  useListSearch,
-};
+import { useEntityListCardDensity, useListSearch } from "./list-search";
 import type { ListSearch } from "./list-slot-types";
 import { listSlotFor } from "./list-slots";
 import { resolveListView } from "./resolve-list-view";
+import { useListGrouping } from "./use-list-grouping";
 const EntityBoard = lazy(() =>
   import("./board/entity-board").then((module) => ({
     default: module.EntityBoard,
@@ -431,25 +420,27 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
     onOpen: closePreviewFor,
     steps: true,
   });
-  const codec = compileFilterCodec(getEntityFilters(queryClient, entity));
-  const currentFilters = z
-    .record(z.string(), z.json().optional())
-    .parse(list.currentFilters);
-  const search = codec.encode((key) => {
-    const value =
-      currentFilters[key] ??
-      list.workbench.table.state.columnFilters.find(
-        (filter) => filter.id === key,
-      )?.value;
-    return Array.isArray(value) &&
-      value.every((entry) => typeof entry === "string")
-      ? value
-      : typeof value === "string"
+  const allLinkSearch = () => {
+    const codec = compileFilterCodec(getEntityFilters(queryClient, entity));
+    const currentFilters = z
+      .record(z.string(), z.json().optional())
+      .parse(list.currentFilters);
+    return codec.encode((key) => {
+      const value =
+        currentFilters[key] ??
+        list.workbench.table.state.columnFilters.find(
+          (filter) => filter.id === key,
+        )?.value;
+      return Array.isArray(value) &&
+        value.every((entry) => typeof entry === "string")
         ? value
-        : typeof value === "boolean"
-          ? String(value)
-          : undefined;
-  });
+        : typeof value === "string"
+          ? value
+          : typeof value === "boolean"
+            ? String(value)
+            : undefined;
+    });
+  };
   return (
     <FieldInspectorProvider value={fieldInspector.host}>
       <Stack gap="sm">
@@ -469,7 +460,7 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
           <Link
             to={`/${entities[entity].basePath}`}
             search={{
-              ...search,
+              ...allLinkSearch(),
               sort: sortToParam(list.workbench.table.state.sorting),
             }}
             className="text-xs text-link hover:underline"
@@ -561,13 +552,14 @@ function ServerListBody({
   operations: GenericEntityListProps["operations"];
 }) {
   const queryClient = useQueryClient();
-  useEntityMetadata(entity);
+  const { summary } = useEntityMetadata(entity);
   const { density } = useEntityListCardDensity();
   const parts = override.use(context);
   // A module's hand-written tree (heterogeneous rows)
   // wins; otherwise the table nests under the declared `list.tree`, read
   // from the server root by root. Cards and the timeline stay flat.
   const nested =
+    readProjection?.nesting !== "flat" &&
     !parts.tree &&
     view === "table" &&
     listNested(queryClient, entity, context.search);
@@ -610,7 +602,6 @@ function ServerListBody({
   const filterOptions = useFilterOptions({ ...parts.list?.filterOptions });
   // Cards and Compact keep the same query, filtering, ordering, and page as
   // List. A search changes the roster, never the chosen presentation.
-  const renderedView = view;
   const { columns, identityEditable } = useListColumns(entity, parts, nested);
   const listOptions = useMemo(() => {
     if (parts.list?.nameEditable || !identityEditable) return parts.list;
@@ -700,11 +691,11 @@ function ServerListBody({
   } = list.inspection;
   const fieldInspector = useListFieldInspector({
     rows: () =>
-      renderedView === "table"
+      view === "table"
         ? list.workbench.table.getRowModel().rows
         : list.data.map((original) => ({ id: original.id, original })),
     onOpen: closePreviewFor,
-    steps: renderedView === "table",
+    steps: view === "table",
   });
   const { currentRowId, inspector } = fieldInspector.over({
     title: preview
@@ -719,12 +710,12 @@ function ServerListBody({
   // when Cards or Compact becomes the active presentation.
   useEffect(() => {
     if (
-      renderedView !== "table" &&
+      view !== "table" &&
       Object.keys(list.workbench.table.atoms.rowSelection?.get() ?? {}).length >
         0
     )
       list.workbench.table.resetRowSelection();
-  }, [list.workbench.table, renderedView]);
+  }, [list.workbench.table, view]);
   const sweepEntity = z.enum(shortcodeEntities).safeParse(entity);
   const sweep = useFindSuggestionsAction({
     entity: sweepEntity.success ? sweepEntity.data : null,
@@ -734,28 +725,21 @@ function ServerListBody({
   const isMobile = useIsMobile();
   const [statusTarget, setStatusTarget] = useState<HTMLDivElement | null>(null);
   const hydrated = useHydrated();
+  const { evidenceMetrics, totals } = summary.list;
+  const footerTotals = totals.map((total) => ({
+    ...total,
+    metricKey:
+      total.keys.length === 1
+        ? evidenceMetrics.find((metric) => metric.key === total.keys[0])?.key
+        : undefined,
+  }));
   const footerContent = (
     setTarget: (element: HTMLDivElement | null) => void,
   ) => (
     <ListFooterContent
       list={list}
-      totals={entityMetadata(queryClient, entity).summary.list.totals.map(
-        (total) => ({
-          ...total,
-          metricKey:
-            total.keys.length === 1
-              ? entityMetadata(
-                  queryClient,
-                  entity,
-                ).summary.list.evidenceMetrics.find(
-                  (metric) => metric.key === total.keys[0],
-                )?.key
-              : undefined,
-        }),
-      )}
-      evidenceMetrics={
-        entityMetadata(queryClient, entity).summary.list.evidenceMetrics
-      }
+      totals={footerTotals}
+      evidenceMetrics={evidenceMetrics}
       contextualStatus={contextualStatus}
       setStatusTarget={setTarget}
       totalsOverride={parts.footerTotals?.(list)}
@@ -794,23 +778,21 @@ function ServerListBody({
         />
         <GroupDrillBackBar back={list.drillBack} />
         {/* A phone has no pane footer: the same line sits above its cards. */}
-        {(isMobile || !hydrated) && renderedView === "table"
-          ? footerRow(true)
-          : null}
+        {(isMobile || !hydrated) && view === "table" ? footerRow(true) : null}
         <Stack gap="sm">
-          {renderedView !== "table" && (
+          {view !== "table" && (
             <DataTableToolbar
               table={list.workbench.table}
               entity={entity}
               portalWorkbenchUtilities
               additionalContent={
-                renderedView === "shelf" || renderedView === "contact-sheet"
+                view === "shelf" || view === "contact-sheet"
                   ? inspectorToggle
                   : undefined
               }
             />
           )}
-          {renderedView === "table" && (
+          {view === "table" && (
             <FieldInspectorProvider value={fieldInspector.host}>
               <ListWorkbench
                 model={workbench}
@@ -833,7 +815,7 @@ function ServerListBody({
               />
             </FieldInspectorProvider>
           )}
-          {(renderedView === "shelf" || renderedView === "contact-sheet") && (
+          {(view === "shelf" || view === "contact-sheet") && (
             <FieldInspectorProvider value={fieldInspector.host}>
               <FloatingInspectorLayout
                 selection={currentCardBox}
@@ -858,7 +840,7 @@ function ServerListBody({
                     error={list.workbench.error}
                     infiniteScroll={list.workbench.infiniteScroll}
                     compact={density === "compact"}
-                    contactSheet={renderedView === "contact-sheet"}
+                    contactSheet={view === "contact-sheet"}
                     groupConfig={list.workbench.groupConfig}
                     onRetry={() =>
                       void list.workbench.refreshControls.onRefresh()
@@ -882,14 +864,7 @@ function ServerListBody({
               </FloatingInspectorLayout>
             </FieldInspectorProvider>
           )}
-          {(renderedView === "shelf" || renderedView === "contact-sheet") &&
-            !list.workbench.infiniteScroll && (
-              <DataTablePagination
-                table={list.workbench.table}
-                timing={list.workbench.timing}
-              />
-            )}
-          {renderedView === PIVOT_VIEW_ID && (
+          {view === PIVOT_VIEW_ID && (
             <Suspense fallback={<Skeleton className="h-[400px] w-full" />}>
               <EntityPivot
                 metricDefinitions={[
@@ -953,20 +928,20 @@ function ServerListBody({
               />
             </Suspense>
           )}
-          {renderedView === "timeline" && isTimelineEntity(entity) && (
+          {view === "timeline" && isTimelineEntity(entity) && (
             <ListTimeline
               entity={entity}
               filters={list.currentFilters}
               context={context}
             />
           )}
-          {renderedView !== "table" ? footerRow(false) : null}
+          {view !== "table" ? footerRow(false) : null}
         </Stack>
       </div>
       {sweep.dialog}
       {groupAdd.dialog}
       <PreviewSheet />
-      {renderedView !== "table" ? (
+      {view !== "table" ? (
         <>
           {rowOverlay}
           {list.workbench.deleteDialog}
@@ -982,9 +957,7 @@ function ServerListBody({
         matching: list.totalCount,
         chipsTarget,
         statusTarget,
-        declaresTotals:
-          Boolean(parts.footerTotals) ||
-          entityMetadata(queryClient, entity).summary.list.totals.length > 0,
+        declaresTotals: Boolean(parts.footerTotals) || totals.length > 0,
         displaySections: <ListDisplaySections entity={entity} />,
         actionsMenuItems: sweep.menuItem,
       }
@@ -1016,12 +989,6 @@ function ServerListBody({
   );
 }
 
-/**
- * What a list adds to the footer line: its declared totals, its unresolved
- * membership, and domain and suggestion status. Membership follows the server: a
- * counted page reports a number only under a result filter, so an absent count
- * means no record here is unresolved and nothing is said.
- */
 /** Back out of the latest hierarchy drill, restoring its grouping and filter. */
 function GroupDrillBackBar({ back }: { back: GroupDrillBack | undefined }) {
   if (!back) return null;

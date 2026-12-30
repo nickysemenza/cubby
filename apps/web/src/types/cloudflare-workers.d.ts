@@ -8,11 +8,7 @@ declare module "cloudflare:workers" {
     ExecutionContext,
     Rpc,
     Tracing,
-    WorkflowEvent,
-    WorkflowStep,
   } from "@cloudflare/workers-types";
-
-  export type { WorkflowEvent, WorkflowStep };
 
   export abstract class RpcTarget implements Rpc.RpcTargetBranded {
     [Rpc.__RPC_TARGET_BRAND]: never;
@@ -22,16 +18,6 @@ declare module "cloudflare:workers" {
     protected readonly ctx: DurableObjectState;
     protected readonly env: Environment;
     constructor(ctx: DurableObjectState, env: Environment);
-  }
-
-  export abstract class WorkflowEntrypoint<Environment, Params> {
-    protected readonly ctx: ExecutionContext;
-    protected readonly env: Environment;
-    constructor(ctx: ExecutionContext, env: Environment);
-    abstract run(
-      event: Readonly<WorkflowEvent<Params>>,
-      step: WorkflowStep,
-    ): Promise<object>;
   }
 
   export abstract class WorkerEntrypoint<Environment> {

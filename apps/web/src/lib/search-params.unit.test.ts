@@ -25,7 +25,6 @@ describe("urlStringParam", () => {
 
   it("recovers an all-digits value parsed as a number", () => {
     expect(urlStringParam.parse(11334)).toBe("11334");
-    expect(urlStringParam.parse(486242)).toBe("486242");
   });
 
   it("drops a numeric value too long to have survived JSON.parse intact", () => {

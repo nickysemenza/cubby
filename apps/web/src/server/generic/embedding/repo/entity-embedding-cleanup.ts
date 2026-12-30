@@ -2,7 +2,7 @@ import type {
   SearchableEntity,
   SearchableEntityRef,
 } from "@cubby/schemas/search";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -47,7 +47,11 @@ export async function retireStillOrphanedSearchArtifacts(
         }
         let retired = 0;
         for (const [entityKind, ids] of byType) {
-          retired += await retireSearchArtifactsTx(tx, entityKind, ids);
+          retired += await softDeleteEntitySearchArtifactsTx(
+            tx,
+            entityKind,
+            ids,
+          );
         }
         return retired;
       },
@@ -64,16 +68,8 @@ export async function softDeleteEntitySearchArtifactsTx(
   tx: DrizzleTransaction,
   entityKind: SearchableEntity,
   entityIds: string[],
-): Promise<void> {
-  if (entityIds.length === 0) return;
-  await retireSearchArtifactsTx(tx, entityKind, entityIds);
-}
-
-async function retireSearchArtifactsTx(
-  tx: DrizzleTransaction,
-  entityKind: SearchableEntity,
-  entityIds: string[],
 ): Promise<number> {
+  if (entityIds.length === 0) return 0;
   const changed = await tx
     .update(searchDocument)
     .set({ deletedAt: new Date() })
@@ -85,7 +81,6 @@ async function retireSearchArtifactsTx(
       ),
     )
     .returning({
-      id: searchDocument.entityId,
       embeddedAt: searchDocument.embeddedAt,
     });
   if (changed.length) {
@@ -129,6 +124,7 @@ export async function getSearchDocumentDeletedAtForRef(
         eq(searchDocument.entityId, ref.entityId),
       ),
     )
+    .orderBy(sql`${searchDocument.deletedAt} ASC NULLS FIRST`)
     .limit(1);
   return row?.deletedAt;
 }

@@ -13,13 +13,13 @@ import { Spinner } from "~/ui/primitives/spinner";
  */
 export function TreeStatusRow({ status }: { status: ServerTreeChildStatus }) {
   if (status.kind === "loading")
-    return <LoadingLine label="Loading nested rows…" className="min-h-9" />;
+    return <LoadingLine label="Loading nested rows…" className="min-h-7" />;
   if (status.kind === "error") {
     const { message, diagnostics, requestId } = getAppErrorDetails(
       status.error,
     );
     return (
-      <span role="alert" className="flex min-h-9 min-w-0 items-center gap-2">
+      <span role="alert" className="flex min-h-7 min-w-0 items-center gap-2">
         <span
           aria-hidden
           className="size-2 shrink-0 rounded-full bg-destructive"
@@ -31,7 +31,8 @@ export function TreeStatusRow({ status }: { status: ServerTreeChildStatus }) {
         {diagnostics || requestId ? (
           <Button
             variant="ghost"
-            size="sm"
+            size="xs"
+            mobileSize="compact"
             onClick={(event) => {
               event.stopPropagation();
               openErrorDetailsDialog(status.error);
@@ -42,7 +43,8 @@ export function TreeStatusRow({ status }: { status: ServerTreeChildStatus }) {
         ) : null}
         <Button
           variant="outline"
-          size="sm"
+          size="xs"
+          mobileSize="compact"
           onClick={(event) => {
             event.stopPropagation();
             status.retry();
@@ -54,10 +56,11 @@ export function TreeStatusRow({ status }: { status: ServerTreeChildStatus }) {
     );
   }
   return (
-    <span className="flex min-h-9 items-center gap-2">
+    <span className="flex min-h-7 items-center gap-2">
       <Button
         variant="ghost"
-        size="sm"
+        size="xs"
+        mobileSize="compact"
         disabled={status.loading}
         onClick={(event) => {
           event.stopPropagation();
@@ -67,11 +70,11 @@ export function TreeStatusRow({ status }: { status: ServerTreeChildStatus }) {
         {status.loading ? <Spinner size="sm" aria-hidden="true" /> : null}
         Load more
       </Button>
-      <span className="text-xs text-muted-foreground">
-        {status.remaining === undefined
-          ? "Load more"
-          : `${status.remaining} more`}
-      </span>
+      {status.remaining !== undefined && (
+        <span className="text-xs text-muted-foreground">
+          {status.remaining} more
+        </span>
+      )}
     </span>
   );
 }

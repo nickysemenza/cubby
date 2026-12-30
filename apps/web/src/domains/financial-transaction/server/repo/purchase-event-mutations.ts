@@ -14,11 +14,10 @@ import {
 import { groupBy } from "es-toolkit";
 
 import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
-import type {
+import {
   purchaseEventTables,
-  PurchaseEventTable,
+  type PurchaseEventTable,
 } from "~/domains/financial-transaction/server/repo/purchase-event-records";
-import { purchaseEventTables as purchaseEventTablesImported } from "~/domains/financial-transaction/server/repo/purchase-event-records";
 import {
   deferPurchaseVendorOrderIdentity,
   insertPurchaseWithIdentity,
@@ -61,6 +60,7 @@ import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 import {
+  assertFiniteMoneyPatchValue,
   distinctRuns,
   insertMoneyAssignments,
   moneyPatchSql,
@@ -101,13 +101,11 @@ export function purchaseEventAuditDiff(
 ) {
   const beforeAudit: Record<string, unknown> = {};
   const afterAudit: Record<string, unknown> = {};
-  const fields: string[] = [];
   for (const [field, value] of patchEntries) {
-    fields.push(field);
     beforeAudit[field] = serializeAuditValue(before[field]);
     afterAudit[field] = serializeAuditValue(value);
   }
-  return computeChanges(beforeAudit, afterAudit, fields);
+  return computeChanges(beforeAudit, afterAudit, Object.keys(afterAudit));
 }
 
 // Reconciliation inserts directly so each line can cite its own source
@@ -117,7 +115,7 @@ export function createdMoneyChanges<K extends "purchase" | "expense">(
   entity: K,
   row: InferSelectModel<Table<K>>,
 ) {
-  const { columns } = purchaseEventTablesImported[entity].target;
+  const { columns } = purchaseEventTables[entity];
   const origin = entity === "expense" ? "offsetsExpenseId" : "runId";
   return purchaseEventAuditDiff(
     {},
@@ -222,9 +220,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
       >[];
       for (const raw of purchaseInputs) {
         const created = await repositoryTransaction(tx, async (innerTx) =>
-          insertPurchaseWithIdentity(innerTx, {
-            ...raw,
-          }),
+          insertPurchaseWithIdentity(innerTx, raw),
         );
         const entries = Object.entries(raw).filter(([, v]) => v !== undefined);
         await logAuditEntry(tx, actor, {
@@ -252,9 +248,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
       >[];
       for (const raw of expenseInputs) {
         const created = await repositoryTransaction(tx, async (innerTx) =>
-          insertPayloadWithIdentity(innerTx, expense, "expense", {
-            ...raw,
-          }),
+          insertPayloadWithIdentity(innerTx, expense, "expense", raw),
         );
         const entries = Object.entries(raw).filter(([, v]) => v !== undefined);
         await logAuditEntry(tx, actor, {
@@ -370,11 +364,7 @@ function assertValidMoneyPatchValues(
   for (const [key, value] of Object.entries(values)) {
     if (!Object.hasOwn(columns, key))
       throw new Error(`Unknown money column ${key}`);
-    if (
-      (typeof value === "number" && !Number.isFinite(value)) ||
-      (value instanceof Date && !Number.isFinite(value.getTime()))
-    )
-      throw new RangeError(`Invalid money column value for ${key}`);
+    assertFiniteMoneyPatchValue(key, value);
   }
 }
 
@@ -482,7 +472,8 @@ export async function updatePurchaseEventRecordsReturning<
   if (!changes.length) return [];
   return withPurchaseEventLock(db, options, async (tx) => {
     const q = repositoryQueries(tx);
-    const { table, target } = purchaseEventTablesImported[entity];
+    const target = purchaseEventTables[entity];
+    const { table } = target;
     const columns = getTableColumns(table);
     const ids = changes.map((c) => c.id);
     const preloaded = options.beforeRows
@@ -539,7 +530,7 @@ export async function updatePurchaseEventRecordsReturning<
 
       for (const change of run) {
         const beforeRow = rowById.get(change.id)!;
-        const before = Object.fromEntries(Object.entries(beforeRow));
+        const before: Record<string, unknown> = beforeRow;
         const definedEntries = Object.entries(change.values).filter(
           ([, value]) => value !== undefined,
         );
@@ -701,7 +692,8 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
 ): Promise<InferSelectModel<Table<K>>[]> {
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
   return withPurchaseEventLock(source, options, async (tx) => {
-    const { table, target } = purchaseEventTablesImported[entity];
+    const target = purchaseEventTables[entity];
+    const { table } = target;
     const columns = getTableColumns(table);
     const columnFor = (field: string) => {
       const column = Object.entries(columns).find(
@@ -740,7 +732,6 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
     );
     const authoredTouchesPurchaseIdentity =
       entity === "purchase" &&
-      authored.length > 0 &&
       purchasePatchTouchesOrderIdentity(Object.fromEntries(authored));
 
     await updatePurchaseEventRecords(
@@ -868,7 +859,8 @@ export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
 ): Promise<void> {
   const database = isTransaction(db) ? databaseForTransaction(db) : db;
   return withPurchaseEventLock(database, options, async (tx) => {
-    const { table, target } = purchaseEventTablesImported[entity];
+    const target = purchaseEventTables[entity];
+    const { table } = target;
     const q = repositoryQueries(tx);
     const rows = await q
       .select({

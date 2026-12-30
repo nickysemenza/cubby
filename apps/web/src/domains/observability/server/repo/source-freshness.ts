@@ -26,6 +26,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { isoTimestampSql } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   healthConnection,
@@ -99,9 +100,8 @@ const rawHouseholdFacts = z.object({
   billsDay: plainDay,
 });
 
-const isoUtc = (expr: SQL): SQL =>
-  sql`to_char(${expr}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
-const isoTz = (expr: SQL): SQL => isoUtc(sql`${expr} AT TIME ZONE 'UTC'`);
+const isoTz = (expr: SQL): SQL =>
+  isoTimestampSql(sql`${expr} AT TIME ZONE 'UTC'`);
 
 const maxIso = (
   ...values: readonly (Date | string | null | undefined)[]
@@ -214,45 +214,44 @@ export async function readHouseholdSourceFacts(
         JOIN "account" a ON a.user_id = lp."userId" AND a.provider_id = 'google'
         WHERE ${notDeleted("lp")} AND lp."userId" IS NOT NULL
       ) AS "gmailOn",
-      (SELECT ${isoUtc(sql`max("lastPolledAt")`)} FROM "MailboxCursor" WHERE provider = ${gmail}) AS "gmailOk",
-      (SELECT ${isoUtc(sql`"receivedAt"`)} FROM "Email" WHERE ${notDeleted("Email")} AND provider = ${gmail} AND "receivedAt" IS NOT NULL ORDER BY "receivedAt" DESC LIMIT 1) AS "gmailEv",
+      (SELECT ${isoTimestampSql(sql`max("lastPolledAt")`)} FROM "MailboxCursor" WHERE provider = ${gmail}) AS "gmailOk",
+      (SELECT ${isoTimestampSql(sql`"receivedAt"`)} FROM "Email" WHERE ${notDeleted("Email")} AND provider = ${gmail} AND "receivedAt" IS NOT NULL ORDER BY "receivedAt" DESC LIMIT 1) AS "gmailEv",
       (SELECT ${isoTz(sql`max("completedAt")`)} FROM "ShopSyncWindowReceipt") AS "shopOk",
       (SELECT ${isoTz(sql`max("completedAt")`)} FROM "ShopSyncWindowReceipt" WHERE ("nativeOrders" + "emailOrders" + "standaloneShipments") > 0) AS "shopEv",
       (SELECT ${isoTz(sql`"completedAt"`)} FROM "ParcelSyncReceipt" ORDER BY "completedAt" DESC LIMIT 1) AS "parcelRep",
       (SELECT ${isoTz(sql`"completedAt"`)} FROM "ParcelSyncReceipt" WHERE error IS NULL ORDER BY "completedAt" DESC LIMIT 1) AS "parcelOk",
       (SELECT ${isoTz(sql`"completedAt"`)} FROM "ParcelSyncReceipt" WHERE error IS NULL AND ("updatedShipments" + "standaloneShipments") > 0 ORDER BY "completedAt" DESC LIMIT 1) AS "parcelEv",
-      (SELECT ${isoUtc(sql`max("lastCheckedAt")`)} FROM "ShipmentTrackingLink") AS "trackRep",
-      (SELECT ${isoUtc(sql`max("lastCheckedAt")`)} FROM "ShipmentTrackingLink" WHERE "lastOutcome" IN (${sqlEnumList(shipmentTrackingLinkOutcome, TRACKING_OK)})) AS "trackOk",
-      (SELECT ${isoUtc(sql`max("lastCheckedAt")`)} FROM "ShipmentTrackingLink" WHERE "lastOutcome" = ${sqlEnumConstant(shipmentTrackingLinkOutcome, "observed")}) AS "trackEv",
+      (SELECT ${isoTimestampSql(sql`max("lastCheckedAt")`)} FROM "ShipmentTrackingLink") AS "trackRep",
+      (SELECT ${isoTimestampSql(sql`max("lastCheckedAt")`)} FROM "ShipmentTrackingLink" WHERE "lastOutcome" IN (${sqlEnumList(shipmentTrackingLinkOutcome, TRACKING_OK)})) AS "trackOk",
+      (SELECT ${isoTimestampSql(sql`max("lastCheckedAt")`)} FROM "ShipmentTrackingLink" WHERE "lastOutcome" = ${sqlEnumConstant(shipmentTrackingLinkOutcome, "observed")}) AS "trackEv",
       (SELECT ${isoTz(sql`"createdAt"`)} FROM "GoogleCalendarSyncReceipt" ORDER BY "createdAt" DESC LIMIT 1) AS "calRep",
       (SELECT ${isoTz(sql`"createdAt"`)} FROM "GoogleCalendarSyncReceipt" WHERE status = ${calOk} ORDER BY "createdAt" DESC LIMIT 1) AS "calOk",
       (SELECT ${isoTz(sql`"createdAt"`)} FROM "GoogleCalendarSyncReceipt" WHERE status = ${calOk} AND ("eventsUpserted" > 0 OR "eventsDeleted" > 0) ORDER BY "createdAt" DESC LIMIT 1) AS "calEv",
       (SELECT ${isoTz(sql`"createdAt"`)} FROM "MessageIntakeReceipt" ORDER BY "createdAt" DESC LIMIT 1) AS "msgRep",
       (SELECT ${isoTz(sql`"createdAt"`)} FROM "MessageIntakeReceipt" WHERE status = ${"recorded"} ORDER BY "createdAt" DESC LIMIT 1) AS "msgEv",
       EXISTS (SELECT 1 FROM "BrowserCompanionGrant" WHERE "revokedAt" IS NULL) AS "capOn",
-      (SELECT ${isoUtc(sql`greatest(max("lastSeenAt"), max("lastCaptureAt"))`)} FROM "BrowserCompanionGrant") AS "capRep",
-      (SELECT ${isoUtc(sql`max("lastCaptureAt")`)} FROM "BrowserCompanionGrant") AS "capEv",
-      (SELECT ${isoUtc(sql`max("completedAt")`)} FROM "RunOperation" WHERE kind = ${"commit_purchase_import"} AND state = ${"completed"}
+      (SELECT ${isoTimestampSql(sql`greatest(max("lastSeenAt"), max("lastCaptureAt"))`)} FROM "BrowserCompanionGrant") AS "capRep",
+      (SELECT ${isoTimestampSql(sql`max("lastCaptureAt")`)} FROM "BrowserCompanionGrant") AS "capEv",
+      (SELECT ${isoTimestampSql(sql`max("completedAt")`)} FROM "RunOperation" WHERE kind = ${"commit_purchase_import"} AND state = ${"completed"}
         AND "operationId" LIKE 'commit:order-export:%') AS "exportObs",
-      (SELECT ${isoUtc(sql`max(op."completedAt")`)} FROM "RunOperation" op JOIN "Run" r ON r.id = op."runId"
+      (SELECT ${isoTimestampSql(sql`max(op."completedAt")`)} FROM "RunOperation" op JOIN "Run" r ON r.id = op."runId"
         WHERE ${notDeleted("r")} AND r.purpose = ${fileImport} AND r."clientKey" LIKE 'order-export:ebay:%'
           AND op.state = ${"completed"} AND op.kind IN (${"order_export_commit"}, ${"ebay_settlement_evidence"})) AS "ebayRep",
-      (SELECT ${isoUtc(sql`max(op."completedAt")`)} FROM "RunOperation" op JOIN "Run" r ON r.id = op."runId"
+      (SELECT ${isoTimestampSql(sql`max(op."completedAt")`)} FROM "RunOperation" op JOIN "Run" r ON r.id = op."runId"
         WHERE ${notDeleted("r")} AND r.purpose = ${fileImport} AND r."clientKey" LIKE 'order-export:ebay:%'
           AND op.state = ${"completed"} AND op.kind = ${"ebay_settlement_evidence"}) AS "ebayEv",
-      (SELECT ${isoUtc(sql`greatest(max("createdAt"), max("updatedAt"))`)} FROM "UtilityDay"
+      (SELECT ${isoTimestampSql(sql`greatest(max("createdAt"), max("updatedAt"))`)} FROM "UtilityDay"
         WHERE stream IN (${sqlEnumList(utilityStreamSchema, HOME_ASSISTANT_STREAMS)})) AS "haSync",
       (SELECT to_char(max("date"), 'YYYY-MM-DD') FROM "UtilityDay"
         WHERE stream IN (${sqlEnumList(utilityStreamSchema, HOME_ASSISTANT_STREAMS)})) AS "haDay",
-      (SELECT ${isoUtc(sql`greatest(max("createdAt"), max("updatedAt"))`)} FROM "UtilityDay"
+      (SELECT ${isoTimestampSql(sql`greatest(max("createdAt"), max("updatedAt"))`)} FROM "UtilityDay"
         WHERE stream = ${sqlEnumConstant(utilityStreamSchema, "water")}) AS "waterSync",
       (SELECT to_char(max("date"), 'YYYY-MM-DD') FROM "UtilityDay"
         WHERE stream = ${sqlEnumConstant(utilityStreamSchema, "water")}) AS "waterDay",
-      (SELECT ${isoUtc(sql`greatest(max("createdAt"), max("updatedAt"))`)} FROM "UtilityBill") AS "billsSync",
+      (SELECT ${isoTimestampSql(sql`greatest(max("createdAt"), max("updatedAt"))`)} FROM "UtilityBill") AS "billsSync",
       (SELECT to_char(max("statementDate"), 'YYYY-MM-DD') FROM "UtilityBill") AS "billsDay"`,
   );
   const { monarch, statementImport } = await readTransactionImportFreshness(db);
-  const c = connections;
   const dayToIso = (day: string | null): string | null =>
     day ? householdDateTime(day).toISOString() : null;
   const f = (
@@ -271,14 +270,14 @@ export async function readHouseholdSourceFacts(
     Omit<HouseholdSourceFacts, "key">
   > = {
     gmail: f(r.gmailOk, r.gmailOk, r.gmailEv, r.gmailOn),
-    shop: f(r.shopOk, r.shopOk, r.shopEv, c.shopConnected),
-    parcel: f(r.parcelRep, r.parcelOk, r.parcelEv, c.parcelConnected),
+    shop: f(r.shopOk, r.shopOk, r.shopEv, connections.shopConnected),
+    parcel: f(r.parcelRep, r.parcelOk, r.parcelEv, connections.parcelConnected),
     tracking_links: f(r.trackRep, r.trackOk, r.trackEv),
     google_calendar: f(
-      maxIso(r.calRep, c.googleCalendarLastSuccessAt),
-      maxIso(r.calOk, c.googleCalendarLastSuccessAt),
+      maxIso(r.calRep, connections.googleCalendarLastSuccessAt),
+      maxIso(r.calOk, connections.googleCalendarLastSuccessAt),
       r.calEv,
-      c.googleCalendarConnected,
+      connections.googleCalendarConnected,
     ),
     messages: f(r.msgRep, null, r.msgEv),
     browser_capture: f(r.capRep, null, r.capEv, r.capOn),

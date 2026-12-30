@@ -14,8 +14,6 @@ import type { FilterConfig } from "~/ui/data-ink/table/table-meta";
 import type { PickerRecordSource } from "~/ui/forms/combobox-types";
 import type { PickerOption } from "~/ui/forms/picker-option-types";
 
-type FilterOption = PickerOption;
-
 /**
  * What a filter's values are, carried from the declared filter kind so the
  * panel can show a type glyph and pick the editor: a checklist for `enum` and
@@ -31,7 +29,7 @@ export type FilterValueType =
   | "boolean"
   | "presence";
 
-type FilterFieldConfig = {
+export type FilterBarField = {
   presentation?: FilterConfig["presentation"];
   key: string;
   label?: string;
@@ -47,7 +45,7 @@ type FilterFieldConfig = {
   icon?: ReactNode;
   /** A range's lowest and highest value under the other filters (server facets). */
   bounds?: { min: string | null; max: string | null };
-  options?: FilterOption[];
+  options?: PickerOption[];
   placeholder?: string;
   inputType?: "text" | "number" | "date";
   min?: number;
@@ -103,8 +101,6 @@ export type Filter = {
  * `decodeFilters` returns and what `filterGetterFromColumnFilters` reads.
  */
 
-export type FilterBarField = FilterFieldConfig;
-
 /** The operator a bare `values[]` implies for a field's declared type. */
 export function operatorFor(field: FilterBarField): string {
   if (field.type === "text") return "contains";
@@ -149,10 +145,10 @@ export function activeSides(
  * Every picked value on either side, unprefixed: the ids a deferred roster
  * loads so both sides' chips can name them.
  */
-export const selectedValues = (values: readonly string[]): string[] => [
-  ...sideValues(values, "is"),
-  ...sideValues(values, "isNot"),
-];
+export const selectedValues = (values: readonly string[]): string[] => {
+  const { included, excluded } = splitExcluded(values);
+  return [...pickerValues(included), ...excluded];
+};
 
 /** The values a side's picker shows: no mode tokens, excluded unprefixed. */
 export function sideValues(

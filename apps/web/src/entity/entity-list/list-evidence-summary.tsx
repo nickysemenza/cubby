@@ -49,6 +49,7 @@ export function ListEvidenceSummary({
   failed?: boolean;
 }) {
   if (definitions.length === 0) return null;
+  const pending = metrics === undefined && !failed;
   return (
     <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
       {definitions
@@ -61,7 +62,7 @@ export function ListEvidenceSummary({
           >
             <span className="text-muted-foreground">{metric.label}</span>
             <span className="text-foreground">
-              {metrics === undefined && !failed ? (
+              {pending ? (
                 "…"
               ) : (
                 <ListMetricValue
@@ -95,7 +96,11 @@ export function ListEvidenceSummary({
               <div key={metric.key} className="space-y-1">
                 <div className="flex items-baseline justify-between gap-3 text-sm">
                   <span className="font-medium">{metric.label}</span>
-                  <ListMetricValue value={value} format={metric.format} />
+                  {pending ? (
+                    <span>Loading…</span>
+                  ) : (
+                    <ListMetricValue value={value} format={metric.format} />
+                  )}
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {metric.description}

@@ -29,10 +29,7 @@ export const productionEmbeddingRefreshPort: EmbeddingRefreshPort = {
 };
 
 /** Schedule the direct `embedding_sync` job to drain pending documents and tombstones. */
-export async function scheduleEmbeddingSync(
-  db: Database,
-  _options?: { memberRequested?: boolean },
-): Promise<void> {
+export async function scheduleEmbeddingSync(db: Database): Promise<void> {
   await repositoryAfterCommit(
     db,
     async () => {
@@ -46,10 +43,7 @@ export async function scheduleEmbeddingSync(
 }
 
 /** Schedule the direct `photo_embedding_sync` job to drain pending photo vectors and tombstones. */
-export async function schedulePhotoEmbeddingSync(
-  db: Database,
-  _options?: { memberRequested?: boolean },
-): Promise<void> {
+export async function schedulePhotoEmbeddingSync(db: Database): Promise<void> {
   await repositoryAfterCommit(
     db,
     async () => {

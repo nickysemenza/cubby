@@ -12,7 +12,7 @@ import {
 import { withErrorReporting } from "~/server/errors/report-error";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
-import type { AppSpan } from "~/server/observability/tracing";
+import { NOOP_TRACE_SPAN } from "~/server/observability/span";
 import * as operationRuntime from "~/server/operation-runtime/operation.server";
 import type {
   AuthenticatedOperationContext,
@@ -49,16 +49,9 @@ type StreamRun = (
   signal: AbortSignal,
 ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
 
-const span: AppSpan = {
-  isRecording: false,
-  setAttribute: () => undefined,
-  setAttributes: () => undefined,
-  setError: () => undefined,
-  recordException: () => undefined,
-};
 const recordDatabaseWrite = vi.fn(async () => undefined);
 const runtime: WorkflowStreamRuntime = {
-  observe: async (_definition, _observation, run) => await run(span),
+  observe: async (_definition, _observation, run) => await run(NOOP_TRACE_SPAN),
   recordDatabaseWrite,
 };
 
@@ -178,13 +171,19 @@ describe("workflow stream freshness notifications", () => {
   });
 
   it("notifies when cancellation follows committed progress", async () => {
+    const finished = vi.fn();
     const response = responseFor(
       "ai.backfillLocationDescriptions",
       async function* (_context, _input, signal) {
-        yield { n: 1 };
-        await new Promise<void>((resolve) =>
-          signal.addEventListener("abort", () => resolve(), { once: true }),
-        );
+        try {
+          yield { n: 1 };
+          if (!signal.aborted)
+            await new Promise<void>((resolve) =>
+              signal.addEventListener("abort", () => resolve(), { once: true }),
+            );
+        } finally {
+          finished();
+        }
       },
     );
     const reader = response.getReader();
@@ -193,6 +192,7 @@ describe("workflow stream freshness notifications", () => {
     await reader.cancel("consumer cancelled");
 
     await vi.waitFor(() => {
+      expect(finished).toHaveBeenCalledOnce();
       expect(recordDatabaseWrite.mock.calls.length).toBeGreaterThanOrEqual(2);
     });
   });

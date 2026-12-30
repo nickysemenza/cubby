@@ -185,10 +185,6 @@ package nonisolated enum EntityFieldValue {
         (field.controlOptions ?? field.valueOptions)?.first { $0.value == raw }?.label ?? raw
     }
 
-    package static func optionColor(in raw: JSONValue, field: FieldDescriptor, surface: String) -> String? {
-        option(in: raw, field: field, surface: surface)?.color
-    }
-
     /// The declared option the row's value names, with its color, role and glyph.
     package static func option(in raw: JSONValue, field: FieldDescriptor, surface: String) -> LabeledOption? {
         let value = field.surfaceValue(in: raw, surface: surface)

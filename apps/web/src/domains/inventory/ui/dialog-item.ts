@@ -6,7 +6,7 @@ import {
 import { z } from "zod";
 
 /**
- * The shape `MoveInventoryDialog` and `DeleteInventoryDialog` actually read.
+ * The structural inventory projection read by move and discard dialogs.
  *
  * Structural on purpose, the same way `ProductDiscardDialog` is: the dialogs
  * are the shared removal/relocation UI for every surface that lists inventory,

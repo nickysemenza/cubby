@@ -122,7 +122,7 @@ private struct DiaryWeekDayCell: View {
     }
 
     /// Calories certainly eaten. The ring never fills for an amount that is only possible.
-    private var eatenFraction: Double { fraction(summary?.eatenCalories.bounds?.lower) }
+    private var eatenFraction: Double { fraction(summary?.eatenCalories.factualTotal?.lower) }
 
     /// The most the day could reach: the upper end eaten, or with planned meals included.
     private var possibleFraction: Double {
@@ -245,7 +245,8 @@ private struct DiaryWeekDayCell: View {
         if isToday { parts.append("today") }
         if let summary, summary.eaten > 0 {
             let eaten = MeasuredText.spoken(
-                summary.eatenCalories, style: .calories, target: target, estimated: summary.hasEstimates)
+                summary.eatenCalories, style: .calories, target: target,
+                estimated: summary.actual.hasEstimates)
             if summary.eatenCalories.bounds == nil {
                 parts.append("calories eaten \(eaten)")
             } else if let target, let eatenStatus {
@@ -255,7 +256,9 @@ private struct DiaryWeekDayCell: View {
             } else {
                 parts.append("\(eaten) eaten")
             }
-        } else if (summary?.entries ?? 0) == 0 {
+        } else if summary == nil {
+            parts.append("not loaded")
+        } else if summary?.entries == 0 {
             parts.append("nothing logged")
         }
         if let planned = summary?.planned, planned > 0 {

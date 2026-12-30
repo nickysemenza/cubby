@@ -201,8 +201,6 @@ export const GTIN_SOURCE = "gtin";
 
 export const GTIN_KIND = "gtin_14" satisfies ExternalIdKind;
 
-export const isGtinKind = (kind: ExternalIdKind): boolean => kind === GTIN_KIND;
-
 /**
  * The canonical GTIN-14 form — the identity every encoding of one barcode
  * shares.
@@ -322,13 +320,17 @@ type ExternalIdSlot = {
   isPrimary?: boolean;
 };
 
+const externalIdSlotKey = ({
+  source,
+  kind,
+}: Pick<ExternalIdSlot, "source" | "kind">) => `${source}\u0000${kind}`;
+
 const uniqueExternalIdSlots = <T extends z.ZodType<ExternalIdSlot>>(item: T) =>
   z.array(item).superRefine((values, ctx) => {
     const primaries = new Set<string>();
     const seen = new Set<string>();
-    for (const [index, value] of values.entries()) {
-      const entry = value;
-      const slot = `${entry.source}\u0000${entry.kind}`;
+    for (const [index, entry] of values.entries()) {
+      const slot = externalIdSlotKey(entry);
       const value_ = `${slot}\u0000${entry.externalId}`;
       if (seen.has(value_)) {
         ctx.addIssue({
@@ -353,9 +355,8 @@ const uniqueExternalIdSlots = <T extends z.ZodType<ExternalIdSlot>>(item: T) =>
     // a secondary leaves it with no primary. The partial unique only forbids
     // two, so nothing downstream would reject it — the slot would just stop
     // answering, since the next primary upsert's arbiter matches no row.
-    for (const [index, value] of values.entries()) {
-      const entry = value;
-      const slot = `${entry.source}\u0000${entry.kind}`;
+    for (const [index, entry] of values.entries()) {
+      const slot = externalIdSlotKey(entry);
       if (primaries.has(slot)) continue;
       ctx.addIssue({
         code: "custom",
@@ -402,7 +403,7 @@ const externalIdPatch = keyedCollectionPatch(
   const addressed = new Set<string>();
   const primaries = new Set<string>();
   for (const [index, item] of items.entries()) {
-    const slot = `${item.key.source.trim().toLowerCase()}\u0000${item.key.kind}`;
+    const slot = externalIdSlotKey(item.key);
     const identity = `${slot}\u0000${item.key.externalId}`;
     if (addressed.has(identity))
       ctx.addIssue({
@@ -443,19 +444,7 @@ export const externalIdUpdate = z.union([
 
 export const externalIdOut = z.object({
   id: z.uuid(),
-  source: externalIdSource.describe(
-    "Canonical provider slug (e.g. 'amazon', 'home-depot', 'mcmaster')",
-  ),
-  kind: externalIdKind,
-  externalId: z
-    .string()
-    .min(1)
-    .describe("The actual identifier (ASIN, part number, etc.)"),
-  url: z
-    .string()
-    .url()
-    .nullish()
-    .describe("Optional direct link to the product page"),
+  ...externalIdValueFields,
   isPrimary: z.boolean(),
   createdAt: dateTime,
   updatedAt: dateTime,

@@ -126,7 +126,6 @@ interface PlannedPivotEntry {
   };
   otherId?: string;
   /** True when this Other node folds >= 2 groups and needs exact SQL count lookup. */
-  needsOtherCountLookup?: boolean;
 }
 
 export interface PlannedExpensePivot {
@@ -224,7 +223,7 @@ function formatExpenseDimensionLabel(
   return rawLabel ?? key;
 }
 
-export function encodeInternalPathKey(
+function encodeInternalPathKey(
   path: readonly Pick<ExpensePivotPathSegment, "dimension" | "key">[],
 ): string {
   return path.map((segment) => `${segment.dimension}=${segment.key}`).join("|");
@@ -435,17 +434,6 @@ function subtractSparseBuckets(
     }
   }
   return diff;
-}
-
-function sparseMapHasNonZero(
-  values: ReadonlyMap<number, number>,
-  total: number,
-): boolean {
-  if (total !== 0) return true;
-  for (const v of values.values()) {
-    if (v !== 0) return true;
-  }
-  return false;
 }
 
 function denseFromSparseMap(
@@ -722,6 +710,138 @@ export function planExpensePivotTree(input: {
   let committedOtherLookups = 0;
   assertSeriesBudget(committedSeries);
 
+  const emitOtherEntry = (opts: {
+    parentPath: ExpensePivotPathSegment[];
+    dim: ExpensePlotDimension;
+    foldedNamed: readonly PivotNodeFacts[];
+    keptKeySet: ReadonlySet<string>;
+    priorNonKeptChildren: readonly PivotNodeFacts[];
+    currentOtherSparseValues: ReadonlyMap<number, number>;
+    currentOtherTotal: number;
+    previousOtherSparseValues: ReadonlyMap<number, number> | null;
+    previousOtherTotal: number | null;
+    hasCurrentOther: boolean;
+    needsLookup: boolean;
+    needsCompareLookup: boolean;
+  }): void => {
+    const {
+      parentPath,
+      dim,
+      foldedNamed,
+      keptKeySet,
+      priorNonKeptChildren,
+      currentOtherSparseValues,
+      currentOtherTotal,
+      previousOtherSparseValues,
+      previousOtherTotal,
+      hasCurrentOther,
+      needsLookup,
+      needsCompareLookup,
+    } = opts;
+    const foldedCount = foldedNamed.length;
+    const otherLabel =
+      foldedCount > 0
+        ? `Other (${foldedCount})`
+        : hasCurrentOther
+          ? "Other"
+          : "Other (prior only)";
+    const otherPath: ExpensePivotPathSegment[] = [
+      ...parentPath,
+      { dimension: dim, key: OTHER_BUCKET, label: otherLabel },
+    ];
+    const otherId = encodeInternalPathKey(otherPath);
+    if (needsLookup) {
+      otherCountSpecs.push({
+        otherId,
+        prefix: parentPath,
+        dimension: dim,
+        excludedKeys: [...keptKeySet],
+      });
+    }
+    if (needsCompareLookup) {
+      compareOtherCountSpecs.push({
+        otherId,
+        prefix: parentPath,
+        dimension: dim,
+        excludedKeys: [...keptKeySet],
+      });
+    }
+
+    const singleFolded = foldedCount === 1 ? foldedNamed[0]! : null;
+    const combinedGross = foldedNamed.reduce((sum, n) => sum + n.grossCents, 0);
+    const combinedCredits = foldedNamed.reduce(
+      (sum, n) => sum + n.creditsCents,
+      0,
+    );
+    const combinedUnpriced = singleFolded ? singleFolded.unpricedCount : 0;
+    const combinedBucketUnpriced = sumSparseBucketField(
+      foldedNamed,
+      current.bucketCount,
+      "unpricedCount",
+    );
+    const combinedBucketFuture = sumSparseBucketField(
+      foldedNamed,
+      current.bucketCount,
+      "futureCount",
+    );
+    const rawOtherValues = denseFromSparseMap(
+      currentOtherSparseValues,
+      current.bucketCount,
+    );
+    const currentOtherValues =
+      metric === "expense.spending_cumulative"
+        ? cumulativeValues(rawOtherValues)
+        : rawOtherValues;
+    const rawPreviousOtherValues =
+      previousOtherSparseValues && previous
+        ? denseFromSparseMap(previousOtherSparseValues, previous.bucketCount)
+        : null;
+    const previousOtherValues =
+      rawPreviousOtherValues && metric === "expense.spending_cumulative"
+        ? cumulativeValues(rawPreviousOtherValues)
+        : rawPreviousOtherValues;
+
+    entries.push({
+      kind: "leaf",
+      role: "other",
+      path: otherPath,
+      values: currentOtherValues,
+      total: currentOtherTotal,
+      count: foldedCount === 0 ? 0 : singleFolded ? singleFolded.count : null,
+      sampleCounts:
+        foldedCount === 0
+          ? zeroArray(current.bucketCount)
+          : singleFolded
+            ? denseSampleCounts(singleFolded, current.bucketCount)
+            : null,
+      bucketUnpricedCounts: combinedBucketUnpriced,
+      bucketFutureCounts: combinedBucketFuture,
+      compareValues: previousOtherValues
+        ? pairCompareValues(previousOtherValues, current.bucketCount)
+        : null,
+      compareTotal: previousOtherTotal,
+      meta: {
+        grossCents: combinedGross,
+        creditsCents: combinedCredits,
+        unpricedCount: combinedUnpriced,
+        ...suggestedMeta(
+          {
+            path: otherPath,
+            suggestedCents: foldedNamed.reduce<number | undefined>(
+              (sum, { suggestedCents }) =>
+                suggestedCents === undefined
+                  ? sum
+                  : (sum ?? 0) + suggestedCents,
+              undefined,
+            ),
+          },
+          priorNonKeptChildren,
+        ),
+      },
+      otherId,
+    });
+  };
+
   const planLevel = (
     parentPath: ExpensePivotPathSegment[],
     depth: number,
@@ -828,15 +948,14 @@ export function planExpensePivotTree(input: {
 
     const foldedCount = foldedNamed.length;
     const hasCurrentOther =
-      sparseMapHasNonZero(currentOtherSparseValues, currentOtherTotal) ||
+      currentOtherTotal !== 0 ||
+      currentOtherSparseValues.size > 0 ||
       foldedCount > 0;
     const hasPreviousOther =
       priorNonKeptChildren.length > 0 ||
       (previousOtherSparseValues !== null &&
-        sparseMapHasNonZero(
-          previousOtherSparseValues,
-          previousOtherTotal ?? 0,
-        ));
+        ((previousOtherTotal ?? 0) !== 0 ||
+          previousOtherSparseValues.size > 0));
     const hasOther = hasCurrentOther || hasPreviousOther;
 
     const needsLookup = hasOther && foldedCount >= 2;
@@ -939,110 +1058,19 @@ export function planExpensePivotTree(input: {
     }
 
     if (hasOther) {
-      const otherLabel =
-        foldedCount > 0
-          ? `Other (${foldedCount})`
-          : hasCurrentOther
-            ? "Other"
-            : "Other (prior only)";
-      const otherPath: ExpensePivotPathSegment[] = [
-        ...parentPath,
-        { dimension: dim, key: OTHER_BUCKET, label: otherLabel },
-      ];
-      const otherId = encodeInternalPathKey(otherPath);
-      if (needsLookup) {
-        otherCountSpecs.push({
-          otherId,
-          prefix: parentPath,
-          dimension: dim,
-          excludedKeys: [...keptKeySet],
-        });
-      }
-      if (needsCompareLookup) {
-        compareOtherCountSpecs.push({
-          otherId,
-          prefix: parentPath,
-          dimension: dim,
-          excludedKeys: [...keptKeySet],
-        });
-      }
-
-      const singleFolded = foldedCount === 1 ? foldedNamed[0]! : null;
-      const combinedGross = foldedNamed.reduce(
-        (sum, n) => sum + n.grossCents,
-        0,
-      );
-      const combinedCredits = foldedNamed.reduce(
-        (sum, n) => sum + n.creditsCents,
-        0,
-      );
-      const combinedUnpriced = singleFolded ? singleFolded.unpricedCount : 0;
-      const combinedBucketUnpriced = sumSparseBucketField(
+      emitOtherEntry({
+        parentPath,
+        dim,
         foldedNamed,
-        current.bucketCount,
-        "unpricedCount",
-      );
-      const combinedBucketFuture = sumSparseBucketField(
-        foldedNamed,
-        current.bucketCount,
-        "futureCount",
-      );
-      const rawOtherValues = denseFromSparseMap(
+        keptKeySet,
+        priorNonKeptChildren,
         currentOtherSparseValues,
-        current.bucketCount,
-      );
-      const currentOtherValues =
-        metric === "expense.spending_cumulative"
-          ? cumulativeValues(rawOtherValues)
-          : rawOtherValues;
-      const rawPreviousOtherValues =
-        previousOtherSparseValues && previous
-          ? denseFromSparseMap(previousOtherSparseValues, previous.bucketCount)
-          : null;
-      const previousOtherValues =
-        rawPreviousOtherValues && metric === "expense.spending_cumulative"
-          ? cumulativeValues(rawPreviousOtherValues)
-          : rawPreviousOtherValues;
-
-      entries.push({
-        kind: "leaf",
-        role: "other",
-        path: otherPath,
-        values: currentOtherValues,
-        total: currentOtherTotal,
-        count: foldedCount === 0 ? 0 : singleFolded ? singleFolded.count : null,
-        sampleCounts:
-          foldedCount === 0
-            ? zeroArray(current.bucketCount)
-            : singleFolded
-              ? denseSampleCounts(singleFolded, current.bucketCount)
-              : null,
-        bucketUnpricedCounts: combinedBucketUnpriced,
-        bucketFutureCounts: combinedBucketFuture,
-        compareValues: previousOtherValues
-          ? pairCompareValues(previousOtherValues, current.bucketCount)
-          : null,
-        compareTotal: previousOtherTotal,
-        meta: {
-          grossCents: combinedGross,
-          creditsCents: combinedCredits,
-          unpricedCount: combinedUnpriced,
-          ...suggestedMeta(
-            {
-              path: otherPath,
-              suggestedCents: foldedNamed.reduce<number | undefined>(
-                (sum, { suggestedCents }) =>
-                  suggestedCents === undefined
-                    ? sum
-                    : (sum ?? 0) + suggestedCents,
-                undefined,
-              ),
-            },
-            priorNonKeptChildren,
-          ),
-        },
-        otherId,
-        needsOtherCountLookup: needsLookup,
+        currentOtherTotal,
+        previousOtherSparseValues,
+        previousOtherTotal,
+        hasCurrentOther,
+        needsLookup,
+        needsCompareLookup,
       });
     }
 
@@ -1053,7 +1081,7 @@ export function planExpensePivotTree(input: {
 
   planLevel([], 0);
 
-  // Grand total rollup at the end (matching foldSeries convention).
+  // Grand total rollup at the end.
   const rawRootValues = denseValues(rootCurrent, current.bucketCount);
   const rootValues =
     metric === "expense.spending_cumulative"

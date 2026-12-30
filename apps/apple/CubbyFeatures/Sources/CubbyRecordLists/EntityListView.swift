@@ -71,9 +71,9 @@ private struct EntityListSearchModifier: ViewModifier {
     }
 #endif
 
-/// The generic Browse list for one entity: the catalog's declared views (table, shelf, timeline),
-/// its filters as a sheet, and `+` when the generated client can create the entity. A declared
-/// slot view has no native fill, so the picker offers only the views this file renders.
+/// The generic Browse list for one entity, with filters and creation where supported.
+/// It renders declared tables, shelves, timelines, boards, and native specialist slots, with
+/// browser handoff for views supported on the web.
 package struct EntityListView: View {
     private struct PresentationChoice: Identifiable {
         let id: String
@@ -531,6 +531,11 @@ package struct EntityListView: View {
     private var supportsSelection: Bool {
         guard let model, model.view == .table, key.nativeActions.contains(.list) else { return false }
         return !ActionPlacement.selectionBar(entity: descriptor, rows: []).isEmpty
+    }
+
+    private var rowSelectAction: ((EntityRow) -> Void)? {
+        guard supportsSelection else { return nil }
+        return { beginSelection($0) }
     }
 
     private func beginSelection(_ row: EntityRow) {
@@ -1119,33 +1124,21 @@ package struct EntityListView: View {
     private func productsCatalogSwitch(_ model: GenericEntityListModel) -> some View {
         #if os(iOS)
             if !offersNativeTable, !selection.isSelecting, let catalogView = catalogSlotView {
-                let isCatalog: Bool = {
-                    if case .slot(let id, _, _) = model.view { return id == "product.catalog" }
-                    return false
-                }()
-                let switchSelection = Binding<String>(
-                    get: { isCatalog ? "catalog" : "list" },
-                    set: { choice in
-                        if choice == "catalog" {
-                            Task { await model.select(view: catalogView) }
-                        } else {
-                            browsePresentation = .list
-                            Task { await model.select(view: .table) }
-                        }
-                    }
-                )
+                let isCatalog =
+                    if case .slot(let id, _, _) = model.view { id == catalogView.id } else { false }
                 HStack(spacing: CubbyTokens.Space.xs) {
                     productsSwitchSegment(
-                        title: "List", icon: .list, selected: switchSelection.wrappedValue == "list"
+                        title: "List", icon: .list, selected: !isCatalog
                     ) {
-                        switchSelection.wrappedValue = "list"
+                        browsePresentation = .list
+                        Task { await model.select(view: .table) }
                     }
                     .accessibilityIdentifier("browse.product.switch.list")
 
                     productsSwitchSegment(
-                        title: "Catalog", icon: .grid, selected: switchSelection.wrappedValue == "catalog"
+                        title: "Catalog", icon: .grid, selected: isCatalog
                     ) {
-                        switchSelection.wrappedValue = "catalog"
+                        Task { await model.select(view: catalogView) }
                     }
                     .accessibilityIdentifier("browse.product.switch.catalog")
                 }
@@ -1519,10 +1512,10 @@ package struct EntityListView: View {
             }
         }
 
-        /// Edit › Copy (⌘C) on the selected row puts its `RecordCopyText` on the pasteboard.
-        private func copyItems(_ id: String?, in rows: [EntityRow]) -> [String] {
-            guard let id, let row = rows.first(where: { $0.id == id }) else { return [] }
-            return [RecordCopyText.text(key: key, id: id, title: row.title)]
+        /// Edit › Copy (⌘C) puts the visible selected records on the pasteboard in display order.
+        private func copyItems(_ ids: Set<String>, in rows: [EntityRow]) -> [String] {
+            rows.filter { ids.contains($0.id) }
+                .map { RecordCopyText.text(key: key, id: $0.id, title: $0.title) }
         }
 
         private var singleTableSelection: String? {
@@ -1590,7 +1583,9 @@ package struct EntityListView: View {
                 .recordListStyle()
                 .copyable(
                     copyItems(
-                        browseSelection?.wrappedValue.flatMap { $0.key == key ? $0.id : nil },
+                        Set(
+                            [browseSelection?.wrappedValue.flatMap { $0.key == key ? $0.id : nil }].compactMap
+                            { $0 }),
                         in: visibleListRows)
                 )
                 .navigationDestination(item: $openedRecord) { record in
@@ -1659,14 +1654,6 @@ package struct EntityListView: View {
                 ?? ""
         )
         .accessibilityIdentifier(key.map { "browse.\(self.key.rawValue).sort.\($0)" } ?? "")
-    }
-
-    private func tableControls(_ model: GenericEntityListModel) -> some View {
-        Group {
-            if hasBanner(model) {
-                banner(model)
-            }
-        }
     }
 
     private var tableTitleLabel: String {
@@ -1892,7 +1879,7 @@ package struct EntityListView: View {
             let fields = tableFields
         #endif
         VStack(spacing: 0) {
-            tableControls(model)
+            if hasBanner(model) { banner(model) }
             #if !os(macOS)
                 if let visibleMeta {
                     listSummary(
@@ -2024,7 +2011,7 @@ package struct EntityListView: View {
                 }
                 .tableStyle(.inset(alternatesRowBackgrounds: true))
                 .environment(\.defaultMinListRowHeight, EntityTableLayout.rowHeight)
-                .copyable(copyItems(tableSelection.wrappedValue.first, in: selectableTableRows))
+                .copyable(copyItems(tableSelection.wrappedValue, in: selectableTableRows))
                 .contextMenu(forSelectionType: String.self) { records in
                     let rows = selectableTableRows.filter { records.contains($0.id) }
                     if rows.count == 1, let row = rows.first {
@@ -2233,45 +2220,53 @@ package struct EntityListView: View {
                 .first(where: EntityRowPresentation.isVisibleListFactValue)
             return VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    if let node {
-                        TreeDisclosure(
-                            depth: node.depth, expandable: node.expandable, expanded: node.expanded,
-                            title: row.title, toggle: toggle)
-                    }
-                    NavigationLink(value: Route.entityDetail(key, id: row.id)) {
-                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                            Text(titleParts.title)
-                                .font(.body.weight(.medium))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            if let diff = foldedMemberDiff?.trimmingCharacters(in: .whitespacesAndNewlines),
-                                !diff.isEmpty
-                            {
-                                Text(diff)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(CubbyTokens.foregroundSecondary)
-                                    .lineLimit(1)
-                            } else if let subtitle = titleSubtitle {
-                                Text(subtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                    HStack(spacing: 0) {
+                        if isFoldedMember {
+                            Color.clear.frame(width: CubbyTokens.Space.lg - CubbyTokens.Space.md)
+                        }
+                        if let node {
+                            TreeDisclosure(
+                                depth: node.depth, expandable: node.expandable, expanded: node.expanded,
+                                title: row.title, toggle: toggle)
+                        }
+                        NavigationLink(value: Route.entityDetail(key, id: row.id)) {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                                Text(titleParts.title)
+                                    .font(.body.weight(.medium))
                                     .lineLimit(1)
                                     .truncationMode(.tail)
+                                if let diff = foldedMemberDiff?.trimmingCharacters(
+                                    in: .whitespacesAndNewlines),
+                                    !diff.isEmpty
+                                {
+                                    Text(diff)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                                        .lineLimit(1)
+                                } else if let subtitle = titleSubtitle {
+                                    Text(subtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(minHeight: CubbyTokens.touchTarget)
+                            .contentShape(Rectangle())
+                            .accessibilityIdentifier(
+                                "browse.\(key.rawValue).table.row.\(row.id)")
                         }
-                        .frame(width: regularColumnWidth(nil), alignment: .leading)
-                        .frame(minHeight: CubbyTokens.touchTarget)
-                        .contentShape(Rectangle())
-                        .accessibilityIdentifier(
-                            "browse.\(key.rawValue).table.row.\(row.id)")
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                    .frame(width: regularColumnWidth(nil), alignment: .leading)
+                    .clipped()
                     ForEach(fields, id: \.key) { field in
                         tableCell(field, row: row, fact: facts.first { $0.id == field.key })
                             .frame(width: regularColumnWidth(field), alignment: .leading)
                     }
                 }
-                .padding(.leading, isFoldedMember ? CubbyTokens.Space.lg : CubbyTokens.Space.md)
+                .padding(.leading, CubbyTokens.Space.md)
                 .padding(.trailing, CubbyTokens.Space.md)
                 .frame(minHeight: CubbyTokens.touchTarget)
                 .background(isFoldedMember ? CubbyTokens.well.opacity(0.45) : Color.clear)
@@ -2325,10 +2320,6 @@ package struct EntityListView: View {
     }
 
     #if os(macOS)
-        private func tableFact(_ field: FieldDescriptor, row: EntityRow) -> EntityRowPresentation.Fact? {
-            EntityRowPresentation.fact(field.key, descriptor: descriptor, row: row)
-        }
-
         /// A nested table's cell: a record's own, a batch's rollup under the state and progress
         /// columns, nothing for a branch status line.
         @ViewBuilder
@@ -2348,7 +2339,9 @@ package struct EntityListView: View {
             case .more?, .loading?, .failed?:
                 EmptyView()
             default:
-                tableCell(field, row: row, fact: tableFact(field, row: row))
+                tableCell(
+                    field, row: row,
+                    fact: EntityRowPresentation.fact(field.key, descriptor: descriptor, row: row))
             }
         }
     #endif
@@ -2585,14 +2578,14 @@ package struct EntityListView: View {
 
     @ViewBuilder
     private func listRow(
-        _ row: EntityRow, columns: [String], contextFields: Set<String> = [],
-        node: EntityTreeNode? = nil, model: GenericEntityListModel? = nil
+        _ row: EntityRow, columns: [String], contextFields: Set<String>,
+        node: EntityTreeNode? = nil, model: GenericEntityListModel
     ) -> some View {
         let placement = ActionPlacement(entity: descriptor, row: row)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             rowContent(row, columns: columns, contextFields: contextFields, placement: placement, node: node)
             {
-                if let model, let node { Task { await model.toggle(node: node.id) } }
+                if let node { Task { await model.toggle(node: node.id) } }
             }
             if key == .product { PaidPriceCell(id: row.id, prices: prices, compact: true) }
         }
@@ -2615,7 +2608,7 @@ package struct EntityListView: View {
         .contextMenu {
             EntityRowContextMenu(
                 placement: placement, key: key, row: row, runner: rowActions,
-                onSelect: supportsSelection ? beginSelection : { _ in })
+                onSelect: rowSelectAction)
         }
         .accessibilityIdentifier("browse.\(key.rawValue).row.\(row.id)")
     }

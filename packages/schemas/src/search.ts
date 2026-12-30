@@ -155,11 +155,11 @@ export const searchMatchFieldSchema = z.enum([
 export type SearchMatchField = z.infer<typeof searchMatchFieldSchema>;
 
 const searchHitScoresSchema = z.object({
-  tier: z.number().finite().optional(),
-  textRank: z.number().finite().optional(),
-  trigramSimilarity: z.number().finite().optional(),
-  vectorSimilarity: z.number().finite().optional(),
-  rerankScore: z.number().finite().optional(),
+  tier: z.number().optional(),
+  textRank: z.number().optional(),
+  trigramSimilarity: z.number().optional(),
+  vectorSimilarity: z.number().optional(),
+  rerankScore: z.number().optional(),
 });
 
 const searchStageTimingSchema = z.object({
@@ -400,11 +400,11 @@ const documentSearchOwnerSchema = z.object({
 export type DocumentSearchOwner = z.infer<typeof documentSearchOwnerSchema>;
 
 const documentSearchScoringDetailsSchema = z.object({
-  vectorScore: z.number().finite().optional(),
-  keywordScore: z.number().finite().optional(),
+  vectorScore: z.number().optional(),
+  keywordScore: z.number().optional(),
   vectorRank: z.number().int().nonnegative().optional(),
   keywordRank: z.number().int().nonnegative().optional(),
-  rerankingScore: z.number().finite().optional(),
+  rerankingScore: z.number().optional(),
   fusionMethod: z.enum(["rrf", "max"]).optional(),
 });
 export type DocumentSearchScoringDetails = z.infer<

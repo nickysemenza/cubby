@@ -1,5 +1,4 @@
 import {
-  PLOT_PRESETS,
   PLOT_FORMULA_STARTER_BY_ID,
   plotSeriesRequestSchema,
   plotQueryInputSchema,
@@ -26,6 +25,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -112,7 +112,11 @@ import {
 import { PLOT_DOMAIN_ICONS, PLOT_METRIC_ICONS } from "./plot-icons";
 import { shareLayoutUnavailableReason } from "./plot-layout";
 import { evaluateReportFilters } from "./plot-report-linking";
-import { reportIdSchema, reportTitles } from "./plot-report-state";
+import {
+  isHealthPlotReport,
+  reportIdSchema,
+  reportTitles,
+} from "./plot-report-state";
 import { useAnalyticsWindow } from "./use-analytics-window";
 const ShipmentExploreEvidence = lazy(async () => ({
   default: (await import("~/domains/shipment/ui/shipment-explore-evidence"))
@@ -191,6 +195,22 @@ function panelIsUnbounded(
   return all && !resolution.appliedFilters.some((filter) => filter.dateSpan);
 }
 
+function resolveDonutUnavailableReason(
+  activePanelData: PlotQueryOutput | undefined,
+  activePanel: ExplorePanelState,
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
+): string | null {
+  if (activePanelData) {
+    return shareLayoutUnavailableReason(activePanelData.series);
+  }
+  if (activePanel.series.length !== 1) {
+    return "Shares need a single measure split into parts";
+  }
+  return metricById.get(activePanel.series[0]!.metric)?.additive === false
+    ? "These values do not add up to a whole (averages or percentiles)"
+    : null;
+}
+
 function ResolvedWorkbench({
   search,
   onSearchChange,
@@ -211,7 +231,7 @@ function ResolvedWorkbench({
   }, [search]);
 
   const metrics = catalog.metrics;
-  const presets: readonly PlotPreset[] = catalog.presets ?? PLOT_PRESETS;
+  const presets: readonly PlotPreset[] = catalog.presets;
   const metricById = useMemo(
     () =>
       new Map<PlotMetricId, PlotMetricDescriptor>(
@@ -392,13 +412,9 @@ function ResolvedWorkbench({
       },
   );
 
-  const dataByPanelId = useMemo(() => {
-    const map = new Map<string, PlotQueryOutput | undefined>();
-    deskState.panels.forEach((panel, idx) => {
-      map.set(panel.id, panelQueries[idx]?.data);
-    });
-    return map;
-  }, [deskState.panels, panelQueries]);
+  const dataByPanelId = new Map(
+    deskState.panels.map((panel, idx) => [panel.id, panelQueries[idx]?.data]),
+  );
 
   const unaffectedByPanelId = useMemo(() => {
     const map = new Map<string, number>();
@@ -419,6 +435,7 @@ function ResolvedWorkbench({
     [deskState.panels, panelResolutions],
   );
 
+  const activePanelInput = panelInputs[activePanelIndex];
   const activePanelQuery = panelQueries[activePanelIndex];
   const activePanelData = activePanelQuery?.data;
   const activeResolution = panelResolutions[activePanelIndex]!;
@@ -443,16 +460,11 @@ function ResolvedWorkbench({
     [activePanel.series, activeUnbounded, metricById],
   );
 
-  const donutReason = useMemo(() => {
-    if (activePanelData)
-      return shareLayoutUnavailableReason(activePanelData.series);
-    if (activePanel.series.length !== 1)
-      return "Shares need a single measure split into parts";
-    const desc = metricById.get(activePanel.series[0]!.metric);
-    return desc && !desc.additive
-      ? "These values do not add up to a whole (averages or percentiles)"
-      : null;
-  }, [activePanel.series, activePanelData, metricById]);
+  const donutReason = resolveDonutUnavailableReason(
+    activePanelData,
+    activePanel,
+    metricById,
+  );
 
   const scatterReason =
     activePanel.series.length < 2
@@ -583,6 +595,7 @@ function ResolvedWorkbench({
         activePanelIndex,
         (panel) => ({
           ...panel,
+          title: titleAfterEditingPanel(panel, metricById),
           presetId: undefined,
           series: assignStableSeriesKeys(nextSeries),
           seriesDisplay:
@@ -616,6 +629,7 @@ function ResolvedWorkbench({
       dateTo,
       deskState,
       evidence,
+      metricById,
       updatePanelAt,
     ],
   );
@@ -642,7 +656,6 @@ function ResolvedWorkbench({
         i === targetIdx
           ? {
               id: p.id,
-              title: metric.label,
               series: [
                 {
                   metric: metric.id,
@@ -750,7 +763,7 @@ function ResolvedWorkbench({
     commitState({ ...deskState, filters: [] });
   }, [commitState, deskState]);
 
-  const inspectHighlight = useCallback(() => {
+  const inspectHighlight = () => {
     if (!highlight || !canInspectPlotSeries(highlight.series)) return;
     const panelData = dataByPanelId.get(highlight.sourcePanelId);
     if (!panelData) return;
@@ -764,56 +777,54 @@ function ResolvedWorkbench({
       },
       panelData,
       {
-        requests:
-          panelResolutions[
-            deskState.panels.findIndex((p) => p.id === highlight.sourcePanelId)
-          ]?.effectiveSeries,
+        requests: effectiveSeriesByPanelId.get(highlight.sourcePanelId),
       },
     );
-  }, [dataByPanelId, evidence, highlight, deskState.panels, panelResolutions]);
+  };
 
   // Keyboard shortcuts: Escape clears highlight (not filters), Enter inspects, Cmd/Ctrl+Z undoes.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const inEditable =
-        target &&
-        ((target.tagName === "INPUT" &&
-          target.getAttribute("type") !== "range") ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable);
-      if (inEditable) return;
+  const handleDeskKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    const target = event.target as HTMLElement | null;
+    const inEditable =
+      target &&
+      ((target.tagName === "INPUT" &&
+        target.getAttribute("type") !== "range") ||
+        target.tagName === "TEXTAREA" ||
+        target.isContentEditable);
+    if (inEditable) return;
 
-      if (event.key === "Escape" && highlight) {
+    if (event.key === "Escape" && highlight) {
+      event.preventDefault();
+      setSelection(null);
+      return;
+    }
+    if (
+      event.key === "Enter" &&
+      highlight &&
+      canInspectPlotSeries(highlight.series) &&
+      target?.tagName !== "BUTTON" &&
+      target?.tagName !== "A"
+    ) {
+      event.preventDefault();
+      inspectHighlight();
+      return;
+    }
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      event.key.toLowerCase() === "z" &&
+      !event.shiftKey
+    ) {
+      if (undoStack.length > 0) {
         event.preventDefault();
-        setSelection(null);
-        return;
+        handleUndo();
       }
-      if (
-        event.key === "Enter" &&
-        highlight &&
-        canInspectPlotSeries(highlight.series) &&
-        target?.tagName !== "BUTTON" &&
-        target?.tagName !== "A"
-      ) {
-        event.preventDefault();
-        inspectHighlight();
-        return;
-      }
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        event.key.toLowerCase() === "z" &&
-        !event.shiftKey
-      ) {
-        if (undoStack.length > 0) {
-          event.preventDefault();
-          handleUndo();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleUndo, highlight, inspectHighlight, undoStack.length]);
+    }
+  });
+
+  useEffect(() => {
+    window.addEventListener("keydown", handleDeskKeyDown);
+    return () => window.removeEventListener("keydown", handleDeskKeyDown);
+  }, []);
 
   const copyShareLink = useCallback(() => {
     if (typeof window === "undefined") return;
@@ -1123,9 +1134,7 @@ function ResolvedWorkbench({
             { value: "none", label: "Add report" },
             ...reportIdSchema.options
               .filter(
-                (id) =>
-                  catalog.healthAuthorized ||
-                  !["sleep-after-concerts", "festival-activity"].includes(id),
+                (id) => catalog.healthAuthorized || !isHealthPlotReport(id),
               )
               .map((id) => ({ value: id, label: reportTitles[id] })),
           ]}
@@ -1167,6 +1176,21 @@ function ResolvedWorkbench({
       </Suspense>
     </>
   );
+  const addMetricToActivePanel = (
+    metric: PlotMetricDescriptor,
+    nextGranularity?: PlotGranularity,
+  ) =>
+    updateActiveSeries(
+      [
+        ...activePanel.series,
+        {
+          metric: metric.id,
+          groupBy: defaultGroupByForMetric(metric),
+        },
+      ],
+      nextGranularity,
+    );
+
   return (
     <PlotEvidenceInspector
       requests={panelResolutions[activePanelIndex]?.effectiveSeries}
@@ -1182,7 +1206,6 @@ function ResolvedWorkbench({
           filters: deskState.filters,
         })}
 
-        {/* Market desk top rail: period, starter, add measure, break down, layout & actions */}
         <div className="flex flex-col gap-2 border-b border-border pb-3">
           <Row justify="between" align="center" className="flex-wrap gap-2">
             <Row gap="xs" align="center" className="flex-wrap">
@@ -1228,26 +1251,9 @@ function ResolvedWorkbench({
                     );
                     return;
                   }
-                  updateActiveSeries([
-                    ...activePanel.series,
-                    {
-                      metric: metric.id,
-                      groupBy: defaultGroupByForMetric(metric),
-                    },
-                  ]);
+                  addMetricToActivePanel(metric);
                 }}
-                onSwitchGranularityAndAdd={(metric, nextGranularity) => {
-                  updateActiveSeries(
-                    [
-                      ...activePanel.series,
-                      {
-                        metric: metric.id,
-                        groupBy: defaultGroupByForMetric(metric),
-                      },
-                    ],
-                    nextGranularity,
-                  );
-                }}
+                onSwitchGranularityAndAdd={addMetricToActivePanel}
                 onOpenSeparatePanel={
                   deskState.panels.length < 3
                     ? addMeasureInSeparatePanel
@@ -1429,7 +1435,6 @@ function ResolvedWorkbench({
         </div>
 
         <output className="text-sm text-warning-ink">{editNotice}</output>
-        {/* Actionable URL repair notice */}
         {deskState.repairs.length > 0 && !repairsDismissed ? (
           <output className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-warning/40 bg-warning-surface px-3 py-2 text-xs text-warning-ink">
             <div className="flex min-w-0 items-center gap-2">
@@ -1459,7 +1464,6 @@ function ResolvedWorkbench({
           </output>
         ) : null}
 
-        {/* Explicit applied report filters strip */}
         {deskState.filters.length > 0 ? (
           <Row
             gap="xs"
@@ -1516,7 +1520,6 @@ function ResolvedWorkbench({
                   activePanelIndex,
                   () => ({
                     id: activePanel.id,
-                    title: starter.title,
                     starterId: starter.id,
                     series: starter.series.map((s) =>
                       plotSeriesRequestSchema.parse(s),
@@ -1547,7 +1550,12 @@ function ResolvedWorkbench({
               onChange={(formulas) =>
                 updatePanelAt(
                   activePanelIndex,
-                  (p) => ({ ...p, starterId: undefined, formulas }),
+                  (p) => ({
+                    ...p,
+                    title: titleAfterEditingPanel(p, metricById),
+                    starterId: undefined,
+                    formulas,
+                  }),
                   deskState.panels.length === 1 &&
                     !deskState.from &&
                     activePanel.starterId &&
@@ -1639,7 +1647,6 @@ function ResolvedWorkbench({
           </section>
         )}
 
-        {/* Market desk main body: compact watchlist left, linked plot(s) right */}
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
           <ExploreWatchlist
             panels={deskState.panels}
@@ -1654,7 +1661,7 @@ function ResolvedWorkbench({
             onDisplayChange={(seriesDisplay) =>
               updatePanelAt(activePanelIndex, (p) => ({ ...p, seriesDisplay }))
             }
-            onSelectPanel={(id) => setActivePanelId(id)}
+            onSelectPanel={setActivePanelId}
             onSwapPanelWithMain={(panelIndex) =>
               commitState({
                 ...deskState,
@@ -1758,7 +1765,9 @@ function ResolvedWorkbench({
                       onHighlight: setHighlight,
                       onInspect: (target, data) => inspectActive(target, data),
                     }) ??
-                    (deskState.view === "pivot" && activePanelData ? (
+                    (deskState.view === "pivot" &&
+                    activePanelData &&
+                    activePanelInput?.success ? (
                       <Suspense fallback={<Skeleton className="h-32" />}>
                         <ExactLedger
                           key={activePanel.id}
@@ -1776,15 +1785,7 @@ function ResolvedWorkbench({
                               { replace: true, skipUndo: true },
                             )
                           }
-                          input={{
-                            dateFrom: activeResolution.effectiveDateFrom,
-                            dateTo: activeResolution.effectiveDateTo,
-                            granularity: activeGranularity,
-                            compare: activeCompare,
-                            series: activeResolution.effectiveSeries,
-                            formulas: activePanel.formulas,
-                            trimLeadingEmpty: activeUnbounded || undefined,
-                          }}
+                          input={activePanelInput.data}
                           data={activePanelData}
                           inspect={inspectActive}
                         />
@@ -2088,11 +2089,6 @@ function MeasurePicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
 
-  const activeMetricIds = useMemo(
-    () => new Set<PlotMetricId>(activePanel.series.map((s) => s.metric)),
-    [activePanel.series],
-  );
-
   const sections = useMemo(() => {
     const q = query.trim().toLowerCase();
     const matches = metrics.filter(
@@ -2192,13 +2188,13 @@ function MeasurePicker({
                         </div>
                         <ul className="space-y-1">
                           {list.map((m) => {
-                            const selected = activeMetricIds.has(m.id);
                             const check = checkMeasureAddition(
                               activePanel,
                               m,
                               panelGranularity,
                               metricById,
                             );
+                            const selected = check.alreadySelected === true;
                             const MetricIcon = PLOT_METRIC_ICONS[m.id];
 
                             if (!selected && !check.ok) {
@@ -2246,8 +2242,7 @@ function MeasurePicker({
                                         }
                                       </Button>
                                     ) : null}
-                                    {check.canOpenSeparatePanel &&
-                                    onOpenSeparatePanel ? (
+                                    {onOpenSeparatePanel ? (
                                       <Button
                                         type="button"
                                         size="xs"
@@ -2370,6 +2365,23 @@ function evidenceColumns({ deskLayout, view }: ExploreDeskState) {
   return deskLayout === "focus" && view !== "pivot"
     ? "@4xl:grid-cols-[minmax(0,6fr)_minmax(24rem,5fr)]"
     : undefined;
+}
+
+function titleAfterEditingPanel(
+  panel: ExplorePanelState,
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
+): string | undefined {
+  const firstMetric = panel.series[0]?.metric;
+  const starterTitle = panel.starterId
+    ? PLOT_FORMULA_STARTER_BY_ID.get(panel.starterId)?.title
+    : undefined;
+  const measureTitle = firstMetric
+    ? metricById.get(firstMetric)?.label
+    : undefined;
+  // Older links persisted generated titles alongside the original measure or starter.
+  return panel.title === (starterTitle ?? measureTitle)
+    ? undefined
+    : panel.title;
 }
 
 function initialPanelDays(

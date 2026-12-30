@@ -169,13 +169,8 @@ extension EntityDescriptor {
             id: id,
             title: title,
             subtitle: subtitle,
-            imageURL: Self.imageURL(from: object),
+            imageURL: object.displayCoverURL,
             raw: object
         )
-    }
-
-    /// Preferred representation, then `url`. See `JSONValue.displayCoverURL`.
-    private static func imageURL(from object: JSONValue) -> URL? {
-        object.displayCoverURL
     }
 }

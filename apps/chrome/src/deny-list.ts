@@ -28,9 +28,10 @@ const DENIED_HOST_SUFFIXES = [
 const DENIED_PATH =
   /\/(?:oauth2?|authorize|saml|sso|openid|signin|sign-in|login|logon|mfa|2fa|checkpoint|challenge|captcha|password|account\/security)(?:[/?#.]|$)/iu;
 
-export function hostOf(rawUrl: string): string | null {
+export function hostOf(rawUrl: string | URL): string | null {
   try {
-    return new URL(rawUrl).hostname.toLowerCase().replace(/\.$/u, "");
+    const url = typeof rawUrl === "string" ? new URL(rawUrl) : rawUrl;
+    return url.hostname.toLowerCase().replace(/\.$/u, "");
   } catch {
     return null;
   }

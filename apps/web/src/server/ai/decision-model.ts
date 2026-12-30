@@ -729,27 +729,29 @@ export function decisionModelFor(
 }
 
 function buildClairicEnumFields(
-  args: Pick<DecisionChoiceArgs, "choices" | "rules">,
+  args: Pick<DecisionChoiceArgs, "choices" | "rules" | "allowNone">,
 ) {
   return {
     selection: {
       type: "enum" as const,
       enum: [...args.choices],
       instructions: args.rules,
-      nullable: true,
+      nullable: args.allowNone ?? true,
     },
   };
+}
+
+interface PendingDecision {
+  batch: DecisionRequestBatch;
+  cache: AiResponseCacheBatch;
+  index: number;
+  usageGroup: number;
 }
 
 async function runClairicEnumDecision(
   args: DecisionChoiceArgs,
   model: SupportedExtractionModel,
-  pending?: {
-    batch: DecisionRequestBatch;
-    cache: AiResponseCacheBatch;
-    index: number;
-    usageGroup: number;
-  },
+  pending?: PendingDecision,
 ): Promise<DecisionChoiceResult> {
   // Release any wave slots immediately: Clairic uses its own extraction runner
   // and response cache rather than DecisionRequestBatch's multi-question envelope.
@@ -773,10 +775,13 @@ async function runClairicEnumDecision(
     fields: buildClairicEnumFields(args),
     images: args.images,
     usage: args.usage,
-    model,
     onTokenUsage: args.onTokenUsage,
   });
   const picked = extraction.answers.selection.value;
+  if (picked === null && args.allowNone === false)
+    throw new DecisionChoiceViolationError(
+      "Clairic abstained from an exhaustive choice.",
+    );
   const selectedIndex = picked === null ? null : args.choices.indexOf(picked);
   if (selectedIndex !== null && selectedIndex < 0) {
     throw new Error(
@@ -796,12 +801,7 @@ async function runClairicEnumDecision(
 
 async function runDecisionChoiceInternal(
   args: DecisionChoiceArgs,
-  pending?: {
-    batch: DecisionRequestBatch;
-    cache: AiResponseCacheBatch;
-    index: number;
-    usageGroup: number;
-  },
+  pending?: PendingDecision,
 ): Promise<DecisionChoiceResult> {
   if (args.choices.length > DECISION_MAX_CANDIDATES) {
     throw new Error(
@@ -835,6 +835,10 @@ async function runDecisionChoiceInternal(
         ),
       })
       .parse(value);
+    if (result.selectedIndex === null && args.allowNone === false)
+      throw new DecisionChoiceViolationError(
+        "The decision model abstained from an exhaustive choice.",
+      );
     if (
       result.selectedIndex !== null &&
       result.selectedIndex >= args.choices.length
@@ -881,11 +885,11 @@ async function runDecisionChoiceInternal(
       {
         ...kind,
         async produce() {
-          const value = await runDecisionChoiceInternal(
-            {
-              ...args,
-              usage: { ...args.usage, applicationCache: false },
-            },
+          const value = await executeDecisionChoice(
+            { ...args, usage: { ...args.usage, applicationCache: false } },
+            input,
+            model,
+            validate,
             pending,
           );
           return {
@@ -925,14 +929,19 @@ async function runDecisionChoiceInternal(
     );
     return validate(result.value);
   }
-  if (extractionModel) {
-    return runClairicEnumDecision(args, extractionModel, pending);
-  }
-  const nativeFeature: NativeDecisionFeature = {
-    ...args.feature,
-    // SAFETY: `extractionModel` already returned for `role: "extraction"` models.
-    model: model as NativeDecisionModel,
-  };
+  return executeDecisionChoice(args, input, model, validate, pending);
+}
+
+async function executeDecisionChoice(
+  args: DecisionChoiceArgs,
+  input: ReturnType<typeof buildChoiceInput>,
+  model: SupportedDecisionModel,
+  validate: (value: unknown) => DecisionChoiceResult,
+  pending?: PendingDecision,
+): Promise<DecisionChoiceResult> {
+  if (isExtractionModel(model))
+    return runClairicEnumDecision(args, model, pending);
+  const nativeFeature: NativeDecisionFeature = { ...args.feature, model };
   if (
     input.images?.length &&
     getDecisionModelConfig(nativeFeature.model).gatewayProvider === "workers-ai"
@@ -1005,6 +1014,7 @@ async function runDecisionChoiceInternal(
       questionUsage ??= response.usage;
       let read = readChoice(response, input);
       if ("violation" in read) {
+        const firstViolation = read.violation;
         // A retried answer's entry keeps the usage of both calls.
         if (questionUsage)
           recordUsage({
@@ -1027,7 +1037,7 @@ async function runDecisionChoiceInternal(
         read = readChoice(retried, input);
         if ("violation" in read)
           throw new DecisionChoiceViolationError(
-            `The decision model ${read.violation} twice. Answers: ${JSON.stringify([response.answers, retried.answers])}`,
+            `The decision model first ${firstViolation}, then ${read.violation}. Answers: ${JSON.stringify([response.answers, retried.answers])}`,
           );
       }
       if (questionUsage)

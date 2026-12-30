@@ -405,8 +405,7 @@ public final class ReportSlotModel: PolledReadOwner {
             let body = try ReportCommandForm.commandBody(
                 try JSONValue(encoding: command.body), bindings: bindings,
                 form: form, booleanInputs: presentation.booleanInputs)
-            let output = try await service.executeCommand(operation: command.operation, body: body)
-            let result = output
+            let result = try await service.executeCommand(operation: command.operation, body: body)
             if let path = presentation.navigateRunPath,
                 let runID = try JSONRead(value: result, context: command.operation).optionalString(path)
             {

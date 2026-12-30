@@ -23,8 +23,6 @@ import {
   imageDescriptionInputs,
 } from "./image-description-inputs";
 import { spendingCategoryAllocationsSchema } from "@cubby/schemas/spending-classification";
-import { financialTransactionShortcode } from "../identifier-fields";
-import { spendingCategoryShortcode } from "../identifier-fields";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { expenseFilters } from "./16-expense/filters.js";
 import { expensePresentation } from "./16-expense/presentation.js";
@@ -34,6 +32,7 @@ import {
   costTypeSchema,
   productQuantityUnitSchema,
   productQuantityUnits,
+  PRODUCT_QUANTITY_DESCRIPTION,
   signedProductQuantity,
   expenseEconomicRoleSchema,
 } from "@cubby/schemas/expense-fields";
@@ -45,10 +44,12 @@ import {
 } from "@cubby/schemas/expense-line-kind";
 import {
   expenseShortcode,
+  financialTransactionShortcode,
   outingShortcode,
   productShortcode,
   projectShortcode,
   purchaseShortcode,
+  spendingCategoryShortcode,
   vendorShortcode,
 } from "../identifier-fields.js";
 import { imageUrlSummary } from "@cubby/schemas/image-summary";
@@ -790,16 +791,12 @@ Rules:
         },
         validation: {
           read: signedProductQuantity
-            .describe(
-              'Product units covered by this expense; fractional values are allowed (half a coil thrown away is -0.5). Null means the receipt does not establish quantity. Signed: money direction wins, so a positive-cost line is an acquisition of |qty| and a negative-cost line is an exit of |qty|. On a $0 line the sign IS the fact — a positive quantity is a free acquisition (promo pack, bundled accessory), a negative quantity is a discard/write-off. Zero is legal ONLY on a negative-cost line and means money came back but no unit left — a price concession with the item kept (Amazon "Account adjustment", a partial refund for shipping damage). Prefer 0 over null there: null says the count is unknown and gets reported as data-entry debt. A positive quantity with cost null and no date records a historical acquisition whose price and date are unknown; it counts toward expected quantity but is never a price sample and never creates stock.',
-            )
+            .describe(PRODUCT_QUANTITY_DESCRIPTION)
             .nullable(),
           create: signedProductQuantity
             .nullable()
             .default(null)
-            .describe(
-              'Product units covered by this expense; fractional values are allowed (half a coil thrown away is -0.5). Null means the receipt does not establish quantity. Signed: money direction wins, so a positive-cost line is an acquisition of |qty| and a negative-cost line is an exit of |qty|. On a $0 line the sign IS the fact — a positive quantity is a free acquisition (promo pack, bundled accessory), a negative quantity is a discard/write-off. Zero is legal ONLY on a negative-cost line and means money came back but no unit left — a price concession with the item kept (Amazon "Account adjustment", a partial refund for shipping damage). Prefer 0 over null there: null says the count is unknown and gets reported as data-entry debt. A positive quantity with cost null and no date records a historical acquisition whose price and date are unknown; it counts toward expected quantity but is never a price sample and never creates stock.',
-            ),
+            .describe(PRODUCT_QUANTITY_DESCRIPTION),
           update: signedProductQuantity.nullable().optional(),
         },
       },
@@ -1165,13 +1162,12 @@ Rules:
         label: "Attributions",
         path: [{ edge: "ExpenseAttribution.expenseId", direction: "incoming" }],
       },
-      // The expense's computed allocation shares, one per project, spending
-      // category, trade and cost type it splits into.
       // The Emails associated with each line's Purchase (#2264).
       emailPurchaseLines: {
         label: "Email Purchase lines",
         repository: { email: { reference: "email" } },
       },
+      // One share per project, spending category, trade and cost type.
       allocationShares: {
         label: "Allocation shares",
         repository: {

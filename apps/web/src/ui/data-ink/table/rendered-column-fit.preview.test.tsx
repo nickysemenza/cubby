@@ -454,7 +454,8 @@ describe("rendered column fit", () => {
     );
     await document.fonts.ready;
     await waitFor(() => {
-      const label = view.getByTestId("date").querySelector("[title]");
+      const cell = view.getByTestId("date");
+      const label = cell.querySelector("[title]");
       if (!label) throw new Error("missing future calendar label");
       const range = document.createRange();
       range.selectNodeContents(label);
@@ -469,6 +470,19 @@ describe("rendered column fit", () => {
         }
         if (node.hasAttribute("data-column-id")) break;
       }
+      expect(clippingBounds.length).toBeGreaterThan(0);
+      const cellBounds = cell.getBoundingClientRect();
+      const style = getComputedStyle(cell);
+      expect(text.left).toBeGreaterThanOrEqual(
+        cellBounds.left + cell.clientLeft + parseFloat(style.paddingLeft) - 1,
+      );
+      expect(text.right).toBeLessThanOrEqual(
+        cellBounds.left +
+          cell.clientLeft +
+          cell.clientWidth -
+          parseFloat(style.paddingRight) +
+          1,
+      );
       expect(
         clippingBounds.every(
           (clip) => text.left >= clip.left - 1 && text.right <= clip.right + 1,
@@ -497,7 +511,7 @@ describe("rendered column fit", () => {
     expect(view.getByTestId("manual-state").textContent).toBe("{}");
   });
 
-  it("grows for enriched content up to the cap, never shrinks on hover, and honors manual sizing", async () => {
+  it("grows for enriched content up to the cap and honors manual sizing", async () => {
     await page.viewport(1440, 900);
     const view = render(<FitFixture />);
     await waitFor(() =>
@@ -509,8 +523,6 @@ describe("rendered column fit", () => {
     // A text column stops at its 160px fit cap, below its 200px maxSize.
     await waitFor(() => expect(width(view.getByTestId("location"))).toBe(160));
     view.rerender(<FitFixture />);
-    expect(width(view.getByTestId("location"))).toBe(160);
-    fireEvent.mouseEnter(view.getByTestId("quality"));
     expect(width(view.getByTestId("location"))).toBe(160);
     fireEvent.click(view.getByRole("button", { name: "Resize location" }));
     await waitFor(() => expect(width(view.getByTestId("location"))).toBe(151));

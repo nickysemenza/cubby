@@ -63,8 +63,11 @@ struct CalendarLayoutGoldenTests {
     private struct Range: Decodable {
         let start: String
         let end: String
-        var days: DayRange {
-            DayRange(start: CalendarDays.epochDay(start) ?? 0, end: CalendarDays.epochDay(end) ?? 0)
+        func days(for vectorName: String) throws -> DayRange {
+            let startDay = try #require(
+                CalendarDays.epochDay(start), "\(vectorName): invalid start \(start)")
+            let endDay = try #require(CalendarDays.epochDay(end), "\(vectorName): invalid end \(end)")
+            return DayRange(start: startDay, end: endDay)
         }
     }
     private struct PlaceWeeks: Decodable {
@@ -202,49 +205,51 @@ struct CalendarLayoutGoldenTests {
         }
     }
 
-    @Test func placeWeeks() {
+    @Test func placeWeeks() throws {
         #expect(!file.placeWeeks.isEmpty)
         for vector in file.placeWeeks {
-            let placement = CalendarLayout.placeWeeks(vector.range.days, weeksPerRow: vector.weeksPerRow)
+            let range = try vector.range.days(for: vector.name)
+            let placement = CalendarLayout.placeWeeks(range, weeksPerRow: vector.weeksPerRow)
             #expect(placement.cols == vector.cols, "\(vector.name)")
             #expect(placement.rows == vector.rows, "\(vector.name)")
             #expect(grid(placement) == vector.grid, "\(vector.name)")
-            #expect(placement.position.count == vector.range.days.count, "\(vector.name)")
+            #expect(placement.position.count == range.count, "\(vector.name)")
         }
     }
 
-    @Test func placeMonths() {
+    @Test func placeMonths() throws {
         #expect(!file.placeMonths.isEmpty)
         for vector in file.placeMonths {
-            let placement = CalendarLayout.placeMonths(vector.range.days)
+            let placement = CalendarLayout.placeMonths(try vector.range.days(for: vector.name))
             #expect(placement.cols == vector.cols, "\(vector.name)")
             #expect(placement.rows == vector.rows, "\(vector.name)")
             #expect(grid(placement) == vector.grid, "\(vector.name)")
         }
     }
 
-    @Test func placeContinuous() {
+    @Test func placeContinuous() throws {
         #expect(!file.placeContinuous.isEmpty)
         for vector in file.placeContinuous {
-            let placement = CalendarLayout.placeContinuous(vector.range.days, cols: vector.cols)
+            let range = try vector.range.days(for: vector.name)
+            let placement = CalendarLayout.placeContinuous(range, cols: vector.cols)
             #expect(placement.kind == .continuous, "\(vector.name)")
             #expect(placement.cols == vector.cols, "\(vector.name)")
             #expect(placement.rows == vector.rows, "\(vector.name)")
             #expect(grid(placement) == vector.grid, "\(vector.name)")
-            #expect(placement.position.count == vector.range.days.count, "\(vector.name)")
+            #expect(placement.position.count == range.count, "\(vector.name)")
         }
     }
 
     @Test func segment() throws {
         #expect(!file.segment.isEmpty)
         for vector in file.segment {
-            let range = vector.placement.range.days
+            let range = try vector.placement.range.days(for: vector.name)
             switch vector.placement.kind {
             case "weeks":
                 let weeks = try #require(vector.placement.weeksPerRow)
-                assertSegments(vector, placement: CalendarLayout.placeWeeks(range, weeksPerRow: weeks))
+                try assertSegments(vector, placement: CalendarLayout.placeWeeks(range, weeksPerRow: weeks))
             case "months":
-                assertSegments(vector, placement: CalendarLayout.placeMonths(range))
+                try assertSegments(vector, placement: CalendarLayout.placeMonths(range))
             default:
                 Issue.record("Unknown placement for \(vector.name)")
             }
@@ -255,16 +260,20 @@ struct CalendarLayoutGoldenTests {
         #expect(!file.segmentContinuous.isEmpty)
         for vector in file.segmentContinuous {
             let cols = try #require(vector.placement.cols)
-            let placement = CalendarLayout.placeContinuous(vector.placement.range.days, cols: cols)
-            assertSegments(vector, placement: placement)
+            let placement = CalendarLayout.placeContinuous(
+                try vector.placement.range.days(for: vector.name), cols: cols)
+            try assertSegments(vector, placement: placement)
         }
     }
 
-    private func assertSegments(_ vector: Segment, placement: CalendarLayout.Placement) {
-        let spans = vector.spans.map {
+    private func assertSegments(_ vector: Segment, placement: CalendarLayout.Placement) throws {
+        let spans = try vector.spans.map {
             CalendarLayout.Span(
-                id: $0.id, start: CalendarDays.epochDay($0.start) ?? 0,
-                end: CalendarDays.epochDay($0.end) ?? 0)
+                id: $0.id,
+                start: try #require(
+                    CalendarDays.epochDay($0.start), "\(vector.name): invalid span start \($0.start)"),
+                end: try #require(
+                    CalendarDays.epochDay($0.end), "\(vector.name): invalid span end \($0.end)"))
         }
         let runs = CalendarLayout.segment(spans, placement: placement).map {
             SegmentRun(

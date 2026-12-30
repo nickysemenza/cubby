@@ -127,7 +127,6 @@ interface EditableCellCommonProps<T> {
 
 type EditableTextCellProps = EditableCellCommonProps<string> & {
   config: EditableTextConfig;
-  /** Shared record state owns committed values after an awaited save. */
 };
 
 type EditableNumberCellProps = EditableCellCommonProps<number> & {
@@ -440,27 +439,16 @@ function EditableInputEditor<T>({
 }) {
   const isCurrency = config.type === "currency";
   const inputType = isCurrency ? "number" : config.type;
-  const prefix = isCurrency
-    ? "$"
-    : "prefix" in config
-      ? config.prefix
-      : undefined;
-  const step = isCurrency ? "0.01" : "step" in config ? config.step : undefined;
-  const placeholder = isCurrency
-    ? "0.00"
-    : "placeholder" in config
-      ? config.placeholder
-      : undefined;
-  const multiline =
-    !isCurrency && "multiline" in config ? config.multiline : false;
-  const rows = !isCurrency && "rows" in config ? config.rows : undefined;
+  const prefix = isCurrency ? "$" : config.prefix;
+  const step = isCurrency ? "0.01" : config.step;
+  const placeholder = isCurrency ? "0.00" : config.placeholder;
+  const multiline = config.type === "text" ? config.multiline : false;
+  const rows = config.type === "text" ? config.rows : undefined;
   const clearLabel =
     config.type === "currency" ? config.clearable?.label : undefined;
 
-  const format: (v: T) => string = String;
-
   const [inputValue, setInputValue] = useState(() =>
-    value !== null ? format(value) : "",
+    value !== null ? String(value) : "",
   );
   const { isPending, commit } = useEditorCommit<T | null>({
     onSave,
@@ -469,19 +457,15 @@ function EditableInputEditor<T>({
   });
 
   useEffect(() => {
-    if (format && value !== null) {
-      setInputValue(format(value));
-    } else {
-      setInputValue(value !== null ? String(value) : "");
-    }
-  }, [value, format]);
+    setInputValue(value !== null ? String(value) : "");
+  }, [value]);
 
   const handleSave = useCallback(async () => {
     const trimmed = inputValue.trim();
     const parsed = trimmed === "" ? null : parseValue(trimmed);
 
     await commit(parsed, {
-      unchanged: parsed === value || (parsed === null && value === null),
+      unchanged: parsed === value,
     });
   }, [inputValue, parseValue, value, commit]);
 
@@ -500,13 +484,11 @@ function EditableInputEditor<T>({
   );
 
   return (
-    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events jsx-a11y/no-static-element-interactions -- Inline table-editor controls own keyboard behavior; this wrapper only blocks the row click.
     <div
       className={cn(
         "inline-flex gap-1",
         multiline ? "items-start" : "items-center",
       )}
-      onClick={(e) => e.stopPropagation()}
       onMouseDownCapture={
         multiline
           ? (event) => {
@@ -620,8 +602,7 @@ function EditableSelectEditor({
   );
 
   return (
-    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events jsx-a11y/no-static-element-interactions -- Inline table-editor controls own keyboard behavior; this wrapper only blocks the row click.
-    <div className="flex flex-col gap-1" onClick={(e) => e.stopPropagation()}>
+    <div className="flex flex-col gap-1">
       <div className="inline-flex items-center gap-1">
         <Picker
           options={pinned}
@@ -658,7 +639,6 @@ function EditableDateEditor({
   clearable = true,
   clearLabel,
   clearDisabledReason,
-  initialText,
   onCancel,
   onCommit,
 }: {
@@ -668,7 +648,6 @@ function EditableDateEditor({
   clearable?: boolean;
   clearLabel?: string;
   clearDisabledReason?: string | undefined;
-  initialText?: string;
   onCancel: () => void;
   onCommit: (value: string | null) => void;
 }) {
@@ -684,16 +663,11 @@ function EditableDateEditor({
   );
 
   return (
-    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events jsx-a11y/no-static-element-interactions -- Inline table-editor controls own keyboard behavior; this wrapper only blocks the row click.
-    <div
-      className="inline-flex items-center gap-1"
-      onClick={(e) => e.stopPropagation()}
-    >
+    <div className="inline-flex items-center gap-1">
       <DatePickerInput
         value={value}
         onChange={(next) => void handleChange(next)}
         placeholder={placeholder}
-        initialText={initialText}
         clearable={clearable}
         required={!clearable}
         focusOnMount

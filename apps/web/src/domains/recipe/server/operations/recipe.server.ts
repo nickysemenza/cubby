@@ -7,6 +7,8 @@ import { parseShortcodeFor, type RecipeId } from "@cubby/schemas/identifiers";
 import type { recipeCostingExplainDetail } from "@cubby/schemas/mcp";
 import { EMPTY_MUTATION_SIDE_EFFECTS } from "@cubby/schemas/mutation-side-effects";
 import {
+  recipeGraphOut,
+  recipeWithSideEffectsOut,
   type recipeCookbookScopeInput,
   type recipeIdInput,
 } from "@cubby/schemas/recipe";
@@ -24,8 +26,6 @@ import { getMultiMeasureRecipeIngredients } from "~/domains/product/server/repo/
 import { harvestEquivalences } from "~/domains/product/server/repo/harvest-equivalences";
 import {
   recipeContract,
-  recipeGraphRead,
-  recipeDuplicateRead,
   recipeNutritionOut,
   recipeStreamsContract,
   recipeAvailabilityContract,
@@ -45,7 +45,16 @@ import {
   getRecipePreviousCooks,
 } from "~/domains/recipe/server/repo/queries";
 import { saveRecipeAsVariant } from "~/domains/recipe/server/repo/variant";
+import {
+  runCookbookDecision,
+  runCookbookStructuredExtraction,
+  startCookbookExtractionRun,
+} from "~/domains/recipe/server/service/cookbook-ai-transport.service";
 import { generateRecipeFlow } from "~/domains/recipe/server/service/recipe-flow/recipe-flow.service";
+import {
+  finishCookbookExtractionRunRecord,
+  reportCookbookExtractionProgressRecord,
+} from "~/domains/run/server/repo/ensure-run";
 import { scaleTotals } from "~/lib/nutrition-estimates";
 import { recipeYieldGrams } from "~/lib/preparation-yield";
 import { servingYieldWarnings } from "~/lib/serving-yield-warnings";
@@ -220,7 +229,6 @@ const compareEquivalences = (
         // SILENT: no conversion path between the two units is expected for a
         // genuinely novel equivalence; `existing` stays null and the
         // `existing == null` branch below already treats that as visible.
-        /* no path is a novel equivalence */
       }
     }
     if (existing == null) {
@@ -326,7 +334,7 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
     publicFieldEnvelopeRows({
       db: context.db,
       entity: "recipe",
-      schema: recipeGraphRead,
+      schema: recipeGraphOut,
       rows: await getManyRecipesByIDs(context.db, input),
     }),
   duplicate: async (context, input) => {
@@ -334,7 +342,7 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
     const [row] = await publicFieldEnvelopeRows({
       db: context.db,
       entity: "recipe",
-      schema: recipeDuplicateRead,
+      schema: recipeWithSideEffectsOut,
       rows: [result],
     });
     if (!row) throw new Error("Duplicated recipe result is missing");
@@ -359,7 +367,7 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
     const [row] = await publicFieldEnvelopeRows({
       db: context.db,
       entity: "recipe",
-      schema: recipeDuplicateRead,
+      schema: recipeWithSideEffectsOut,
       rows: [{ ...saved, sideEffects: EMPTY_MUTATION_SIDE_EFFECTS }],
     });
     if (!row) throw new Error("Saved variant result is missing");
@@ -413,15 +421,18 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
   deleteCookbook: (context, input) =>
     imports.deleteCookbookWorkflow(context, input),
   startCookbookExtractionRun: (context, input) =>
-    imports.startCookbookExtractionRunWorkflow(context, input),
+    startCookbookExtractionRun(context.db, context.actorContext, input),
   finishCookbookExtractionRun: (context, input) =>
-    imports.finishCookbookExtractionRunWorkflow(context, input),
+    finishCookbookExtractionRunRecord(context.db, context.actorContext, input),
   reportCookbookRunProgress: (context, input) =>
-    imports.reportCookbookRunProgressWorkflow(context, input),
-  cookbookDecide: (context, input) =>
-    imports.cookbookDecideWorkflow(context, input),
+    reportCookbookExtractionProgressRecord(
+      context.db,
+      context.actorContext,
+      input,
+    ),
+  cookbookDecide: (context, input) => runCookbookDecision(context, input),
   cookbookExtractStructured: (context, input) =>
-    imports.cookbookExtractStructuredWorkflow(context, input),
+    runCookbookStructuredExtraction(context, input),
   attachCookbookRecipePhoto: (context, input) =>
     imports.attachCookbookRecipePhotoWorkflow(context, input),
   nutrition: (context, input) => recipeNutrition(context, input),

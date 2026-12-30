@@ -1,13 +1,31 @@
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
+import type { plantingStatus } from "@cubby/schemas/garden-fields";
 import type { GardenGuideWindow } from "@cubby/schemas/garden-guide";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
+import type { z } from "zod";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 
 import { guideWindowSegments, plantingScheduleRows } from "./garden-schedule";
+
+const plantingFields = (status: z.infer<typeof plantingStatus>) => ({
+  expectedHarvest: fieldValueFixture(
+    entityFieldEnvelopeSchemas.planting.list.shape.fields.shape.expectedHarvest,
+    null,
+  ),
+  status: fieldValueFixture(
+    entityFieldEnvelopeSchemas.planting.list.shape.fields.shape.status,
+    status,
+  ),
+  expectedHarvestStart: fieldValueFixture(
+    entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
+      .expectedHarvestStart,
+    null,
+  ),
+});
 
 describe("garden schedule", () => {
   it("keeps a cited half-month window at its source precision and splits the year boundary", () => {
@@ -34,22 +52,7 @@ describe("garden schedule", () => {
 
   it("groups by current location and leaves free-text plans undated", () => {
     const planting = fromPartial<PlantingOut>({
-      fields: {
-        expectedHarvest: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
-            .expectedHarvest,
-          null,
-        ),
-        status: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape.status,
-          "planned",
-        ),
-        expectedHarvestStart: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
-            .expectedHarvestStart,
-          null,
-        ),
-      },
+      fields: plantingFields("planned"),
       id: testShortcode("planting", "planned"),
       displayName: "Example crop",
 
@@ -68,69 +71,9 @@ describe("garden schedule", () => {
     expect(rows[1]?.noDateLabel).toBe("Planned window: after the rain");
   });
 
-  it("keeps cited guidance separate from recorded dates under the current location", () => {
-    const plantId = testShortcode("plant", "basil");
-    const planting = fromPartial<PlantingOut>({
-      fields: {
-        expectedHarvest: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
-            .expectedHarvest,
-          null,
-        ),
-        status: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape.status,
-          "growing",
-        ),
-        expectedHarvestStart: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
-            .expectedHarvestStart,
-          null,
-        ),
-      },
-      id: testShortcode("planting", "basil"),
-      plantId,
-      displayName: "Example basil",
-
-      locationId: testShortcode("location", "planter"),
-      locationName: "Example planter",
-      plannedWindow: null,
-      season: { start: "2026-05-01", end: null },
-      transplantedOn: null,
-    });
-    const rows = plantingScheduleRows(
-      [planting],
-      2026,
-      new Map([[plantId, "basil"]]),
-    );
-    expect(rows.map((row) => [row.name, row.depth])).toEqual([
-      ["Example planter", 0],
-      ["Example basil", 1],
-      ["Guide: Basil", 1],
-      ["Sloat Garden Ctr", 2],
-    ]);
-    expect(rows[3]?.meta).toContain("Sloat Garden Center");
-    expect(rows[1]?.segments[0]?.variant).toBe("milestone");
-    expect(rows[3]?.segments[0]?.variant).toBe("reference");
-  });
-
   it("keeps multi-year plantings visible in straddled years and separates planned transplants from recorded milestones", () => {
     const overwintered = fromPartial<PlantingOut>({
-      fields: {
-        expectedHarvest: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
-            .expectedHarvest,
-          null,
-        ),
-        status: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape.status,
-          "growing",
-        ),
-        expectedHarvestStart: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
-            .expectedHarvestStart,
-          null,
-        ),
-      },
+      fields: plantingFields("growing"),
       id: testShortcode("planting", "overwinter"),
       displayName: "Example garlic",
       locationId: testShortcode("location", "bed"),
@@ -141,22 +84,7 @@ describe("garden schedule", () => {
       transplantedOn: null,
     });
     const plannedCommitment = fromPartial<PlantingOut>({
-      fields: {
-        expectedHarvest: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
-            .expectedHarvest,
-          null,
-        ),
-        status: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape.status,
-          "planned",
-        ),
-        expectedHarvestStart: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
-            .expectedHarvestStart,
-          null,
-        ),
-      },
+      fields: plantingFields("planned"),
       id: testShortcode("planting", "planned-tx"),
       displayName: "Example pepper",
       locationId: testShortcode("location", "bed"),
@@ -167,22 +95,7 @@ describe("garden schedule", () => {
       transplantedOn: null,
     });
     const finishedLastYear = fromPartial<PlantingOut>({
-      fields: {
-        expectedHarvest: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
-            .expectedHarvest,
-          null,
-        ),
-        status: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape.status,
-          "finished",
-        ),
-        expectedHarvestStart: fieldValueFixture(
-          entityFieldEnvelopeSchemas.planting.list.shape.fields.shape
-            .expectedHarvestStart,
-          null,
-        ),
-      },
+      fields: plantingFields("finished"),
       id: testShortcode("planting", "old"),
       displayName: "Old crop",
       locationId: testShortcode("location", "bed"),
@@ -197,20 +110,15 @@ describe("garden schedule", () => {
       ...plannedCommitment,
       transplantedOn: "2026-04-22",
     };
-    const current = plantingScheduleRows(
-      [transplanted],
-      2026,
-      undefined,
-      "2026-05-01",
-    );
+    const current = plantingScheduleRows([transplanted], 2026, "2026-05-01");
     expect(current[1]?.segments.map((segment) => segment.label)).toEqual([
       "Transplanted · 2026-04-22",
       "In the ground · since 2026-04-22",
     ]);
     expect(current[1]?.segments.at(-1)?.endDate).toBe("2026-05-01");
-    expect(
-      plantingScheduleRows([transplanted], 2027, undefined, "2026-05-01"),
-    ).toEqual([]);
+    expect(plantingScheduleRows([transplanted], 2027, "2026-05-01")).toEqual(
+      [],
+    );
 
     const rows = plantingScheduleRows(
       [overwintered, plannedCommitment, finishedLastYear],

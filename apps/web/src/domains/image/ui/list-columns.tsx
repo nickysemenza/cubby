@@ -46,7 +46,7 @@ export const imageListOverride = defineListOverride<
                 className: "w-40",
               },
               cell: ({ getValue }) => (
-                <ImageAssociationLinks associations={getValue()} compact />
+                <ImageAssociationLinks associations={getValue()} />
               ),
             }),
           );
@@ -55,11 +55,9 @@ export const imageListOverride = defineListOverride<
     );
     return {
       compose,
-      list: { ...IMAGE_LIST_OPTIONS, nameEditable },
+      list: { deletable: true as const, nameEditable },
     };
   },
 });
-
-const IMAGE_LIST_OPTIONS = { deletable: true as const };
 
 type ImageWithEntity = DetailRecordOf<"image">;

@@ -79,9 +79,8 @@ type AmountKind = "weight" | "volume" | "money" | "calories" | "time" | "tempera
 #[serde(transparent)]
 pub struct WUnitIslands(pub Vec<Vec<String>>);
 
-/// Detect disconnected components (islands) in the unit-mapping graph. Infallible
-/// — `find_connected_components` always returns (an empty list when the graph is
-/// fully connected or has <2 nodes).
+/// Return all connected components in the unit-mapping graph. An empty graph
+/// has no components. A connected graph has one.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn detect_unit_mapping_islands(mappings: WUnitMappings) -> WUnitIslands {
     WUnitIslands(find_connected_components(&make_graph(&mappings.to_pairs())))

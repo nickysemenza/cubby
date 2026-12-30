@@ -92,7 +92,7 @@ struct PhotoLibraryChangeWorkerTests {
             Issue.record("Expected incremental steps, got \(outcome)")
             return
         }
-        #expect(steps.count == 2)
+        try #require(steps.count == 2)
         #expect(steps[0].inserted == ["asset-a"])
         #expect(steps[1].removed == ["asset-a"])
         #expect(steps[1].changed == ["asset-b"])
@@ -110,7 +110,7 @@ struct PhotoLibraryChangeWorkerTests {
         #expect(records.contains { $0.label == "snap-1" && !$0.onMainThread })
     }
 
-    @Test func nonIncrementalChangeAndClearReleaseSnapshotOffMainThread() async throws {
+    @Test func nonIncrementalChangeReleasesSnapshotOffMainThread() async throws {
         let deallocated = Mutex<[(label: String, onMainThread: Bool)]>([])
         let released = Gate()
 
@@ -144,7 +144,7 @@ struct PhotoLibraryChangeWorkerTests {
             return
         }
         let records = deallocated.withLock { $0 }
-        #expect(records.count == 1)
+        try #require(records.count == 1)
         #expect(records[0].label == "snap-non-inc")
         #expect(!records[0].onMainThread)
     }

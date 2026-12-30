@@ -2,6 +2,7 @@ import type { BackgroundWork } from "@cubby/schemas/background-work";
 import type { NeedsYouDomain } from "@cubby/schemas/needs-you";
 import type { WorkStatus } from "@cubby/schemas/work-status";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -461,7 +462,6 @@ describe("Work inbox", () => {
       },
     });
 
-    // Wait for first card preview and Approve button with shortcut to be ready.
     const firstApprove = await screen.findByRole("button", {
       name: /Approve change/u,
     });
@@ -478,7 +478,6 @@ describe("Work inbox", () => {
       expect(approvedIds).toEqual([q1]);
     });
 
-    // Advance to the second card and wait until its hotkey handler is registered.
     expect(
       await screen.findByRole("heading", {
         name: "Review package details for dried thyme",
@@ -490,10 +489,13 @@ describe("Work inbox", () => {
       ).toHaveAttribute("aria-keyshortcuts", "A");
     });
 
-    // A held A key (repeat: true) must NOT approve the second card.
-    fireEvent.keyDown(allFilter, { key: "a", repeat: true });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await act(async () => {
+      fireEvent.keyDown(allFilter, { key: "a", repeat: true });
+    });
     expect(approvedIds).toEqual([q1]);
+
+    fireEvent.keyDown(allFilter, { key: "a", repeat: false });
+    await waitFor(() => expect(approvedIds).toEqual([q1, q2]));
   });
 
   it("scopes Work to finance before pagination, reaches finance group 101, and preserves domain on group links", async () => {
@@ -730,14 +732,12 @@ describe("Work inbox", () => {
       ).toBeNull();
       expect(screen.getByText("1 of 3")).toBeVisible();
 
-      // Step one at a time via Next button.
       fireEvent.click(screen.getByRole("button", { name: "Next" }));
       expect(
         screen.getByRole("heading", { name: "Phone question 2?" }),
       ).toBeVisible();
       expect(screen.getByText("2 of 3")).toBeVisible();
 
-      // Open jump list on demand.
       const jumpTrigger = screen.getByRole("button", {
         name: "Jump list (3)",
       });

@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test";
 
 import {
-  DOORBELL_FALLBACK_POLL_MS,
   lastCommandPollKey,
   shouldPollCommandsOnTasksAlarm,
 } from "../src/background-tasks.ts";
@@ -14,6 +13,8 @@ import {
   type Harness,
 } from "./harness.ts";
 import type { MockCubby } from "./mock-cubby.ts";
+
+const FALLBACK_POLL_MS = 15 * 60_000;
 
 const ORDER_ONE = "https://shop.example/orders/501234";
 const ORDER_TWO = "https://shop.example/orders/501235";
@@ -52,7 +53,6 @@ async function waitForIdleRunner(harness: Harness) {
 
 async function installDoorbellHooks(harness: Harness) {
   type WorkerHooks = typeof globalThis & {
-    __doorbellPingTimers: Map<number, () => void>;
     __doorbellDelays: number[];
     __doorbellSockets: WebSocket[];
     __flushDoorbellPing: () => number;
@@ -65,7 +65,6 @@ async function installDoorbellHooks(harness: Harness) {
     const pingTimers = new Map<number, () => void>();
     const delays: number[] = [];
     let nextId = -1;
-    scope.__doorbellPingTimers = pingTimers;
     scope.__doorbellDelays = delays;
     globalThis.setTimeout = ((
       handler: TimerHandler,
@@ -592,7 +591,7 @@ test("shouldPollCommandsOnTasksAlarm gates idle polls on doorbell health and 15-
   expect(
     shouldPollCommandsOnTasksAlarm({
       doorbellHealthy: true,
-      lastCommandPollAt: now - (DOORBELL_FALLBACK_POLL_MS - 1),
+      lastCommandPollAt: now - (FALLBACK_POLL_MS - 1),
       nowMs: now,
     }),
   ).toBe(false);
@@ -600,7 +599,7 @@ test("shouldPollCommandsOnTasksAlarm gates idle polls on doorbell health and 15-
   expect(
     shouldPollCommandsOnTasksAlarm({
       doorbellHealthy: true,
-      lastCommandPollAt: now - DOORBELL_FALLBACK_POLL_MS,
+      lastCommandPollAt: now - FALLBACK_POLL_MS,
       nowMs: now,
     }),
   ).toBe(true);
@@ -672,7 +671,7 @@ test("skips idle cubby-tasks commands/next while doorbell is healthy, polls imme
           "trackingChoice:https://carrier.example": "on",
         });
       },
-      { key: pollKey, staleAt: Date.now() - DOORBELL_FALLBACK_POLL_MS - 1_000 },
+      { key: pollKey, staleAt: Date.now() - FALLBACK_POLL_MS - 1_000 },
     );
     queueReadCommand(mock, ORDER_ONE);
     await fireAlarm(harness, "cubby-tasks");
@@ -686,7 +685,7 @@ test("skips idle cubby-tasks commands/next while doorbell is healthy, polls imme
       async ({ key, staleAt }) => {
         await chrome.storage.local.set({ [key]: staleAt });
       },
-      { key: pollKey, staleAt: Date.now() - DOORBELL_FALLBACK_POLL_MS - 1_000 },
+      { key: pollKey, staleAt: Date.now() - FALLBACK_POLL_MS - 1_000 },
     );
     await fireAlarm(harness, "cubby-tasks");
     await expect

@@ -87,12 +87,10 @@ import {
 import {
   buildShipmentsInsightsUrl,
   compactShipmentsInsightsSearch,
-  parseShipmentsInsightsSearch,
   type ShipmentsInsightsSearch,
 } from "./shipments-insights-search";
 
 const ROWS_PAGE_SIZE = 20;
-const EMPTY_SEARCH: ShipmentsInsightsSearch = {};
 
 /** Shipments bucket by week at most: daily delivery counts are too sparse to read. */
 function shipmentGranularity(spanDays: number): PlotGranularity {
@@ -312,6 +310,7 @@ function TimingReportHeader({
   displayedActivityFrom,
   displayedActivityTo,
   totalShipments,
+  volumeError,
   unfilteredLabel,
   isUpdating,
   exclusionFilter,
@@ -330,7 +329,8 @@ function TimingReportHeader({
   displayedDeliveryTo: string;
   displayedActivityFrom: string;
   displayedActivityTo: string;
-  totalShipments: number;
+  totalShipments: number | undefined;
+  volumeError: unknown;
   unfilteredLabel: string | null;
   isUpdating: boolean;
   exclusionFilter: ShipmentTimingExclusionReason | null;
@@ -378,13 +378,17 @@ function TimingReportHeader({
               <span>{timingSpec.dateBasisLabel}</span>
               <span aria-hidden="true">·</span>
               <span>
-                {formatCount(totalShipments)} total shipments in activity window
-                (
-                {formatHumanDateRange(
-                  displayedActivityFrom,
-                  displayedActivityTo,
-                )}
-                )
+                {volumeError
+                  ? "Activity volume unavailable"
+                  : totalShipments === undefined
+                    ? `Activity volume loading… (${formatHumanDateRange(
+                        displayedActivityFrom,
+                        displayedActivityTo,
+                      )})`
+                    : `${formatCount(totalShipments)} total shipments in activity window (${formatHumanDateRange(
+                        displayedActivityFrom,
+                        displayedActivityTo,
+                      )})`}
               </span>
             </Row>
           </Stack>
@@ -642,16 +646,23 @@ function TimingTrendSection({
 function CarrierVolumeReportLink({
   search,
   totalShipments,
+  volumeError,
+  isUpdating,
   unfilteredLabel,
   displayedActivityFrom,
   displayedActivityTo,
 }: {
-  search: ReturnType<typeof buildCarrierVolumeExploreSearch>;
+  search: ReturnType<typeof buildCarrierVolumeExploreSearch> | undefined;
   totalShipments: number | undefined;
+  volumeError: unknown;
+  isUpdating: boolean;
   unfilteredLabel: string | null;
   displayedActivityFrom: string;
   displayedActivityTo: string;
 }) {
+  if (volumeError) {
+    return <QueryErrorSheet label="carrier volume" error={volumeError} />;
+  }
   const period = formatHumanDateRange(
     displayedActivityFrom,
     displayedActivityTo,
@@ -670,15 +681,21 @@ function CarrierVolumeReportLink({
         <Row gap="xs" align="center">
           <PanelStatusBadges
             unfilteredLabel={unfilteredLabel}
-            isUpdating={false}
+            isUpdating={isUpdating}
           />
-          <Link
-            to="/explore"
-            search={search}
-            className={cn(buttonVariants({ size: "sm", variant: "outline" }))}
-          >
-            Open volume report
-          </Link>
+          {search ? (
+            <Link
+              to="/explore"
+              search={search}
+              className={cn(buttonVariants({ size: "sm", variant: "outline" }))}
+            >
+              Open volume report
+            </Link>
+          ) : (
+            <Button type="button" size="sm" variant="outline" disabled>
+              Open volume report
+            </Button>
+          )}
         </Row>
       }
     />
@@ -852,22 +869,16 @@ function resolveInsightsQueryScopes(
   dateFrom: string,
   dateTo: string,
   isAllTime: boolean,
-  appliedDeliveryFrom: string | undefined,
-  appliedDeliveryTo: string | undefined,
-  appliedActivityFrom: string | undefined,
-  appliedActivityTo: string | undefined,
+  appliedDeliveryRange: { from: string; to: string } | null,
+  appliedActivityRange: { from: string; to: string } | null,
 ) {
   const outerWindowBounds = isAllTime ? null : { from: dateFrom, to: dateTo };
   const clampedDelivery = clampAppliedDateRange(
-    appliedDeliveryFrom && appliedDeliveryTo
-      ? { from: appliedDeliveryFrom, to: appliedDeliveryTo }
-      : null,
+    appliedDeliveryRange,
     outerWindowBounds,
   );
   const clampedActivity = clampAppliedDateRange(
-    appliedActivityFrom && appliedActivityTo
-      ? { from: appliedActivityFrom, to: appliedActivityTo }
-      : null,
+    appliedActivityRange,
     outerWindowBounds,
   );
   return {
@@ -888,8 +899,8 @@ function resolveInsightsQueryScopes(
 
 interface ShipmentsInsightsProps {
   /** URL-backed report state when mounted inside `ShipmentsInsightsPage`. */
-  search?: ShipmentsInsightsSearch;
-  onSearchChange?: (
+  search: ShipmentsInsightsSearch;
+  onSearchChange: (
     next: ShipmentsInsightsSearch,
     options?: { replace?: boolean },
   ) => void;
@@ -943,29 +954,18 @@ function buildCarrierLogoMap(
 }
 
 export function ShipmentsInsights({
-  search: controlledSearch,
+  search,
   onSearchChange,
-}: ShipmentsInsightsProps = {}) {
+}: ShipmentsInsightsProps) {
   const tokens = useChartTokens();
   const evidence = usePlotEvidence();
-
-  const [localSearch, setLocalSearch] =
-    useState<ShipmentsInsightsSearch>(EMPTY_SEARCH);
-  const search = onSearchChange
-    ? (controlledSearch ?? EMPTY_SEARCH)
-    : localSearch;
 
   const commitSearch = useCallback(
     (
       updater: (prev: ShipmentsInsightsSearch) => ShipmentsInsightsSearch,
       options?: { replace?: boolean },
     ) => {
-      const next = compactShipmentsInsightsSearch(updater(search));
-      if (onSearchChange) {
-        onSearchChange(next, options);
-      } else {
-        setLocalSearch(next);
-      }
+      onSearchChange(compactShipmentsInsightsSearch(updater(search)), options);
     },
     [onSearchChange, search],
   );
@@ -1048,10 +1048,8 @@ export function ShipmentsInsights({
     dateFrom,
     dateTo,
     isAllTime,
-    appliedDeliveryRange?.from,
-    appliedDeliveryRange?.to,
-    appliedActivityRange?.from,
-    appliedActivityRange?.to,
+    appliedDeliveryRange,
+    appliedActivityRange,
   );
 
   const namedCarrierFilter = isNamedCarrierKey(appliedCarrier)
@@ -1360,9 +1358,16 @@ export function ShipmentsInsights({
     clearHighlight();
   };
 
-  const resetAllFilters = () => {
-    commitSearch((prev) => ({
-      ...prev,
+  const patchSearch = (
+    patch: Partial<ShipmentsInsightsSearch>,
+    options?: { replace?: boolean },
+  ) => commitSearch((prev) => ({ ...prev, ...patch, page: 1 }), options);
+
+  const clearAppliedCarrier = () =>
+    patchSearch({ carrier: undefined, excludeCarriers: undefined });
+
+  const resetAllFilters = () =>
+    patchSearch({
       carrier: undefined,
       excludeCarriers: undefined,
       deliveryFrom: undefined,
@@ -1371,12 +1376,9 @@ export function ShipmentsInsights({
       activityTo: undefined,
       exclusion: undefined,
       inclusion: undefined,
-      page: 1,
-    }));
-  };
+    });
 
   const handleCopyLink = async () => {
-    if (typeof window === "undefined") return;
     const relative = buildShipmentsInsightsUrl(
       window.location.pathname,
       search,
@@ -1401,10 +1403,16 @@ export function ShipmentsInsights({
     appliedActivityRange: clampedAppliedActivityRange,
     rowsInput: rowsQueryEnabled ? rowsInput : undefined,
   };
-  const exploreSearch =
-    otherComplement.status === "pending" || otherComplement.status === "error"
-      ? undefined
-      : buildShippingExploreSearch({ ...exploreScope, timingSpec });
+  const hasProvenExploreScope =
+    otherComplement.status !== "pending" && otherComplement.status !== "error";
+  const exploreSearch = hasProvenExploreScope
+    ? buildShippingExploreSearch({ ...exploreScope, timingSpec })
+    : undefined;
+  const volumeExploreSearch = hasProvenExploreScope
+    ? buildCarrierVolumeExploreSearch(exploreScope)
+    : undefined;
+  const hasSyntheticCarrierScope =
+    appliedCarrier !== null && !isNamedCarrierKey(appliedCarrier);
 
   const inspectStatus = (target: PlotInspectTarget) =>
     statusQuery.data && evidence.inspect(target, statusQuery.data);
@@ -1514,37 +1522,15 @@ export function ShipmentsInsights({
             appliedDeliveryRange={clampedAppliedDeliveryRange}
             appliedActivityRange={clampedAppliedActivityRange}
             exclusionFilter={exclusionFilter}
-            onClearCarrier={() =>
-              commitSearch((prev) => ({
-                ...prev,
-                carrier: undefined,
-                excludeCarriers: undefined,
-                page: 1,
-              }))
-            }
+            onClearCarrier={clearAppliedCarrier}
             onClearDelivery={() =>
-              commitSearch((prev) => ({
-                ...prev,
-                deliveryFrom: undefined,
-                deliveryTo: undefined,
-                page: 1,
-              }))
+              patchSearch({ deliveryFrom: undefined, deliveryTo: undefined })
             }
             onClearActivity={() =>
-              commitSearch((prev) => ({
-                ...prev,
-                activityFrom: undefined,
-                activityTo: undefined,
-                page: 1,
-              }))
+              patchSearch({ activityFrom: undefined, activityTo: undefined })
             }
             onClearExclusion={() =>
-              commitSearch((prev) => ({
-                ...prev,
-                exclusion: undefined,
-                inclusion: undefined,
-                page: 1,
-              }))
+              patchSearch({ exclusion: undefined, inclusion: undefined })
             }
             onResetAll={resetAllFilters}
           />
@@ -1555,33 +1541,38 @@ export function ShipmentsInsights({
             takeaway={takeaway}
             hasData={Boolean(matchedTimingData)}
             summary={timingSummary.overall}
-            legacyTimeBasisCount={matchedRowsData?.legacyTimeBasisCount ?? 0}
+            legacyTimeBasisCount={
+              hasSyntheticCarrierScope
+                ? 0
+                : (matchedRowsData?.legacyTimeBasisCount ?? 0)
+            }
             displayedDeliveryFrom={displayedDeliveryFrom}
             displayedDeliveryTo={displayedDeliveryTo}
             displayedActivityFrom={displayedActivityFrom}
             displayedActivityTo={displayedActivityTo}
-            totalShipments={rankedCarriers.totalShipments}
+            totalShipments={
+              carrierVolumeQuery.data
+                ? rankedCarriers.totalShipments
+                : undefined
+            }
+            volumeError={carrierVolumeQuery.error}
             unfilteredLabel={unfiltered.timing}
-            isUpdating={timingIsUpdating}
+            isUpdating={timingIsUpdating || carrierVolumeIsUpdating}
             exclusionFilter={exclusionFilter}
             showMethodology={showMethodology}
             onToggleMethodology={() => setShowMethodology((prev) => !prev)}
             onChangeView={(nextView) =>
-              commitSearch((prev) => ({
-                ...prev,
+              patchSearch({
                 view: nextView,
                 excludeCarriers: undefined,
                 exclusion: undefined,
-                page: 1,
-              }))
+              })
             }
             onToggleExclusion={(reason) =>
-              commitSearch((prev) => ({
-                ...prev,
+              patchSearch({
                 exclusion: reason ?? undefined,
                 inclusion: reason ? "excluded" : undefined,
-                page: 1,
-              }))
+              })
             }
           />
 
@@ -1621,16 +1612,19 @@ export function ShipmentsInsights({
             unfilteredLabel={unfiltered.carrierBreakdown}
             isUpdating={carrierVolumeIsUpdating || timingIsUpdating}
             onSelectCarrier={handleSelectCarrier}
+            onClearHighlight={() => setHighlightedCarrier(null)}
             onInspectCarrier={handleInspectCarrier}
           />
 
           <CarrierVolumeReportLink
-            search={buildCarrierVolumeExploreSearch(exploreScope)}
+            search={volumeExploreSearch}
             totalShipments={
               carrierVolumeQuery.data
                 ? rankedCarriers.totalShipments
                 : undefined
             }
+            volumeError={carrierVolumeQuery.error}
+            isUpdating={carrierVolumeIsUpdating}
             unfilteredLabel={unfiltered.activity}
             displayedActivityFrom={displayedActivityFrom}
             displayedActivityTo={displayedActivityTo}
@@ -1652,7 +1646,6 @@ export function ShipmentsInsights({
             }
           />
 
-          {/* Server-paginated, server-sorted contributing records table backed by plot.shipmentRows */}
           <ShipmentContributingTable
             timingSpec={timingSpec}
             dateFrom={displayedDeliveryFrom}
@@ -1696,14 +1689,7 @@ export function ShipmentsInsights({
             }
             appliedCarrier={appliedCarrier}
             appliedCarrierLabel={appliedCarrierLabel}
-            onClearAppliedCarrier={() =>
-              commitSearch((prev) => ({
-                ...prev,
-                carrier: undefined,
-                excludeCarriers: undefined,
-                page: 1,
-              }))
-            }
+            onClearAppliedCarrier={clearAppliedCarrier}
             exclusionFilter={exclusionFilter}
             onSelectExclusion={(reason) =>
               commitSearch(
@@ -1739,12 +1725,8 @@ export function ShipmentsInsights({
 }
 
 export function ShipmentsInsightsPage() {
-  const rawSearch = useSearch({ strict: false });
+  const search = useSearch({ from: "/_authenticated/shipments/insights" });
   const navigate = useNavigate();
-  const search = useMemo(
-    () => parseShipmentsInsightsSearch(rawSearch),
-    [rawSearch],
-  );
 
   return (
     <Page variant="list" title="Shipment insights" layout="full">

@@ -61,13 +61,14 @@ export function ExternalIdKindSuggestion<TFieldValues extends FieldValues>({
     brandName: basisValueOf(brandName),
   };
 
-  const { suggestion, isPending, applied, apply } = useRowEnumSuggestion({
-    queryOptions: (b) => ai.suggestExternalIdKind.queryOptions(b),
-    basis,
-    enabled,
-    form,
-    path: kindPath,
-  });
+  const { suggestion, isPending, applied, apply, questionKey } =
+    useRowEnumSuggestion({
+      queryOptions: (b) => ai.suggestExternalIdKind.queryOptions(b),
+      basis,
+      enabled,
+      form,
+      path: kindPath,
+    });
 
   return (
     <FieldSuggestionHint
@@ -76,6 +77,7 @@ export function ExternalIdKindSuggestion<TFieldValues extends FieldValues>({
       onApply={apply}
       pending={isPending}
       currentValue={currentKind}
+      questionKey={questionKey}
     />
   );
 }

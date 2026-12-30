@@ -87,7 +87,6 @@ async function readReviewedOriginalEvidence(
     lock ? "update" : undefined,
   );
   if (
-    !order ||
     !target ||
     order.targetPurchaseId !== target.id ||
     !order.vendorId ||
@@ -115,7 +114,6 @@ async function readReviewedOriginalEvidence(
   const extraction = importExtractionOutcome.parse(order.extraction);
   if (
     extraction.status !== "ready" ||
-    !extraction.candidate ||
     extraction.candidate.orderId !== target.orderId
   )
     throw new HistoricalOriginalUnavailable(

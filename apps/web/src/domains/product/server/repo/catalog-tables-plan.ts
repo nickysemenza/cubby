@@ -92,36 +92,28 @@ export function mergeCatalogLayout(
     if (title && !byTitle.has(norm))
       byTitle.set(norm, { title, columns: t.columns });
   }
-  if (existing.length) {
-    const out: PlannedCatalogTable[] = existing.map((t, position) => {
-      const match = byTitle.get(t.title.trim().toLowerCase());
-      const added = match ? sanitizeColumns(match.columns, t.columns) : [];
-      return {
-        id: t.id,
+  const out: PlannedCatalogTable[] = existing.map((t, position) => {
+    const match = byTitle.get(t.title.trim().toLowerCase());
+    const added = match ? sanitizeColumns(match.columns, t.columns) : [];
+    return {
+      id: t.id,
+      title: t.title,
+      columns: [...t.columns, ...added],
+      position,
+    };
+  });
+  const have = new Set(existing.map((t) => t.title.trim().toLowerCase()));
+  for (const [norm, t] of byTitle) {
+    if (out.length >= MAX_TABLES) break;
+    if (!have.has(norm))
+      out.push({
+        id: crypto.randomUUID(),
         title: t.title,
-        columns: [...t.columns, ...added],
-        position,
-      };
-    });
-    const have = new Set(existing.map((t) => t.title.trim().toLowerCase()));
-    for (const [norm, t] of byTitle) {
-      if (out.length >= MAX_TABLES) break;
-      if (!have.has(norm))
-        out.push({
-          id: crypto.randomUUID(),
-          title: t.title,
-          columns: sanitizeColumns(t.columns),
-          position: out.length,
-        });
-    }
-    return out;
+        columns: sanitizeColumns(t.columns),
+        position: out.length,
+      });
   }
-  return [...byTitle.values()].slice(0, MAX_TABLES).map((t, position) => ({
-    id: crypto.randomUUID(),
-    title: t.title,
-    columns: sanitizeColumns(t.columns),
-    position,
-  }));
+  return out;
 }
 
 const byNameAndId = <T extends { name: string; id: string }>(a: T, b: T) =>
@@ -173,9 +165,7 @@ export function batchCategoryProducts<T extends Groupable>(
   items: readonly T[],
   maxBatch = MAX_BATCH,
 ): T[][] {
-  const sorted = [...items].sort(
-    (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
-  );
+  const sorted = [...items].sort(byNameAndId);
   const bundles: T[][] = [];
   const groups = new Map<string, T[]>();
   for (const item of sorted) {

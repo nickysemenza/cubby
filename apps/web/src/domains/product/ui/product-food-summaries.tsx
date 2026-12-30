@@ -21,7 +21,6 @@ export function useProductFoodSummaries(productIds: readonly string[]) {
         ids: chunkIds,
         include: ["food"],
       }),
-      enabled: chunkIds.length > 0,
       select: (data: ProductSummaries) => data.food ?? EMPTY_PRODUCT_FOOD_MAP,
     }),
   });

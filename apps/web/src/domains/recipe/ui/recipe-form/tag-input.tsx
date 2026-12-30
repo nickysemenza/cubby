@@ -25,14 +25,7 @@ interface TagInputProps {
   onEmptyEnter?: () => void;
 }
 
-/**
- * Tag input with autocomplete for recipe tags — a themed wrapper around the
- * generic {@link ChipsInput}: recipe-tag-specific normalization (lowercase),
- * prefix/color/icon theming (`tag-theme.ts`), and suggestions sourced from
- * `useTagOptions("recipe")` plus the known `TAG_PREFIXES`. Supports prefixed tags
- * like "cuisine:thai" or plain tags like "quick" — same behavior/visuals as
- * before the `ChipsInput` extraction.
- */
+/** Lowercase recipe tags can be plain or prefixed, such as "cuisine:thai". */
 export const TagInput: FC<TagInputProps> = ({
   id,
   value,
@@ -51,20 +44,17 @@ export const TagInput: FC<TagInputProps> = ({
     if (input.length === 0) return [];
     const suggestions: string[] = [];
 
-    // Suggest prefixes if input matches start of a prefix
     for (const prefix of TAG_PREFIXES) {
       if (prefix.startsWith(input)) suggestions.push(`${prefix}:`);
     }
 
-    if (existingTags) {
-      for (const t of existingTags) {
-        if (
-          t.includes(input) &&
-          !tags.includes(t) &&
-          !suggestions.includes(t)
-        ) {
-          suggestions.push(t);
-        }
+    for (const tag of existingTags) {
+      if (
+        tag.includes(input) &&
+        !tags.includes(tag) &&
+        !suggestions.includes(tag)
+      ) {
+        suggestions.push(tag);
       }
     }
 

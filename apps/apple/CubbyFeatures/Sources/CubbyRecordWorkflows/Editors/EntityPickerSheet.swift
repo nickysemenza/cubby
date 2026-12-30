@@ -62,7 +62,7 @@ package struct EntityPickerSheet: View {
     package init(
         target: EntityKey, multiple: Bool = false, selected: [String] = [],
         scope: EntityPickerScope? = nil,
-        source: EntityListPageSource? = nil, resolvedSelections: [EntityRow] = [],
+        source: EntityListPageSource? = nil,
         onPick: @escaping ([EntityPick]) -> Void
     ) {
         self.target = target
@@ -70,11 +70,7 @@ package struct EntityPickerSheet: View {
         self.onPick = onPick
         self.scope = scope
         self.injectedSource = source
-        let resolution = RecordSelectionResolver()
-        for row in resolvedSelections { resolution.remember(row, entity: target) }
-        _resolution = State(initialValue: resolution)  // state-init-ok: sheet presentation
-        // Every call site presents this via `.sheet(isPresented:)`, not `.sheet(item:)` —
-        // dismissing tears the subtree down, so re-presenting rebuilds this seed fresh.
+        _resolution = State(initialValue: RecordSelectionResolver())  // state-init-ok: sheet presentation
         _revealPending = State(initialValue: !multiple && !selected.isEmpty)
         _selected = State(initialValue: selected.map { EntityPick(id: $0, title: $0) })  // state-init-ok
     }
@@ -344,7 +340,7 @@ package struct EntityPickerSheet: View {
                 choose(row)
             } label: {
                 EntityRowView(
-                    key: descriptor.key, row: row, title: title(of: row),
+                    key: descriptor.key, row: row, title: descriptor.pickerTitle(of: row),
                     accessory: .choice(isSelected: isSelected))
             }
             .buttonStyle(.plain)
@@ -416,13 +412,13 @@ package struct EntityPickerSheet: View {
         .disabled(isReference)
         .help(isReference ? "Reference" : "Compare")
         .accessibilityLabel(
-            isReference ? "Reference: \(title(of: row))" : "Compare \(title(of: row))"
+            isReference
+                ? "Reference: \(descriptor.pickerTitle(of: row))"
+                : "Compare \(descriptor.pickerTitle(of: row))"
         )
         .accessibilityAddTraits(isCandidate ? .isSelected : [])
         .accessibilityIdentifier("picker.compare.\(row.id)")
     }
-
-    private func title(of row: EntityRow) -> String { descriptor.pickerTitle(of: row) }
 
     private func compare(_ row: EntityRow) {
         revealPending = false
@@ -521,12 +517,6 @@ package struct EntityPickerSheet: View {
 }
 
 private extension EntityDescriptor {
-    /// A row's name, never its code.
-    func pickerTitle(of row: EntityRow) -> String {
-        row.title == row.id || row.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "Unnamed \(singular)" : row.title
-    }
-
     /// The facts a comparison lists, in reading order: the declared rail (price, quantity), the
     /// declared subtitle, then the list's other columns. Photos and data quality describe the
     /// record keeping, not the record, so they stay out.
@@ -544,11 +534,7 @@ private extension EntityDescriptor {
     /// The list fields those facts are read from: each declared key or the root of its path.
     var comparisonFields: [String] {
         let readable = Set(fields.compactMap(\.readKey))
-        var selected: Set<String> = [titleField, "displayCover"]
-        for key in [recordEmojiField, recordGlyph?.field, recordIconEntityField].compactMap(\.self)
-        where field(key) != nil {
-            selected.insert(key)
-        }
+        var selected = Set(selectionFields)
         for key in comparisonKeys {
             guard let field = field(key) else { continue }
             for path in [

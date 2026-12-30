@@ -80,12 +80,22 @@ test("no-raw-entity-shortcode rejects raw entityId, recordId, and prefix templat
       { cwd: root, encoding: "utf8" },
     );
     assert.equal(result.status, 1, result.stderr);
-    const output: { diagnostics: { code: string; message: string }[] } =
-      JSON.parse(result.stdout);
+    const output: {
+      diagnostics: {
+        code: string;
+        message: string;
+        labels: { span: { line: number } }[];
+      }[];
+    } = JSON.parse(result.stdout);
     const failures = output.diagnostics.filter(
       (entry) => entry.code === "cubby(no-raw-entity-shortcode)",
     );
-    assert.equal(failures.length, 4, JSON.stringify(failures));
+    assert.deepEqual(
+      failures
+        .map((diagnostic) => diagnostic.labels[0]?.span.line)
+        .sort((left, right) => (left ?? 0) - (right ?? 0)),
+      [5, 6, 7, 8],
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

@@ -1,7 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import type { AppleAppIdentity } from "@cubby/schemas/device-fields";
 import { runShortcode } from "@cubby/schemas/identifiers";
 import type {
-  PhotoRunPushAppIdentity,
   photoRunLiveActivityEndInput,
   photoRunLiveActivityRegisterInput,
   photoRunNotificationEndInput,
@@ -39,7 +39,7 @@ async function registerRunPush(
     runId: string;
     pushToken: string;
     apnsEnvironment: ApnsEnvironment;
-    appIdentity: PhotoRunPushAppIdentity;
+    appIdentity: AppleAppIdentity;
     kind: PushKind;
   },
 ) {

@@ -143,7 +143,6 @@ export function purchaseGapFixture(ctx: TestContext) {
         daysAgo?: number;
         account?: "none";
         pinned?: boolean;
-        cancelled?: boolean;
       } = {},
     ) =>
       insert(db, "purchase", {
@@ -154,7 +153,6 @@ export function purchaseGapFixture(ctx: TestContext) {
         itemizationExpectation: "required",
         ...(change.account !== "none" && { vendorAccountId: home.account.id }),
         ...(change.pinned && { purchaserOverrideId: home.party.id }),
-        ...(change.cancelled && { lifecycleDisposition: "cancelled" }),
       });
 
     /** Record a payment for each of the member's orders that lacks one. */
@@ -262,7 +260,6 @@ export function purchaseGapFixture(ctx: TestContext) {
   const found: Parameters<typeof pastCheck>[3] = {
     result: { kind: "missing_order", orderFound: true, pagesRead: 1 },
   };
-  /** The purchase a repair Run is about. */
   const orderOf = async (code: RunShortcode | null) => {
     const { purchaseShortcode } = (await load(code)).input as {
       purchaseShortcode: string;

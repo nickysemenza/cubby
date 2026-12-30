@@ -282,10 +282,9 @@ export async function refreshExpenseSharesForPurchases(
     FROM "Expense" e
     WHERE e."purchaseId" = ANY(${uuidArrayParam(uniqueIds)})
   `);
-  if (rows.rows.length === 0) return;
   await refreshExpenseShares(
     db,
-    rows.rows.map((r) => parseEntityId("expense", r.id)),
+    rows.rows.map((row) => row.id),
   );
 }
 
@@ -397,12 +396,12 @@ export function expenseSharesStoredOrLiveSql(
       JOIN "Expense" e ON e."productId" = pr.id
       WHERE NOT (SELECT is_broad FROM dirty_broad)
     ), dirty_purchases AS MATERIALIZED (
-      SELECT DISTINCT e."purchaseId"
+      SELECT e."purchaseId"
       FROM dirty_direct_expenses de
       JOIN "Expense" e ON e.id = de.id
       WHERE e."purchaseId" IS NOT NULL
       UNION
-      SELECT DISTINCT NULLIF(val, '')::uuid AS "purchaseId"
+      SELECT NULLIF(val, '')::uuid AS "purchaseId"
       FROM "DerivedDirtyTarget" d
       CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
       WHERE NOT (SELECT is_broad FROM dirty_broad)

@@ -20,7 +20,7 @@ struct ActionPlacementTests {
         #expect(placement.more.joined().first { $0.id == "complete" }?.enabled == false)
     }
 
-    @Test func detailBarNeverHoldsDestructiveVerbsAndDeleteComesLast() {
+    @Test func detailBarNeverHoldsDestructiveVerbsAndDeleteComesLast() throws {
         let placement = ActionPlacement(
             entity: EntityCatalog[.task], raw: [:],
             availability: [ActionAvailability(id: "complete", enabled: true)])
@@ -31,7 +31,9 @@ struct ActionPlacementTests {
         #expect(placement.actionBar.contains { $0.kind == .quickField("status") })
         #expect(placement.more.last?.last?.id == "delete")
         #expect(placement.trailingSwipe.first?.id == "delete")
-        #expect(placement.contextMenu.last?.allSatisfy { $0.isDestructive } == true)
+        let destructiveGroup = try #require(placement.contextMenu.last)
+        #expect(destructiveGroup.contains { $0.id == "delete" })
+        #expect(destructiveGroup.allSatisfy { $0.isDestructive })
     }
 
     @Test func absentServerAvailabilityFallsBackToTheDeclaredRequirement() {
@@ -50,12 +52,19 @@ struct ActionPlacementTests {
     @Test func recordHandoffAppliesOnlyWhereItsConditionsHold() {
         let entity = EntityCatalog[.financialTransaction]
         let booked = ActionPlacement(entity: entity, raw: ["status": "posted", "kind": "purchase"])
-        #expect(booked.sectionHandoffs["booking"]?.map(\.id) == ["reviewBooking"])
-        #expect(booked.more.joined().contains { $0.id == "reviewBooking" })
+        let handoff = booked.more.joined().first { $0.id == "reviewBooking" }
+        #expect(handoff != nil)
+        if case .plan(let plan)? = handoff?.kind, case .handoff(let section, _) = plan.kind {
+            #expect(section == "booking")
+        } else {
+            Issue.record("expected booking section handoff plan")
+        }
         for raw: JSONValue in [
             ["status": "void", "kind": "purchase"], ["status": "posted", "kind": "account_transfer"],
         ] {
-            #expect(ActionPlacement(entity: entity, raw: raw).sectionHandoffs.isEmpty)
+            #expect(
+                !ActionPlacement(entity: entity, raw: raw).more.joined().contains { $0.id == "reviewBooking" }
+            )
         }
         let location = ActionPlacement(entity: EntityCatalog[.location], raw: [:])
         #expect(location.actionBar.contains { $0.id == "photoPass" })
@@ -87,8 +96,10 @@ struct ActionPlacementTests {
 
     @Test func doneRowCommandReadsAppliedAndUnavailableOneDoesNot() {
         let task = EntityCatalog[.task]
-        let done = ActionPlacement(entity: task, raw: ["id": "TSK-1", "status": "done"]).rowCommand
+        let donePlacement = ActionPlacement(entity: task, raw: ["id": "TSK-1", "status": "done"])
+        let done = donePlacement.rowCommand
         #expect(done?.enabled == false && done?.isApplied == true)
+        #expect(!ids(donePlacement.leadingSwipe).contains("complete"))
         let expense = ActionPlacement(entity: EntityCatalog[.expense], raw: ["id": "EXP-1"]).rowCommand
         #expect(expense?.enabled == false && expense?.isApplied == false)
     }

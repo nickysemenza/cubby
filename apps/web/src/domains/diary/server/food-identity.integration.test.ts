@@ -315,7 +315,7 @@ describe("diary food identity reads", () => {
           expect.objectContaining({ mealRecipeId: open.batch.id }),
         ],
         name: "Synthetic stew",
-        reason: expect.stringMatching(/^(frequent|recent)$/),
+        reason: "recent",
         // One helping each: the newer one wins the tie.
         usualAmount: { value: 1000, unit: "g" },
         timesLogged: 2,
@@ -602,7 +602,7 @@ describe("diary food identity reads", () => {
     ).rejects.toThrow(/household member/);
   });
 
-  it("tells same-named search hits apart by source and calories", async () => {
+  it("formats nutrition source and calorie facts across ingredients, products, and recipes", async () => {
     const world = await setup();
     const bare = await insertFieldsFixture(ctx.db, "ingredient", {
       name: "Synthetic grain, plain",

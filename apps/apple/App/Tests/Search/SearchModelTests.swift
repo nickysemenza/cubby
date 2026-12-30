@@ -28,6 +28,7 @@ struct SearchModelTests {
 
         model.query = "first"
         model.retry()
+        let firstTask = model.searchTask
         await first.arrivals(1)
         model.query = "second"
         model.retry()
@@ -35,7 +36,10 @@ struct SearchModelTests {
         await model.searchTask?.waitUnlessCancelled()
 
         #expect(Self.resultTitle(in: model.phase) == "second")
-        #expect(requestedQueries.withLock { $0.contains("second") })
+        first.open()
+        await firstTask?.waitUnlessCancelled()
+        #expect(Self.resultTitle(in: model.phase) == "second")
+        #expect(requestedQueries.withLock { $0 } == ["first", "second"])
     }
 
     @Test

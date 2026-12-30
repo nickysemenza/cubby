@@ -10,7 +10,6 @@ import { nullableWholeCentToMinor } from "@cubby/schemas/values/money";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
 
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
@@ -28,6 +27,12 @@ import {
 } from "./expense-derived-read";
 import { expenseDerivedCostsSql } from "./expense-derived-read";
 import {
+  explainPlan as allocationPlan,
+  type ExplainPlan,
+  visitExplainPlan,
+  visitExplainRows,
+} from "./expense-explain.fixtures";
+import {
   effectiveExpenseProjectSql,
   effectiveExpenseTradeSql,
   principalExpenseInheritanceSql,
@@ -35,16 +40,6 @@ import {
 import { expenseJointAllocationSql } from "./expense-project-allocation";
 import { refreshExpenseShares } from "./expense-share-store";
 import { expenseScaffold, prepareExpenseDerivedRead } from "./lookup";
-
-const allocationPlanNode = z.object({
-  "Subplan Name": z.string().optional(),
-  "Actual Loops": z.number().optional(),
-  "Node Type": z.string(),
-  get Plans() {
-    return z.array(allocationPlanNode).optional();
-  },
-});
-const allocationPlan = z.array(z.object({ Plan: allocationPlanNode }));
 
 describe("expense project allocation", () => {
   const ctx = withTestDb("mcp");
@@ -81,26 +76,11 @@ describe("expense project allocation", () => {
       sql`EXPLAIN (ANALYZE, FORMAT JSON) ${statement}`,
       "objects",
     );
-    const nodeSchema = z.object({
-      "Relation Name": z.string().optional(),
-      "Actual Loops": z.number().default(0),
-      get Plans() {
-        return z.array(nodeSchema).optional();
-      },
-    });
-    const plans = z
-      .array(
-        z.object({ "QUERY PLAN": z.array(z.object({ Plan: nodeSchema })) }),
-      )
-      .parse(result);
     let projectLookups = 0;
-    const visit = (node: z.infer<typeof nodeSchema>) => {
+    visitExplainRows(result, (node) => {
       if (node["Relation Name"] === "Project")
-        projectLookups += node["Actual Loops"];
-      node.Plans?.forEach(visit);
-    };
-    for (const row of plans)
-      row["QUERY PLAN"].forEach(({ Plan }) => visit(Plan));
+        projectLookups += node["Actual Loops"] ?? 0;
+    });
     expect(projectLookups).toBe(0);
   });
 
@@ -278,21 +258,16 @@ describe("expense project allocation", () => {
     // line made the whole-ledger project read ~10x slower.
     expect(planText).not.toMatch(/CTE (ancestors|mapping|facts)\b/u);
 
-    const rows = (await loadExpenseProjectAllocations(ctx.db, [tax.id])).sort(
-      (a, b) => (a.projectName ?? "").localeCompare(b.projectName ?? ""),
+    const rows = await loadExpenseProjectAllocations(ctx.db, [tax.id]);
+    expect(
+      new Map(rows.map((row) => [row.projectId, row.attributedCents])),
+    ).toEqual(
+      new Map([
+        [smallProject.id, 2n],
+        [largeProject.id, 3n],
+      ]),
     );
-
     expect(rows).toHaveLength(2);
-    expect(
-      rows
-        .map((row) => row.attributedCents)
-        .sort((a, b) =>
-          (a ?? 0n) < (b ?? 0n) ? -1 : (a ?? 0n) > (b ?? 0n) ? 1 : 0,
-        ),
-    ).toEqual([2n, 3n]);
-    expect(
-      rows.reduce((sum, row) => sum + (row.attributedCents ?? 0n), 0n),
-    ).toBe(5n);
     expect(rows.every((row) => row.sourceCents === 5n)).toBe(true);
     expect(rows.every((row) => row.basis === "positive")).toBe(true);
 
@@ -366,13 +341,13 @@ describe("expense project allocation", () => {
     // correlated allocation under sum() repeats all sibling weighting for
     // every output row, even when its share scope is identical.
     const groupedPlan = await unwrapDb(ctx.db).execute<{
-      "QUERY PLAN": z.infer<typeof allocationPlan>;
+      "QUERY PLAN": ExplainPlan;
     }>(sql`EXPLAIN (ANALYZE, FORMAT JSON, COSTS OFF)
       SELECT sum(${expenseDerivedValueSql("cost", sql`outer_expense."id"`, { projectIds: [smallProject.id] })})
       FROM "Expense" outer_expense WHERE outer_expense."deletedAt" IS NULL`);
     const allocationLoops: number[] = [];
     const correlatedAllocations: number[] = [];
-    const inspectPlan = (node: z.infer<typeof allocationPlanNode>) => {
+    const inspectPlan: Parameters<typeof visitExplainPlan>[1] = (node) => {
       if (node["Subplan Name"] === "CTE principal_fact")
         allocationLoops.push(Number(node["Actual Loops"]));
       if (
@@ -380,10 +355,10 @@ describe("expense project allocation", () => {
         node["Node Type"] === "Aggregate"
       )
         correlatedAllocations.push(Number(node["Actual Loops"]));
-      for (const child of node.Plans ?? []) inspectPlan(child);
     };
-    inspectPlan(
-      allocationPlan.parse(groupedPlan.rows[0]!["QUERY PLAN"])[0]!.Plan,
+    visitExplainPlan(
+      allocationPlan.parse(groupedPlan.rows[0]!["QUERY PLAN"]),
+      inspectPlan,
     );
     expect(allocationLoops).toEqual([1]);
     expect(correlatedAllocations).toEqual([]);
@@ -404,12 +379,13 @@ describe("expense project allocation", () => {
       .where(embeddedRead.where);
     expect(await embeddedQuery).toEqual([{ cost: 0.02 }]);
     const embeddedPlan = await unwrapDb(ctx.db).execute<{
-      "QUERY PLAN": z.infer<typeof allocationPlan>;
+      "QUERY PLAN": ExplainPlan;
     }>(sql`EXPLAIN (ANALYZE, FORMAT JSON, COSTS OFF) ${embeddedQuery}`);
     allocationLoops.length = 0;
     correlatedAllocations.length = 0;
-    inspectPlan(
-      allocationPlan.parse(embeddedPlan.rows[0]!["QUERY PLAN"])[0]!.Plan,
+    visitExplainPlan(
+      allocationPlan.parse(embeddedPlan.rows[0]!["QUERY PLAN"]),
+      inspectPlan,
     );
     expect(allocationLoops).not.toEqual([]);
     expect(allocationLoops.every((loops) => loops === 1)).toBe(true);
@@ -593,15 +569,14 @@ describe("expense project allocation", () => {
 
     const rows = await loadExpenseProjectAllocations(ctx.db, [discount.id]);
     expect(
-      rows
-        .map((row) => row.attributedCents)
-        .sort((a, b) =>
-          (a ?? 0n) < (b ?? 0n) ? -1 : (a ?? 0n) > (b ?? 0n) ? 1 : 0,
-        ),
-    ).toEqual([-3n, -2n]);
-    expect(
-      rows.reduce((sum, row) => sum + (row.attributedCents ?? 0n), 0n),
-    ).toBe(-5n);
+      new Map(rows.map((row) => [row.projectId, row.attributedCents])),
+    ).toEqual(
+      new Map([
+        [projects[0].id, -2n],
+        [projects[1].id, -3n],
+      ]),
+    );
+    expect(rows).toHaveLength(2);
     expect(rows.every((row) => row.basis === "refund")).toBe(true);
   });
 
@@ -650,7 +625,7 @@ describe("expense project allocation", () => {
     ]);
   });
 
-  it("floors weighted shares before assigning a tied leftover cent", async () => {
+  it("assigns the leftover cent to the largest remainder", async () => {
     const projects = await Promise.all([
       insertWithShortcode(ctx.db, "project", { name: "Sixty percent" }),
       insertWithShortcode(ctx.db, "project", { name: "Forty percent" }),
@@ -690,15 +665,14 @@ describe("expense project allocation", () => {
 
     const rows = await loadExpenseProjectAllocations(ctx.db, [fee.id]);
     expect(
-      rows
-        .map((row) => row.attributedCents)
-        .sort((a, b) =>
-          (a ?? 0n) < (b ?? 0n) ? -1 : (a ?? 0n) > (b ?? 0n) ? 1 : 0,
-        ),
-    ).toEqual([0n, 1n]);
-    expect(
-      rows.reduce((sum, row) => sum + (row.attributedCents ?? 0n), 0n),
-    ).toBe(1n);
+      new Map(rows.map((row) => [row.projectId, row.attributedCents])),
+    ).toEqual(
+      new Map([
+        [projects[0].id, 1n],
+        [projects[1].id, 0n],
+      ]),
+    );
+    expect(rows).toHaveLength(2);
   });
 
   // The allocation resolves principal projects and trades through joins; they

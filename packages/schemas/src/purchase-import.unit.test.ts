@@ -10,6 +10,7 @@ import {
   extractedOrderCandidate,
   importExtractionOutcome,
   importSourceIdentity,
+  preparePurchaseImportInput,
   storedImportFix,
 } from "./purchase-import";
 
@@ -76,6 +77,37 @@ describe("purchase import contracts", () => {
     expect(retainedShipmentEvidence.parse(historical)).toEqual(historical);
     expect(shipmentEvidence.safeParse(historical).success).toBe(false);
   });
+
+  it.each([
+    { kind: "unknown" },
+    { kind: "local", value: "2026-02-30T10:30", timezone: null },
+  ])(
+    "rejects undated new shipment observations while retaining evidence: %j",
+    (time) => {
+      const candidate = {
+        ...packet,
+        observations: packet.observations.map((observation) => ({
+          ...observation,
+          time,
+        })),
+      };
+      expect(shipmentEvidence.safeParse(candidate).success).toBe(false);
+      expect(retainedShipmentEvidence.parse(candidate)).toEqual(candidate);
+      const result =
+        preparePurchaseImportInput.shape.orders.element.shape.extraction.safeParse(
+          {
+            status: "ready",
+            candidate: { ...order, shipments: [candidate] },
+          },
+        );
+      expect(result.error?.issues).toContainEqual(
+        expect.objectContaining({
+          path: ["candidate", "shipments", 0, "observations", 0, "time"],
+          message: expect.stringContaining("needs a calendar date"),
+        }),
+      );
+    },
+  );
 
   it("refuses an unidentified trackingless package but retains a distinct source package", () => {
     expect(() =>

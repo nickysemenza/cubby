@@ -1,7 +1,6 @@
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
@@ -223,12 +222,16 @@ describe("member Run transcript through MCP", () => {
     }
     expect(await getDb(ctx.db).select().from(runTable)).toEqual(before);
     setCfEnv();
-    expect((await read(owned.shortcode)).isError).toBe(true);
-    expect(
-      await getDb(ctx.db)
-        .select()
-        .from(runTable)
-        .where(eq(runTable.id, owned.id)),
-    ).toHaveLength(1);
+    const unavailable = await read(owned.shortcode);
+    expect(unavailable.isError).toBe(true);
+    expect(unavailable.content).toEqual([
+      {
+        type: "text",
+        text: expect.stringContaining(
+          "Purchase Agent conversation service is unavailable",
+        ),
+      },
+    ]);
+    expect(await getDb(ctx.db).select().from(runTable)).toEqual(before);
   });
 });

@@ -68,7 +68,7 @@ struct BrowserCompanionTests {
             }
             """
         let overview = try JSONDecoder.cubby().decode(BrowserCompanionOverview.self, from: Data(json.utf8))
-        #expect(overview.grants.count == 2)
+        try #require(overview.grants.count == 2)
         #expect(overview.activeGrants.map(\.deviceLabel) == ["Example Mac Chrome"])
         #expect(overview.grants[0].extensionVersion == "0.12.0")
         #expect(overview.grants[1].revokedAt != nil)
@@ -90,8 +90,12 @@ struct BrowserCompanionTests {
             { client in
                 let out = try await client.releaseHeldReceipt(
                     ReleaseHeldReceiptInput(observationId: "00000000-0000-4000-8000-0000000000b1"))
+                #expect(out.released)
                 #expect(out.purchaseShortcode == nil)
             })
         #expect(release.map(\.operation) == ["work.releaseHeldReceipt"])
+        #expect(
+            release.first?.input?["observationId"]?.stringValue
+                == "00000000-0000-4000-8000-0000000000b1")
     }
 }

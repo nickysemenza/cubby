@@ -48,7 +48,7 @@ function ReferenceGraph({
   onSelect,
   lens = "logical",
   unhealthyEntities = EMPTY_UNHEALTHY,
-}: EntityReferenceGraphProps = {}) {
+}: EntityReferenceGraphProps) {
   const {
     data: { graph },
   } = useSuspenseQuery(schemaOverviewQueryOptions());

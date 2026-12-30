@@ -66,7 +66,7 @@ export function useReceiveExpenseAction(): EntityActionHandles {
           disabledReason={expense.productId ? undefined : NO_PRODUCT}
           onSelect={(event) => {
             event.stopPropagation();
-            stage(row);
+            if (expense.productId) setTarget(expense);
           }}
         />
       );

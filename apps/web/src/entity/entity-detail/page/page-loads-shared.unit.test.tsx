@@ -117,7 +117,7 @@ describe("shared page report loader", () => {
     expect(getSingleCalls).toHaveLength(0);
   });
 
-  it("reads a growing report only while its section is open, and keeps one failure to its report", async () => {
+  it("loads shared reports when any lazy consumer opens and isolates slot failures", async () => {
     restore();
     restore = overrideOperationDispatch(async (operation, input) => {
       calls.push({ operation, input });
@@ -141,7 +141,23 @@ describe("shared page report loader", () => {
       } as never;
     });
     const record = mock(runDetail, { seed: 3, overrides: { id: RUN_ID } });
-    const page = entityMetadata(harness.queryClient, "run").summary.page;
+    const declaration = entityMetadata(harness.queryClient, "run").summary.page;
+    const telemetry = declaration.sections.find(
+      ({ id }) => id === "telemetry",
+    )!;
+    const page = {
+      ...declaration,
+      sections: [
+        {
+          ...telemetry,
+          id: "closed-diagnostics-reader",
+          body: { kind: "custom" as const, workflow: false, explains: null },
+          draws: [],
+          reads: ["report:run.diagnostics" as const],
+        },
+        ...declaration.sections,
+      ],
+    };
 
     function Harness({ open }: { open: boolean }) {
       const { loadOf, failureOf } = usePageLoads({
@@ -245,7 +261,7 @@ describe("shared page report loader", () => {
     expect(batches).toContainEqual(["product.labels", "product.runs"]);
   });
 
-  it("draws the header's report commands from the page's own read", async () => {
+  it("shares the header's report slots with the page loader", async () => {
     const record = mock(getEntityDetailOutputSchema("purchase"), {
       seed: 5,
       overrides: { id: testShortcode("purchase", "shared-loads") },
@@ -329,6 +345,11 @@ describe("shared page report loader", () => {
 
     render(<Harness />, { wrapper: harness.wrapper });
     expect(screen.getByTestId("state").textContent).toBe("undefined");
+
+    reportNext?.({ state: "pending" });
+    await waitFor(() =>
+      expect(screen.getByTestId("state").textContent).toBe("pending"),
+    );
 
     reportNext?.({ state: "empty" });
     await waitFor(() =>

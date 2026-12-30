@@ -447,8 +447,7 @@ describe("AiUsage transport", () => {
     }
   });
 
-  // Rows written before the writer zeroed them carry tokens but no cost; the
-  // read-time fallback must not price a replay or plan call as API spend.
+  // Rows persisted with null cost stay null on read across every transport.
   it("never prices an unpriced cache or ChatGPT row from its tokens", async () => {
     stubPricingCatalog({
       openai: {

@@ -195,15 +195,7 @@ private struct RecordActionPresentation: ViewModifier {
                 }
                 .environment(appModel)
             }
-            .sheet(
-                item: binding(\.receiving),
-                onDismiss: {
-                    // The receive sheet closes itself after a write; a cancel changes nothing.
-                    if let entity = presenter?.entity {
-                        appModel.recordEntityMutation(keys: [entity, .product, .inventory])
-                    }
-                }
-            ) { receiving in
+            .sheet(item: binding(\.receiving)) { receiving in
                 ReceiveExpenseSheet(model: receiving).environment(appModel)
             }
             .sheet(item: binding(\.groupPicker)) { request in

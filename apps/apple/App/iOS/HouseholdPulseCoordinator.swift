@@ -38,6 +38,7 @@ final class HouseholdPulseCoordinator {
     private static let ownerKey = "cubby.householdPulse.owner"
     private var pendingDeliverySnapshot: HouseholdPulseSnapshot?
     private var lastRead = Date.distantPast
+    private var latestAppliedRead: ContinuousClock.Instant?
     private var reconciling: Task<Void, Never>?
     private var queuedSnapshot: HouseholdPulseSnapshot?
     private var startBackoff = LiveActivityRequestPolicy.Backoff()
@@ -57,7 +58,7 @@ final class HouseholdPulseCoordinator {
             observing = true
             armObservation()
         }
-        refresh(force: true)
+        refresh()
     }
 
     func setForeground(_ foreground: Bool) {
@@ -68,18 +69,19 @@ final class HouseholdPulseCoordinator {
             pendingDeliverySnapshot = nil
             scheduleReconcile(pending)
         }
-        refresh(force: true)
+        refresh()
     }
 
     /// Activation and Today's refreshes. Unforced reads wait five minutes; forced reads ten seconds.
-    func refresh(force: Bool = false) {
+    func refresh() {
         synchronizeSession()
         guard let model, model.phase == .signedIn, refreshing == nil, clearing == nil else { return }
         let beganAt = Date.now
-        guard beganAt.timeIntervalSince(lastRead) >= (force ? 10 : 5 * 60) else { return }
+        guard beganAt.timeIntervalSince(lastRead) >= 10 else { return }
         lastRead = beganAt
         let client = model.client
         let session = model.sessionGeneration
+        let readStartedAt = ContinuousClock.now
         refreshing = Task {
             defer { if self.session == session { refreshing = nil } }
             let result: Result<HouseholdPulse, any Error>
@@ -90,19 +92,23 @@ final class HouseholdPulseCoordinator {
                 result = .failure(error)
             }
             guard isCurrent(session) else { return }
-            await apply(result, now: .now, session: session, reportErrors: true)
+            await apply(
+                result, now: .now, readStartedAt: readStartedAt, session: session, reportErrors: true)
         }
     }
 
     /// Shares the pulse read that began with Today's batch.
-    func ingest(_ result: Result<HouseholdPulse, any Error>, now: Date = .now) async {
+    func ingest(
+        _ result: Result<HouseholdPulse, any Error>, now: Date,
+        readStartedAt: ContinuousClock.Instant
+    ) async {
         synchronizeSession()
         guard let model, model.phase == .signedIn else { return }
         let session = model.sessionGeneration
         await clearing?.value
         guard isCurrent(session) else { return }
-        lastRead = now
-        await apply(result, now: now, session: session, reportErrors: false)
+        lastRead = max(lastRead, now)
+        await apply(result, now: now, readStartedAt: readStartedAt, session: session, reportErrors: false)
     }
 
     private func armObservation() {
@@ -113,7 +119,7 @@ final class HouseholdPulseCoordinator {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 armObservation()
-                refresh(force: true)
+                refresh()
             }
         }
     }
@@ -149,6 +155,7 @@ final class HouseholdPulseCoordinator {
         queuedSnapshot = nil
         startBackoff.succeeded()
         lastRead = .distantPast
+        latestAppliedRead = nil
         clearing = Task {
             await previousClear?.value
             await read?.value
@@ -160,19 +167,22 @@ final class HouseholdPulseCoordinator {
             for id in await Self.runningActivities().map(\.id) { await DeliveryActivityAttributes.end(id) }
             if self.session == generation {
                 clearing = nil
-                refresh(force: true)
+                refresh()
             }
         }
     }
 
     private func apply(
         _ result: Result<HouseholdPulse, any Error>,
-        now: Date, session: Int, reportErrors: Bool
+        now: Date, readStartedAt: ContinuousClock.Instant, session: Int, reportErrors: Bool
     ) async {
         let earlier = applying
         let task = Task {
             await earlier?.value
-            guard isCurrent(session) else { return }
+            guard isCurrent(session),
+                latestAppliedRead.map({ $0 <= readStartedAt }) ?? true
+            else { return }
+            latestAppliedRead = readStartedAt
             let previous = await Self.loadSnapshot(from: store)
             guard isCurrent(session) else { return }
             let outcome = HouseholdPulseRefresh.resolve(result, previous: previous, now: now)
@@ -325,7 +335,7 @@ final class HouseholdPulseCoordinator {
         if !store.load().isEmpty { store.save([:]) }
     }
 
-    /// Keeps cached 88px JPEG thumbnails for the visible delivery items in `store`, keyed by
+    /// Keeps cached 88px thumbnails for the visible delivery items in `store`, keyed by
     /// shipment shortcode + cover URL identity so cover edits or removals invalidate stale bytes
     /// and prune shipments no longer shown.
     @concurrent static func syncThumbnails(
@@ -362,7 +372,7 @@ final class HouseholdPulseCoordinator {
     }
 
     /// Fetches the public cover image (Cloudflare-transformed rung first, canonical URL fallback)
-    /// and downscales it via ImageIO to an ~88px JPEG suitable for Keychain widget sharing.
+    /// and downscales it via ImageIO to ~88px for Keychain widget sharing.
     nonisolated private static func fetchThumbnailData(from url: URL) async -> Data? {
         let transformed = ImageTransform.transformed(url, renderedWidth: 44)
         let candidates = transformed == url ? [url] : [transformed, url]

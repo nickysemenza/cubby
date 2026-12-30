@@ -1,5 +1,4 @@
 import type {
-  BookLayout,
   BookOutline,
   DecisionRequest,
   DecisionResponse,
@@ -17,11 +16,10 @@ export type WorkerImageData = {
   mime: string;
 };
 
-/** Metadata, outline, layout, optional estimate, and optional cover from opening a book. */
+/** Metadata, outline, optional estimate, and optional cover from opening a book. */
 export type OpenedBookInfo = {
   outline: BookOutline;
   estimate?: Estimate;
-  layout: BookLayout;
   sha256: string;
   cover?: WorkerImageData;
 };
@@ -239,10 +237,7 @@ export function copyToTransferableUint8Array(
   ) {
     return new Uint8Array(bytes.buffer);
   }
-  const buffer = new ArrayBuffer(bytes.byteLength);
-  const copy = new Uint8Array(buffer);
-  copy.set(bytes);
-  return copy;
+  return new Uint8Array(bytes);
 }
 
 /** Extract a human-readable message from an unknown thrown value (including Rust string errors). */

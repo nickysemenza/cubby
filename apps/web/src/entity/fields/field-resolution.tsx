@@ -41,20 +41,26 @@ const BULK_CHECK_CONCURRENCY = 4;
 const resolutionPatchSchema = z.record(z.string(), z.json());
 type ResolutionPatch = z.output<typeof resolutionPatchSchema>;
 
+type RedundantResetCandidateField = EntityFieldModel["fields"][number] & {
+  resolution: NonNullable<EntityFieldModel["fields"][number]["resolution"]>;
+};
+
 function redundantResetCandidates(
   queryClient: QueryClient,
   entity: StandardEntity,
   record: unknown,
-) {
-  return entityMetadata(queryClient, entity).fields.fields.filter((field) => {
-    const envelope = fieldEnvelopeFor(record, field.readKey ?? field.key);
-    return (
-      field.resolution?.redundancy === "eligible" &&
-      envelope?.current.assignment?.kind === "value" &&
-      envelope.current.controls.kind === "editable" &&
-      envelope.current.controls.reset.kind === "available"
-    );
-  });
+): RedundantResetCandidateField[] {
+  return entityMetadata(queryClient, entity).fields.fields.filter(
+    (field): field is RedundantResetCandidateField => {
+      const envelope = fieldEnvelopeFor(record, field.readKey ?? field.key);
+      return (
+        field.resolution?.redundancy === "eligible" &&
+        envelope?.current.assignment?.kind === "value" &&
+        envelope.current.controls.kind === "editable" &&
+        envelope.current.controls.reset.kind === "available"
+      );
+    },
+  );
 }
 
 function redundantResetPatch(
@@ -114,7 +120,6 @@ export function useRedundantOverrideBulkActions<TData extends { id: string }>(
             candidates,
             BULK_CHECK_CONCURRENCY,
             async ({ id, field }) => {
-              if (!field.resolution) return null;
               const { envelope } = await queryClient.fetchQuery({
                 ...fieldExplanation.explain.queryOptions({
                   entityKind: entity,
@@ -353,7 +358,7 @@ function BoundFieldResolutionActions({
           disabled={pending}
           onClick={(event) => {
             event.stopPropagation();
-            void submit({ ...action.patch });
+            void submit(action.patch);
           }}
         >
           {action.label}

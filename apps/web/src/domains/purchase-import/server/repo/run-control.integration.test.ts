@@ -35,7 +35,11 @@ import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { setCfEnv } from "~/server/cf-env";
 import { account } from "~/server/db/auth.schema";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
-import { run as runTable } from "~/server/db/schema";
+import {
+  email as emailTable,
+  run as runTable,
+  runOperation,
+} from "~/server/db/schema";
 import { runFinding } from "~/server/testing/run-finding.fixtures";
 
 import { startControlledMailImport } from "../operations/gmail/controlled-import";
@@ -52,6 +56,17 @@ import { coordinatorRetired } from "./run-retirement";
 describe("purchase import run admission", () => {
   const ctx = withTestDb();
   afterEach(() => setCfEnv(undefined));
+
+  const readRunStatus = async (id: string) =>
+    (
+      await getDb(ctx.db)
+        .select({
+          status: runTable.status,
+          failureCode: runTable.failureCode,
+        })
+        .from(runTable)
+        .where(eq(runTable.id, runEntityId.parse(id)))
+    )[0];
 
   const createMember = async () => {
     const { insertWithShortcode } =
@@ -118,7 +133,6 @@ describe("purchase import run admission", () => {
       throw new Error("Expected Mail import with a dispatch generation");
     return {
       ...admission.row,
-      publicId: admission.row.shortcode,
       dispatchEventId: admission.row.dispatchEventId,
     };
   };
@@ -463,9 +477,6 @@ describe("purchase import run admission", () => {
       trigger: "manual",
       status: "running",
     });
-    const { run: runTable } = await import("~/server/db/schema");
-    const { eq } = await import("drizzle-orm");
-    const { getDb } = await import("~/server/db/helpers/core");
     await getDb(ctx.db)
       .update(runTable)
       .set({ status: "paused_auth", coordinatorStartedAt: new Date() })
@@ -501,16 +512,13 @@ describe("purchase import run admission", () => {
   it("dispatches a manually resumed authorization pause instead of leaving it idle", async () => {
     const party = await createMember();
     const run = await startAgentRun(party);
-    const { run: runTable } = await import("~/server/db/schema");
-    const { eq } = await import("drizzle-orm");
-    const { getDb } = await import("~/server/db/helpers/core");
     await getDb(ctx.db)
       .update(runTable)
       .set({ status: "paused_auth", coordinatorStartedAt: new Date() })
       .where(eq(runTable.id, run.id));
 
     const resumed = await controlRun(ctx.db, ctx.actor, {
-      runPublicId: run.publicId,
+      runPublicId: run.shortcode,
       action: "resume",
     });
     expect(resumed).toMatchObject({
@@ -526,6 +534,7 @@ describe("purchase import run admission", () => {
       })
       .from(runTable)
       .where(eq(runTable.id, run.id));
+    expect(stored?.eventId).toBe(resumed.dispatchEventId);
     expect(stored?.eventId).not.toBe(run.dispatchEventId);
     expect(stored?.coordinatorStartedAt).toBeNull();
   });
@@ -533,9 +542,6 @@ describe("purchase import run admission", () => {
   it("republishes an interrupted authorization dispatch with its stable event id", async () => {
     const party = await createMember();
     const run = await startAgentRun(party);
-    const { run: runTable } = await import("~/server/db/schema");
-    const { eq } = await import("drizzle-orm");
-    const { getDb } = await import("~/server/db/helpers/core");
     const now = new Date("2026-09-20T20:00:00.000Z");
     await getDb(ctx.db)
       .update(runTable)
@@ -594,11 +600,6 @@ describe("purchase import run admission", () => {
         throw new Error("injected crash");
       }),
     ).rejects.toThrow("injected crash");
-    const [{ eq }, { getDb }, { runOperation }] = await Promise.all([
-      import("drizzle-orm"),
-      import("~/server/db/helpers/core"),
-      import("~/server/db/schema"),
-    ]);
     await getDb(ctx.db)
       .update(runOperation)
       .set({ state: "started", updatedAt: new Date(Date.now() - 6 * 60_000) })
@@ -642,16 +643,6 @@ describe("purchase import run admission", () => {
   });
 
   describe("a settled submission with no paid funding", () => {
-    const stored = async (id: string) =>
-      (
-        await getDb(ctx.db)
-          .select({
-            status: runTable.status,
-            failureCode: runTable.failureCode,
-          })
-          .from(runTable)
-          .where(eq(runTable.id, runEntityId.parse(id)))
-      )[0];
     const settle = (
       run: { id: string; dispatchEventId: string | null },
       fundingUnavailable?: boolean,
@@ -674,7 +665,7 @@ describe("purchase import run admission", () => {
     it("pauses when that submission's own turn found none", async () => {
       const run = await startAgentRun(await createMember());
       await settle(run, true);
-      expect(await stored(run.id)).toEqual({
+      expect(await readRunStatus(run.id)).toEqual({
         status: "paused_auth",
         failureCode: "execution_limit",
       });
@@ -705,7 +696,7 @@ describe("purchase import run admission", () => {
         new AiBudgetExhaustedError(aiBudgetWindow().end),
         crypto.randomUUID(),
       );
-      expect(await stored(run.id)).toMatchObject({ status: "running" });
+      expect(await readRunStatus(run.id)).toMatchObject({ status: "running" });
       const [current] = await getDb(ctx.db)
         .select({ progress: runTable.progress })
         .from(runTable)
@@ -734,7 +725,7 @@ describe("purchase import run admission", () => {
         "Insufficient balance; add money to your gateway",
         crypto.randomUUID(),
       );
-      expect(await stored(run.id)).toEqual({
+      expect(await readRunStatus(run.id)).toEqual({
         status: "paused_auth",
         failureCode: "execution_limit",
       });
@@ -756,10 +747,6 @@ describe("purchase import run admission", () => {
     const party = await createMember();
     const [source] = await retainMail(party, ["Settled confirmation"]);
     if (!source) throw new Error("Synthetic retained source missing");
-    const [{ run: runTable, email: emailTable }, { eq }] = await Promise.all([
-      import("~/server/db/schema"),
-      import("drizzle-orm"),
-    ]);
     const subject = await startAgentRun(party, [source.id]);
     const now = new Date("2026-09-21T12:00:00.000Z");
     await getDb(ctx.db)
@@ -799,10 +786,6 @@ describe("purchase import run admission", () => {
   it("refuses a stale recovery generation after a Mail import resumes without changing its status or findings", async () => {
     const party = await createMember();
     const subject = await startAgentRun(party);
-    const [{ run: runTable }, { eq }] = await Promise.all([
-      import("~/server/db/schema"),
-      import("drizzle-orm"),
-    ]);
     const resumedGeneration = crypto.randomUUID();
     await getDb(ctx.db)
       .update(runTable)
@@ -836,31 +819,19 @@ describe("purchase import run admission", () => {
   // never continued it.
   it("keeps a funding-paused import waiting for AI funding, resumable, and refuses with 4xx", async () => {
     const subject = await startAgentRun(await createMember());
-    const status = async () =>
-      (
-        await getDb(ctx.db)
-          .select({
-            status: runTable.status,
-            failureCode: runTable.failureCode,
-          })
-          .from(runTable)
-          .where(eq(runTable.id, subject.id))
-      )[0];
     const set = (values: Partial<typeof runTable.$inferInsert>) =>
       getDb(ctx.db)
         .update(runTable)
         .set(values)
         .where(eq(runTable.id, subject.id));
     await set({ status: "paused_auth", failureCode: "execution_limit" });
-    const { stopRunForReview } =
-      await import("~/domains/purchase-import/server/operations/run-review");
     await stopRunForReview(ctx.db, {
       runId: subject.id,
       operationId: "synthetic-funding-stop",
       kind: "unresolved_targets",
       summary: "Synthetic unresolved targets",
     });
-    expect(await status()).toEqual({
+    expect(await readRunStatus(subject.id)).toEqual({
       status: "paused_auth",
       failureCode: "execution_limit",
     });
@@ -869,7 +840,7 @@ describe("purchase import run admission", () => {
     await set({ status: "needs_review", failureCode: "execution_limit" });
     expect(
       await controlRun(ctx.db, ctx.actor, {
-        runPublicId: subject.publicId,
+        runPublicId: subject.shortcode,
         action: "resume",
       }),
     ).toMatchObject({ status: "running" });
@@ -883,13 +854,13 @@ describe("purchase import run admission", () => {
     const { redispatchFundingPausedImports } =
       await import("~/domains/run/server/repo/run-control");
     expect(await redispatchFundingPausedImports(ctx.db)).toBe(1);
-    expect((await status())?.status).toBe("running");
+    expect((await readRunStatus(subject.id))?.status).toBe("running");
 
     // A refused control is a conflict, never a server error.
     await set({ status: "completed", failureCode: null });
     await expect(
       controlRun(ctx.db, ctx.actor, {
-        runPublicId: subject.publicId,
+        runPublicId: subject.shortcode,
         action: "resume",
       }),
     ).rejects.toMatchObject({
@@ -943,16 +914,9 @@ describe("purchase import run admission", () => {
           updatedAt: new Date(Date.now() - 60_000),
         })
         .where(eq(runTable.id, runEntityId.parse(id)));
-    const statusOf = async (id: string) =>
-      (
-        await getDb(ctx.db)
-          .select({ status: runTable.status })
-          .from(runTable)
-          .where(eq(runTable.id, runEntityId.parse(id)))
-      )[0]?.status;
     await fundingStop(predecessor.id);
     const retried = await controlRun(ctx.db, ctx.actor, {
-      runPublicId: predecessor.publicId,
+      runPublicId: predecessor.shortcode,
       action: "retry",
     });
     if (!("successorRunId" in retried) || !retried.successorRunId)
@@ -963,16 +927,18 @@ describe("purchase import run admission", () => {
     const { redispatchFundingPausedImports } =
       await import("~/domains/run/server/repo/run-control");
     expect(await redispatchFundingPausedImports(ctx.db)).toBe(1);
-    expect(await statusOf(retried.successorRunId)).toBe("running");
-    expect(await statusOf(predecessor.id)).toBe("needs_review");
+    expect((await readRunStatus(retried.successorRunId))?.status).toBe(
+      "running",
+    );
+    expect((await readRunStatus(predecessor.id))?.status).toBe("needs_review");
 
     await expect(
       controlRun(ctx.db, ctx.actor, {
-        runPublicId: predecessor.publicId,
+        runPublicId: predecessor.shortcode,
         action: "resume",
       }),
     ).rejects.toMatchObject({ reason: "RUN_CONTROL_REFUSED" });
-    expect(await statusOf(predecessor.id)).toBe("needs_review");
+    expect((await readRunStatus(predecessor.id))?.status).toBe("needs_review");
   });
 
   it("cancels an unstarted dispatch_failed Run with failureCode dispatch_aborted", async () => {
@@ -984,10 +950,10 @@ describe("purchase import run admission", () => {
 
     expect(
       await controlRun(ctx.db, ctx.actor, {
-        runPublicId: subject.publicId,
+        runPublicId: subject.shortcode,
         action: "cancel",
       }),
-    ).toEqual({ publicId: subject.publicId, status: "cancelled" });
+    ).toEqual({ publicId: subject.shortcode, status: "cancelled" });
 
     const [after] = await getDb(ctx.db)
       .select({ status: runTable.status, failureCode: runTable.failureCode })

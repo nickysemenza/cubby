@@ -17,7 +17,7 @@ import {
   type SpendingClassificationReviewApplyInput,
   type SpendingClassificationReviewInput,
 } from "@cubby/schemas/spending-classification-review";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -135,11 +135,6 @@ async function draftFor(
           notDeleted(entityExternalId),
         ),
       );
-    const roots = await unwrapDb(db)
-      .select({ id: productCategory.id, feature: productCategory.feature })
-      .from(productCategory)
-      .where(notDeleted(productCategory))
-      .orderBy(asc(productCategory.sortOrder), asc(productCategory.name));
     const byId = new Map(currentRows.map((row) => [row.product.id, row]));
     const products = ids.map((id) => {
       const current = byId.get(id);
@@ -155,12 +150,7 @@ async function draftFor(
           externalIds.filter((entry) => entry.entityId === id),
         ),
       });
-      const resolved =
-        requiredFeature === null || targetFeature === requiredFeature
-          ? categoryId
-          : (roots.find((root) => root.feature === requiredFeature)?.id ??
-            null);
-      if (resolved !== categoryId)
+      if (requiredFeature !== null && targetFeature !== requiredFeature)
         constraintViolation(
           "The reviewed category conflicts with the Product identity feature.",
         );

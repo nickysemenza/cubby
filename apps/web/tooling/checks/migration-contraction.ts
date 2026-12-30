@@ -18,7 +18,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const MARKER = /--\s*cubby:contract\s+\S/u;
+const MARKER = /^--[^\S\r\n]*cubby:contract[^\S\r\n]+[^\s]/mu;
 
 export interface Contraction {
   migration: string;
@@ -55,16 +55,16 @@ function statements(sql: string): Statement[] {
   };
   while (i < sql.length) {
     const rest = sql.slice(i);
+    const dollarTag = /^\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$/u.exec(rest)?.[0];
     if (rest.startsWith("--")) {
       const end = sql.indexOf("\n", i);
       const stop = end === -1 ? sql.length : end;
-      comments += `${sql.slice(i, stop)}\n`;
+      if (!code.trim()) comments += `${sql.slice(i, stop)}\n`;
       code += " ";
       i = stop;
     } else if (rest.startsWith("/*")) {
       const end = sql.indexOf("*/", i + 2);
       const stop = end === -1 ? sql.length : end + 2;
-      comments += `${sql.slice(i, stop)}\n`;
       code += " ";
       i = stop;
     } else if (sql[i] === "'") {
@@ -78,12 +78,11 @@ function statements(sql: string): Statement[] {
       const stop = end === -1 ? sql.length : end + 1;
       code += sql.slice(i, stop);
       i = stop;
-    } else if (/^\$[A-Za-z_]*\$/u.test(rest)) {
-      const tag = /^\$[A-Za-z_]*\$/u.exec(rest)?.[0] ?? "$$";
-      const end = sql.indexOf(tag, i + tag.length);
+    } else if (dollarTag) {
+      const end = sql.indexOf(dollarTag, i + dollarTag.length);
       // Function and DO bodies are opaque here, like the runner's lock scan.
       code += " $body$ ";
-      i = end === -1 ? sql.length : end + tag.length;
+      i = end === -1 ? sql.length : end + dollarTag.length;
     } else if (sql[i] === ";") {
       i += 1;
       flush(i);
@@ -96,24 +95,39 @@ function statements(sql: string): Statement[] {
   return out;
 }
 
-const IDENT = String.raw`(?:"[^"]+"|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][\w$]*))?`;
+const NAME = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*)`;
+const IDENT = String.raw`${NAME}(?:\s*\.\s*${NAME})?`;
+const NAME_TOKEN = new RegExp(NAME, "gu");
+const CREATE_TABLE = new RegExp(
+  String.raw`^CREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(TEMP(?:ORARY)?\s+|UNLOGGED\s+)?TABLE\s+(?!IF\s+NOT\s+EXISTS\b)(${IDENT})`,
+  "iu",
+);
 
-/** `public."Foo"` and `foo` alike, as Postgres resolves them. */
-function tableName(raw: string): string {
-  const last = raw.split(/\s*\.\s*(?=(?:"|[A-Za-z_]))/u).at(-1) ?? raw;
-  return last.startsWith('"') ? last.slice(1, -1) : last.toLowerCase();
+function tableParts(raw: string): string[] {
+  return [...raw.matchAll(NAME_TOKEN)].map(([part]) =>
+    part.startsWith('"')
+      ? part.slice(1, -1).replaceAll('""', '"')
+      : part.toLowerCase(),
+  );
 }
 
-function createdTables(all: Statement[]): Set<string> {
-  const created = new Set<string>();
-  const pattern = new RegExp(
-    String.raw`\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP(?:ORARY)?\s+|UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(${IDENT})`,
-    "giu",
-  );
-  for (const { code } of all)
-    for (const match of code.matchAll(pattern))
-      created.add(tableName(match[1]!));
-  return created;
+function tableKey(raw: string, temporary = false): string {
+  const parts = tableParts(raw);
+  if (parts.length === 1) parts.unshift(temporary ? "pg_temp" : "public");
+  return JSON.stringify(parts);
+}
+
+function newlyCreatedTable(
+  raw: string,
+  created: Set<string>,
+): string | undefined {
+  if (tableParts(raw).length === 1) {
+    const temporary = tableKey(raw, true);
+    if (created.has(temporary)) return temporary;
+  }
+  const qualified = tableKey(raw);
+  if (created.has(qualified)) return qualified;
+  return undefined;
 }
 
 function contractionsIn(
@@ -127,9 +141,11 @@ function contractionsIn(
     "iu",
   ).exec(code);
   if (dropTable) {
-    for (const raw of dropTable[1]!.split(",")) {
-      const table = tableName(raw.trim());
-      if (!created.has(table)) found.push({ kind: "drop table", table });
+    const tables = dropTable[1]!.matchAll(new RegExp(IDENT, "gu"));
+    for (const [raw] of tables) {
+      const key = newlyCreatedTable(raw, created);
+      if (key) created.delete(key);
+      else found.push({ kind: "drop table", table: tableParts(raw).at(-1)! });
     }
     return found;
   }
@@ -138,10 +154,15 @@ function contractionsIn(
     "iu",
   ).exec(code);
   if (!alter) return found;
-  const table = tableName(alter[1]!);
-  if (created.has(table)) return found;
+  const raw = alter[1]!;
+  const table = tableParts(raw).at(-1)!;
   const actions = alter[2]!;
-  if (/\bDROP COLUMN\b/iu.test(actions))
+  const key = newlyCreatedTable(raw, created);
+  if (key) {
+    if (/^(?:RENAME TO|SET SCHEMA)\b/iu.test(actions)) created.delete(key);
+    return found;
+  }
+  if (/(?:^|, *)DROP (?:COLUMN\b|(?!CONSTRAINT\b))/iu.test(actions))
     found.push({ kind: "drop column", table });
   if (/^RENAME TO\b/iu.test(actions))
     found.push({ kind: "rename table", table });
@@ -165,17 +186,21 @@ export function findUnmarkedContractions(
   migration: string,
   sql: string,
 ): Contraction[] {
-  const all = statements(sql);
-  const created = createdTables(all);
-  return all.flatMap((statement) =>
-    MARKER.test(statement.comments)
-      ? []
-      : contractionsIn(statement, created).map((found) => ({
-          migration,
-          ...found,
-          statement: firstCodeLine(statement.text),
-        })),
-  );
+  const created = new Set<string>();
+  return statements(sql).flatMap((statement) => {
+    const create = CREATE_TABLE.exec(statement.code.trim());
+    if (create) {
+      created.add(tableKey(create[2]!, /^temp/iu.test(create[1] ?? "")));
+      return [];
+    }
+    const contractions = contractionsIn(statement, created);
+    if (MARKER.test(statement.comments)) return [];
+    return contractions.map((found) => ({
+      migration,
+      ...found,
+      statement: firstCodeLine(statement.text),
+    }));
+  });
 }
 
 export function checkMigrationContractions(drizzleDir: string): Contraction[] {

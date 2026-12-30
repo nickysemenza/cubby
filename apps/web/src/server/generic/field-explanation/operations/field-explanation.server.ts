@@ -71,7 +71,6 @@ import { qualityCheckValues } from "./quality-check-values";
 
 const jsonValue = z.json();
 const jsonRecord = z.record(z.string(), jsonValue);
-const jsonArray = z.array(jsonValue);
 const jsonString = z.string();
 const kernelEntities = entityMembership(ENTITY_KERNEL_ENTITIES);
 type Json = z.infer<typeof jsonValue>;
@@ -243,10 +242,9 @@ function boundEvidenceValue(
   if (state.remaining <= 0 || depth >= MAX_EVIDENCE_DEPTH)
     return { value: "[evidence truncated]", truncated: true };
   state.remaining -= 1;
-  const array = jsonArray.safeParse(value);
-  if (array.success) {
-    const kept = array.data.slice(0, MAX_EVIDENCE_ARRAY_ITEMS);
-    let truncated = kept.length !== array.data.length;
+  if (Array.isArray(value)) {
+    const kept = value.slice(0, MAX_EVIDENCE_ARRAY_ITEMS);
+    let truncated = kept.length !== value.length;
     const bounded: Json[] = [];
     for (const item of kept) {
       const result = boundEvidenceValue(item, state, depth + 1);
@@ -259,9 +257,9 @@ function boundEvidenceValue(
     }
     return { value: bounded, truncated };
   }
-  const record = jsonRecord.safeParse(value);
-  if (!record.success) return { value, truncated: false };
-  const entries = Object.entries(record.data);
+  if (value === null || typeof value !== "object")
+    return { value, truncated: false };
+  const entries = Object.entries(value);
   const kept = entries.slice(0, MAX_EVIDENCE_OBJECT_FIELDS);
   let truncated = kept.length !== entries.length;
   const bounded: Record<string, Json> = {};
@@ -294,6 +292,36 @@ export function boundExplanationSources(sources: Source[]): BoundedSources {
   return { sources: bounded, truncated };
 }
 
+function dependencySourceEntries(label: string, value: Json): Source[] {
+  const source = {
+    label,
+    entity: entityReferenceFromValue(value),
+    value,
+  } satisfies Source;
+  if (!Array.isArray(value)) return [source];
+  const linked: Source[] = [];
+  const unlinked: Json[] = [];
+  for (const [index, item] of value.entries()) {
+    const entity = entityReferenceFromValue(item);
+    if (entity) {
+      linked.push({
+        label: `${label} ${index + 1}`,
+        entity,
+        value: item,
+      });
+    } else {
+      unlinked.push(item);
+    }
+  }
+  // Keep unlinked evidence too, without repeating linked records in an aggregate.
+  return linked.length > 0
+    ? [
+        ...linked,
+        ...(unlinked.length > 0 ? [{ ...source, value: unlinked }] : []),
+      ]
+    : [source];
+}
+
 function dependencySources(
   projection: JsonRecord,
   explanation: Explanation,
@@ -305,34 +333,7 @@ function dependencySources(
         `Explanation ${explanation.ruleId} source does not expose ${dependency.path}`,
       );
     }
-    const source = {
-      label: dependency.label,
-      entity: entityReferenceFromValue(resolved.value),
-      value: resolved.value,
-    } satisfies Source;
-    if (!Array.isArray(resolved.value)) return [source];
-    const linked = resolved.value.flatMap((item, index) => {
-      const entity = entityReferenceFromValue(item);
-      return entity
-        ? [
-            {
-              label: `${dependency.label} ${index + 1}`,
-              entity,
-              value: item,
-            } satisfies Source,
-          ]
-        : [];
-    });
-    // Keep unlinked evidence too, without repeating linked records in an aggregate.
-    const unlinked = resolved.value.filter(
-      (item) => entityReferenceFromValue(item) === null,
-    );
-    return linked.length > 0
-      ? [
-          ...linked,
-          ...(unlinked.length > 0 ? [{ ...source, value: unlinked }] : []),
-        ]
-      : [source];
+    return dependencySourceEntries(dependency.label, resolved.value);
   });
 }
 
@@ -716,13 +717,29 @@ async function loadPublishedExplanationFacts({
   };
 }
 
+function resolveFieldEnvelope(
+  projection: JsonRecord,
+  path: string,
+  readKey: string,
+) {
+  return (
+    fieldEnvelopeFor(projection, path) ??
+    fieldEnvelopeFor(projection, readKey) ??
+    fieldEnvelopeAtPath(projection, path)
+  );
+}
+
 async function loadExplanationSnapshot(
   context: EntityKernelContext,
   input: ExplainFieldInput,
   entity: Entity,
-  fieldKey: string,
+  field: (typeof entityFieldModels)[Entity]["fields"][number],
+  explanation: Explanation,
+  path: string,
   needsCountEvidence: boolean,
 ) {
+  const fieldKey = field.key;
+  const readKey = field.readKey ?? fieldKey;
   if (entity === "usda-food") {
     const projection = await loadProjection(
       context,
@@ -733,6 +750,9 @@ async function loadExplanationSnapshot(
     return {
       projection,
       sourceProjection: projection,
+      currentEnvelope: resolveFieldEnvelope(projection, path, readKey),
+      resolution: explanationResolution(projection, fieldKey),
+      origin: null,
       countEvidence: null,
       resolutionEvidence: null,
       resolutionEvidenceTruncated: false,
@@ -776,28 +796,9 @@ async function loadExplanationSnapshot(
             input.entityId,
             input.surface,
             input.scope,
-            explanationMetadata
-              .nullish()
-              .parse(
-                entityFieldModels[entity].fields.find(
-                  (candidate) => candidate.key === fieldKey,
-                )?.explanation,
-              )?.scopeFilters?.[input.scope?.entityKind ?? ""],
+            explanation.scopeFilters?.[input.scope?.entityKind ?? ""],
           );
-    const field = entityFieldModels[entity].fields.find(
-      (candidate) => candidate.key === fieldKey,
-    );
-    const declaredExplanation = explanationMetadata
-      .nullish()
-      .parse(field?.explanation);
-    const path =
-      field && declaredExplanation
-        ? projectionPath(field, declaredExplanation, input.surface)
-        : (field?.readKey ?? fieldKey);
-    const currentEnvelope =
-      fieldEnvelopeFor(projection, path) ??
-      fieldEnvelopeFor(projection, field?.readKey ?? fieldKey) ??
-      fieldEnvelopeAtPath(projection, path);
+    const currentEnvelope = resolveFieldEnvelope(projection, path, readKey);
     const publicationOnly =
       (currentEnvelope !== undefined &&
         currentEnvelope.result.kind !== "live") ||
@@ -812,10 +813,7 @@ async function loadExplanationSnapshot(
           input.entityId,
           input.surface,
         )));
-    const resolution = fieldResolutionSchema.safeParse(
-      readExplanationPath(sourceProjection, `fieldResolutions.${fieldKey}`)
-        .value,
-    );
+    const resolution = explanationResolution(sourceProjection, fieldKey);
     const evidence = publicationOnly
       ? { evidence: null, truncated: false }
       : await loadFieldResolutionEvidence(
@@ -823,7 +821,7 @@ async function loadExplanationSnapshot(
           entity,
           input.entityId,
           fieldKey,
-          resolution.success ? resolution.data : null,
+          resolution,
         );
     const shortcodeEntity = shortcodeEntities.find(
       (candidate) => candidate === entity,
@@ -831,6 +829,18 @@ async function loadExplanationSnapshot(
     const internalId = shortcodeEntity
       ? await resolveLiveShortcode(snapshotDb, input.entityId, shortcodeEntity)
       : null;
+    const origin =
+      !publicationOnly &&
+      shortcodeEntity &&
+      internalId &&
+      field.control?.suggest?.mode === "fill"
+        ? await describeFieldOrigin(
+            snapshotDb,
+            shortcodeEntity,
+            internalId,
+            fieldKey,
+          )
+        : null;
     const { declaration, storedResult } = await loadPublishedExplanationFacts({
       db: snapshotDb,
       entity,
@@ -838,7 +848,7 @@ async function loadExplanationSnapshot(
       projection,
       path,
       fieldKey,
-      storedKey: field?.storedKey,
+      storedKey: field.storedKey,
     });
     const resetPreview =
       internalId &&
@@ -852,6 +862,9 @@ async function loadExplanationSnapshot(
         : undefined;
     return {
       projection,
+      currentEnvelope,
+      resolution,
+      origin,
       resetPreview,
       currentQualityControls,
       currentQualityValues:
@@ -929,7 +942,7 @@ export function explainInterpretation(
   const boundedSources = boundExplanationSources(sources);
   const interpretation = interpretFieldValue(field, value, resolution);
   const resultLabel = interpretation.result;
-  const caveats = interpretation.caveats;
+  const caveats = [...interpretation.caveats];
   const nextSteps = interpretation.nextSteps;
   const summary = interpretation.summary;
   if (resolution?.mode === "inherit") {
@@ -1010,17 +1023,19 @@ function explainPublication({
         dependency.path === "storedEvidence" ||
         dependency.path.startsWith("storedEvidence."),
     ) ?? [];
+  const foundCapturedDependencies = capturedDependencies.flatMap(
+    (dependency) => {
+      const resolved = readExplanationPath(capturedProjection, dependency.path);
+      return resolved.found ? [{ dependency, value: resolved.value }] : [];
+    },
+  );
   const capturedSources =
     publishedFacts == null && publishedEvidence == null
       ? []
       : capturedDependencies.length
-        ? dependencySources(capturedProjection, {
-            ...explanation,
-            sourceDependencies: capturedDependencies.filter(
-              (dependency) =>
-                readExplanationPath(capturedProjection, dependency.path).found,
-            ),
-          })
+        ? foundCapturedDependencies.flatMap(({ dependency, value }) =>
+            dependencySourceEntries(dependency.label, value),
+          )
         : [
             {
               label: "Published facts",
@@ -1089,12 +1104,8 @@ function explainPublication({
         }
       : (publishedFacts != null || publishedEvidence != null) &&
           ((capturedDependencies.length > 0 &&
-            capturedDependencies.length ===
-              explanation.sourceDependencies?.length &&
-            capturedDependencies.every(
-              (dependency) =>
-                readExplanationPath(capturedProjection, dependency.path).found,
-            )) ||
+            foundCapturedDependencies.length ===
+              explanation.sourceDependencies?.length) ||
             qualityBreakdown)
         ? { kind: "current" }
         : {
@@ -1140,20 +1151,19 @@ export async function explainField(
       "EXPLAIN_TARGET_UNSUPPORTED",
       `Unsupported explanation scope ${input.scope.entityKind} for ${entity}.${field.key}`,
     );
+  const path = projectionPath(field, explanation, input.surface);
   const snapshot = await loadExplanationSnapshot(
     context,
     input,
     entity,
-    field.key,
+    field,
+    explanation,
+    path,
     !explanation.sourceDependencies?.length,
   );
   const { projection, sourceProjection, countEvidence } = snapshot;
-  const path = projectionPath(field, explanation, input.surface);
   const resolved = readExplanationPath(sourceProjection, path);
-  const displayedEnvelope =
-    fieldEnvelopeFor(projection, path) ??
-    fieldEnvelopeFor(projection, field.readKey ?? field.key) ??
-    fieldEnvelopeAtPath(projection, path);
+  const displayedEnvelope = snapshot.currentEnvelope;
   if (!resolved.found && !displayedEnvelope)
     throw new Error(`Explanation projection does not expose ${path}`);
   let envelope =
@@ -1234,7 +1244,7 @@ export async function explainField(
     });
   }
 
-  const resolution = explanationResolution(sourceProjection, field.key);
+  const resolution = snapshot.resolution;
   const evidenceProjection = z.record(z.string(), z.json()).parse({
     ...sourceProjection,
     ...(explanation.ruleId === "product.unit-price" ? projection : {}),
@@ -1272,12 +1282,14 @@ export async function explainField(
     ...(countEvidence?.sources ?? []),
   ];
   const actions = explanationActions(subject, resolution);
+  const evidenceTruncated =
+    snapshot.resolutionEvidenceTruncated || (countEvidence?.truncated ?? false);
   const { interpretation, finalSources } = explainInterpretation(
     field,
     value,
     sources,
     resolution,
-    snapshot.resolutionEvidenceTruncated,
+    evidenceTruncated,
   );
   const linkedValues = await explanationReferenceValues(
     context.db,
@@ -1287,12 +1299,7 @@ export async function explainField(
     ...source,
     value: linkedValues[index] ?? source.value,
   }));
-  const origin = await explainFieldOrigin(
-    context,
-    entity,
-    input.entityId,
-    field,
-  );
+  const origin = snapshot.origin;
   return fieldExplanationOutput.parse({
     subject,
     field: field.key,
@@ -1310,36 +1317,9 @@ export async function explainField(
     qualityBreakdown: snapshot.qualityBreakdown,
     currentQualityValues: snapshot.currentQualityValues,
     resolutionEvidence: snapshot.resolutionEvidence,
-    truncated: [
-      finalSources.truncated,
-      countEvidence?.truncated ?? false,
-      snapshot.resolutionEvidenceTruncated,
-    ].some(Boolean),
+    truncated: finalSources.truncated || evidenceTruncated,
     actions,
   });
-}
-
-/** Suggested fields name who holds their value; other fields have no origin. */
-async function explainFieldOrigin(
-  context: Parameters<typeof explainField>[0],
-  entity: string,
-  entityId: string,
-  field: {
-    key: string;
-    control?: { suggest?: { mode?: string } | null } | null;
-  },
-) {
-  const shortcodeEntity = shortcodeEntities.find(
-    (candidate) => candidate === entity,
-  );
-  if (!shortcodeEntity || field.control?.suggest?.mode !== "fill") return null;
-  const recordId = await resolveLiveShortcode(
-    context.db,
-    entityId,
-    shortcodeEntity,
-  );
-  if (!recordId) return null;
-  return describeFieldOrigin(context.db, shortcodeEntity, recordId, field.key);
 }
 
 export { explainImageChain } from "./image-chain-explanation";

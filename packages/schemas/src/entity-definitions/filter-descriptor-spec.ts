@@ -60,6 +60,12 @@ const presetPatch = (expand: unknown): FilterPatch | undefined => {
   return patch;
 };
 
+/** Resolve a declared preset to its patch. Unknown values expand to nothing. */
+export const presetExpand =
+  (presets: ReadonlyMap<string, FilterPatch>) =>
+  (value: string): FilterPatch =>
+    presets.get(value) ?? {};
+
 /** The option presets a descriptor declares, by option value. */
 const declaredPresets = (
   descriptor: FilterDescriptorFacets,
@@ -102,7 +108,7 @@ export const filterSpecFromDescriptor = (
       ? wire.from.endsWith("From") && wire.to.endsWith("To")
       : descriptor.range.kind === "date");
   const expand = presets.size
-    ? (value: string) => presets.get(value) ?? {}
+    ? presetExpand(presets)
     : (runtime.rule ??
       (kind === "range" && wire.kind === "param"
         ? (value: string) => ({ [wire.name]: value })

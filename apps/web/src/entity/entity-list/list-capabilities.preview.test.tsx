@@ -550,8 +550,6 @@ it("fits populated declared money, count, date and identifier columns", async ()
     expect(width("expenseCount")).toBeLessThanOrEqual(48);
     // Money keeps its six-figure floor: fit samples only the first rows.
     expect(width("cost")).toBeLessThanOrEqual(104);
-    // One line in either density at the Sunroom type scale across macOS and
-    // Linux font metrics: "Sep 3 · ’25 · 1y ago".
     expect(width("purchaseDate")).toBeLessThanOrEqual(140);
   });
   expect(row?.querySelector('[data-column-id="primaryGtin"]')).toBeNull();

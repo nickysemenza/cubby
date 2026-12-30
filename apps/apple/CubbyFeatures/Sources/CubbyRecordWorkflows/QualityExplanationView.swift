@@ -526,7 +526,6 @@ private struct QualityExceptionControl: View {
         }
         TextField("Exception note", text: draft.note, axis: .vertical)
             .textFieldStyle(.roundedBorder)
-            .accessibilityLabel("Exception note")
         HStack(spacing: CubbyTokens.Space.md) {
             Button("Save exception") {
                 Task {

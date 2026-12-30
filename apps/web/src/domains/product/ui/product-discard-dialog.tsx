@@ -233,7 +233,7 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
         label: "Discard",
         pending: discard.isPending,
         disabled: needsEntryChoice,
-        onClick: () => submit(),
+        onClick: submit,
       }}
     >
       <Stack gap="md">

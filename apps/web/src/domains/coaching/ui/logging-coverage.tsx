@@ -2,12 +2,11 @@ import type {
   CoachingDailyStateOut,
   DayCompletenessKind,
 } from "@cubby/schemas/coaching";
-import { addDays } from "date-fns";
 import { useMemo } from "react";
 
 import { formatCalendarDay } from "~/lib/date-format";
+import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
-import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
 import {
   ActivityCalendarCard,
   type ActivityDay,
@@ -52,18 +51,18 @@ export interface LoggingCoverage {
   status: Map<string, DayCompletenessKind | "missing">;
 }
 
-/** Twelve weeks of intake logging ending at `asOfDate`. A day counts as
+/** Up to twelve weeks of available intake logging ending at `asOfDate`. A day counts as
  * logged when the coaching replay holds an intake total (or an explicit
  * fasting day). Unlogged/untracked days are marked `missing` so they render
  * distinctly from explicit fasting. */
 export function loggingCoverage(
   series: readonly CoachingDailyStateOut[],
   asOfDate: string,
+  dateFrom?: string,
 ): LoggingCoverage {
   const to = asOfDate;
-  const from = formatPlainDate(
-    addDays(parsePlainDate(asOfDate), -(COVERAGE_DAYS - 1)),
-  );
+  const earliest = shiftPlainDate(asOfDate, 1 - COVERAGE_DAYS);
+  const from = dateFrom && dateFrom > earliest ? dateFrom : earliest;
   const status = new Map<string, DayCompletenessKind | "missing">();
   const dayStates = new Map<string, ActivityDayState>();
   const days: ActivityDay[] = [];
@@ -104,13 +103,15 @@ export function loggingCoverage(
 export function LoggingCoverageCalendar({
   series,
   asOfDate,
+  dateFrom,
 }: {
   series: readonly CoachingDailyStateOut[];
   asOfDate: string;
+  dateFrom?: string;
 }) {
   const coverage = useMemo(
-    () => loggingCoverage(series, asOfDate),
-    [series, asOfDate],
+    () => loggingCoverage(series, asOfDate, dateFrom),
+    [series, asOfDate, dateFrom],
   );
   const describe = (day: ActivityDay) => {
     const kind = coverage.status.get(day.date);
@@ -118,9 +119,10 @@ export function LoggingCoverageCalendar({
       kind && kind !== "missing" ? COMPLETENESS_LABEL[kind] : "not logged";
     return `${formatCalendarDay(day.date, "dateShort")} · ${label}`;
   };
+  const dayCount = plainDateDaysBetween(coverage.from, coverage.to) + 1;
   const meta = [
-    "Last 12 weeks",
-    `${formatCount(coverage.logged)} of ${formatCount(COVERAGE_DAYS)} days logged`,
+    dayCount === COVERAGE_DAYS ? "Last 12 weeks" : null,
+    `${formatCount(coverage.logged)} of ${formatCount(dayCount)} days logged`,
     `${formatCount(coverage.complete)} complete`,
     coverage.fasting > 0 ? `${formatCount(coverage.fasting)} fasting` : null,
   ]

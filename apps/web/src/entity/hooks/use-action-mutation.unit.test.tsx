@@ -46,17 +46,19 @@ it("finishes an accepted write while caller follow-up work is still pending", as
       return data;
     });
   });
-  await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
-  expect(settled).toHaveBeenCalledTimes(1);
+  try {
+    await waitFor(() => {
+      expect(onSuccess).toHaveBeenCalledTimes(1);
+      expect(settled).toHaveBeenCalledTimes(1);
+      expect(result.current.isPending).toBe(false);
+    });
+  } finally {
+    await act(async () => {
+      complete();
+      await write;
+    });
+  }
   expect(result.current.isPending).toBe(false);
-  await act(async () => {
-    complete();
-    await write;
-  });
-  await waitFor(() => expect(result.current.isPending).toBe(false));
   expect(settled).toHaveBeenCalledTimes(1);
 });
 

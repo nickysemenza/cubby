@@ -205,13 +205,13 @@ export function useEntityEditSession<E extends EditableEntity>(
   const applyIssues = useCallback(
     (nextIssues: readonly EntityEditIssue[]) => {
       form.clearErrors();
+      const values = form.getValues();
       let focusRequested = false;
       for (const nextIssue of nextIssues) {
         const error = {
           type: nextIssue.source,
           message: nextIssue.message,
         };
-        const values = form.getValues();
         if (nextIssue.field && isDraftField(values, nextIssue.field)) {
           form.setError(nextIssue.field, error, {
             shouldFocus: !focusRequested,

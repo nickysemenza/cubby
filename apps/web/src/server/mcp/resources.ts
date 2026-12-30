@@ -100,9 +100,7 @@ export function registerCubbyResourceTemplates(server: McpServer): void {
     },
     async (uri, variables, extra) => {
       const principal = requireMemberForResource(extra);
-      const shortcode = singleVariable(variables.shortcode)
-        .trim()
-        .toUpperCase();
+      const shortcode = singleVariable(variables.shortcode);
       const parsed = parseShortcode(shortcode);
       if (!parsed) {
         throw new ResourceNotFoundError(uri.href);
@@ -118,12 +116,7 @@ export function registerCubbyResourceTemplates(server: McpServer): void {
       }
       const context = await selectOperationContext(principal.context, "strong");
       const result = await executeEntity(context, command.data);
-      if (
-        !result ||
-        typeof result !== "object" ||
-        !("item" in result) ||
-        !result.item
-      ) {
+      if (!result.item) {
         throw new ResourceNotFoundError(uri.href);
       }
       return {
@@ -295,6 +288,19 @@ export function registerCubbyResourceTemplates(server: McpServer): void {
       const db = getDb(principal.context.db);
       const prefix = argument.value.trim().toUpperCase();
       const pattern = `${escapeLikePrefix(prefix)}%`;
+      const queryRuns = () =>
+        db
+          .select({ shortcode: runTable.shortcode })
+          .from(runTable)
+          .where(
+            and(
+              eq(runTable.actorUserId, principal.context.actorContext.userId),
+              isNull(runTable.deletedAt),
+              ...(prefix ? [ilike(runTable.shortcode, pattern)] : []),
+            ),
+          )
+          .orderBy(asc(runTable.shortcode))
+          .limit(MAX_COMPLETIONS + 1);
 
       if (
         ref.uri === ENTITY_RESOURCE_TEMPLATE_URI &&
@@ -323,23 +329,7 @@ export function registerCubbyResourceTemplates(server: McpServer): void {
                 .orderBy(asc(entityIdentity.shortcode))
                 .limit(MAX_COMPLETIONS + 1)
             : Promise.resolve([]),
-          includeRuns
-            ? db
-                .select({ shortcode: runTable.shortcode })
-                .from(runTable)
-                .where(
-                  and(
-                    eq(
-                      runTable.actorUserId,
-                      principal.context.actorContext.userId,
-                    ),
-                    isNull(runTable.deletedAt),
-                    ...(prefix ? [ilike(runTable.shortcode, pattern)] : []),
-                  ),
-                )
-                .orderBy(asc(runTable.shortcode))
-                .limit(MAX_COMPLETIONS + 1)
-            : Promise.resolve([]),
+          includeRuns ? queryRuns() : Promise.resolve([]),
         ]);
         const values = [
           ...entityRows
@@ -357,18 +347,7 @@ export function registerCubbyResourceTemplates(server: McpServer): void {
       }
 
       if (ref.uri === RUN_RESOURCE_TEMPLATE_URI && argument.name === "runId") {
-        const rows = await db
-          .select({ shortcode: runTable.shortcode })
-          .from(runTable)
-          .where(
-            and(
-              eq(runTable.actorUserId, principal.context.actorContext.userId),
-              isNull(runTable.deletedAt),
-              ...(prefix ? [ilike(runTable.shortcode, pattern)] : []),
-            ),
-          )
-          .orderBy(asc(runTable.shortcode))
-          .limit(MAX_COMPLETIONS + 1);
+        const rows = await queryRuns();
         const values = rows.map((row) => row.shortcode);
         const hasMore = values.length > MAX_COMPLETIONS;
         return {

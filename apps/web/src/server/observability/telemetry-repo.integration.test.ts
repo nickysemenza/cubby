@@ -1,4 +1,4 @@
-import type { AiUsageTelemetry } from "@cubby/schemas/telemetry";
+import type { TelemetryMessageV1 } from "@cubby/schemas/telemetry";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -11,7 +11,7 @@ import { persistTelemetryMessages } from "./telemetry-repo";
 describe("AiUsage run attribution", () => {
   const ctx = withTestDb();
 
-  const usage = (runId?: string): AiUsageTelemetry => ({
+  const usage = (runId?: string): TelemetryMessageV1 => ({
     version: 1,
     queueType: "telemetry",
     eventId: crypto.randomUUID(),

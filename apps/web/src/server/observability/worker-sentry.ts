@@ -69,12 +69,7 @@ const forwardLogToSentry = (entry: ObservedLogEntry): void => {
   const attrs = flattenLogAttributes(entry.scope, entry.fields);
   Sentry.addBreadcrumb({
     category: `log.${entry.scope}`,
-    level:
-      entry.level === "warn"
-        ? "warning"
-        : entry.level === "error"
-          ? "error"
-          : entry.level,
+    level: entry.level === "warn" ? "warning" : entry.level,
     message: entry.message,
     data: attrs,
   });

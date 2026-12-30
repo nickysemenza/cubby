@@ -407,15 +407,11 @@ fn measure_is_missing(r: &MeasureRes) -> bool {
     !matches!(r, Ok(v) if v.value.is_finite())
 }
 
-fn nutrients_are_missing(r: &NutrientsRes) -> bool {
-    r.is_err()
-}
-
 fn trio_missing(trio: &Trio) -> WRowMissing {
     WRowMissing {
         price: measure_is_missing(&trio.price),
         weight: measure_is_missing(&trio.gram),
-        nutrients: nutrients_are_missing(&trio.nutrients),
+        nutrients: trio.nutrients.is_err(),
     }
 }
 
@@ -1909,8 +1905,6 @@ impl<'a> Engine<'a> {
     /// from the linked food with no hardcoded per-food constants. Errors when
     /// there's no estimable basis (renders as "—").
     fn estimated_trio(&self, grams: f64, p: &Planned<'_, 'a>) -> Trio {
-        // `!(grams > 0.0)` also rejects NaN (every NaN comparison is false), so a
-        // non-finite basis can't slip past into a poisoned conversion.
         if p.resolved.kind != WRowKind::Ingredient || !grams.is_finite() || grams <= 0.0 {
             return Trio::all_err("no basis for estimate");
         }
@@ -2033,7 +2027,7 @@ impl<'a> Engine<'a> {
         let missing = WRowMissing {
             price: measure_is_missing(&trio.price) || (uses_own(plan.cost) && own_missing.price),
             weight: measure_is_missing(&trio.gram) || (uses_own(plan.weight) && own_missing.weight),
-            nutrients: nutrients_are_missing(&trio.nutrients)
+            nutrients: trio.nutrients.is_err()
                 || (uses_own(plan.nutrients) && own_missing.nutrients),
         };
         let mut missing_nutrient_codes = self.missing_nutrient_codes(&trio.nutrients);

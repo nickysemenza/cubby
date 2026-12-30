@@ -64,8 +64,8 @@ export function StackedValue({
   /** Relative dates can cross a clock boundary between SSR and hydration. */
   suppressSecondaryHydrationWarning?: boolean;
 }) {
-  const identity = useIdentityCell();
   const cell = useContext(DenseCellContext);
+  const identity = cell?.identity === true;
   return (
     <span
       data-stacked-value={cell ? "" : undefined}

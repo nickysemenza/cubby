@@ -598,7 +598,6 @@ export type CalendarItemKeyFacts = {
 
 /** Entity identity owns links/media; occurrence identity owns layout/selection. */
 export const calendarItemKey = (item: CalendarItemKeyFacts): string => {
-  if (item.kind === "event") return `event:${item.id}`;
   const base = `${item.kind}:${item.id}`;
   if (item.kind === "purchase")
     return `${base}:${item.occurrence}:${item.startDate}`;
@@ -790,10 +789,23 @@ export const calendarSourceMatches = (
       ),
   );
 
+const calendarWindowBounds = {
+  startDate: plainDate,
+  endDateExclusive: plainDate,
+};
+
+const orderedCalendarBounds = (value: {
+  startDate: string;
+  endDateExclusive: string;
+}) => value.startDate < value.endDateExclusive;
+const calendarBoundsOrderError = {
+  message: "endDateExclusive must be after startDate",
+  path: ["endDateExclusive"],
+};
+
 export const calendarWindowInput = z
   .object({
-    startDate: plainDate,
-    endDateExclusive: plainDate,
+    ...calendarWindowBounds,
     ...calendarKindFields,
     ...calendarMemberFields,
     orders: calendarFilterFields.orders,
@@ -805,10 +817,7 @@ export const calendarWindowInput = z
       ),
   })
   .strict()
-  .refine((value) => value.startDate < value.endDateExclusive, {
-    message: "endDateExclusive must be after startDate",
-    path: ["endDateExclusive"],
-  })
+  .refine(orderedCalendarBounds, calendarBoundsOrderError)
   .refine((value) => calendarRangeDays(value) <= MAX_CALENDAR_RANGE_DAYS, {
     message: `calendar range cannot exceed ${MAX_CALENDAR_RANGE_DAYS} days`,
     path: ["endDateExclusive"],
@@ -974,10 +983,8 @@ const calendarOverviewItemBase = {
 };
 
 /** One Google calendar a compact event appears on, as a label and stripe need it. */
-const calendarOverviewEventCalendar = z.object({
-  id: z.string().min(1),
-  name: z.string(),
-  color: z.string(),
+const calendarOverviewEventCalendar = calendarEventCalendarRef.omit({
+  memberId: true,
 });
 
 /**
@@ -1043,10 +1050,6 @@ const calendarOverviewItem = z
   ])
   .meta({ id: "CalendarOverviewItem" });
 export type CalendarOverviewItem = z.infer<typeof calendarOverviewItem>;
-export type CalendarOverviewEventItem = Extract<
-  CalendarOverviewItem,
-  { kind: "event" }
->;
 
 /**
  * One day of an overview: the figures `sumCalendarDays` adds, plus exact
@@ -1054,13 +1057,7 @@ export type CalendarOverviewEventItem = Extract<
  */
 const calendarOverviewDay = z
   .object({
-    actualSpend: money,
-    plannedSpend: money,
-    taskCount: z.number().int(),
-    openTaskCount: z.number().int(),
-    mealCount: z.number().int(),
-    dinnerCount: z.number().int(),
-    unslottedMealCount: z.number().int(),
+    ...calendarDaySummary.omit({ mealKcal: true, itemIds: true }).shape,
     /**
      * Every record whose span covers the day, meals and plantings included:
      * the length of `calendar.range`'s `itemIds` for the same day.
@@ -1137,14 +1134,10 @@ export type CalendarTimelineOut = z.infer<typeof calendarTimelineOut>;
 export const calendarDetailInput = z
   .object({
     parent: calendarRangeInput,
-    startDate: plainDate,
-    endDateExclusive: plainDate,
+    ...calendarWindowBounds,
   })
   .strict()
-  .refine((value) => value.startDate < value.endDateExclusive, {
-    message: "endDateExclusive must be after startDate",
-    path: ["endDateExclusive"],
-  })
+  .refine(orderedCalendarBounds, calendarBoundsOrderError)
   .refine(
     (value) =>
       value.startDate >= value.parent.startDate &&

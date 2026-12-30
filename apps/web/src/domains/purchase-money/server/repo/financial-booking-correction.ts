@@ -23,7 +23,10 @@ import {
   readLedgerTransfer,
   updateLedgerTransfer,
 } from "~/domains/ledger-transfer/server/repo/ledger-transfer";
-import { loadFinancialBookingLineage } from "~/domains/purchase-money/server/repo/financial-booking";
+import {
+  loadFinancialBookingLineage,
+  refreshBookingExpenseFingerprint,
+} from "~/domains/purchase-money/server/repo/financial-booking";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -234,13 +237,12 @@ export async function previewFinancialBookingCorrection(
 }
 export async function commitFinancialBookingCorrection(
   db: Database,
-  review: FinancialBookingCorrectionPreview,
+  raw: FinancialBookingCorrectionPreview,
   actor: ActorContext,
 ) {
   return withMoneyLock(db, async (txDb) => {
-    const decisionDigest = digestValue(
-      financialBookingCorrectionPreview.parse(review),
-    );
+    const review = financialBookingCorrectionPreview.parse(raw);
+    const decisionDigest = digestValue(review);
     const transactionId = await resolveOrThrow(
       txDb,
       "financialTransaction",
@@ -271,18 +273,10 @@ export async function commitFinancialBookingCorrection(
     }
 
     const fresh = await previewFinancialBookingCorrection(txDb, review);
-    if (
-      JSON.stringify(fresh) !==
-      JSON.stringify(financialBookingCorrectionPreview.parse(review))
-    )
+    if (JSON.stringify(fresh) !== JSON.stringify(review))
       return constraintViolation(
         "The correction changed after review. Preview it again.",
       );
-    const id = await resolveOrThrow(
-      txDb,
-      "financialTransaction",
-      review.transactionId,
-    );
     if (review.action.kind === "attach_reimbursement") {
       const { purchaseId } = review.action;
       await updateExpenses(
@@ -303,14 +297,11 @@ export async function commitFinancialBookingCorrection(
         },
         actor,
       );
-      await getDb(txDb)
-        .update(financialTransaction)
-        .set({
-          bookingExpenseFingerprint: digestValue(
-            await loadFinancialBookingLineage(txDb, review.transactionId),
-          ),
-        })
-        .where(eq(financialTransaction.id, id));
+      await refreshBookingExpenseFingerprint(
+        txDb,
+        transactionId,
+        review.transactionId,
+      );
       const result = financialBookingCorrectionResult.parse({
         transactionId: review.transactionId,
         purchaseId: review.action.purchaseId,
@@ -323,7 +314,7 @@ export async function commitFinancialBookingCorrection(
           bookingDecisionFingerprint: `corrected:${decisionDigest}`,
           bookingCorrectionReceipt: { digest: decisionDigest, result },
         })
-        .where(eq(financialTransaction.id, id));
+        .where(eq(financialTransaction.id, transactionId));
       return result;
     }
     const target = await readLedgerTransfer(txDb, review.action.transferId);
@@ -365,7 +356,7 @@ export async function commitFinancialBookingCorrection(
         bookingDecisionFingerprint: `corrected:${decisionDigest}`,
         bookingCorrectionReceipt: { digest: decisionDigest, result },
       })
-      .where(eq(financialTransaction.id, id));
+      .where(eq(financialTransaction.id, transactionId));
     return result;
   });
 }

@@ -330,7 +330,7 @@ function BooleanEditor({ form, path, label }: NodeProps) {
               name={field.name}
               onBlur={field.onBlur}
               ref={field.ref}
-              onCheckedChange={(checked) => field.onChange(checked)}
+              onCheckedChange={field.onChange}
               aria-invalid={fieldState.invalid}
             />
           </Row>
@@ -430,18 +430,16 @@ function FieldRows({
 }) {
   return (
     <>
-      {fields
-        .filter((field) => isDrawn(field.schema))
-        .map((field) => (
-          <NodeEditor
-            key={field.key}
-            form={form}
-            path={`${path}.${field.key}`}
-            label={field.label}
-            schema={field.schema}
-            required={field.required}
-          />
-        ))}
+      {fields.map((field) => (
+        <NodeEditor
+          key={field.key}
+          form={form}
+          path={`${path}.${field.key}`}
+          label={field.label}
+          schema={field.schema}
+          required={field.required}
+        />
+      ))}
     </>
   );
 }
@@ -494,22 +492,13 @@ function PairRow({
   const [left, right] = pair;
   const side = (field: StructuredField) => (
     <div className="flex min-w-[11rem] flex-1">
-      {"amount" in field.schema.node ? (
-        <AmountEditor
-          form={form}
-          path={`${path}.${field.key}`}
-          label={field.label}
-          upper={field.schema.node.amount.upper}
-        />
-      ) : (
-        <NodeEditor
-          form={form}
-          path={`${path}.${field.key}`}
-          label={field.label}
-          schema={field.schema}
-          required={field.required}
-        />
-      )}
+      <NodeEditor
+        form={form}
+        path={`${path}.${field.key}`}
+        label={field.label}
+        schema={field.schema}
+        required={field.required}
+      />
     </div>
   );
   return (

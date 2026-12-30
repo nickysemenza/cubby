@@ -161,9 +161,9 @@ function useInfiniteTableListPlan<
         {
           pagination: { pageIndex, pageSize },
           filters,
+          includeCount,
+          includeTotals: includeTotals && pageIndex === 0,
         };
-      if (includeCount !== undefined) params.includeCount = includeCount;
-      params.includeTotals = includeTotals && pageIndex === 0;
       if (queryParams.sort !== undefined) params.sort = sortParams;
       if (groupBy) params.groupBy = groupBy;
       if (nesting) params.nesting = nesting;
@@ -265,22 +265,9 @@ export function useInfiniteTableList<
   TFilters,
   TData extends IdentifiedListRow,
   TPage extends ListQueryResponse<TData> = ListQueryResponse<TData>,
->({
-  queryOptions,
-  buildFilters,
-  tableState,
-  groupBy,
-  nesting,
-  foldGroups,
-  resultMembership,
-  includeCount = false,
-  includeTotals = true,
-  summaryOnly,
-}: UseInfiniteTableListOptions<
-  TFilters,
-  TData,
-  TPage
->): UseInfiniteTableListReturn<TData, TPage> {
+>(
+  options: UseInfiniteTableListOptions<TFilters, TData, TPage>,
+): UseInfiniteTableListReturn<TData, TPage> {
   const queryClient = useQueryClient();
   const {
     firstPageOptions,
@@ -289,18 +276,7 @@ export function useInfiniteTableList<
     memberPlanFor,
     infiniteQueryKey,
     scope,
-  } = useInfiniteTableListPlan({
-    queryOptions,
-    buildFilters,
-    tableState,
-    groupBy,
-    nesting,
-    foldGroups,
-    resultMembership,
-    includeCount,
-    includeTotals,
-    summaryOnly,
-  });
+  } = useInfiniteTableListPlan(options);
 
   // SAFETY: this adapter narrows TanStack's observer result to the exact
   // page/result members consumed below; queryFn and getNextPageParam carry the
@@ -389,10 +365,9 @@ export function useInfiniteTableList<
     request: Promise<FetchResult>;
     startedFetching: boolean;
   } | null>(null);
-  const queryScope = scope;
-  const activeQueryScopeRef = useRef(queryScope);
-  if (activeQueryScopeRef.current !== queryScope) {
-    activeQueryScopeRef.current = queryScope;
+  const activeQueryScopeRef = useRef(scope);
+  if (activeQueryScopeRef.current !== scope) {
+    activeQueryScopeRef.current = scope;
     nextPageInFlightRef.current = null;
   }
   const latestStateRef = useRef({
@@ -526,8 +501,8 @@ export function useInfiniteTableList<
     memberships,
     isLoading,
     error: error instanceof Error ? error : null,
-    tableState,
-    scope: queryScope,
+    tableState: options.tableState,
+    scope,
     scopedPlan,
     memberPlanFor,
     // Infinite scroll doesn't track per-query timing

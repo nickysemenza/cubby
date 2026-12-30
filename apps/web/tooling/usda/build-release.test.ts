@@ -433,6 +433,20 @@ describe("buildRelease", () => {
     },
   );
 
+  it("rejects a missing input file without publishing a release", async () => {
+    writeFixture(FIXTURE);
+    fs.rmSync(path.join(csvDir, "food_nutrient.csv"));
+
+    await expect(
+      buildRelease({ csvDir, outDir, release: "2026-04" }),
+    ).rejects.toMatchObject({
+      code: "ENOENT",
+      path: path.join(csvDir, "food_nutrient.csv"),
+    });
+
+    expect(fs.readdirSync(outDir)).toEqual([]);
+  });
+
   it("recovers an interrupted replacement before concurrent rebuilds stage input", async () => {
     writeFixture(FIXTURE);
     const options = { csvDir, release: "2026-04", outDir } as const;

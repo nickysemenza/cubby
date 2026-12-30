@@ -35,7 +35,6 @@ import {
   type DecisionRow,
   type EntityProvenanceContribution,
   LAYER_META,
-  MAX_CANDIDATES_PER_FACT,
   formatReadableValue,
   makeCandidate,
   makeFactRow,
@@ -132,9 +131,7 @@ function buildCoverFactRow(
           observedAt: img.observedAt ?? null,
         }),
       );
-      if (candidates.length >= MAX_CANDIDATES_PER_FACT) break;
     }
-    if (candidates.length >= MAX_CANDIDATES_PER_FACT) break;
   }
 
   if (candidates.length === 0) {
@@ -368,11 +365,6 @@ function summarizeGraph(
 }
 
 /**
- * Authorized, cursor-paginated entity-level provenance graph powering
- * Option A (Concentric Influence Rings) and Option C (Layer-Peel X-Ray)
- * across Web and SwiftUI.
- */
-/**
  * The domain adapter that explains an entity's money, ownership and evidence,
  * or null for an entity explained by its field model alone.
  */
@@ -466,13 +458,7 @@ export async function loadEntityProvenanceGraph(
   const latestDecisionByField = new Map<string, DecisionRow>();
   for (const row of recentDecisions) {
     if (row.field && !latestDecisionByField.has(row.field)) {
-      latestDecisionByField.set(row.field, {
-        id: row.id,
-        field: row.field,
-        actorKind: row.actorKind,
-        kind: row.kind,
-        at: row.at,
-      });
+      latestDecisionByField.set(row.field, { ...row, field: row.field });
     }
   }
 

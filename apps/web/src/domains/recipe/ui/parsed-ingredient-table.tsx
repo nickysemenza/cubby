@@ -9,25 +9,16 @@ import {
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
-import { AddIcon } from "~/ui/icons/add.gen";
 import { ErrorIcon } from "~/ui/icons/error.gen";
 import { badgeVariants } from "~/ui/primitives/badge";
-import { Button } from "~/ui/primitives/button";
 import { formatAmounts } from "~/ui/primitives/format-amount";
 import { Row } from "~/ui/surfaces/row";
 
 import { CopyCorpusButton } from "./copy-corpus-button";
-import {
-  alternateIngredientNames,
-  parseIngredientLines,
-  primaryIngredientName,
-} from "./recipe-form/ingredient-line-utils";
 import type { IngredientMatchMap } from "./use-ingredient-matches";
 
 /** A line that names another recipe in the same book, as the crate resolved it. */
 export type SubRecipeLink = {
-  /** The tree item id the reference resolved to. */
-  targetId: string;
   /** The target's display name, for the chip. */
   label: string;
   /** The target will exist after import, so this line becomes a recipe link. */
@@ -54,66 +45,37 @@ export type ParsedLineRow = {
 };
 
 /**
- * Compact parsed-ingredient table shared by the cookbook importer and (optionally)
- * the recipe form: each line is shown as name / amount / modifier, with matched
- * ingredients rendered as an inline link and unmatched ones flagged. `matchMap`
- * comes from {@link useIngredientMatches} (one batched lookup); when `onCreate`
- * is given, unmatched rows get a "+" to create the ingredient (recipe-form
- * behavior); otherwise they read "· new" (cookbook import, which find-or-creates
- * on import).
+ * Display the cookbook's parsed name, quantity and modifier, together with
+ * ingredient matches and the lines that will create new ingredients on import.
  *
- * Pass `rows` to render a parse the caller already holds, or `lines` to have
- * them parsed here with WASM. The cookbook importer takes the first path
- * deliberately: its parse came from the crate and is the one the import stores,
- * so re-parsing here could show a reading that never gets persisted.
+ * Use the preview's existing cookbook parse so display and import agree.
  */
 export function ParsedIngredientTable({
-  lines,
   rows: providedRows,
   matchMap,
   matchReady,
-  onCreate,
 }: {
-  lines?: string[];
-  rows?: readonly ParsedLineRow[];
+  rows: readonly ParsedLineRow[];
   matchMap: IngredientMatchMap;
   matchReady: boolean;
-  onCreate?: (name: string) => void;
 }) {
-  const rows = useMemo<(ParsedLineRow & { rowKey: string })[]>(() => {
+  const rows = useMemo(() => {
     const occurrences = new Map<string, number>();
-    const source: readonly ParsedLineRow[] =
-      providedRows ??
-      parseIngredientLines(lines ?? []).map((row) => {
-        const alternatives = alternateIngredientNames(row.parsed);
-        return {
-          raw: row.raw,
-          parsed: {
-            name: primaryIngredientName(row.parsed),
-            amounts: row.parsed.effective_amounts,
-            modifier: row.parsed.modifier ?? null,
-            ...(alternatives.length > 0 ? { alternatives } : {}),
-            ...(row.parsed.optional ? { optional: true } : {}),
-          },
-        };
-      });
-    return source.map((row) => {
+    return providedRows.map((row) => {
       const occurrence = occurrences.get(row.raw) ?? 0;
       occurrences.set(row.raw, occurrence + 1);
-      return { ...row, rowKey: `${row.raw}\u0000${occurrence}` };
+      const match = matchMap.get(row.parsed.name.toLowerCase()) ?? null;
+      return { ...row, match, rowKey: `${row.raw}\u0000${occurrence}` };
     });
-  }, [lines, providedRows]);
+  }, [providedRows, matchMap]);
   const imageRefs = useMemo(
     () =>
-      rows.flatMap((row) => {
-        const matched = row.parsed.name
-          ? matchMap.get(row.parsed.name.toLowerCase())
-          : null;
-        return matched
-          ? [{ entityKind: "ingredient" as const, entityId: matched.id }]
-          : [];
-      }),
-    [matchMap, rows],
+      rows.flatMap(({ match }) =>
+        match
+          ? [{ entityKind: "ingredient" as const, entityId: match.id }]
+          : [],
+      ),
+    [rows],
   );
   const displayImages = useEntityDisplayImages(imageRefs);
   if (rows.length === 0) return null;
@@ -121,11 +83,8 @@ export function ParsedIngredientTable({
     <StaticTable
       className="table-auto"
       hideHeader
-      rows={rows.flatMap(({ raw, parsed, link, rowKey }) => {
+      rows={rows.flatMap(({ raw, parsed, link, rowKey, match }) => {
         const name = parsed.name || raw;
-        const match = parsed.name
-          ? matchMap.get(parsed.name.toLowerCase())
-          : null;
         // A line that resolves to another recipe in the book is never a new
         // ingredient — it becomes a sub-recipe link — so the "will be created"
         // warning would be describing something that does not happen.
@@ -179,26 +138,13 @@ export function ParsedIngredientTable({
                     <span className={isNew ? "text-warning-ink" : ""}>
                       {name}
                     </span>
-                    {isNew && onCreate ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="size-5 p-0 text-warning hover:bg-warning/15 hover:text-warning"
-                        onClick={() => onCreate(parsed.name)}
-                        title="Add to your library"
+                    {isNew && (
+                      <span
+                        className="text-warning-ink"
+                        title="Will be created on import"
                       >
-                        <AddIcon className="size-3" />
-                      </Button>
-                    ) : (
-                      isNew && (
-                        <span
-                          className="text-warning-ink"
-                          title="Will be created on import"
-                        >
-                          · new
-                        </span>
-                      )
+                        · new
+                      </span>
                     )}
                   </Row>
                 )}
@@ -245,7 +191,7 @@ export function ParsedIngredientTable({
                 name={parsed.name}
                 amounts={parsed.amounts}
                 modifier={parsed.modifier}
-                label={undefined}
+                label=""
               />
             ) : (
               (parsed.modifier ?? "")

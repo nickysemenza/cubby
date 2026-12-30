@@ -1,9 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { imageShortcode } from "@cubby/schemas/identifiers";
-import {
-  productLabelNutrition,
-  type ProductLabelNutrition,
-} from "@cubby/schemas/nutrition";
+import { type ProductLabelNutrition } from "@cubby/schemas/nutrition";
 import {
   TIER1_NUTRIENTS,
   isNutrientKey,
@@ -27,8 +24,7 @@ import { Stack } from "~/ui/surfaces/stack";
 const labelValue = (nutrition: ProductLabelNutrition, key: NutrientKey) => {
   const measured = nutrition.nutrients[key];
   if (measured !== undefined) return measured;
-  return nutrition.inferenceEvidence &&
-    nutrition.inferredZeroNutrients?.includes(key)
+  return nutrition.inferredZeroNutrients?.includes(key)
     ? "0 (inferred)"
     : "Unknown";
 };
@@ -47,10 +43,10 @@ export function LabelNutritionReview({
   const analysis = status.data?.analyses.find((entry) => entry.preferred);
   const proposal = useMemo(() => {
     if (!analysis?.result.nutritionFacts) return null;
-    return productLabelNutrition.parse({
+    return {
       ...analysis.result.nutritionFacts,
       source: `Package label ${id} · analysis ${analysis.createdAt}`,
-    });
+    } satisfies ProductLabelNutrition;
   }, [analysis, id]);
   const current = product.labelNutrition;
   const original =
@@ -115,12 +111,12 @@ export function LabelNutritionReview({
                       (key) => TIER1_NUTRIENTS[key].displayName,
                     ),
                     col.text("Current", (key) => labelValue(current, key)),
-                    col.text("Detected", (key) => (
-                      <>
-                        {labelValue(proposal, key)}{" "}
-                        {TIER1_NUTRIENTS[key].unit.toLowerCase()}
-                      </>
-                    )),
+                    col.text("Detected", (key) => {
+                      const value = labelValue(proposal, key);
+                      return value === "Unknown"
+                        ? value
+                        : `${value} ${TIER1_NUTRIENTS[key].unit.toLowerCase()}`;
+                    }),
                   ]}
                 />
               </Disclosure>

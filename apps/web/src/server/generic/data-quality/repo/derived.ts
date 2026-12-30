@@ -12,19 +12,17 @@ export const qualityDerivedComputes: Record<string, DerivedAdapter> =
   Object.fromEntries(
     scoredEntities.map((kind) => [
       `quality.${kind}`,
-      Object.assign(
-        derivedSink({
-          prepare: (db, ids) => prepareQualityPublications(db, kind, ids),
-          publish: async (tx, ids, rows) => {
-            const keep = new Set(ids);
-            await publishQualitySnapshots(tx, {
-              kind,
-              ids,
-              rows: rows.filter((row) => keep.has(row.entityId)),
-            });
-          },
-        }),
-        { preparationBatchSize: QUALITY_BATCH_SIZE },
-      ),
+      derivedSink({
+        preparationBatchSize: QUALITY_BATCH_SIZE,
+        prepare: (db, ids) => prepareQualityPublications(db, kind, ids),
+        publish: async (tx, ids, rows) => {
+          const keep = new Set(ids);
+          await publishQualitySnapshots(tx, {
+            kind,
+            ids,
+            rows: rows.filter((row) => keep.has(row.entityId)),
+          });
+        },
+      }),
     ]),
   );

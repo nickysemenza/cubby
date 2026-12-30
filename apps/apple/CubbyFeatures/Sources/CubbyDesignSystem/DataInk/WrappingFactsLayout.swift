@@ -53,7 +53,8 @@ package struct WrappingFactsLayout: Layout {
     package func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width =
             proposal.width.flatMap { $0.isFinite ? $0 : nil }
-            ?? subviews.reduce(0) { $0 + $1.sizeThatFits(.unspecified).width + spacing }
+            ?? (subviews.reduce(0) { $0 + $1.sizeThatFits(.unspecified).width }
+                + spacing * CGFloat(max(0, subviews.count - 1)))
         return arrangement(width: max(0, width), subviews: subviews).0
     }
 

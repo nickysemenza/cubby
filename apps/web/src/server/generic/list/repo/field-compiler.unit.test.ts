@@ -58,9 +58,9 @@ describe("list field compiler", () => {
   const whereSql = (where: ReturnType<typeof and>) =>
     renderWhereSql(where) ?? "";
 
-  it("compiles a related path ending in a hierarchy to EXISTS over its descendants", () => {
+  const inventoryScaffold = () => {
     const valuations = listPrepare(async () => new Map<string, number>());
-    const scaffold = listScaffold("inventory", inventoryEntry, {
+    return listScaffold("inventory", inventoryEntry, {
       readSchema: inventoryRepositoryReadSchema,
       derived: {
         valuation: valuations.value(() => sql`0`),
@@ -69,6 +69,10 @@ describe("list field compiler", () => {
         valuationStatus: valuations.value(() => sql`0`),
       },
     });
+  };
+
+  it("compiles a related path ending in a hierarchy to EXISTS over its descendants", () => {
+    const scaffold = inventoryScaffold();
     const included = whereSql(
       and(...scaffold.filterPredicates({ categoryFilter: ["CAT-2345"] })),
     );
@@ -90,16 +94,7 @@ describe("list field compiler", () => {
   });
 
   it("orders a to-one related path by a correlated scalar subquery", () => {
-    const valuations = listPrepare(async () => new Map<string, number>());
-    const scaffold = listScaffold("inventory", inventoryEntry, {
-      readSchema: inventoryRepositoryReadSchema,
-      derived: {
-        valuation: valuations.value(() => sql`0`),
-        amount: [sql`unit`, sql`size`],
-        ...unusedBindings,
-        valuationStatus: valuations.value(() => sql`0`),
-      },
-    });
+    const scaffold = inventoryScaffold();
     const [clause] =
       scaffold.derivedSort({ orderBy: "category", direction: "asc" }) ?? [];
     // The path starts at the outer row's own reference, not a second read
@@ -148,16 +143,7 @@ describe("list field compiler", () => {
   });
 
   it("orders a compound derived value part by part", () => {
-    const valuations = listPrepare(async () => new Map<string, number>());
-    const scaffold = listScaffold("inventory", inventoryEntry, {
-      readSchema: inventoryRepositoryReadSchema,
-      derived: {
-        valuation: valuations.value(() => sql`0`),
-        amount: [sql`unit`, sql`size`],
-        ...unusedBindings,
-        valuationStatus: valuations.value(() => sql`0`),
-      },
-    });
+    const scaffold = inventoryScaffold();
     expect(
       scaffold
         .derivedSort({ orderBy: "amount", direction: "desc" })
@@ -318,13 +304,12 @@ describe("list field compiler", () => {
     });
     expect(loads).toBe(0);
     expect(skipped.has(valuations)).toBe(false);
-    expect(
-      await scaffold.context(db, {
-        filters: {},
-        sorts: [{ orderBy: "valuation", direction: "asc" }],
-        readIntent: "count",
-      }),
-    ).toBeDefined();
+    const count = await scaffold.context(db, {
+      filters: {},
+      sorts: [{ orderBy: "valuation", direction: "asc" }],
+      readIntent: "count",
+    });
+    expect(count.has(valuations)).toBe(false);
     expect(loads).toBe(0);
 
     const filters = { valuationStatus: "valued" };
@@ -385,17 +370,17 @@ describe("list field compiler", () => {
     expect(localFilters).toEqual(["valued", "unvalued"]);
     await read("valued", new ListPreparationScope(db));
     expect(sharedLoads).toBe(2);
+    const expected = new Error("Synthetic prepare failure");
+    let failureLoads = 0;
     const failure = sharedListPrepare(async () => {
-      throw new Error("Synthetic prepare failure");
+      failureLoads += 1;
+      throw expected;
     });
-    const failures = await Promise.allSettled([
-      preparation.load(failure, db, {}),
-      preparation.load(failure, db, {}),
+    await Promise.all([
+      expect(preparation.load(failure, db, {})).rejects.toBe(expected),
+      expect(preparation.load(failure, db, {})).rejects.toBe(expected),
     ]);
-    expect(failures.map((result) => result.status)).toEqual([
-      "rejected",
-      "rejected",
-    ]);
+    expect(failureLoads).toBe(1);
   });
 
   it("negates a predicate only over filter-independent prepared data", async () => {
@@ -510,7 +495,10 @@ describe("list field compiler", () => {
         }),
       );
     expect(column("status")).toBe('rs1."status"');
-    expect(column("projectId")).not.toBe('rs1."projectId"');
+    const inheritedProject = column("projectId");
+    expect(inheritedProject).toContain("WITH RECURSIVE");
+    expect(inheritedProject).toContain('"rs1"."parentTaskId"');
+    expect(inheritedProject).toContain('"rs1"."projectMode"');
   });
 });
 

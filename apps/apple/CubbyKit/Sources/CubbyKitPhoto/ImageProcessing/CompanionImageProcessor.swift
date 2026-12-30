@@ -137,14 +137,7 @@ public struct CompanionImageProcessor: Sendable {
             throw Failure.unsupportedOutputContentType(output.contentType)
         }
 
-        let data = try await download(source.url)
-        try Task.checkCancellation()
-        guard data.count <= PhotoFile.maximumByteCount else {
-            throw Failure.sourceTooLarge(actual: data.count, maximum: PhotoFile.maximumByteCount)
-        }
-        guard data.sha256Hex == source.sha256 else {
-            throw Failure.sourceChecksumMismatch
-        }
+        let data = try await verifiedSourceData(for: source)
 
         // A queued lift holds only the compressed original, and transfers stay concurrent.
         let cutout: Cutout
@@ -320,14 +313,7 @@ public struct CompanionImageProcessor: Sendable {
         guard Self.isSecureOrLocalDevelopment(source.url) else {
             throw Failure.insecureTransferURL
         }
-        let data = try await download(source.url)
-        try Task.checkCancellation()
-        guard data.count <= PhotoFile.maximumByteCount else {
-            throw Failure.sourceTooLarge(actual: data.count, maximum: PhotoFile.maximumByteCount)
-        }
-        guard data.sha256Hex == source.sha256 else {
-            throw Failure.sourceChecksumMismatch
-        }
+        let data = try await verifiedSourceData(for: source)
         let decodeStarted = ContinuousClock.now
         let file = try PhotoFile.materialize(
             data: data, filename: source.url.lastPathComponent, contentType: source.contentType)
@@ -338,6 +324,18 @@ public struct CompanionImageProcessor: Sendable {
             diagnostics: .init(
                 decodeMilliseconds: Self.milliseconds(since: decodeStarted),
                 width: image.width, height: image.height, orientation: Self.orientation(in: data)))
+    }
+
+    private func verifiedSourceData(for source: CompanionImageSource) async throws -> Data {
+        let data = try await download(source.url)
+        try Task.checkCancellation()
+        guard data.count <= PhotoFile.maximumByteCount else {
+            throw Failure.sourceTooLarge(actual: data.count, maximum: PhotoFile.maximumByteCount)
+        }
+        guard data.sha256Hex == source.sha256 else {
+            throw Failure.sourceChecksumMismatch
+        }
+        return data
     }
 
     private static func orientation(in data: Data) -> Int? {

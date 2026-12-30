@@ -18,7 +18,7 @@ export const chatgptContract = defineContract(
     }),
     connect: mutation({
       native: { method: "connectChatGpt" },
-      note: "Interactive ChatGPT OAuth connect; browser only",
+      note: "Interactive ChatGPT OAuth connect after browser or native sign-in",
       input: chatGptAuthorization,
       output: chatGptStatus,
     }),

@@ -53,18 +53,6 @@ public struct PhotoRoutingEvidence: Codable, Hashable, Sendable {
         self.recordConfidence = recordConfidence
     }
 
-    /// Compatibility shape: the first id is a deterministic winner and the rest are its allowed
-    /// alternatives. Wave 2 callers should pass the winner and allowlist separately.
-    public init(
-        photoID: String, summary: String, deterministicCandidateIDs: [String],
-        typeConfidence: Double? = nil, recordConfidence: Double? = nil
-    ) {
-        self.init(
-            photoID: photoID, summary: summary, deterministicCandidateID: deterministicCandidateIDs.first,
-            allowedCandidateIDs: deterministicCandidateIDs, typeConfidence: typeConfidence,
-            recordConfidence: recordConfidence)
-    }
-
     /// A photo Foundation Models can actually help: candidates exist, none won outright.
     public var isAmbiguous: Bool { deterministicCandidateID == nil && !allowedCandidateIDs.isEmpty }
 }
@@ -137,8 +125,10 @@ public struct PhotoSemanticReranker: Sendable {
     public func deterministic(
         evidence: [PhotoRoutingEvidence], candidates: [PhotoRoutingCandidate]
     ) -> PhotoRerankingResult {
-        PhotoRerankingResult(
-            decisions: deterministicDecisions(evidence: evidence, candidates: candidates),
+        let candidateByID = Dictionary(
+            candidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return PhotoRerankingResult(
+            decisions: deterministicDecisions(evidence: evidence, candidateByID: candidateByID),
             modelStatus: .unavailable(.modelNotReady))
     }
 
@@ -147,7 +137,9 @@ public struct PhotoSemanticReranker: Sendable {
         candidates: [PhotoRoutingCandidate],
         locale: Locale = .current
     ) async throws -> PhotoRerankingResult {
-        let fallback = deterministicDecisions(evidence: evidence, candidates: candidates)
+        let candidateByID = Dictionary(
+            candidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let fallback = deterministicDecisions(evidence: evidence, candidateByID: candidateByID)
         // Only ambiguous photos reach the model; a deterministic winner is never re-asked, and a
         // photo with no candidates has nothing to choose from.
         let ambiguous = evidence.filter(\.isAmbiguous)
@@ -165,7 +157,7 @@ public struct PhotoSemanticReranker: Sendable {
             try Task.checkCancellation()
             return PhotoRerankingResult(
                 decisions: validated(
-                    ranked, evidence: ambiguous, candidates: allowedCandidates, fallback: fallback),
+                    ranked, evidence: ambiguous, candidateByID: candidateByID, fallback: fallback),
                 modelStatus: .used)
         } catch is CancellationError {
             throw CancellationError()
@@ -177,11 +169,10 @@ public struct PhotoSemanticReranker: Sendable {
     }
 
     private func deterministicDecisions(
-        evidence: [PhotoRoutingEvidence], candidates: [PhotoRoutingCandidate]
+        evidence: [PhotoRoutingEvidence], candidateByID: [String: PhotoRoutingCandidate]
     ) -> [PhotoRoutingDecision] {
-        let byID = Dictionary(candidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return evidence.map { photo in
-            guard let id = photo.deterministicCandidateID, let candidate = byID[id] else {
+        evidence.map { photo in
+            guard let id = photo.deterministicCandidateID, let candidate = candidateByID[id] else {
                 return PhotoRoutingDecision(
                     photoID: photo.photoID, routeID: nil, candidateID: nil,
                     explanation: photo.allowedCandidateIDs.isEmpty
@@ -197,10 +188,8 @@ public struct PhotoSemanticReranker: Sendable {
     /// candidate's own route; anything else falls back to the deterministic decision.
     private func validated(
         _ ranked: [PhotoRoutingDecision], evidence: [PhotoRoutingEvidence],
-        candidates: [PhotoRoutingCandidate], fallback: [PhotoRoutingDecision]
+        candidateByID: [String: PhotoRoutingCandidate], fallback: [PhotoRoutingDecision]
     ) -> [PhotoRoutingDecision] {
-        let candidateByID = Dictionary(
-            candidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let allowedByPhoto = Dictionary(
             evidence.map { ($0.photoID, Set($0.allowedCandidateIDs)) },
             uniquingKeysWith: { first, _ in first })

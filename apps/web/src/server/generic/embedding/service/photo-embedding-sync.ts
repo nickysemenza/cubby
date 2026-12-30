@@ -94,7 +94,7 @@ const productionPhotoEmbeddingSyncPort: PhotoEmbeddingSyncPort = {
 export async function syncPhotoEmbeddings(
   db: Database,
   cursor: PageJson | null,
-  claim?: DirectPageClaim,
+  _claim?: DirectPageClaim,
   port: PhotoEmbeddingSyncPort = productionPhotoEmbeddingSyncPort,
 ): Promise<DirectPageResult> {
   if (!port.configured()) return { cursor, done: true };
@@ -102,16 +102,8 @@ export async function syncPhotoEmbeddings(
   const config = port.config();
   const pending = await selectPendingPhotoEmbeddingBatch(db, PHOTO_PAGE_SIZE);
   let casMissed = false;
-  let embeddedAny = false;
-  const failedIds: ImageId[] = [];
 
   if (pending.length > 0) {
-    const loaded: Array<{
-      row: (typeof pending)[number];
-      media: MultimodalImageInput;
-      photoVectorHash: string;
-    }> = [];
-
     const fetched = await Promise.all(
       pending.map(async (row) => {
         try {
@@ -130,25 +122,20 @@ export async function syncPhotoEmbeddings(
             key: row.key,
             error: getErrorMessage(error),
           });
-          return { ok: false as const, id: row.id };
+          return { ok: false as const, row };
         }
       }),
     );
 
-    for (const entry of fetched) {
-      if (entry.ok) {
-        loaded.push({
-          row: entry.row,
-          media: entry.media,
-          photoVectorHash: entry.photoVectorHash,
-        });
-      } else {
-        failedIds.push(entry.id);
-      }
-    }
-
-    if (failedIds.length > 0) {
-      await recordPhotoEmbeddingFailures(db, failedIds);
+    const loaded = fetched.filter((entry) => entry.ok);
+    const failures = fetched
+      .filter((entry) => !entry.ok)
+      .map(({ row }) => ({
+        id: row.id,
+        sha256: row.sha256,
+      }));
+    if ((await recordPhotoEmbeddingFailures(db, failures)) < failures.length) {
+      casMissed = true;
     }
 
     if (loaded.length > 0) {
@@ -160,7 +147,6 @@ export async function syncPhotoEmbeddings(
           operation: "photoEmbeddingSync",
         },
       );
-      if (claim) await claim.renew();
       await port.vectorStore.upsert(
         loaded.map((item, index) => ({
           id: photoVectorId(item.row.id),
@@ -176,7 +162,6 @@ export async function syncPhotoEmbeddings(
           photoVectorHash: item.photoVectorHash,
         })),
       );
-      if (markedCount > 0) embeddedAny = true;
       if (markedCount < loaded.length) casMissed = true;
     }
   }
@@ -194,8 +179,7 @@ export async function syncPhotoEmbeddings(
 
   const moreWork =
     casMissed ||
-    (pending.length === PHOTO_PAGE_SIZE &&
-      (embeddedAny || failedIds.length > 0)) ||
+    pending.length === PHOTO_PAGE_SIZE ||
     tombstones.length === PHOTO_DELETE_BATCH;
   return {
     cursor: null,
@@ -203,17 +187,10 @@ export async function syncPhotoEmbeddings(
   };
 }
 
-export interface VisualLookupPort {
-  readonly configured: () => boolean;
-  readonly vectorStore: VectorStorePort;
-  readonly embedImages: typeof embedImages;
-}
-
-const productionVisualLookupPort: VisualLookupPort = {
-  configured: semanticEmbeddingsConfigured,
-  vectorStore: productionVectorStore,
-  embedImages,
-};
+export type VisualLookupPort = Pick<
+  PhotoEmbeddingSyncPort,
+  "configured" | "vectorStore" | "embedImages"
+>;
 
 /** Matches, or why the lookup could not run: a failure is not "no match". */
 export type VisualProductLookup = {
@@ -237,7 +214,7 @@ export async function findVisualProductMatches(
     topK?: number;
     minSimilarity?: number;
   },
-  port: VisualLookupPort = productionVisualLookupPort,
+  port: VisualLookupPort = productionPhotoEmbeddingSyncPort,
 ): Promise<VisualProductLookup> {
   if (!port.configured()) return { matches: [], unavailable: null };
   const topK = Math.min(Math.max(input.topK ?? 20, 1), 40);
@@ -263,7 +240,6 @@ export async function findVisualProductMatches(
       const [vector] = await port.embedImages([input.media], {
         db,
         operation: "visualProductLookup",
-        interactive: true,
       });
       if (vector) {
         rawMatches = await port.vectorStore.query(vector, {
@@ -309,7 +285,7 @@ const VISUAL_GROUP_LOOKUP_IMAGE_LIMIT = 3;
 export async function findVisualProductMatchesForShortcodes(
   db: Database,
   shortcodes: readonly ImageShortcode[],
-  port: VisualLookupPort = productionVisualLookupPort,
+  port: VisualLookupPort = productionPhotoEmbeddingSyncPort,
 ): Promise<{
   matches: ReadonlyMap<ProductId, number>;
   unavailable: OptionalAiUnavailable | null;

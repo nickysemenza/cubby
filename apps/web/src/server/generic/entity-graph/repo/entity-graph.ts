@@ -50,28 +50,16 @@ const rowSchema = z.object({
 const MAX_GRAPH_NODES = 500;
 const MAX_GRAPH_EDGES = 1_000;
 
-const unparsedEntityGraphReadErrorSchema = z.unknown();
-type EntityGraphReadError = z.input<typeof unparsedEntityGraphReadErrorSchema>;
-
 type EntityGraphReadOptions = {
   includeImages: boolean;
   beforeQuery?: () => Promise<void>;
   /** Image hydration is optional only when the caller identifies a deadline. */
-  isImageHydrationDeadline?: (error: EntityGraphReadError) => boolean;
+  isImageHydrationDeadline?: (error: unknown) => boolean;
 };
 
-const pathDescription = (provenance: RelationshipProvenance): string[] =>
-  provenance.kind === "query"
-    ? [`query:${provenance.query}`]
-    : provenance.kind === "local-path"
-      ? provenance.steps.map((step) => `${step.direction}:${step.edge}`)
-      : provenance.kind === "unconstrained"
-        ? [`unconstrained:${provenance.edge}`]
-        : provenance.kind === "derived"
-          ? [`derived:${provenance.filter}`]
-          : provenance.sourceColumns.map((column) => `external:${column}`);
-
 type LocalPath = Extract<RelationshipProvenance, { kind: "local-path" }>;
+const pathDescription = (provenance: LocalPath): string[] =>
+  provenance.steps.map((step) => `${step.direction}:${step.edge}`);
 const pathKey = (path: LocalPath) => pathDescription(path).join("|");
 const reversePath = (path: LocalPath): LocalPath => ({
   kind: "local-path",
@@ -124,9 +112,9 @@ for (const pass of [leavesOutgoing, () => true]) {
 const canonicalEdge = (
   root: EntityRef,
   target: EntityRef,
-  provenance: RelationshipProvenance,
+  provenance: LocalPath,
 ): EntityGraphEdge => {
-  const descriptor = canonicalPaths.get(pathDescription(provenance).join("|"));
+  const descriptor = canonicalPaths.get(pathKey(provenance));
   if (!descriptor) throw new Error("Graph path has no declared relationship");
   const source = descriptor.reversed ? target : root;
   const destination = descriptor.reversed ? root : target;
@@ -142,7 +130,7 @@ const canonicalEdge = (
 };
 
 /** Small, universal display facts; relationship-specific views can enrich further. */
-const metadataFor = async (entity: Entity, alias: string) => {
+const metadataFor = (entity: Entity, alias: string) => {
   const column = (name: string) =>
     alias
       ? sql`${sql.identifier(alias)}.${sql.identifier(name)}`
@@ -212,7 +200,7 @@ export async function readEntityGraph(
       const rootRows = await unwrapDb(db).execute(
         sql`
         SELECT "id" AS "dbId", "shortcode" AS "id", ${await labelSql(rootEntity, "")} AS "label",
-          ${await metadataFor(rootEntity, "")} AS "metadata"
+          ${metadataFor(rootEntity, "")} AS "metadata"
         FROM ${sql.raw(`"${rootTable}"`)}
         WHERE "shortcode" = ANY(${textArrayParam(requestedCodes)})
           ${entityManifest[rootEntity].softDelete ? sql`AND ${notDeleted(rootTable)}` : sql``}
@@ -274,7 +262,7 @@ export async function readEntityGraph(
     const graphSource = sql`graph_source AS MATERIALIZED (
       SELECT ${rootSelectColumns},
         ${countOnly ? sql`''` : await labelSql(rootEntity, "s")} AS "_rootLabel",
-        ${countOnly ? sql`'{}'::jsonb` : await metadataFor(rootEntity, "s")} AS "_rootMetadata"
+        ${countOnly ? sql`'{}'::jsonb` : metadataFor(rootEntity, "s")} AS "_rootMetadata"
       FROM ${sql.identifier(rootTable)} s
       WHERE s."shortcode" = ANY(${textArrayParam(requestedCodes)})
         ${entityManifest[rootEntity].softDelete ? sql`AND ${notDeleted("s")}` : sql``}
@@ -285,22 +273,29 @@ export async function readEntityGraph(
             SELECT s."shortcode" AS "rootShortcode", ${relationship.key}::text AS "relationshipKey", ${relationship.target}::text AS "targetEntity",
               t."id"::text AS "targetId", t."shortcode" AS "targetShortcode",
               ${countOnly ? sql`''` : await labelSql(relationship.target, "t")} AS "label",
-              ${countOnly ? sql`'{}'::jsonb` : await metadataFor(relationship.target, "t")} AS "metadata", ${source.key}::text AS "sourceKey"
+              ${countOnly ? sql`'{}'::jsonb` : metadataFor(relationship.target, "t")} AS "metadata", ${source.key}::text AS "sourceKey"
             FROM graph_source s
             ${scope.joins(traversal)}
         `,
       ),
+    );
+    const relKeys = sql.join(
+      relationships.map((relationship) => sql`(${relationship.key}::text)`),
+      sql`, `,
     );
     const relatedCtes = sql.join(
       [
         graphSource,
         ...scope.ctes(),
         sql`raw_related AS (${sql.join(sourceRows, sql` UNION ALL `)})`,
+        sql`branches AS (
+          SELECT s."id"::text AS "rootId", s."shortcode" AS "rootShortcode",
+            s."_rootLabel" AS "rootLabel", s."_rootMetadata" AS "rootMetadata",
+            rel."relationshipKey"
+          FROM graph_source s
+          CROSS JOIN (VALUES ${relKeys}) AS rel("relationshipKey")
+        )`,
       ],
-      sql`, `,
-    );
-    const relKeys = sql.join(
-      relationships.map((relationship) => sql`(${relationship.key}::text)`),
       sql`, `,
     );
     await options.beforeQuery?.();
@@ -311,12 +306,6 @@ export async function readEntityGraph(
           SELECT "rootShortcode", "relationshipKey",
             count(DISTINCT ("targetEntity", "targetId"))::int AS "totalCount"
           FROM raw_related GROUP BY "rootShortcode", "relationshipKey"
-        ), branches AS (
-          SELECT s."id"::text AS "rootId", s."shortcode" AS "rootShortcode",
-            s."_rootLabel" AS "rootLabel", s."_rootMetadata" AS "rootMetadata",
-            rel."relationshipKey"
-          FROM graph_source s
-          CROSS JOIN (VALUES ${relKeys}) AS rel("relationshipKey")
         )
         SELECT branches."rootId", branches."rootShortcode", branches."rootLabel", branches."rootMetadata",
           branches."relationshipKey",
@@ -339,12 +328,6 @@ export async function readEntityGraph(
           ), totals AS (
             SELECT "rootShortcode", "relationshipKey", max("totalCount")::int AS "totalCount"
             FROM ranked GROUP BY "rootShortcode", "relationshipKey"
-          ), branches AS (
-            SELECT s."id"::text AS "rootId", s."shortcode" AS "rootShortcode",
-              s."_rootLabel" AS "rootLabel", s."_rootMetadata" AS "rootMetadata",
-              rel."relationshipKey"
-            FROM graph_source s
-            CROSS JOIN (VALUES ${relKeys}) AS rel("relationshipKey")
           )
           SELECT branches."rootId", branches."rootShortcode", branches."rootLabel", branches."rootMetadata",
             branches."relationshipKey", ranked."targetEntity", ranked."targetId", ranked."targetShortcode", ranked."label", ranked."metadata", ranked."sourceKeys",
@@ -420,37 +403,7 @@ export async function readEntityGraph(
           !countOnly && offset + branchRows.length < totalCount
             ? offset + branchRows.length
             : null;
-        branches.push({
-          root: root.ref,
-          relationshipKey: relationship.key,
-          label: relationship.label,
-          target: relationship.target,
-          totalCount,
-          nextOffset,
-          items: branchRows.map((row) => ({
-            entityKind: relationship.target,
-            entityId: row.targetShortcode,
-          })),
-          edgeIds: branchRows
-            .flatMap((row) =>
-              row.sourceKeys.map((sourceKey) => {
-                const source = localSources.find(
-                  (candidate) => candidate.key === sourceKey,
-                );
-                return source
-                  ? canonicalEdge(
-                      root.ref,
-                      {
-                        entityKind: relationship.target,
-                        entityId: row.targetShortcode,
-                      },
-                      source.provenance,
-                    ).id
-                  : null;
-              }),
-            )
-            .filter((id): id is string => id !== null),
-        });
+        const branchEdgeIds: string[] = [];
         for (const row of branchRows) {
           const target = {
             entityKind: relationship.target,
@@ -471,9 +424,23 @@ export async function readEntityGraph(
             );
             if (!source) continue;
             const edge = canonicalEdge(root.ref, target, source.provenance);
+            branchEdgeIds.push(edge.id);
             edges.set(edge.id, edge);
           }
         }
+        branches.push({
+          root: root.ref,
+          relationshipKey: relationship.key,
+          label: relationship.label,
+          target: relationship.target,
+          totalCount,
+          nextOffset,
+          items: branchRows.map((row) => ({
+            entityKind: relationship.target,
+            entityId: row.targetShortcode,
+          })),
+          edgeIds: branchEdgeIds,
+        });
       }
     }
   }

@@ -11,9 +11,6 @@ import {
   usdaFoodState,
 } from "./unit-mapping-utils";
 
-// Note: unit-mapping STRING parsing (the "4 lb = $5" formats) lives upstream in
-// the `ingredient` crate; the dead TS wrapper that duplicated it here was removed.
-
 // A branded food whose household serving text parses to a bare count + name
 // (the ProMix shape, fdc 576208: "2 SCOOPS" → 2 ⟨whole⟩, name "SCOOPS").
 const brandedFood = (householdText: string): FoodSummary => ({
@@ -53,7 +50,6 @@ describe("createServingMapping bare-count guard (serving/whole conflation)", () 
     const mappings = getAllUnitMappingsFromProduct(promixProduct("2 SCOOPS"));
     const serving = mappings.find((m) => m.source === "USDA FDC serving");
 
-    expect(serving).toBeDefined();
     expect(serving?.a).toEqual({ value: 44.3, unit: "g" });
     expect(serving?.b.value).toBe(2);
     expect(serving?.b.unit).toBe("scoop"); // normalized, NOT "whole"

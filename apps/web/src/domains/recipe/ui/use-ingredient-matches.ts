@@ -19,6 +19,15 @@ export type IngredientMatch = {
  * absent from the map means "not looked up yet" (still loading / disabled). */
 export type IngredientMatchMap = Map<string, IngredientMatch | null>;
 
+function addMatches(
+  map: IngredientMatchMap,
+  data: Record<string, IngredientMatch | null> | undefined,
+) {
+  for (const [name, match] of Object.entries(data ?? {})) {
+    map.set(name.toLowerCase(), match);
+  }
+}
+
 /**
  * Batched ingredient-name → DB-match lookup. One `ingredient.matchNames` query
  * for the whole `names` list (exact, case-insensitive, on name or alias) instead
@@ -43,18 +52,14 @@ export function useIngredientMatches(
 
   const matchMap = useMemo<IngredientMatchMap>(() => {
     const m: IngredientMatchMap = new Map();
-    if (data) {
-      for (const [name, match] of Object.entries(data)) {
-        m.set(name.toLowerCase(), match);
-      }
-    }
+    addMatches(m, data);
     return m;
   }, [data]);
 
   return { matchMap, isLoading: enabled && isLoading };
 }
 
-const DEFAULT_INGREDIENT_MATCH_CHUNK_SIZE = 250;
+const INGREDIENT_MATCH_CHUNK_SIZE = 250;
 
 function combineChunkedIngredientMatches(
   results: Array<UseQueryResult<Record<string, IngredientMatch | null>>>,
@@ -63,10 +68,7 @@ function combineChunkedIngredientMatches(
   let isLoading = false;
   for (const result of results) {
     if (result.isLoading) isLoading = true;
-    if (!result.data) continue;
-    for (const [name, match] of Object.entries(result.data)) {
-      matchMap.set(name.toLowerCase(), match);
-    }
+    addMatches(matchMap, result.data);
   }
   return { matchMap, isLoading };
 }
@@ -75,28 +77,24 @@ function combineChunkedIngredientMatches(
  * Book-level chunked ingredient-name → DB-match lookup.
  *
  * Deduplicates and deterministically sorts `names`, splits them into bounded
- * `ingredient.matchNames` chunks (default 250), and merges all responses into a
+ * `ingredient.matchNames` chunks of 250, and merges all responses into a
  * single memoized {@link IngredientMatchMap} so virtualized recipe cards do not
  * fire per-card queries while scrolling.
  */
 export function useChunkedIngredientMatches(
   names: string[],
-  opts?: { enabled?: boolean; chunkSize?: number },
+  opts?: { enabled?: boolean },
 ) {
-  const chunkSize = Math.max(
-    1,
-    opts?.chunkSize ?? DEFAULT_INGREDIENT_MATCH_CHUNK_SIZE,
-  );
   const chunks = useMemo(() => {
     const uniqueSorted = uniq(names.filter((n) => n.length > 0)).sort((a, b) =>
       a.localeCompare(b),
     );
     const grouped: string[][] = [];
-    for (let i = 0; i < uniqueSorted.length; i += chunkSize) {
-      grouped.push(uniqueSorted.slice(i, i + chunkSize));
+    for (let i = 0; i < uniqueSorted.length; i += INGREDIENT_MATCH_CHUNK_SIZE) {
+      grouped.push(uniqueSorted.slice(i, i + INGREDIENT_MATCH_CHUNK_SIZE));
     }
     return grouped;
-  }, [names, chunkSize]);
+  }, [names]);
 
   const enabled = (opts?.enabled ?? true) && chunks.length > 0;
   const queries = useMemo(
@@ -116,6 +114,6 @@ export function useChunkedIngredientMatches(
 
   return {
     matchMap: combined.matchMap,
-    isLoading: enabled && combined.isLoading,
+    isLoading: combined.isLoading,
   };
 }

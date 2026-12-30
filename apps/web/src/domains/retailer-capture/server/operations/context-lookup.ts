@@ -10,6 +10,7 @@ import {
   parseShortcodeFor,
   type ProductId,
   type ProductShortcode,
+  type RecipeId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
@@ -95,6 +96,24 @@ const BARCODE_KINDS = new Set(["gtin", "upc", "ean", "isbn"]);
 /** Identifiers a store issues: compared only within the page's Vendor. */
 const VENDOR_SCOPED_KINDS = new Set(["sku", "variant_id", "mpn"]);
 
+function recipeCookingSummary(db: Database, recipeId: RecipeId) {
+  return repositoryQueries(db)
+    .select({
+      cookCount: sql<number>`count(DISTINCT ${meal.id})::int`,
+      lastCookedAt: sql<string | null>`max(${meal.date})`,
+    })
+    .from(mealRecipe)
+    .innerJoin(meal, eq(meal.id, mealRecipe.mealId))
+    .where(
+      and(
+        eq(mealRecipe.recipeId, recipeId),
+        isNull(mealRecipe.deletedAt),
+        isNull(meal.deletedAt),
+        lte(meal.date, householdLocalDate()),
+      ),
+    );
+}
+
 async function matchRecipe(
   db: Database,
   input: BrowserContextInput,
@@ -104,27 +123,13 @@ async function matchRecipe(
     input.url,
   ]);
   if (result.kind !== "matched") return null;
-  const today = householdLocalDate();
+  const recipeId = result.recipe.id;
   const [[cooked], [recipeRow]] = await Promise.all([
-    repositoryQueries(db)
-      .select({
-        cookCount: sql<number>`count(DISTINCT ${meal.id})::int`,
-        lastCookedAt: sql<string | null>`max(${meal.date})`,
-      })
-      .from(mealRecipe)
-      .innerJoin(meal, eq(meal.id, mealRecipe.mealId))
-      .where(
-        and(
-          eq(mealRecipe.recipeId, result.recipe.id as never),
-          isNull(mealRecipe.deletedAt),
-          isNull(meal.deletedAt),
-          lte(meal.date, today),
-        ),
-      ),
+    recipeCookingSummary(db, recipeId),
     repositoryQueries(db)
       .select({ servings: recipe.servings })
       .from(recipe)
-      .where(eq(recipe.id, result.recipe.id as never))
+      .where(eq(recipe.id, recipeId))
       .limit(1),
   ]);
   return {
@@ -455,8 +460,8 @@ const FUZZY_RECIPE_EXACT_MIN = 0.75;
 /**
  * Jev fuzzy Product lookup when exact ASIN/GTIN/URL/SKU matching finds nothing.
  * Combines pg_trgm trigram similarity + existing semantic Product vector search,
- * then asks `DECISION_MODEL` in one closed-set call. Throws when no match was
- * found without the vector search, so nobody reads half a check as a whole one.
+ * then asks `DECISION_MODEL` in one closed-set call. An incomplete search can
+ * return a usable match, but reports a failure if it finds none.
  */
 async function matchFuzzyProducts(
   db: Database,
@@ -464,14 +469,15 @@ async function matchFuzzyProducts(
   title: string,
 ): Promise<BrowserContextOut["fuzzyProduct"]> {
   const q = repositoryQueries(db);
-  const [trigramRows, semanticRows] = await Promise.all([
+  const projection = {
+    id: product.id,
+    shortcode: product.shortcode,
+    name: product.name,
+    hasCover: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
+  };
+  const [trigramResult, semanticResult] = await Promise.allSettled([
     q
-      .select({
-        id: product.id,
-        shortcode: product.shortcode,
-        name: product.name,
-        hasCover: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
-      })
+      .select(projection)
       .from(product)
       .where(
         and(
@@ -480,12 +486,13 @@ async function matchFuzzyProducts(
         ),
       )
       .orderBy(desc(sql`similarity(lower(${product.name}), lower(${title}))`))
-      .limit(10)
-      .catch(() => []),
-    semanticProductCandidates(db, title, 8, { interactive: true }).catch(
-      () => null,
-    ),
+      .limit(10),
+    semanticProductCandidates(db, title, 8, { interactive: true }),
   ]);
+  const trigramRows =
+    trigramResult.status === "fulfilled" ? trigramResult.value : [];
+  const semanticRows =
+    semanticResult.status === "fulfilled" ? semanticResult.value : null;
 
   const seenIds = new Set<string>();
   const candidates: Array<{
@@ -494,8 +501,8 @@ async function matchFuzzyProducts(
     name: string;
     hasCover: boolean;
   }> = [];
-  for (const row of trigramRows) {
-    if (seenIds.has(row.id)) continue;
+  const append = (row: (typeof trigramRows)[number]) => {
+    if (seenIds.has(row.id)) return;
     seenIds.add(row.id);
     candidates.push({
       id: parseEntityId("product", row.id),
@@ -503,9 +510,12 @@ async function matchFuzzyProducts(
       name: row.name,
       hasCover: Boolean(row.hasCover),
     });
-  }
+  };
+  for (const row of trigramRows) append(row);
   const semanticList = Array.isArray(semanticRows) ? semanticRows : [];
   const unmatched = () => {
+    if (trigramResult.status === "rejected") throw trigramResult.reason;
+    if (semanticResult.status === "rejected") throw semanticResult.reason;
     if (!Array.isArray(semanticRows))
       throw new Error("Similar Products were compared by name only.");
     return null;
@@ -516,12 +526,7 @@ async function matchFuzzyProducts(
     .slice(0, Math.max(0, 12 - candidates.length));
   if (missingSemanticIds.length > 0) {
     const extraRows = await q
-      .select({
-        id: product.id,
-        shortcode: product.shortcode,
-        name: product.name,
-        hasCover: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
-      })
+      .select(projection)
       .from(product)
       .where(
         and(
@@ -529,16 +534,7 @@ async function matchFuzzyProducts(
           isNull(product.deletedAt),
         ),
       );
-    for (const row of extraRows) {
-      if (seenIds.has(row.id)) continue;
-      seenIds.add(row.id);
-      candidates.push({
-        id: parseEntityId("product", row.id),
-        shortcode: parseShortcodeFor("product", row.shortcode),
-        name: row.name,
-        hasCover: Boolean(row.hasCover),
-      });
-    }
+    for (const row of extraRows) append(row);
   }
   if (candidates.length === 0) return unmatched();
 
@@ -604,8 +600,7 @@ async function matchFuzzyRecipe(
       ),
     )
     .orderBy(desc(sql`similarity(lower(${recipe.name}), lower(${title}))`))
-    .limit(10)
-    .catch(() => []);
+    .limit(10);
   if (candidates.length === 0) return null;
 
   const decision = await runDecisionChoice({
@@ -631,22 +626,10 @@ async function matchFuzzyRecipe(
   }
   const winner = candidates[decision.selectedIndex]!;
   const winnerShortcode = parseShortcodeFor("recipe", winner.shortcode);
-  const today = householdLocalDate();
-  const [cooked] = await q
-    .select({
-      cookCount: sql<number>`count(DISTINCT ${meal.id})::int`,
-      lastCookedAt: sql<string | null>`max(${meal.date})`,
-    })
-    .from(mealRecipe)
-    .innerJoin(meal, eq(meal.id, mealRecipe.mealId))
-    .where(
-      and(
-        eq(mealRecipe.recipeId, winner.id as never),
-        isNull(mealRecipe.deletedAt),
-        isNull(meal.deletedAt),
-        lte(meal.date, today),
-      ),
-    );
+  const [cooked] = await recipeCookingSummary(
+    db,
+    parseEntityId("recipe", winner.id),
+  );
   return {
     shortcode: winnerShortcode,
     title: winner.name,

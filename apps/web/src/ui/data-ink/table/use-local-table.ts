@@ -56,7 +56,6 @@ export function useLocalTable<T extends RowData>({
     onRowSelectionChange: OnChangeFn<RowSelectionState>;
   };
 }) {
-  const data = useMemo(() => [...rows], [rows]);
   const searchableColumns = useMemo(() => {
     if (!search) return columns;
     const helper = createCubbyColumnHelper<T>();
@@ -90,7 +89,7 @@ export function useLocalTable<T extends RowData>({
     [search],
   );
   return useCubbyTable({
-    data,
+    data: rows,
     columns: tableColumns,
     getRowId,
     ...(getSubRows

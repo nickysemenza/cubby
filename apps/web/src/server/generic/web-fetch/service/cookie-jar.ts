@@ -39,10 +39,8 @@ function registrableDomain(hostname: string): string {
     : labels.slice(-2).join(".");
 }
 
-type StoredCookie = { value: string };
-
 export class EphemeralCookieJar {
-  private readonly sites = new Map<string, Map<string, StoredCookie>>();
+  private readonly sites = new Map<string, Map<string, string>>();
 
   /** Stores a response's Set-Cookie headers under the responding site. */
   store(url: URL, setCookies: readonly string[]): void {
@@ -70,9 +68,9 @@ export class EphemeralCookieJar {
       }
       // A Domain attribute naming another site is ignored, as a browser would.
       if (crossSite) continue;
-      const cookies = this.sites.get(site) ?? new Map<string, StoredCookie>();
+      const cookies = this.sites.get(site) ?? new Map<string, string>();
       if (expired) cookies.delete(name);
-      else cookies.set(name, { value });
+      else cookies.set(name, value);
       this.sites.set(site, cookies);
     }
   }
@@ -82,7 +80,7 @@ export class EphemeralCookieJar {
     const cookies = this.sites.get(registrableDomain(url.hostname));
     if (!cookies?.size) return null;
     return [...cookies.entries()]
-      .map(([name, cookie]) => `${name}=${cookie.value}`)
+      .map(([name, value]) => `${name}=${value}`)
       .join("; ");
   }
 }

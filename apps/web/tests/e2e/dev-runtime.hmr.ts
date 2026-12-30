@@ -125,12 +125,11 @@ test("the USDA release object and UPC cache serve their synthetic fixtures", asy
 
 test("local R2 serves an uploaded object through local, public and CDN paths", async ({
   request,
-  baseURL,
 }) => {
   const key = `cubby-local/hmr-probe/${randomUUID()}.bin`;
   const objectPath = `/__local-storage/s3/cubby-local/${key}`;
   const bytes = "synthetic-original-bytes";
-  const upload = await request.put(new URL(objectPath, baseURL).toString(), {
+  const upload = await request.put(objectPath, {
     headers: { "Content-Type": "application/octet-stream" },
     data: bytes,
   });

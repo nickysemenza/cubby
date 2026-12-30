@@ -37,7 +37,6 @@ const ALLOWED_BROWSER_SERVER_FILES = new Set([
   "src/domains/run/server/run-control-rules.ts",
   "src/domains/run/server/run-phrases.ts",
   "src/server/entity-kernel/contracts.ts",
-  "src/server/entity-kernel/metadata/immutable-slice.ts",
   "src/server/entity-kernel/metadata/loaders.ts",
   "src/server/generated/entity-bindings.gen.ts",
   "src/server/generated/entity-kernel-entities.gen.ts",

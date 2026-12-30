@@ -137,7 +137,6 @@ interface DependencyCanvasContextValue {
   dimOthers: boolean;
   onHoverNode: (id: string | undefined) => void;
   onHoverEdge: (id: string | undefined) => void;
-  onSelectEdge: (id: string | undefined) => void;
   onToggleGroupCollapse: (groupId: string) => void;
 }
 
@@ -149,7 +148,6 @@ const DependencyCanvasContext = createContext<DependencyCanvasContextValue>({
   dimOthers: false,
   onHoverNode: noop,
   onHoverEdge: noop,
-  onSelectEdge: noop,
   onToggleGroupCollapse: noop,
 });
 
@@ -167,16 +165,10 @@ const selectZoomPercent = (state: ViewportStore): number =>
   Math.round(state.transform[2] * 100);
 
 function resolveEdgeHandles(
-  sourceRect: LayoutRect | undefined,
-  targetRect: LayoutRect | undefined,
+  sourceRect: LayoutRect,
+  targetRect: LayoutRect,
   layoutMode: LayoutMode,
 ): { sourceHandle: string; targetHandle: string } {
-  if (!sourceRect || !targetRect) {
-    return {
-      sourceHandle: `source-${Position.Right}`,
-      targetHandle: `target-${Position.Left}`,
-    };
-  }
   if (
     layoutMode === "layered" &&
     targetRect.x > sourceRect.x + sourceRect.width * 0.25
@@ -567,7 +559,7 @@ const DependencyEdgeComponent = memo(function DependencyEdgeComponent({
   const strokeStyle: CSSProperties = {
     ...style,
     stroke,
-    strokeWidth: isCycle ? 2.25 : isActive ? 2.25 : 1.5,
+    strokeWidth: isCycle || isActive ? 2.25 : 1.5,
     opacity: isDimmed
       ? 0.14
       : isCycle || isActive
@@ -611,32 +603,21 @@ const DependencyEdgeComponent = memo(function DependencyEdgeComponent({
               opacity: isDimmed ? 0.14 : 1,
             }}
           >
-            <button
-              type="button"
-              aria-pressed={Boolean(selected)}
-              aria-label={`Inspect ${labelText} connection`}
-              onMouseEnter={() => ctx.onHoverEdge(id)}
-              onMouseLeave={() => ctx.onHoverEdge(undefined)}
-              onClick={(event) => {
-                event.stopPropagation();
-                ctx.onSelectEdge(id);
-              }}
+            <span
               className={cn(
-                "inline-flex max-w-40 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium shadow-xs transition-colors",
+                "inline-flex max-w-40 items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium shadow-xs transition-colors",
                 isCycle
                   ? "border-destructive/70 bg-destructive/12 text-destructive hover:bg-destructive/18"
-                  : selected
-                    ? "border-primary bg-primary text-primary-foreground shadow-sm"
-                    : isHovered
-                      ? "border-primary/60 bg-card text-primary shadow-sm"
-                      : "border-border bg-card/95 text-foreground hover:border-primary/50 hover:text-primary",
+                  : isHovered
+                    ? "border-primary/60 bg-card text-primary shadow-sm"
+                    : "border-border bg-card/95 text-foreground hover:border-primary/50 hover:text-primary",
               )}
             >
               {isCycle ? (
                 <ErrorIcon className="size-3 shrink-0" aria-hidden />
               ) : null}
               <span className="truncate">{labelText}</span>
-            </button>
+            </span>
           </div>
         </EdgeLabelRenderer>
       ) : null}
@@ -765,6 +746,7 @@ function DependencyGraphDock({
               size="sm"
               mobileSize="compact"
               aria-pressed={layoutMode === mode}
+              aria-label={label}
               className="gap-1 px-2 text-xs"
               onClick={() => onLayoutModeChange(mode)}
             >
@@ -851,9 +833,6 @@ export interface DependencyGraphCanvasProps {
   grouped: boolean;
   groupByLocation?: boolean;
   focus?: string;
-  selectedEdgeId?: string;
-  onSelectNode?: (id: string) => void;
-  onSelectEdge?: (id: string | undefined) => void;
 }
 
 export function DependencyGraphCanvas({
@@ -861,13 +840,13 @@ export function DependencyGraphCanvas({
   grouped,
   groupByLocation = false,
   focus,
-  selectedEdgeId,
-  onSelectNode,
-  onSelectEdge,
 }: DependencyGraphCanvasProps) {
   const colorScheme = useColorScheme();
   const [layoutMode, setLayoutMode] = useState<LayoutMode>("layered");
   const [toolMode, setToolMode] = useState<ToolMode>("pan");
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
   const [locked, setLocked] = useState(false);
   const [showMiniMap, setShowMiniMap] = useState(true);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | undefined>();
@@ -1004,13 +983,6 @@ export function DependencyGraphCanvas({
     [triggerAnimation],
   );
 
-  const handleSelectEdge = useCallback(
-    (edgeId: string | undefined) => {
-      onSelectEdge?.(edgeId);
-    },
-    [onSelectEdge],
-  );
-
   const contextValue = useMemo<DependencyCanvasContextValue>(() => {
     const highlightedNodeIds = new Set<string>();
     const highlightedEdgeIds = new Set<string>();
@@ -1043,7 +1015,6 @@ export function DependencyGraphCanvas({
       dimOthers,
       onHoverNode: setHoveredNodeId,
       onHoverEdge: setHoveredEdgeId,
-      onSelectEdge: handleSelectEdge,
       onToggleGroupCollapse: handleToggleGroupCollapse,
     };
   }, [
@@ -1052,7 +1023,6 @@ export function DependencyGraphCanvas({
     adjacency,
     edgesByNode,
     edgeById,
-    handleSelectEdge,
     handleToggleGroupCollapse,
   ]);
 
@@ -1097,8 +1067,7 @@ export function DependencyGraphCanvas({
 
     for (const node of graph.nodes) {
       if (!visibleNodeIds.has(node.id)) continue;
-      const rect = effectivePositions[node.id];
-      if (!rect) continue;
+      const rect = effectivePositions[node.id]!;
       result.push({
         id: node.id,
         type: "record",
@@ -1106,6 +1075,7 @@ export function DependencyGraphCanvas({
         width: rect.width,
         height: rect.height,
         draggable: !locked,
+        selected: selectedIds.has(node.id),
         ariaLabel: node.name,
         data: {
           node,
@@ -1124,6 +1094,7 @@ export function DependencyGraphCanvas({
     graph.nodes,
     visibleNodeIds,
     effectivePositions,
+    selectedIds,
     locked,
     cycleSet,
     focus,
@@ -1140,13 +1111,10 @@ export function DependencyGraphCanvas({
     return visibleEdges.map((edge, index) => {
       const edgeId = graphEdgeIdentity(edge);
       const { parallelIndex, parallelCount } = slots[index]!;
-      const isCycle =
-        edge.kind !== "hierarchy" &&
-        cycleSet.has(edge.source) &&
-        cycleSet.has(edge.target);
+      const isCycle = graph.cycleEdgeIds.has(edgeId);
       const handles = resolveEdgeHandles(
-        effectivePositions[edge.source],
-        effectivePositions[edge.target],
+        effectivePositions[edge.source]!,
+        effectivePositions[edge.target]!,
         layoutMode,
       );
 
@@ -1156,7 +1124,8 @@ export function DependencyGraphCanvas({
         target: edge.target,
         type: "dependency",
         ...handles,
-        selected: edgeId === selectedEdgeId,
+        selectable: false,
+        focusable: false,
         ariaLabel:
           edge.label ?? (edge.kind === "hierarchy" ? "contains" : "blocks"),
         markerEnd:
@@ -1178,11 +1147,10 @@ export function DependencyGraphCanvas({
     });
   }, [
     graph.edges,
+    graph.cycleEdgeIds,
     visibleNodeIds,
-    cycleSet,
     effectivePositions,
     layoutMode,
-    selectedEdgeId,
   ]);
 
   const fitAll = useCallback(() => {
@@ -1198,33 +1166,31 @@ export function DependencyGraphCanvas({
     (nextMode: LayoutMode) => {
       setLayoutMode(nextMode);
       triggerAnimation();
-      requestAnimationFrame(() => {
-        void flowRef.current?.fitView({
-          padding: "6.14%",
-          minZoom: MIN_ZOOM,
-          maxZoom: 1.1,
-          duration: 240,
-        });
-      });
+      requestAnimationFrame(fitAll);
     },
-    [triggerAnimation],
+    [fitAll, triggerAnimation],
   );
 
   const handleReorganize = useCallback(() => {
     setOverrideState({ key: layoutKey, overrides: EMPTY_OVERRIDES });
     triggerAnimation();
-    requestAnimationFrame(() => {
-      void flowRef.current?.fitView({
-        padding: "6.14%",
-        minZoom: MIN_ZOOM,
-        maxZoom: 1.1,
-        duration: 240,
-      });
-    });
-  }, [layoutKey, triggerAnimation]);
+    requestAnimationFrame(fitAll);
+  }, [fitAll, layoutKey, triggerAnimation]);
 
   const handleNodesChange = useCallback(
     (changes: NodeChangeset<DependencyFlowNode>) => {
+      const selections = changes.getByType("select");
+      if (selections.length) {
+        setSelectedIds((current) => {
+          const next = new Set(current);
+          for (const change of selections) {
+            if (change.selected && visibleNodeIds.has(change.id))
+              next.add(change.id);
+            else next.delete(change.id);
+          }
+          return next;
+        });
+      }
       let changed = false;
       const nextOverrides = { ...activeOverrides };
       for (const change of changes) {
@@ -1240,12 +1206,14 @@ export function DependencyGraphCanvas({
         setOverrideState({ key: layoutKey, overrides: nextOverrides });
       }
     },
-    [activeOverrides, layoutKey],
+    [activeOverrides, layoutKey, visibleNodeIds],
   );
 
+  const displayedPositions = useRef(effectivePositions);
+  displayedPositions.current = effectivePositions;
   useEffect(() => {
     if (!focus || !flowRef.current) return;
-    const rect = baseLayout.positions[focus];
+    const rect = displayedPositions.current[focus];
     if (!rect) return;
     const frame = requestAnimationFrame(() => {
       void flowRef.current?.setCenter(
@@ -1273,7 +1241,9 @@ export function DependencyGraphCanvas({
           onInit={(instance) => {
             flowRef.current = instance;
             requestAnimationFrame(() => {
-              const focusRect = focus ? baseLayout.positions[focus] : undefined;
+              const focusRect = focus
+                ? displayedPositions.current[focus]
+                : undefined;
               if (focusRect) {
                 void instance.setCenter(
                   focusRect.x + focusRect.width / 2,
@@ -1291,17 +1261,6 @@ export function DependencyGraphCanvas({
             });
           }}
           onNodesChange={handleNodesChange}
-          onNodeClick={(_, node) => {
-            if (node.type === "record") {
-              onSelectNode?.(node.id);
-            }
-          }}
-          onEdgeClick={(_, edge) => {
-            onSelectEdge?.(edge.id);
-          }}
-          onPaneClick={() => {
-            onSelectEdge?.(undefined);
-          }}
           nodesDraggable={!locked}
           nodesConnectable={false}
           edgesReconnectable={false}

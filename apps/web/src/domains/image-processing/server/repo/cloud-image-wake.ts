@@ -11,9 +11,17 @@ import {
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
 
-import { imageJobClaimable } from "./image-job-state";
+import { claimableImageSource, imageJobClaimable } from "./image-job-state";
 
 const CLOUD_IMAGE_JOBS_WAKE_KEY = "cloud_image_jobs";
+
+const dueCloudImageJob = () =>
+  and(
+    eq(imageProcessingJob.lane, "cloud"),
+    imageJobClaimable(),
+    isNull(imageProcessingJob.supersededAt),
+    notDeleted(imageProcessingJob),
+  );
 
 /**
  * Wake the cloud image job consumer once after commit. Keyed `runAfterCommit`
@@ -44,24 +52,8 @@ export async function hasDueCloudImageJobs(
   const [row] = await unwrapDb(db)
     .select({ id: imageProcessingJob.id })
     .from(imageProcessingJob)
-    .innerJoin(
-      image,
-      and(
-        eq(image.id, imageProcessingJob.imageId),
-        eq(image.status, "UPLOADED"),
-        eq(image.sha256, imageProcessingJob.sourceContentHash),
-        notDeleted(image),
-      ),
-    )
-    .where(
-      and(
-        inArray(imageProcessingJob.id, [...jobIds]),
-        eq(imageProcessingJob.lane, "cloud"),
-        imageJobClaimable(),
-        isNull(imageProcessingJob.supersededAt),
-        notDeleted(imageProcessingJob),
-      ),
-    )
+    .innerJoin(image, claimableImageSource())
+    .where(and(inArray(imageProcessingJob.id, [...jobIds]), dueCloudImageJob()))
     .limit(1);
   return row !== undefined;
 }
@@ -75,26 +67,16 @@ export async function hasDueCloudImageJobsForPhotoRun(
     .select({ id: imageProcessingJob.id })
     .from(photoRunImage)
     .innerJoin(
-      image,
-      and(
-        eq(image.id, photoRunImage.imageId),
-        eq(image.status, "UPLOADED"),
-        notDeleted(image),
-      ),
-    )
-    .innerJoin(
       imageProcessingJob,
-      and(
-        eq(imageProcessingJob.imageId, image.id),
-        eq(imageProcessingJob.sourceContentHash, image.sha256),
-        eq(imageProcessingJob.lane, "cloud"),
-        imageJobClaimable(),
-        isNull(imageProcessingJob.supersededAt),
-        notDeleted(imageProcessingJob),
-      ),
+      eq(imageProcessingJob.imageId, photoRunImage.imageId),
     )
+    .innerJoin(image, claimableImageSource())
     .where(
-      and(eq(photoRunImage.runId, runId), eq(photoRunImage.state, "pending")),
+      and(
+        eq(photoRunImage.runId, runId),
+        eq(photoRunImage.state, "pending"),
+        dueCloudImageJob(),
+      ),
     )
     .limit(1);
   return row !== undefined;

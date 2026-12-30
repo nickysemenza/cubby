@@ -48,7 +48,7 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 10
     outputs:
-      # Manual runs start every filtered lane.
+      # Manual runs start Rust, Chrome and Apple. The WASM lane is for pushes and same-repo PRs.
       wasm: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && steps.filter.outputs.wasm == 'true' }}
       rust: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
       chrome: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.chrome == 'true' }}
@@ -79,6 +79,7 @@ jobs:
               - 'packages/wasm/*.{js,json}'
               - '.github/actions/setup-node-with-deps/**'
             apple:
+              - ".github/workflows/ci.yaml"
               - 'apps/apple/**'
               - '.github/actions/setup-apple/**'
               - '{vite.config.ts,tools/{ensure,apple-ffi,rust-fingerprint,vite/tasks}.ts}'
@@ -257,8 +258,7 @@ jobs:
       BETTER_AUTH_SECRET: ci-secret-TbGFDRAbhlR8e3RaXsfHR9CQ7r4nIc9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - id: setup
-        uses: ./.github/actions/setup-node-with-deps
+      - uses: ./.github/actions/setup-node-with-deps
         with:
           # Only `node` runs repo-wide `scripts` tests that touch other workspaces.
           workspace-filter: ${{ matrix.shard != 'node' && 'cubby @cubby/web...' || '' }}
@@ -362,7 +362,6 @@ jobs:
       # The headless shell used in web shards cannot load extensions.
       - uses: ./.github/actions/setup-playwright
         with:
-          workspace: apps/chrome
           package: "@cubby/chrome"
           browser-mode: no-shell
       - name: Build and test Chrome capture
@@ -394,7 +393,6 @@ jobs:
         with:
           cache: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: rust-cache
         with:
           workspaces: ". -> target"
           # Root workspace profiles are not part of rust-cache's member manifest hash.
@@ -426,7 +424,6 @@ jobs:
         with:
           name: apple-generated
           path: apps/apple
-      # Only a PR framework cache miss needs workspace dependencies.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc

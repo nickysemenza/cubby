@@ -174,7 +174,7 @@ describe("selectShopOrderBridgePurchase", () => {
   });
 
   it("rejects vendor mismatch unless confirmed by a shared Email pair (guard c)", () => {
-    const unconfirmed = selectShopOrderBridgePurchase({
+    const input = {
       shopOrderVendorId: VENDOR_1,
       candidates: [
         {
@@ -184,7 +184,8 @@ describe("selectShopOrderBridgePurchase", () => {
           trackingNumber: "1Z-999-AA10-1234-56784",
         },
       ],
-    });
+    };
+    const unconfirmed = selectShopOrderBridgePurchase(input);
     expect(unconfirmed.matchedPurchaseId).toBeNull();
     expect(unconfirmed.unconfirmedVendorMismatches).toEqual([
       {
@@ -195,15 +196,7 @@ describe("selectShopOrderBridgePurchase", () => {
     ]);
 
     const confirmed = selectShopOrderBridgePurchase({
-      shopOrderVendorId: VENDOR_1,
-      candidates: [
-        {
-          shipmentId: SHIPMENT_1,
-          purchaseId: PURCHASE_1,
-          purchaseVendorId: VENDOR_2,
-          trackingNumber: "1Z-999-AA10-1234-56784",
-        },
-      ],
+      ...input,
       confirmedShipmentPurchasePairs: new Set([`${SHIPMENT_1}:${PURCHASE_1}`]),
     });
     expect(confirmed.matchedPurchaseId).toBe(PURCHASE_1);
@@ -290,7 +283,7 @@ describe("chooseShipmentPurchase", () => {
         ownerIds: [PARTY_A],
         vendorIds: [],
       }),
-    ).toEqual({ purchaseId: PURCHASE_1, via: "tracking" });
+    ).toBe(PURCHASE_1);
   });
 
   it("links when both identities agree and falls back to the order number alone", () => {
@@ -301,7 +294,7 @@ describe("chooseShipmentPurchase", () => {
         ownerIds: [PARTY_A],
         vendorIds: [VENDOR_1],
       }),
-    ).toEqual({ purchaseId: PURCHASE_1, via: "tracking" });
+    ).toBe(PURCHASE_1);
     expect(
       chooseShipmentPurchase({
         trackingLinked: [],
@@ -309,7 +302,7 @@ describe("chooseShipmentPurchase", () => {
         ownerIds: [PARTY_A],
         vendorIds: [],
       }),
-    ).toEqual({ purchaseId: PURCHASE_2, via: "order" });
+    ).toBe(PURCHASE_2);
   });
 
   it.each([

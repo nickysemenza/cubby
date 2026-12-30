@@ -20,7 +20,6 @@ struct PhotoThumbnailCacheTests {
 
     @Test func keyIncludesRevisionAndPixelBucket() {
         let base = PhotoThumbnailKey(localIdentifier: "photo-1", modificationStamp: 100, pixelSize: 390)
-        #expect(base == PhotoThumbnailKey(localIdentifier: "photo-1", modificationStamp: 100, pixelSize: 390))
         // Layout jitter inside one bucket shares the entry.
         #expect(base == PhotoThumbnailKey(localIdentifier: "photo-1", modificationStamp: 100, pixelSize: 400))
         // An edit, or a density/scale change, is a different key.

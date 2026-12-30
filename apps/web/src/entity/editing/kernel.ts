@@ -47,8 +47,9 @@ const issue = (message: string): EntityEditIssue => ({
   source: "client",
 });
 
-const denied = (access: EntityEditAccess): EntityEditIssue =>
-  issue(access.mode === "editable" ? "" : access.reason);
+const denied = (
+  access: Exclude<EntityEditAccess, { mode: "editable" }>,
+): EntityEditIssue => issue(access.reason);
 
 /** Resolve all declarative choices before draft creation or mutation work. */
 export function resolveEntityEdit<E extends EditableEntity>(
@@ -80,20 +81,20 @@ export function resolveEntityEdit<E extends EditableEntity>(
   const scopedFields = request.fieldScope
     ? intentDefinition.fields.filter((field) => field === request.fieldScope)
     : intentDefinition.fields;
+  const fieldModel = entityMetadata(queryClient, request.entity).fields;
+  const byId = new Map(definition.fields.map((field) => [field.id, field]));
+  const modelFieldsByKey = new Map(
+    fieldModel?.fields.map((field) => [field.key, field]) ?? [],
+  );
   const hasCollectionControl = scopedFields.some(
     (key) =>
-      definition.fields.some((field) => field.id === key) &&
-      entityMetadata(queryClient, request.entity).fields?.fields.some(
-        (field) => field.key === key && Boolean(field.collection?.primary),
-      ),
+      byId.has(key) && Boolean(modelFieldsByKey.get(key)?.collection?.primary),
   );
   const requestedFields =
     request.operation === "update" && hasCollectionControl
       ? scopedFields.filter(
           (key) =>
-            entityMetadata(queryClient, request.entity).fields?.fields.find(
-              (field) => field.key === key,
-            )?.control?.renderer !== "upc-lookup",
+            modelFieldsByKey.get(key)?.control?.renderer !== "upc-lookup",
         )
       : scopedFields;
   if (request.fieldScope && requestedFields.length === 0) {
@@ -105,7 +106,6 @@ export function resolveEntityEdit<E extends EditableEntity>(
       ],
     };
   }
-  const byId = new Map(definition.fields.map((field) => [field.id, field]));
   const fields = requestedFields.map((fieldId) => byId.get(fieldId));
   const missing = requestedFields.filter((_, index) => !fields[index]);
   if (missing.length > 0) {
@@ -120,7 +120,7 @@ export function resolveEntityEdit<E extends EditableEntity>(
 
   return {
     definition,
-    fieldModel: entityMetadata(queryClient, request.entity).fields,
+    fieldModel,
     operation,
     intentDefinition,
     intent,
@@ -263,7 +263,6 @@ export async function buildEntityEdit<E extends EditableEntity>(
   if (issues.length > 0) return { ok: false, issues };
 
   for (const field of resolved.fields) {
-    if (!(field.id in normalized)) continue;
     const patch = field.toPatch({
       value: normalized[field.id],
       operation: request.operation,

@@ -30,6 +30,12 @@ public enum DisplayMediaRepresentation {
         .cookbook,
         .inventory,
         .vendor,
+        .purchase,
+        .expense,
+        .shopOrder,
+        .shipment,
+        .financialTransaction,
+        .sourceTransactionRecord,
     ]
 
     /// Galleries, strips, viewers, evidence rows, and scene heroes always use the
@@ -42,17 +48,9 @@ public enum DisplayMediaRepresentation {
         entityKind: EntityKey? = nil,
         forceOriginal: Bool = false
     ) -> String? {
-        let fallback = original ?? preferred
-        if forceOriginal { return fallback }
-        switch surface {
-        case .gallery, .strip, .viewer, .evidence:
-            return fallback
-        case .avatar, .hero:
-            if let entityKind, cutoutEligibleEntities.contains(entityKind) {
-                return preferred ?? fallback
-            }
-            return fallback
-        }
+        selectedURL(
+            original: original, preferred: preferred, surface: surface, entityKind: entityKind,
+            useOriginal: forceOriginal)
     }
 
     public static func url(
@@ -63,17 +61,21 @@ public enum DisplayMediaRepresentation {
         entityKind: EntityKey? = nil,
         useOriginal: Bool = false
     ) -> URL? {
-        let fallback = original ?? preferred
-        if useOriginal { return fallback }
-        switch surface {
-        case .gallery, .strip, .viewer, .evidence:
-            return fallback
-        case .avatar, .hero:
-            if let entityKind, cutoutEligibleEntities.contains(entityKind) {
-                return preferred ?? fallback
-            }
-            return fallback
+        selectedURL(
+            original: original, preferred: preferred, surface: surface, entityKind: entityKind,
+            useOriginal: useOriginal)
+    }
+
+    private static func selectedURL<Value>(
+        original: Value?, preferred: Value?, surface: DisplayMediaSurface, entityKind: EntityKey?,
+        useOriginal: Bool
+    ) -> Value? {
+        if !useOriginal, surface == .avatar || surface == .hero,
+            let entityKind, cutoutEligibleEntities.contains(entityKind)
+        {
+            return preferred ?? original
         }
+        return original ?? preferred
     }
 
     public static func prefersContainFit(

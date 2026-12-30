@@ -147,7 +147,6 @@ function VersionsTable({
     cell: (entry) => (entry.kind === "group" ? null : column.cell(entry)),
   });
 
-  const columnCount = 4 + labels.length + Number(hasUnitPrice);
   const columns: StaticTableColumn<VersionEntry>[] = [
     {
       id: "version",
@@ -156,7 +155,7 @@ function VersionsTable({
       cellProps: (entry) => {
         if (entry.kind === "group")
           return {
-            colSpan: columnCount,
+            colSpan: columns.length,
             className: "h-auto bg-well px-2 py-0 whitespace-normal",
           };
         return {

@@ -28,7 +28,6 @@ export function problemWorklistState(
   filters: ColumnFiltersState,
   sorting: SortingState,
 ) {
-  if (!query) return undefined;
   if (query?.source.kind !== "entity" || query.source.entity !== entity) {
     return undefined;
   }

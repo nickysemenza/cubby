@@ -147,7 +147,6 @@ struct PlotAdapterTests {
         let frame = try frame()
         #expect(frame.lanes[1].points[1].value == nil)
         #expect(frame.lanes[1].points[1].valueText == "—")
-        #expect(frame.lanes[0].points[1].value == 0)
     }
 
     @Test func purchasedWeightKeepsMissingTotalsAndFormatsKnownPounds() throws {

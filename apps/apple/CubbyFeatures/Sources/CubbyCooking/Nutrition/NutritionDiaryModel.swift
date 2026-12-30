@@ -79,7 +79,8 @@ final class NutritionDiaryModel {
     private(set) var suggestionsKey: String?
     private(set) var suggestionsError: String?
     private(set) var suggestionNutritionFacts: [String: String] = [:]
-    private var requestedMarkKeys: Set<DiaryFoodMarkKey> = []
+    private var loadedMarkKeys: Set<DiaryFoodMarkKey> = []
+    private var loadingMarkKeys: Set<DiaryFoodMarkKey> = []
 
     var scope: DiaryScope = .both
     private var targets: [String: NutritionBudgetTarget] = [:]
@@ -235,13 +236,18 @@ final class NutritionDiaryModel {
         weekError = message
     }
 
-    var requestedMarkKeysSnapshot: Set<DiaryFoodMarkKey> { requestedMarkKeys }
-
-    func markRequested(_ keys: Set<DiaryFoodMarkKey>) {
-        requestedMarkKeys.formUnion(keys)
+    func beginLoadingMarks(_ keys: Set<DiaryFoodMarkKey>) -> Set<DiaryFoodMarkKey> {
+        let pending = keys.subtracting(loadedMarkKeys).subtracting(loadingMarkKeys)
+        loadingMarkKeys.formUnion(pending)
+        return pending
     }
 
-    func mergeMarks(_ marks: [DiaryFoodMarkKey: DiaryFoodMark]) {
+    func endLoadingMarks(_ keys: Set<DiaryFoodMarkKey>) {
+        loadingMarkKeys.subtract(keys)
+    }
+
+    func mergeMarks(_ marks: [DiaryFoodMarkKey: DiaryFoodMark], for keys: [DiaryFoodMarkKey]) {
+        loadedMarkKeys.formUnion(keys)
         foodMarks.merge(marks) { _, new in new }
     }
 
@@ -575,18 +581,6 @@ final class NutritionDiaryModel {
         await load(forceHistory: true)
     }
 
-    func removeFood(mealID: String, entryID: String) async throws {
-        isMutating = true
-        defer { isMutating = false }
-        let body: JSONValue = .object([
-            "mealId": .string(mealID),
-            "id": .string(entryID),
-        ])
-        _ = try await client.executeCommand(operation: "meal.removeFood", body: body)
-        onMealMutation()
-        await load(forceHistory: true)
-    }
-
     /// Copies meals as plans appended to the target days; nothing is logged. Returns how many.
     /// With nothing to copy, the diary is unchanged and the caller explains why.
     @discardableResult
@@ -702,9 +696,12 @@ final class NutritionDiaryModel {
         async let catalogHits = client.search(
             trimmed, kinds: catalogOnly ? [.product, .ingredient] : [.product, .ingredient, .recipe],
             limit: 20)
-        async let usdaPage = try? client.list(
-            EntityCatalog[.usdaFood], page: 1, pageSize: 10, sort: nil,
-            filters: EntityFilterState(["nameFilter": [trimmed]]))
+        async let usdaPage: ListPage<EntityRow>? =
+            catalogOnly
+            ? nil
+            : try? client.list(
+                EntityCatalog[.usdaFood], page: 1, pageSize: 10, sort: nil,
+                filters: EntityFilterState(["nameFilter": [trimmed]]))
 
         let (hits, usda) = try await (catalogHits, usdaPage)
         var results: [FoodSearchHit] = []

@@ -37,8 +37,7 @@ package struct EntityDetailView: View {
     /// When `detailRefreshToken` was bumped by an entity mutation, carries its revision so the
     /// shared report batch refreshes at most once across the page and all mounted report slots.
     @State private var detailRefreshMutationRevision: Int?
-    /// The last mutation revision this screen has seen. A pop back to this screen re-runs every
-    /// `.task(id:)`; only a revision newer than this one, naming this entity, refetches.
+    /// The record identity bound to this detail task.
     /// The record `setup` finished for; a re-appearance skips the side loads.
     @State private var setUpID: String?
     @State private var sidecarLoadState = FullRecordSidecarState()
@@ -53,15 +52,6 @@ package struct EntityDetailView: View {
     package init(key: EntityKey, id: String) {
         self.key = key
         self.id = id
-    }
-
-    /// The real screen over an already loaded model and relation sections (the preview catalog),
-    /// so its toolbar, action bar and More render without a detail read.
-    package init(loaded model: GenericEntityDetailModel, relationSections: [RelationSectionModel]) {
-        key = model.descriptor.key
-        id = model.row?.id ?? ""
-        _model = State(initialValue: model)  // state-init-ok: injected preview model
-        _relationSections = State(initialValue: relationSections)  // state-init-ok: injected preview model
     }
 
     package var body: some View {
@@ -321,7 +311,6 @@ package struct EntityDetailView: View {
                 RecordPageContent(
                     descriptor: descriptor,
                     row: row,
-                    requestedID: id,
                     relationSections: relationSections,
                     connectedRecords: connectedRecords,
                     quality: quality,

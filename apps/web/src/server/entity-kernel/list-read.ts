@@ -19,6 +19,7 @@ import {
   selectedFieldEnvelopeSchema,
 } from "~/server/generic/derived/repo/public-read";
 import { withListGroupBy } from "~/server/generic/list/repo/list";
+import type { ListReadPage } from "~/server/generic/list/repo/list-contracts";
 import { listTotalLabels } from "~/server/generic/list/repo/list-display-labels";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { withGroupFolds } from "~/server/generic/list/repo/list-read-adapters";
@@ -38,6 +39,25 @@ import {
   parseSorts,
   parseSchema,
 } from "./list-input";
+
+/** Paginated list metadata shared by full and selected entity list paths. */
+export const listPageMeta = (
+  entity: ListEntity,
+  page: Omit<ListReadPage<unknown>, "data" | "count" | "fieldReads">,
+  sums: Record<string, number> | undefined = page.sums,
+) => ({
+  hasNextPage: page.hasNextPage,
+  unresolvedCount: page.unresolvedCount,
+  incompleteSums: page.incompleteSums,
+  sums,
+  totalLabels: listTotalLabels(entity, sums, page.incompleteSums),
+  groups: page.groups,
+  margins: page.margins,
+  memberships: page.memberships,
+  membershipCount: page.membershipCount,
+  metrics: page.metrics,
+  batches: page.batches,
+});
 
 const facetInputSchema = z.object({
   filters: z.record(z.string(), z.unknown()),
@@ -127,10 +147,11 @@ export function defineListOperations<
   const scopedFilters = async (
     context: EntityKernelContext,
     input: z.output<typeof inputSchema>,
+    nesting = parseNesting(binding, input.nesting),
   ) =>
     withListGroupBy(
       Object.assign(await filtersFor(context, input.filters), {
-        nesting: parseNesting(binding, input.nesting),
+        nesting,
         ...(input.foldGroups === true ? { foldGroups: true } : {}),
         ...(input.foldGroupLeaderId !== undefined
           ? { foldGroupLeaderId: input.foldGroupLeaderId }
@@ -153,7 +174,8 @@ export function defineListOperations<
       );
       const input = inputSchema.parse(value);
       const pagination = input.pagination ?? { pageIndex: 0, pageSize: 50 };
-      const scoped = await scopedFilters(context, input);
+      const nesting = parseNesting(binding, input.nesting);
+      const scoped = await scopedFilters(context, input, nesting);
       const result = await withListReadTracing(
         { entity: binding.entity, fields: projection.length },
         () =>
@@ -199,7 +221,7 @@ export function defineListOperations<
       // Expansion must be offered before children load. This structural count
       // belongs to the nesting scope, independently of selected record fields.
       const baseOutputSchema =
-        parseNesting(binding, input.nesting).scope === "flat"
+        nesting.scope === "flat"
           ? selectedSchema
           : withChildCount(selectedSchema);
       const outputSchema = wantsFoldFields
@@ -215,23 +237,12 @@ export function defineListOperations<
       return {
         action: "list" as const,
         entity: binding.entity,
-        ...buildPaginatedResponse(pagination, enveloped, result.count, {
-          hasNextPage: result.hasNextPage,
-          unresolvedCount: result.unresolvedCount,
-          incompleteSums: result.incompleteSums,
-          sums,
-          totalLabels: listTotalLabels(
-            binding.entity,
-            sums,
-            result.incompleteSums,
-          ),
-          groups: result.groups,
-          margins: result.margins,
-          memberships: result.memberships,
-          membershipCount: result.membershipCount,
-          metrics: result.metrics,
-          batches: result.batches,
-        }),
+        ...buildPaginatedResponse(
+          pagination,
+          enveloped,
+          result.count,
+          listPageMeta(binding.entity, result, sums),
+        ),
       };
     },
     /**
@@ -242,18 +253,16 @@ export function defineListOperations<
       const input = facetInputSchema.parse(value);
       const filters = await filtersFor(context, input.filters);
       const counter = binding.repository.scaffold;
-      const facets = counter
-        ? await withTrace(
-            "entity.list.facets",
-            () =>
-              Promise.all(
-                [...new Set(input.facetIds)].map((id) =>
-                  counter.countBy(context.db, filters, id),
-                ),
-              ),
-            { "entity.kind": binding.entity },
-          )
-        : [];
+      const facets = await withTrace(
+        "entity.list.facets",
+        () =>
+          Promise.all(
+            [...new Set(input.facetIds)].map((id) =>
+              counter.countBy(context.db, filters, id),
+            ),
+          ),
+        { "entity.kind": binding.entity },
+      );
       return {
         entity: binding.entity,
         facets: facets.filter((facet) => facet !== null),

@@ -25,8 +25,6 @@ struct PhotoCategoryHitTests {
             PhotoClassification(identifier: "label-\($0)", confidence: Double($0) / 10)
         }
         let top = PhotoCategoryHit.topLabels(for: classifications, limit: 5)
-        #expect(top.count == 5)
-        #expect(top.first?.identifier == "label-7")
-        #expect(top.map(\.confidence) == top.map(\.confidence).sorted(by: >))
+        #expect(top.map(\.identifier) == ["label-7", "label-6", "label-5", "label-4", "label-3"])
     }
 }

@@ -26,7 +26,7 @@ const expandRules = {
 };
 
 /** Pure filter-spec expansion without JSX option glyphs or UI primitives. */
-export const compileFilterSpecCore = (
+const compileFilterSpecCore = (
   descriptor: FilterDescriptor,
 ): FilterSpecCore => {
   const brand = descriptor.brand;

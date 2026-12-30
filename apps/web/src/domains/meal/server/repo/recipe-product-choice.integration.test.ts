@@ -11,7 +11,7 @@ import {
   recipeSectionIngredient,
 } from "~/server/db/schema";
 
-import { addRecipeToMeal, updateMealRecipeWithEntityId } from "./crud";
+import { addRecipeToMeal, updateMealRecipe } from "./crud";
 import { getMealPreparations, saveMealRecipePreparation } from "./portions";
 
 describe("meal recipe product choices", () => {
@@ -78,7 +78,7 @@ describe("meal recipe product choices", () => {
       },
     };
     await expect(
-      updateMealRecipeWithEntityId(
+      updateMealRecipe(
         ctx.db,
         mealRecipeId,
         { decisions: invalidDecisions },
@@ -86,7 +86,7 @@ describe("meal recipe product choices", () => {
       ),
     ).rejects.toThrow(/linked to the ingredient/);
     const decisions = { [line.id]: { productId } };
-    await updateMealRecipeWithEntityId(
+    await updateMealRecipe(
       ctx.db,
       mealRecipeId,
       { decisions, expectedBatch: { scale: 1, decisions: {} } },
@@ -97,7 +97,7 @@ describe("meal recipe product choices", () => {
       { scale: 2, decisions },
     ]) {
       await expect(
-        updateMealRecipeWithEntityId(
+        updateMealRecipe(
           ctx.db,
           mealRecipeId,
           { decisions: {}, expectedBatch },
@@ -106,7 +106,7 @@ describe("meal recipe product choices", () => {
       ).rejects.toThrow(/batch changed/);
     }
     await expect(
-      updateMealRecipeWithEntityId(
+      updateMealRecipe(
         ctx.db,
         mealRecipeId,
         { scale: 3, expectedBatch: { scale: 1, decisions: {} } },

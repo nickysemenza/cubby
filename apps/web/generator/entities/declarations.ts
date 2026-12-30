@@ -20,12 +20,6 @@ import {
 } from "./declaration-types.ts";
 export * from "./declaration-types.ts";
 
-export const compileLoadedEntityDeclarations = (
-  loaded: readonly DeclarationObject[],
-): CompiledEntity[] => {
-  return compileEntityDeclarations(loaded);
-};
-
 export const loadEntityDeclarationBundle = async (): Promise<{
   entities: CompiledEntity[];
   declarations: DeclarationObject[];
@@ -105,21 +99,19 @@ export const loadEntityDeclarationBundle = async (): Promise<{
       return raw;
     }),
   );
-  const entities = compileLoadedEntityDeclarations(loaded);
+  const entities = compileEntityDeclarations(loaded);
   const customReadModuleCache = new Map<string, Record<string, unknown>>();
   const loadContractReadSchema = async (
     entityKey: string,
     ref: { readonly module: string; readonly export: string },
-    fallback: z.ZodObject,
+    readSchemas: NonNullable<
+      ReturnType<typeof declarationModules.get>
+    >["readSchemas"],
   ): Promise<z.ZodObject> => {
     if (ref.module === `@cubby/schemas/entity-contracts/${entityKey}`) {
-      const mod = declarationModules.get(entityKey);
-      if (mod) {
-        if (ref.export.endsWith("RawListItemOut")) return mod.readSchemas.list;
-        if (ref.export.endsWith("RawDetailOut")) return mod.readSchemas.detail;
-        return mod.readSchemas.output;
-      }
-      return fallback;
+      if (ref.export.endsWith("RawListItemOut")) return readSchemas.list;
+      if (ref.export.endsWith("RawDetailOut")) return readSchemas.detail;
+      return readSchemas.output;
     }
     let loadedMod = customReadModuleCache.get(ref.module);
     if (!loadedMod) {
@@ -142,20 +134,12 @@ export const loadEntityDeclarationBundle = async (): Promise<{
       const c = entity.contract;
       const [output, list, detail, mcpOutput, mcpList, mcpDetail] =
         await Promise.all([
-          loadContractReadSchema(entity.key, c.output, mod.readSchemas.output),
-          loadContractReadSchema(entity.key, c.list, mod.readSchemas.list),
-          loadContractReadSchema(entity.key, c.detail, mod.readSchemas.detail),
-          loadContractReadSchema(
-            entity.key,
-            c.mcpOutput,
-            mod.readSchemas.output,
-          ),
-          loadContractReadSchema(entity.key, c.mcpList, mod.readSchemas.list),
-          loadContractReadSchema(
-            entity.key,
-            c.mcpDetail,
-            mod.readSchemas.detail,
-          ),
+          loadContractReadSchema(entity.key, c.output, mod.readSchemas),
+          loadContractReadSchema(entity.key, c.list, mod.readSchemas),
+          loadContractReadSchema(entity.key, c.detail, mod.readSchemas),
+          loadContractReadSchema(entity.key, c.mcpOutput, mod.readSchemas),
+          loadContractReadSchema(entity.key, c.mcpList, mod.readSchemas),
+          loadContractReadSchema(entity.key, c.mcpDetail, mod.readSchemas),
         ]);
       mod.contractReadSchemas = {
         output,
@@ -189,17 +173,9 @@ const validateEntityIdentitiesParity = (
       `ENTITY_IDENTITIES/ENTITY_KEYS in packages/schemas/src/values/entity-identities.ts drifted from *.entity.ts declarations.\nExpected: ${expectedKeys.join(", ")}\nActual:   ${actualKeys.join(", ")}`,
     );
   }
-  const byKey = new Map<string, (typeof ENTITY_IDENTITIES)[number]>(
-    ENTITY_IDENTITIES.map((entry) => [entry.key, entry]),
-  );
-  for (const entity of entities) {
-    const identity = byKey.get(entity.key);
-    if (!identity) {
-      throw new EntityDeclarationError(
-        `Missing ${entity.key} in packages/schemas/src/values/entity-identities.ts`,
-      );
-    }
-    const actualShortcode = entity.shortcode ?? null;
+  for (const [index, entity] of entities.entries()) {
+    const identity = ENTITY_IDENTITIES[index]!;
+    const actualShortcode = entity.shortcode;
     if (identity.shortcode !== actualShortcode) {
       throw new EntityDeclarationError(
         `${entity.key} shortcode mismatch: entity-identities.ts has ${String(identity.shortcode)}, declaration has ${String(actualShortcode)}`,

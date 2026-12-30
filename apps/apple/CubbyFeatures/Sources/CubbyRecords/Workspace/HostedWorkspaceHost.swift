@@ -317,7 +317,7 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
     // MARK: Retention
 
     /// Still worth showing again. A dead spare has nothing to offer; a screen's own host can reload.
-    var isUsable: Bool { !isStopped && current && !(isSpare && (error != nil || processEnded)) }
+    var isUsable: Bool { current && !(isSpare && (error != nil || processEnded)) }
 
     /// A spare whose bridge is listening for `cubby-workspace-open`.
     var isWarm: Bool { isSpare && isUsable && bridgeReady }

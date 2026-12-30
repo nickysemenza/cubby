@@ -9,7 +9,6 @@ import type {
 import { eq } from "drizzle-orm";
 import { omit } from "es-toolkit";
 
-import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
 import {
   bookedLines,
   hasRequiredItemBindings,
@@ -96,10 +95,7 @@ async function settleCapture(
   )
     return untouched("held", "A member must release this order's receipt.");
 
-  const outcomes = await settleOrderEvidence(tx, [captured], { actor });
-  const eventKey = orderEventKey(captured);
-  const outcome =
-    outcomes.find((entry) => entry.scope.key === eventKey) ?? outcomes[0];
+  const [outcome] = await settleOrderEvidence(tx, [captured], { actor });
   const purchaseId = await booked((await read()).purchaseId);
   if (
     outcome?.result.kind === "noop" &&

@@ -92,9 +92,9 @@ const renderOperationRegistry = async (): Promise<string> => {
 
 const renderOperationHandlers = async (): Promise<string> => {
   const { operations, subscriptions } = await collectOperationHandlers();
-  const handlerKey = (module: string) => {
-    const path = posix.relative("~/server/operation-runtime", module);
-    return (path.startsWith("../") ? path : "./" + path) + ".ts";
+  const handlerKey = (file: string) => {
+    const path = posix.relative("server/operation-runtime", file);
+    return path.startsWith("../") ? path : "./" + path;
   };
   const table = (handlers: typeof operations) =>
     Object.fromEntries(
@@ -105,7 +105,7 @@ const renderOperationHandlers = async (): Promise<string> => {
           [
             // Keys match `import.meta.glob` in operation-handlers.server.ts,
             // which resolves relative to server/operation-runtime/.
-            handlerKey(handler.module),
+            handlerKey(handler.file),
             handler.exportName,
           ],
         ]),

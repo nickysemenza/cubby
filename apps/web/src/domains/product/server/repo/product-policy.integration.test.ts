@@ -21,25 +21,20 @@ import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { updateThroughKernel } from "~/server/testing/entity-kernel";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-// A spending category with productExpectation "not_allowed" (a restaurant
-// meal) neither expects nor accepts a Product. Failure modes: a Product is
-// linked to a restaurant meal; groceries ("not_expected") lose the ability to
-// link Products; a line-level category override cannot escape the inherited
-// category; a category is moved to not_allowed while Expenses in it still
-// link Products; a write that reclassifies existing lines without touching
-// them (attaching a line to another Purchase, a Vendor becoming a
-// restaurant, merging into a restaurant Vendor, a merge carrying a category
-// onto the keeper's own lines, an import finding relinking a Product, a
-// discard line) commits a forbidden link; or a valid Vendor correction with
-// its own category override is refused mid-write.
+// A spending category with productExpectation "not_allowed" (e.g. a restaurant
+// meal) neither expects nor accepts a Product, even through inherited or
+// indirect reclassifications, while explicit line overrides can still escape it.
 describe("not_allowed product expectation", () => {
   const ctx = withTestDb();
 
-  async function seed() {
-    const restaurants = await insertWithShortcode(ctx.db, "spendingCategory", {
+  const seedRestaurants = () =>
+    insertWithShortcode(ctx.db, "spendingCategory", {
       name: `Example restaurants ${crypto.randomUUID()}`,
       productExpectation: "not_allowed",
     });
+
+  async function seed() {
+    const restaurants = await seedRestaurants();
     const groceries = await insertWithShortcode(ctx.db, "spendingCategory", {
       name: `Example groceries ${crypto.randomUUID()}`,
       productExpectation: "not_expected",
@@ -136,7 +131,7 @@ describe("not_allowed product expectation", () => {
   // A restaurant Vendor's default classifies its food lines (vendor food
   // context), so food bought from a grocer moves with the Vendor.
   async function foodLineAt(vendorName: string) {
-    const { restaurants } = await seed();
+    const restaurants = await seedRestaurants();
     const [root] = await getDb(ctx.db)
       .select({ id: productCategory.id })
       .from(productCategory)
@@ -161,7 +156,12 @@ describe("not_allowed product expectation", () => {
       defaultTrade: "other",
     });
     const { output } = await line(order.shortcode, product.shortcode);
-    return { restaurants, grocer, expenseCode: output.id };
+    return {
+      restaurants,
+      grocer,
+      productId: product.id,
+      expenseCode: output.id,
+    };
   }
 
   it("refuses turning a Vendor with food lines into a restaurant that forbids Products", async () => {
@@ -232,7 +232,7 @@ describe("not_allowed product expectation", () => {
   });
 
   it("accepts moving a food line to a restaurant Vendor with its own category override", async () => {
-    const { restaurants, grocer, expenseCode } = await foodLineAt(
+    const { restaurants, productId, expenseCode } = await foodLineAt(
       "Example corner store",
     );
     const groceries = await insertWithShortcode(ctx.db, "spendingCategory", {
@@ -244,21 +244,28 @@ describe("not_allowed product expectation", () => {
       spendingProfile: "restaurant",
       defaultSpendingCategoryId: restaurants.id,
     });
-    expect(grocer.id).not.toBe(diner.id);
     await updateThroughKernel(ctx.db, ctx.actor, "expense", expenseCode, {
       vendor: diner.name,
       spendingCategoryId: groceries.shortcode,
     });
     const [moved] = await getDb(ctx.db)
-      .select({ vendorId: purchase.vendorId })
+      .select({
+        vendorId: purchase.vendorId,
+        productId: expense.productId,
+        spendingCategoryId: expense.spendingCategoryId,
+      })
       .from(expense)
       .innerJoin(purchase, eq(purchase.id, expense.purchaseId))
       .where(eq(expense.shortcode, expenseCode));
-    expect(moved?.vendorId).toBe(diner.id);
+    expect(moved).toEqual({
+      vendorId: diner.id,
+      productId,
+      spendingCategoryId: groceries.id,
+    });
   });
 
   it("refuses discarding a Product whose category maps to spending that forbids one", async () => {
-    const { restaurants } = await seed();
+    const restaurants = await seedRestaurants();
     const prepared = await insertWithShortcode(ctx.db, "productCategory", {
       name: `Example prepared meals ${crypto.randomUUID()}`,
       spendingCategoryMode: "mapped",

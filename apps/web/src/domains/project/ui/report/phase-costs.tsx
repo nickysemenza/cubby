@@ -19,6 +19,7 @@ import {
   money,
   moneyRange,
   PAID_COLOR,
+  REPORT_COST_LABELS,
 } from "./report-parts";
 
 /** Vendors shown before the rest fold into one row. */
@@ -71,7 +72,7 @@ export function PhaseCosts({
       {name}
       <span className="relative block h-2">
         <Bar
-          to={Math.max(0, value)}
+          value={value}
           scale={scale}
           color={estimated ? ESTIMATE_COLOR : PAID_COLOR}
           pattern={estimated ? "dots" : undefined}
@@ -165,9 +166,9 @@ export function PhaseCosts({
                 </span>
               ),
           },
-          amount("services", "Services"),
-          amount("materials", "Materials"),
-          amount("tools", "Tools"),
+          amount("services", REPORT_COST_LABELS.services),
+          amount("materials", REPORT_COST_LABELS.materials),
+          amount("tools", REPORT_COST_LABELS.tools),
           col.number("Total", (row) => money(row.net)),
         ]}
       />

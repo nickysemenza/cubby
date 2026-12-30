@@ -20,7 +20,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import { quietHoursEnd } from "~/lib/household-date";
+import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import { analysisImageUrl, transformWidth } from "~/lib/image-url";
 import { formatCurrency } from "~/lib/number-format";
 import { getApnsCredentials } from "~/server/cf-env";
@@ -156,8 +156,7 @@ export async function sendDeviceAlert(
   if (
     !current ||
     (ports.requireEnabled && !current.row.backgroundAlerts) ||
-    (current &&
-      ports.expectedRegistration !== undefined &&
+    (ports.expectedRegistration !== undefined &&
       current.registration.generation !== ports.expectedRegistration)
   )
     return {
@@ -195,10 +194,7 @@ export async function sendDeviceAlert(
     if (!accepted)
       error = `APNs ${outcome.status}: ${outcome.reason ?? "request refused"}`;
   } catch (cause) {
-    error = redactPushToken(
-      cause instanceof Error ? cause.message : String(cause),
-      registration.token,
-    );
+    error = cause instanceof Error ? cause.message : String(cause);
   }
   if (error) error = redactPushToken(error, registration.token);
   // A late refusal must never retire a rotated token or a different login's registration.
@@ -331,7 +327,7 @@ const milestoneRow = z.object({
   topItem: z.string().nullable(),
   itemCount: z.number(),
   purchaseLabel: z.string().nullable(),
-  eta: z.string().nullable(),
+  eta: z.object({ kind: z.string(), value: z.string() }).nullable(),
   receivable: z.number(),
 });
 
@@ -358,7 +354,6 @@ async function othersDeliveredContent(
   db: Database,
   parties: ReadonlySet<LedgerPartyShortcode>,
 ) {
-  if (parties.size === 0) return null;
   const buyers = await getDb(db)
     .select({ name: ledgerParty.name })
     .from(ledgerParty)
@@ -409,11 +404,14 @@ async function shipmentMilestoneContent(
   if (!kind.success || !id.success) return null;
   const result = await getDb(db).execute<z.input<typeof milestoneRow>>(sql`
     SELECT s.shortcode, coalesce(v.name, s.name) AS seller, carrier.name AS carrier,
-      coalesce(box.top, buy.top) AS "topItem", greatest(box.count, coalesce(buy.count, 0))::int AS "itemCount",
+      CASE WHEN box.count > 0 THEN box.top ELSE buy.top END AS "topItem",
+      coalesce(nullif(box.count, 0), buy.count, 0)::int AS "itemCount",
       p."displayLabel" AS "purchaseLabel", box.receivable::int AS receivable,
-      (SELECT (array_agg(o.event->'time'->>'value' ORDER BY o."lastSeenAt" DESC))[1] FROM "ShipmentObservation" o
+      (SELECT o.event->'time' FROM "ShipmentObservation" o
         WHERE o."shipmentId" = s.id AND o."supersededById" IS NULL AND o.event->>'timeBasis' = ${shipmentTimeBasis.enum.estimate}
-          AND o.event->>'kind' = ${shipmentMilestoneKind.enum.delivered}) AS eta
+          AND o.event->>'kind' = ${shipmentMilestoneKind.enum.delivered}
+          AND o.event->'time'->>'value' IS NOT NULL
+        ORDER BY o."lastSeenAt" DESC, o.id LIMIT 1) AS eta
     FROM "Shipment" s
     LEFT JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN "Vendor" v ON v.id = p."vendorId" LEFT JOIN "Vendor" carrier ON carrier.id = s."carrierId"
@@ -449,9 +447,13 @@ async function shipmentMilestoneContent(
       ? `${row.topItem} + ${row.itemCount - 1} more`
       : (row.topItem ?? row.purchaseLabel ?? "Your package");
   const receive = kind.data === "delivered" && row.receivable > 0;
+  const etaDay =
+    row.eta?.kind === "instant"
+      ? householdLocalDate(new Date(row.eta.value))
+      : row.eta?.value.slice(0, 10);
   const detail =
-    kind.data === "delayed" && row.eta
-      ? `Now expected ${row.eta.slice(0, 10)}`
+    kind.data === "delayed" && etaDay
+      ? `Now expected ${etaDay}`
       : receive
         ? `${countLabel(row.receivable, "item")} to receive into Inventory`
         : row.carrier;
@@ -673,6 +675,7 @@ export async function dispatchBackgroundAlerts(
                 claimed.map((row) => row.auditId),
               ),
             )
+            .orderBy(auditLog.createdAt, auditLog.id)
         : [];
     const content = !current
       ? null

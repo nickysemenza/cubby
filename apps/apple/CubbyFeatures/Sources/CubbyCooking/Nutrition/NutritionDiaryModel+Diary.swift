@@ -111,11 +111,12 @@ extension NutritionDiaryModel {
                 if let key = food.markKey { keys.insert(key) }
             }
         }
-        let missing = keys.subtracting(requestedMarkKeysSnapshot)
+        let missing = beginLoadingMarks(keys)
         guard !missing.isEmpty else { return }
-        markRequested(missing)
+        defer { endLoadingMarks(missing) }
         let grouped = Dictionary(grouping: missing, by: \.entity)
         for (entity, entityKeys) in grouped {
+            guard !Task.isCancelled else { return }
             let descriptor = EntityCatalog[entity]
             let fields = ["displayCover", descriptor.recordEmojiField].compactMap { $0 }
             do {
@@ -126,8 +127,9 @@ extension NutritionDiaryModel {
                     marks[DiaryFoodMarkKey(entity: entity, id: row.id)] = DiaryFoodMark(
                         imageURL: row.imageURL, emoji: descriptor.recordEmoji(in: row))
                 }
-                mergeMarks(marks)
-            } catch is CancellationError {
+                try Task.checkCancellation()
+                mergeMarks(marks, for: entityKeys)
+            } catch  where Task.isCancelled || error.isCancellation {
                 return
             } catch {
                 Diagnostics.report(error, context: "nutrition.diary.marks")
@@ -168,6 +170,7 @@ extension NutritionDiaryModel {
         } catch is CancellationError {
             // Superseded.
         } catch  where !Task.isCancelled {
+            Diagnostics.report(error, context: "nutrition.diary.suggestions")
             applySuggestions(key: key, foods: [], combinations: [], error: error.userMessage)
         } catch { return }
     }
@@ -190,11 +193,10 @@ extension NutritionDiaryModel {
         guard let draft = draft(from: item.draft, key: item.key, name: item.name) else { return nil }
         return DiaryFoodSuggestionItem(
             key: item.key, name: item.name,
-            reason: item.reason == .frequent ? .frequent : .recent,
             usualAmount: item.usualAmount.map { DiaryAmount(value: $0.value, unit: $0.unit) },
             timesLogged: item.timesLogged, timesInMealType: item.timesInMealType,
             lastLoggedOn: item.lastLoggedOn.rawValue,
-            onHand: item.inventory?.onHand, stockEntries: item.inventory?.stockEntries,
+            onHand: item.inventory?.onHand,
             draft: draft)
     }
 
@@ -204,8 +206,7 @@ extension NutritionDiaryModel {
         }
         guard drafts.count >= 2 else { return nil }
         return DiaryCombinationItem(
-            key: item.key, name: item.name, timesLogged: item.timesLogged,
-            lastLoggedOn: item.lastLoggedOn.rawValue, drafts: drafts)
+            key: item.key, name: item.name, timesLogged: item.timesLogged, drafts: drafts)
     }
 
     private static func draft(from draft: DiaryFoodDraft, key: String, name: String) -> DiaryLogDraft? {

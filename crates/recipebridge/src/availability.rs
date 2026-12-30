@@ -2086,12 +2086,30 @@ mod tests {
 
     #[test]
     fn status_for_shares_the_evaluator_epsilon() {
-        // An exact match must not flip to Short on float noise — the same
-        // tolerance `resolve_status` applies, because it's the same function.
-        assert_eq!(
-            availability_status_for(0.1 + 0.2, Some(0.3), WAvailabilityStatus::Ok),
-            WAvailabilityStatus::Ok
-        );
+        use WAvailabilityStatus::*;
+        let eval_status = |need_val: f64, on_hand: f64| {
+            let out = evaluate_availability(WAvailabilityInput {
+                groups: vec![group(
+                    "eps",
+                    false,
+                    vec![need(need_val, "clove", 0)],
+                    vec![product("p1", vec![], vec![amt(on_hand, "clove")])],
+                )],
+            });
+            out.groups[0].status
+        };
+
+        // An exact match must not flip to Short on float noise — even with an opposing prior.
+        assert_eq!(availability_status_for(0.1 + 0.2, Some(0.3), Short), Ok);
+        assert_eq!(eval_status(0.1 + 0.2, 0.3), Ok);
+
+        // Just within the 1e-6 epsilon: both entry points return Ok even when prior is Short.
+        assert_eq!(availability_status_for(1.0 + 5e-7, Some(1.0), Short), Ok);
+        assert_eq!(eval_status(1.0 + 5e-7, 1.0), Ok);
+
+        // Just beyond the 1e-6 epsilon: both entry points return Short even when prior is Ok.
+        assert_eq!(availability_status_for(1.0 + 2e-6, Some(1.0), Ok), Short);
+        assert_eq!(eval_status(1.0 + 2e-6, 1.0), Short);
     }
 
     #[test]
@@ -2658,7 +2676,6 @@ mod tests {
             "3254 g"
         );
         assert!(close(g.estimated_cost, 3254.0 / 453.592 * 3.99));
-        assert!(g.estimated_cost.is_some());
         assert_eq!(g.checkout_cost, None);
 
         let g = thighs(Some("tray"));
@@ -3059,9 +3076,8 @@ mod tests {
     }
 
     #[test]
-    fn co_product_ranges_combine_on_the_low_bound() {
-        // The evaluator scores a ranged need by its low bound; parts combine on
-        // that same bound.
+    fn co_product_ranges_combine_each_bound_independently() {
+        // Zest and juice win different bounds.
         let ranged = |lo: f64, hi: f64, line_index: u32, part: &str| WAvailabilityNeed {
             amount: WAmount {
                 value: lo,
@@ -3080,6 +3096,7 @@ mod tests {
             vec![limes(vec![])],
         ));
         assert_eq!(g.need_value, Some(300.0));
+        assert_eq!(g.need_upper_value, Some(600.0));
     }
 
     #[test]
@@ -3334,7 +3351,6 @@ mod tests {
                 vec![amt(10.0, "clove"), amt(f64::INFINITY, "clove")],
             )],
         ));
-        assert!(g.need_value.is_some_and(f64::is_finite));
         assert_eq!(g.need_value, Some(50.0)); // infinite need contribution dropped
         assert_eq!(g.have_value, Some(10.0)); // infinite on-hand dropped
         assert_eq!(g.sources[0].need_value, Some(50.0));

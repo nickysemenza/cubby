@@ -14,27 +14,22 @@ struct BackgroundActivityBar: View {
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var visible: [BackgroundActivity] { model.backgroundActivity.visibleActivities }
-    private var primary: BackgroundActivity? { model.backgroundActivity.primary }
-    private var aggregateProgress: Double? { model.backgroundActivity.aggregateProgress }
-
-    private var targetLink: BackgroundActivity.Link? {
-        visible.count == 1 ? visible.first?.link : nil
-    }
-
     var body: some View {
-        if let primary {
+        let snapshot = model.backgroundActivity.visibleSlice
+        let count = snapshot.activities.count
+        let progress = snapshot.aggregateProgress
+        if let primary = snapshot.primary {
             Button {
-                model.navigator.openActivity(targetLink)
+                model.navigator.openActivity(count == 1 ? primary.link : nil)
             } label: {
                 switch placement {
                 case .inline: inlineLabel(primary)
-                default: expandedLabel(primary)
+                default: expandedLabel(primary, count: count, progress: progress)
                 }
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(accessibilityLabel(primary))
+            .accessibilityLabel(accessibilityLabel(primary, count: count, progress: progress))
             .accessibilityHint("Opens Activity")
             .accessibilityAddTraits(.updatesFrequently)
         }
@@ -47,13 +42,15 @@ struct BackgroundActivityBar: View {
             .lineLimit(1)
     }
 
-    @ViewBuilder private func expandedLabel(_ primary: BackgroundActivity) -> some View {
+    @ViewBuilder private func expandedLabel(
+        _ primary: BackgroundActivity, count: Int, progress: Double?
+    ) -> some View {
         HStack(spacing: CubbyTokens.Space.sm) {
-            progressIndicator
+            progressIndicator(progress)
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(primary.title).font(.subheadline.weight(.medium)).lineLimit(1)
-                if visible.count > 1 {
-                    Text("\(visible.count) tasks")
+                if count > 1 {
+                    Text("\(count) tasks")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if let detail = primary.detail, !detail.isEmpty {
                     Text(detail)
@@ -69,7 +66,7 @@ struct BackgroundActivityBar: View {
         .padding(.horizontal, CubbyTokens.Space.xs)
     }
 
-    @ViewBuilder private var progressIndicator: some View {
+    @ViewBuilder private func progressIndicator(_ aggregateProgress: Double?) -> some View {
         if let aggregateProgress {
             ProgressView(value: aggregateProgress)
                 .cubbyIconSlot(width: 28)
@@ -80,11 +77,11 @@ struct BackgroundActivityBar: View {
         }
     }
 
-    private func accessibilityLabel(_ primary: BackgroundActivity) -> String {
-        var parts = [visible.count == 1 ? "1 background task" : "\(visible.count) background tasks"]
+    private func accessibilityLabel(_ primary: BackgroundActivity, count: Int, progress: Double?) -> String {
+        var parts = [count == 1 ? "1 background task" : "\(count) background tasks"]
         parts.append(primary.title.lowercased())
-        if let aggregateProgress {
-            parts.append("\(Int((aggregateProgress * 100).rounded())) percent")
+        if let progress {
+            parts.append("\(Int((progress * 100).rounded())) percent")
         }
         return parts.joined(separator: ", ")
     }

@@ -13,19 +13,24 @@ import { productionVectorStore } from "~/server/generic/embedding/service/semant
 import { hydrateSearchHitRefs } from "~/server/generic/search/service/search.service";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
+import { rankRowsByRef } from "./semantic-search.service";
+
 /** Shared candidate/readiness/hydration path for public pair search and declared rails. */
 export async function findSemanticNeighbours(
   db: Database,
   input: {
     entity: SearchableEntity;
     id: string;
+    sourceEntityId?: string;
     target: SearchableEntity;
     limit: number;
   },
 ): Promise<SimilarEntitiesOut> {
   const source = {
     entityKind: input.entity,
-    entityId: await resolveOrThrow(db, input.entity, input.id),
+    entityId:
+      input.sourceEntityId ??
+      (await resolveOrThrow(db, input.entity, input.id)),
   };
   const readiness = await getEmbeddingReadiness(db, source);
   if (readiness !== "ready")
@@ -45,18 +50,15 @@ export async function findSemanticNeighbours(
     },
   );
   const hits = await hydrateSearchHitRefs(db, candidates.candidates);
-  const hitByRef = new Map(
-    hits.map((hit) => [`${hit.entityKind}:${hit.entityId}`, hit]),
-  );
   return {
     source: { entityKind: input.entity, entityId: input.id },
     status: "ready",
-    results: candidates.candidates.flatMap((candidate) => {
-      const hit = hitByRef.get(`${candidate.entityKind}:${candidate.entityId}`);
-      if (!hit) return [];
-      const { entityId: _privateEntityId, ...entity } = hit;
-      return [{ similarity: candidate.similarity, entity }];
-    }),
+    results: rankRowsByRef(candidates.candidates, hits).map(
+      ({ row: hit, ref }) => {
+        const { entityId: _privateEntityId, ...entity } = hit;
+        return { similarity: ref.similarity, entity };
+      },
+    ),
   };
 }
 

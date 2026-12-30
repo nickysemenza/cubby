@@ -33,20 +33,11 @@ import { rowWarningLabels } from "./row-warning-labels";
 // value/error string, which must wrap rather than widen the row.
 const CELL_CLASS = "py-1 pr-2 pl-0 align-top whitespace-normal";
 
-const sourceLabel = (
-  s: RowDiagnosticOut["plan"]["cost"],
-  usage?: RowDiagnosticOut["usage"],
-): string =>
+const sourceLabel = (s: RowDiagnosticOut["plan"]["cost"]): string =>
   match(s)
     .with({ kind: "own-full" }, () => "own amount")
     .with({ kind: "own-fraction" }, (s) => {
       const pct = `${Math.round(s.fraction * 1000) / 10}%`;
-      if (usage === "marinade" && Math.abs(s.fraction - 0.15) < 1e-6) {
-        return `own ×${s.fraction} (${pct} marinade default)`;
-      }
-      if (usage === "dredging" && Math.abs(s.fraction - 0.2) < 1e-6) {
-        return `own ×${s.fraction} (${pct} dredge default)`;
-      }
       return `own ×${s.fraction} (${pct} retained)`;
     })
     .with(
@@ -84,7 +75,7 @@ const MeasureCell: React.FC<{
     "value" in diag
       ? `${Number.parseFloat(diag.value.toPrecision(4))} ${diag.unit}`
       : `${diag.kcal != null ? formatKcal(diag.kcal) : "· kcal"} (${diag.nutrientCount} codes)`;
-  const route = path !== undefined ? pathLabel(path ?? null) : null;
+  const route = pathLabel(path ?? null);
   return (
     <span className="text-xs">
       {value}
@@ -160,7 +151,7 @@ const DIAGNOSTIC_COLUMNS: StaticTableColumn<RowDiagnosticOut>[] = [
       cell: (d) => (
         <>
           <span className="block text-2xs text-muted-foreground">
-            {sourceLabel(d.plan[plan], d.usage)}
+            {sourceLabel(d.plan[plan])}
             {plan === "nutrients" &&
               d.nutritionSource &&
               ` · ${d.nutritionSource}`}
@@ -211,7 +202,6 @@ export const RecipeCostingDebugCard: React.FC<{
         />
       }
     >
-      {/* Persistence panel: stored vs live, staleness, completeness. */}
       <Row wrap align="center" gap="sm" className="text-xs">
         <Badge variant={persisted.stale ? "destructive" : "secondary"}>
           {persisted.stale ? "stale" : "fresh"}
@@ -247,7 +237,6 @@ export const RecipeCostingDebugCard: React.FC<{
         </StatusText>
       )}
 
-      {/* Per-row trace: usage, fired rule per measure, value-or-error + path. */}
       <StaticTable
         className="table-auto"
         rows={computed.diagnostics}

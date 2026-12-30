@@ -20,7 +20,9 @@ function state(read: CalendarFeedState["read"]): CalendarFeedState {
     rotate: async () => "token",
     read,
     markDirty: async () => undefined,
-    refreshNow: async () => null,
+    refreshNow: async () => {
+      throw new Error("not used by feed handler");
+    },
   };
 }
 

@@ -73,11 +73,38 @@ async function photoFieldKey(
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
+function eligibleProductChanges(
+  changes: PhotoGroupReview["productChanges"],
+): Array<[string, z.JSONType]> {
+  const result: Array<[string, z.JSONType]> = [];
+  for (const [field, raw] of Object.entries(changes ?? {})) {
+    if (
+      raw === undefined ||
+      field === "brandCreate" ||
+      field === "externalIds" ||
+      (field === "brandId" && changes?.brandCreate)
+    )
+      continue;
+    result.push([field, z.json().parse(raw)]);
+  }
+  return result;
+}
+
+function findRetainedSuggestion(
+  retained: PhotoGroupReview["fieldSuggestions"],
+  field: string,
+  value: z.JSONType,
+) {
+  const canonical = canonicalJson(value);
+  return retained?.find(
+    (candidate) =>
+      candidate.field === field && canonicalJson(candidate.value) === canonical,
+  );
+}
+
 export async function photoProductSuggestions(
   db: Database,
   input: {
-    runId: string;
-    groupKey: string;
     productId: string;
     review: PhotoGroupReview;
     imageIds: string[];
@@ -87,22 +114,10 @@ export async function photoProductSuggestions(
   const id = await resolveOrThrow(db, "product", input.productId);
   const photos = await photoReviewEvidence(db, input.imageIds);
   const suggestions: NonNullable<PhotoGroupReview["fieldSuggestions"]> = [];
-  for (const [field, raw] of Object.entries(
-    input.review.productChanges ?? {},
+  for (const [field, value] of eligibleProductChanges(
+    input.review.productChanges,
   )) {
-    if (
-      field === "brandCreate" ||
-      field === "externalIds" ||
-      (field === "brandId" && input.review.productChanges?.brandCreate) ||
-      raw === undefined
-    )
-      continue;
-    const value = z.json().parse(raw);
-    const retained = input.retained?.find(
-      (candidate) =>
-        candidate.field === field &&
-        canonicalJson(candidate.value) === canonicalJson(value),
-    );
+    const retained = findRetainedSuggestion(input.retained, field, value);
     suggestions.push(
       retained ?? {
         id: await photoFieldKey(db, id, field, value, input.review, photos),
@@ -123,18 +138,11 @@ export async function assertPhotoProductReviewCurrent(
 ) {
   const photoEvidence = await photoReviewEvidence(db, imageIds);
   const id = await resolveOrThrow(db, "product", productId);
-  for (const [field, value] of Object.entries(review.productChanges ?? {})) {
-    if (
-      value === undefined ||
-      field === "brandCreate" ||
-      field === "externalIds" ||
-      (field === "brandId" && review.productChanges?.brandCreate)
-    )
-      continue;
-    const retained = review.fieldSuggestions?.find(
-      (candidate) =>
-        candidate.field === field &&
-        canonicalJson(candidate.value) === canonicalJson(value),
+  for (const [field, value] of eligibleProductChanges(review.productChanges)) {
+    const retained = findRetainedSuggestion(
+      review.fieldSuggestions,
+      field,
+      value,
     );
     if (!retained)
       throw new Error(
@@ -208,73 +216,70 @@ export async function photoBrandEvidence(
         ),
       ),
     );
-  const evidence = new Map<
-    string,
-    NonNullable<PhotoGroupProposal["brandEvidence"]>[number]
-  >();
+  type LocalBrandEvidence = NonNullable<
+    PhotoGroupProposal["brandEvidence"]
+  >[number] & {
+    prefillImageIds: string[];
+  };
+  const preparedMatches = matches.map((match) => {
+    const keys = [match.name, ...match.aliases]
+      .map((name) => brandNameKey(name))
+      .filter((key) => key !== "");
+    return {
+      match,
+      nameKey: brandNameKey(match.name),
+      keys,
+      labelKeys: keys.filter((key) => key.length >= 4),
+    };
+  });
+  const matchedBrandKeys = new Set(
+    preparedMatches.flatMap((entry) => entry.keys),
+  );
+  const evidence = new Map<string, LocalBrandEvidence>();
   for (const source of sources) {
     const words = ` ${brandNameKey(source.text)} `;
     const lines = source.text.split("\n").map((line) => line.trim());
+    const lineKeys = new Set(lines.map((line) => brandNameKey(line)));
     const explicitNames = lines.flatMap((line) => {
       const name = /^brand(?: name)?\s*[:=]\s*(.{1,500})$/i
         .exec(line)?.[1]
         ?.trim();
       return name ? [name] : [];
     });
-    for (const match of matches) {
-      if (
-        ![match.name, ...match.aliases].some((name) => {
-          const key = brandNameKey(name);
-          return key !== "" && words.includes(` ${key} `);
-        })
-      )
-        continue;
-      const key = brandNameKey(match.name);
-      const entry = evidence.get(key) ?? {
+    const explicitKeys = new Set(
+      explicitNames.map((name) => brandNameKey(name)),
+    );
+    const isLabelSource =
+      source.kind === "label" || labelImageIds.has(source.id);
+    for (const { match, nameKey, keys, labelKeys } of preparedMatches) {
+      if (!keys.some((key) => words.includes(` ${key} `))) continue;
+      const entry = evidence.get(nameKey) ?? {
         name: match.name,
         imageIds: [],
         prefillImageIds: [],
         matches: [],
       };
       if (!entry.imageIds.includes(source.id)) entry.imageIds.push(source.id);
-      const names = [match.name, ...match.aliases];
-      const explicit = explicitNames.some((name) =>
-        names.some(
-          (candidate) => brandNameKey(name) === brandNameKey(candidate),
-        ),
-      );
+      const explicit = keys.some((key) => explicitKeys.has(key));
       const printedLabel =
-        (source.kind === "label" || labelImageIds.has(source.id)) &&
-        lines.some((line) =>
-          names.some(
-            (name) =>
-              brandNameKey(name).length >= 4 &&
-              brandNameKey(line) === brandNameKey(name),
-          ),
-        );
-      if (explicit || printedLabel) {
-        entry.prefillImageIds ??= [];
-        if (!entry.prefillImageIds.includes(source.id))
-          entry.prefillImageIds.push(source.id);
+        isLabelSource && labelKeys.some((key) => lineKeys.has(key));
+      if (
+        (explicit || printedLabel) &&
+        !entry.prefillImageIds.includes(source.id)
+      ) {
+        entry.prefillImageIds.push(source.id);
       }
       if (!entry.matches.some((candidate) => candidate.id === match.id))
         entry.matches.push({
           id: parseShortcodeFor("vendor", match.id),
           name: match.name,
         });
-      evidence.set(key, entry);
+      evidence.set(nameKey, entry);
     }
     // A new roster entry needs an explicit brand claim, never an arbitrary OCR word.
     for (const name of explicitNames) {
-      if (
-        matches.some((match) =>
-          [match.name, ...match.aliases].some(
-            (candidate) => brandNameKey(candidate) === brandNameKey(name),
-          ),
-        )
-      )
-        continue;
       const key = brandNameKey(name);
+      if (matchedBrandKeys.has(key)) continue;
       const entry = evidence.get(key) ?? {
         name,
         imageIds: [],

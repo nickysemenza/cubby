@@ -137,10 +137,7 @@ package final class LibraryMetadataSync {
     /// let the next thermal/power notification silently restart the run underneath the user.
     package func cancel() {
         cancelledByUser = true
-        runTask?.cancel()
-        runTask = nil
-        isRunning = false
-        startedAt = nil
+        reconcile()
     }
 
     /// Returns once the scheduled run, including any replanned pass, has ended.
@@ -253,6 +250,7 @@ package final class LibraryMetadataSync {
         var pending: [Candidate] = []
         pending.reserveCapacity(candidates.count)
         for (offset, candidate) in candidates.enumerated() {
+            if offset % 200 == 199 { await Task.yield() }
             guard !Task.isCancelled, runGeneration == token else { return }
             if let facts = factsProvider(candidate.localIdentifier) {
                 let key = SentSightingKey(
@@ -261,7 +259,6 @@ package final class LibraryMetadataSync {
                 if alreadySent.contains(key) { continue }
             }
             pending.append(candidate)
-            if offset % 200 == 199 { await Task.yield() }
         }
         totalCount = pending.count
         guard !pending.isEmpty, !Task.isCancelled else { return }

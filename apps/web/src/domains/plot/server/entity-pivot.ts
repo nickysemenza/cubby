@@ -62,7 +62,6 @@ export interface EntityPivotPeriodSnapshot {
 export interface EntityPivotBounds {
   readonly maxSeries?: number;
   readonly maxCells?: number;
-  readonly maxDrillOtherKeys?: number;
 }
 
 const ROOT_PARENT_KEY = "[]";
@@ -430,7 +429,7 @@ function collectParentCandidates(input: {
   let truncatedAtRoot = false;
   if (depth === 0) {
     const reservedSlots = (hasUnresolved ? 1 : 0) + 1;
-    const maxNamedAtRoot = Math.max(1, seriesBudget - reservedSlots);
+    const maxNamedAtRoot = Math.max(0, seriesBudget - reservedSlots);
     if (
       effectiveTopN > maxNamedAtRoot &&
       currentNamed.length > maxNamedAtRoot
@@ -547,11 +546,18 @@ export function foldEntityPivot(input: {
     bounds?.maxSeries ?? (exact ? 10_000 : MAX_ENTITY_PIVOT_SERIES);
   const maxCells =
     bounds?.maxCells ?? (exact ? 100_000 : MAX_ENTITY_PIVOT_CELLS);
-  const maxSeriesByCells = Math.max(
+  const cellsPerSeries = Math.max(
     1,
-    Math.floor(maxCells / Math.max(1, bucketCount)),
+    bucketCount + (summary.compareValues?.length ?? 0),
   );
+  const maxSeriesByCells = Math.floor(maxCells / cellsPerSeries);
   const seriesBudget = Math.min(maxSeries, maxSeriesByCells);
+  if (seriesBudget < 1) {
+    constraintViolation(
+      "The pivot cannot fit one series in its cell budget. Choose a shorter window or a coarser interval.",
+    );
+  }
+  const groupBudget = seriesBudget - (ctx.descriptor.additive ? 1 : 0);
   const topN = ctx.request.topN ?? DEFAULT_ENTITY_PIVOT_TOP_N;
   const multiDim = dimensions.length > 1;
 
@@ -582,7 +588,7 @@ export function foldEntityPivot(input: {
         parent,
         depth,
         topN,
-        seriesBudget,
+        seriesBudget: groupBudget,
         current,
         previous,
         bucketCount,
@@ -590,7 +596,7 @@ export function foldEntityPivot(input: {
       });
       if (truncatedAtRoot) truncatedByBudget = true;
 
-      if (depth > 0 && emitted.length + candidates.length > seriesBudget) {
+      if (emitted.length + candidates.length > groupBudget) {
         truncatedByBudget = true;
         continue;
       }
@@ -697,5 +703,8 @@ export function foldEntityPivot(input: {
     );
   }
 
+  if (truncatedByBudget && emitted.length === 0) {
+    return { series: [summary], warnings };
+  }
   return { series: emitted, warnings };
 }

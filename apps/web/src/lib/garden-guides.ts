@@ -1900,5 +1900,3 @@ export const plantingGuides = {
     },
   ],
 } satisfies GardenGuidesDocumentInput;
-
-/** Every guide key, in declaration order — usable directly by `z.enum`. */

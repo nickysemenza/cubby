@@ -1,12 +1,6 @@
-/* Calendar surface (domains/calendar/ui/unified-calendar.tsx).
-   Everything here is scoped to `[data-calendar-surface]`, so it reads only
-   semantic tokens (--primary, --border, --hairline-soft, --well, --card,
-   --muted-foreground, --foreground-strong) and a route that supplies its own
-   palette restyles the calendar without touching this file. Sizes the grid
-   measures in script (row and header heights, lanes) are never changed here:
-   only ink, rules and type. Unlayered, so it wins over the grids' utility
-   fills; selectors stay at three attributes so a day's state below still
-   beats the cell rules above it. */
+/* Calendar surface. Semantic tokens let routes supply their own palette.
+   Unlayered rules override grid utility fills. Keep the cell selectors to
+   three attributes so later day-state rules still take precedence. */
 
 /* ---- Frame: one hairline around each grid, thinner rules inside. ---- */
 

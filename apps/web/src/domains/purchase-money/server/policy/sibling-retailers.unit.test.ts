@@ -8,7 +8,7 @@ import {
   isMoreSpecificSiblingVendor,
   siblingDomainFromMailEvidence,
   siblingDomainFromMerchantName,
-  siblingDomainFromPageEvidence,
+  inspectPageSellerSignals,
   siblingRetailerDomains,
 } from "./sibling-retailers";
 
@@ -19,6 +19,10 @@ const grocery = {
   browserDomains: ["www.wholefoodsmarket.com"],
 };
 const unrelated = { website: "https://shop.example.test", browserDomains: [] };
+
+const pageSellerDomain = (
+  ...args: Parameters<typeof inspectPageSellerSignals>
+) => inspectPageSellerSignals(...args).siblingDomain;
 
 describe("sibling retailers", () => {
   it("pairs Amazon and Whole Foods Market and nothing else", () => {
@@ -249,7 +253,7 @@ describe("sibling retailers", () => {
     });
   });
 
-  describe("siblingDomainFromPageEvidence", () => {
+  describe("pageSellerDomain", () => {
     it.each([
       { headings: ["Whole Foods Market delivery"], text: "Order Details" },
       { headings: ["Order Details"], text: "Whole Foods Market delivery" },
@@ -257,7 +261,7 @@ describe("sibling retailers", () => {
       "proves Whole Foods Market from a detail page via $headings / $text",
       ({ headings, text }) => {
         expect(
-          siblingDomainFromPageEvidence(
+          pageSellerDomain(
             {
               orderId: "111-0000001-0000001",
               pages: [
@@ -284,7 +288,7 @@ describe("sibling retailers", () => {
     it("rejects multi-order history pages, Amazon Counter pickups, Amazon Fresh, and other orders", () => {
       // Multi-order history list page must never prove a single order's seller.
       expect(
-        siblingDomainFromPageEvidence(
+        pageSellerDomain(
           {
             orderId: "111-0000001-0000001",
             pages: [
@@ -301,7 +305,7 @@ describe("sibling retailers", () => {
 
       // Ordinary Amazon order shipped to Amazon Counter at Whole Foods Market.
       expect(
-        siblingDomainFromPageEvidence(
+        pageSellerDomain(
           {
             orderId: "111-0000002-0000002",
             pages: [
@@ -319,7 +323,7 @@ describe("sibling retailers", () => {
 
       // Amazon Fresh order detail page.
       expect(
-        siblingDomainFromPageEvidence(
+        pageSellerDomain(
           {
             orderId: "111-0000003-0000003",
             pages: [
@@ -337,7 +341,7 @@ describe("sibling retailers", () => {
 
       // Different order's page in the same Run, even if body text mentions the target order id.
       expect(
-        siblingDomainFromPageEvidence(
+        pageSellerDomain(
           {
             orderId: "111-0000004-0000004",
             pages: [
@@ -354,7 +358,7 @@ describe("sibling retailers", () => {
       ).toBeNull();
 
       expect(
-        siblingDomainFromPageEvidence(
+        pageSellerDomain(
           {
             orderId: "111-0000004-0000004",
             pages: [
@@ -373,7 +377,7 @@ describe("sibling retailers", () => {
 
       // Conflicting original vs final URL order IDs, conflicting spellings, or duplicate orderID params must fail closed.
       expect(
-        siblingDomainFromPageEvidence(
+        pageSellerDomain(
           {
             orderId: "111-0000004-0000004",
             pages: [
@@ -401,7 +405,7 @@ describe("sibling retailers", () => {
 
       // Product heading or heading after items boundary must never prove Whole Foods Market.
       expect(
-        siblingDomainFromPageEvidence(
+        pageSellerDomain(
           {
             orderId: "111-0000005-0000005",
             pages: [
@@ -425,7 +429,7 @@ describe("sibling retailers", () => {
       // Without a URL orderID parameter, valid header lines like "Order Details"
       // and "Order placed ..." must not pollute headerIds alongside the real order number.
       expect(
-        siblingDomainFromPageEvidence(
+        pageSellerDomain(
           {
             orderId: "111-0000007-0000007",
             pages: [
@@ -444,7 +448,7 @@ describe("sibling retailers", () => {
       // Without a URL orderID parameter, a footer/related-order mention after
       // the items boundary must never prove Whole Foods Market for another order.
       expect(
-        siblingDomainFromPageEvidence(
+        pageSellerDomain(
           {
             orderId: "111-0000006-0000006",
             pages: [

@@ -31,20 +31,22 @@ package final class BrowseCountsModel {
         inFlight?.task.cancel()
         generation += 1
         let current = generation
+        if requestedHost != host { counts = nil }
         requestedHost = host
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { if generation == current { inFlight = nil } }
             do {
                 let loaded = try await client.entityCounts()
+                try Task.checkCancellation()
                 guard generation == current, requestedHost == host else { return }
                 counts = loaded
             } catch {
-                guard !error.isCancellation, generation == current, requestedHost == host else { return }
+                guard generation == current, requestedHost == host else { return }
                 requestedHost = nil
                 counts = nil
-                Diagnostics.report(error, context: "browse.counts")
+                if !error.isCancellation { Diagnostics.report(error, context: "browse.counts") }
             }
-            if generation == current { inFlight = nil }
         }
         inFlight = (host, task)
         await task.value
@@ -52,6 +54,7 @@ package final class BrowseCountsModel {
 
     /// Applies a `dashboard.counts` outcome fetched inside a batched launch read.
     package func apply(_ result: Result<EntityCounts, any Error>, host: String) {
+        if case .failure(let error) = result, error.isCancellation { return }
         inFlight?.task.cancel()
         inFlight = nil
         generation += 1
@@ -60,7 +63,6 @@ package final class BrowseCountsModel {
             requestedHost = host
             counts = loaded
         case .failure(let error):
-            guard !error.isCancellation else { return }
             requestedHost = nil
             counts = nil
             Diagnostics.report(error, context: "browse.counts")

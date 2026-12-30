@@ -339,6 +339,15 @@ export function collectNativeContract(
       reused: "ref",
       uri: (id) => `native://${io}/${id}`,
       override: ({ zodSchema, jsonSchema }) => {
+        // Zod's output JSON Schema also marks stripping objects closed. A
+        // native branch may still decode future keys for those objects.
+        const definition = zodSchema._zod.def;
+        if (
+          jsonSchema.additionalProperties === false &&
+          definition.type === "object" &&
+          !("catchall" in definition && definition.catchall)
+        )
+          jsonSchema["x-native-strip-unknown"] = true;
         const discriminator = discriminatorOf(zodSchema);
         if (discriminator !== undefined)
           jsonSchema["x-native-discriminator"] = discriminator;

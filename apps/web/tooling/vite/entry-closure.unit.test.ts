@@ -40,10 +40,9 @@ describe("analyzeEntry", () => {
       }),
     };
 
-    expect(analyzeEntry(bundle).imports).toEqual(
-      new Set(["main.js", "bridge.js", "shared.js"]),
-    );
-    expect(analyzeEntry(bundle).violations).toEqual([
+    const { imports, violations } = analyzeEntry(bundle);
+    expect(imports).toEqual(new Set(["main.js", "bridge.js", "shared.js"]));
+    expect(violations).toEqual([
       `main.js: split route component (${route}) via main.js`,
       `shared.js: WASM runtime (${wasm}) via main.js -> shared.js`,
     ]);

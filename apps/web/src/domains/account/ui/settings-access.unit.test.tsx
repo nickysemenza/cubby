@@ -4,18 +4,22 @@ import {
   render,
   renderHook,
   screen,
-  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { authClient } from "~/lib/auth-client";
+import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import { authApiKeysQuery, authSessionsQuery } from "./account-queries";
+import {
+  authAccountsQuery,
+  authApiKeysQuery,
+  authSessionsQuery,
+} from "./account-queries";
 import { PurchaseImportAgentConnection } from "./purchase-import-agent-connection";
-import { SettingsAccessPage } from "./settings-page";
+import { GmailAccessSettings, SettingsAccessPage } from "./settings-page";
 
 const createKey = vi.fn();
 
@@ -125,6 +129,7 @@ function renderAgent(authorized: boolean) {
   restoreDispatch = overrideOperationDispatch(async (operation) => {
     if (operation === "run.disconnectAgent") {
       disconnect();
+      authorized = false;
       return { ok: true, data: { authorized: false } };
     }
     if (operation !== "run.agentConnection")
@@ -153,5 +158,38 @@ it("offers disconnect when already authorized", async () => {
   ).toBeVisible();
   expect(screen.queryByRole("button", { name: "Authorize agent" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Disconnect agent" }));
-  await waitFor(() => expect(disconnect).toHaveBeenCalledOnce());
+  expect(
+    await screen.findByRole("button", { name: "Authorize agent" }),
+  ).toBeVisible();
+  expect(disconnect).toHaveBeenCalledOnce();
+});
+
+it("offers the missing Calendar grant when purchase email already has Gmail", () => {
+  harness = createBrowserTestHarness();
+  harness.queryClient.setQueryDefaults(authAccountsQuery.queryKey, {
+    staleTime: Infinity,
+  });
+  harness.queryClient.setQueryData(authAccountsQuery.queryKey, [
+    {
+      id: "synthetic-account",
+      accountId: "synthetic-provider-account",
+      userId: "synthetic-member",
+      createdAt: new Date("2026-12-23T12:00:00Z"),
+      updatedAt: new Date("2026-12-23T12:00:00Z"),
+      providerId: "google",
+      scopes: [GMAIL_READONLY_SCOPE],
+    },
+  ]);
+  render(<GmailAccessSettings />, { wrapper: harness.wrapper });
+  expect(
+    screen.getByText(
+      "Read-only Gmail connected. Google Calendar access not granted.",
+    ),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Grant Calendar access" }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Disconnect Google" }),
+  ).toBeVisible();
 });

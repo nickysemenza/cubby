@@ -53,9 +53,9 @@
 }
 
 /*
-  The dense grid: 28px dense rows on a fine-pointer desktop. Everything here matches the
-  density block in styles.css, so 32px surfaces (coarse pointers, hosted native
-  workspaces) and phone cards keep their shipped geometry.
+  Flatten stacked values onto one line on fine-pointer non-hosted desktops.
+  Coarse pointers and hosted native workspaces keep stacked lines alongside
+  their touch row geometry in styles.css / density.ts.
 */
 @media (min-width: 48rem) and (hover: hover) and (pointer: fine) {
   :root:not([data-hosted-workspace]) {

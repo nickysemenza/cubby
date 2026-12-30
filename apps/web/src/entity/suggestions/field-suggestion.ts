@@ -214,17 +214,11 @@ function savedSuggestionEntityId(
 
 export interface FieldSuggestionSource {
   readonly entityId?: string;
-  readonly savedRecord?: boolean;
-  /** Suggestion UUID backing live inference, when the server publishes it. */
-  readonly suggestionId?: string;
   basisMode: "provided" | "suggested";
   readonly entity: ShortcodeEntity;
   /** Bare manifest field keys of `entity` being requested this call. */
   readonly targets: readonly string[];
   readonly basis: Record<string, string | null>;
-  /** A reopened settled question's saved-input revision; see
-   * `fieldSuggestionsInput.inputRevision`. */
-  readonly inputRevision?: string;
 }
 
 /** Transport-injection seam, mirroring `LocationFieldWithAIOperations` and
@@ -299,9 +293,7 @@ export function useEntitySuggestionsQuery({
     refetch: query.refetch,
     suggestions: query.data?.suggestions ?? EMPTY_SUGGESTIONS,
     fields: query.data?.fields ?? EMPTY_FIELD_RESOLUTIONS,
-    eligibleTargets: query.data?.eligibleTargets ?? [],
     outcomes: query.data?.outcomes ?? EMPTY_OUTCOMES,
     isFetching: query.isFetching,
-    isError: query.isError,
   };
 }

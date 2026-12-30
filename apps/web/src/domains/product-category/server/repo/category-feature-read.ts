@@ -19,7 +19,9 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { productCategory } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
-const parseFeature = (feature: string | null): ProductCategoryFeature | null =>
+export const parseFeature = (
+  feature: string | null,
+): ProductCategoryFeature | null =>
   productCategoryFeature.nullable().parse(feature);
 
 export const effectiveFeature = effectiveFieldSql<string | null>(
@@ -107,7 +109,6 @@ export async function assertAssignableProductCategory(
   db: Database | DrizzleTransaction,
   id: ProductCategoryId | null | undefined,
 ): Promise<void> {
-  if (id == null) return;
   await assertAssignableProductCategories(db, [id]);
 }
 

@@ -32,6 +32,19 @@ interface FakeChartInstance {
   off: ReturnType<typeof vi.fn>;
 }
 
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
 describe("EChartClient linked highlight dispatchAction lifecycle", () => {
   const initCalls: Array<{ el: HTMLElement; opts: unknown }> = [];
   const instances: FakeChartInstance[] = [];
@@ -60,16 +73,6 @@ describe("EChartClient linked highlight dispatchAction lifecycle", () => {
   beforeEach(() => {
     initCalls.length = 0;
     instances.length = 0;
-    vi.stubGlobal("matchMedia", () => ({
-      matches: false,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    }));
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
   });
 
   it("applies, updates, and clears highlightTargets via dispatchAction with zero setOption or reinit", () => {
@@ -163,6 +166,10 @@ describe("EChartClient linked highlight dispatchAction lifecycle", () => {
       />,
     );
     expect(chart.setOption).not.toHaveBeenCalled();
+    expect(chart.dispatchAction).toHaveBeenCalledWith({
+      type: "highlight",
+      dataIndex: 0,
+    });
     chart.dispatchAction.mockClear();
     view.rerender(
       <EChartClient
@@ -211,19 +218,6 @@ describe("EChartClient linked highlight dispatchAction lifecycle", () => {
 });
 
 describe("PlotCanvas highlight prop", () => {
-  beforeEach(() => {
-    vi.stubGlobal("matchMedia", () => ({
-      matches: false,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    }));
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
-
   it("exposes accessible highlight summary, preserves window totals, and clears on null", () => {
     const food = makeSeries({
       id: "cat:food",

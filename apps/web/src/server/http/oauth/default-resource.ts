@@ -4,14 +4,6 @@ import { MCP_RESOURCE } from "~/lib/auth-constants";
 
 const tokenRequestBodySchema = z.record(z.string(), z.json());
 
-export interface DefaultResourcePort {
-  readonly resource: string;
-}
-
-const productionDefaultResourcePort: DefaultResourcePort = {
-  resource: MCP_RESOURCE,
-};
-
 /**
  * Default the OAuth `resource` parameter on token requests.
  *
@@ -32,7 +24,7 @@ const productionDefaultResourcePort: DefaultResourcePort = {
  */
 export async function withDefaultResource(
   request: Request,
-  port: DefaultResourcePort = productionDefaultResourcePort,
+  resource = MCP_RESOURCE,
 ): Promise<Request> {
   if (request.method !== "POST") return request;
   if (!new URL(request.url).pathname.endsWith("/oauth2/token")) return request;
@@ -41,8 +33,7 @@ export async function withDefaultResource(
 
   if (contentType.includes("application/x-www-form-urlencoded")) {
     const body = new URLSearchParams(await request.text());
-    if (body.has("resource")) return rebuild(request, body.toString());
-    body.set("resource", port.resource);
+    if (!body.has("resource")) body.set("resource", resource);
     return rebuild(request, body.toString());
   }
 
@@ -58,10 +49,7 @@ export async function withDefaultResource(
     if (!parsed.success || Object.hasOwn(parsed.data, "resource")) {
       return rebuild(request, raw);
     }
-    return rebuild(
-      request,
-      JSON.stringify({ ...parsed.data, resource: port.resource }),
-    );
+    return rebuild(request, JSON.stringify({ ...parsed.data, resource }));
   }
 
   return request;

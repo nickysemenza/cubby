@@ -116,14 +116,19 @@ export const oneOrManyValues = <T>(
  * callers must handle the invalid-filter state instead of treating it as an
  * entity id. Only the URL filter boundary produces that literal.
  */
-export const entityFilter = <T extends z.ZodTypeAny>(schema: T) => {
-  const jsonSchema = z.toJSONSchema(schema);
+const filterWithShape = <T extends z.ZodTypeAny>(
+  schema: T,
+  jsonSchema: { type?: unknown; pattern?: unknown; description?: string },
+) => {
   return z.union([schema, z.literal(UNRESOLVABLE_ENTITY_FILTER)]).meta({
     type: jsonSchema.type,
     pattern: jsonSchema.pattern,
     description: jsonSchema.description,
   });
 };
+
+export const entityFilter = <T extends z.ZodTypeAny>(schema: T) =>
+  filterWithShape(schema, z.toJSONSchema(schema));
 
 export const entityFilterList = <T extends z.ZodTypeAny>(schema: T) =>
   oneOrMany(entityFilter(schema));
@@ -146,7 +151,10 @@ const tokenFilter = <T extends z.ZodTypeAny>(
     ? `, ${CURRENT_MEMBER_FILTER} for the signed-in member`
     : "";
   return z
-    .union([entityFilter(schema), ...tokens.map((token) => z.literal(token))])
+    .union([
+      filterWithShape(schema, jsonSchema),
+      ...tokens.map((token) => z.literal(token)),
+    ])
     .meta({
       type: jsonSchema.type,
       pattern: `^(?:${tokens.join("|")}|${shortcode})$`,
@@ -179,13 +187,14 @@ const paginationParams = z.object({
     .default(DEFAULT_PAGE_SIZE),
 });
 
+const defaultPagination = paginationParams.default({
+  pageIndex: 0,
+  pageSize: DEFAULT_PAGE_SIZE,
+});
+
 export const sortPaginationFields = {
-  sort: sortInput
-    .optional()
-    .default([{ orderBy: "createdAt", direction: "desc" }]),
-  pagination: paginationParams
-    .optional()
-    .default({ pageIndex: 0, pageSize: DEFAULT_PAGE_SIZE }),
+  sort: sortInput.default([{ orderBy: "createdAt", direction: "desc" }]),
+  pagination: defaultPagination,
 };
 
 export const createSortPaginationFields = <
@@ -195,15 +204,11 @@ export const createSortPaginationFields = <
   sortableFields: TFields;
   defaultSort: TDefault;
 }) => ({
-  sort: createSortParamsSchema(opts.sortableFields, opts.defaultSort)
-    .optional()
-    .default([{ orderBy: opts.defaultSort, direction: "desc" }]),
-  pagination: paginationParams
-    .optional()
-    .default({ pageIndex: 0, pageSize: DEFAULT_PAGE_SIZE }),
+  sort: createSortParamsSchema(opts.sortableFields, opts.defaultSort).default([
+    { orderBy: opts.defaultSort, direction: "desc" },
+  ]),
+  pagination: defaultPagination,
 });
-
-export const sortPaginationCombo = z.object(sortPaginationFields);
 
 export const buildTakeSkip = (pagination: PaginationParams) => {
   return {
@@ -353,7 +358,7 @@ export type ListNesting = z.infer<typeof listNestingSchema>;
  * activity. A first page lists its scope's batches; later pages omit them,
  * and `{ scope: "batch", parentId, value }` pages the members.
  */
-export const listBatchSchema = z
+const listBatchSchema = z
   .object({
     parentId: z.string().min(1).nullable(),
     value: z.string().min(1),
@@ -543,9 +548,6 @@ export function createPaginatedResponseSchemaWithContext<
   });
 }
 
-/**
- * Identifies a record for error messages.
- */
 const recordIdentifierSchema = z.object({
   id: z.string().optional(),
   name: z.string().optional(),
@@ -562,9 +564,6 @@ function identifyRecord<TRecord>(
   return parsed.success ? { ...parsed.data, index } : { index };
 }
 
-/**
- * Format record identifier for error messages.
- */
 function formatRecordIdentifier(info: {
   id?: string;
   name?: string;

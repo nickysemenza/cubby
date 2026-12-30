@@ -6,6 +6,7 @@
  */
 import { testUserId } from "@cubby/schemas/testing";
 import { eq } from "drizzle-orm";
+import { buildKernelContext as buildScenarioKernelContext } from "tooling/scenarios/context";
 import {
   seedEntity,
   TEST_HOME_SHORTCODE,
@@ -19,25 +20,10 @@ import {
   financialAccount as financialAccountTable,
   planting as plantingTable,
 } from "~/server/db/schema";
-import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";
 import type { EntityKernelEntity } from "~/server/entity-kernel/contracts";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { requireActor } from "~/server/http/request-context";
 import { createImageFixture } from "~/server/testing/repo.fixtures";
-import { createTestRequestContext } from "~/server/testing/request-context";
-
-// Entities the kernel cannot create through `seedEntity` (createInput is
-// `null` — see `entity-bindings.gen.ts`). Their list surface is still
-// exercised below; only the seed step is skipped. A `Map` rather than a
-// dictionary object, since only entity keys that actually opt out belong
-// here.
-const SKIPPED_ENTITIES = new Map<EntityKernelEntity, string>([
-  [
-    "image",
-    "createInput is null — image creation is an upload workflow, not a kernel create",
-  ],
-]);
 
 export type JsonPath = Array<string | number>;
 
@@ -98,10 +84,8 @@ export function setAtPath(
  * Drizzle wraps the real Postgres error (e.g. `invalid reference to
  * FROM-clause entry for table "X"`) as `.cause` under a generic "Failed
  * query" message — surface both so a failure names the actual SQL problem.
- * `TCaught` (not an `unknown` parameter) matches how a caught value's type
- * arrives at this boundary: whatever the try block threw.
  */
-export function describeError<TCaught>(err: TCaught): string {
+export function describeError(err: unknown): string {
   if (!(err instanceof Error)) return String(err);
   const cause = err.cause instanceof Error ? err.cause.message : undefined;
   // Drizzle's own message embeds the full query text (hundreds of lines for
@@ -144,7 +128,6 @@ function buildReferenceOverrides(
 
 export interface ReferenceUniverse {
   shortcodeByPrefix: Map<string, string>;
-  skippedEntities: Array<{ entity: EntityKernelEntity; reason: string }>;
 }
 
 /**
@@ -165,14 +148,14 @@ async function seedPostPipelineCoverage(
     seed: (
       entity: EntityKernelEntity,
       extraOverrides?: Record<string, unknown>,
-    ) => Promise<{ id: string } | null>;
+    ) => Promise<{ id: string }>;
     record: (shortcode: string) => void;
-    recipe: { id: string } | null;
-    ingredient: { id: string } | null;
-    storageLocation: { id: string } | null;
+    recipe: { id: string };
+    ingredient: { id: string };
+    storageLocation: { id: string };
     planting: { id: string };
-    financialAccount: { id: string } | null;
-    vendor: { id: string } | null;
+    financialAccount: { id: string };
+    vendor: { id: string };
   },
 ) {
   const {
@@ -193,74 +176,67 @@ async function seedPostPipelineCoverage(
   // lines use the first recipe as a sub-recipe, once as a line and once as an
   // option: a row holds exactly one target, so the two `subRecipeId` edges need
   // rows of their own.
-  if (recipe && ingredient)
-    await seed("recipe", {
-      forkedFromRecipeId: recipe.id,
-      name: "Delete policy forked recipe",
-      sections: [
-        {
-          instructions: [{ instruction: "Combine" }],
-          ingredients: [
-            {
-              type: "recipe",
-              recipeId: recipe.id,
-              ingredientId: null,
-              amounts: [{ value: 1, unit: "cup" }],
-            },
-            {
-              type: "ingredient",
-              ingredientId: ingredient.id,
-              recipeId: null,
-              amounts: [{ value: 1, unit: "cup" }],
-              options: [{ type: "recipe", recipeId: recipe.id }],
-            },
-          ],
-        },
-      ],
-    });
+  await seed("recipe", {
+    forkedFromRecipeId: recipe.id,
+    name: "Delete policy forked recipe",
+    sections: [
+      {
+        instructions: [{ instruction: "Combine" }],
+        ingredients: [
+          {
+            type: "recipe",
+            recipeId: recipe.id,
+            ingredientId: null,
+            amounts: [{ value: 1, unit: "cup" }],
+          },
+          {
+            type: "ingredient",
+            ingredientId: ingredient.id,
+            recipeId: null,
+            amounts: [{ value: 1, unit: "cup" }],
+            options: [{ type: "recipe", recipeId: recipe.id }],
+          },
+        ],
+      },
+    ],
+  });
 
   // A location nested under `storageLocation` (itself non-root) covers the
   // self-edge `Location.parentId`: deleting a non-home location and observing
   // its own child location needs two non-home locations, not one.
-  const nestedLocation = storageLocation
-    ? await seed("location", {
-        parentId: storageLocation.id,
-        type: "shelf",
-        name: "Delete policy nested location",
-      })
-    : null;
-  if (nestedLocation) {
-    // Re-point the already-seeded planting onto it directly (not through
-    // another `seed()` call — see the note above): covers `Planting.locationId`
-    // for a location delete, which the pipeline above leaves on the house root.
-    const [plantingId, nestedLocationId] = await Promise.all([
-      resolveOrThrow(db, "planting", planting.id),
-      resolveOrThrow(db, "location", nestedLocation.id),
-    ]);
-    await getDb(db)
-      .update(plantingTable)
-      .set({ locationId: nestedLocationId })
-      .where(eq(plantingTable.id, plantingId));
-    record(nestedLocation.id);
-  }
+  const nestedLocation = await seed("location", {
+    parentId: storageLocation.id,
+    type: "shelf",
+    name: "Delete policy nested location",
+  });
+  // Re-point the already-seeded planting onto it directly (not through
+  // another `seed()` call — see the note above): covers `Planting.locationId`
+  // for a location delete, which the pipeline above leaves on the house root.
+  const [plantingId, nestedLocationId] = await Promise.all([
+    resolveOrThrow(db, "planting", planting.id),
+    resolveOrThrow(db, "location", nestedLocation.id),
+  ]);
+  await getDb(db)
+    .update(plantingTable)
+    .set({ locationId: nestedLocationId })
+    .where(eq(plantingTable.id, plantingId));
+  record(nestedLocation.id);
 
   // A stored-value identity lets `providerVendorId` name a real vendor,
   // covering `FinancialAccount.providerVendorId`'s vendor-delete disposition
   // — set directly on the row a schema-validated create already produced,
   // rather than through the create schema (see the note above).
-  if (financialAccount && vendor) {
-    const [financialAccountId, vendorId] = await Promise.all([
-      resolveOrThrow(db, "financialAccount", financialAccount.id),
-      resolveOrThrow(db, "vendor", vendor.id),
-    ]);
-    await getDb(db)
-      .update(financialAccountTable)
-      .set({
-        identity: { kind: "stored_value" },
-        providerVendorId: vendorId,
-      })
-      .where(eq(financialAccountTable.id, financialAccountId));
-  }
+  const [financialAccountId, vendorId] = await Promise.all([
+    resolveOrThrow(db, "financialAccount", financialAccount.id),
+    resolveOrThrow(db, "vendor", vendor.id),
+  ]);
+  await getDb(db)
+    .update(financialAccountTable)
+    .set({
+      identity: { kind: "stored_value" },
+      providerVendorId: vendorId,
+    })
+    .where(eq(financialAccountTable.id, financialAccountId));
 }
 
 /**
@@ -279,8 +255,6 @@ export async function seedReferenceUniverse(
   const shortcodeByPrefix = new Map<string, string>([
     ["LOC-", TEST_HOME_SHORTCODE],
   ]);
-  const skippedEntities: Array<{ entity: EntityKernelEntity; reason: string }> =
-    [];
 
   const record = (shortcode: string) => {
     const prefix = prefixOf(shortcode);
@@ -291,11 +265,6 @@ export async function seedReferenceUniverse(
     entity: E,
     extraOverrides: Record<string, unknown> = {},
   ) => {
-    const skipReason = SKIPPED_ENTITIES.get(entity);
-    if (skipReason) {
-      skippedEntities.push({ entity, reason: skipReason });
-      return null;
-    }
     const overrides = {
       ...buildReferenceOverrides(entity, shortcodeByPrefix),
       ...extraOverrides,
@@ -314,23 +283,19 @@ export async function seedReferenceUniverse(
   await seed("plant");
   const purchase = await seed("purchase");
 
-  const expenseOverrides: Record<string, unknown> = {
+  await seed("expense", {
     trade: "drywall",
     date: "2024-01-15",
-  };
-  if (project) expenseOverrides.projectId = project.id;
-  if (purchase) expenseOverrides.purchaseId = purchase.id;
-  await seed("expense", expenseOverrides);
+    projectId: project.id,
+    purchaseId: purchase.id,
+  });
 
-  const taskOverrides: Record<string, unknown> = { trade: "drywall" };
-  if (project) taskOverrides.projectId = project.id;
-  await seed("task", taskOverrides);
+  await seed("task", {
+    trade: "drywall",
+    projectId: project.id,
+  });
 
   const planting = await seed("planting", { locationId: TEST_HOME_SHORTCODE });
-  if (!planting)
-    throw new Error(
-      "list-smoke: planting must seed for gardenEntry.plantingId coverage",
-    );
   await seed("gardenEntry", {
     plantingIds: [planting.id],
     locationId: TEST_HOME_SHORTCODE,
@@ -343,73 +308,60 @@ export async function seedReferenceUniverse(
     type: "shelf",
   });
   await seed("inventory", {
-    locationId: storageLocation ? storageLocation.id : TEST_HOME_SHORTCODE,
+    locationId: storageLocation.id,
   });
 
   // The delete-policy matrix needs a RecipeSectionIngredient row to exercise the
   // ingredient -> recipe-line edge; the factory's default recipe has no sections.
-  const recipe = await seed(
-    "recipe",
-    ingredient
-      ? {
-          sections: [
-            {
-              instructions: [{ instruction: "Mix" }],
-              ingredients: [
-                {
-                  type: "ingredient",
-                  ingredientId: ingredient.id,
-                  recipeId: null,
-                  amounts: [{ value: 1, unit: "cup" }],
-                },
-              ],
-            },
-          ],
-        }
-      : {},
-  );
+  const recipe = await seed("recipe", {
+    sections: [
+      {
+        instructions: [{ instruction: "Mix" }],
+        ingredients: [
+          {
+            type: "ingredient",
+            ingredientId: ingredient.id,
+            recipeId: null,
+            amounts: [{ value: 1, unit: "cup" }],
+          },
+        ],
+      },
+    ],
+  });
   await seed("meal");
   // Financial and vendor accounts may map only to member/household parties; a
   // random sample can draw "guest", which their creates reject.
   const ledgerPartyA = await seed("ledgerParty", { kind: "member" });
   const ledgerPartyB = await seed("ledgerParty", { kind: "member" });
-  if (ledgerPartyB) record(ledgerPartyB.id);
 
-  const financialAccountOverrides: Record<string, unknown> = {};
-  if (ledgerPartyA) financialAccountOverrides.ledgerPartyId = ledgerPartyA.id;
-  const financialAccount = await seed(
-    "financialAccount",
-    financialAccountOverrides,
-  );
+  const financialAccount = await seed("financialAccount", {
+    ledgerPartyId: ledgerPartyA.id,
+  });
 
   // Pin a kind whose sign accepts the mock amount and a status that needs no
   // posted date. Generic samples can violate these cross-field constraints.
-  const financialTransactionOverrides: Record<string, unknown> = {
+  await seed("financialTransaction", {
     kind: "adjustment",
     status: "pending",
-  };
-  if (financialAccount)
-    financialTransactionOverrides.accountId = financialAccount.id;
-  await seed("financialTransaction", financialTransactionOverrides);
+    accountId: financialAccount.id,
+  });
 
   await seed("productCategory");
   await seed("vendorAccount");
 
-  const ledgerTransferOverrides: Record<string, unknown> = {};
-  if (ledgerPartyA) ledgerTransferOverrides.fromPartyId = ledgerPartyA.id;
-  if (ledgerPartyB) ledgerTransferOverrides.toPartyId = ledgerPartyB.id;
-  await seed("ledgerTransfer", ledgerTransferOverrides);
+  await seed("ledgerTransfer", {
+    fromPartyId: ledgerPartyA.id,
+    toPartyId: ledgerPartyB.id,
+  });
 
-  // `image` has no kernel create (see SKIPPED_ENTITIES); insert it directly.
+  // `image` has no kernel create; insert it directly.
   const image = await createImageFixture(db, "list-smoke");
   record(image.shortcode);
   const seededDevice = await seed("device");
-  if (seededDevice) {
-    await seed("deviceInstall", {
-      deviceId: seededDevice.id,
-      installationId: "reference-universe-install",
-    });
-  }
+  await seed("deviceInstall", {
+    deviceId: seededDevice.id,
+    installationId: "reference-universe-install",
+  });
 
   await seedPostPipelineCoverage(db, {
     seed,
@@ -422,20 +374,9 @@ export async function seedReferenceUniverse(
     vendor,
   });
 
-  // `image` (and any other entity this sequence never attempted) still needs
-  // to be recorded as skipped for the report below.
-  for (const entity of ENTITY_KERNEL_ENTITIES) {
-    const reason = SKIPPED_ENTITIES.get(entity);
-    if (reason && !skippedEntities.some((s) => s.entity === entity))
-      skippedEntities.push({ entity, reason });
-  }
-
-  return { shortcodeByPrefix, skippedEntities };
+  return { shortcodeByPrefix };
 }
 
 export function buildKernelContext(db: Database) {
-  const base = createTestRequestContext(db, {
-    auth: { userId: testUserId(TEST_USER_ID) },
-  });
-  return requireActor(base);
+  return buildScenarioKernelContext(db, testUserId(TEST_USER_ID));
 }

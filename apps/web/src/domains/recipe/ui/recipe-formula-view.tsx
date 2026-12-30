@@ -30,6 +30,8 @@ import {
   collectSubRecipeLinePaths,
 } from "~/lib/recipe-decisions";
 import { recipeServingBoundsForRead } from "~/lib/recipe-servings";
+import { toggleInSet } from "~/lib/toggle-in-set";
+import { unitKindOrNull } from "~/lib/wasm";
 import { Picker } from "~/ui/forms/picker";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { Button } from "~/ui/primitives/button";
@@ -53,6 +55,7 @@ import {
   type InstructionIngredientRef,
   RecipeInstructions,
 } from "./recipe-instructions";
+import { scaleAmountList } from "./recipe-scaling";
 import {
   computeScalingPercentages,
   formatScalingPct,
@@ -70,21 +73,6 @@ import {
 } from "./recipe-workflow-model";
 
 type RecipeOut = DetailRecordOf<"recipe">;
-
-const MASS_UNITS = new Set([
-  "g",
-  "gram",
-  "grams",
-  "kg",
-  "mg",
-  "oz",
-  "ounce",
-  "ounces",
-  "lb",
-  "lbs",
-  "pound",
-  "pounds",
-]);
 
 // Ingredient · Mass · Volume · Scaling % · Cost · kcal. Volume, cost and
 // kcal fold away below `sm`.
@@ -113,20 +101,27 @@ const knownLower = (estimate: MeasureEstimate | undefined): number | null =>
     ? estimate.lower
     : null;
 
-const formatGrams = (grams: number, preference: UnitSystemPreference) =>
+const formatGrams = (
+  grams: number,
+  preference: UnitSystemPreference,
+  upper?: number | null,
+) =>
   resolveQuantityDisplay(
     grams,
     "g",
     buildWeightPresentation(grams),
     preference === "all" ? "auto" : preference,
+    upper ?? undefined,
   ).primary;
 
 /** The authored non-mass amount (`2 Tbsp`, `1 medium`), already scaled. */
-const volumeText = (row: RecipeTreeRow): string | null => {
-  const amount = row.resolved.amounts.find(
-    (a) => !MASS_UNITS.has(a.unit.toLowerCase()),
+const volumeText = (row: RecipeTreeRow, factor = 1): string | null => {
+  const authored = row.resolved.amounts.find(
+    (a) => unitKindOrNull(a.unit) !== "weight",
   );
-  if (!amount) return null;
+  if (!authored) return null;
+  const amount =
+    factor === 1 ? authored : scaleAmountList([authored], factor)[0]!;
   const value = formatCount(amount.value, amount.value < 10 ? 2 : 0);
   const upper =
     amount.upperValue != null
@@ -190,7 +185,7 @@ function SpecStrip({
   return (
     <dl className="grid min-w-0 flex-1 grid-cols-3 gap-x-4 gap-y-3 sm:grid-cols-6">
       <SpecFigure label="Yield">
-        {scaled.yield?.value ? formatYield(scaled.yield) : "—"}
+        {scaled.yield ? formatYield(scaled.yield) : "—"}
       </SpecFigure>
       <SpecFigure label="Serves">
         {servings != null
@@ -214,9 +209,16 @@ function SpecStrip({
               : "Grams on the scale, including a full batch of every sub-recipe you make"
           }
         >
-          {weighOut && weighOut.lower > 0
-            ? `${formatRecipeBounds(weighOut.lower, weighOut.upper)} g`
-            : "—"}
+          {weighOut && weighOut.lower > 0 ? (
+            <>
+              {formatRecipeBounds(weighOut.lower, weighOut.upper)} g
+              {weighOut.partial ? (
+                <FloorGlyph reason="Known weigh-out subtotal. Some lines have no preparation weight." />
+              ) : null}
+            </>
+          ) : (
+            "—"
+          )}
         </span>
       </SpecFigure>
     </dl>
@@ -343,21 +345,12 @@ function FormulaRow({
           <PantrySquare status={status} />
           {leading}
           <span className="min-w-0 break-words">
-            {row.resolved.kind === "ingredient" ? (
-              <EntityRefLink
-                entity="ingredient"
-                id={row.resolved.targetId}
-                name={line.name}
-                bare
-              />
-            ) : (
-              <EntityRefLink
-                entity="recipe"
-                id={row.resolved.targetId}
-                name={line.name}
-                bare
-              />
-            )}
+            <EntityRefLink
+              entity={row.resolved.kind}
+              id={row.resolved.targetId}
+              name={line.name}
+              bare
+            />
             {row.resolved.modifier ? (
               <span className="text-muted-foreground">
                 , {row.resolved.modifier}
@@ -371,9 +364,7 @@ function FormulaRow({
         {line.grams != null ? (
           <>
             {line.estimated ? "~" : ""}
-            {line.gramsUpper != null && line.gramsUpper !== line.grams
-              ? `${formatRecipeBounds(line.grams, line.gramsUpper)} g`
-              : formatGrams(line.grams, ctx.preference)}
+            {formatGrams(line.grams, ctx.preference, line.gramsUpper)}
           </>
         ) : line.excluded ? (
           "—"
@@ -382,7 +373,7 @@ function FormulaRow({
         )}
       </TableCell>
       <TableCell className={cn(WIDE_ONLY, NUM, "text-muted-foreground")}>
-        {volumeText(row) ?? ""}
+        {volumeText(row, line.factor)}
       </TableCell>
       <TableCell className="text-right max-sm:pr-0">{scaling}</TableCell>
       <TableCell className={cn(WIDE_ONLY, NUM)}>
@@ -426,26 +417,26 @@ const SUB_RECIPE_MODE_OPTIONS = [
 ] as const;
 
 function SubRecipeDecisionStrip({
-  row,
   line,
   model,
   decisions,
   onDecisionsChange,
 }: {
-  row: RecipeTreeRow;
   line: SummaryLine;
   model: RecipeWorkflowModel;
   decisions: RecipeDecisions;
   onDecisionsChange: (next: RecipeDecisions) => void;
 }) {
-  if (row.resolved.kind !== "recipe") return null;
+  const row = line.row;
+  if (row.resolved.kind !== "recipe" || line.excluded) return null;
   const subRecipeId = row.resolved.targetId;
   const isOnHand = row.resolved.subRecipeMode === "on_hand";
   const child = row.kind === "subrecipe" ? row.child : null;
-  const batchGrams = child ? weighOutGrams(child, 1) : null;
+  const makeFactor = child ? Math.max(1, child.cumulativeFactor) : 1;
+  const batchGrams = child ? weighOutGrams(child, makeFactor) : null;
   const batchWeight =
     batchGrams && batchGrams.lower > 0
-      ? ` (${formatRecipeBounds(batchGrams.lower, batchGrams.upper)} g)`
+      ? ` (${formatRecipeBounds(batchGrams.lower, batchGrams.upper)} g${batchGrams.partial ? " known" : ""})`
       : "";
   const usedWeight =
     line.grams == null
@@ -453,7 +444,11 @@ function SubRecipeDecisionStrip({
       : `${formatRecipeBounds(line.grams, line.gramsUpper ?? undefined)} g`;
   const consequence = isOnHand
     ? `Weigh ${usedWeight} from the jar — its parts are skipped on prep and shopping; cost is the jar share.`
-    : `Make a full batch${batchWeight} — the parts expand below and the batch is yours to keep.`;
+    : child
+      ? `Make ${makeFactor === 1 ? "a full batch" : `${formatCount(makeFactor, 2)} batches`}${batchWeight}.`
+      : row.kind === "stub" && row.reason === "cycle"
+        ? "Circular recipe reference. The parts are unavailable."
+        : "The sub-recipe’s parts are unavailable.";
 
   return (
     <TableRow className="border-border bg-well/60 hover:bg-well/60">
@@ -505,7 +500,7 @@ function SubRecipeChildren({
     <>
       {lines.map((line) => (
         <FormulaRow
-          key={line.key}
+          key={line.linePath}
           line={line}
           ctx={ctx}
           scaling={
@@ -586,7 +581,11 @@ function FormulaTable({
   const tree = model.tree;
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   if (!tree) return <LoadingLine align="center" />;
-  const rootLines = linesOf(tree);
+  const sections = tree.sections.map((section) => ({
+    ...section,
+    lines: section.rows.map((row) => summaryLineFor(tree, row)),
+  }));
+  const rootLines = sections.flatMap((section) => section.lines);
   const totalGrams = rootLines.reduce((sum, l) => sum + (l.grams ?? 0), 0);
   const totalGramsUpper = rootLines.reduce(
     (sum, l) => sum + (l.gramsUpper ?? l.grams ?? 0),
@@ -596,8 +595,8 @@ function FormulaTable({
   return (
     <Table aria-label="Recipe formula" containerClassName="min-w-0">
       <FormulaHeader />
-      {tree.sections.map((section) => {
-        const lines = section.rows.map((row) => summaryLineFor(tree, row));
+      {sections.map((section) => {
+        const { lines } = section;
         const sectionGrams = lines.reduce((sum, l) => sum + (l.grams ?? 0), 0);
         return (
           <TableBody key={section.id} className="[&_tr:last-child]:border-b">
@@ -624,27 +623,23 @@ function FormulaTable({
             {lines.map((line) => {
               const row = line.row;
               const isSubRecipe = row.resolved.kind === "recipe";
-              const expandable = row.kind === "subrecipe";
-              const isOpen = expandable && !collapsed.has(row.linePath);
+              const child = row.kind === "subrecipe" ? row.child : null;
+              const isOpen = child != null && !collapsed.has(row.linePath);
               return (
-                <Fragment key={line.key}>
+                <Fragment key={line.linePath}>
                   <FormulaRow
                     line={line}
                     ctx={ctx}
                     leading={
-                      expandable ? (
+                      child ? (
                         <button
                           type="button"
                           aria-expanded={isOpen}
                           aria-label={`${isOpen ? "Collapse" : "Expand"} ${line.name}`}
                           onClick={() =>
-                            setCollapsed((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(row.linePath))
-                                next.delete(row.linePath);
-                              else next.add(row.linePath);
-                              return next;
-                            })
+                            setCollapsed((prev) =>
+                              toggleInSet(prev, row.linePath),
+                            )
                           }
                           className="-ml-1 inline-flex size-5 shrink-0 items-center justify-center rounded-control text-muted-foreground hover:bg-well hover:text-foreground"
                         >
@@ -675,15 +670,14 @@ function FormulaTable({
                   />
                   {isSubRecipe && !line.excluded ? (
                     <SubRecipeDecisionStrip
-                      row={row}
                       line={line}
                       model={model}
                       decisions={decisions}
                       onDecisionsChange={onDecisionsChange}
                     />
                   ) : null}
-                  {isOpen && row.kind === "subrecipe" ? (
-                    <SubRecipeChildren node={row.child} ctx={ctx} />
+                  {isOpen && child ? (
+                    <SubRecipeChildren node={child} ctx={ctx} />
                   ) : null}
                 </Fragment>
               );
@@ -738,32 +732,45 @@ const buildIngredientRefs = (
   tree: RecipeTreeNode | null,
   preference: UnitSystemPreference,
 ): Map<string, InstructionIngredientRef> => {
-  const refs = new Map<string, InstructionIngredientRef>();
-  if (!tree) return refs;
+  if (!tree) return new Map();
+  const authoredRefs = new Map<string, InstructionIngredientRef | null>();
+  const substituteRefs = new Map<string, InstructionIngredientRef | null>();
+  const add = (
+    map: typeof authoredRefs,
+    name: string,
+    ref: InstructionIngredientRef,
+  ) => {
+    const key = name.trim().toLowerCase();
+    const existing = map.get(key);
+    if (existing === undefined) map.set(key, ref);
+    else if (existing?.id !== ref.id) map.set(key, null);
+  };
   for (const section of tree.sections) {
     for (const row of section.rows) {
       if (row.resolved.excluded) continue;
       const line = summaryLineFor(tree, row);
-      const authored = volumeText(row);
+      const volume = volumeText(row);
+      const mass =
+        line.grams == null
+          ? null
+          : formatGrams(line.grams, preference, line.gramsUpper);
       const amount =
         preference === "auto" || preference === "all"
-          ? (authored ??
-            (line.grams != null ? formatGrams(line.grams, "auto") : null))
-          : line.grams != null
-            ? formatGrams(line.grams, preference)
-            : authored;
-      const key = row.resolved.name.toLowerCase();
-      if (!refs.has(key)) refs.set(key, { id: row.linePath, amount });
-      // Steps quote the authored line name, which can differ from the
-      // resolved substitute; index both.
+          ? (volume ?? mass)
+          : (mass ?? volume);
+      const ref = { id: row.linePath, amount };
       const authoredName =
         row.row.type === "ingredient"
           ? row.row.ingredient.name
           : row.row.recipe.name;
-      const authoredKey = authoredName.toLowerCase();
-      if (!refs.has(authoredKey))
-        refs.set(authoredKey, { id: row.linePath, amount });
+      add(authoredRefs, authoredName, ref);
+      add(substituteRefs, row.resolved.name, ref);
     }
+  }
+  const refs = new Map<string, InstructionIngredientRef>();
+  for (const [key, ref] of authoredRefs) if (ref) refs.set(key, ref);
+  for (const [key, ref] of substituteRefs) {
+    if (ref && !authoredRefs.has(key)) refs.set(key, ref);
   }
   return refs;
 };
@@ -799,7 +806,15 @@ export function RecipeFormulaView({
     [costing],
   );
   const baseId =
-    pickedBaseId && costing?.rows.some((r) => r.id === pickedBaseId)
+    pickedBaseId &&
+    model.tree?.sections.some((section) =>
+      section.rows.some(
+        (row) =>
+          row.id === pickedBaseId &&
+          !row.resolved.excluded &&
+          (summaryLineFor(model.tree!, row).grams ?? 0) > 0,
+      ),
+    )
       ? pickedBaseId
       : defaultBaseId;
   const scalingPct = useMemo(

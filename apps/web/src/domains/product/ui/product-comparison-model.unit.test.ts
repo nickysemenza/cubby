@@ -13,6 +13,8 @@ describe("comparison facts", () => {
     ["700g", "Mass", "700 g"],
     ["2.5 qt.", "Capacity", "2.5 qt"],
     ["7 Gal.", "Capacity", "7 gal"],
+    ["12floz", "Capacity", "12 fl oz"],
+    ["12fl.oz", "Capacity", "12 fl oz"],
     ["1/4 in. x 2-3/4 in.", "Dimensions", "1/4 in × 2-3/4 in"],
     ["1.75mm", "Length", "1.75 mm"],
     ["0.5 Feet", "Length", "0.5 ft"],

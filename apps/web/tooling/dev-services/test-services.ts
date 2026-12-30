@@ -65,9 +65,7 @@ async function runWithTestServices(
           CUBBY_TEST_DATABASE_URL: postgres.url,
           CUBBY_TEST_DIRECTORY: directory,
           CUBBY_TEST_RUN: run,
-          ...(postgres.preMigratedTemplate
-            ? { CUBBY_TEST_PREMIGRATED_TEMPLATE: postgres.preMigratedTemplate }
-            : {}),
+          CUBBY_TEST_PREMIGRATED_TEMPLATE: postgres.preMigratedTemplate,
         },
         onSpawn: (child) => {
           group = child.pid;

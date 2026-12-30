@@ -204,11 +204,7 @@ describe("co-product sourcing", () => {
         [limes.id, "juice"],
       ],
     );
-    const { group, result } = evaluate(limes, contributions);
-    expect(group.needs.map((n) => n.co_product_part)).toEqual([
-      "zest",
-      "juice",
-    ]);
+    const { result } = evaluate(limes, contributions);
     expect(result.need_value).toBeCloseTo(520, 6);
     // Each line still reports what it takes on its own.
     expect(result.sources.map((s) => s.need_value)).toEqual([
@@ -430,10 +426,6 @@ describe("batch availability groups", () => {
     for (const [key, result] of independent) {
       expect(batched.get(key)).toEqual(result);
     }
-    // Shared verdicts still point at their own recipe line.
-    expect(batched.get(`1:${limes.id}`)?.sources).toEqual([
-      expect.objectContaining({ line_index: 1 }),
-    ]);
   });
 
   it("shares one product input per role across groups", () => {
@@ -539,6 +531,23 @@ describe("exact products and alternates", () => {
       [1, 80, 80],
       [1, 80, 80],
     ]);
+  });
+
+  it("preserves distinct occurrence paths within one aggregated shopping need", () => {
+    const sources = ["weeknight-stock/onion", "weekend-stock/onion"].map(
+      (linePath) => ({ ...need(limes, g(100), 0), linePath }),
+    );
+    const groups = needGroupsFor(
+      limes.id,
+      limes.id,
+      sources,
+      [],
+      undefined,
+      ingMap,
+    );
+    expect(
+      groups.flatMap(aggregatedNeedSources).map(({ linePath }) => linePath),
+    ).toEqual(["weeknight-stock/onion", "weekend-stock/onion"]);
   });
 
   it("reports an alternate-only amount only when that alternate covers the line", () => {

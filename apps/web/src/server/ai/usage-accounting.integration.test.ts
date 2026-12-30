@@ -51,8 +51,7 @@ import {
   recordFeatureUsage,
 } from "~/server/ai/usage";
 import { getDb } from "~/server/db/helpers/core";
-import { answer } from "~/server/db/schema";
-import { aiUsage, run } from "~/server/db/schema";
+import { aiUsage, answer, run } from "~/server/db/schema";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   gatewayEgressEnv,
@@ -421,8 +420,6 @@ describe("AiUsage accounting", () => {
   it.each(["hit", "miss"] as const)(
     "records a chat call's prompt-cache tokens and gateway %s verdict once",
     async (gatewayCacheStatus) => {
-      // A catalog that cannot price this model must stay unknown; pi's own
-      // estimate must not bypass the single accounting pricing source.
       stubInferenceFetch(async () => Response.json({}));
       const runId = await ensureRun(ctx.db, ctx.actor, {
         purpose: "ai_suggest",
@@ -883,8 +880,6 @@ describe("AiUsage accounting", () => {
     expect(rows[0]).toMatchObject({ transport: "chatgpt", chargedCost: 0 });
   });
 
-  // A message queued by the preceding deployment carries no cost; the
-  // consumer prices it from tokens unless no model call was billed.
   it("records unknown when a failed call never selected a transport", async () => {
     const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
     const faux = fauxProvider();

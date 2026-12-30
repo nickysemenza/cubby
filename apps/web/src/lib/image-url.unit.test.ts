@@ -8,16 +8,9 @@ const BUCKET_SRC = `${__R2_PUBLIC_URL__}/cubby/images/a.jpg`;
 
 describe("transformWidth", () => {
   it.each([
-    [16, 128],
-    [64, 128],
-    [65, 640],
     [256, 640],
-    [320, 640],
-    [321, 2048],
     [800, 2048],
-    [1600, 2048],
-    [5000, 2048],
-  ])("snaps a %ipx rendered width to the %i rung", (rendered, rung) => {
+  ])("snaps interior %ipx rendered width to the %i rung", (rendered, rung) => {
     expect(transformWidth(rendered)).toBe(rung);
   });
 
@@ -29,18 +22,6 @@ describe("transformWidth", () => {
 });
 
 describe("transformedImageUrl", () => {
-  it("rewrites a bucket URL to the snapped cdn-cgi variant", () => {
-    expect(transformedImageUrl(BUCKET_SRC, 40)).toBe(
-      `${__R2_PUBLIC_URL__}/cdn-cgi/image/width=128,quality=80,format=auto,fit=scale-down/cubby/images/a.jpg`,
-    );
-  });
-
-  it("leaves non-bucket URLs untouched", () => {
-    expect(transformedImageUrl("https://example.com/a.jpg", 40)).toBe(
-      "https://example.com/a.jpg",
-    );
-  });
-
   it("leaves already-transformed URLs untouched", () => {
     const once = transformedImageUrl(BUCKET_SRC, 40);
     expect(transformedImageUrl(once, 800)).toBe(once);

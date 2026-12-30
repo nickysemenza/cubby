@@ -65,7 +65,7 @@ export function useEntityFieldSave(
 ): EntityFieldSave | undefined {
   const standard = isGeneratedBrowserCrudEntity(entity);
   const mutationEntity: StandardEntity = standard ? entity : "product";
-  const update = useUpdateMutation({
+  const { mutateAsync } = useUpdateMutation({
     mutationFn: entityMutationOptionsFactory(mutationEntity, "update"),
     entity: mutationEntity,
     mutationPort: options?.mutationPort,
@@ -78,14 +78,13 @@ export function useEntityFieldSave(
             field: string,
             value: EditableFieldValue,
           ) => {
-            await update.mutateAsync({
+            await mutateAsync({
               id: row.id,
               data: { [field]: value },
             });
           }
         : undefined,
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- mutation result objects change every render; mutateAsync is the stable operation port.
-    [standard, update.mutateAsync],
+    [standard, mutateAsync],
   );
 }
 

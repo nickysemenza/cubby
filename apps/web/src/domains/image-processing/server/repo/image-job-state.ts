@@ -10,7 +10,9 @@ import {
 import { and, eq, lte, or, sql } from "drizzle-orm";
 
 import { classifyWaiting } from "~/domains/image-processing/server/repo/waiting-classifier";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
+import { image } from "~/server/db/schema";
 
 const STATE = imageProcessingJobState.enum;
 
@@ -29,6 +31,15 @@ export const imageJobDisplayStateSql = (alias = "ImageProcessingJob") => {
 /** Commands refer to the job by its id; in-flight legacy commands carry its retired Ask id. */
 export const imageJobReference = (id: ImageJobId) =>
   or(eq(imageProcessingJob.id, id), eq(imageProcessingJob.askId, id));
+
+/** The uploaded original a job was queued for, unchanged since. */
+export const claimableImageSource = () =>
+  and(
+    eq(image.id, imageProcessingJob.imageId),
+    notDeleted(image),
+    eq(image.status, "UPLOADED"),
+    eq(image.sha256, imageProcessingJob.sourceContentHash),
+  );
 
 /** A lapsed lease takes precedence over the original due time. */
 export const imageJobDueAt = () =>
@@ -69,7 +80,7 @@ export function imageJobWaitingOn(
         executorDeviceId: executor?.deviceId ?? null,
         leasedAt: null,
         leaseExpiresAt: leaseUntil.toISOString(),
-        expired: leaseUntil.getTime() <= now.getTime(),
+        expired: false,
       };
     }
     case "waiting_funding":

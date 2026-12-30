@@ -229,9 +229,10 @@ it.each([
     await waitFor(() =>
       expect(screen.queryByText("Restore charge")).toBeNull(),
     );
-    expect(screen.queryByRole("alert")?.textContent ?? "").toContain(
-      refusal ?? "",
-    );
+    const alertText = screen.queryByRole("alert")?.textContent ?? null;
+    expect(
+      refusal === null ? alertText === null : alertText?.includes(refusal),
+    ).toBe(true);
     expect(screen.queryByText("Undo billing details")).toBeNull();
     expect(calls).toEqual([at]);
   } finally {

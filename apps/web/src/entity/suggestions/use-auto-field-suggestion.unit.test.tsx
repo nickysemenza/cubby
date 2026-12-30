@@ -47,12 +47,7 @@ let restoreDispatch: () => void;
 let calls: FieldSuggestionsInput[];
 
 beforeEach(() => {
-  // Real timers: TanStack Query's notify path schedules a zero-delay
-  // `setTimeout` after the fetch promise settles, which needs an event-loop
-  // tick fake timers don't reliably deliver alongside a microtask-only fake
-  // transport — see the debounce test below for the one place that still
-  // needs precise control, done with plain synchronous `fireEvent` calls
-  // instead of advancing a clock.
+  // Query notifications settle on a timer after the fetch promise resolves.
   harness = createBrowserTestHarness();
   calls = [];
   restoreDispatch = overrideOperationDispatch(async (operation) => {
@@ -84,13 +79,11 @@ function isDirtyText(target: string): string | null {
 function Probe({
   form,
   target,
-  valueKind = "id",
   disabled,
   autoField,
 }: {
   form: UseFormReturn<FieldValues>;
   target: string;
-  valueKind?: "id" | "item";
   disabled?: boolean;
   autoField?: string;
 }) {
@@ -110,7 +103,6 @@ function Probe({
     name: target,
     field: target,
     applyPolicy: target === autoField ? () => "auto" : undefined,
-    valueKind,
     disabled,
   });
   return (
@@ -135,7 +127,6 @@ function Harness({
   entity,
   mode,
   fieldKeys,
-  valueKind,
   textFields,
   operations,
   record,
@@ -149,7 +140,6 @@ function Harness({
    * key, matching how every suggest-enabled field in a real form mounts its
    * own slot. */
   fieldKeys: readonly string[];
-  valueKind?: "id" | "item";
   textFields: readonly string[];
   operations: EntitySuggestionsOperations;
   record?: unknown;
@@ -175,13 +165,7 @@ function Harness({
           <input key={field} aria-label={field} {...form.register(field)} />
         ))}
         {fieldKeys.map((key) => (
-          <Probe
-            autoField={autoField}
-            key={key}
-            form={form}
-            target={key}
-            valueKind={valueKind}
-          />
+          <Probe autoField={autoField} key={key} form={form} target={key} />
         ))}
       </FieldSuggestionProvider>
     </FormProvider>
@@ -1131,9 +1115,10 @@ describe("useAutoFieldSuggestion", () => {
     });
     await waitFor(() => expect(calls).toHaveLength(1));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Apply trade" })).toBeEnabled(),
+      expect(screen.getByTestId("seed-items-trade")).toHaveTextContent(
+        "cabinetry",
+      ),
     );
-    await sleep(50);
 
     expect(form.getValues("trade")).toBe("");
     expect(isDirtyText("trade")).toBe("false");
@@ -1163,9 +1148,7 @@ describe("useAutoFieldSuggestion", () => {
   ])(
     "does not query below the basis threshold: $description",
     async ({ entity, target, short, long }) => {
-      const operations = operationsReturning((input) => ({
-        suggestions: Object.fromEntries(input.targets.map((t) => [t, null])),
-      }));
+      const operations = operationsReturning(() => ({ suggestions: {} }));
       render(
         <Harness
           entity={entity}

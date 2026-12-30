@@ -62,7 +62,7 @@ type ImportMember = { actor: ActorContext; partyId: LedgerPartyId };
 type ImportOrder = PreparePurchaseImportInput["orders"][number];
 type Inspection = {
   entry: ParsedOrderExportRow;
-  amazon?: { targetFingerprint: string; order: ImportOrder };
+  amazon?: { order: ImportOrder };
   ebay?: Awaited<ReturnType<typeof ebayEvidence>>;
 };
 
@@ -340,7 +340,6 @@ async function inspectAmazon(
   return {
     entry,
     amazon: {
-      targetFingerprint: target.targetFingerprint,
       order: {
         vendorId: parseShortcodeFor("vendor", seller.shortcode),
         stableOrderId: row.key,
@@ -436,10 +435,15 @@ async function inspectPage(
   db: Database,
   member: ImportMember,
   input: OrderExportInput,
+  parsed = readExport(input.csv),
 ) {
-  const parsed = readExport(input.csv);
   const offset = input.page * ORDER_EXPORT_PAGE_SIZE;
-  const page = parsed.rows.slice(offset, offset + ORDER_EXPORT_PAGE_SIZE);
+  const page = parsed.rows
+    .slice(offset, offset + ORDER_EXPORT_PAGE_SIZE)
+    .map((entry) => ({
+      ...entry,
+      row: { ...entry.row },
+    }));
   if (!page.length) refuse("This page has no export rows.");
   let inspected: Inspection[];
   if (parsed.provider === "amazon") {
@@ -469,7 +473,7 @@ async function inspectPage(
       input.vendorId ?? null,
       inspected.map(({ entry, amazon, ebay }) => [
         entry.row,
-        amazon?.targetFingerprint,
+        amazon ? entry.row.targetFingerprint : undefined,
         ebay?.inputFingerprint,
       ]),
     ]),
@@ -543,6 +547,7 @@ async function commitAmazon(
   db: Database,
   member: ImportMember,
   input: OrderExportCommitInput,
+  parsed: ReturnType<typeof readExport>,
 ) {
   const operation = await sha256Hex(
     JSON.stringify([
@@ -556,7 +561,10 @@ async function commitAmazon(
   const operationId = `order-export:${operation}`;
   let prepared = await preparedOperation(db, member, operationId);
   if (!prepared) {
-    const selected = selectedPage(input, await inspectPage(db, member, input));
+    const selected = selectedPage(
+      input,
+      await inspectPage(db, member, input, parsed),
+    );
     const inspected = selected.map(
       ({ amazon }) =>
         amazon ?? refuse("Select Amazon rows with matching Purchases."),
@@ -632,6 +640,7 @@ async function commitEbay(
   db: Database,
   member: ImportMember,
   input: OrderExportCommitInput,
+  parsed: ReturnType<typeof readExport>,
 ) {
   const operationId = `report:${await sha256Hex(JSON.stringify([input.fingerprint, await sha256Hex(input.csv), input.page, input.selected]))}`;
   return repositoryTransactionDatabase(db, async (tx) => {
@@ -655,7 +664,10 @@ async function commitEbay(
       );
       if (replay) return replay;
     }
-    const selected = selectedPage(input, await inspectPage(tx, member, input));
+    const selected = selectedPage(
+      input,
+      await inspectPage(tx, member, input, parsed),
+    );
     if (!scope) {
       const id = await ensureRun(tx, member.actor, {
         purpose: "file_import",
@@ -683,7 +695,7 @@ async function commitEbay(
       );
       if (replay) return replay;
       // Another report can establish the evidence run between the preview and the unique run insert.
-      selectedPage(input, await inspectPage(tx, member, input));
+      selectedPage(input, await inspectPage(tx, member, input, parsed));
     }
     const items = [];
     for (const {
@@ -730,7 +742,8 @@ export async function commitOrderExport(
   member: ImportMember,
   input: OrderExportCommitInput,
 ) {
-  return readExport(input.csv).provider === "amazon"
-    ? commitAmazon(db, member, input)
-    : commitEbay(db, member, input);
+  const parsed = readExport(input.csv);
+  return parsed.provider === "amazon"
+    ? commitAmazon(db, member, input, parsed)
+    : commitEbay(db, member, input, parsed);
 }

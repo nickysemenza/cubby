@@ -62,7 +62,6 @@ extension ImageProcessingHello {
         deviceID: UUID, deviceName: String, foreground: Bool,
         machineKey: String? = nil,
         bundle: DeviceInstallBundle? = nil,
-        subjectLiftAvailable: Bool = true,
         imageDescriptionAvailable: Bool,
         automaticWork: Bool
     ) -> Self {
@@ -82,9 +81,7 @@ extension ImageProcessingHello {
             capabilities: ImageProcessingCapabilities(
                 // The lift algorithm's own revision. The server hands current subject-lift jobs
                 // only to devices that declare it, so raise both together.
-                visionSubjectLift: .init(
-                    available: subjectLiftAvailable,
-                    revision: subjectLiftAvailable ? 2 : nil),
+                visionSubjectLift: .init(available: true, revision: 2),
                 actualImageDescription: .init(
                     available: imageDescriptionAvailable,
                     revision: imageDescriptionAvailable ? 1 : nil),

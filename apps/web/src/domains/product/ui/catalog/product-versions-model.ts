@@ -24,9 +24,9 @@ import type { PickerOption } from "~/ui/forms/picker-option";
 export type VersionsShow = "all" | "onHand" | "missing";
 export type VersionsSort = "default" | "lastPaid" | "unitPrice";
 
-function sortVersions(versions: readonly ProductVersion[], sort: VersionsSort) {
+function sortVersions(versions: ProductVersion[], sort: VersionsSort) {
   if (sort === "default") return versions;
-  return [...versions].sort((a, b) => {
+  return versions.sort((a, b) => {
     if (sort === "lastPaid")
       return (a.lastPaid?.price ?? Infinity) - (b.lastPaid?.price ?? Infinity);
     if (!a.unitPrice) return b.unitPrice ? 1 : 0;

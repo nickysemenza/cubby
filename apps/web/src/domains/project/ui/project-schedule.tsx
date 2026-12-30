@@ -12,6 +12,7 @@ import {
   type ScheduleRow,
 } from "~/domains/schedule/ui/schedule-grid";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { useRecordReport } from "~/entity/entity-detail/page/record-report";
 import { compileEntityListInput } from "~/entity/entity-list";
 import type { ListSlotProps } from "~/entity/entity-list/list-slot-types";
@@ -69,11 +70,11 @@ function ScheduleError({
 
 function ProjectDependencyInspection({
   entry,
-  names,
+  byId,
   onClose,
 }: {
   entry: ProjectScheduleEntry;
-  names: ReadonlyMap<string, string>;
+  byId: ReadonlyMap<string, ProjectScheduleEntry>;
   onClose: () => void;
 }) {
   const relation = (label: string, ids: string[]) => (
@@ -87,7 +88,7 @@ function ProjectDependencyInspection({
             key={id}
             entity={entry.entity}
             id={id}
-            name={names.get(id)}
+            name={byId.get(id)?.name}
           />
         ))
       )}
@@ -134,10 +135,6 @@ function ProjectScheduleSurface({
     () => new Map(allRows.map((row) => [row.id, row])),
     [allRows],
   );
-  const names = useMemo(
-    () => new Map(allRows.map((row) => [row.id, row.name])),
-    [allRows],
-  );
   const selected = selectedId ? byId.get(selectedId) : undefined;
   const window = useMemo(() => projectScheduleWindow(allRows), [allRows]);
   const refs = useMemo<EntityRef[]>(
@@ -180,7 +177,8 @@ function ProjectScheduleSurface({
         <span className="flex w-full min-w-0 items-center gap-1">
           <EntityRefLink
             entity={entry.entity}
-            data={{ id: entry.id, name: entry.name }}
+            id={entry.id}
+            name={entry.name}
             displayImage={
               images[
                 entityDisplayImageKey({
@@ -189,7 +187,6 @@ function ProjectScheduleSurface({
                 })
               ] ?? null
             }
-
             className="min-w-0 flex-1"
           />
           {count > 0 && (
@@ -229,7 +226,7 @@ function ProjectScheduleSurface({
       {selected && (
         <ProjectDependencyInspection
           entry={selected}
-          names={names}
+          byId={byId}
           onClose={() => setSelectedId(null)}
         />
       )}
@@ -293,12 +290,12 @@ export function ProjectScheduleListSlot({ search }: ListSlotProps) {
     [query.data],
   );
   const allRows = useMemo(
-    () => buildPortfolioScheduleRows(projects, new Set()),
+    () => buildPortfolioScheduleRows(projects),
     [projects],
   );
   const rows = useMemo(
-    () => buildPortfolioScheduleRows(projects, collapsed),
-    [projects, collapsed],
+    () => visibleScheduleRows(allRows, collapsed),
+    [allRows, collapsed],
   );
   const seededImages = useMemo(() => seedProjectImages(projects), [projects]);
   const toggle = useCallback((id: string) => {
@@ -343,8 +340,7 @@ export function ProjectScheduleDetail({
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const query = useRecordReport("project.schedule", projectId);
   const block = query.blocks.find((entry) => entry.kind === "schedule");
-  const allRows: ProjectScheduleEntry[] =
-    block?.kind === "schedule" ? block.rows : NO_ROWS;
+  const allRows: ProjectScheduleEntry[] = block?.rows ?? NO_ROWS;
   const rows = useMemo(
     () => visibleScheduleRows(allRows, collapsed),
     [allRows, collapsed],
@@ -378,3 +374,7 @@ export function ProjectScheduleDetail({
     </>
   );
 }
+
+export const ProjectSchedule: DetailSlotComponent<"project"> = ({
+  record: project,
+}) => <ProjectScheduleDetail projectId={project.id} name={project.name} />;

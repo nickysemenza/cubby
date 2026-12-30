@@ -1393,7 +1393,6 @@ export function resolveAcceptedReceiptProduct(
     });
     const id = await resolver.resolve(line, decision);
     if (!id) throw new Error("The verified receipt Product was not resolved");
-    await resolver.flush();
     const [saved] = await tx
       .select({ shortcode: product.shortcode })
       .from(product)
@@ -1401,5 +1400,3 @@ export function resolveAcceptedReceiptProduct(
     return saved!.shortcode;
   });
 }
-
-/** Accepted source facts dirty one economic event; only the kernel writes its ledger. */

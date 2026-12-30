@@ -161,7 +161,7 @@ describe("inference funding", () => {
   });
 
   it.each(["credit_balance_exhausted", "insufficient_quota"])(
-    "recognizes OpenAI credit exhaustion %s without treating rate limits as exhausted credit",
+    "recognizes OpenAI credit exhaustion %s",
     (code) => {
       expect(
         fundingRefused(
@@ -170,15 +170,18 @@ describe("inference funding", () => {
           "openai_credit",
         ),
       ).toBe(true);
-      expect(
-        fundingRefused(
-          429,
-          JSON.stringify({ error: { code: "rate_limit_exceeded" } }),
-          "openai_credit",
-        ),
-      ).toBe(false);
     },
   );
+
+  it("does not treat OpenAI rate_limit_exceeded as exhausted credit", () => {
+    expect(
+      fundingRefused(
+        429,
+        JSON.stringify({ error: { code: "rate_limit_exceeded" } }),
+        "openai_credit",
+      ),
+    ).toBe(false);
+  });
 
   // The Responses envelope usually carries code and type. When it does not,
   // the billing sentence is the refusal, including pi's terminal text.
@@ -211,7 +214,6 @@ describe("inference funding", () => {
       ),
     ).toBe(true);
     expect(terminalRefused(message, "subscriber_credit")).toBe(false);
-    expect(openAiCreditRefused(message)).toBe(true);
     // pi's HTTP-error form carries the body with no code.
     expect(
       openAiCreditRefused(

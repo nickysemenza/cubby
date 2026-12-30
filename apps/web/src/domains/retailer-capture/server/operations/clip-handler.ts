@@ -212,10 +212,7 @@ export type ClipPorts = {
     outcome: "saved" | "present" | "unsuitable" | "unfetched" | "gone";
     imageId?: ImageShortcode;
   }>;
-  saveOuting?(input: {
-    extracted: BrowserExtractedOuting;
-    sourceUrl: string;
-  }): Promise<{
+  saveOuting?(input: { extracted: BrowserExtractedOuting }): Promise<{
     stage: "created" | "updated";
     shortcode: string;
     title: string;
@@ -397,17 +394,13 @@ function resolveDestination(
   return "product";
 }
 
-type ClipContext = {
-  ports: ClipPorts;
-};
-
 /**
  * The Universal Clipper: one sanitized page bundle from any store to an order,
  * Product, recipe, document attachment or Product cover. An order is only
  * admitted here: a Run reads its saved page, so no clip moves money itself.
  */
 export async function handleClip(
-  context: ClipContext,
+  ports: ClipPorts,
   input: BrowserClipInput,
 ): Promise<BrowserClipOut> {
   const host = normalizeBrowserDomain(input.pageUrl);
@@ -426,8 +419,8 @@ export async function handleClip(
     input.targetProductId || input.targetPurchaseId || input.targetRecipeId,
   );
   const pageClass =
-    !hasExplicitTarget && context.ports.classifyPage
-      ? await context.ports.classifyPage(input)
+    !hasExplicitTarget && ports.classifyPage
+      ? await ports.classifyPage(input)
       : null;
   if (pageClass && pageClass.confidence >= 0.72) {
     if (pageClass.pageKind === "error_or_404") {
@@ -476,15 +469,15 @@ export async function handleClip(
   };
   switch (destination) {
     case "order": {
-      const body = await clipOrder(context, input, host);
+      const body = await clipOrder(ports, input, host);
       return { ...base, ...body };
     }
     case "product":
-      return { ...base, ...(await clipProduct(context, input, host)) };
+      return { ...base, ...(await clipProduct(ports, input, host)) };
     case "recipe":
-      return { ...base, ...(await clipRecipe(context, input)) };
+      return { ...base, ...(await clipRecipe(ports, input)) };
     case "outing":
-      return { ...base, ...(await clipOuting(context, input)) };
+      return { ...base, ...(await clipOuting(ports, input)) };
   }
 }
 
@@ -825,9 +818,7 @@ const PRIVATE_IMAGE_HOST_SUFFIX =
 export function safeImageUrl(value: string | undefined): string | null {
   const url = value ? verifiedPageUrl(value) : null;
   if (!url) return null;
-  const parsed = new URL(url);
-  if (parsed.port) return null;
-  const linkHost = normalizeBrowserDomain(parsed.hostname);
+  const linkHost = normalizeBrowserDomain(new URL(url).hostname);
   if (
     !linkHost ||
     !registrableDomain(linkHost) ||
@@ -852,12 +843,11 @@ const purchaseEntity = (shortcode: string, title: string | null = null) => ({
 
 /** A page that adds nothing to what Cubby already has. */
 function dedupedRevisit(memory: ClipOrderMemory, held: boolean): ClipBody {
-  const isHeld = held || !memory.purchase;
+  const { purchase } = memory;
+  const isHeld = held || !purchase;
   return {
-    stage: isHeld
-      ? "needs_review"
-      : (memory.purchase?.state.stage ?? "needs_review"),
-    entity: memory.purchase ? purchaseEntity(memory.purchase.shortcode) : null,
+    stage: isHeld ? "needs_review" : purchase.state.stage,
+    entity: purchase ? purchaseEntity(purchase.shortcode) : null,
     preview: { summary: "Already in Cubby; nothing changed on this page." },
     attachedMedia: [],
     reviewReasons: isHeld ? ["existing_browser_hold"] : [],
@@ -1009,7 +999,7 @@ async function orderStoreAndTarget(
  * Run, a picked file is attached, and every other page goes to Pi.
  */
 async function clipOrder(
-  { ports }: ClipContext,
+  ports: ClipPorts,
   input: BrowserClipInput,
   host: string,
 ): Promise<ClipBody> {
@@ -1278,7 +1268,7 @@ async function attachProductClipCovers(
 }
 
 async function clipProduct(
-  { ports }: ClipContext,
+  ports: ClipPorts,
   input: BrowserClipInput,
   host: string,
 ): Promise<ClipBody> {
@@ -1316,12 +1306,6 @@ async function clipProduct(
     .join(" · ");
 
   const targetProductId: string | undefined = input.targetProductId;
-  if (input.forceCreate && targetProductId) {
-    throw new ClipRefusal(
-      "invalid_payload",
-      "forceCreate cannot be combined with a target entity id.",
-    );
-  }
   assertNotErrorProductPage(input, tier1, extracted, name);
   const store = await ports.resolveStore(host);
   const existing = targetProductId
@@ -1428,7 +1412,7 @@ async function clipRecipeCover(
 }
 
 async function clipRecipe(
-  { ports }: ClipContext,
+  ports: ClipPorts,
   input: BrowserClipInput,
 ): Promise<ClipBody> {
   const { coverUrls, targetRecipeId } = input;
@@ -1439,12 +1423,6 @@ async function clipRecipe(
       "invalid_payload",
       "A recipe clip needs the page's recipe markup or text.",
     );
-  if (input.forceCreate && input.targetRecipeId) {
-    throw new ClipRefusal(
-      "invalid_payload",
-      "forceCreate cannot be combined with a target recipe id.",
-    );
-  }
   const hasStagedImages = Boolean(input.stagedMediaKeys?.length);
   const existingMatch =
     !input.forceCreate && ports.findRecipeByUrl
@@ -1566,10 +1544,9 @@ async function clipRecipe(
 }
 
 async function clipOuting(
-  context: ClipContext,
+  ports: ClipPorts,
   input: BrowserClipInput,
 ): Promise<ClipBody> {
-  const { ports } = context;
   if (!ports.saveOuting) {
     throw new ClipRefusal(
       "invalid_payload",
@@ -1585,10 +1562,7 @@ async function clipOuting(
       "No structured event date or lineup could be read from this page.",
     );
   }
-  const saved = await ports.saveOuting({
-    extracted,
-    sourceUrl: input.canonicalUrl ?? input.pageUrl,
-  });
+  const saved = await ports.saveOuting({ extracted });
   return {
     stage: saved.stage,
     entity: {

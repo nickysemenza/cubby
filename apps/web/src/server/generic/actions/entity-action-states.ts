@@ -34,7 +34,7 @@ const present = (value: unknown) =>
   value !== "" &&
   !(Array.isArray(value) && value.length === 0);
 
-const firstKey = (path: string) => path.split(/[.[]/u, 1)[0] ?? path;
+const firstKey = (path: string) => path.split(/[.[]/u, 1)[0]!;
 
 /**
  * The action-state port: a Run's read fills `availableCommands` with the
@@ -115,12 +115,11 @@ export const recordPageActionStates = (
   ...[
     ...new Set(
       entitySummary[entity].page.sections
-        .flatMap(({ empty }): readonly (string | null)[] => [
-          empty.keep,
-          ...empty.offer,
-        ])
-        .filter((action) => action !== null)
-        .filter((action) => action.startsWith("create:")),
+        .flatMap(({ empty }) => [empty.keep, ...empty.offer])
+        .filter(
+          (action): action is string =>
+            action !== null && action.startsWith("create:"),
+        ),
     ),
   ].map((id) => {
     const reason = ruleReason(createAvailabilityRuleFor(entity, id), record);

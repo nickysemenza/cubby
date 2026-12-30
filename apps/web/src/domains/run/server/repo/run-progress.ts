@@ -1,7 +1,7 @@
 import { runEntityId, runShortcode } from "@cubby/schemas/identifiers";
+import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import type { AgentProgressEvent } from "@cubby/schemas/purchase-agent-services";
 import {
-  mailDiscoveryRunProgress,
   runProgressEvent,
   runStatus,
   type RunProgressEvent,
@@ -91,7 +91,7 @@ export async function getRunLiveProgress(
   if (!record) return null;
   const discovery =
     record.run.purpose === "mail_discovery"
-      ? mailDiscoveryRunProgress.safeParse(record.run.progress).data
+      ? mailboxDiscoveryProgress.safeParse(record.run.progress).data
       : undefined;
   const workflow = readRunWorkflow(record.run);
   const events = record.run.progressHistory ?? [];

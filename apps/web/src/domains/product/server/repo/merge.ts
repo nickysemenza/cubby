@@ -58,6 +58,8 @@ import { markProductConversionCoverageInputStale } from "~/domains/product/serve
 import { isGarmentDecisionField } from "~/domains/product/server/repo/garment-evidence";
 import { lockProductIdentifierParents } from "~/domains/product/server/repo/identifier-locks";
 import { findProductIdentityPeer } from "~/domains/product/server/repo/identity-peer";
+import { findMergeComponentCycle } from "~/domains/product/server/repo/product-component-cycle";
+import { describeProductPath } from "~/domains/product/server/repo/product-components";
 import { discardMergedCatalogEntries } from "~/domains/product/server/repo/product-groups";
 import { normalizeProvenModel } from "~/domains/product/server/repo/proven-identity";
 import { unitMappingSides } from "~/domains/product/server/repo/unit-mappings";
@@ -519,54 +521,7 @@ interface ComponentRow {
   quantity: number;
 }
 
-/** Reject a merge when the complete projected component graph contains a direct or transitive cycle. */
-export const findMergeComponentCycle = (args: {
-  edges: readonly {
-    parentProductId: ProductId;
-    componentProductId: ProductId;
-  }[];
-  keepId: ProductId;
-  loserIds: readonly ProductId[];
-}): ProductId[] | null => {
-  const merged = new Set<ProductId>(args.loserIds);
-  const project = (id: ProductId): ProductId =>
-    merged.has(id) ? args.keepId : id;
-
-  const children = new Map<ProductId, ProductId[]>();
-  for (const edge of args.edges) {
-    const parent = project(edge.parentProductId);
-    const child = project(edge.componentProductId);
-    const bucket = children.get(parent);
-    if (bucket) bucket.push(child);
-    else children.set(parent, [child]);
-  }
-
-  const cameFrom = new Map<ProductId, ProductId>();
-  const seen = new Set<ProductId>([args.keepId]);
-  const stack: ProductId[] = [args.keepId];
-  while (stack.length > 0) {
-    const node = stack.pop();
-    if (node === undefined) break;
-    for (const child of children.get(node) ?? []) {
-      if (child === args.keepId) {
-        const path: ProductId[] = [];
-        let at: ProductId | undefined = node;
-        while (at !== undefined && at !== args.keepId) {
-          path.push(at);
-          at = cameFrom.get(at);
-        }
-        path.push(args.keepId);
-        path.reverse();
-        return [...path, args.keepId];
-      }
-      if (seen.has(child)) continue;
-      seen.add(child);
-      cameFrom.set(child, node);
-      stack.push(child);
-    }
-  }
-  return null;
-};
+export { findMergeComponentCycle };
 
 interface ComponentMergePlan {
   /** Non-null when the merge would make a product contain itself. */
@@ -662,19 +617,6 @@ const loadComponentRows = async (
     componentProductId: parseEntityId("product", row.componentProductId),
     quantity: linkQuantity(row.quantity),
   }));
-
-/** Render an id path as shortcodes — a uuid must never reach a client message. */
-const describeProductPath = async (
-  db: DrizzleClient | DrizzleTransaction,
-  path: readonly ProductId[],
-): Promise<string> => {
-  const rows = await db
-    .select({ id: product.id, shortcode: product.shortcode })
-    .from(product)
-    .where(inArray(product.id, uniq([...path])));
-  const byId = new Map(rows.map((row) => [row.id, row.shortcode]));
-  return path.map((id) => byId.get(id) ?? "?").join(" → ");
-};
 
 type ExternalIdRow = {
   id: string;

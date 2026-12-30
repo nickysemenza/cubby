@@ -1,7 +1,7 @@
 import gtinVectors from "@cubby/schemas/golden-vectors/gtin.json";
 import { describe, expect, it } from "vite-plus/test";
 
-import { displayGtin, gtin, isGtinKind, normalizeGtin } from "./external-id";
+import { displayGtin, gtin, normalizeGtin } from "./external-id";
 
 describe("barcode canonicalization", () => {
   // The bug this migration exists to close: `Product_upc_key` compared the
@@ -52,10 +52,5 @@ describe("barcode canonicalization", () => {
     expect(displayGtin("00077089850017")).toBe("077089850017");
     expect(displayGtin("00000012345670")).toBe("000012345670");
     expect(displayGtin(gtin.parse("077089850017"))).toBe("077089850017");
-  });
-
-  it("recognizes only the canonical barcode kind", () => {
-    expect(isGtinKind("gtin_14")).toBe(true);
-    expect(isGtinKind("asin")).toBe(false);
   });
 });

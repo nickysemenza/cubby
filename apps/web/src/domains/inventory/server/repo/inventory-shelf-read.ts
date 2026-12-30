@@ -43,6 +43,7 @@ import {
 import { isPieceStock } from "./inventory-shelf-care-plan";
 import {
   type InventoryShelfDescriptorDecisions,
+  inventoryShelfSearchIdentity,
   legacyInventoryShelfColor,
   legacyInventoryShelfType,
   selectInventoryShelfRows,
@@ -295,7 +296,9 @@ async function readInventoryShelfSnapshot(
         ),
       ),
     ]),
-    selection.text ? readArtists(db, productIds) : undefined,
+    selection.text && !inventoryShelfSearchIdentity(selection.text)
+      ? readArtists(db, productIds)
+      : undefined,
   ]);
 
   const candidates = scoped.flatMap(({ row, ownership }) => {

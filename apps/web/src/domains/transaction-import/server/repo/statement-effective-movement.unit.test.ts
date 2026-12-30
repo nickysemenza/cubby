@@ -14,6 +14,8 @@ describe("statement effective movement", () => {
       ["Escrow interest", 12, "escrow_interest", -1200n],
       ["Escrow refund", -12, "escrow_refund", -1200n],
       ["Automatic payment", 12, "loan_payment", -1200n],
+      ["PAYMENT", 1, "loan_payment", -100n],
+      ["COUNTY TAX PMT", 1, "escrow_disbursement", 100n],
       ["Example Alias", -12, "loan_payment", -1200n],
       ["County tax", -12, "escrow_disbursement", 1200n],
       ["Homeowners insurance disbursement", 12, "escrow_disbursement", 1200n],

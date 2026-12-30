@@ -23,6 +23,7 @@ import { financialTransactionAllocation, run } from "~/server/db/schema";
 import { readRecordWorkQueueWith } from "~/server/generic/work-queue/repo/work-queue";
 
 import { reviewedProposal } from "./browser-repair-state";
+import { explainSharedBuffers } from "./explain-buffers.fixtures";
 import { setRepairWritesSwitch } from "./itemization-switch";
 import {
   BROWSER_AWAY,
@@ -110,24 +111,17 @@ describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
     let sequence = 0;
     const makeRepairRun = async (opts: {
       purchaseId?: PurchaseId;
-      mode?: "repair" | "investigate";
+      mode?: "repair" | "investigate" | (string & {});
       trigger?: "manual" | "scheduled";
-      status?: "completed" | "failed" | "cancelled";
       lost?: boolean;
-      createdAt?: Date;
-      endedAt?: Date | null;
       clientKey?: string | null;
-      deleted?: boolean;
     }) => {
       sequence += 1;
       // Counted from midnight, so that no Run falls on the day before.
-      const createdAt =
-        opts.createdAt ??
-        new Date(householdDateTime(today).getTime() + sequence * 1000);
-      const endedAt =
-        opts.endedAt === undefined
-          ? new Date(createdAt.getTime() + 500)
-          : opts.endedAt;
+      const createdAt = new Date(
+        householdDateTime(today).getTime() + sequence * 1000,
+      );
+      const endedAt = new Date(createdAt.getTime() + 500);
       const row = await insert(ctx.db, "run", {
         actorUserId: ctx.actor.userId,
         actorName: "Synthetic member",
@@ -139,7 +133,7 @@ describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
         purpose: runPurpose.enum.purchase_repair,
         coordinatorModel: "synthetic-model",
         trigger: opts.trigger ?? runTrigger.enum.scheduled,
-        status: opts.status ?? runStatus.enum.completed,
+        status: runStatus.enum.completed,
         endedAt,
         clientKey: opts.clientKey ?? null,
         input: {
@@ -148,46 +142,22 @@ describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
           targetGrantId: grant!.id,
         } as unknown as (typeof run.$inferInsert)["input"],
       });
-      await q
-        .update(run)
-        .set({
-          createdAt,
-          endedAt,
-          ...(opts.deleted && { deletedAt: new Date() }),
-        })
-        .where(eq(run.id, row.id));
-      if (opts.lost) {
-        await q.insert(browserAgentCommand).values({
-          runId: row.id,
-          ledgerPartyId: party.id,
-          userId: ctx.actor.userId,
-          generation: "gen-1",
-          piTaskId: `task-lost-${sequence}`,
-          kind: "reread",
-          url: "https://shop.example/orders/1",
-          expectedHost: "shop.example",
-          targetGrantId: grant!.id,
-          status: "failed",
-          errorCode: BROWSER_AWAY,
-          expiresAt: new Date(createdAt.getTime() + 60_000),
-          completedAt: endedAt ?? new Date(),
-        });
-      } else {
-        await q.insert(browserAgentCommand).values({
-          runId: row.id,
-          ledgerPartyId: party.id,
-          userId: ctx.actor.userId,
-          generation: "gen-1",
-          piTaskId: `task-ok-${sequence}`,
-          kind: "read",
-          url: "https://shop.example/orders/1",
-          expectedHost: "shop.example",
-          targetGrantId: grant!.id,
-          status: "completed",
-          expiresAt: new Date(createdAt.getTime() + 60_000),
-          completedAt: endedAt ?? new Date(),
-        });
-      }
+      await q.update(run).set({ createdAt, endedAt }).where(eq(run.id, row.id));
+      await q.insert(browserAgentCommand).values({
+        runId: row.id,
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        generation: "gen-1",
+        piTaskId: `task-${opts.lost ? "lost" : "ok"}-${sequence}`,
+        kind: opts.lost ? "reread" : "read",
+        url: "https://shop.example/orders/1",
+        expectedHost: "shop.example",
+        targetGrantId: grant!.id,
+        status: opts.lost ? "failed" : "completed",
+        ...(opts.lost && { errorCode: BROWSER_AWAY }),
+        expiresAt: new Date(createdAt.getTime() + 60_000),
+        completedAt: endedAt,
+      });
       return row;
     };
 
@@ -434,19 +404,7 @@ describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
       sql`ANALYZE "Run", "BrowserAgentCommand", "RunOperation", "Purchase"`,
     );
 
-    type PlanNode = {
-      "Shared Hit Blocks"?: number;
-      "Shared Read Blocks"?: number;
-    };
-    const explainBuffers = async (query: SQL) => {
-      const { rows } = await w.q.execute<{
-        "QUERY PLAN": [{ Plan: PlanNode }];
-      }>(sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${query}`);
-      const plan = rows[0]!["QUERY PLAN"][0].Plan;
-      return (
-        (plan["Shared Hit Blocks"] ?? 0) + (plan["Shared Read Blocks"] ?? 0)
-      );
-    };
+    const explainBuffers = (query: SQL) => explainSharedBuffers(w.q, query);
 
     const unscopedBuffers = await explainBuffers(
       sql`SELECT waiting.reason FROM ${waitingForChrome} waiting WHERE waiting."lastRun" = ${targetRun.id}`,
@@ -455,10 +413,10 @@ describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
       sql`SELECT waiting.reason FROM ${waitingForChromeFor(targetOrder.id)} waiting WHERE waiting."lastRun" = ${targetRun.id}`,
     );
 
-    expect(scopedBuffers).toBeLessThan(unscopedBuffers);
-    expect(unscopedBuffers / scopedBuffers).toBeGreaterThanOrEqual(5);
+    expect(unscopedBuffers).toBeGreaterThan(0);
+    expect(unscopedBuffers).toBeGreaterThanOrEqual(scopedBuffers * 5);
 
-    // Ensure non-deleted purchase check also still works for a non-lost run
+    // Scoped lookup for a non-lost run still takes the fast path and keeps ORIGINAL.
     const okOrder = await w.makeOrder("SYNTH-PERF-OK");
     const okRun = await w.makeRepairRun({
       purchaseId: okOrder.id,

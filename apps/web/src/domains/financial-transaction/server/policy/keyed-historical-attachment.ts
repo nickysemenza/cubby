@@ -179,7 +179,7 @@ export function renamedAccountCopyGroup<T extends RenamedCopy>(
 
 /**
  * The renamed copy that books for its group, the same from every member: a
- * booked copy, then an accepted one, then a provider identity, then id.
+ * booked copy, then an accepted one, then the lowest occurrence id.
  */
 function canonicalRenamedCopy<T extends RenamedCopy>(
   group: readonly [T, ...T[]],
@@ -187,8 +187,6 @@ function canonicalRenamedCopy<T extends RenamedCopy>(
   return group.reduce((best, member) =>
     (Number(!!member.transactionId) - Number(!!best.transactionId) ||
       Number(member.accepted) - Number(best.accepted) ||
-      Number(member.identityKind === "provider") -
-        Number(best.identityKind === "provider") ||
       Number(member.occurrenceId < best.occurrenceId)) > 0
       ? member
       : best,

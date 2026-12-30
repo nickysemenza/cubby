@@ -1,8 +1,4 @@
-import {
-  imageId as parseImageId,
-  type ImageId,
-  type RunId,
-} from "@cubby/schemas/identifiers";
+import type { RunId } from "@cubby/schemas/identifiers";
 import type { ImageSuggestionSnapshot } from "@cubby/schemas/image";
 
 import type { PhotoImportCommitInput } from "~/domains/photo-import/photo-import.contract";
@@ -12,23 +8,15 @@ import {
 } from "~/domains/photo-import/server/repo/photo-import";
 import type { Database } from "~/server/db";
 
-type ActivationEntry = Parameters<typeof activateImportImages>[1][number];
-
 /** One image row queued for activation, with the integrity snapshot the UPDATE writes. */
-type PendingImageActivation = ActivationEntry;
+type PendingImageActivation = Parameters<
+  typeof activateImportImages
+>[1][number];
 
 interface PendingImageAnalysis {
   imageId: string;
   analysis: PhotoImportCommitInput["images"][number]["analysis"];
   suggestionSnapshot?: ImageSuggestionSnapshot;
-}
-
-interface FinalizeImportedImagesHooks {
-  /** Seam for post-activation enrichment (EXIF, sightings, ...); not yet wired by any caller. */
-  afterActivate?: (ctx: {
-    txDb: Database;
-    imageIds: ImageId[];
-  }) => Promise<void>;
 }
 
 interface FinalizeImportedImagesPorts {
@@ -45,12 +33,7 @@ export interface FinalizeImportedImagesInput {
   pending: readonly PendingImageActivation[];
   runId?: RunId;
   analyses: readonly PendingImageAnalysis[];
-  hooks?: FinalizeImportedImagesHooks;
   ports?: FinalizeImportedImagesPorts;
-}
-
-export interface FinalizeImportedImagesResult {
-  activatedImageIds: ImageId[];
 }
 
 /**
@@ -66,17 +49,10 @@ export interface FinalizeImportedImagesResult {
 export async function finalizeImportedImages(
   txDb: Database,
   input: FinalizeImportedImagesInput,
-): Promise<FinalizeImportedImagesResult> {
+): Promise<void> {
   const ports = input.ports ?? productionFinalizeImportedImagesPorts;
   for (const { imageId, analysis, suggestionSnapshot } of input.analyses) {
-    await ports.persistAnalysis(
-      txDb,
-      imageId,
-      analysis,
-      analysis.analysisVersion,
-      analysis.sha256,
-      suggestionSnapshot,
-    );
+    await ports.persistAnalysis(txDb, imageId, analysis, suggestionSnapshot);
   }
   const stillPending = input.pending.filter(
     (entry) => entry.row.status === "PENDING",
@@ -89,9 +65,4 @@ export async function finalizeImportedImages(
       `Photo import activated ${activatedCount} images; expected ${stillPending.length}`,
     );
   }
-  const imageIds = stillPending.map((entry) =>
-    parseImageId.parse(entry.row.id),
-  );
-  await input.hooks?.afterActivate?.({ txDb, imageIds });
-  return { activatedImageIds: imageIds };
 }

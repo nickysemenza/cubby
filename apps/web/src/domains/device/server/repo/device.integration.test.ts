@@ -16,7 +16,6 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb } from "~/server/db/helpers/core";
 import {
   auditLog,
-  device,
   deviceInstall,
   deviceMachineKey,
   entityIdentity,
@@ -48,7 +47,7 @@ describe("device registration, merging, and bulk pause", () => {
       .select()
       .from(deviceInstall)
       .where(eq(deviceInstall.installationId, firstInstallId));
-    expect(createdInstall?.lastSeenAt).not.toBeNull();
+    expect(createdInstall?.lastSeenAt).toBeInstanceOf(Date);
     expect(createdInstall?.bundle).toBeNull();
 
     // Rename Device in Cubby; later registrations must preserve the edited name.
@@ -144,16 +143,6 @@ describe("device registration, merging, and bulk pause", () => {
 
     const keepCode = parseShortcodeFor("device", keep.deviceShortcode);
     const loserCode = parseShortcodeFor("device", loser.deviceShortcode);
-    const [keepRow] = await getDb(ctx.db)
-      .select()
-      .from(device)
-      .where(eq(device.id, keep.deviceId));
-    const [loserRow] = await getDb(ctx.db)
-      .select()
-      .from(device)
-      .where(eq(device.id, loser.deviceId));
-    expect(keepRow).toBeDefined();
-    expect(loserRow).toBeDefined();
 
     const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic Device Owner",
@@ -165,7 +154,7 @@ describe("device registration, merging, and bulk pause", () => {
       .values({
         imageId: img.id,
         ledgerPartyId: owner.id,
-        deviceId: loserRow!.id,
+        deviceId: loser.deviceId,
         sourceType: "userLibrary",
         assetKey: `synthetic-asset-${randomUUID()}`,
         matchKind: "import",
@@ -173,11 +162,11 @@ describe("device registration, merging, and bulk pause", () => {
       });
     await getDb(ctx.db).insert(auditLog).values({
       entityKind: "device",
-      entityId: loserRow!.id,
+      entityId: loser.deviceId,
       action: "update",
       userId: ctx.actor.userId,
       channel: "web",
-      deviceId: loserRow!.id,
+      deviceId: loser.deviceId,
     });
 
     const { mergeSummary } = await mergeDevices(
@@ -195,21 +184,21 @@ describe("device registration, merging, and bulk pause", () => {
     const [loserIdentity] = await getDb(ctx.db)
       .select()
       .from(entityIdentity)
-      .where(eq(entityIdentity.id, loserRow!.id));
-    expect(loserIdentity?.mergedIntoId).toBe(keepRow!.id);
+      .where(eq(entityIdentity.id, loser.deviceId));
+    expect(loserIdentity?.mergedIntoId).toBe(keep.deviceId);
     expect(loserIdentity?.deletedAt).not.toBeNull();
 
     // Both installs and both machine keys now belong to the survivor.
     const survivorInstalls = await getDb(ctx.db)
       .select()
       .from(deviceInstall)
-      .where(eq(deviceInstall.deviceId, keepRow!.id));
+      .where(eq(deviceInstall.deviceId, keep.deviceId));
     expect(survivorInstalls).toHaveLength(2);
 
     const survivorKeys = await getDb(ctx.db)
       .select()
       .from(deviceMachineKey)
-      .where(eq(deviceMachineKey.deviceId, keepRow!.id));
+      .where(eq(deviceMachineKey.deviceId, keep.deviceId));
     expect(survivorKeys.map((k) => k.machineKey).toSorted()).toEqual(
       [keyA, keyB].toSorted(),
     );
@@ -219,7 +208,7 @@ describe("device registration, merging, and bulk pause", () => {
       .select()
       .from(imageSighting)
       .where(eq(imageSighting.imageId, img.id));
-    expect(sightings[0]?.deviceId).toBe(keepRow!.id);
+    expect(sightings[0]?.deviceId).toBe(keep.deviceId);
 
     // A brand-new install presenting the loser's former machineKey attaches to the SURVIVOR.
     const postMerge = await registerDeviceInstall(ctx.db, {
@@ -246,7 +235,7 @@ describe("device registration, merging, and bulk pause", () => {
     const pausedRows = await getDb(ctx.db)
       .select({ remotePaused: deviceInstall.remotePaused })
       .from(deviceInstall)
-      .where(eq(deviceInstall.deviceId, keepRow!.id));
+      .where(eq(deviceInstall.deviceId, keep.deviceId));
     expect(pausedRows.every((r) => r.remotePaused)).toBe(true);
 
     const resumed = await setAllDeviceInstallsPaused(
@@ -258,7 +247,7 @@ describe("device registration, merging, and bulk pause", () => {
     const resumedRows = await getDb(ctx.db)
       .select({ remotePaused: deviceInstall.remotePaused })
       .from(deviceInstall)
-      .where(eq(deviceInstall.deviceId, keepRow!.id));
+      .where(eq(deviceInstall.deviceId, keep.deviceId));
     expect(resumedRows.every((r) => !r.remotePaused)).toBe(true);
   });
 });

@@ -98,7 +98,12 @@ extension HouseholdPulseSnapshot {
                 shipmentShortcode: "SHIP-0000", purchaseShortcode: "PUR-0000",
                 vendorName: "Example Store", carrier: "Carrier", etaDate: nil,
                 itemSummary: "Air Filter Pack + 1 more", itemCount: 2,
-                delivered: false)
+                delivered: false),
+            .init(
+                shipmentShortcode: "SHIP-0001", purchaseShortcode: "PUR-0001",
+                vendorName: "Demo Market", carrier: "Carrier", etaDate: nil,
+                itemSummary: "Garden gloves", itemCount: 1,
+                delivered: false),
         ],
         quietHoursActive: false,
         quietHoursUntil: nil,

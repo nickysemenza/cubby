@@ -55,14 +55,9 @@
   border-top: 0;
 }
 
-.ledger[data-record-list]
-  > .ledger-row:is([data-record-more], [data-record-fold]) {
+.ledger[data-record-list] > .ledger-row[data-record-more] {
   min-height: 1.5rem;
   border-top: 0;
-}
-.ledger[data-record-list] > .ledger-row[data-record-fold] {
-  font-size: 0.75rem;
-  color: var(--muted-foreground);
 }
 
 /* A state mark, title, time and commands share the row's first line (where a
@@ -89,23 +84,13 @@
   row-gap: 0.125rem;
 }
 .ledger[data-record-list="timeline"]
-  > .ledger-row:not(
-    [data-record-heading],
-    [data-record-more],
-    [data-record-fold]
-  ) {
+  > .ledger-row:not([data-record-heading], [data-record-more]) {
   padding-block: var(--timeline-row-pad-top) var(--timeline-row-pad-bottom);
 }
 .ledger[data-record-list="timeline"]
-  > .ledger-row:not(
-    [data-record-heading],
-    [data-record-more],
-    [data-record-fold]
-  ):last-child,
+  > .ledger-row:not([data-record-heading], [data-record-more]):last-child,
 .ledger[data-record-list="timeline"]
-  > .ledger-row:has(
-    + :is([data-record-heading], [data-record-more], [data-record-fold])
-  ) {
+  > .ledger-row:has(+ :is([data-record-heading], [data-record-more])) {
   padding-bottom: 0.25rem;
 }
 .ledger[data-record-list="timeline"]
@@ -142,7 +127,7 @@
 .ledger[data-record-list="timeline"]
   > .ledger-row:has(> [data-ledger-slot="leading"]):is(
     :last-child,
-    :has(+ :is([data-record-heading], [data-record-more], [data-record-fold]))
+    :has(+ :is([data-record-heading], [data-record-more]))
   )::before {
   bottom: auto;
   height: var(--record-mark-center);
@@ -155,7 +140,7 @@
     [data-record-heading] + *
   ):is(
     :last-child,
-    :has(+ :is([data-record-heading], [data-record-more], [data-record-fold]))
+    :has(+ :is([data-record-heading], [data-record-more]))
   )::before {
   display: none;
 }

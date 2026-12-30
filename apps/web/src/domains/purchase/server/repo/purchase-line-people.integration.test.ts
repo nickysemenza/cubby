@@ -89,7 +89,18 @@ describe("who a purchase's lines are for", () => {
 
     const { undo } = await write([first.output.id, second.output.id]);
     const after = await readPurchaseLinePeople(ctx.db, purchaseId);
-    expect(after.lines.every(({ open }) => !open)).toBe(true);
+    expect(
+      new Set(
+        after.lines.map(({ expenseId, open }) => [expenseId, open].join(":")),
+      ),
+    ).toEqual(
+      new Set([first, second, taken].map(({ output }) => `${output.id}:false`)),
+    );
+    expect(await shares()).toEqual([
+      [expect.objectContaining({ partyId: ownerId, weight: 1 })],
+      [expect.objectContaining({ partyId: ownerId, weight: 1 })],
+      before[2],
+    ]);
     // The reviewed state is spent, so repeating the same save is refused.
     await expect(write([first.output.id])).rejects.toThrow(/changed since/);
 

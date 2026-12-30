@@ -1,5 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import type { ProductCategoryFeature } from "@cubby/schemas/product-category";
+import type { ProductCategoryFeature } from "@cubby/schemas/product-category-fields";
 
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 
@@ -33,12 +33,9 @@ export function buildCategoryHierarchy(
   roots: readonly CategoryTreeInput[],
   directCounts: ReadonlyMap<string, number>,
 ): CategoryHierarchyNode {
-  const toNode = (
-    row: CategoryTreeInput,
-    inherited: ProductCategoryFeature | null,
-  ): CategoryHierarchyNode => {
-    const feature = fieldValueOf(row.fields.effectiveFeature) ?? inherited;
-    const children = row.subRows?.map((child) => toNode(child, feature));
+  const toNode = (row: CategoryTreeInput): CategoryHierarchyNode => {
+    const feature = fieldValueOf(row.fields.effectiveFeature);
+    const children = row.subRows?.map(toNode);
     const directCount = directCounts.get(row.id) ?? 0;
     const node: CategoryHierarchyNode = {
       id: row.id,
@@ -52,7 +49,7 @@ export function buildCategoryHierarchy(
     if (children) node.children = children;
     return node;
   };
-  const children = roots.map((row) => toNode(row, null));
+  const children = roots.map(toNode);
   return {
     id: CATEGORY_HIERARCHY_ROOT_ID,
     name: "All categories",

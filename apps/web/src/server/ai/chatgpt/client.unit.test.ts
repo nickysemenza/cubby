@@ -117,20 +117,8 @@ it.each([undefined, "subscription"] as const)(
         email: null,
       }),
     });
-    const gateway = vi.fn(async () => Response.json({ example: "paid" }));
-    const admission = vi.fn(async () => undefined);
-    const send = gatewayFetchThrough({
-      provider: "openai",
-      funding,
-      chatGpt: (body, options) =>
-        connectedChatGptInference(plan, body, options),
-      beforePaidRequest: admission,
-      gateway,
-    });
-    const response = await send("https://ai-gateway.invalid/openai/responses", {
-      method: "POST",
-      body: JSON.stringify({ model: QUALITY_MODEL }),
-    });
+    const { gateway, admission, pending } = sendThroughPlan(plan, funding);
+    const response = await pending;
     expect(await response.json()).toMatchObject(
       funding
         ? { error: { code: "subscription_unavailable" } }
@@ -140,6 +128,29 @@ it.each([undefined, "subscription"] as const)(
     expect(admission).toHaveBeenCalledTimes(funding ? 0 : 1);
   },
 );
+
+const sendThroughPlan = (
+  plan: ChatGptPlanRpc,
+  funding: "subscription" | undefined,
+) => {
+  const gateway = vi.fn(async () => Response.json({ example: "paid" }));
+  const admission = vi.fn(async () => undefined);
+  const send = gatewayFetchThrough({
+    provider: "openai",
+    funding,
+    chatGpt: (body, options) => connectedChatGptInference(plan, body, options),
+    beforePaidRequest: admission,
+    gateway,
+  });
+  return {
+    gateway,
+    admission,
+    pending: send("https://ai-gateway.invalid/openai/responses", {
+      method: "POST",
+      body: JSON.stringify({ model: QUALITY_MODEL }),
+    }),
+  };
+};
 
 // Refresh can discover unusable credentials only after the funding ladder selects
 // the plan. The discovering call must advance, while subscription-only stays closed.
@@ -166,7 +177,6 @@ it.each(["invalid_client", "scope removed", "temporary failure"])(
         put: async (key, value) => {
           records.set(key, value);
         },
-        delete: async (key) => records.delete(key),
       };
       const upstream = vi.fn<typeof fetch>(async () =>
         failure === "scope removed"
@@ -188,20 +198,7 @@ it.each(["invalid_client", "scope removed", "temporary failure"])(
         infer: (...[body, model]: Parameters<ChatGptPlanRpc["infer"]>) =>
           session.infer(body, model),
       });
-      const gateway = vi.fn(async () => Response.json({ example: "paid" }));
-      const admission = vi.fn(async () => undefined);
-      const send = gatewayFetchThrough({
-        provider: "openai",
-        funding,
-        chatGpt: (body, options) =>
-          connectedChatGptInference(plan, body, options),
-        beforePaidRequest: admission,
-        gateway,
-      });
-      const pending = send("https://ai-gateway.invalid/openai/responses", {
-        method: "POST",
-        body: JSON.stringify({ model: QUALITY_MODEL }),
-      });
+      const { gateway, admission, pending } = sendThroughPlan(plan, funding);
       const result = await pending.then(
         async (response) => ({ body: await response.json(), error: null }),
         (error) => ({ body: null, error: getErrorMessage(error) }),

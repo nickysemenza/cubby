@@ -5,7 +5,6 @@ import {
   parseShortcodeFor,
   runEntityId,
 } from "@cubby/schemas/identifiers";
-import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -13,7 +12,6 @@ import {
   recordDiscoveryEmailReceipt,
   recordDiscoveryEmailReceiptsBatch,
 } from "~/domains/email/server/repo/discovery-email-audit";
-import { readRetainedMailIdentity } from "~/domains/mail/server/repo/retained-mail";
 import {
   assertEmailEvidenceScope,
   withEmailEvidenceWrite,
@@ -43,51 +41,18 @@ import {
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertManyWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
-/** Refresh does not transfer, repair or readmit an assigned import source. */
-async function classificationRefreshDisposition(
-  db: Database,
-  email: typeof emailTable.$inferSelect,
-) {
-  if (!email.runId) return "refresh";
-  const [owner] = await getDb(db)
-    .select({
-      purpose: run.purpose,
-      ledgerPartyId: run.ledgerPartyId,
-      input: run.input,
-    })
-    .from(run)
-    .where(eq(run.id, email.runId))
-    .limit(1);
-  if (owner?.purpose === "mail_discovery") return "refresh";
-  if (
-    owner?.purpose !== "mail_import" ||
-    owner.ledgerPartyId !== email.ledgerPartyId
-  )
-    return "historical";
-  const frozen = mailResearchRunInput.safeParse(owner.input);
-  if (!frozen.success || !email.orderMailId) return "historical";
-  const source = frozen.data.sources.find(
-    (candidate) =>
-      candidate.orderMailId === email.orderMailId &&
-      candidate.checksum === email.checksum,
-  );
-  if (!source) return "historical";
-  const [original] = await readRetainedMailIdentity(db, {
-    ledgerPartyIds: [email.ledgerPartyId],
-    mailboxId: email.mailboxId,
-    messageId: email.messageId,
-    orderMailIds: [source.orderMailId],
-  });
-  return original?.rawChecksum === source.checksum ? "frozen" : "historical";
-}
-
 export async function deferClassificationRefresh(
   db: Database,
   policy: EmailExecutionPolicy,
   email: typeof emailTable.$inferSelect | null,
 ) {
   if (policy !== "classification_only" || !email?.runId) return false;
-  return (await classificationRefreshDisposition(db, email)) !== "refresh";
+  const [owner] = await getDb(db)
+    .select({ purpose: run.purpose })
+    .from(run)
+    .where(eq(run.id, email.runId))
+    .limit(1);
+  return owner?.purpose !== "mail_discovery";
 }
 
 export function emailPublicationChanged(
@@ -129,6 +94,41 @@ const reclassificationPublicationSchema = z.object({
   kind: z.string(),
   reason: z.enum(["resolution_kept", "awaiting_acceptance"]).optional(),
 });
+
+const publicationRunColumns = {
+  id: run.id,
+  purpose: run.purpose,
+  trigger: run.trigger,
+  status: run.status,
+  endedAt: run.endedAt,
+  failureCode: run.failureCode,
+  retiredAt: run.retiredAt,
+  deletedAt: run.deletedAt,
+  ledgerPartyId: run.ledgerPartyId,
+  actorLedgerPartyShortcode: run.actorLedgerPartyShortcode,
+};
+
+function lockPublicationRuns(
+  tx: DrizzleTransaction,
+  ids: ReturnType<typeof runEntityId.parse>[],
+) {
+  return tx
+    .select(publicationRunColumns)
+    .from(run)
+    .where(inArray(run.id, ids))
+    .orderBy(asc(run.id))
+    .for("no key update");
+}
+
+function checkPublicationRequester(
+  requestedId: string | undefined,
+  requester:
+    | Awaited<ReturnType<typeof lockPublicationRuns>>[number]
+    | undefined,
+) {
+  if (requestedId)
+    assertExecutableRun(requester?.deletedAt ? undefined : requester);
+}
 
 /** Provider/model IO is complete. Admission wins before this publication boundary. */
 export async function publishGmailEvidence<T>(
@@ -193,33 +193,13 @@ export async function publishGmailEvidence<T>(
     // may update a captured Run, so neither holds it shared. The lock holds
     // the requester's status and identity for the rest of the publication.
     const lockedRuns = runIds.length
-      ? await tx
-          .select({
-            id: run.id,
-            purpose: run.purpose,
-            trigger: run.trigger,
-            status: run.status,
-            endedAt: run.endedAt,
-            failureCode: run.failureCode,
-            retiredAt: run.retiredAt,
-            deletedAt: run.deletedAt,
-            ledgerPartyId: run.ledgerPartyId,
-            actorLedgerPartyShortcode: run.actorLedgerPartyShortcode,
-          })
-          .from(run)
-          .where(inArray(run.id, runIds))
-          .orderBy(asc(run.id))
-          .for("no key update")
+      ? await lockPublicationRuns(tx, runIds)
       : [];
     // The lock returns canonical ids; the requester's may arrive in any case.
     const requesterId = input.runId?.toLowerCase();
     const requester = lockedRuns.find((row) => row.id === requesterId);
-    if (input.runId)
-      assertExecutableRun(requester?.deletedAt ? undefined : requester);
-    const decline = async (
-      reason: "removed" | "frozen" | "changed",
-      _current: typeof emailTable.$inferSelect | null,
-    ) => {
+    checkPublicationRequester(input.runId, requester);
+    const decline = async (reason: "removed" | "frozen" | "changed") => {
       if (input.recordHandlingReceipt !== false)
         await recordDiscoveryEmailReceipt(databaseForTransaction(tx), {
           ...input,
@@ -252,7 +232,7 @@ export async function publishGmailEvidence<T>(
       input.onDecline?.(reason);
       return null;
     };
-    if (!party) return decline("removed", null);
+    if (!party) return decline("removed");
     const [current] = await tx
       .select()
       .from(emailTable)
@@ -268,7 +248,7 @@ export async function publishGmailEvidence<T>(
       .for("update")
       .limit(1);
     if (emailPublicationChanged(current ?? null, input.expected))
-      return decline(current ? "changed" : "removed", current ?? null);
+      return decline(current ? "changed" : "removed");
     const txDb = databaseForTransaction(tx);
     const restoresExactOriginal =
       !input.runId &&
@@ -276,7 +256,7 @@ export async function publishGmailEvidence<T>(
       current?.checksum === input.restoreOriginalChecksum &&
       Boolean(current.orderMailId);
     if (input.restoreOriginalChecksum !== undefined && !restoresExactOriginal)
-      return decline("changed", current ?? null);
+      return decline("changed");
     if (
       current?.classificationVersion ===
         HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION ||
@@ -288,7 +268,7 @@ export async function publishGmailEvidence<T>(
           current ?? null,
         )))
     )
-      return decline("frozen", current ?? null);
+      return decline("frozen");
     // An import's roster resolves through this pointer even after the Run
     // ends. Its immutable Email checksum cannot follow a changed original.
     if (
@@ -298,8 +278,7 @@ export async function publishGmailEvidence<T>(
       current.checksum !== input.acquiredOriginalChecksum &&
       (await deferClassificationRefresh(txDb, "classification_only", current))
     ) {
-      if (requester?.purpose === "mail_discovery")
-        return decline("changed", current);
+      if (requester?.purpose === "mail_discovery") return decline("changed");
       throw new Error("Email candidate original source changed");
     }
     const lockedRunIds = new Set(
@@ -415,28 +394,10 @@ export async function publishHistoryAcquisitionBatch(
       .from(ledgerParty)
       .where(and(eq(ledgerParty.id, partyId), notDeleted(ledgerParty)))
       .for("share");
-    const requester = input.runId
-      ? (
-          await tx
-            .select({
-              id: run.id,
-              purpose: run.purpose,
-              trigger: run.trigger,
-              status: run.status,
-              endedAt: run.endedAt,
-              failureCode: run.failureCode,
-              retiredAt: run.retiredAt,
-              deletedAt: run.deletedAt,
-              ledgerPartyId: run.ledgerPartyId,
-              actorLedgerPartyShortcode: run.actorLedgerPartyShortcode,
-            })
-            .from(run)
-            .where(eq(run.id, runEntityId.parse(input.runId)))
-            .for("no key update")
-        )[0]
-      : undefined;
-    if (input.runId)
-      assertExecutableRun(requester?.deletedAt ? undefined : requester);
+    const [requester] = input.runId
+      ? await lockPublicationRuns(tx, [runEntityId.parse(input.runId)])
+      : [];
+    checkPublicationRequester(input.runId, requester);
     if (!party)
       return {
         published: [],
@@ -487,48 +448,46 @@ export async function publishHistoryAcquisitionBatch(
       const observationId = crypto.randomUUID();
       return { item, emailId, observationId, obsPayload };
     });
-    if (prepared.length) {
-      await insertManyWithShortcode(
-        tx,
-        "email",
-        prepared.map(({ item, emailId }) => ({
-          id: emailId,
-          ledgerPartyId: partyId,
-          provider: "gmail" as const,
-          mailboxId: input.mailboxId,
-          messageId: item.messageId,
-          checksum: item.checksum,
-          sender: item.sender,
-          subject: item.subject,
-          receivedAt: item.receivedAt,
-          threadId: item.threadId,
-          historyId: item.historyId,
-          labelIds: [...item.labelIds],
-          executionPolicy: input.executionPolicy,
-          searchOrigin: "discovery" as const,
-          classification: item.classification,
-          classificationStage: item.stage,
-          classificationReason: item.reason,
-          classificationVersion: item.classificationVersion,
-          status:
-            item.classification === "unrelated"
-              ? ("completed" as const)
-              : ("pending" as const),
+    await insertManyWithShortcode(
+      tx,
+      "email",
+      prepared.map(({ item, emailId }) => ({
+        id: emailId,
+        ledgerPartyId: partyId,
+        provider: "gmail" as const,
+        mailboxId: input.mailboxId,
+        messageId: item.messageId,
+        checksum: item.checksum,
+        sender: item.sender,
+        subject: item.subject,
+        receivedAt: item.receivedAt,
+        threadId: item.threadId,
+        historyId: item.historyId,
+        labelIds: [...item.labelIds],
+        executionPolicy: input.executionPolicy,
+        searchOrigin: "discovery" as const,
+        classification: item.classification,
+        classificationStage: item.stage,
+        classificationReason: item.reason,
+        classificationVersion: item.classificationVersion,
+        status:
+          item.classification === "unrelated"
+            ? ("completed" as const)
+            : ("pending" as const),
+      })),
+    );
+    await tx
+      .insert(emailClassificationObservation)
+      .values(
+        prepared.map(({ item, observationId, obsPayload }) => ({
+          ...obsPayload,
+          id: observationId,
+          publication: item.publication,
+          application: "applied" as const,
+          createdAt: now,
         })),
-      );
-      await tx
-        .insert(emailClassificationObservation)
-        .values(
-          prepared.map(({ item, observationId, obsPayload }) => ({
-            ...obsPayload,
-            id: observationId,
-            publication: item.publication,
-            application: "applied" as const,
-            createdAt: now,
-          })),
-        )
-        .onConflictDoNothing();
-    }
+      )
+      .onConflictDoNothing();
     if (requester?.purpose === "mail_discovery") {
       const insertedRows = await tx
         .select({

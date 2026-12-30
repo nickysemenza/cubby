@@ -79,7 +79,6 @@ describe("image job cost", () => {
     }));
   };
 
-  // Jobs have stored no cost Answer since 2026-12-09 and read as free.
   it("sums every call of every attempt when no Answer holds the cost", async () => {
     const [first, second, other] = [0, 1, 2].map(() => crypto.randomUUID());
     const job = await seedJob([first!, second!]);

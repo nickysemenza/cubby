@@ -727,10 +727,10 @@ class PurchaseImportRunAgentHost
       if (request.method === "POST" && pathname === "/abort") {
         return this.admitBufferedInput(async () => {
           if (this.agent) return (await this.agent).fetch(request);
+          const { wakeWaitingDispatch } = await this.loadAgentServices();
           const alreadyAborted =
             (await this.ctx.storage.get(ABORT_PENDING)) !== undefined;
           await this.ctx.storage.put(ABORT_PENDING, true);
-          const { wakeWaitingDispatch } = await this.loadAgentServices();
           let wakeOutcome: Awaited<ReturnType<typeof wakeWaitingDispatch>>;
           try {
             wakeOutcome = await wakeWaitingDispatch(
@@ -750,21 +750,26 @@ class PurchaseImportRunAgentHost
           return Response.json({ aborted: true });
         });
       }
-      if (request.method === "POST" && pathname === "/signal") {
-        const hasState =
-          this.ctx.storage.sql
-            .exec("SELECT 1 FROM sqlite_master WHERE name = 'cubby_state'")
-            .toArray().length > 0;
-        if (
-          !hasState ||
-          !this.ctx.storage.sql
-            .exec("SELECT 1 FROM cubby_state WHERE key = 'identity'")
-            .toArray().length
-        )
-          return Response.json(
-            { error: "The agent has not started for this run" },
-            { status: 409 },
-          );
+      if (
+        request.method !== "POST" ||
+        (pathname !== "/" && pathname !== "/signal")
+      )
+        return new Response("Not found", { status: 404 });
+      const hasState =
+        this.ctx.storage.sql
+          .exec("SELECT 1 FROM sqlite_master WHERE name = 'cubby_state'")
+          .toArray().length > 0;
+      if (
+        !hasState ||
+        !this.ctx.storage.sql
+          .exec("SELECT 1 FROM cubby_state WHERE key = 'identity'")
+          .toArray().length
+      )
+        return Response.json(
+          { error: "The agent has not started for this run" },
+          { status: 409 },
+        );
+      if (pathname === "/signal") {
         const body = (await request.json().catch(() => null)) as {
           signalKind?: string;
           taskId?: string;
@@ -822,9 +827,9 @@ class PurchaseImportRunAgentHost
         }
         const signalKey = `${SIGNAL_PREFIX}${repairSignalKey(body.signalKind, body.key, body.taskId)}`;
         return this.admitBufferedInput(async () => {
+          const { wakeWaitingDispatch } = await this.loadAgentServices();
           const previousSignal = await this.ctx.storage.get<string>(signalKey);
           await this.ctx.storage.put(signalKey, JSON.stringify(body));
-          const { wakeWaitingDispatch } = await this.loadAgentServices();
           let wakeOutcome: Awaited<ReturnType<typeof wakeWaitingDispatch>>;
           try {
             wakeOutcome = await wakeWaitingDispatch(
@@ -849,22 +854,6 @@ class PurchaseImportRunAgentHost
           return Response.json({ queued: true }, { status: 202 });
         });
       }
-      if (request.method !== "POST" || pathname !== "/")
-        return new Response("Not found", { status: 404 });
-      const hasState =
-        this.ctx.storage.sql
-          .exec("SELECT 1 FROM sqlite_master WHERE name = 'cubby_state'")
-          .toArray().length > 0;
-      if (
-        !hasState ||
-        !this.ctx.storage.sql
-          .exec("SELECT 1 FROM cubby_state WHERE key = 'identity'")
-          .toArray().length
-      )
-        return Response.json(
-          { error: "The agent has not started for this run" },
-          { status: 409 },
-        );
       const { agentPromptSchema } =
         await import("@cubby/schemas/agent-conversation");
       const parsed = agentPromptSchema.safeParse(
@@ -875,8 +864,8 @@ class PurchaseImportRunAgentHost
       const operationId = `prompt:${crypto.randomUUID()}`;
       const promptKey = `${PROMPT_PREFIX}${operationId}`;
       return this.admitBufferedInput(async () => {
-        await this.ctx.storage.put(promptKey, parsed.data.body);
         const { wakeWaitingDispatch } = await this.loadAgentServices();
+        await this.ctx.storage.put(promptKey, parsed.data.body);
         let wakeOutcome: Awaited<ReturnType<typeof wakeWaitingDispatch>>;
         try {
           wakeOutcome = await wakeWaitingDispatch(
@@ -1060,7 +1049,6 @@ class PurchaseImportRunAgentHost
     startsPage = false,
   ): Promise<T> {
     return this.admit(async () => {
-      if (this.retiring) return refused;
       const { checkCoordinatorAndFenceDispatch } =
         await this.loadAgentServices();
       const { retired } = await checkCoordinatorAndFenceDispatch(
@@ -1194,25 +1182,24 @@ class PurchaseImportRunAgentHost
             if (!repair) return;
             const settled = await this.settledRepairSignals();
             if (!settled.length) return;
-            // Recovery includes earlier pages and every task sharing a visit.
-            // Read their receipts once per drain, keeping buffered callbacks intact.
-            const delivered = await this.ctx.storage.list<boolean>({
-              prefix: DELIVERED_SIGNAL_PREFIX,
-            });
-            for (const sig of settled) {
-              const suffix = repairSignalKey(
-                sig.signalKind,
-                sig.key,
-                sig.taskId,
-              );
-              if (delivered.get(DELIVERED_SIGNAL_PREFIX + suffix)) continue;
-              const pendingKey = `${SIGNAL_PREFIX}${suffix}`;
-              const alreadyQueued =
-                await this.ctx.storage.get<string>(pendingKey);
-              if (!alreadyQueued) {
-                await this.ctx.storage.put(pendingKey, JSON.stringify(sig));
+            // Check the receipt and buffer together so recovery cannot overwrite
+            // an admitted callback or requeue one the agent just accepted.
+            await this.ctx.storage.transaction(async (tx) => {
+              for (const sig of settled) {
+                const suffix = repairSignalKey(
+                  sig.signalKind,
+                  sig.key,
+                  sig.taskId,
+                );
+                const pendingKey = SIGNAL_PREFIX + suffix;
+                if (
+                  (await tx.get<boolean>(DELIVERED_SIGNAL_PREFIX + suffix)) ||
+                  (await tx.get<string>(pendingKey)) !== undefined
+                )
+                  continue;
+                await tx.put(pendingKey, JSON.stringify(sig));
               }
-            }
+            });
           };
           let recoveryDue = false;
           const drainPendingSignals = async (

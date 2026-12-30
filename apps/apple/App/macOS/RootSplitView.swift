@@ -223,13 +223,9 @@ struct RootSplitView: View {
         return result
     }()
 
-    private static func domain(for destination: SidebarManifest.Destination) -> WayfindingDomain? {
-        domainByDestinationID[destination.id]
-    }
-
     /// Web links stay outside List selection: they open the browser and leave the screen as it is.
     @ViewBuilder private func sidebarLink(_ destination: SidebarManifest.Destination) -> some View {
-        let label = sidebarLabel(destination, domain: Self.domain(for: destination))
+        let label = sidebarLabel(destination, domain: Self.domainByDestinationID[destination.id])
             .padding(.leading, CubbyTokens.Space.lg)
         if let native = destination.nativeDestination {
             label.tag(native)
@@ -509,14 +505,23 @@ private struct DispatchStatusCard: View {
             guard scenePhase == .active, controlActiveState == .key,
                 model.navigator.section != .today
             else { return }
-            if let page = try? await model.client.todayNeedsYou() {
+            guard model.phase == .signedIn else { return }
+            let session = model.sessionGeneration
+            do {
+                let page = try await model.client.todayNeedsYou()
+                try Task.checkCancellation()
+                guard session == model.sessionGeneration, model.phase == .signedIn else { return }
                 model.needsYouCount = page.badgeCount
+            } catch {
+                if session == model.sessionGeneration {
+                    model.handleInlineError(error, context: "sidebar.needsYou")
+                }
             }
         }
     }
 
     private var refreshKey: String {
-        "\(model.host)-\(model.entityMutationRevision)-\(scenePhase == .active)-\(controlActiveState == .key)-\(model.navigator.section == .today)"
+        "\(model.sessionGeneration)-\(model.entityMutationRevision)-\(scenePhase == .active)-\(controlActiveState == .key)-\(model.navigator.section == .today)"
     }
 
     private func statusLine(_ working: [BackgroundActivity]) -> String {
@@ -562,8 +567,7 @@ private struct SidebarRootBadge: View {
     }
 }
 
-/// Isolated toolbar toggle so `detailVisible` updates only this item instead of re-evaluating
-/// `RootSplitView.body` and rebuilding the macOS `NSToolbar` (CUBBY-APPLE-3E).
+/// Keeps the detail toggle's label and behavior together in the toolbar item.
 private struct RootDetailToggleToolbarButton: View {
     @Binding var detailVisible: Bool
 

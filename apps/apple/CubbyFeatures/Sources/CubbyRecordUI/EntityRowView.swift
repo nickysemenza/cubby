@@ -221,7 +221,7 @@ package struct EntityRowView: View {
                 if layout.needsData {
                     Circle().fill(CubbyTokens.warning).frame(width: 6, height: 6)
                 }
-                let facts = lineFacts(layout)
+                let facts = lineItems(layout).map(\.text)
                 if !facts.isEmpty {
                     Text(facts.joined(separator: " · "))
                         .fixedSize(horizontal: false, vertical: true)
@@ -264,9 +264,6 @@ package struct EntityRowView: View {
                 + (FieldValueStatus.isUpdating(in: row.raw)
                     ? ", " + FieldEnvelopePresentation.staleLabel : ""))
     }
-
-    /// Line 2's facts after the status mark: placement or subtitle first, at most two in all.
-    private func lineFacts(_ layout: Layout) -> [String] { lineItems(layout).map(\.text) }
 
     /// Line 2 after the status mark, at most two items: Needs data, the declared breadcrumb (a
     /// Product's placement), the subtitle, then the remaining facts. `spoken` labels a fact.
@@ -360,7 +357,14 @@ package struct EntityRowView: View {
         parts += lineItems(layout).map(\.spoken)
         if let note { parts.append(note.text) }
         // Line 2 already spoke the trailing values an accessory displaced.
-        if accessory != nil { return parts.joined(separator: ", ") }
+        if let accessory {
+            switch accessory {
+            case .action(let label): parts.append(label)
+            case .choice(true): parts.append("Selected")
+            case .choice(false): break
+            }
+            return parts.joined(separator: ", ")
+        }
         parts += layout.rail.compactMap { cell in
             cell.value.map {
                 (["\(cell.label): \($0)"] + [cell.sub].compactMap { $0 }).joined(separator: ", ")

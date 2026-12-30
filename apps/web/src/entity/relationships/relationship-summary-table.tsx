@@ -1,23 +1,13 @@
-import type {
-  RelatedSummaryInput,
-  RelatedSummaryOutput,
-  RelatedSummaryRelationKey,
-} from "@cubby/schemas/related-view";
+import type { RelatedSummaryOutput } from "@cubby/schemas/related-view";
 import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
-import type {
-  CellData,
-  OnChangeFn,
-  SortingState,
-  Updater,
-} from "@tanstack/react-table";
+import type { CellData, OnChangeFn, SortingState } from "@tanstack/react-table";
 import { type FC, useCallback, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { VendorMark } from "~/entity/components/vendor-cell";
 import { ImageThumbnail } from "~/entity/table/image-thumbnail";
 import { relatedData } from "~/integrations/tanstack-query/generated/domains/relatedData.gen";
-import { formatCount, formatCurrency } from "~/lib/number-format";
+import { formatCurrency } from "~/lib/number-format";
 import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   createCubbyColumnCollection,
@@ -27,7 +17,6 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { ImageIcon } from "~/ui/icons/image.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
-import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -37,116 +26,46 @@ import RTable from "../table/table";
 
 const PAGE_SIZE = 25;
 
-/** Whatever the server can order these aggregates by — derived, never restated. */
-type SortField = NonNullable<RelatedSummaryInput["sort"]>["field"];
+const SORT_COLUMNS = { target: "target", netSpend: "netSpend" } as const;
+type SortField = keyof typeof SORT_COLUMNS;
 
 type SummaryRow = RelatedSummaryOutput["data"][number];
 /** `id` is what TanStack keys rows by, and what `InfiniteScrollControls` wants. */
 type SummaryTableRow = SummaryRow & { id: string };
 
-type Column =
-  | "target"
-  | "acquired"
-  | "purchases"
-  | "expenses"
-  | "unpriced"
-  | "items"
-  | "sharedCharges"
-  | "coverage"
-  | "netSpend"
-  | "latestActivity";
+type Column = "target" | "items" | "sharedCharges" | "coverage" | "netSpend";
 
 interface RelationshipSummaryTableProps {
-  relationKey: RelatedSummaryRelationKey;
+  relationKey: "purchase.projects";
   sourceId: string;
-  includeSubProjects?: boolean;
   columns: readonly Column[];
   defaultSort: { field: SortField; direction: "asc" | "desc" };
   emptyCopy: string;
-  note?: string;
   nullLabel?: string;
   /** Exact ledger scope for one aggregate bucket. */
   expenseHref: (target: SummaryRow["target"]) => string;
-  operations?: RelationshipSummaryOperations;
 }
-
-interface RelationshipSummaryOperations {
-  summary: typeof relatedData.summary;
-}
-
-const productionRelationshipSummaryOperations: RelationshipSummaryOperations = {
-  summary: relatedData.summary,
-};
 
 const COLUMN_LABELS = {
   target: "Name",
-  acquired: "Acquired",
-  purchases: "Purchases",
-  expenses: "Expenses",
-  unpriced: "Unpriced",
   items: "Items",
   sharedCharges: "Shared charges",
   coverage: "Coverage",
   netSpend: "Net spend",
-  latestActivity: "Latest",
 } satisfies Record<Column, string>;
 
-function columnForSort(field: SortField): Column {
-  if (field === "target") return "target";
-  if (field === "knownAcquiredUnits") return "acquired";
-  if (field === "purchaseCount") return "purchases";
-  if (field === "expenseCount") return "expenses";
-  if (field === "netSpend") return "netSpend";
-  return "latestActivity";
-}
-
 function sortFieldForColumn(column: string): SortField | undefined {
-  if (column === "target") return "target";
-  if (column === "acquired") return "knownAcquiredUnits";
-  if (column === "purchases") return "purchaseCount";
-  if (column === "expenses") return "expenseCount";
-  if (column === "netSpend") return "netSpend";
-  if (column === "latestActivity") return "latestActivity";
-  return undefined;
+  return (Object.keys(SORT_COLUMNS) as SortField[]).find(
+    (field) => SORT_COLUMNS[field] === column,
+  );
 }
 
-function targetEntityForRelation(
-  relationKey: RelatedSummaryRelationKey,
-): NonNullable<SummaryRow["target"]>["entity"] {
-  if (relationKey === "project.vendors" || relationKey === "product.vendors")
-    return "vendor";
-  if (relationKey === "vendor.projects" || relationKey === "purchase.projects")
-    return "project";
-  return "product";
-}
-
-function isSortingUpdater(
-  updater: Updater<SortingState>,
-): updater is (previous: SortingState) => SortingState {
-  return typeof updater === "function";
-}
-
-function targetImage(
-  target: SummaryRow["target"],
-  fallbackEntity: NonNullable<SummaryRow["target"]>["entity"],
-) {
-  if (target?.entity === "vendor") {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <VendorMark
-          vendor={target.label}
-          vendorId={target.id}
-          logo={target.image ? { url: target.image.url } : null}
-        />
-      </div>
-    );
-  }
-
+function projectImage(target: SummaryRow["target"]) {
   return (
     <ImageThumbnail
       images={target?.image ? [target.image] : []}
       alt={target ? `${target.label} image` : "No linked image"}
-      entity={target?.entity ?? fallbackEntity}
+      entity="project"
     />
   );
 }
@@ -165,39 +84,32 @@ function targetImage(
 export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
   relationKey,
   sourceId,
-  includeSubProjects,
   columns,
   defaultSort,
   emptyCopy,
-  note,
   nullLabel = "Unassigned",
   expenseHref,
-  operations = productionRelationshipSummaryOperations,
 }) => {
-  const targetEntity = targetEntityForRelation(relationKey);
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState(defaultSort);
 
-  const pageInput = useCallback(
-    (offset: number) => ({
-      relationKey,
-      sourceId,
-      includeSubProjects,
-      search: search || undefined,
-      sort,
-      offset,
-      limit: PAGE_SIZE,
-    }),
-    [relationKey, sourceId, includeSubProjects, search, sort],
-  );
-
   const query = useInfiniteQuery({
-    ...operations.summary.infiniteQueryOptions(pageInput(0), {
-      initialPageParam: 0,
-      pageParamSchema: z.number().int().nonnegative(),
-      page: (input, offset) => ({ ...input, offset }),
-      getNextPageParam: (page) => page.nextOffset ?? undefined,
-    }),
+    ...relatedData.summary.infiniteQueryOptions(
+      {
+        relationKey,
+        sourceId,
+        search: search || undefined,
+        sort,
+        offset: 0,
+        limit: PAGE_SIZE,
+      },
+      {
+        initialPageParam: 0,
+        pageParamSchema: z.number().int().nonnegative(),
+        page: (input, offset) => ({ ...input, offset }),
+        getNextPageParam: (page) => page.nextOffset ?? undefined,
+      },
+    ),
     placeholderData: keepPreviousData,
   });
 
@@ -266,58 +178,6 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
             enableSorting: sortFieldForColumn(column) !== undefined,
           });
           return;
-        case "acquired":
-          add({
-            ...helper.accessor((row) => row.knownAcquiredUnits, {
-              id: "acquired",
-              header: COLUMN_LABELS.acquired,
-              meta: { className: "w-20", numeric: true, mono: true },
-              cell: (info) => (
-                <span>
-                  {formatCount(info.getValue(), 4)}
-                  {info.row.original.unknownAcquisitionQuantityCount > 0 && (
-                    <span className="text-warning-ink">
-                      {` +${info.row.original.unknownAcquisitionQuantityCount}?`}
-                    </span>
-                  )}
-                </span>
-              ),
-            }),
-            enableSorting: sortFieldForColumn(column) !== undefined,
-          });
-          return;
-        case "purchases":
-          add({
-            ...helper.accessor((row) => row.purchaseCount, {
-              id: "purchases",
-              header: COLUMN_LABELS.purchases,
-              meta: { className: "w-20", numeric: true, mono: true },
-            }),
-            enableSorting: sortFieldForColumn(column) !== undefined,
-          });
-          return;
-        case "expenses":
-          add({
-            ...helper.accessor((row) => row.expenseCount, {
-              id: "expenses",
-              header: COLUMN_LABELS.expenses,
-              meta: { className: "w-20", numeric: true, mono: true },
-            }),
-            enableSorting: sortFieldForColumn(column) !== undefined,
-          });
-          return;
-        case "unpriced":
-          add({
-            ...helper.accessor((row) => row.unpricedExpenseCount, {
-              id: "unpriced",
-              header: COLUMN_LABELS.unpriced,
-              meta: { className: "w-20", numeric: true, mono: true },
-              // A count, never null — zero unpriced expenses is a real answer.
-              cell: (info) => info.getValue(),
-            }),
-            enableSorting: sortFieldForColumn(column) !== undefined,
-          });
-          return;
         case "netSpend":
           add({
             ...createCurrencyColumn(helper, "netSpend", {
@@ -363,16 +223,6 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
             enableSorting: false,
           });
           return;
-        case "latestActivity":
-          add({
-            ...helper.accessor((row) => row.latestActivity, {
-              id: "latestActivity",
-              header: COLUMN_LABELS.latestActivity,
-              meta: { className: "w-24", numeric: true, mono: true },
-              cell: (info) => info.getValue() ?? "—",
-            }),
-            enableSorting: sortFieldForColumn(column) !== undefined,
-          });
       }
     };
 
@@ -385,7 +235,7 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
             entityColumnRole: "image",
             className: "h-px w-8 overflow-hidden px-0 py-0",
           },
-          cell: (info) => targetImage(info.row.original.target, targetEntity),
+          cell: (info) => projectImage(info.row.original.target),
         }),
       );
       for (const column of columns) {
@@ -414,16 +264,16 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
       );
     });
     // oxlint-disable-next-line react/exhaustive-deps -- columnsKey is the deep-compare stand-in for `columns`; expenseHref is read through a ref
-  }, [helper, columnsKey, targetEntity, nullLabel]);
+  }, [helper, columnsKey, nullLabel]);
 
   const sorting = useMemo<SortingState>(
-    () => [{ id: columnForSort(sort.field), desc: sort.direction === "desc" }],
+    () => [{ id: SORT_COLUMNS[sort.field], desc: sort.direction === "desc" }],
     [sort],
   );
 
   const onSortingChange = useCallback<OnChangeFn<SortingState>>(
     (updater) => {
-      const next = isSortingUpdater(updater) ? updater(sorting) : updater;
+      const next = typeof updater === "function" ? updater(sorting) : updater;
       const first = next[0];
       if (!first) return;
       const field = sortFieldForColumn(first.id);
@@ -525,10 +375,9 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
 
   return (
     <Stack gap="sm">
-      {note && <Description>{note}</Description>}
       <RTable
         table={table}
-        entity={targetEntity}
+        entity="project"
         ariaLabel={`${relationKey} summary`}
         embedded
         isLoading={query.isPending}

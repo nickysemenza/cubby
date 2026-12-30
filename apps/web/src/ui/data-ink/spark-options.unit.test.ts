@@ -105,7 +105,6 @@ describe("sparkBarsOption", () => {
       values: [4, 5, 6],
       partialIndex: 2,
       p50: 5,
-      polarity: "cashflow",
       tokens,
     });
     const bars = byId(option, "value") as AnySeries & {

@@ -42,6 +42,7 @@ function isListItem<TItem extends ListIdentity, TValue>(
 function transformList<TItem extends ListIdentity, TValue>(
   values: TValue[],
   transform: ListTransform<TItem>,
+  removedAcrossPages?: Set<string>,
 ): TValue[] | Array<TValue | TItem> {
   let changed = false;
   const next: Array<TValue | TItem> = [];
@@ -52,6 +53,7 @@ function transformList<TItem extends ListIdentity, TValue>(
     }
     const replacement = transform(value);
     if (replacement === null) {
+      removedAcrossPages?.add(value.id);
       changed = true;
       continue;
     }
@@ -68,36 +70,41 @@ function walkCachedListEnvelope<
 >(
   old: TSnapshot,
   transform: ListTransform<TItem>,
+  removedAcrossPages?: Set<string>,
 ): CachedSnapshotResult<TSnapshot, TItem> {
   const parsed = cachedEnvelopeSchema.safeParse(old);
   if (!parsed.success) {
     if (!Array.isArray(old)) return old;
-    return transformList(old, transform);
+    return transformList(old, transform, removedAcrossPages);
   }
 
   const envelope = parsed.data;
   if (Array.isArray(envelope.pages)) {
+    const removed = removedAcrossPages ?? new Set<string>();
     const pages = envelope.pages.map((page) =>
-      walkCachedListEnvelope<TItem, typeof page>(page, transform),
+      walkCachedListEnvelope<TItem, typeof page>(page, transform, removed),
     );
     if (pages.every((page, index) => page === envelope.pages?.[index])) {
       return old;
     }
     return {
       ...envelope,
-      pages,
+      pages:
+        removedAcrossPages || removed.size === 0
+          ? pages
+          : pages.map((page) => decrementRosterTotal(page, removed.size)),
     };
   }
 
-  const source = Array.isArray(envelope.items)
-    ? "items"
+  const selected = Array.isArray(envelope.items)
+    ? { source: "items" as const, current: envelope.items }
     : Array.isArray(envelope.data)
-      ? "data"
+      ? { source: "data" as const, current: envelope.data }
       : null;
-  if (source === null) return old;
+  if (selected === null) return old;
 
-  const current = envelope[source] ?? [];
-  const next = transformList(current, transform);
+  const { source, current } = selected;
+  const next = transformList(current, transform, removedAcrossPages);
   if (next === current) return old;
 
   const removed = Math.max(0, current.length - next.length);
@@ -108,13 +115,31 @@ function walkCachedListEnvelope<
   const count = z.number().safeParse(envelope.count);
   if (removed > 0 && count.success)
     result.count = Math.max(0, count.data - removed);
+  return removed > 0 && !removedAcrossPages
+    ? decrementRosterTotal(result, removed)
+    : result;
+}
+
+function decrementRosterTotal<T>(page: T, removed: number): T | CachedEnvelope {
+  const parsed = cachedEnvelopeSchema.safeParse(page);
+  if (!parsed.success) return page;
+  const envelope = parsed.data;
+  if (envelope.pages)
+    return {
+      ...envelope,
+      pages: envelope.pages.map((nested) =>
+        decrementRosterTotal(nested, removed),
+      ),
+    };
   const meta = listMetadataSchema.safeParse(envelope.meta);
-  if (removed > 0 && meta.success && meta.data.totalCount !== undefined)
-    result.meta = {
+  if (!meta.success || meta.data.totalCount === undefined) return page;
+  return {
+    ...envelope,
+    meta: {
       ...meta.data,
       totalCount: Math.max(0, meta.data.totalCount - removed),
-    };
-  return result;
+    },
+  };
 }
 
 /**

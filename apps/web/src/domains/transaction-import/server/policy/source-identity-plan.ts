@@ -30,7 +30,6 @@ export type SourceIdentityLoaded = {
         dispositionNote: null;
       };
   closure: Observation[];
-  head: Observation | undefined;
   history: { id: string; code: string }[];
   target: { id: typeof financialTransaction.$inferSelect.id } | undefined;
 };

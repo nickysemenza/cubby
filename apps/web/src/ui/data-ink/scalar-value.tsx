@@ -58,10 +58,6 @@ export function NumberValue({ value }: { value: number }) {
   );
 }
 
-function ListTextValue({ label }: { label: string }) {
-  return <MiddleTruncate text={label} title={label} />;
-}
-
 const structuredJson = z.json();
 type StructuredJson = z.infer<typeof structuredJson>;
 
@@ -174,7 +170,7 @@ export function renderScalarValue(
       if (surface === "plain") return value.label || <NoneValue />;
       if (!value.label) return <NoneValue />;
       return surface === "list" ? (
-        <ListTextValue label={value.label} />
+        <MiddleTruncate text={value.label} title={value.label} />
       ) : (
         <span className="break-words whitespace-pre-wrap">{value.label}</span>
       );

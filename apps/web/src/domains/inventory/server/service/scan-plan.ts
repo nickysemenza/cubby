@@ -20,26 +20,13 @@ import type { Amount } from "@cubby/schemas/codec";
 import type {
   InventoryShortcode,
   LocationShortcode,
-  ProductShortcode,
 } from "@cubby/schemas/identifiers";
 
-/**
- * One live stock row for the scanned product.
- *
- * Stock only. `placement: "installed"` rows are filtered out before they get
- * here — a faucet plumbed into a wall is not a stray to be pulled onto a shelf,
- * and the caller that forgets this is the bug the filter exists to prevent.
- */
+/** A live stock row for the scanned product. */
 interface ScanStockRow {
   id: InventoryShortcode;
   amount: Amount;
   location: { id: LocationShortcode; name: string };
-}
-
-export interface ScanFacts {
-  product: { id: ProductShortcode; name: string };
-  /** Every live stock row for this product, at any location. */
-  stock: readonly ScanStockRow[];
 }
 
 /**
@@ -58,9 +45,9 @@ export interface ScanStray {
   ambiguousQuantity: boolean;
 }
 
-export type ScanPlan =
+export type ScanPlan<TRow extends ScanStockRow = ScanStockRow> =
   /** Nothing of this product is stocked anywhere. Create a row here. */
-  | { kind: "add"; product: ScanFacts["product"]; strays: readonly [] }
+  | { kind: "add"; strays: readonly [] }
   /**
    * It is already here. Stamp `verifiedAt` and leave the amount alone. Strays
    * elsewhere still queue — a copy on this shelf says nothing about the copy
@@ -68,7 +55,7 @@ export type ScanPlan =
    */
   | {
       kind: "confirm";
-      product: ScanFacts["product"];
+      entry: TRow;
       entryId: InventoryShortcode;
       strays: readonly ScanStray[];
     }
@@ -77,7 +64,6 @@ export type ScanPlan =
   /** Stocked only elsewhere. Nothing is written now; the strays queue. */
   | {
       kind: "decide";
-      product: ScanFacts["product"];
       strays: readonly ScanStray[];
     };
 
@@ -89,29 +75,27 @@ export const strayFromStock = (row: ScanStockRow): ScanStray => ({
   ambiguousQuantity: row.amount.value > 1,
 });
 
-export function planScan(
-  facts: ScanFacts,
+export function planScan<TRow extends ScanStockRow>(
+  stock: readonly TRow[],
   currentLocationId: LocationShortcode,
-): ScanPlan {
-  const local = facts.stock.filter(
-    (row) => row.location.id === currentLocationId,
-  );
+): ScanPlan<TRow> {
+  const local = stock.filter((row) => row.location.id === currentLocationId);
   if (local.length > 1) return { kind: "ambiguous" };
   const [here] = local;
-  const strays = facts.stock
+  const strays = stock
     .filter((row) => row.location.id !== currentLocationId)
     .map(strayFromStock);
 
   if (here) {
     return {
       kind: "confirm",
-      product: facts.product,
+      entry: here,
       entryId: here.id,
       strays,
     };
   }
   if (strays.length > 0) {
-    return { kind: "decide", product: facts.product, strays };
+    return { kind: "decide", strays };
   }
-  return { kind: "add", product: facts.product, strays: [] };
+  return { kind: "add", strays: [] };
 }

@@ -16,8 +16,8 @@ const SOURCE_OPTIONS: readonly PickerOption[] = [
 ];
 
 /**
- * Image has no kernel update contract, so its Edit action renames through
- * the image operation directly; the filename is the one editable field.
+ * Image has no kernel update contract, so its Edit action updates filename,
+ * source, and provenance metadata through the image operation directly.
  */
 export function ImageEditDialog({
   record,
@@ -38,13 +38,13 @@ export function ImageEditDialog({
   const update = useImageUpdateMutation({
     mutationFn: () => imageOperations.update.mutationOptions(),
   });
+  const trimmedFilename = filename.trim();
   const save = async () => {
-    const next = filename.trim();
-    if (!next) return;
+    if (!trimmedFilename) return;
     await update.mutateAsync({
       id: record.id,
       data: {
-        filename: next,
+        filename: trimmedFilename,
         source,
         sourceName: sourceName.trim() || null,
         sourcePageUrl: sourcePageUrl.trim() || null,
@@ -63,6 +63,7 @@ export function ImageEditDialog({
       onCancel={onClose}
       primary={{
         label: "Save changes",
+        disabled: !trimmedFilename,
         pending: update.isPending,
         onClick: save,
       }}

@@ -60,16 +60,7 @@ package enum PhoneTab: String, CaseIterable, Identifiable {
 
     package var id: String { rawValue }
 
-    package var manifestRoot: SidebarManifest.Root? {
-        switch self {
-        case .today: .today
-        case .work: .work
-        case .plan: .plan
-        case .records: .records
-        case .explore: .explore
-        case .capture, .settings: nil
-        }
-    }
+    package var manifestRoot: SidebarManifest.Root? { rootSection.manifestRoot }
 
     package var title: String {
         if let manifestRoot { return manifestRoot.label }

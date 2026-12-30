@@ -73,8 +73,8 @@ describe("the recipe's view, scale and basis", () => {
       const router = await openRecipe(`/recipes/${recipe.id}#${hash}`);
       for (const [name, search] of [
         ["Per serving", { nutritionBasis: "serving" }],
-        ["Double", { scale: 2 }],
-        ["Cook", { view: "cook" }],
+        ["Double", { nutritionBasis: "serving", scale: 2 }],
+        ["Cook", { nutritionBasis: "serving", scale: 2, view: "cook" }],
       ] as const) {
         fireEvent.click(await screen.findByRole("button", { name }));
         await waitFor(() =>

@@ -56,8 +56,6 @@ beforeEach(() => {
           })),
         },
       };
-    if (operation === "run.command")
-      return { ok: true, data: { run: {}, successor: null } };
     if (operation === "run.commitPrepared")
       return {
         ok: true,

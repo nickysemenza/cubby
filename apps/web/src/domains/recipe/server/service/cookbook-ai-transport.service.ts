@@ -5,10 +5,6 @@ import type {
   CookbookDecideOut,
   CookbookExtractStructuredInput,
   CookbookExtractStructuredOut,
-  finishCookbookExtractionRunInput,
-  finishCookbookExtractionRunOut,
-  reportCookbookRunProgressInput,
-  reportCookbookRunProgressOut,
   startCookbookExtractionRunInput,
   startCookbookExtractionRunOut,
 } from "@cubby/schemas/import-recipe";
@@ -27,8 +23,6 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { z } from "zod";
 
 import {
-  finishCookbookExtractionRunRecord,
-  reportCookbookExtractionProgressRecord,
   resolveCookbookExtractionRunId,
   startCookbookExtractionRunRecord,
 } from "~/domains/run/server/repo/ensure-run";
@@ -106,8 +100,6 @@ export interface CookbookAiTransportContext {
 
 export interface CookbookAiTransportPorts {
   readonly startRun: typeof startCookbookExtractionRunRecord;
-  readonly finishRun: typeof finishCookbookExtractionRunRecord;
-  readonly reportProgress?: typeof reportCookbookExtractionProgressRecord;
   readonly resolveRunId: (
     db: Database,
     actor: ActorContext,
@@ -125,8 +117,6 @@ export interface CookbookAiTransportPorts {
 
 const productionCookbookAiTransportPorts: CookbookAiTransportPorts = {
   startRun: startCookbookExtractionRunRecord,
-  finishRun: finishCookbookExtractionRunRecord,
-  reportProgress: reportCookbookExtractionProgressRecord,
   resolveRunId: resolveCookbookExtractionRunId,
   runDecisionChoice,
   runStructuredFeature,
@@ -225,23 +215,27 @@ export async function startCookbookExtractionRun(
   return { runId: created.runId };
 }
 
-export async function finishCookbookExtractionRun(
-  db: Database,
-  actor: ActorContext,
-  input: z.output<typeof finishCookbookExtractionRunInput>,
-  ports: CookbookAiTransportPorts = productionCookbookAiTransportPorts,
-): Promise<z.output<typeof finishCookbookExtractionRunOut>> {
-  return ports.finishRun(db, actor, input);
-}
+async function runCookbookTextDecision(
+  runChoice: CookbookAiTransportPorts["runDecisionChoice"],
+  args: DecisionChoiceArgs,
+  warning: string,
+  diagnostic: { docPath: string } | { chunkId: string },
+): Promise<DecisionChoiceResult> {
+  const primary = await runChoice({ ...args, decisionModel: DECISION_MODEL });
+  if (!shouldEscalateTextDecision(primary)) return primary;
 
-export async function reportCookbookRunProgress(
-  db: Database,
-  actor: ActorContext,
-  input: z.output<typeof reportCookbookRunProgressInput>,
-  ports: CookbookAiTransportPorts = productionCookbookAiTransportPorts,
-): Promise<z.output<typeof reportCookbookRunProgressOut>> {
-  if (!ports.reportProgress) return { ok: true };
-  return ports.reportProgress(db, actor, input);
+  try {
+    const escalated = await runChoice({
+      ...args,
+      decisionModel: VISION_DECISION_MODEL,
+      usage: { ...args.usage, operation: `${args.usage.operation}.escalate` },
+    });
+    return escalated.selectedIndex === null ? primary : escalated;
+  } catch (error) {
+    if (primary.selectedIndex === null) throw error;
+    log.warn(warning, { ...diagnostic, error: getErrorMessage(error) });
+    return primary;
+  }
 }
 
 export async function runCookbookDecision(
@@ -257,37 +251,16 @@ export async function runCookbookDecision(
   };
 
   if (input.kind === "triage_section") {
-    const prompt = cookbookSectionTriagePrompt(input);
-    const primary = await ports.runDecisionChoice({
-      feature: COOKBOOK_SECTION_TRIAGE_FEATURE,
-      ...prompt,
-      decisionModel: DECISION_MODEL,
-      usage: { ...baseUsage, operation: "cookbook.triage_section" },
-    });
-    let finalResult = primary;
-    if (shouldEscalateTextDecision(primary)) {
-      try {
-        const escalated = await ports.runDecisionChoice({
-          feature: COOKBOOK_SECTION_TRIAGE_FEATURE,
-          ...prompt,
-          decisionModel: VISION_DECISION_MODEL,
-          usage: {
-            ...baseUsage,
-            operation: "cookbook.triage_section.escalate",
-          },
-        });
-        if (escalated.selectedIndex !== null) finalResult = escalated;
-      } catch (error) {
-        if (primary.selectedIndex === null) throw error;
-        log.warn(
-          "Cookbook section triage escalation failed; keeping Jev pick",
-          {
-            docPath: input.doc_path,
-            error: getErrorMessage(error),
-          },
-        );
-      }
-    }
+    const finalResult = await runCookbookTextDecision(
+      ports.runDecisionChoice,
+      {
+        feature: COOKBOOK_SECTION_TRIAGE_FEATURE,
+        ...cookbookSectionTriagePrompt(input),
+        usage: { ...baseUsage, operation: "cookbook.triage_section" },
+      },
+      "Cookbook section triage escalation failed; keeping Jev pick",
+      { docPath: input.doc_path },
+    );
     const sectionClass =
       finalResult.selectedIndex !== null
         ? (COOKBOOK_SECTION_CLASSES[finalResult.selectedIndex] ??
@@ -297,34 +270,16 @@ export async function runCookbookDecision(
   }
 
   if (input.kind === "qa_chunk") {
-    const prompt = cookbookChunkQaPrompt(input);
-    const primary = await ports.runDecisionChoice({
-      feature: COOKBOOK_CHUNK_QA_FEATURE,
-      ...prompt,
-      decisionModel: DECISION_MODEL,
-      usage: { ...baseUsage, operation: "cookbook.qa_chunk" },
-    });
-    let finalResult = primary;
-    if (shouldEscalateTextDecision(primary)) {
-      try {
-        const escalated = await ports.runDecisionChoice({
-          feature: COOKBOOK_CHUNK_QA_FEATURE,
-          ...prompt,
-          decisionModel: VISION_DECISION_MODEL,
-          usage: {
-            ...baseUsage,
-            operation: "cookbook.qa_chunk.escalate",
-          },
-        });
-        if (escalated.selectedIndex !== null) finalResult = escalated;
-      } catch (error) {
-        if (primary.selectedIndex === null) throw error;
-        log.warn("Cookbook chunk QA escalation failed; keeping Jev verdict", {
-          chunkId: input.chunk_id,
-          error: getErrorMessage(error),
-        });
-      }
-    }
+    const finalResult = await runCookbookTextDecision(
+      ports.runDecisionChoice,
+      {
+        feature: COOKBOOK_CHUNK_QA_FEATURE,
+        ...cookbookChunkQaPrompt(input),
+        usage: { ...baseUsage, operation: "cookbook.qa_chunk" },
+      },
+      "Cookbook chunk QA escalation failed; keeping Jev verdict",
+      { chunkId: input.chunk_id },
+    );
     const verdict =
       finalResult.selectedIndex !== null
         ? (COOKBOOK_QA_VERDICTS[finalResult.selectedIndex] ?? "pass")

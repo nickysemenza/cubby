@@ -305,8 +305,7 @@ private struct TraceStepRow: View {
                 ref: RecordReference(
                     entity: entity,
                     id: item.shortcode,
-                    title: item.rawTitle,
-                    state: item.isCurrentRecord ? .current : .live
+                    title: item.rawTitle
                 ),
                 style: .inline,
                 showsMark: true

@@ -1,22 +1,17 @@
 import { ingredientOut } from "@cubby/schemas/entities/ingredient";
 import {
   type ingredientIdInput,
+  ingredientWithFoodLeanOut,
   mergeSummary,
   type ingredientMergeInput,
 } from "@cubby/schemas/ingredient";
 import type { z } from "zod";
 
-import {
-  ingredientContract,
-  ingredientManyRead,
-} from "~/domains/ingredient/ingredient.contract";
+import { ingredientContract } from "~/domains/ingredient/ingredient.contract";
 import { readIngredientDetail } from "~/domains/ingredient/server/repo/crud";
 import { getIngredientsByIDs } from "~/domains/ingredient/server/repo/ingredient-with-food";
 import { getRecipeUsagesForIngredient } from "~/domains/ingredient/server/repo/recipe-usages";
-import {
-  resolveOrCreateIngredients,
-  resolveWithProductCandidatesWorkflow,
-} from "~/domains/ingredient/server/repo/resolve-with-candidates";
+import { resolveOrCreateIngredients } from "~/domains/ingredient/server/repo/resolve-with-candidates";
 import {
   findIngredientIdByName,
   getIngredientMatches,
@@ -44,7 +39,7 @@ export async function recipeUsagesWorkflow(
  * variants share one row, and a name matching another ingredient's alias
  * resolves to it. `canonicalName`/`aliases` are the row's own.
  */
-export { resolveOrCreateIngredients, resolveWithProductCandidatesWorkflow };
+export { resolveOrCreateIngredients };
 
 export async function mergeWorkflow(
   context: Parameters<typeof executeEntityAs>[0],
@@ -81,7 +76,7 @@ export const ingredientHandlers = implementOperationDomain(ingredientContract, {
     publicFieldEnvelopeRows({
       db: context.db,
       entity: "ingredient",
-      schema: ingredientManyRead,
+      schema: ingredientWithFoodLeanOut,
       rows: await getIngredientsByIDs(
         context.db,
         context.usdaClient,
@@ -91,5 +86,5 @@ export const ingredientHandlers = implementOperationDomain(ingredientContract, {
   recipeUsages: (context, input) => recipeUsagesWorkflow(context.db, input),
   resolveOrCreate: (context, input) =>
     resolveOrCreateIngredients(context, input.names),
-  merge: (context, input) => mergeWorkflow(context, input),
+  merge: mergeWorkflow,
 });

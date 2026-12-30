@@ -11,7 +11,17 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { SHIPMENT_TRACKING_GRAMMAR } from "@cubby/schemas/shipment-fields";
-import { and, asc, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -231,12 +241,14 @@ export function extractMailKeys(input: {
     ...new Set(
       [...cues.filter((cue) => isMailIdentifier(cue.trim())), ...amazonIds]
         .map(normalizeOrderKey)
-        .filter(
-          (key) =>
-            key.length > 0 &&
-            !numbers.has(normalizeTrackingNumber(key)) &&
-            carrierFromNumber(normalizeTrackingNumber(key)) === null,
-        ),
+        .filter((key) => {
+          if (!key) return false;
+          const trackingNumber = normalizeTrackingNumber(key);
+          return (
+            !numbers.has(trackingNumber) &&
+            carrierFromNumber(trackingNumber) === null
+          );
+        }),
     ),
   ];
   return { orderKeys, trackingKeys: tracking };
@@ -328,7 +340,7 @@ export function retainedMailEvidence(
     for (const raw of url.searchParams
       .getAll("tracking_numbers")
       .flatMap((value) => value.split(","))) {
-      const number = trackingIdentityNumber(normalizeTrackingNumber(raw));
+      const number = trackingIdentityNumber(raw);
       const carrier = carrierFromNumberInContext(number, url.pathname);
       if (carrier && !found.has(number))
         images.push({ order: normalizeOrderKey(order), number, carrier });
@@ -485,12 +497,7 @@ export async function readEmailMailKeysForMails(
   db: Database,
   mails: readonly KeyedMail[],
 ): Promise<Map<string, MailKeys>> {
-  return new Map(
-    [...(await readMailEvidenceForMails(db, mails))].map(([id, evidence]) => [
-      id,
-      { orderKeys: evidence.orderKeys, trackingKeys: evidence.trackingKeys },
-    ]),
-  );
+  return readMailEvidenceForMails(db, mails);
 }
 
 async function readMailEvidenceForMails(
@@ -634,15 +641,13 @@ async function readMailEvidenceForMails(
   return keys;
 }
 
-/** A live Purchase whose order id equals an identifier an Email prints. */
-
 /** Attachments whose retained bytes would need a purpose decision before a link. */
 export async function countRetainedMailAttachments(
   db: Database,
   orderMailId: string,
 ) {
-  const rows = await getDb(db)
-    .select({ id: orderMailAttachment.id })
+  const [row] = await getDb(db)
+    .select({ total: count() })
     .from(orderMailAttachment)
     .where(
       and(
@@ -653,7 +658,7 @@ export async function countRetainedMailAttachments(
         ),
       ),
     );
-  return rows.length;
+  return row!.total;
 }
 
 export type MailProductEvidence = {
@@ -697,7 +702,7 @@ export async function readMailProductCandidates(
         )
         .where(
           and(
-            inArray(purchase.shortcode, input.purchaseIds.slice(0, 5)),
+            inArray(purchase.shortcode, input.purchaseIds),
             eq(vendorAccount.ledgerPartyId, input.ledgerPartyId),
             eq(vendorAccount.vendorId, purchase.vendorId),
             notDeleted(expense),
@@ -739,8 +744,7 @@ export async function readMailProductCandidates(
       );
       const hits = await findProductsByExternalIds(db, requests.flat());
       for (const [index, pairs] of requests.entries()) {
-        const url = bounded[index]?.href;
-        if (!url) continue;
+        const url = bounded[index]!.href;
         for (const pair of pairs)
           for (const hit of hits.get(externalIdKey(pair)) ?? [])
             candidates.push({

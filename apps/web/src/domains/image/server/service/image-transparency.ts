@@ -51,9 +51,10 @@ function parsePng(bytes: Uint8Array): ParsedPng {
   let offset = PNG_SIGNATURE.length;
   let dimensions: PngDimensions | null = null;
   const idat: Uint8Array[] = [];
+  const chunkTypeDecoder = new TextDecoder();
   while (offset + 12 <= bytes.length) {
     const length = readU32(bytes, offset);
-    const type = new TextDecoder().decode(
+    const type = chunkTypeDecoder.decode(
       bytes.subarray(offset + 4, offset + 8),
     );
     const dataStart = offset + 8;
@@ -107,7 +108,7 @@ function scanTransparency(
 ): boolean {
   const rowBytes = width * 4;
   let cursor = 0;
-  let previous = new Uint8Array(rowBytes);
+  let previous: Uint8Array = new Uint8Array(rowBytes);
   let hasTransparent = false;
   let hasVisible = false;
   for (let row = 0; row < height; row += 1) {
@@ -127,7 +128,7 @@ function scanTransparency(
       hasTransparent ||= current[alpha]! < 255;
       hasVisible ||= current[alpha]! > 0;
     }
-    previous = current.slice();
+    previous = current;
   }
   return hasTransparent && hasVisible;
 }

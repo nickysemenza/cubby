@@ -70,7 +70,10 @@ import type {
   LedgerTransferId,
   UserId,
 } from "@cubby/schemas/identifiers";
-import { productImagePurpose } from "@cubby/schemas/image-summary";
+import {
+  productImagePurpose,
+  productImagePurposeValues,
+} from "@cubby/schemas/image-summary";
 import type { LedgerSourceClaimNormalizedEvidence } from "@cubby/schemas/ledger-transfer-fields";
 import type { PurchaseDocumentKind } from "@cubby/schemas/purchase";
 import {
@@ -412,7 +415,7 @@ export const entityAttachment = pgTable(
     // Display order; ties (a promoted cover also sits at 0) break on
     // createdAt, then id.
     sortOrder: integer("sortOrder").notNull().default(0),
-    purpose: text("purpose", { enum: ["item", "packaging", "label"] as const }),
+    purpose: text("purpose", { enum: productImagePurposeValues }),
     documentKind: text("documentKind", {
       enum: purchaseDocumentKindValues,
     }).$type<PurchaseDocumentKind>(),
@@ -485,7 +488,6 @@ export const entityAttachment = pgTable(
   ],
 );
 
-/** A cultivar or species the household sows or buys as a transplant. */
 /**
  * Every many-to-many relationship between two entities (ADR 0007): a kit's
  * components, an order's products, a project's tools, a garden entry's
@@ -628,11 +630,6 @@ export const ledgerSourceClaim = pgTable(
     ),
   ],
 );
-
-/**
- * One relation per subject kind; ids are unique across entity tables, so a
- * join on `entityId` needs no kind filter.
- */
 
 export const mailHandlingReceipt = pgTable(
   "MailHandlingReceipt",
@@ -860,7 +857,6 @@ export const imageEvidence = pgTable(
   ],
 );
 
-/** A diagnostic observation and its decisions. The presentation is computed on read. */
 export {
   googleCalendarEvent,
   googleCalendarOccurrence,

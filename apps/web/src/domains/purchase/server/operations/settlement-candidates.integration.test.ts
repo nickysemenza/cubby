@@ -9,6 +9,7 @@ import { purchaseHandlers } from "~/domains/purchase/server/operations/purchase.
 import { readPurchase } from "~/domains/purchase/server/repo/purchase";
 import { listPurchaseSettlementCandidates } from "~/domains/purchase/server/repo/purchase-settlement-candidates";
 import { composeSettlementReview } from "~/domains/purchase/server/repo/purchase-settlement-review";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
@@ -118,5 +119,55 @@ describe("purchase.settlementCandidates", () => {
     // Six times the candidates, the same statements; the reference grew.
     expect(large.statements).toBe(small.statements);
     expect(large.statements).toBeLessThan(reference.statements);
+  });
+
+  it("words the $1 floor for a small FX estimate", async () => {
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic FX vendor",
+    });
+    const target = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-01",
+      statedTotal: 500n,
+      sourceCurrency: "EUR",
+      sourceStatedTotalMinor: 450,
+      fxStatus: "estimated",
+      fxRate: 1.111,
+      fxRateDate: "2026-09-01",
+    });
+    const account = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic FX card",
+      identity: { kind: "cash" },
+    });
+    const transaction = await createRepoIdentity(ctx, "financialTransaction", {
+      accountId: account.output.id,
+      amount: 6,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-09-01",
+    });
+    const result = await purchaseHandlers.operations.settlementCandidates({
+      data: { purchaseId: target.shortcode },
+      request: {
+        principal: systemPrincipal(
+          buildKernelContext(ctx.db, ctx.actor.userId),
+        ),
+        headers: new Headers(),
+        signal: new AbortController().signal,
+      },
+    });
+    if (!result.ok) throw new Error(result.error.message);
+
+    const candidate = result.data.candidates.find(
+      (item) => item.transaction.id === transaction.output.id,
+    );
+    expect(candidate).toMatchObject({
+      fxBandMatch: true,
+      exactAmount: false,
+      nearAmount: false,
+    });
+    expect(candidate?.lines).toContain(
+      "Full or remaining amount within FX tolerance (6%, rounded up to a cent, with a $1 minimum)",
+    );
   });
 });

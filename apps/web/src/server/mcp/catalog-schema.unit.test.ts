@@ -281,11 +281,12 @@ describe("MCP catalog schemas", () => {
       createdAt: new Date("2026-01-01T10:00:00Z"),
       user: null,
     }));
+    const parsed = auditLogListOut.parse({ entries });
     const wire = parseJson({
-      ...auditLogListOut.parse({ entries }),
+      ...parsed,
       pageSize: 25,
       nextCursor: null,
-      entries: entries.map((entry) => ({
+      entries: parsed.entries.map((entry) => ({
         ...entry,
         createdAt: entry.createdAt.toISOString(),
       })),
@@ -304,13 +305,15 @@ describe("MCP catalog schemas", () => {
       z.object({ total: z.number() }),
       z.object({ items: z.array(z.string()) }),
     ]);
+    let invalid = false;
     const server = new McpServer({ name: "test", version: "1.0.0" });
     registerTestTool(server, {
       name: "union_out",
       kind: "query",
       input: z.object({}),
       output,
-      run: async () => ({ total: 3 }),
+      run: async () =>
+        (invalid ? { total: "not-a-number" } : { total: 3 }) as never,
     });
 
     const result = await callMcpTool(
@@ -321,6 +324,15 @@ describe("MCP catalog schemas", () => {
     );
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toEqual({ total: 3 });
+
+    invalid = true;
+    const rejected = await callMcpTool(
+      server,
+      "union_out",
+      { action: "run" },
+      {},
+    );
+    expect(rejected.isError).toBe(true);
   });
 
   it("keeps legacy refusal codes in error metadata outside success-only structured content", async () => {
@@ -765,21 +777,16 @@ describe("MCP catalog schemas", () => {
     const stillExceptional = new Set<string>();
     const compiled = compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS);
     for (const tool of catalog.tools) {
-      const fullInputs = KERNEL_TOOLS.has(tool.name)
-        ? [{ prefix: tool.name, schema: parseJsonObject(tool.inputSchema) }]
-        : (() => {
-            const binding = compiled.find(
-              (candidate) => candidate.name === tool.name,
-            );
-            if (!binding)
-              throw new Error(`${tool.name} has no compiled MCP tool`);
-            return describeMcpActions(binding, [
-              ...binding.actions.keys(),
-            ]).actions.map(({ action, inputSchema }) => ({
-              prefix: `${tool.name}.${action}`,
-              schema: parseJsonObject(inputSchema),
-            }));
-          })();
+      const binding = compiled.find(
+        (candidate) => candidate.name === tool.name,
+      );
+      if (!binding) throw new Error(`${tool.name} has no compiled MCP tool`);
+      const fullInputs = describeMcpActions(binding, [
+        ...binding.actions.keys(),
+      ]).actions.map(({ action, inputSchema }) => ({
+        prefix: `${tool.name}.${action}`,
+        schema: parseJsonObject(inputSchema),
+      }));
       for (const { prefix, schema } of fullInputs) {
         const definitionsCandidate = schema.$defs ?? schema.definitions;
         const definitions =
@@ -945,15 +952,6 @@ describe("MCP catalog schemas", () => {
     }
   });
 });
-
-/** Kernel tools keep full schemas; capability tools publish compact envelopes
- * and return a selected member schema through progressive disclosure. */
-
-const KERNEL_TOOLS = new Set(
-  compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS)
-    .filter((tool) => !tool.compact)
-    .map((tool) => tool.name),
-);
 
 describe("MCP catalog publication without services", () => {
   it("pages every paged read by cursor and refuses unknown keys", () => {

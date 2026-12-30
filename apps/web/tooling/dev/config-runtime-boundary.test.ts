@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { typeChecker } from "cubby/tooling/type-checker";
+import { parseSync } from "oxc-parser";
 import { isServerModule } from "../web-paths.ts";
 import { productionWorker } from "../../cloudflare.config.ts";
 import { durableSqlBinding } from "../../src/server/durable-sql-rpc.ts";
@@ -128,16 +129,30 @@ test("Cloudflare config keeps the runtime Job limits and identity loadable", asy
 // graph in Node or pulling implementations into the ambient Env compiler graph.
 test("configured live exports match the actual Worker re-exports", () => {
   const root = path.resolve(import.meta.dirname, "../..");
-  const source = readFileSync(
-    path.join(root, "src/server/worker/cf-server.ts"),
-    "utf8",
+  const cfServerPath = path.join(root, "src/server/worker/cf-server.ts");
+  const source = readFileSync(cfServerPath, "utf8");
+  const parsed = parseSync(cfServerPath, source);
+  assert.deepEqual(
+    parsed.errors,
+    [],
+    "cf-server.ts must parse cleanly without syntax errors",
   );
-  const actual = [
-    ...source.matchAll(/export\s*\{([^}]+)\}\s*from\s*["'][^"']+["']/gu),
-  ]
-    .flatMap((match) => (match[1] ?? "").split(","))
-    .map((name) => name.trim())
-    .filter(Boolean);
+  const actual: string[] = [];
+  for (const statement of parsed.program.body) {
+    if (
+      statement.type !== "ExportNamedDeclaration" ||
+      statement.exportKind === "type" ||
+      !statement.source
+    )
+      continue;
+    for (const specifier of statement.specifiers) {
+      if (specifier.exportKind === "type") continue;
+      const exported = specifier.exported;
+      actual.push(
+        exported.type === "Identifier" ? exported.name : String(exported.value),
+      );
+    }
+  }
   const live = Object.entries(productionWorker.exports)
     .filter(
       ([, declaration]) =>

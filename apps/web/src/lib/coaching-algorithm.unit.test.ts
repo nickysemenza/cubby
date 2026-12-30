@@ -62,6 +62,22 @@ function makeDiaryDay(
 }
 
 describe("coaching-algorithm", () => {
+  it("keeps an integer calorie floor after daily rounding", () => {
+    const result = buildWeeklyMacroTargets({
+      averageKcal: 1401,
+      referenceWeightKg: 75,
+      calorieFloorKcal: 1401,
+      proteinTargetMode: "fixed_grams",
+      proteinTargetValue: 120,
+      fatSharePct: 28,
+      dayDistribution: { mode: "even" },
+    });
+    expect(result.targets.average.kcal).toBe(1401);
+    expect(Object.values(result.targets.byDay).map((day) => day.kcal)).toEqual(
+      Array.from({ length: 7 }, () => 1401),
+    );
+  });
+
   it("is strictly causal (zero lookahead): future weights, intake, or reviews never alter past days", () => {
     const start = "2026-01-01";
     const mid = "2026-01-21";
@@ -116,7 +132,7 @@ describe("coaching-algorithm", () => {
     expect(prefixMutated).toEqual(prefixBase);
   });
 
-  it("converges adaptive expenditure accurately under steady energy balance and TDEE shift", () => {
+  it("converges on steady expenditure from a biased starting estimate", () => {
     const start = "2026-01-01";
     const end = "2026-02-15"; // 46 days
     const dates = enumeratePlainDates(start, end);
@@ -207,7 +223,7 @@ describe("coaching-algorithm", () => {
     ).toBeLessThan(30);
   });
 
-  it("holds expenditure under sparse intake or missing weigh-in gaps and never equates untracked days with zero", () => {
+  it("holds expenditure under sparse intake without counting missing days as zero", () => {
     const start = "2026-01-01";
     const end = "2026-02-05";
     const dates = enumeratePlainDates(start, end);

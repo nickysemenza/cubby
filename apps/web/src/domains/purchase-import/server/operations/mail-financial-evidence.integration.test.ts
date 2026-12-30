@@ -18,7 +18,7 @@ import { workflowCommandBody } from "@cubby/schemas/workflow-command";
 import { eq, like } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { emailFinancialAssociationsRead as emailFinancialAssociation } from "~/domains/email/server/repo/email-decision-sql";
 import { emailReviewReport } from "~/domains/email/server/repo/report-email";
@@ -82,7 +82,6 @@ const reported = (
 
 describe("financial-only Email evidence", () => {
   const ctx = withTestDb();
-  afterEach(() => vi.restoreAllMocks());
 
   async function world(
     transaction: {
@@ -206,7 +205,7 @@ describe("financial-only Email evidence", () => {
     await resolveMail(ctx.db, input, pi, undefined, attribution("c0"));
     expect(await associations()).toEqual([
       {
-        transactionId: expect.any(String),
+        transactionId: posted.entityId,
         sourceAccountLabel: "Synthetic checking",
       },
     ]);
@@ -277,7 +276,7 @@ describe("financial-only Email evidence", () => {
       reportedLabel?: string;
       sharedDomain?: "one-card" | "two-cards";
       fundingAccount?: boolean;
-      fundingMatches?: 0 | 1 | 2;
+      fundingMatches?: 1 | 2;
     } = {},
   ) {
     const { party, vendor: issuer } = await memberImportWorld(
@@ -366,7 +365,7 @@ describe("financial-only Email evidence", () => {
         postedDate: "2026-09-13",
         status: "posted",
       });
-    const debit = options.fundingMatches === 0 ? null : await fundingPayment();
+    const debit = await fundingPayment();
     if (options.fundingMatches === 2) await fundingPayment();
     const session = {
       ...ctx.actor,
@@ -422,7 +421,6 @@ describe("financial-only Email evidence", () => {
     return {
       card,
       posted,
-      fundingPayment,
       debit,
       session,
       notice,
@@ -499,7 +497,7 @@ describe("financial-only Email evidence", () => {
           emailId: email?.shortcode,
           transactionId: posted.shortcode,
           matchedAccountId: card.shortcode,
-          fundingTransactionId: debit?.shortcode,
+          fundingTransactionId: debit.shortcode,
         },
         financialAssociations: [],
       },

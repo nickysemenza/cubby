@@ -71,8 +71,8 @@ const loadFacts = async (
   const receipts = imageExecutionReceiptsForJobs(ids);
   const result = await unwrapDb(db).execute<{
     id: string;
-    charged: string | number | null;
-    standard: string | number | null;
+    charged: string | number;
+    standard: string | number;
     executor: string | null;
     deviceRan: boolean;
     state: RawImageJobOut["state"];
@@ -122,8 +122,8 @@ const loadFacts = async (
     result.rows.map((row) => [
       row.id,
       {
-        chargedCost: Number(row.charged ?? 0),
-        standardCost: Number(row.standard ?? 0),
+        chargedCost: Number(row.charged),
+        standardCost: Number(row.standard),
         lastExecutor: row.executor,
         deviceRan: row.deviceRan,
         state: row.state,

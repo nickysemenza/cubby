@@ -53,7 +53,6 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
-type DiaryContext = AuthenticatedOperationContext;
 type DiaryInput<Member extends keyof typeof diaryContract.ops> = z.output<
   (typeof diaryContract.ops)[Member]["input"]
 >;
@@ -98,7 +97,7 @@ function targetsOn(
  * coaching" for the diary, never a failed week.
  */
 async function readDiaryCoaching(
-  context: DiaryContext,
+  context: AuthenticatedOperationContext,
   ledgerPartyId: LedgerPartyShortcode,
   from: string,
   to: string,
@@ -143,7 +142,7 @@ async function readDiaryCoaching(
 }
 
 export async function diaryWeek(
-  context: DiaryContext,
+  context: AuthenticatedOperationContext,
   input: DiaryInput<"week">,
 ) {
   await resolveOrThrow(context.db, "ledgerParty", input.ledgerPartyId);
@@ -193,7 +192,7 @@ export async function diaryWeek(
 }
 
 export async function diarySuggestions(
-  context: DiaryContext,
+  context: AuthenticatedOperationContext,
   input: DiaryInput<"suggestions">,
 ) {
   const partyId = await resolveOrThrow(
@@ -278,7 +277,7 @@ export async function diarySuggestions(
 }
 
 export async function diaryRecentFoods(
-  context: DiaryContext,
+  context: AuthenticatedOperationContext,
   input: DiaryInput<"recentFoods">,
 ) {
   const clock = createIntakeClock();
@@ -297,7 +296,7 @@ export async function diaryRecentFoods(
 }
 
 export async function diaryUsualAmounts(
-  context: DiaryContext,
+  context: AuthenticatedOperationContext,
   input: DiaryInput<"usualAmounts">,
 ) {
   const clock = createIntakeClock();
@@ -318,7 +317,7 @@ const distinctRecipes = (usages: readonly { recipeId: string }[]) =>
 
 /** Members whose diary the caller may read; refusals narrow the breakdown. */
 async function readableMembers(
-  context: DiaryContext,
+  context: AuthenticatedOperationContext,
   eaterIds: readonly LedgerPartyShortcode[],
 ): Promise<Set<string>> {
   const readable = new Set<string>();
@@ -339,7 +338,7 @@ async function readableMembers(
 
 /** What restating a food's calories would touch. Reads only. */
 export async function diaryFoodEditImpact(
-  context: DiaryContext,
+  context: AuthenticatedOperationContext,
   input: DiaryInput<"foodEditImpact">,
 ) {
   if (!(await currentMemberLedgerParty(context.db, context.actorContext)))
@@ -426,7 +425,7 @@ export async function diaryFoodEditImpact(
 }
 
 export async function diaryFoodHistory(
-  context: DiaryContext,
+  context: AuthenticatedOperationContext,
   input: DiaryInput<"foodHistory">,
 ) {
   const clock = createIntakeClock();
@@ -460,7 +459,7 @@ export async function diaryFoodHistory(
 }
 
 export const diaryHandlers = implementOperationDomain(diaryContract, {
-  week: (context, input) => diaryWeek(context, input),
+  week: diaryWeek,
   log: async (context, input) => {
     const sources = await resolveUsdaSources(input.entries, context.usdaClient);
     return withTransaction(context.db, async (tx) => {
@@ -500,9 +499,9 @@ export const diaryHandlers = implementOperationDomain(diaryContract, {
       });
       return result;
     }),
-  suggestions: (context, input) => diarySuggestions(context, input),
-  recentFoods: (context, input) => diaryRecentFoods(context, input),
-  usualAmounts: (context, input) => diaryUsualAmounts(context, input),
-  foodHistory: (context, input) => diaryFoodHistory(context, input),
-  foodEditImpact: (context, input) => diaryFoodEditImpact(context, input),
+  suggestions: diarySuggestions,
+  recentFoods: diaryRecentFoods,
+  usualAmounts: diaryUsualAmounts,
+  foodHistory: diaryFoodHistory,
+  foodEditImpact: diaryFoodEditImpact,
 });

@@ -42,7 +42,7 @@ export type HandlerOutcome =
  * for by the matched `shipmentId`, or by the one `purchaseId` the text
  * announces, which keys a new trackingless Shipment on that Purchase.
  */
-export function smsShipmentEvidence(
+function smsShipmentEvidence(
   source: MessageSource,
   parse: SmsShipmentParse,
   shipmentId: string | null,
@@ -104,8 +104,8 @@ export async function recordSmsShipment(
   // SAFETY: the receipt row stores the authenticated member's user id, written by imports.ingestMessage.
   const actor = buildActorContext(source.userId as UserId, "system");
   let result: Awaited<ReturnType<typeof recordShipmentEvidence>>;
-  if (!parse.trackingNumber) {
-    try {
+  try {
+    if (!parse.trackingNumber) {
       // Serialize trackingless candidate selection with Shipment writes under
       // the money lock so concurrent texts for the same Purchase cannot each
       // mint a Shipment.
@@ -175,27 +175,19 @@ export async function recordSmsShipment(
       });
       if (matched.kind === "unmatched") return matched.outcome;
       result = matched.result;
-    } catch (error) {
-      return {
-        status: "failed",
-        error: getErrorMessage(error).slice(0, 1000),
-        summary: `Shipment evidence for ${describe(parse)} was refused.`,
-      };
-    }
-  } else {
-    try {
+    } else {
       result = await recordShipmentEvidence(
         db,
         smsShipmentEvidence(source, parse, null, now.toISOString(), null),
         actor,
       );
-    } catch (error) {
-      return {
-        status: "failed",
-        error: getErrorMessage(error).slice(0, 1000),
-        summary: `Shipment evidence for ${describe(parse)} was refused.`,
-      };
     }
+  } catch (error) {
+    return {
+      status: "failed",
+      error: getErrorMessage(error).slice(0, 1000),
+      summary: `Shipment evidence for ${describe(parse)} was refused.`,
+    };
   }
   if (!result.shipmentIds.length)
     return {

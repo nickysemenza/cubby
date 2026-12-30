@@ -8,16 +8,11 @@ import { sql } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
 
-import { photoRunImageOrder as reexportedOrder } from "~/domains/photo-import/server/repo/photo-import";
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction } from "~/server/db/helpers/core";
 import { AppError } from "~/server/errors/app-error";
 
-import {
-  photoDescriptionReadySql,
-  photoRunImageOrder,
-  type PhotoRunRow,
-} from "./photo-run-lookup";
+import { photoDescriptionReadySql, type PhotoRunRow } from "./photo-run-lookup";
 import { readPhotoRunProgress } from "./photo-run-progress";
 import { loadPhotoRun, PhotoRunNotFoundError } from "./run-state";
 
@@ -85,9 +80,7 @@ async function catchAppError(fn: () => Promise<unknown>): Promise<AppError> {
 describe("shared photo run lookup and readiness", () => {
   const code = runShortcode.parse("RUN-4K7M");
 
-  it("shares one image ordering and compiles the description-readiness predicate", () => {
-    expect(reexportedOrder).toBe(photoRunImageOrder);
-
+  it("compiles the description-readiness predicate", () => {
     const compiled = dialect.sqlToQuery(
       photoDescriptionReadySql(sql`source."id"`, sql`source."sha256"`),
     );

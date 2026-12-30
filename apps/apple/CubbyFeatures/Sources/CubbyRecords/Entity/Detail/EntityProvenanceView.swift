@@ -38,10 +38,9 @@ struct EntityProvenanceSection: View {
             }
             Task { await model?.loadIfNeeded() }
         }
-        .onChange(of: subject) { _, nextSubject in
+        .onChange(of: subject) {
             isExpanded = false
             model = nil
-            _ = nextSubject
         }
     }
 }
@@ -76,7 +75,7 @@ struct EntityProvenanceView: View {
                     )
                 }
                 layerPeelControls(graph: graph)
-                factsList(graph: graph)
+                factsList()
                 if let error = model.errorMessage {
                     InlineLoadFailure(message: error) {
                         if model.hasMore {
@@ -185,7 +184,7 @@ struct EntityProvenanceView: View {
     }
 
     @ViewBuilder
-    private func factsList(graph: EntityProvenanceGraphOutput) -> some View {
+    private func factsList() -> some View {
         let rows = model.visibleFacts
         if rows.isEmpty {
             Text("No facts match the selected ring filter.")

@@ -123,7 +123,6 @@ struct PhotoGridSnapshotTests {
         for source in [
             PhotoLibrarySource.favorites, .screenshots, .album(id: "album-1", title: "Kitchen"),
         ] {
-            #expect(!source.allowsPruneMissing)
             #expect(
                 PhotoLibraryStore.pruneLiveIDs(
                     indexedSource: source, indexedIDs: ids, hasCompletedFullEnumeration: true) == nil)

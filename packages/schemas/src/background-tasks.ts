@@ -60,7 +60,6 @@ export const backgroundTaskSchema = z.discriminatedUnion("kind", [
   calendarFeedMarkDirtyTaskSchema,
 ]);
 
-/** The parsed (branded) task a handler receives. */
 /** The task a publisher constructs, before ingress parsing. */
 export type BackgroundTaskInput = z.input<typeof backgroundTaskSchema>;
 

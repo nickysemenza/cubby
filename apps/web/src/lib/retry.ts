@@ -117,6 +117,7 @@ export async function pollUntil<T>(
   const deadline = Date.now() + timeoutMs;
   let failure: unknown;
   while (Date.now() < deadline) {
+    signal?.throwIfAborted();
     if (aborted()) throw new Error(`${label} wait aborted`);
     try {
       const value = await read();

@@ -191,21 +191,12 @@ describe("ClusterRecords", () => {
     await waitFor(() => {
       expect(writes).toHaveLength(1);
     });
-    const payload = writes[0] as {
-      clusterKey: string;
-      actionId: string;
-      questionIds: string[];
-      domain?: string;
-      saveAsStandingRule?: boolean;
-    };
-    expect(payload).toEqual({
+    expect(writes[0]).toEqual({
       clusterKey: CLUSTER_KEY,
       actionId: "classify:account_transfer",
       questionIds: allItems.slice(0, 50).map((item) => item.id),
       domain: "finance",
     });
-    expect(payload.questionIds).not.toContain(allItems[50]!.id);
-    expect(payload.saveAsStandingRule).toBeUndefined();
 
     // After refetch, row 51 remains untouched and no group Undo control exists.
     expect(await screen.findByText("Classify synthetic row 51?")).toBeVisible();

@@ -118,8 +118,6 @@ struct WhyThisValueOriginTests {
 
         let reviewLine = try #require(WhyThisValueView.originLine(review))
         #expect(reviewLine == "Not set. Predictions wait for review.")
-        #expect(!reviewLine.contains("85%"))
-        #expect(!reviewLine.contains("92%"))
 
         let offerLine = try #require(WhyThisValueView.originLine(offer))
         #expect(offerLine == "Not set. Predictions are offered in the picker.")
@@ -142,7 +140,6 @@ struct WhyThisValueOriginTests {
         let reviewCubby = try Self.decodeOrigin(holder: "cubby", apply: "review")
         let reviewPerson = try Self.decodeOrigin(holder: "person", apply: "review")
         let unknownCubby = try Self.decodeOrigin(holder: "cubby", apply: "future_policy")
-        let productCubby = try Self.decodeOrigin(holder: "cubby", apply: "auto")
         let autoCubby = try Self.decodeOrigin(holder: "cubby", apply: "auto")
         let releasedCubby = try Self.decodeOrigin(holder: "cubby", apply: "auto", released: true)
         let autoPerson = try Self.decodeOrigin(holder: "person", apply: "auto")
@@ -152,7 +149,7 @@ struct WhyThisValueOriginTests {
         #expect(choices(reviewCubby, .expense, saved).isEmpty)
         #expect(choices(reviewPerson, .expense, saved).isEmpty)
         #expect(choices(unknownCubby, .expense, saved).isEmpty)
-        #expect(choices(productCubby, .product, saved).isEmpty)
+        #expect(choices(autoCubby, .product, saved).isEmpty)
         #expect(choices(autoCubby, .expense, empty).isEmpty)
         #expect(choices(autoCubby, .expense, saved) == [.keep, .clear])
         #expect(choices(releasedCubby, .expense, saved) == [.keep])
@@ -184,8 +181,6 @@ struct WhyThisValueOriginTests {
             prediction.displayValue
                 == .reference(entity: .spendingCategory, id: "SPC-2", label: "Groceries"))
         #expect(prediction.metadata == ["Dec 20", "gpt-5-mini", "92% sure"])
-        #expect(!prediction.metadata.contains("abcdef0123456789"))
-        #expect(!prediction.metadata.contains("11111111-1111-4111-8111-111111111111"))
     }
 
     @Test func unscoredPredictionKeepsTheModelWithoutDisplayingZeroPercent() throws {

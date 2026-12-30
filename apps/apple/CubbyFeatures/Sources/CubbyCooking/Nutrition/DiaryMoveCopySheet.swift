@@ -13,6 +13,11 @@ struct DiaryMoveCopySheet: View {
         case repeatFoods(title: String, day: String? = nil)
     }
 
+    private struct DestinationRead: Hashable {
+        let day: String
+        let attempt: Int
+    }
+
     private enum Diner: Hashable {
         case person(String)
         case both
@@ -31,6 +36,8 @@ struct DiaryMoveCopySheet: View {
     @State private var destinations: [EntityRow] = []
     @State private var destinationID: String?
     @State private var loadedDay: String?
+    @State private var destinationLoadError: String?
+    @State private var destinationAttempt = 0
     @State private var choosingDate = false
     @State private var isSaving = false
     @State private var committedDestinationID: String?
@@ -164,6 +171,11 @@ struct DiaryMoveCopySheet: View {
                             .foregroundStyle(CubbyTokens.destructive)
                     }
                 }
+                if let destinationLoadError {
+                    Section {
+                        InlineLoadFailure(message: destinationLoadError) { destinationAttempt += 1 }
+                    }
+                }
                 destinationSection
                     .disabled(isSaving || committedDestinationID != nil || moveNeedsVerification)
                 if isMove {
@@ -174,19 +186,19 @@ struct DiaryMoveCopySheet: View {
                 }
             }
             .interactiveDismissDisabled(isSaving)
-            .task(id: targetDay) {
+            .task(id: DestinationRead(day: targetDay, attempt: destinationAttempt)) {
                 let day = targetDay
                 destinationID = nil
                 loadedDay = nil
                 destinations = []
-                errorMessage = nil
+                destinationLoadError = nil
                 do {
                     let rows = try await model.previewMeals(on: day)
                     guard !Task.isCancelled, day == targetDay else { return }
                     destinations = rows
                     loadedDay = day
                 } catch {
-                    if !Task.isCancelled { errorMessage = error.userMessage }
+                    if !Task.isCancelled, day == targetDay { destinationLoadError = error.userMessage }
                 }
             }
             .onChange(of: targetSlot) { destinationID = nil }
@@ -344,7 +356,7 @@ struct DiaryMoveCopySheet: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(isOn ? "Include \(draft.name)" : "Leave out \(draft.name)")
+            .accessibilityLabel(isOn ? "Leave out \(draft.name)" : "Include \(draft.name)")
             .accessibilityAddTraits(isOn ? .isSelected : [])
 
             Thumb(

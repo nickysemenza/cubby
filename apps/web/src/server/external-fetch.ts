@@ -2,6 +2,7 @@ import ipaddr from "ipaddr.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 export { MAX_EXTERNAL_HTML_BYTES } from "@cubby/schemas/values/constants";
 export const MAX_EXTERNAL_IMAGE_BYTES = 50 * 1024 * 1024;
 
@@ -57,10 +58,10 @@ function isPrivateIp(host: string): boolean {
 }
 
 /** Validate a user/upstream-controlled URL before a server-side fetch. */
-export function validateExternalHttpUrl(value: string | URL): URL {
+export function validateExternalHttpUrl(value: string | URL, base?: URL): URL {
   let url: URL;
   try {
-    url = value instanceof URL ? new URL(value) : new URL(value);
+    url = new URL(value, base);
   } catch {
     throw new ExternalFetchError(
       "External URL must be a valid URL",
@@ -99,7 +100,7 @@ export function validateExternalHttpUrl(value: string | URL): URL {
 /** Safe log representation: never includes credentials, query, or fragment. */
 export function sanitizeExternalUrl(value: string | URL): string {
   try {
-    const url = value instanceof URL ? new URL(value) : new URL(value);
+    const url = new URL(value);
     return `${url.origin}${url.pathname}`;
   } catch {
     return "[invalid-url]";
@@ -243,7 +244,7 @@ export async function fetchExternalResponse(
         });
         throw controller.signal.reason;
       }
-      if (response.status < 300 || response.status >= 400) {
+      if (!REDIRECT_STATUSES.has(response.status)) {
         const boundedResponse = responseWithDeadline(
           response,
           controller.signal,
@@ -267,7 +268,7 @@ export async function fetchExternalResponse(
           "missing-location",
         );
       }
-      current = validateExternalHttpUrl(new URL(location, current));
+      current = validateExternalHttpUrl(location, current);
       onRedirect?.(current);
     }
   } finally {
@@ -324,11 +325,14 @@ export async function readResponseWithLimit(
       if (!value) continue;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel();
-        throw new ExternalFetchError(
+        const error = new ExternalFetchError(
           `External response exceeds ${maxBytes} bytes`,
           "body-too-large",
         );
+        await reader.cancel(error).catch(() => {
+          // SILENT: a cleanup failure must not replace the size diagnostic.
+        });
+        throw error;
       }
       chunks.push(value);
     }

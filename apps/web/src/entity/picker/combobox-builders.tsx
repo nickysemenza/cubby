@@ -71,7 +71,6 @@ const pickerAliases = z.array(z.string());
 const pickerTitle = z.string();
 const emojiValue = z.string().nullable().optional();
 
-/** Trailing chips a row shows at most — the inspo row: one or two figures. */
 const MAX_TRAILING = 2;
 /** `meta` facts the second line shows at most, so rows stay two lines. */
 const MAX_META = 2;
@@ -88,9 +87,10 @@ function recordRowProjection<E extends ShortcodeType>(
   entity: E,
   record: PickerRecord,
 ) {
-  const titleField = entityMetadata(queryClient, entity).summary.titleField;
-  const slotted = entityMetadata(queryClient, entity)
-    .fields.fields.flatMap((field) => {
+  const metadata = entityMetadata(queryClient, entity);
+  const titleField = metadata.summary.titleField;
+  const slotted = metadata.fields.fields
+    .flatMap((field) => {
       const mobile = field.display.mobile;
       if (!mobile || field.key === titleField) return [];
       return [{ field, slot: mobile.slot, priority: mobile.priority ?? 50 }];
@@ -98,10 +98,17 @@ function recordRowProjection<E extends ShortcodeType>(
     .sort((a, b) => a.priority - b.priority);
   const text = (entry: (typeof slotted)[number]) =>
     compactFieldText(queryClient, entity, record, entry.field);
-  const subtitle = slotted
-    .filter((entry) => entry.slot === "subtitle")
-    .find((entry) => !!text(entry));
-  const secondary = subtitle ? text(subtitle) : null;
+  let subtitle: (typeof slotted)[number] | undefined;
+  let secondary: string | null = null;
+  for (const entry of slotted) {
+    if (entry.slot !== "subtitle") continue;
+    const formatted = text(entry);
+    if (formatted) {
+      subtitle = entry;
+      secondary = formatted;
+      break;
+    }
+  }
   const rawSubtitle = subtitle
     ? readPathValue(
         record,
@@ -134,13 +141,17 @@ function recordRowProjection<E extends ShortcodeType>(
   };
 }
 
+function readDisplayCover(record: object) {
+  const envelope = fieldEnvelopeFor(record, "displayImages");
+  return envelope
+    ? displayImagesField.nullable().parse(fieldValueOf(envelope))?.[0]
+    : undefined;
+}
+
 /** `displayImages[0]` is the server-resolved cover for every entity that
  * declares images; the record's emoji (or entity glyph) stands in otherwise. */
 function recordThumb(entity: ShortcodeType, record: PickerRecord): PickerThumb {
-  const envelope = fieldEnvelopeFor(record, "displayImages");
-  const cover = envelope
-    ? displayImagesField.nullable().parse(fieldValueOf(envelope))?.[0]
-    : undefined;
+  const cover = readDisplayCover(record);
   return {
     imageUrl: cover ? preferredImageUrl(cover) : null,
     fallback: (
@@ -233,10 +244,14 @@ function searchHitThumb(hit: SearchHit, entity: SearchableEntity): PickerThumb {
       name: hit.title,
       logo: hit.imageUrl ? { url: hit.imageUrl } : null,
     });
+  const type =
+    entity === "location" ? locationType.safeParse(hit.typeHint) : null;
   return {
     imageUrl: hit.imageUrl,
     fallback: hit.emoji ? (
       <RecordEmoji entity={entity} emoji={hit.emoji} />
+    ) : type?.success ? (
+      <LocationIcon type={type.data} product={null} size={14} />
     ) : (
       <EntityIcon entity={entity} size={14} />
     ),
@@ -288,10 +303,7 @@ export const buildProductComboboxItem = (
               inventoryCount: product.inventoryEntry.length,
               locationCount: ledger.locationCount,
             }));
-  const coverEnvelope = fieldEnvelopeFor(product, "displayImages");
-  const cover = coverEnvelope
-    ? displayImagesField.nullable().parse(fieldValueOf(coverEnvelope))?.[0]
-    : undefined;
+  const cover = readDisplayCover(product);
   const coverImageUrl = Object.hasOwn(product.fields ?? {}, "displayImages")
     ? cover
       ? preferredImageUrl(cover)

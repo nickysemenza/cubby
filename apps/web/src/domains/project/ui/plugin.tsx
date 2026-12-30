@@ -27,7 +27,9 @@ export const plugin = defineEntityWebPlugin("project")({
       ),
       untitled: true,
     }),
-    schedule: detailSlot(() => named(import("./slots"), "ProjectSchedule")),
+    schedule: detailSlot(() =>
+      named(import("./project-schedule"), "ProjectSchedule"),
+    ),
     analytics: implemented({
       component: lazy(() =>
         named(import("./project-summary"), "ProjectAnalyticsSlot"),

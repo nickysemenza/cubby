@@ -49,7 +49,7 @@ export const searchTermsSql = (query: string): SQL => {
 
 export const buildPrefixTsQuery = (query: string): string =>
   searchTerms(query)
-    .map((term) => `${term.replace(/[':&|!()]/g, "")} :*`.replace(" ", ""))
+    .map((term) => `${term}:*`)
     .join(" & ");
 
 /** Postgres owns the stopword list: English drops the term and simple keeps it. */
@@ -322,7 +322,7 @@ export const snippetTextSql = sql`CROSS JOIN LATERAL (SELECT left(
  */
 export const buildAnyPrefixTsQuery = (query: string): string =>
   searchTerms(query)
-    .map((term) => `${term.replace(/[':&|!()]/g, "")}:*`)
+    .map((term) => `${term}:*`)
     .join(" | ");
 
 /** Indexed admission is a superset; the shared matcher still decides eligibility. */

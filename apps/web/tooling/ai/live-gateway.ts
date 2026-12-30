@@ -237,6 +237,7 @@ async function reportEvaluationFailure(
   // refusal is only a zero-cost candidate; the host also requires the exact
   // failed receipt with no usage before releasing it.
   let refused = false;
+  let classifyError: Error | undefined;
   try {
     const funding = route && creditFundingFor(route);
     if (upstream && funding)
@@ -246,13 +247,52 @@ async function reportEvaluationFailure(
           text: await upstream.clone().text(),
           funding,
         }) !== null;
-  } finally {
-    await fetch(env.EVAL_BUDGET_URL, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: refused ? "refused" : "failed", id }),
-    });
+  } catch (error) {
+    classifyError =
+      error instanceof Error
+        ? error
+        : new Error(String(error), { cause: error });
   }
+  const action = refused ? "refused" : "failed";
+  const report = await fetch(env.EVAL_BUDGET_URL, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action, id }),
+  });
+  const reportBody = await report.text();
+  if (action === "refused") {
+    if (report.status !== 200) {
+      const reportError = new Error(
+        `Evaluation budget refused-report failed (${report.status}): ${reportBody.slice(0, 400)}`,
+      );
+      if (classifyError !== undefined) {
+        throw new AggregateError(
+          [classifyError, reportError],
+          "Evaluation refusal classification and budget report failed",
+          { cause: classifyError },
+        );
+      }
+      throw reportError;
+    }
+  } else {
+    const expectedStop =
+      report.status === 403 &&
+      reportBody.includes("Unknown physical-call outcome");
+    if (!expectedStop && report.status !== 200) {
+      const reportError = new Error(
+        `Evaluation budget failure-report failed (${report.status}): ${reportBody.slice(0, 400)}`,
+      );
+      if (classifyError !== undefined) {
+        throw new AggregateError(
+          [classifyError, reportError],
+          "Evaluation failure classification and budget report failed",
+          { cause: classifyError },
+        );
+      }
+      throw reportError;
+    }
+  }
+  if (classifyError !== undefined) throw classifyError;
 }
 
 const bodyModel = z.looseObject({ model: z.string() });

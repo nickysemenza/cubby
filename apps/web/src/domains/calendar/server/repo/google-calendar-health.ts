@@ -130,9 +130,8 @@ export async function googleCalendarOperatorReport(
     const stale =
       !sync?.lastSuccessAt ||
       now.getTime() - sync.lastSuccessAt.getTime() > STALE_AFTER_MS;
-    const health: OperatorHealth = source.unavailableAt
-      ? "warning"
-      : failing === "auth_required"
+    const health: OperatorHealth =
+      source.unavailableAt || failing === "auth_required"
         ? "warning"
         : failing
           ? (sync?.failureCount ?? 0) >= 3

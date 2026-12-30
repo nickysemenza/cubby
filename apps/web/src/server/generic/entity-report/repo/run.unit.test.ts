@@ -14,6 +14,44 @@ import {
 } from "~/domains/run/server/repo/report-run";
 import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 
+import { runsHealth, type OperatorRun } from "./operator-baseline";
+
+describe("operator Run health", () => {
+  it("keeps a recent failure visible during a retry until a newer Run completes", () => {
+    const failure: OperatorRun = {
+      shortcode: "RUN-4K7M",
+      purpose: "purchase_validation",
+      status: "failed",
+      failureCode: "fixture_failure",
+      diagnostic: null,
+      startedAt: "2026-09-20T16:00:00.000Z",
+      touchedAt: null,
+      durationMs: 3000,
+      writes: 0,
+    };
+    const retry = {
+      ...failure,
+      shortcode: "RUN-4K7N",
+      startedAt: "2026-09-21T16:00:00.000Z",
+      status: "running",
+      failureCode: null,
+      durationMs: null,
+    };
+    const now = Date.parse(retry.startedAt);
+    const unresolved = runsHealth([retry, failure], now);
+    expect(unresolved?.health).toBe("error");
+    expect(unresolved?.summary).toContain("RUN-4K7N running");
+    expect(unresolved?.summary).toContain("RUN-4K7M failed");
+    expect(unresolved?.sentryUrl).toContain(failure.shortcode);
+    const completed = runsHealth(
+      [{ ...retry, status: "completed" }, failure],
+      now,
+    );
+    expect(completed?.health).toBe("ok");
+    expect(completed?.sentryUrl).toBeNull();
+  });
+});
+
 const RUN_ID = shortcode("RUN-4K7M");
 const FINDING_ID = "8f0d4c2a-6b1e-4c7a-9a52-0d3f1e5b7c91";
 

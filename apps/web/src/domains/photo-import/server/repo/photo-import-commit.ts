@@ -22,7 +22,6 @@ import {
   type ImportImageRow,
   persistLocalImageAnalysis,
   persistReusedImageSuggestions,
-  withPhotoImportTransaction,
 } from "~/domains/photo-import/server/repo/photo-import";
 import { finalizeImportedImages } from "~/domains/photo-import/server/repo/photo-import-finalize";
 import {
@@ -33,7 +32,10 @@ import {
   uploadToS3,
 } from "~/server/clients/s3";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { runAfterCommit } from "~/server/db/helpers/core";
+import {
+  runAfterCommit,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { registerLocationImageChange } from "~/server/entity-kernel/repo/mutation-side-effects";
 import { createAppError } from "~/server/errors/app-error";
@@ -119,7 +121,7 @@ export interface PhotoImportCommitPorts {
   activateImages: typeof activateImportImages;
   persistAnalysis: typeof persistLocalImageAnalysis;
   persistReusedSuggestions: typeof persistReusedImageSuggestions;
-  withTransaction: typeof withPhotoImportTransaction;
+  withTransaction: typeof withTransactionDatabase;
   recordChange: typeof recordChange;
   registerLocationImageChange: typeof registerLocationImageChange;
   /** Injectable so a unit test can stub the DB writes `applyImportProvenance`
@@ -140,7 +142,7 @@ export const productionPhotoImportCommitPorts: PhotoImportCommitPorts = {
   activateImages: activateImportImages,
   persistAnalysis: persistLocalImageAnalysis,
   persistReusedSuggestions: persistReusedImageSuggestions,
-  withTransaction: withPhotoImportTransaction,
+  withTransaction: withTransactionDatabase,
   recordChange,
   applyProvenance: applyImportProvenance,
   registerLocationImageChange,
@@ -156,7 +158,6 @@ const analysesMatch = (
 const verifyUploadedStagedImage = (
   row: ImportImageRow,
   imageId: string,
-  reuseAllowed: boolean,
 ): VerifiedStagedImage => {
   if (
     !row.sha256 ||
@@ -166,12 +167,6 @@ const verifyUploadedStagedImage = (
     throw createAppError(
       "IMAGE_PRECONDITION_FAILED",
       `Existing image ${imageId} is not available for reuse`,
-    );
-  }
-  if (!reuseAllowed) {
-    throw createAppError(
-      "IMAGE_PRECONDITION_FAILED",
-      `Existing image ${imageId} was not approved for reuse`,
     );
   }
   return {
@@ -324,18 +319,15 @@ export const sameStagedRow = (
 
 /**
  * Verify a flat set of staged/reused image selections against their rows:
- * bytes and dimensions for a fresh PENDING upload, availability (plus
- * `reuseAllowed`) for an already-UPLOADED exact-hash reuse. Shared by the
- * manifest commit path (which layers its own per-destination duplicate-
- * decision and analysis-consistency checks on top, see `verifyCommitImages`)
- * and the photo-inventory finalize path, which has no destination or
- * decision concept and always allows reuse of an exact-hash match `stage`
- * already returned.
+ * bytes and dimensions for a fresh PENDING upload, availability for an
+ * already-UPLOADED exact-hash reuse. Shared by the manifest commit path
+ * (which layers its own per-destination duplicate-decision and
+ * analysis-consistency checks on top, see `verifyCommitImages`) and the
+ * photo-inventory finalize path.
  */
 export async function verifyStagedImages(
   db: Database,
   items: readonly StagedImageIntegrityItem[],
-  options: { reuseAllowed: boolean },
   ports: PhotoImportCommitPorts,
 ): Promise<VerifiedStagedImage[]> {
   const itemsByCode = new Map<string, StagedImageIntegrityItem[]>();
@@ -365,9 +357,7 @@ export async function verifyStagedImages(
         );
       }
       if (row.status === "UPLOADED") {
-        verified.push(
-          verifyUploadedStagedImage(row, imageId, options.reuseAllowed),
-        );
+        verified.push(verifyUploadedStagedImage(row, imageId));
         continue;
       }
       if (row.status !== "PENDING") {
@@ -422,7 +412,6 @@ async function verifyCommitImages(
       width: item.analysis.width,
       height: item.analysis.height,
     })),
-    { reuseAllowed: true },
     ports,
   );
   try {
@@ -562,7 +551,7 @@ export async function commitPhotoImport(
   // transaction compares the locked row status and key with this snapshot before any route
   // write, so only one request can consume a PENDING image.
   const verified = await verifyCommitImages(context, input, ports);
-  const result = await withBoundStagedImages(context.db, verified, ports, () =>
+  return withBoundStagedImages(context.db, verified, ports, () =>
     ports.withTransaction(context.db, async (transactionDb) => {
       const imageCodes = verified.map(({ row }) =>
         parseShortcodeFor("image", row.shortcode),
@@ -630,11 +619,7 @@ export async function commitPhotoImport(
           });
       }
       await finalizeImportedImages(transactionDb, {
-        pending: lockedVerified.map(({ row, integrity, boundKey }) => ({
-          row,
-          integrity,
-          boundKey,
-        })),
+        pending: lockedVerified,
         analyses: lockedVerified
           .filter(
             (
@@ -681,6 +666,4 @@ export async function commitPhotoImport(
       } satisfies PhotoImportCommitResult;
     }),
   );
-
-  return result;
 }

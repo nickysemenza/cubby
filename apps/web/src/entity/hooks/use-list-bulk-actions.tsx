@@ -40,10 +40,6 @@ import {
  */
 const NO_ENTITY_ACTION_DEFINITIONS: readonly EntityActionDefinition[] = [];
 
-function emptyBulkActions<TData extends { id: string }>(): BulkAction<TData>[] {
-  return [];
-}
-
 export function useListBulkActions<TData extends { id: string }>({
   entity,
   bulkActions,
@@ -91,9 +87,7 @@ export function useListBulkActions<TData extends { id: string }>({
     includeCatalogActions ? undefined : NO_ENTITY_ACTION_DEFINITIONS,
     additionalActions,
   );
-  const registeredActions = registered.selectionActions.length
-    ? registered.selectionActions
-    : emptyBulkActions<TData>();
+  const registeredActions = registered.selectionActions;
   const editableEntity = generatedBrowserCrudEntities.find(
     (candidate) => candidate === entity,
   );

@@ -1,6 +1,6 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
-import { eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
@@ -535,6 +535,18 @@ describe("one order from two source documents", () => {
     );
     expect(await liveCents()).toBe(1000);
     expect(await livePurchases()).toHaveLength(1);
+    const preservedTax = await getDb(ctx.db)
+      .select({ name: expense.name, cost: expense.cost })
+      .from(expense)
+      .innerJoin(purchase, eq(expense.purchaseId, purchase.id))
+      .where(
+        and(
+          eq(purchase.shortcode, keepId),
+          eq(expense.lineKind, "tax"),
+          notDeleted(expense),
+        ),
+      );
+    expect(preservedTax).toEqual([{ name: "Tax", cost: 0n }]);
   });
 
   it("converges an existing duplicate atomically and replays its source inertly", async () => {
@@ -647,7 +659,7 @@ describe("one order from two source documents", () => {
   it("refuses to converge two rides from different threads when one carries no order id", async () => {
     const { vendor, notice, receipt } = await threadMails("ride-1", "ride-2");
     const ids: (string | null | undefined)[] = [];
-    for (const [key, mail, orderId = null] of [
+    for (const [key, mail, orderId] of [
       ["ride-1", notice, null],
       ["ride-2", receipt, "R-2"],
     ] as const)

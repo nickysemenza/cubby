@@ -11,7 +11,9 @@ import { categoryReadFixture } from "tooling/test/product-category-fixtures";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
+import { EntityIcon } from "~/entity/entities";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
+import { LocationIcon } from "~/entity/presentation/location-icons";
 
 import {
   buildLocationComboboxItem,
@@ -235,13 +237,19 @@ describe("location search picker imagery", () => {
     expect(pictured.thumb?.imageUrl).toBe(
       "https://example.com/workshop-drawer.jpg",
     );
-    const bare = buildSearchHitComboboxItem(
-      locationSearchHit({ imageUrl: null, typeHint: null }),
+    const drawer = buildSearchHitComboboxItem(
+      locationSearchHit({ imageUrl: null, typeHint: "drawer" }),
       "location",
     );
-    expect(bare.thumb?.imageUrl).toBeNull();
-    const { container } = render(bare.thumb?.fallback);
-    expect(container.querySelector("svg")).not.toBeNull();
+    expect(drawer.thumb?.imageUrl).toBeNull();
+    const drawerMarkup = render(drawer.thumb?.fallback).container.innerHTML;
+    const expectedDrawer = render(
+      <LocationIcon type="drawer" product={null} size={14} />,
+    ).container.innerHTML;
+    const genericLocation = render(<EntityIcon entity="location" size={14} />)
+      .container.innerHTML;
+    expect(drawerMarkup).toBe(expectedDrawer);
+    expect(drawerMarkup).not.toBe(genericLocation);
   });
 });
 

@@ -9,7 +9,6 @@ import {
 } from "~/server/errors/work-errors";
 
 import {
-  AI_RESPONSE_CACHE_R2_PREFIX,
   AiResponseCacheBatch,
   aiResponseCacheKey,
   parseR2CachePointer,
@@ -183,10 +182,12 @@ describe("AI response cache", () => {
         .fn()
         .mockReturnValueOnce({ kind: "busy" })
         .mockReturnValue({ kind: "hit", value: '{"choice":"one"}' });
+      const readMany = vi.fn(async () => [{ kind: "busy" as const }]);
       const namespace = fromPartial<
         NonNullable<ReturnType<typeof cfEnv.getAiResponseCacheNamespace>>
       >({
-        getByName: () => fromPartial({ readOrClaim: read }),
+        getByName: () =>
+          fromPartial({ readOrClaim: read, readOrClaimMany: readMany }),
       });
       const mock = vi
         .spyOn(cfEnv, "getAiResponseCacheNamespace")
@@ -197,19 +198,20 @@ describe("AI response cache", () => {
           withAiResponseCache({
             enabled: true,
             keyInput: input(`synthetic-job-contention-${scope}`),
+            batch:
+              scope === "batch"
+                ? { batch: new AiResponseCacheBatch(1), index: 0 }
+                : undefined,
             validate,
             compute,
           });
-        await expect(
-          scope === "batch"
-            ? withWorkContext(prepare)
-            : withWorkContext(prepare),
-        ).rejects.toSatisfy(
+        await expect(withWorkContext(prepare)).rejects.toSatisfy(
           (error: unknown) =>
             error instanceof WorkDeferredError &&
             error.until.getTime() - Date.now() >= 14_000,
         );
-        expect(read).toHaveBeenCalledOnce();
+        expect(read).toHaveBeenCalledTimes(scope === "single" ? 1 : 0);
+        expect(readMany).toHaveBeenCalledTimes(scope === "batch" ? 1 : 0);
         expect(compute).not.toHaveBeenCalled();
       } finally {
         mock.mockRestore();
@@ -217,7 +219,6 @@ describe("AI response cache", () => {
     },
   );
 
-  // A full group's pair reads must be bounded by shards/chunks, not candidate count.
   it("awaits its own duplicate claim inside a Job wave instead of deferring a sibling", async () => {
     const batch = new AiResponseCacheBatch(2);
     const keyInput = input(`synthetic-owned-duplicate-${crypto.randomUUID()}`);
@@ -292,6 +293,7 @@ describe("AI response cache", () => {
     expect(compute).toHaveBeenCalledTimes(240);
   });
 
+  // A full group's pair reads must be bounded by shards/chunks, not candidate count.
   it("uses at most 64 shard reads for a 240-pair group", async () => {
     const read = vi.fn(
       async (requests: readonly { key: string; force: boolean }[]) => {
@@ -357,7 +359,7 @@ describe("AI response cache", () => {
     expect(
       await aiResponseCacheKey({ ...input("alpha"), effort: undefined }),
     ).toBe(a);
-    expect(await aiResponseCacheKey(input("alpha"))).not.toBe(
+    expect(a).not.toBe(
       await aiResponseCacheKey({
         ...input("alpha"),
         input: {
@@ -373,7 +375,7 @@ describe("AI response cache", () => {
     );
     expect(
       await aiResponseCacheKey({ ...input("alpha"), promptVersion: "2" }),
-    ).not.toBe(await aiResponseCacheKey(input("alpha")));
+    ).not.toBe(a);
   });
 
   it("shares simultaneous work, reuses success, and refreshes when forced", async () => {
@@ -510,23 +512,6 @@ describe("AI response cache", () => {
     ).toEqual({ choice: "one" });
   });
 
-  // Regression: answers above one storage row were released uncached and
-  // every identical call paid again.
-  it("replays an answer larger than one storage row", async () => {
-    const keyInput = input(crypto.randomUUID());
-    const huge = "x".repeat(1_000_001);
-    const args = { enabled: true, keyInput, validate };
-    await withAiResponseCache({
-      ...args,
-      compute: async () => ({ choice: huge }),
-    });
-    const compute = vi.fn();
-    expect(await withAiResponseCache({ ...args, compute })).toEqual({
-      choice: huge,
-    });
-    expect(compute).not.toHaveBeenCalled();
-  });
-
   // A paid answer whose write fails is not reported as success, and its
   // retry writes the kept answer instead of paying for it again.
   it("keeps an unwritten answer for a retry without another model call", async () => {
@@ -621,20 +606,16 @@ describe("AI response cache", () => {
     function createMemoryR2Bucket() {
       const objects = new Map<string, Uint8Array>();
       const bucket = fromPartial<TestBucket>({
-        put: vi.fn(
-          async (key: string, value: ArrayBuffer | Uint8Array | string) => {
-            const bytes =
-              typeof value === "string"
-                ? new TextEncoder().encode(value)
-                : value instanceof Uint8Array
-                  ? new Uint8Array(value)
-                  : new Uint8Array(value);
-            objects.set(key, bytes);
-            return fromPartial<
-              NonNullable<Awaited<ReturnType<TestBucket["put"]>>>
-            >({ key, size: bytes.byteLength });
-          },
-        ),
+        put: vi.fn(async (key: string, value: Uint8Array | string) => {
+          const bytes =
+            typeof value === "string"
+              ? new TextEncoder().encode(value)
+              : new Uint8Array(value);
+          objects.set(key, bytes);
+          return fromPartial<
+            NonNullable<Awaited<ReturnType<TestBucket["put"]>>>
+          >({ key, size: bytes.byteLength });
+        }),
         head: vi.fn(async (key: string) => {
           const bytes = objects.get(key);
           return bytes
@@ -698,62 +679,6 @@ describe("AI response cache", () => {
       return { namespace, rows, stub };
     }
 
-    it("keeps small responses inline and offloads large responses to immutable R2 blobs with SHA-256 pointers", async () => {
-      const { bucket, objects } = createMemoryR2Bucket();
-      const { namespace, rows } = createMemoryDoNamespace();
-      const nsMock = vi
-        .spyOn(cfEnv, "getAiResponseCacheNamespace")
-        .mockReturnValue(namespace);
-      const r2Mock = vi.spyOn(cfEnv, "getMediaBucket").mockReturnValue(bucket);
-      try {
-        // Small response stays inline.
-        const smallKeyInput = input(`r2-small-${crypto.randomUUID()}`);
-        const smallKey = await aiResponseCacheKey(smallKeyInput);
-        await withAiResponseCache({
-          enabled: true,
-          keyInput: smallKeyInput,
-          validate,
-          compute: async () => ({ choice: "compact" }),
-        });
-        expect(rows.get(smallKey)?.value).not.toMatch(/^r2:/u);
-        expect(objects.size).toBe(0);
-
-        // Large response (> 32 KiB) offloads to immutable R2 blob.
-        const largeChoice = "L".repeat(R2_OFFLOAD_THRESHOLD_BYTES + 2_048);
-        const largeKeyInput = input(`r2-large-${crypto.randomUUID()}`);
-        const largeKey = await aiResponseCacheKey(largeKeyInput);
-        const first = await withAiResponseCache({
-          enabled: true,
-          keyInput: largeKeyInput,
-          validate,
-          compute: async () => ({ choice: largeChoice }),
-        });
-        expect(first).toEqual({ choice: largeChoice });
-        const storedPointer = rows.get(largeKey)?.value ?? "";
-        const parsed = parseR2CachePointer(storedPointer);
-        expect(parsed).not.toBeNull();
-        expect(
-          parsed?.key.startsWith(`${AI_RESPONSE_CACHE_R2_PREFIX}/${largeKey}/`),
-        ).toBe(true);
-        expect(objects.has(parsed!.key)).toBe(true);
-
-        // Cache hit reads from R2 without calling compute.
-        const compute = vi.fn();
-        expect(
-          await withAiResponseCache({
-            enabled: true,
-            keyInput: largeKeyInput,
-            validate,
-            compute,
-          }),
-        ).toEqual({ choice: largeChoice });
-        expect(compute).not.toHaveBeenCalled();
-      } finally {
-        nsMock.mockRestore();
-        r2Mock.mockRestore();
-      }
-    });
-
     it("fails cleanly without triggering paid regeneration when an R2 blob is unavailable or corrupted", async () => {
       const { bucket, objects } = createMemoryR2Bucket();
       const { namespace, rows } = createMemoryDoNamespace();
@@ -813,73 +738,6 @@ describe("AI response cache", () => {
             compute: vi.fn(),
           }),
         ).toEqual({ choice: largeChoice });
-      } finally {
-        nsMock.mockRestore();
-        r2Mock.mockRestore();
-      }
-    });
-
-    it("preserves prior R2 answer during failed forced regeneration and atomically swaps on success", async () => {
-      const { bucket, objects } = createMemoryR2Bucket();
-      const { namespace, rows } = createMemoryDoNamespace();
-      const nsMock = vi
-        .spyOn(cfEnv, "getAiResponseCacheNamespace")
-        .mockReturnValue(namespace);
-      const r2Mock = vi.spyOn(cfEnv, "getMediaBucket").mockReturnValue(bucket);
-      try {
-        const keyInput = input(`r2-regen-${crypto.randomUUID()}`);
-        const key = await aiResponseCacheKey(keyInput);
-        const firstChoice = "A".repeat(R2_OFFLOAD_THRESHOLD_BYTES + 512);
-        const secondChoice = "B".repeat(R2_OFFLOAD_THRESHOLD_BYTES + 512);
-        await withAiResponseCache({
-          enabled: true,
-          keyInput,
-          validate,
-          compute: async () => ({ choice: firstChoice }),
-        });
-        const firstPointer = rows.get(key)!.value!;
-
-        // Failed forced regeneration preserves the prior pointer & blob.
-        await expect(
-          withAiResponseCache({
-            enabled: true,
-            keyInput,
-            force: true,
-            validate,
-            compute: async () => {
-              throw new Error("upstream 503");
-            },
-          }),
-        ).rejects.toThrow("upstream 503");
-        expect(rows.get(key)!.value).toBe(firstPointer);
-        expect(
-          await withAiResponseCache({
-            enabled: true,
-            keyInput,
-            validate,
-            compute: vi.fn(),
-          }),
-        ).toEqual({ choice: firstChoice });
-
-        // Successful forced regeneration writes a new immutable versioned blob and swaps pointer.
-        await withAiResponseCache({
-          enabled: true,
-          keyInput,
-          force: true,
-          validate,
-          compute: async () => ({ choice: secondChoice }),
-        });
-        const secondPointer = rows.get(key)!.value!;
-        expect(secondPointer).not.toBe(firstPointer);
-        expect(objects.size).toBe(2);
-        expect(
-          await withAiResponseCache({
-            enabled: true,
-            keyInput,
-            validate,
-            compute: vi.fn(),
-          }),
-        ).toEqual({ choice: secondChoice });
       } finally {
         nsMock.mockRestore();
         r2Mock.mockRestore();

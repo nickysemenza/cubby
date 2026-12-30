@@ -47,7 +47,6 @@ import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
-  auditLog,
   entityExternalId,
   expense,
   externalSource,
@@ -61,7 +60,6 @@ import {
   vendorAccount,
   email,
 } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
 import { liveAliasSql } from "~/server/lib/live-row";
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
@@ -525,32 +523,48 @@ export function itemizePurchaseFixture(ctx: TestContext) {
     return { run: active, itemize, reads, askedPairs, savePage, link };
   }
 
+  const rowsOf = async (query: ReturnType<typeof sql>) =>
+    (await q().execute<{ row: unknown }>(query)).rows.map(({ row }) => row);
+
   /** Everything the write may touch, without bookkeeping timestamps. */
   async function stateOf(purchaseId?: PurchaseId) {
     const only = purchaseId ? sql`WHERE t."purchaseId" = ${purchaseId}` : sql``;
-    const rows = async (query: ReturnType<typeof sql>) =>
-      (await q().execute<{ row: unknown }>(query)).rows.map(({ row }) => row);
     return {
-      purchases: await rows(
+      purchases: await rowsOf(
         sql`SELECT to_jsonb(t) - 'updatedAt' AS row FROM "Purchase" t ${purchaseId ? sql`WHERE t.id = ${purchaseId}` : sql``} ORDER BY t.id`,
       ),
-      expenses: await rows(
+      expenses: await rowsOf(
         sql`SELECT to_jsonb(t) - 'updatedAt' AS row FROM "Expense" t ${purchaseId ? sql`${only} AND ${liveAliasSql("t")}` : sql``} ORDER BY t.id`,
       ),
-      allocations: await rows(
+      allocations: await rowsOf(
         sql`SELECT to_jsonb(t) - 'updatedAt' AS row FROM "FinancialTransactionAllocation" t ${only} ORDER BY t.id`,
       ),
-      attributions: await rows(
+      attributions: await rowsOf(
         sql`SELECT to_jsonb(t) - 'updatedAt' AS row FROM "ExpenseAttribution" t WHERE ${liveAliasSql("t")} ORDER BY t.id`,
       ),
     };
   }
-  const evidence = async () => ({
-    observations: await q().$count(sourceOrderObservation),
-    audits: await q().$count(auditLog),
-    decisions: await q().$count(decision),
-    ...(await stateOf()),
-  });
+  const evidence = async () => {
+    const [observationRows, auditRows, decisionRows, state] = await Promise.all(
+      [
+        rowsOf(
+          sql`SELECT to_jsonb(t) - 'updatedAt' AS row FROM "SourceOrderObservation" t ORDER BY t.id`,
+        ),
+        rowsOf(sql`SELECT to_jsonb(t) AS row FROM "AuditLog" t ORDER BY t.id`),
+        rowsOf(sql`SELECT to_jsonb(t) AS row FROM "Decision" t ORDER BY t.id`),
+        stateOf(),
+      ],
+    );
+    return {
+      observations: observationRows.length,
+      audits: auditRows.length,
+      decisions: decisionRows.length,
+      observationRows,
+      auditRows,
+      decisionRows,
+      ...state,
+    };
+  };
 
   const lines = async (purchaseId: PurchaseId) =>
     (
@@ -676,8 +690,7 @@ export function itemizePurchaseFixture(ctx: TestContext) {
       )
     )[0]!;
 
-  /** Refuse, then prove the household is byte for byte what it was. */
-  /** The refusal's reason, or a complaint if the attempt left anything behind. */
+  /** Assert the attempt leaves captured financial and evidence state unchanged, then return its refusal reason or status. */
   async function refusal(attempt: () => Promise<ItemizePurchaseResult>) {
     const before = await evidence();
     const result = await attempt();
@@ -1003,6 +1016,10 @@ export function productLinkFixture(ctx: TestContext) {
   };
   const reasons = ({ lines: found }: LinkProductsResult) =>
     found.map((line) => (line.status === "applied" ? "applied" : line.reason));
+  const linked = ({ lines: [line] }: LinkProductsResult) => {
+    if (line?.status !== "applied") throw new Error(JSON.stringify(line));
+    return line;
+  };
   const newMug = { create: {} };
   /** One item's row and its link, as the order page prints them. */
   const mugRow = (cell: string, href = LISTING, label = "Pine mug") => ({
@@ -1042,6 +1059,7 @@ export function productLinkFixture(ctx: TestContext) {
     storeBeside,
     keepAddress,
     reasons,
+    linked,
     newMug,
     mugRow,
     readAgain,

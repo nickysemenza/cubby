@@ -294,7 +294,8 @@ struct PhotoUploaderTests {
             data: original, filename: "original.png", contentType: "image/png")
         let uploaded = Mutex<Data?>(nil)
         let uploader = PhotoUploader(service: service) { fileURL, _, _ in
-            uploaded.withLock { $0 = try? Data(contentsOf: fileURL) }
+            let data = try Data(contentsOf: fileURL)
+            uploaded.withLock { $0 = data }
         }
 
         _ = try await uploader.upload(

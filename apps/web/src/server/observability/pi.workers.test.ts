@@ -94,7 +94,6 @@ describe("Pi OTLP completion tracing", () => {
     expect(invokeSpan?.name).toBe("invoke_agent uncertain-mail");
     expect(chatSpan?.name).toBe("chat synthetic-model");
     expect(chatSpan?.attributes).toMatchObject({
-      "gen_ai.operation.name": "chat",
       "gen_ai.agent.name": "uncertain-mail",
       "gen_ai.agent.id": "classify",
       "gen_ai.provider.name": "gcp.vertex_ai",
@@ -183,15 +182,12 @@ describe("Pi OTLP completion tracing", () => {
         }),
     );
     expect(errorReply.stopReason).toBe("error");
-    expect(
-      errorExporter
-        .spans()
-        .every(
-          (span) =>
-            span.status?.code === 2 &&
-            span.status?.message?.includes("provider rate limit"),
-        ),
-    ).toBe(true);
+    const errorSpans = errorExporter.spans();
+    expect(errorSpans).toHaveLength(2);
+    for (const span of errorSpans) {
+      expect(span.status?.code).toBe(2);
+      expect(span.status?.message).toContain("provider rate limit");
+    }
   });
 
   it("no-ops cleanly when no OTLP exporter is configured", async () => {

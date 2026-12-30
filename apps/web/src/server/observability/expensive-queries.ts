@@ -45,7 +45,7 @@ const expensiveQueriesSql = sql`
   SELECT queryid::text AS "queryId",
     pg_get_userbyid(userid)::text AS role,
     calls::float8 AS calls,
-    round(pages / calls)::float8 AS "pagesPerCall",
+    round(pages::numeric / calls)::float8 AS "pagesPerCall",
     pages::float8 AS "totalPages",
     (pages / all_pages)::float8 AS share,
     mean_exec_time AS "meanMs",

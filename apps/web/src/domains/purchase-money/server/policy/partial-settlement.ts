@@ -55,7 +55,6 @@ export function shipmentInvoiceDate(
   candidate: Pick<ExtractedOrderCandidate, "shipments">,
 ): Date | null {
   const shipments = candidate.shipments ?? [];
-  if (shipments.length === 0) return null;
   const anchors: { day: string; instant: Date }[] = [];
   for (const shipment of shipments) {
     for (const obs of shipment.observations ?? []) {
@@ -74,7 +73,6 @@ export function shipmentInvoiceDate(
       }
     }
   }
-  if (anchors.length === 0) return null;
   const days = new Set(anchors.map((a) => a.day));
   if (days.size !== 1) return null;
   return anchors[0]!.instant;
@@ -89,7 +87,7 @@ export function shipmentInvoiceDate(
 export function paymentProofAnchor(
   payment: { chargedAt?: string | Date | null },
   candidate:
-    | (Pick<ExtractedOrderCandidate, "shipments" | "sourceEvent"> & {
+    | (Pick<ExtractedOrderCandidate, "shipments"> & {
         payments?: readonly unknown[];
       })
     | null,

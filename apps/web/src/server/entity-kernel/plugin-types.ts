@@ -16,7 +16,7 @@ import type { EntityKernelEntity } from "~/server/entity-kernel/contracts";
 import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-context";
 import type { ReportDependency } from "~/server/generic/entity-report/repo/dependency";
 
-type EntityReadSchemas = EntityBindingSchemas & {
+export type EntityReadSchemas = EntityBindingSchemas & {
   id: ParseableSchema<string>;
   filters: z.ZodObject;
 };

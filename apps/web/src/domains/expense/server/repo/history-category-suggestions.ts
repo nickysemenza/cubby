@@ -634,7 +634,6 @@ export async function refreshHistoryCategorySuggestionsPage(
       : [];
     const score = scoreHistorySuggestion(
       {
-        expenseId: target.expenseId,
         purchaseId: target.purchaseId,
         amountMinor: target.amountMinor,
         date: target.date,

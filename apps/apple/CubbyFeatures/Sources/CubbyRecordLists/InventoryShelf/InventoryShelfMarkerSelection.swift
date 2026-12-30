@@ -23,7 +23,7 @@ nonisolated struct InventoryShelfMarkerSelection: Equatable {
     }
 
     func quantity(tag: String) -> Double {
-        groups.reduce(0) { $0 + ($1.tags.contains(tag) ? $1.quantity : 0) }
+        inventoryShelfTaggedQuantity(in: groups, tag: tag)
     }
 
     func overlaps(for tag: String) -> [Overlap] {

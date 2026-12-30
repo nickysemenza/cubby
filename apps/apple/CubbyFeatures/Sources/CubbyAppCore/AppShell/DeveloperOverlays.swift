@@ -6,15 +6,8 @@ import SwiftUI
 /// route decisions, ids and the record detail's raw JSON, and request timing). `RootView` sets this from
 /// `@AppStorage("developerOverlays")`; every layer reads it as `@Environment(\.developerOverlays)`
 /// rather than its own `@AppStorage`, so toggling in `DevView` updates every open screen at once.
-private struct DeveloperOverlaysKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
 package extension EnvironmentValues {
-    var developerOverlays: Bool {
-        get { self[DeveloperOverlaysKey.self] }
-        set { self[DeveloperOverlaysKey.self] = newValue }
-    }
+    @Entry var developerOverlays = false
 }
 
 /// A developer-overlay caption: monospaced, secondary, and never reserving its own layout space
@@ -42,8 +35,7 @@ package struct DevOverlayText: View {
             }
             .font(.cubbyCode)
             .foregroundStyle(.white)
-            .padding(.horizontal, CubbyTokens.Space.xs)
-            .padding(.vertical, CubbyTokens.Space.xs)
+            .padding(CubbyTokens.Space.xs)
             .background(.black.opacity(0.6), in: .rect(cornerRadius: CubbyTokens.Radius.chip))
         } else {
             Text(text)

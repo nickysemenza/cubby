@@ -8,9 +8,7 @@
  *   3. Local-only `+` checkout badge on unrecognized checkout pages.
  * - Alarms: config sync with heartbeat, and Pi durable agent command polling.
  * - Messages from the popup (extension pages only) and Cubby web bridge.
- *
- * Nothing here keeps the worker alive on purpose; every feature resumes from
- * storage on the next event.
+ * - A native port and command doorbell can keep the Chrome worker alive.
  */
 import type { BillingStop } from "@cubby/schemas/browser-companion";
 import type {
@@ -404,18 +402,17 @@ chrome.alarms.onAlarm.addListener((alarm) => {
           : null;
         const doorbellHealthy =
           grantId !== null && isCommandDoorbellHealthy(grantId);
-        let shouldPoll = !doorbellHealthy;
-        if (!shouldPoll && grantId !== null) {
+        let lastCommandPollAt: number | null = null;
+        if (doorbellHealthy) {
           const key = lastCommandPollKey(grantId);
           const raw = (await chrome.storage.local.get(key))[key];
-          const lastCommandPollAt =
+          lastCommandPollAt =
             typeof raw === "number" && Number.isFinite(raw) ? raw : null;
-          shouldPoll = shouldPollCommandsOnTasksAlarm({
-            doorbellHealthy,
-            lastCommandPollAt,
-          });
         }
-        if (shouldPoll) await runAgentCommands();
+        if (
+          shouldPollCommandsOnTasksAlarm({ doorbellHealthy, lastCommandPollAt })
+        )
+          await runAgentCommands();
       } finally {
         await retryDeferredUpdate(isUpdaterBusy);
       }
@@ -595,6 +592,12 @@ const BADGES = {
   problem: ["!", "#b45309"],
   order: ["+", "#2563eb"],
 } as const;
+const BADGE_TITLES = {
+  known: "In Cubby",
+  problem: "Couldn’t save to Cubby",
+  order: "Save this order to Cubby",
+  clear: "Cubby Capture",
+} as const;
 
 async function applyTabBadge(
   tabId: number,
@@ -611,8 +614,9 @@ async function applyTabBadge(
     .catch(() => {});
   if (color)
     await action.setBadgeBackgroundColor({ tabId, color }).catch(() => {});
-  const label = title ?? (badge === "clear" ? "Cubby Capture" : null);
-  if (label) await action.setTitle({ tabId, title: label }).catch(() => {});
+  await action
+    .setTitle({ tabId, title: title ?? BADGE_TITLES[badge] })
+    .catch(() => {});
 }
 
 /** Fingerprints in flight in this worker, so one receipt is sent once. */
@@ -629,7 +633,7 @@ async function manualRead<T>(
     return await run(read);
   } finally {
     void read.end().then(() => showWait(tabId));
-    activeManualClips = Math.max(0, activeManualClips - 1);
+    activeManualClips -= 1;
   }
 }
 const isUpdaterBusy = () =>
@@ -784,8 +788,6 @@ async function onPageSettled(
         "Looks like an order — save it to Cubby",
       );
     }
-    // Only wait for SPA hydration when the page is still an incomplete shell,
-    // an order page that hasn't finished rendering its receipt details, or an
     const mayHydrateOrder =
       probe.readiness?.ready === false ||
       probeInspection.kind === "order" ||
@@ -1080,8 +1082,6 @@ async function detect(tabId: number): Promise<Detected | null> {
   // Competing order IDs name no one order, so the store account answers.
   if (inspection.kind === "order" && reviewKind(inspection) === "order_list")
     return { ...bare, kind: "order_list", title: bundle.title };
-  // The snippet only feeds the search for a similar product or recipe, so a page
-  // that is neither sends none. Cubby offers a billing page's charges only then.
   const allowSnippet =
     inspection.kind === "product" ||
     inspection.kind === "recipe" ||
@@ -1098,7 +1098,6 @@ async function detect(tabId: number): Promise<Detected | null> {
     ...bare,
     kind: inspection.kind,
     title: bundle.title,
-    pageUrl: bundle.pageUrl,
     canonicalUrl: isHttpsUrl(bundle.canonicalUrl) ? bundle.canonicalUrl : null,
     identifiers: inspection.identifiers,
     image: bundle.candidateImageUrls[0] ?? null,
@@ -1117,13 +1116,13 @@ async function bridgeCaptureUrl(
   data: Record<string, unknown>,
 ): Promise<BridgeResponse> {
   const rawUrl = data["url"];
-  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+  const url = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (!url) {
     return {
       ok: false,
       error: "Missing url in payload.",
     };
   }
-  const url = rawUrl.trim();
   const destRaw = data["destination"];
   const destination: ClipDestination =
     destRaw === "order" ||

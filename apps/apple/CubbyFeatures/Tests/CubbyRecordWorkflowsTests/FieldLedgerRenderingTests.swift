@@ -375,12 +375,12 @@ struct FieldLedgerRenderingTests {
         #expect(entries[1].status == .fallback)
         #expect(entries[1].statusLabel == "Continue")
         #expect(entries[1].showsTitleBesideReference)
-        #expect(entries[1].referenceTitle == "Synthetic supply house")
-        #expect(entries[1].referenceID == "VEN-4K7M")
+        #expect(entries[1].reference?.title == "Synthetic supply house")
+        #expect(entries[1].reference?.id == "VEN-4K7M")
 
         // Row 3: category title matches record name, so no duplicate title beside link
         #expect(!entries[2].showsTitleBesideReference)
-        #expect(entries[2].referenceTitle == "Synthetic mulch category")
+        #expect(entries[2].reference?.title == "Synthetic mulch category")
         #expect(entries[2].statusLabel == "Not set")
 
         // Row 4: overridden purchase keeps server status label and marks next-on-reset
@@ -388,12 +388,12 @@ struct FieldLedgerRenderingTests {
         #expect(entries[3].statusLabel == "Evaluated · overridden")
         #expect(entries[3].isNextOnReset)
         #expect(entries[3].showsTitleBesideReference)
-        #expect(entries[3].referenceTitle == "Synthetic spring order")
+        #expect(entries[3].reference?.title == "Synthetic spring order")
 
         // Row 5: blocked status stays distinct from fallback
         #expect(entries[4].status == .blocked)
         #expect(entries[4].statusLabel == "Blocks fallback")
-        #expect(entries[4].referenceTitle == "Synthetic mixed store")
+        #expect(entries[4].reference?.title == "Synthetic mixed store")
 
         // Row 6: specific unavailable label preserved
         #expect(entries[5].status == .fallback)

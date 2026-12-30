@@ -30,6 +30,9 @@ import {
 // view's "grid" sub-mode. `showCost` adds a per-component batch-cost footer row
 // (the Prep view's cost atom); the export sheet leaves it off.
 
+const matrixWeightText = (grams: number, known: boolean, partial: boolean) =>
+  known ? `${gramText(grams)}${partial ? " (partial)" : ""}` : EMPTY_MARK;
+
 export function IngredientComponentGrid({
   tree,
   showCost = false,
@@ -62,7 +65,7 @@ export function IngredientComponentGrid({
     }
     // Per-component direct-leaf cost (the cost atom) — sums to `total`, same
     // axis as the gram subtotal row (sub-recipe rows aren't double-counted).
-    const { byComponent, total, totalUpper } = fullBatchCostByComponent(tree);
+    const cost = showCost ? fullBatchCostByComponent(tree) : null;
     return {
       // Column key is the component's recipe id — the same key `byComponent`
       // and `columnTotals` are keyed by, so cells look up without a mapping.
@@ -74,11 +77,17 @@ export function IngredientComponentGrid({
       rows: matrix,
       columnTotals: colTotals,
       grandTotal: sumBy(matrix, (r) => r.total),
-      costByComponent: byComponent,
-      costTotal: total,
-      costTotalUpper: totalUpper,
+      costByComponent: cost?.byComponent,
+      costTotal: cost?.total,
+      costTotalUpper: cost?.totalUpper,
     };
-  }, [tree]);
+  }, [showCost, tree]);
+
+  const totalWeightText = matrixWeightText(
+    grandTotal,
+    columnTotals.size > 0,
+    rows.some((row) => row.estimated),
+  );
 
   if (phoneRows && isMobile && !phoneTable)
     return (
@@ -87,7 +96,7 @@ export function IngredientComponentGrid({
         rows={[
           ...rows.map((row): PhoneRow => ({
             kind: "row",
-            id: row.ingredientId,
+            id: row.ingredientShortcode,
             title: (
               <EntityRefLink
                 entity="ingredient"
@@ -95,7 +104,11 @@ export function IngredientComponentGrid({
                 name={row.name}
               />
             ),
-            trailing: `${gramText(row.total)}${row.estimated ? " ~" : ""}`,
+            trailing: matrixWeightText(
+              row.total,
+              row.byComponent.size > 0,
+              row.estimated,
+            ),
             detail: columns.flatMap(({ key, exportLabel }) => {
               const grams = row.byComponent.get(key);
               return grams === undefined
@@ -107,7 +120,7 @@ export function IngredientComponentGrid({
             kind: "row",
             id: "total",
             title: "Total",
-            trailing: gramText(grandTotal),
+            trailing: totalWeightText,
             detail:
               showCost && costTotal != null
                 ? [
@@ -136,9 +149,7 @@ export function IngredientComponentGrid({
         columnTotals.has(recipeId)
           ? gramText(columnTotals.get(recipeId)!)
           : EMPTY_MARK,
-      pinnedCell: () => (
-        <span className="text-primary">{gramText(grandTotal)}</span>
-      ),
+      pinnedCell: () => <span className="text-primary">{totalWeightText}</span>,
     },
   ];
   if (showCost) {
@@ -146,13 +157,12 @@ export function IngredientComponentGrid({
       key: "cost",
       label: "Cost",
       emphasis: "plain",
-      cell: (recipeId) =>
-        costByComponent.has(recipeId)
-          ? formatCurrencyRange(
-              costByComponent.get(recipeId)!.price,
-              costByComponent.get(recipeId)!.priceUpper,
-            )
-          : EMPTY_MARK,
+      cell: (recipeId) => {
+        const cost = costByComponent?.get(recipeId);
+        return cost
+          ? formatCurrencyRange(cost.price, cost.priceUpper)
+          : EMPTY_MARK;
+      },
       pinnedCell: () => (
         <span className="text-primary">
           {costTotal != null
@@ -168,7 +178,7 @@ export function IngredientComponentGrid({
       cornerLabel="Ingredient"
       columns={columns}
       rows={rows.map((row) => ({
-        id: row.ingredientId,
+        id: row.ingredientShortcode,
         depth: 0,
         hasChildren: false,
         childCount: 0,
@@ -186,13 +196,17 @@ export function IngredientComponentGrid({
           align: "right",
           cellClassName: totalCell,
           exportValue: ({ data: row }) =>
-            `${gramText(row.total)}${row.estimated ? " ~" : ""}`,
-          cell: ({ data: row }) => (
-            <>
-              {gramText(row.total)}
-              {row.estimated && <span className="text-warning"> ~</span>}
-            </>
-          ),
+            matrixWeightText(
+              row.total,
+              row.byComponent.size > 0,
+              row.estimated,
+            ),
+          cell: ({ data: row }) =>
+            matrixWeightText(
+              row.total,
+              row.byComponent.size > 0,
+              row.estimated,
+            ),
         },
       ]}
       footer={footer}

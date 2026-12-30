@@ -113,9 +113,7 @@ const searchSink = (entity: SearchableEntity) =>
       // An unchanged re-publication (every snapshot cycle) leaves nothing new
       // to embed, so it schedules no sync job.
       if (scheduling && (await embeddingState(tx, entity, ids)) !== before) {
-        if (isEmbeddableEntity(entity)) {
-          await scheduleEmbeddingSync(tx);
-        }
+        await scheduleEmbeddingSync(tx);
         if (entity === "image") {
           await schedulePhotoEmbeddingSync(tx);
         }
@@ -124,14 +122,17 @@ const searchSink = (entity: SearchableEntity) =>
   });
 
 /** Recipe cost and nutrition totals, prepared with USDA outside publication. */
+const recipeCostingService = (db: Database) =>
+  new RecipeCostingService(db, {
+    findFoodsBatch: (lookups) =>
+      new USDAClient(requestUsdaRelease()).findFoodsBatch(lookups),
+  });
+
 const recipeTotalsSink = derivedSink({
   prepare: async (db, ids) => {
     // Per-record preparation repeats the same closure hundreds of times and
     // can outlive the page's lease before any work is published.
-    const service = new RecipeCostingService(db, {
-      findFoodsBatch: (lookups) =>
-        new USDAClient(requestUsdaRelease()).findFoodsBatch(lookups),
-    });
+    const service = recipeCostingService(db);
     const totals: Awaited<ReturnType<typeof service.computeStoredTotals>> =
       new Map();
     // Bound the ingredient graph retained at once; a page can contain 500 marks.
@@ -162,14 +163,7 @@ const recipeTotalsSink = derivedSink({
 const mealRecipeDecisionTotalsSink = derivedSink({
   preparationBatchSize: 20,
   prepare: (db, ids) =>
-    prepareMealRecipeDecisionTotals(
-      db,
-      new RecipeCostingService(db, {
-        findFoodsBatch: (lookups) =>
-          new USDAClient(requestUsdaRelease()).findFoodsBatch(lookups),
-      }),
-      ids,
-    ),
+    prepareMealRecipeDecisionTotals(db, recipeCostingService(db), ids),
   publish: async (tx, ids, prepared) => {
     const keep = new Set(ids);
     await commitMealRecipeDecisionTotals(

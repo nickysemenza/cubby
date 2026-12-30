@@ -52,6 +52,7 @@ test("calendar events open under their day in the floating inspector, edit in pl
     inspector.getByRole("navigation", { name: "Panel path" }),
   ).toHaveCount(0);
   await expect(page).not.toHaveURL(/record=/);
+  await expect(inspector).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(inspector).toHaveCount(0);
 });

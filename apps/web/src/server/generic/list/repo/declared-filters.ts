@@ -389,26 +389,25 @@ const columnPredicate = (
         booleanPredicate(first, optionalBoolean.parse(value)),
         presenceCondition(first.value, presence),
       );
-    case "multiselect":
-      return descriptor.stored?.array
-        ? arrayPredicate(
-            first,
-            optionalTextList.parse(value),
-            presence,
-            descriptor.match !== null &&
-              matchAll.parse(values[descriptor.match.field]),
-          )
-        : first.value instanceof SQL
-          ? or(
-              nonEmpty(optionalTextList.parse(value)) === undefined
-                ? undefined
-                : matchesStringValues(
-                    first.value,
-                    optionalTextList.parse(value),
-                  ),
-              presenceCondition(first.value, presence),
-            )
-          : eqAnyOrPresence(first.value, value, presence);
+    case "multiselect": {
+      if (descriptor.stored?.array)
+        return arrayPredicate(
+          first,
+          optionalTextList.parse(value),
+          presence,
+          descriptor.match !== null &&
+            matchAll.parse(values[descriptor.match.field]),
+        );
+      if (!(first.value instanceof SQL))
+        return eqAnyOrPresence(first.value, value, presence);
+      const selected = nonEmpty(optionalTextList.parse(value));
+      return or(
+        selected === undefined
+          ? undefined
+          : matchesStringValues(first.value, selected),
+        presenceCondition(first.value, presence),
+      );
+    }
     case "presence":
       return presenceCondition(first.value, presenceFilter.parse(value));
     case "idMulti":

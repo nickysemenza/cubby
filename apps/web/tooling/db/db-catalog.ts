@@ -24,8 +24,11 @@ export interface SchemaCatalog {
 
 type CatalogQueries = { [K in keyof SchemaCatalog]: string };
 
-const notExtensionMember = (oid: string) =>
-  `NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid IN ('pg_class'::regclass, 'pg_proc'::regclass, 'pg_type'::regclass) AND d.objid = ${oid} AND d.deptype = 'e')`;
+const notExtensionMember = (
+  className: "pg_class" | "pg_proc" | "pg_type",
+  oid: string,
+) =>
+  `NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = '${className}'::regclass AND d.objid = ${oid} AND d.deptype = 'e')`;
 
 const CATALOG_QUERIES: CatalogQueries = {
   relations: `
@@ -35,7 +38,7 @@ const CATALOG_QUERIES: CatalogQueries = {
         ELSE c.relkind::text END AS value
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
-      AND ${notExtensionMember("c.oid")}`,
+      AND ${notExtensionMember("pg_class", "c.oid")}`,
   columns: `
     SELECT format('%I.%I', c.relname, a.attname) AS key,
       concat_ws(' ', format_type(a.atttypid, a.atttypmod),
@@ -52,40 +55,48 @@ const CATALOG_QUERIES: CatalogQueries = {
     LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm')
       AND a.attnum > 0 AND NOT a.attisdropped
-      AND ${notExtensionMember("c.oid")}`,
+      AND ${notExtensionMember("pg_class", "c.oid")}`,
   constraints: `
     SELECT format('%I.%I', c.relname, con.conname) AS key,
       con.contype::text || ' ' || pg_get_constraintdef(con.oid) AS value
     FROM pg_constraint con
     JOIN pg_class c ON c.oid = con.conrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public' AND ${notExtensionMember("c.oid")}`,
+    WHERE n.nspname = 'public' AND ${notExtensionMember("pg_class", "c.oid")}`,
   indexes: `
-    SELECT format('%I.%I', i.tablename, i.indexname) AS key, i.indexdef AS value
-    FROM pg_indexes i
-    JOIN pg_class c ON c.relname = i.tablename
-    JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = i.schemaname
-    WHERE i.schemaname = 'public' AND ${notExtensionMember("c.oid")}`,
+    SELECT format('%I.%I', c.relname, ic.relname) AS key,
+      pg_get_indexdef(idx.indexrelid)
+        || CASE WHEN idx.indisvalid THEN ' [valid]' ELSE ' [invalid]' END AS value
+    FROM pg_index idx
+    JOIN pg_class ic ON ic.oid = idx.indexrelid
+    JOIN pg_class c ON c.oid = idx.indrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relkind IN ('r', 'm', 'p')
+      AND ic.relkind IN ('i', 'I')
+      AND ${notExtensionMember("pg_class", "c.oid")}
+      AND ${notExtensionMember("pg_class", "ic.oid")}`,
   triggers: `
     SELECT format('%I.%I', c.relname, t.tgname) AS key,
-      pg_get_triggerdef(t.oid) AS value
+      pg_get_triggerdef(t.oid) || ' [tgenabled=' || t.tgenabled::text || ']' AS value
     FROM pg_trigger t
     JOIN pg_class c ON c.oid = t.tgrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public' AND NOT t.tgisinternal`,
+    WHERE n.nspname = 'public' AND NOT t.tgisinternal
+      AND ${notExtensionMember("pg_class", "c.oid")}`,
   functions: `
     SELECT format('%I(%s)', p.proname, pg_get_function_identity_arguments(p.oid)) AS key,
       pg_get_functiondef(p.oid) AS value
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'public' AND p.prokind IN ('f', 'p')
-      AND ${notExtensionMember("p.oid")}`,
+      AND ${notExtensionMember("pg_proc", "p.oid")}`,
   enums: `
     SELECT t.typname AS key,
       string_agg(e.enumlabel, ', ' ORDER BY e.enumsortorder) AS value
     FROM pg_type t
     JOIN pg_enum e ON e.enumtypid = t.oid
     JOIN pg_namespace n ON n.oid = t.typnamespace
-    WHERE n.nspname = 'public' AND ${notExtensionMember("t.oid")}
+    WHERE n.nspname = 'public' AND ${notExtensionMember("pg_type", "t.oid")}
     GROUP BY t.typname`,
 };
 

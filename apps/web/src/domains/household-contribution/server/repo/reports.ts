@@ -371,7 +371,6 @@ async function loadTransfers(
         ts.id AS "transferId",
         ts."fromPartyId",
         ts."toPartyId",
-        leg.id AS "legId",
         leg."accountId" AS "legAccountId",
         leg."amountMinor" AS "legAmountMinor",
         coalesce(leg."transactionDate", leg."postedDate", ts.date) AS "legDate"
@@ -388,7 +387,6 @@ async function loadTransfers(
         ON c."amountMinor" = -l."legAmountMinor"
        AND ${notDeleted("c")}
        AND c."ledgerTransferId" IS NULL
-       AND c.id <> l."legId"
        AND c."accountId" <> l."legAccountId"
        AND c.kind IN (${transferKindsSql})
        AND c.status IN (${eligibleStatusesSql})
@@ -571,9 +569,8 @@ export async function householdContributionLedger(
       };
     },
   );
-  const parties: HouseholdContributionLedgerOut["parties"] = [
-    ...fundingParties,
-  ].sort((a, b) => a.party.name.localeCompare(b.party.name));
+  fundingParties.sort((a, b) => a.party.name.localeCompare(b.party.name));
+  const parties: HouseholdContributionLedgerOut["parties"] = fundingParties;
 
   const rawExpenseTotalCents = sum(
     expenseFacts.flatMap((row) =>

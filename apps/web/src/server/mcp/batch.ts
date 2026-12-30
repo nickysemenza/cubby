@@ -81,8 +81,8 @@ export interface McpBatchConfig<TItemInput extends z.ZodType, TItemOutput> {
   allowConcurrentMutations?: boolean;
   /**
    * Maximum serialized UTF-8 byte size for a read batch response. Index 0 is
-   * always kept; once adding a later item would exceed the cap, that item and
-   * any following items are returned as `not_started`.
+   * always kept. Results outside the returned prefix are `omitted` if the
+   * read ran, or `not_started` if the read never started.
    */
   maxOutputBytes?: number;
   /** The operation an item runs as, for delegated write scope; defaults to `name`. */
@@ -131,8 +131,20 @@ export function batchOutputSchema<TItemOutput extends z.ZodType>(
       requested: z.number().int().nonnegative(),
       succeeded: z.number().int().nonnegative(),
       failed: z.number().int().nonnegative(),
-      /** Present only when the budget stopped the batch early. */
-      notStarted: z.number().int().positive().optional(),
+      notStarted: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe("Operations that never started."),
+      omitted: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe(
+          "Reads that ran but whose results exceeded the response byte limit.",
+        ),
     }),
     results: z.array(
       z.discriminatedUnion("status", [
@@ -151,10 +163,20 @@ export function batchOutputSchema<TItemOutput extends z.ZodType>(
           index: z.number().int().nonnegative(),
           status: z.literal("not_started"),
         }),
+        z.object({
+          index: z.number().int().nonnegative(),
+          status: z
+            .literal("omitted")
+            .describe(
+              "This read ran, but the response byte limit excluded its result.",
+            ),
+        }),
       ]),
     ),
   });
 }
+
+const duplicateBatchItemIdSchema = z.object({ id: z.string() });
 
 function rejectDuplicateIds(
   key: string,
@@ -163,7 +185,7 @@ function rejectDuplicateIds(
 ): void {
   const seen = new Set<string>();
   for (const [index, item] of items.entries()) {
-    const id = z.object({ id: z.string() }).safeParse(item).data?.id;
+    const id = duplicateBatchItemIdSchema.safeParse(item).data?.id;
     if (!id) continue;
     if (seen.has(id))
       ctx.addIssue({
@@ -173,6 +195,25 @@ function rejectDuplicateIds(
       });
     seen.add(id);
   }
+}
+
+export function itemsBatchInputSchema<TItemInput extends z.ZodType>(config: {
+  itemInput: TItemInput;
+  maxItems?: number;
+  resultDetail?: BatchResultDetail;
+}) {
+  const fallback = config.resultDetail ?? "summary";
+  return z.strictObject({
+    items: z
+      .array(config.itemInput)
+      .min(1)
+      .max(config.maxItems ?? DEFAULT_BATCH_MAX_ITEMS),
+    resultDetail: mcpResultDetail
+      .default(fallback)
+      .describe(
+        `How much of each result to return. 'summary' gives {index, status, reference}; 'full' also includes the parsed item. Defaults to '${fallback}'.`,
+      ),
+  });
 }
 
 export function batchInputSchema<TItemInput extends z.ZodType>(
@@ -195,13 +236,10 @@ export function batchInputSchema<TItemInput extends z.ZodType>(
   };
   const schema = z.strictObject(envelope);
   return config.uniqueIds
-    ? schema.superRefine((input, ctx) =>
-        rejectDuplicateIds(
-          config.key,
-          z.array(z.unknown()).parse(input[config.key]),
-          ctx,
-        ),
-      )
+    ? schema.superRefine((input, ctx) => {
+        const items = input[config.key];
+        rejectDuplicateIds(config.key, Array.isArray(items) ? items : [], ctx);
+      })
     : schema;
 }
 
@@ -214,7 +252,7 @@ type BatchSuccess<TItem> = {
 type BatchResult<TItem> =
   | BatchSuccess<TItem>
   | { index: number; status: "failed"; error: ToolErrorDetail }
-  | { index: number; status: "not_started" };
+  | { index: number; status: "not_started" | "omitted" };
 
 function sessionItem(principal: Principal, index: number) {
   const key = principal.context.headers?.get("idempotency-key")?.trim();
@@ -393,13 +431,23 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
                 input.resultDetail,
                 index,
               );
+        const noteOutputBytes = <T extends BatchResult<TItemOutput>>(
+          entry: T,
+        ): T => {
+          if (maxOutputBytes !== undefined) {
+            accumulatedItemBytes += utf8Bytes(entry);
+            if (accumulatedItemBytes > maxOutputBytes)
+              outputBytesExceeded = true;
+          }
+          return entry;
+        };
         stage = "output";
         if (input.resultDetail === "summary" && config.summaryOutput)
-          return {
+          return noteOutputBytes({
             index,
             status: "succeeded",
             reference: config.summaryOutput.parse(produced).reference,
-          };
+          });
         const completed =
           input.resultDetail === "full" && config.completeOutput
             ? await config.completeOutput(produced, item, principal)
@@ -411,13 +459,9 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
           reference: config.reference(parsed),
         };
         if (input.resultDetail === "full") success.item = parsed;
-        if (maxOutputBytes !== undefined) {
-          accumulatedItemBytes += utf8Bytes(success);
-          if (accumulatedItemBytes > maxOutputBytes) outputBytesExceeded = true;
-        }
-        return success;
+        return noteOutputBytes(success);
       } catch (error) {
-        return {
+        const failed: BatchResult<TItemOutput> = {
           index,
           status: "failed",
           error: describeToolError(
@@ -434,6 +478,11 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
             stage,
           ),
         };
+        if (maxOutputBytes !== undefined) {
+          accumulatedItemBytes += utf8Bytes(failed);
+          if (accumulatedItemBytes > maxOutputBytes) outputBytesExceeded = true;
+        }
+        return failed;
       } finally {
         slowestMs = Math.max(slowestMs, Date.now() - itemStartedAt);
       }
@@ -502,12 +551,14 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
     const count = (status: BatchResult<TItemOutput>["status"]) =>
       entries.filter((result) => result.status === status).length;
     const notStarted = count("not_started");
+    const omitted = count("omitted");
     return {
       summary: {
         requested: entries.length,
         succeeded: count("succeeded"),
         failed: count("failed"),
         ...(notStarted > 0 && { notStarted }),
+        ...(omitted > 0 && { omitted }),
       },
       results: entries,
     };
@@ -517,15 +568,16 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
     const complete = formatOutput(results);
     if (utf8Bytes(complete) > maxOutputBytes) {
       // Keep the longest prefix (always keeping index 0) whose full envelope
-      // with trailing `not_started` entries stays within `maxOutputBytes`.
+      // with trailing status-only entries stays within `maxOutputBytes`.
       const tailAt = (prefixLength: number): BatchResult<TItemOutput>[] => [
         ...results.slice(0, prefixLength),
         ...results
           .slice(prefixLength)
-          .map(({ index }): BatchResult<TItemOutput> => ({
-            index,
-            status: "not_started",
-          })),
+          .map((entry): BatchResult<TItemOutput> =>
+            entry.status === "not_started"
+              ? entry
+              : { index: entry.index, status: "omitted" },
+          ),
       ];
       let lo = 1;
       let hi = results.length - 1;

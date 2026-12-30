@@ -141,9 +141,12 @@ struct PendingMessageIntakeStoreTests {
         try await store.enqueue(item("bad request", at: now.addingTimeInterval(7 * 24 * 60 * 60 - 10)))
         try await store.enqueue(item("signed out", at: now.addingTimeInterval(7 * 24 * 60 * 60 - 5)))
 
+        let attempted = Sent()
         let result = try await store.flush(now: now.addingTimeInterval(7 * 24 * 60 * 60 + 1)) { pending in
+            await attempted.append(pending.content)
             throw pending.content == "bad request" ? status(400) : status(401)
         }
+        #expect(await attempted.values == ["bad request", "signed out"])
         #expect(result == .init(delivered: 0, dropped: 3, remaining: 0))
         #expect(PendingMessageIntakeStore.disposition(for: status(503)) == .retryLater)
         #expect(PendingMessageIntakeStore.disposition(for: status(429)) == .retryLater)

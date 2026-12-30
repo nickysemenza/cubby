@@ -51,15 +51,14 @@ package struct ProgressMeter: View {
                 value.label, value.failed > 0 ? "\(value.failed) failed" : nil,
                 value.stalled > 0 ? "\(value.stalled) stalled" : nil, note,
             ].compactMap { $0 }.joined(separator: " · ")
-        case .fraction(let fraction, let label):
-            label ?? "\(Int((fraction * 100).rounded()))%"
+        case .fraction(_, let label):
+            label ?? "Progress"
         }
     }
 
     private var spokenTitle: String {
         switch source {
         case .value(let value) where value.total == nil: return "\(title), total unknown"
-        case .fraction(_, nil): return "Progress"
         default: return title
         }
     }
@@ -157,12 +156,15 @@ package struct ProgressMeter: View {
                     Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 1.5),
                     with: .color(hairline))
                 var x: CGFloat = 0
-                for run in runs where run.state != .queued {
-                    let width = max(0, size.width * run.fraction - gap)
-                    context.fill(
-                        Path(CGRect(x: x, y: 0, width: width, height: size.height)),
-                        with: .color(colors[run.state]!))
-                    x += width + gap
+                for (index, run) in runs.enumerated() {
+                    let span = size.width * run.fraction
+                    if run.state != .queued {
+                        let inset = index == runs.count - 1 ? 0 : min(gap, span / 2)
+                        context.fill(
+                            Path(CGRect(x: x, y: 0, width: max(0, span - inset), height: size.height)),
+                            with: .color(colors[run.state]!))
+                    }
+                    x += span
                 }
             }
         }

@@ -463,20 +463,7 @@ async function verifyPulseSession(
         reason: "QUIET_HOURS_SESSION_UNAVAILABLE",
         message: "Household pulse resumes at 7:00 AM Pacific for this session.",
       });
-    return {
-      actor: {
-        userId: userId.parse(session.userId),
-        sessionId: session.sessionId,
-        channel: AUDIT_CHANNEL[policy.surface],
-      },
-      session: {
-        id: session.sessionId,
-        expiresAt:
-          session.expiresAtMs === null ? null : new Date(session.expiresAtMs),
-      },
-      delegation: null,
-      responseHeaders: new Headers(),
-    };
+    return verifiedFromCachedSession(session, policy.surface);
   }
   // Only a token verified against storage may prime an overnight read. Signed
   // session-data cookies alone cannot bind the hash to this particular token.
@@ -494,6 +481,30 @@ async function verifyPulseSession(
       expiresAtMs: result.session.expiresAt?.getTime() ?? null,
     });
   return result;
+}
+
+function verifiedFromCachedSession(
+  session: {
+    userId: string;
+    sessionId: string;
+    expiresAtMs: number | null;
+  },
+  surface: AuthPolicy["surface"],
+): Verified {
+  return {
+    actor: {
+      userId: userId.parse(session.userId),
+      sessionId: session.sessionId,
+      channel: AUDIT_CHANNEL[surface],
+    },
+    session: {
+      id: session.sessionId,
+      expiresAt:
+        session.expiresAtMs === null ? null : new Date(session.expiresAtMs),
+    },
+    delegation: null,
+    responseHeaders: new Headers(),
+  };
 }
 
 /**
@@ -524,21 +535,7 @@ async function verifyQuietOrCompanionSession(
       : null;
   if (quiet && hash) {
     const cached = await readDoorbellSession(hash);
-    if (cached)
-      return {
-        actor: {
-          userId: userId.parse(cached.userId),
-          sessionId: cached.sessionId,
-          channel: AUDIT_CHANNEL[policy.surface],
-        },
-        session: {
-          id: cached.sessionId,
-          expiresAt:
-            cached.expiresAtMs === null ? null : new Date(cached.expiresAtMs),
-        },
-        delegation: null,
-        responseHeaders: new Headers(),
-      };
+    if (cached) return verifiedFromCachedSession(cached, policy.surface);
   }
   const result = await verifyCredential(ports, request, credential, policy);
   if (hash && result?.session && credential === "bearer")

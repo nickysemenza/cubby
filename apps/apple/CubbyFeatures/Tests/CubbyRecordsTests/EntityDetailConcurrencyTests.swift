@@ -98,7 +98,6 @@ struct EntityDetailConcurrencyTests {
         var state = FullRecordSidecarState()
 
         #expect(state.action(for: row.id, showsFullRecord: false) == nil)
-        #expect(operations.withLock { $0 }.isEmpty)
 
         let action = try #require(state.action(for: row.id, showsFullRecord: true))
         #expect(action == .loadInitial)

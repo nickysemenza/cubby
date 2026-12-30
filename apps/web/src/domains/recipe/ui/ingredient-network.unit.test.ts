@@ -5,10 +5,7 @@ import type {
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  buildIngredientNetworkView,
-  MAX_CANVAS_EDGES,
-} from "./ingredient-network";
+import { buildIngredientNetworkView } from "./ingredient-network";
 
 function syntheticNode(index: number, recipeCount = 5): IngredientNode {
   return {
@@ -37,51 +34,30 @@ function syntheticEdge(
 }
 
 describe("buildIngredientNetworkView", () => {
-  it("preserves all nodes and links when below the canvas edge cap", () => {
-    const a = syntheticNode(1, 10);
-    const b = syntheticNode(2, 6);
-    const c = syntheticNode(3, 4);
-    const edges = [syntheticEdge(a, b, 2), syntheticEdge(b, c, 5)];
-
-    const view = buildIngredientNetworkView([a, b, c], edges);
-
-    expect(view.capped).toBe(false);
-    expect(view.data.nodes).toHaveLength(3);
-    expect(view.data.links).toHaveLength(2);
-    expect(view.data.links[0]?.weight).toBe(5);
-    expect(view.sortedEdges.map((edge) => edge.weight)).toEqual([5, 2]);
-    expect(view.nodeNameById.get(a.id)).toBe("Ingredient 1");
-    expect(view.summary).toContain(
-      "3 ingredients, 2 co-occurrence connections",
-    );
+  it("keeps all sorted pairs beyond the visible matrix", () => {
+    const nodes = Array.from({ length: 20 }, (_, i) => syntheticNode(i + 1));
+    const edges = nodes
+      .slice(1)
+      .map((node, i) => syntheticEdge(nodes[0]!, node, i + 2));
+    const view = buildIngredientNetworkView(nodes, edges);
+    expect(view.matrixNodes).toHaveLength(18);
+    expect(view.sortedEdges).toEqual(edges.toReversed());
+    expect(view.nodeNameById.get(nodes[0]!.id)).toBe("Ingredient 1");
   });
 
-  it("caps canvas links to the strongest co-occurrence edges while keeping all pairs for disclosure", () => {
-    const nodes = Array.from({ length: 5 }, (_, i) => syntheticNode(i + 1, 8));
-    const [n0, n1, n2, n3, n4] = nodes as [
-      IngredientNode,
-      IngredientNode,
-      IngredientNode,
-      IngredientNode,
-      IngredientNode,
-    ];
-    const edges = [
-      syntheticEdge(n0, n1, 2),
-      syntheticEdge(n1, n2, 9),
-      syntheticEdge(n2, n3, 4),
-      syntheticEdge(n3, n4, 7),
-    ];
-
-    const view = buildIngredientNetworkView(nodes, edges, 2);
-
-    expect(MAX_CANVAS_EDGES).toBe(120);
-    expect(view.capped).toBe(true);
-    expect(view.data.links).toHaveLength(2);
-    expect(view.data.links.map((link) => link.weight)).toEqual([9, 7]);
-    // n0 only participates in the weight-2 edge so it is excluded from the capped canvas.
-    expect(view.data.nodes.map((node) => node.id)).not.toContain(n0.id);
-    expect(view.sortedEdges).toHaveLength(4);
-    expect(view.summary).toContain("All 4 pairs");
-    expect(view.summary).toContain("Showing the 2 strongest connections");
+  it("keeps Unicode ingredient names and excludes noise and its isolated neighbors", () => {
+    const tofu = { ...syntheticNode(1), name: "豆腐" };
+    const salt = { ...syntheticNode(2), name: "塩" };
+    const noise = { ...syntheticNode(3), name: "garnish" };
+    const isolated = syntheticNode(4, 40);
+    const pair = syntheticEdge(tofu, salt, 2);
+    const view = buildIngredientNetworkView(
+      [tofu, salt, noise, isolated],
+      [pair, syntheticEdge(noise, isolated, 9)],
+    );
+    expect(view.sortedEdges).toEqual([pair]);
+    expect(view.connectedNodes).toEqual([tofu, salt]);
+    expect(view.matrixNodes).not.toContain(isolated);
+    expect(view.filteredNoiseCount).toBe(1);
   });
 });

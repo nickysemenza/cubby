@@ -81,6 +81,18 @@ export async function printedCounts(
         ),
       ),
   ]);
+  const readingsByRun = new Map<
+    string,
+    Array<ReturnType<typeof withWholePayment>>
+  >();
+  for (const reading of readings) {
+    const { data } = orderReading.safeParse(reading.result);
+    if (!data) continue;
+    const normalized = withWholePayment(data.order);
+    const list = readingsByRun.get(reading.runId);
+    if (list) list.push(normalized);
+    else readingsByRun.set(reading.runId, [normalized]);
+  }
   for (const { id, name, cost, observationId, runId } of lines) {
     if (cost === null || cost < 0n) continue;
     // In dollars: a reader's own answer may print less than a cent.
@@ -92,19 +104,15 @@ export async function printedCounts(
     );
     // One Run may have several readings. The one that agreed has this line.
     const printed = new Set(
-      readings.flatMap((reading) => {
-        const { data } = orderReading.safeParse(reading.result);
-        return reading.runId === runId && data
-          ? withWholePayment(data.order).lines.flatMap(
-              ({ title, amount, quantity, unit }) =>
-                countTitle(title) === countTitle(name) &&
-                costs(amount) &&
-                own.includes(quantity ?? 1)
-                  ? [unit?.trim() ? null : quantity]
-                  : [],
-            )
-          : [];
-      }),
+      (readingsByRun.get(runId) ?? []).flatMap((order) =>
+        order.lines.flatMap(({ title, amount, quantity, unit }) =>
+          countTitle(title) === countTitle(name) &&
+          costs(amount) &&
+          own.includes(quantity ?? 1)
+            ? [unit?.trim() ? null : quantity]
+            : [],
+        ),
+      ),
     );
     const [count = null] = printed;
     if (printed.size === 1 && count && count > 0 && Number.isSafeInteger(count))

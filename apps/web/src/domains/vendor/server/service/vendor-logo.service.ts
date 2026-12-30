@@ -17,7 +17,6 @@ import {
   replaceVendorLogo,
 } from "~/domains/vendor/server/repo/vendor";
 import {
-  contentTypeToExtension,
   deleteS3Object,
   generateImageKey,
   uploadToS3,
@@ -39,7 +38,6 @@ const log = createLogger("vendor-logo");
 type LogoCandidate = {
   bytes: Buffer;
   inspected: InspectedImageFile;
-  source: "apple-touch-icon" | "html-icon" | "google-favicon";
 };
 
 type VendorLogoReplacementInput = Parameters<typeof replaceVendorLogo>[1];
@@ -51,24 +49,38 @@ interface VendorLogoCandidatePorts {
   discoverIcons?: (origin: string) => Promise<string[]>;
 }
 
-const ICON_LINK = /<link\b[^>]*>/giu;
+const ICON_LINK = /<link(?=[\s/>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>/giu;
+const LINK_ATTRIBUTE =
+  /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/gu;
 const MAX_HTML_ICONS = 2;
 
 /** The icon hrefs a page's `<link rel>` tags declare, largest-looking first. */
-function htmlIconHrefs(html: string, base: string): string[] {
+export function htmlIconHrefs(html: string, base: string): string[] {
   const icons: { href: string; rank: number }[] = [];
-  for (const [tag] of html.matchAll(ICON_LINK)) {
-    const rel = /\brel=["']?([^"'>]+)/iu.exec(tag)?.[1]?.toLowerCase() ?? "";
-    const href = /\bhref=["']?([^"'\s>]+)/iu.exec(tag)?.[1];
-    if (!href || !/\b(?:icon|apple-touch-icon)\b/u.test(rel)) continue;
-    const size = Number.parseInt(
-      /\bsizes=["']?(\d+)/iu.exec(tag)?.[1] ?? "0",
-      10,
-    );
+  for (const [, attributes = ""] of html.matchAll(ICON_LINK)) {
+    const values = new Map<string, string>();
+    for (const [
+      ,
+      name = "",
+      doubleQuoted,
+      singleQuoted,
+      unquoted,
+    ] of attributes.matchAll(LINK_ATTRIBUTE)) {
+      const key = name.toLowerCase();
+      if (!values.has(key))
+        values.set(key, doubleQuoted ?? singleQuoted ?? unquoted ?? "");
+    }
+    const relations = values.get("rel")?.toLowerCase().split(/\s+/u) ?? [];
+    const apple =
+      relations.includes("apple-touch-icon") ||
+      relations.includes("apple-touch-icon-precomposed");
+    const href = values.get("href")?.trim();
+    if (!href || (!apple && !relations.includes("icon"))) continue;
+    const size = Number.parseInt(values.get("sizes")?.trim() ?? "0", 10) || 0;
     try {
       icons.push({
         href: new URL(href.replaceAll("&amp;", "&"), base).toString(),
-        rank: (rel.includes("apple-touch-icon") ? 1_000 : 0) + size,
+        rank: (apple ? 1_000 : 0) + size,
       });
     } catch {
       // SILENT: a malformed href is not a candidate.
@@ -98,7 +110,6 @@ interface VendorLogoPorts<
   TOutput,
   TEntityId,
 > extends VendorLogoCandidatePorts {
-  contentTypeToExtension: typeof contentTypeToExtension;
   deleteDetachedObjects: typeof deleteStoredObjects;
   deleteUploadedObject: typeof deleteS3Object;
   filenameForContentType: typeof filenameForContentType;
@@ -155,7 +166,6 @@ export function normalizeVendorWebsite(
 
 async function readCandidate(
   url: string,
-  source: LogoCandidate["source"],
   ports: VendorLogoCandidatePorts,
 ): Promise<LogoCandidate | null> {
   try {
@@ -170,7 +180,7 @@ async function readCandidate(
     );
     if (bytes.length === 0) return null;
     const inspected = await ports.inspect(bytes, contentType);
-    return { bytes, inspected, source };
+    return { bytes, inspected };
   } catch {
     // SILENT: each well-known icon URL is a probe; one that is unreachable,
     // oversized, the wrong type or undecodable is simply not a candidate.
@@ -190,15 +200,10 @@ async function fetchVendorLogoCandidateWithPorts(
   const candidates = await Promise.all([
     ...declared
       .slice(0, MAX_HTML_ICONS)
-      .map((url) => readCandidate(url, "html-icon", ports)),
-    readCandidate(
-      new URL("/apple-touch-icon.png", origin).toString(),
-      "apple-touch-icon",
-      ports,
-    ),
+      .map((url) => readCandidate(url, ports)),
+    readCandidate(new URL("/apple-touch-icon.png", origin).toString(), ports),
     readCandidate(
       `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=128`,
-      "google-favicon",
       ports,
     ),
   ]);
@@ -247,11 +252,8 @@ async function fetchAndAttachVendorLogoWithPorts<
     );
   }
 
-  const extension = ports.contentTypeToExtension(
-    candidate.inspected.contentType,
-  );
   const filename = ports.filenameForContentType(
-    `vendor-${id}.${extension}`,
+    `vendor-${id}`,
     candidate.inspected.contentType,
   );
   const key = ports.generateImageKey(filename);
@@ -306,7 +308,6 @@ const productionVendorLogoPorts: VendorLogoPorts<
   RawVendorOut,
   VendorId
 > = {
-  contentTypeToExtension,
   deleteDetachedObjects: deleteStoredObjects,
   deleteUploadedObject: deleteS3Object,
   discoverIcons: discoverHtmlIcons,
@@ -330,8 +331,6 @@ export function createVendorLogoService<TDatabase, TActor, TOutput, TEntityId>(
       id: VendorShortcode,
       actor: TActor,
     ) => fetchAndAttachVendorLogoWithPorts(database, id, actor, ports),
-    fetchVendorLogoCandidate: (website: string) =>
-      fetchVendorLogoCandidateWithPorts(website, ports),
   };
 }
 

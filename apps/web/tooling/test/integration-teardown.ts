@@ -2,7 +2,10 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { Client, type Pool, type QueryResult, type Submittable } from "pg";
 import { afterAll, afterEach, vi } from "vite-plus/test";
 import type { DatabaseRuntime } from "../../src/server/db/database-runtime";
-import { createPostgresPool } from "../db/postgres-pool";
+import {
+  createPostgresPool,
+  isExpectedResetPoolError,
+} from "../db/postgres-pool";
 import { closeTestDb } from "./test-setup";
 
 /**
@@ -25,7 +28,10 @@ type PgQuery = (
 // together on globalThis so later runs reuse the existing prototype patch.
 const pgTestGlobals: typeof globalThis & {
   cubbyPgConcurrentQueries?: Error[];
+  cubbyPgUnexpectedPoolErrors?: Error[];
 } = globalThis;
+
+const unexpectedPoolErrors = (pgTestGlobals.cubbyPgUnexpectedPoolErrors ??= []);
 
 if (!pgTestGlobals.cubbyPgConcurrentQueries) {
   const concurrentQueries: Error[] = [];
@@ -51,6 +57,8 @@ if (!pgTestGlobals.cubbyPgConcurrentQueries) {
 afterEach(() => {
   const [first] = pgTestGlobals.cubbyPgConcurrentQueries?.splice(0) ?? [];
   if (first) throw first;
+  const [poolError] = unexpectedPoolErrors.splice(0);
+  if (poolError) throw poolError;
 });
 
 /**
@@ -82,8 +90,11 @@ const connectModulePool = (state: ModuleDatabase) => {
     connectionString: process.env.E2E_DATABASE_URL || process.env.DATABASE_URL,
     max: 25,
   });
-  // The reset's termination surfaces on the idle client; the pool reconnects.
-  state.pool.on("error", () => {});
+  // The reset's termination surfaces on the idle client; surface any unrelated error.
+  state.pool.on("error", (error: Error) => {
+    if (isExpectedResetPoolError(error)) return;
+    unexpectedPoolErrors.push(error);
+  });
   return state.pool;
 };
 const createModuleDatabase = (): ModuleDatabase => {
@@ -143,6 +154,8 @@ afterAll(async () => {
   } finally {
     await closeTestDb();
   }
+  const [poolError] = unexpectedPoolErrors.splice(0);
+  if (poolError) throw poolError;
 });
 
 afterEach(() => {

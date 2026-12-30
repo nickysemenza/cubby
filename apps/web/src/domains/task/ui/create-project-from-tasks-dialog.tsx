@@ -70,9 +70,7 @@ export function CreateProjectFromTasksDialog({
   const mutation = useActionMutation({
     mutationFn: project.createFromTasks.mutationOptions,
     success: (data) => `Created "${data.project.name}"`,
-    onSuccess: async () => {
-      onOpenChange(false);
-    },
+    onSuccess: () => onOpenChange(false),
   });
 
   useEffect(() => {
@@ -109,7 +107,6 @@ export function CreateProjectFromTasksDialog({
         }
         isPending={mutation.isPending}
         error={mutation.error ? getErrorMessage(mutation.error) : undefined}
-        onCancel={() => onOpenChange(false)}
         submitButtonText="Create"
         footerMode="dialog"
       >

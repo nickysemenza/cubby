@@ -55,6 +55,49 @@ import {
 } from "./reconcile-purchase-order";
 import { safeSqlUtcDate } from "./sql-date-guard";
 
+const twoCardLegReceipt = (
+  orderId: string,
+  merchant: string,
+  orderedAt: string,
+): ExtractedOrderCandidate => ({
+  orderId: orderId,
+  merchant,
+  orderedAt,
+  currency: "USD",
+  printedGrandTotal: 80,
+  sourceEvent: "confirmation",
+  lines: [
+    { title: "Leg A", amount: 50, lineKind: "principal" },
+    { title: "Leg B", amount: 30, lineKind: "principal" },
+  ],
+  payments: [
+    {
+      amount: 50,
+      tender: "card",
+      cardLastFour: "4242",
+      chargedAt: `${orderedAt}T12:00:00.000Z`,
+    },
+    {
+      amount: 30,
+      tender: "card",
+      cardLastFour: "4242",
+      chargedAt: `${orderedAt}T12:00:00.000Z`,
+    },
+  ],
+});
+
+function withObservationFactKeys<
+  T extends Parameters<typeof orderObservationFactKeys>[0] & { id: string },
+>(row: T) {
+  return {
+    ...row,
+    factKeys: [
+      `row:SourceOrderObservation:${row.id}`,
+      ...orderObservationFactKeys(row),
+    ],
+  };
+}
+
 describe("order reconciliation of an itemized Purchase and bank duplicate", () => {
   const ctx = withTestDb();
   const date = "2026-09-01";
@@ -741,8 +784,6 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
       const grocer = `Synthetic guard grocer ${mode}`;
       const orderNumber = `GUARD-${mode.toUpperCase()}`;
       const orderDate = "2026-09-10";
-      const chargedDate =
-        mode === "ambiguous_charged_window" ? "2026-09-12" : "2026-09-13";
       const postDate =
         mode === "ambiguous_charged_window" ? "2026-09-12" : "2026-09-13";
       const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
@@ -906,7 +947,7 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
             payments: [
               {
                 amount: 21,
-                chargedAt: `${chargedDate}T12:00:00.000Z`,
+                chargedAt: `${postDate}T12:00:00.000Z`,
                 cardLastFour: "8123",
                 tender: "card",
               },
@@ -1047,8 +1088,10 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
       }),
     ]);
 
-    const [splitExp, explicitExp, _orderExp, _bankExp] =
-      await createPurchaseEventRecords(ctx.db, "expense", [
+    const [splitExp, explicitExp] = await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
         {
           purchaseId: splitPurchase.id,
           date: "2026-09-14",
@@ -1094,7 +1137,8 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
           lineBasis: "allocation",
           bookingTransactionCode: txDup.shortcode,
         },
-      ]);
+      ],
+    );
     if (!splitExp || !explicitExp) throw new Error("Missing split Expenses");
 
     await db.insert(financialTransactionAllocation).values([
@@ -1392,31 +1436,22 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
         shipments: [],
       };
       const estimateObsId = randomUUID();
-      await db.insert(sourceOrderObservation).values({
-        id: estimateObsId,
-        sourceKind: "mail_message",
-        sourceExternalKey: `gmail:guard:est:${suffix}`,
-        orderKey,
-        purchaseId: orderPur.id,
-        vendorId: vendor.id,
-        checksum: estHex.repeat(64),
-        contentFingerprint: estHex.repeat(64),
-        extraction: { status: "ready", candidate: estimateCandidate },
-        productBindings: [],
-        ledgerPartyId: member.id,
-        factKeys: [
-          `row:SourceOrderObservation:${estimateObsId}`,
-          ...orderObservationFactKeys({
-            vendorId: vendor.id,
-            sourceKind: "mail_message",
-            sourceExternalKey: `gmail:guard:est:${suffix}`,
-            sourceClaimId: null,
-            ledgerPartyId: member.id,
-            orderKey,
-            extraction: { status: "ready", candidate: estimateCandidate },
-          }),
-        ],
-      });
+      await db.insert(sourceOrderObservation).values(
+        withObservationFactKeys({
+          id: estimateObsId,
+          sourceKind: "mail_message",
+          sourceExternalKey: `gmail:guard:est:${suffix}`,
+          orderKey,
+          purchaseId: orderPur.id,
+          vendorId: vendor.id,
+          checksum: estHex.repeat(64),
+          contentFingerprint: estHex.repeat(64),
+          extraction: { status: "ready", candidate: estimateCandidate },
+          productBindings: [],
+          ledgerPartyId: member.id,
+          sourceClaimId: null,
+        }),
+      );
       const finalCandidate: ExtractedOrderCandidate = {
         merchant: grocer,
         orderId: orderNumber,
@@ -1453,33 +1488,24 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
       const finalObsId = randomUUID();
       const [finalObs] = await db
         .insert(sourceOrderObservation)
-        .values({
-          id: finalObsId,
-          sourceKind: "mail_message",
-          sourceExternalKey: `gmail:guard:final:${suffix}`,
-          orderKey,
-          vendorId: vendor.id,
-          checksum: finalHex.repeat(64),
-          contentFingerprint: finalHex.repeat(64),
-          extraction: { status: "ready", candidate: finalCandidate },
-          productBindings: [
-            { lineIndex: 0, productId: keptProduct.id },
-            { lineIndex: 1, productId: null },
-          ],
-          ledgerPartyId: member.id,
-          factKeys: [
-            `row:SourceOrderObservation:${finalObsId}`,
-            ...orderObservationFactKeys({
-              vendorId: vendor.id,
-              sourceKind: "mail_message",
-              sourceExternalKey: `gmail:guard:final:${suffix}`,
-              sourceClaimId: null,
-              ledgerPartyId: member.id,
-              orderKey,
-              extraction: { status: "ready", candidate: finalCandidate },
-            }),
-          ],
-        })
+        .values(
+          withObservationFactKeys({
+            id: finalObsId,
+            sourceKind: "mail_message",
+            sourceExternalKey: `gmail:guard:final:${suffix}`,
+            orderKey,
+            vendorId: vendor.id,
+            checksum: finalHex.repeat(64),
+            contentFingerprint: finalHex.repeat(64),
+            extraction: { status: "ready", candidate: finalCandidate },
+            productBindings: [
+              { lineIndex: 0, productId: keptProduct.id },
+              { lineIndex: 1, productId: null },
+            ],
+            ledgerPartyId: member.id,
+            sourceClaimId: null,
+          }),
+        )
         .returning();
       return { orderPur, lumpPur, keptLine, swappedLine, finalObs: finalObs! };
     }
@@ -1798,31 +1824,22 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     const fxObsId = randomUUID();
     const [fxObs] = await db
       .insert(sourceOrderObservation)
-      .values({
-        id: fxObsId,
-        sourceKind: "mail_message",
-        sourceExternalKey: "gmail:fx-merge:1",
-        orderKey: fxOrderKey,
-        vendorId: vendor.id,
-        purchaseId: fxSurvivor!.id,
-        checksum: "b".repeat(64),
-        contentFingerprint: "b".repeat(64),
-        extraction: { status: "ready", candidate: fxCandidate },
-        productBindings: [],
-        ledgerPartyId: member.id,
-        factKeys: [
-          `row:SourceOrderObservation:${fxObsId}`,
-          ...orderObservationFactKeys({
-            vendorId: vendor.id,
-            sourceKind: "mail_message",
-            sourceExternalKey: "gmail:fx-merge:1",
-            sourceClaimId: null,
-            ledgerPartyId: member.id,
-            orderKey: fxOrderKey,
-            extraction: { status: "ready", candidate: fxCandidate },
-          }),
-        ],
-      })
+      .values(
+        withObservationFactKeys({
+          id: fxObsId,
+          sourceKind: "mail_message",
+          sourceExternalKey: "gmail:fx-merge:1",
+          orderKey: fxOrderKey,
+          vendorId: vendor.id,
+          purchaseId: fxSurvivor!.id,
+          checksum: "b".repeat(64),
+          contentFingerprint: "b".repeat(64),
+          extraction: { status: "ready", candidate: fxCandidate },
+          productBindings: [],
+          ledgerPartyId: member.id,
+          sourceClaimId: null,
+        }),
+      )
       .returning();
 
     const fxOutcome = await reconcilePurchaseOrder(
@@ -1918,30 +1935,21 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     const enrichObsId = randomUUID();
     const [enrichObs] = await db
       .insert(sourceOrderObservation)
-      .values({
-        id: enrichObsId,
-        sourceKind: "mail_message",
-        sourceExternalKey: "gmail:fx-enrich:2",
-        orderKey: enrichKey,
-        vendorId: vendor.id,
-        checksum: "c".repeat(64),
-        contentFingerprint: "c".repeat(64),
-        extraction: { status: "ready", candidate: enrichCandidate },
-        productBindings: [],
-        ledgerPartyId: member.id,
-        factKeys: [
-          `row:SourceOrderObservation:${enrichObsId}`,
-          ...orderObservationFactKeys({
-            vendorId: vendor.id,
-            sourceKind: "mail_message",
-            sourceExternalKey: "gmail:fx-enrich:2",
-            sourceClaimId: null,
-            ledgerPartyId: member.id,
-            orderKey: enrichKey,
-            extraction: { status: "ready", candidate: enrichCandidate },
-          }),
-        ],
-      })
+      .values(
+        withObservationFactKeys({
+          id: enrichObsId,
+          sourceKind: "mail_message",
+          sourceExternalKey: "gmail:fx-enrich:2",
+          orderKey: enrichKey,
+          vendorId: vendor.id,
+          checksum: "c".repeat(64),
+          contentFingerprint: "c".repeat(64),
+          extraction: { status: "ready", candidate: enrichCandidate },
+          productBindings: [],
+          ledgerPartyId: member.id,
+          sourceClaimId: null,
+        }),
+      )
       .returning();
 
     const enrichOutcome = await reconcilePurchaseOrder(
@@ -2115,31 +2123,22 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     const splitObsId = randomUUID();
     const [splitObs] = await db
       .insert(sourceOrderObservation)
-      .values({
-        id: splitObsId,
-        sourceKind: "mail_message",
-        sourceExternalKey: "gmail:split-fold:1",
-        orderKey: splitKey,
-        vendorId: vendor.id,
-        purchaseId: orderPur!.id,
-        checksum: "d".repeat(64),
-        contentFingerprint: "d".repeat(64),
-        extraction: { status: "ready", candidate: splitCandidate },
-        productBindings: [],
-        ledgerPartyId: member.id,
-        factKeys: [
-          `row:SourceOrderObservation:${splitObsId}`,
-          ...orderObservationFactKeys({
-            vendorId: vendor.id,
-            sourceKind: "mail_message",
-            sourceExternalKey: "gmail:split-fold:1",
-            sourceClaimId: null,
-            ledgerPartyId: member.id,
-            orderKey: splitKey,
-            extraction: { status: "ready", candidate: splitCandidate },
-          }),
-        ],
-      })
+      .values(
+        withObservationFactKeys({
+          id: splitObsId,
+          sourceKind: "mail_message",
+          sourceExternalKey: "gmail:split-fold:1",
+          orderKey: splitKey,
+          vendorId: vendor.id,
+          purchaseId: orderPur!.id,
+          checksum: "d".repeat(64),
+          contentFingerprint: "d".repeat(64),
+          extraction: { status: "ready", candidate: splitCandidate },
+          productBindings: [],
+          ledgerPartyId: member.id,
+          sourceClaimId: null,
+        }),
+      )
       .returning();
 
     const splitOutcome = await reconcilePurchaseOrder(
@@ -2291,30 +2290,21 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
       const atomicObsId = randomUUID();
       const [atomicObs] = await db
         .insert(sourceOrderObservation)
-        .values({
-          id: atomicObsId,
-          sourceKind: "mail_message",
-          sourceExternalKey: "gmail:fx-atomic:1",
-          orderKey: `order:${vendor.id}:SYN-FX-ATOMIC-1`,
-          vendorId: vendor.id,
-          checksum: "e".repeat(64),
-          contentFingerprint: "e".repeat(64),
-          extraction: { status: "ready", candidate: atomicCandidate },
-          productBindings: [],
-          ledgerPartyId: member.id,
-          factKeys: [
-            `row:SourceOrderObservation:${atomicObsId}`,
-            ...orderObservationFactKeys({
-              vendorId: vendor.id,
-              sourceKind: "mail_message",
-              sourceExternalKey: "gmail:fx-atomic:1",
-              sourceClaimId: null,
-              ledgerPartyId: member.id,
-              orderKey: `order:${vendor.id}:SYN-FX-ATOMIC-1`,
-              extraction: { status: "ready", candidate: atomicCandidate },
-            }),
-          ],
-        })
+        .values(
+          withObservationFactKeys({
+            id: atomicObsId,
+            sourceKind: "mail_message",
+            sourceExternalKey: "gmail:fx-atomic:1",
+            orderKey: `order:${vendor.id}:SYN-FX-ATOMIC-1`,
+            vendorId: vendor.id,
+            checksum: "e".repeat(64),
+            contentFingerprint: "e".repeat(64),
+            extraction: { status: "ready", candidate: atomicCandidate },
+            productBindings: [],
+            ledgerPartyId: member.id,
+            sourceClaimId: null,
+          }),
+        )
         .returning();
 
       const atomicOutcome = await reconcilePurchaseOrder(
@@ -2448,31 +2438,22 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     const mixedObsId = randomUUID();
     const [mixedObs] = await db
       .insert(sourceOrderObservation)
-      .values({
-        id: mixedObsId,
-        sourceKind: "mail_message",
-        sourceExternalKey: "gmail:fx-mixed:2",
-        orderKey: `order:${vendor.id}:SYN-FX-MIXED-2`,
-        vendorId: vendor.id,
-        purchaseId: mixedSurvivor!.id,
-        checksum: "f".repeat(64),
-        contentFingerprint: "f".repeat(64),
-        extraction: { status: "ready", candidate: mixedCandidate },
-        productBindings: [],
-        ledgerPartyId: member.id,
-        factKeys: [
-          `row:SourceOrderObservation:${mixedObsId}`,
-          ...orderObservationFactKeys({
-            vendorId: vendor.id,
-            sourceKind: "mail_message",
-            sourceExternalKey: "gmail:fx-mixed:2",
-            sourceClaimId: null,
-            ledgerPartyId: member.id,
-            orderKey: `order:${vendor.id}:SYN-FX-MIXED-2`,
-            extraction: { status: "ready", candidate: mixedCandidate },
-          }),
-        ],
-      })
+      .values(
+        withObservationFactKeys({
+          id: mixedObsId,
+          sourceKind: "mail_message",
+          sourceExternalKey: "gmail:fx-mixed:2",
+          orderKey: `order:${vendor.id}:SYN-FX-MIXED-2`,
+          vendorId: vendor.id,
+          purchaseId: mixedSurvivor!.id,
+          checksum: "f".repeat(64),
+          contentFingerprint: "f".repeat(64),
+          extraction: { status: "ready", candidate: mixedCandidate },
+          productBindings: [],
+          ledgerPartyId: member.id,
+          sourceClaimId: null,
+        }),
+      )
       .returning();
     const mixedOutcome = await reconcilePurchaseOrder(
       ctx.db,
@@ -2555,30 +2536,21 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     const badFxObsId = randomUUID();
     const [badFxObs] = await db
       .insert(sourceOrderObservation)
-      .values({
-        id: badFxObsId,
-        sourceKind: "mail_message",
-        sourceExternalKey: "gmail:fx-oob:3",
-        orderKey: `order:${vendor.id}:SYN-FX-OUTOFBAND-3`,
-        vendorId: vendor.id,
-        checksum: "1".repeat(64),
-        contentFingerprint: "1".repeat(64),
-        extraction: { status: "ready", candidate: badFxCandidate },
-        productBindings: [],
-        ledgerPartyId: member.id,
-        factKeys: [
-          `row:SourceOrderObservation:${badFxObsId}`,
-          ...orderObservationFactKeys({
-            vendorId: vendor.id,
-            sourceKind: "mail_message",
-            sourceExternalKey: "gmail:fx-oob:3",
-            sourceClaimId: null,
-            ledgerPartyId: member.id,
-            orderKey: `order:${vendor.id}:SYN-FX-OUTOFBAND-3`,
-            extraction: { status: "ready", candidate: badFxCandidate },
-          }),
-        ],
-      })
+      .values(
+        withObservationFactKeys({
+          id: badFxObsId,
+          sourceKind: "mail_message",
+          sourceExternalKey: "gmail:fx-oob:3",
+          orderKey: `order:${vendor.id}:SYN-FX-OUTOFBAND-3`,
+          vendorId: vendor.id,
+          checksum: "1".repeat(64),
+          contentFingerprint: "1".repeat(64),
+          extraction: { status: "ready", candidate: badFxCandidate },
+          productBindings: [],
+          ledgerPartyId: member.id,
+          sourceClaimId: null,
+        }),
+      )
       .returning();
     const badFxOutcome = await reconcilePurchaseOrder(
       ctx.db,
@@ -2662,30 +2634,21 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     const badSplitObsId = randomUUID();
     const [badSplitObs] = await db
       .insert(sourceOrderObservation)
-      .values({
-        id: badSplitObsId,
-        sourceKind: "mail_message",
-        sourceExternalKey: "gmail:split-wallet:4",
-        orderKey: `order:${vendor.id}:SYN-SPLIT-WALLET-4`,
-        vendorId: vendor.id,
-        checksum: "2".repeat(64),
-        contentFingerprint: "2".repeat(64),
-        extraction: { status: "ready", candidate: badSplitCandidate },
-        productBindings: [],
-        ledgerPartyId: member.id,
-        factKeys: [
-          `row:SourceOrderObservation:${badSplitObsId}`,
-          ...orderObservationFactKeys({
-            vendorId: vendor.id,
-            sourceKind: "mail_message",
-            sourceExternalKey: "gmail:split-wallet:4",
-            sourceClaimId: null,
-            ledgerPartyId: member.id,
-            orderKey: `order:${vendor.id}:SYN-SPLIT-WALLET-4`,
-            extraction: { status: "ready", candidate: badSplitCandidate },
-          }),
-        ],
-      })
+      .values(
+        withObservationFactKeys({
+          id: badSplitObsId,
+          sourceKind: "mail_message",
+          sourceExternalKey: "gmail:split-wallet:4",
+          orderKey: `order:${vendor.id}:SYN-SPLIT-WALLET-4`,
+          vendorId: vendor.id,
+          checksum: "2".repeat(64),
+          contentFingerprint: "2".repeat(64),
+          extraction: { status: "ready", candidate: badSplitCandidate },
+          productBindings: [],
+          ledgerPartyId: member.id,
+          sourceClaimId: null,
+        }),
+      )
       .returning();
     const badSplitOutcome = await reconcilePurchaseOrder(
       ctx.db,
@@ -2807,31 +2770,22 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     const eqMixedObsId = randomUUID();
     const [eqMixedObs] = await db
       .insert(sourceOrderObservation)
-      .values({
-        id: eqMixedObsId,
-        sourceKind: "mail_message",
-        sourceExternalKey: "gmail:fx-eqmix:5",
-        orderKey: `order:${vendor.id}:SYN-FX-EQMIX-5`,
-        vendorId: vendor.id,
-        purchaseId: eqMixedSurvivor!.id,
-        checksum: "3".repeat(64),
-        contentFingerprint: "3".repeat(64),
-        extraction: { status: "ready", candidate: eqMixedCandidate },
-        productBindings: [],
-        ledgerPartyId: member.id,
-        factKeys: [
-          `row:SourceOrderObservation:${eqMixedObsId}`,
-          ...orderObservationFactKeys({
-            vendorId: vendor.id,
-            sourceKind: "mail_message",
-            sourceExternalKey: "gmail:fx-eqmix:5",
-            sourceClaimId: null,
-            ledgerPartyId: member.id,
-            orderKey: `order:${vendor.id}:SYN-FX-EQMIX-5`,
-            extraction: { status: "ready", candidate: eqMixedCandidate },
-          }),
-        ],
-      })
+      .values(
+        withObservationFactKeys({
+          id: eqMixedObsId,
+          sourceKind: "mail_message",
+          sourceExternalKey: "gmail:fx-eqmix:5",
+          orderKey: `order:${vendor.id}:SYN-FX-EQMIX-5`,
+          vendorId: vendor.id,
+          purchaseId: eqMixedSurvivor!.id,
+          checksum: "3".repeat(64),
+          contentFingerprint: "3".repeat(64),
+          extraction: { status: "ready", candidate: eqMixedCandidate },
+          productBindings: [],
+          ledgerPartyId: member.id,
+          sourceClaimId: null,
+        }),
+      )
       .returning();
     const eqMixedOutcome = await reconcilePurchaseOrder(
       ctx.db,
@@ -2960,31 +2914,22 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     const eqSplitObsId = randomUUID();
     const [eqSplitObs] = await db
       .insert(sourceOrderObservation)
-      .values({
-        id: eqSplitObsId,
-        sourceKind: "mail_message",
-        sourceExternalKey: "gmail:split-over:6",
-        orderKey: `order:${vendor.id}:SYN-SPLIT-OVER-6`,
-        vendorId: vendor.id,
-        purchaseId: eqSplitSurvivor!.id,
-        checksum: "4".repeat(64),
-        contentFingerprint: "4".repeat(64),
-        extraction: { status: "ready", candidate: eqSplitCandidate },
-        productBindings: [],
-        ledgerPartyId: member.id,
-        factKeys: [
-          `row:SourceOrderObservation:${eqSplitObsId}`,
-          ...orderObservationFactKeys({
-            vendorId: vendor.id,
-            sourceKind: "mail_message",
-            sourceExternalKey: "gmail:split-over:6",
-            sourceClaimId: null,
-            ledgerPartyId: member.id,
-            orderKey: `order:${vendor.id}:SYN-SPLIT-OVER-6`,
-            extraction: { status: "ready", candidate: eqSplitCandidate },
-          }),
-        ],
-      })
+      .values(
+        withObservationFactKeys({
+          id: eqSplitObsId,
+          sourceKind: "mail_message",
+          sourceExternalKey: "gmail:split-over:6",
+          orderKey: `order:${vendor.id}:SYN-SPLIT-OVER-6`,
+          vendorId: vendor.id,
+          purchaseId: eqSplitSurvivor!.id,
+          checksum: "4".repeat(64),
+          contentFingerprint: "4".repeat(64),
+          extraction: { status: "ready", candidate: eqSplitCandidate },
+          productBindings: [],
+          ledgerPartyId: member.id,
+          sourceClaimId: null,
+        }),
+      )
       .returning();
     const eqSplitOutcome = await reconcilePurchaseOrder(
       ctx.db,
@@ -3081,30 +3026,21 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     const fullCardObsId = randomUUID();
     const [fullCardObs] = await db
       .insert(sourceOrderObservation)
-      .values({
-        id: fullCardObsId,
-        sourceKind: "mail_message",
-        sourceExternalKey: "gmail:split-gross:7",
-        orderKey: `order:${vendor.id}:SYN-SPLIT-GROSS-7`,
-        vendorId: vendor.id,
-        checksum: "5".repeat(64),
-        contentFingerprint: "5".repeat(64),
-        extraction: { status: "ready", candidate: fullCardCandidate },
-        productBindings: [],
-        ledgerPartyId: member.id,
-        factKeys: [
-          `row:SourceOrderObservation:${fullCardObsId}`,
-          ...orderObservationFactKeys({
-            vendorId: vendor.id,
-            sourceKind: "mail_message",
-            sourceExternalKey: "gmail:split-gross:7",
-            sourceClaimId: null,
-            ledgerPartyId: member.id,
-            orderKey: `order:${vendor.id}:SYN-SPLIT-GROSS-7`,
-            extraction: { status: "ready", candidate: fullCardCandidate },
-          }),
-        ],
-      })
+      .values(
+        withObservationFactKeys({
+          id: fullCardObsId,
+          sourceKind: "mail_message",
+          sourceExternalKey: "gmail:split-gross:7",
+          orderKey: `order:${vendor.id}:SYN-SPLIT-GROSS-7`,
+          vendorId: vendor.id,
+          checksum: "5".repeat(64),
+          contentFingerprint: "5".repeat(64),
+          extraction: { status: "ready", candidate: fullCardCandidate },
+          productBindings: [],
+          ledgerPartyId: member.id,
+          sourceClaimId: null,
+        }),
+      )
       .returning();
     const fullCardOutcome = await reconcilePurchaseOrder(
       ctx.db,
@@ -3120,21 +3056,7 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     // and two card legs ($5 + $3) must refuse enriching a single $10 card lump
     // instead of falling through to ordinary booking.
     const multiCardCandidate: ExtractedOrderCandidate = {
-      merchant: vendor.name,
-      orderId: "SYN-SPLIT-GROSS-7",
-      orderedAt: fxDate,
-      printedGrandTotal: 10,
-      currency: "USD",
-      sourceEvent: "confirmation",
-      lines: [
-        {
-          title: "Full ride fare",
-          amount: 10,
-          quantity: 1,
-          costType: "services",
-          lineKind: "principal",
-        },
-      ],
+      ...fullCardCandidate,
       payments: [
         { amount: 2, tender: "stored_value" },
         { amount: 5, tender: "card", chargedAt: `${fxDate}T18:00:00Z` },
@@ -3145,30 +3067,21 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     const multiCardObsId = randomUUID();
     const [multiCardObs] = await db
       .insert(sourceOrderObservation)
-      .values({
-        id: multiCardObsId,
-        sourceKind: "mail_message",
-        sourceExternalKey: "gmail:split-multicard:8",
-        orderKey: `order:${vendor.id}:SYN-SPLIT-GROSS-7`,
-        vendorId: vendor.id,
-        checksum: "6".repeat(64),
-        contentFingerprint: "6".repeat(64),
-        extraction: { status: "ready", candidate: multiCardCandidate },
-        productBindings: [],
-        ledgerPartyId: member.id,
-        factKeys: [
-          `row:SourceOrderObservation:${multiCardObsId}`,
-          ...orderObservationFactKeys({
-            vendorId: vendor.id,
-            sourceKind: "mail_message",
-            sourceExternalKey: "gmail:split-multicard:8",
-            sourceClaimId: null,
-            ledgerPartyId: member.id,
-            orderKey: `order:${vendor.id}:SYN-SPLIT-GROSS-7`,
-            extraction: { status: "ready", candidate: multiCardCandidate },
-          }),
-        ],
-      })
+      .values(
+        withObservationFactKeys({
+          id: multiCardObsId,
+          sourceKind: "mail_message",
+          sourceExternalKey: "gmail:split-multicard:8",
+          orderKey: `order:${vendor.id}:SYN-SPLIT-GROSS-7`,
+          vendorId: vendor.id,
+          checksum: "6".repeat(64),
+          contentFingerprint: "6".repeat(64),
+          extraction: { status: "ready", candidate: multiCardCandidate },
+          productBindings: [],
+          ledgerPartyId: member.id,
+          sourceClaimId: null,
+        }),
+      )
       .returning();
     const multiCardOutcome = await reconcilePurchaseOrder(
       ctx.db,
@@ -3305,31 +3218,22 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     const unpricedFxObsId = randomUUID();
     const [unpricedFxObs] = await db
       .insert(sourceOrderObservation)
-      .values({
-        id: unpricedFxObsId,
-        sourceKind: "mail_message",
-        sourceExternalKey: "gmail:fx-unpriced:9",
-        orderKey: `order:${vendor.id}:SYN-FX-UNPRICED-9`,
-        vendorId: vendor.id,
-        purchaseId: unpricedFxSurvivor!.id,
-        checksum: "7".repeat(64),
-        contentFingerprint: "7".repeat(64),
-        extraction: { status: "ready", candidate: unpricedFxCandidate },
-        productBindings: [],
-        ledgerPartyId: member.id,
-        factKeys: [
-          `row:SourceOrderObservation:${unpricedFxObsId}`,
-          ...orderObservationFactKeys({
-            vendorId: vendor.id,
-            sourceKind: "mail_message",
-            sourceExternalKey: "gmail:fx-unpriced:9",
-            sourceClaimId: null,
-            ledgerPartyId: member.id,
-            orderKey: `order:${vendor.id}:SYN-FX-UNPRICED-9`,
-            extraction: { status: "ready", candidate: unpricedFxCandidate },
-          }),
-        ],
-      })
+      .values(
+        withObservationFactKeys({
+          id: unpricedFxObsId,
+          sourceKind: "mail_message",
+          sourceExternalKey: "gmail:fx-unpriced:9",
+          orderKey: `order:${vendor.id}:SYN-FX-UNPRICED-9`,
+          vendorId: vendor.id,
+          purchaseId: unpricedFxSurvivor!.id,
+          checksum: "7".repeat(64),
+          contentFingerprint: "7".repeat(64),
+          extraction: { status: "ready", candidate: unpricedFxCandidate },
+          productBindings: [],
+          ledgerPartyId: member.id,
+          sourceClaimId: null,
+        }),
+      )
       .returning();
     const unpricedFxOutcome = await reconcilePurchaseOrder(
       ctx.db,
@@ -3373,15 +3277,6 @@ describe("multi-charge settlement set convergence", () => {
         },
       ],
     });
-    const storedAccount = await insertFieldsFixture(
-      ctx.db,
-      "financialAccount",
-      {
-        name: "Synthetic voucher balance",
-        identity: { kind: "stored_value" },
-        ledgerPartyId: member.id,
-      },
-    );
     await db
       .insert(externalSource)
       .values({ slug: "monarch", label: "Monarch" })
@@ -3396,11 +3291,9 @@ describe("multi-charge settlement set convergence", () => {
       amountMinor: bigint;
       providerId: string | null;
       date?: string;
-      status?: "posted" | "pending";
       kind?: "purchase" | "fee";
       accountId?: typeof card.id;
       merchantText?: string;
-      rawDescription?: string;
       proofTier?: "assumed" | "inferred" | "proven" | "member_pinned";
       positioned?: {
         importId: typeof batch.id;
@@ -3409,23 +3302,33 @@ describe("multi-charge settlement set convergence", () => {
       };
     }) => {
       const txDay = opts.date ?? postDate;
-      const status = opts.status ?? "posted";
       const accountId = opts.accountId ?? card.id;
       const txMerchant = opts.merchantText ?? merchant;
       const ft = await seedBankTransaction(ctx.db, {
         accountId,
         merchant: txMerchant,
-        rawDescription: opts.rawDescription ?? txMerchant,
+        rawDescription: txMerchant,
         kind: opts.kind ?? "purchase",
-        status,
+        status: "posted",
         transactionDate: txDay,
-        postedDate: status === "posted" ? txDay : null,
+        postedDate: txDay,
         amount: opts.amountMinor,
         ...(opts.proofTier ? { proofTier: opts.proofTier } : {}),
       });
+      const sourceFields = {
+        accountId,
+        accountDescriptor: "Synthetic travel card",
+        statementDate: txDay,
+        amount: opts.amountMinor,
+        providerAmount: opts.amountMinor,
+        rawDescription: txMerchant,
+        providerStatus: "posted" as const,
+        acceptedTransactionId: ft.id,
+      };
       if (opts.positioned) {
         const strId = parseEntityId("sourceTransactionRecord", randomUUID());
         await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
+          ...sourceFields,
           id: strId,
           eventId: strId,
           source: "csv",
@@ -3437,19 +3340,12 @@ describe("multi-charge settlement set convergence", () => {
             opts.positioned.rawProviderTransactionId ?? null,
           physicalImportId: opts.positioned.importId,
           physicalPosition: opts.positioned.position,
-          accountId,
-          accountDescriptor: "Synthetic travel card",
-          statementDate: txDay,
-          amount: opts.amountMinor,
-          providerAmount: opts.amountMinor,
-          rawDescription: opts.rawDescription ?? txMerchant,
-          providerStatus: status,
           factFingerprint: `pos:${strId}`,
-          acceptedTransactionId: ft.id,
         });
       } else if (opts.providerId !== null) {
         const strId = parseEntityId("sourceTransactionRecord", randomUUID());
         await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
+          ...sourceFields,
           id: strId,
           eventId: strId,
           source: "monarch",
@@ -3458,15 +3354,7 @@ describe("multi-charge settlement set convergence", () => {
           identityKind: "provider",
           providerIdentity: `${opts.providerId}:${strId}`,
           providerTransactionId: opts.providerId,
-          accountId,
-          accountDescriptor: "Synthetic travel card",
-          statementDate: txDay,
-          amount: opts.amountMinor,
-          providerAmount: opts.amountMinor,
-          rawDescription: opts.rawDescription ?? txMerchant,
-          providerStatus: status,
           factFingerprint: `${opts.providerId}:${strId}`,
-          acceptedTransactionId: ft.id,
         });
       }
       return ft;
@@ -3598,7 +3486,6 @@ describe("multi-charge settlement set convergence", () => {
       member,
       vendor,
       card,
-      storedAccount,
       seedVerifiedCharge,
       insertOrderObs,
       ticketCandidate,
@@ -4075,32 +3962,10 @@ describe("multi-charge settlement set convergence", () => {
         changes: { notes: { from: null, to: "Member note" } },
       });
     }
-    const obs = await h.insertOrderObs("SYN-PROT-1", {
-      orderId: "SYN-PROT-1",
-      merchant,
-      orderedAt: orderDate,
-      currency: "USD",
-      printedGrandTotal: 80,
-      sourceEvent: "confirmation",
-      lines: [
-        { title: "Leg A", amount: 50, lineKind: "principal" },
-        { title: "Leg B", amount: 30, lineKind: "principal" },
-      ],
-      payments: [
-        {
-          amount: 50,
-          tender: "card",
-          cardLastFour: "4242",
-          chargedAt: `${orderDate}T12:00:00.000Z`,
-        },
-        {
-          amount: 30,
-          tender: "card",
-          cardLastFour: "4242",
-          chargedAt: `${orderDate}T12:00:00.000Z`,
-        },
-      ],
-    });
+    const obs = await h.insertOrderObs(
+      "SYN-PROT-1",
+      twoCardLegReceipt("SYN-PROT-1", merchant, orderDate),
+    );
     const outcome = await reconcilePurchaseOrder(
       ctx.db,
       { kind: "order", observationId: obs.id },
@@ -4148,32 +4013,10 @@ describe("multi-charge settlement set convergence", () => {
         amountMinor: -500n,
       });
     }
-    const obs = await h.insertOrderObs("SYN-REF-1", {
-      orderId: "SYN-REF-1",
-      merchant,
-      orderedAt: orderDate,
-      currency: "USD",
-      printedGrandTotal: 80,
-      sourceEvent: "confirmation",
-      lines: [
-        { title: "Leg A", amount: 50, lineKind: "principal" },
-        { title: "Leg B", amount: 30, lineKind: "principal" },
-      ],
-      payments: [
-        {
-          amount: 50,
-          tender: "card",
-          cardLastFour: "4242",
-          chargedAt: `${orderDate}T12:00:00.000Z`,
-        },
-        {
-          amount: 30,
-          tender: "card",
-          cardLastFour: "4242",
-          chargedAt: `${orderDate}T12:00:00.000Z`,
-        },
-      ],
-    });
+    const obs = await h.insertOrderObs(
+      "SYN-REF-1",
+      twoCardLegReceipt("SYN-REF-1", merchant, orderDate),
+    );
     const outcome = await reconcilePurchaseOrder(
       ctx.db,
       { kind: "order", observationId: obs.id },
@@ -4188,7 +4031,7 @@ describe("multi-charge settlement set convergence", () => {
 
   it("refuses re-attaching a charge with a previously removed settlement allocation", async () => {
     const h = await setupMultiChargeHarness();
-    const txA = await h.seedVerifiedCharge({
+    await h.seedVerifiedCharge({
       amountMinor: 5_000n,
       providerId: "prov-rem-a",
     });
@@ -4241,32 +4084,7 @@ describe("multi-charge settlement set convergence", () => {
     });
     const obs = await h.insertOrderObs(
       "SYN-REM-1",
-      {
-        orderId: "SYN-REM-1",
-        merchant,
-        orderedAt: orderDate,
-        currency: "USD",
-        printedGrandTotal: 80,
-        sourceEvent: "confirmation",
-        lines: [
-          { title: "Leg A", amount: 50, lineKind: "principal" },
-          { title: "Leg B", amount: 30, lineKind: "principal" },
-        ],
-        payments: [
-          {
-            amount: 50,
-            tender: "card",
-            cardLastFour: "4242",
-            chargedAt: `${orderDate}T12:00:00.000Z`,
-          },
-          {
-            amount: 30,
-            tender: "card",
-            cardLastFour: "4242",
-            chargedAt: `${orderDate}T12:00:00.000Z`,
-          },
-        ],
-      },
+      twoCardLegReceipt("SYN-REM-1", merchant, orderDate),
       existingOrder!.id,
     );
     await reconcilePurchaseOrder(
@@ -4284,7 +4102,6 @@ describe("multi-charge settlement set convergence", () => {
         ),
       );
     expect(liveAllocs).toHaveLength(0);
-    expect(txA.id).toBeTruthy();
   });
 
   it("rolls back atomically on injected failure without retiring any bank lump", async () => {
@@ -4519,21 +4336,25 @@ describe("multi-charge settlement set convergence", () => {
     expect(finalSummary.allocationAmounts).toEqual([4_000n, 6_000n]);
   });
 
-  it("rejects second positioned CSV charge when first equal ticket is already pre-allocated (P1 #4)", async () => {
-    const h = await setupMultiChargeHarness();
+  const seedPreallocatedCsvTicket = async (
+    h: Awaited<ReturnType<typeof setupMultiChargeHarness>>,
+    orderId: string,
+    batchLabel: string,
+    batchKey: string,
+  ) => {
     await h.db
       .insert(externalSource)
       .values({ slug: "csv", label: "CSV Export" })
       .onConflictDoNothing();
     const impA = await insertWithShortcode(ctx.db, "transactionImport", {
       source: "csv",
-      label: "Synthetic CSV Pre A",
-      fingerprint: `csv-pre-a-${randomUUID()}`,
+      label: `${batchLabel} A`,
+      fingerprint: `${batchKey}-a-${randomUUID()}`,
     });
     const impB = await insertWithShortcode(ctx.db, "transactionImport", {
       source: "csv",
-      label: "Synthetic CSV Pre B",
-      fingerprint: `csv-pre-b-${randomUUID()}`,
+      label: `${batchLabel} B`,
+      fingerprint: `${batchKey}-b-${randomUUID()}`,
     });
 
     const tx1 = await h.seedVerifiedCharge({
@@ -4554,7 +4375,7 @@ describe("multi-charge settlement set convergence", () => {
         {
           vendorId: h.vendor.id,
           purchaserOverrideId: h.member.id,
-          orderId: "SYN-PRE-ALLOC-POS",
+          orderId,
           date: orderDate,
           statedTotal: 50_000n,
         },
@@ -4593,9 +4414,9 @@ describe("multi-charge settlement set convergence", () => {
     });
 
     const obs = await h.insertOrderObs(
-      "SYN-PRE-ALLOC-POS",
+      orderId,
       {
-        orderId: "SYN-PRE-ALLOC-POS",
+        orderId,
         merchant,
         orderedAt: orderDate,
         currency: "USD",
@@ -4624,6 +4445,17 @@ describe("multi-charge settlement set convergence", () => {
       },
       existingOrder!.id,
     );
+    return { obs, tx2 };
+  };
+
+  it("rejects second positioned CSV charge when first equal ticket is already pre-allocated (P1 #4)", async () => {
+    const h = await setupMultiChargeHarness();
+    const { obs, tx2 } = await seedPreallocatedCsvTicket(
+      h,
+      "SYN-PRE-ALLOC-POS",
+      "Synthetic CSV Pre",
+      "csv-pre",
+    );
 
     await reconcilePurchaseOrder(
       ctx.db,
@@ -4651,19 +4483,16 @@ describe("multi-charge settlement set convergence", () => {
       amountMinor: 25_000n,
       providerId: "prov-xmerch-1",
       merchantText: operatingCarrierLabel,
-      rawDescription: operatingCarrierLabel,
     });
     const tx2 = await h.seedVerifiedCharge({
       amountMinor: 25_000n,
       providerId: "prov-xmerch-2",
       merchantText: operatingCarrierLabel,
-      rawDescription: operatingCarrierLabel,
     });
     const tx3 = await h.seedVerifiedCharge({
       amountMinor: 3_500n,
       providerId: "prov-xmerch-3",
       merchantText: operatingCarrierLabel,
-      rawDescription: operatingCarrierLabel,
     });
 
     const obs = await h.insertOrderObs(
@@ -4701,11 +4530,14 @@ describe("multi-charge settlement set convergence", () => {
     expect(entry?.status ?? "none").toBe("none");
   });
 
-  it("enforces 60-day ORDER_ID_REUSE_DAYS guard and member-deletion protection before multi-charge settlement (P1 #6)", async () => {
-    const h = await setupMultiChargeHarness();
-    // (a) Reused order number > 60 days old (2026-07-01 vs 2026-10-10 = 101 days)
-    // with the same total MUST NOT attach October charges to the old unsettled Purchase!
-    const reusedOrderId = "SYN-REUSED-ORD-99";
+  const reconcileReusedOrder = async (
+    h: Awaited<ReturnType<typeof setupMultiChargeHarness>>,
+    reusedOrderId: string,
+    itemPrefix: string,
+    addOnTitle: string,
+    providerPrefix: string,
+    bindJulyObservation = false,
+  ) => {
     const [oldPurchase] = await createPurchaseEventRecords(ctx.db, "purchase", [
       {
         vendorId: h.vendor.id,
@@ -4718,7 +4550,7 @@ describe("multi-charge settlement set convergence", () => {
     await createPurchaseEventRecords(ctx.db, "expense", [
       {
         purchaseId: oldPurchase!.id,
-        name: "Old ticket A",
+        name: `${itemPrefix} ticket A`,
         cost: 25_000n,
         date: "2026-07-01",
         costType: "services",
@@ -4729,7 +4561,7 @@ describe("multi-charge settlement set convergence", () => {
       },
       {
         purchaseId: oldPurchase!.id,
-        name: "Old ticket B",
+        name: `${itemPrefix} ticket B`,
         cost: 25_000n,
         date: "2026-07-01",
         costType: "services",
@@ -4740,7 +4572,7 @@ describe("multi-charge settlement set convergence", () => {
       },
       {
         purchaseId: oldPurchase!.id,
-        name: "Old add-on",
+        name: `${itemPrefix} ${addOnTitle}`,
         cost: 3_500n,
         date: "2026-07-01",
         costType: "services",
@@ -4751,17 +4583,51 @@ describe("multi-charge settlement set convergence", () => {
       },
     ]);
 
+    if (bindJulyObservation) {
+      // Seed an older >60-day observation ALREADY bound to oldPurchase so it appears in priorScopeObservations!
+      await h.insertOrderObs(
+        reusedOrderId,
+        {
+          ...h.ticketCandidate(reusedOrderId),
+          orderedAt: "2026-07-01",
+          payments: [
+            {
+              amount: 250,
+              tender: "card",
+              cardLastFour: "4242",
+              chargedAt: "2026-07-01T12:00:00.000Z",
+              description: "Ticket A",
+            },
+            {
+              amount: 250,
+              tender: "card",
+              cardLastFour: "4242",
+              chargedAt: "2026-07-01T12:00:00.000Z",
+              description: "Ticket B",
+            },
+            {
+              amount: 35,
+              tender: "card",
+              cardLastFour: "4242",
+              chargedAt: "2026-07-01T12:00:00.000Z",
+              description: "Seat add-on",
+            },
+          ],
+        },
+        oldPurchase!.id,
+      );
+    }
     const tx1 = await h.seedVerifiedCharge({
       amountMinor: 25_000n,
-      providerId: "prov-reuse-1",
+      providerId: `${providerPrefix}-1`,
     });
     const tx2 = await h.seedVerifiedCharge({
       amountMinor: 25_000n,
-      providerId: "prov-reuse-2",
+      providerId: `${providerPrefix}-2`,
     });
     const tx3 = await h.seedVerifiedCharge({
       amountMinor: 3_500n,
-      providerId: "prov-reuse-3",
+      providerId: `${providerPrefix}-3`,
     });
     const newObs = await h.insertOrderObs(
       reusedOrderId,
@@ -4772,10 +4638,6 @@ describe("multi-charge settlement set convergence", () => {
       { kind: "order", observationId: newObs.id },
       { actor: ctx.actor },
     );
-    expect(reuseOutcome).toMatchObject({
-      kind: "conflict",
-      reason: "order_id_reused_outside_window",
-    });
     const oldPurchaseAllocs = await h.db
       .select()
       .from(financialTransactionAllocation)
@@ -4800,8 +4662,29 @@ describe("multi-charge settlement set convergence", () => {
         ),
       );
     expect(newChargeAllocs).toHaveLength(0);
+    return reuseOutcome;
+  };
 
-    // (b) Bank-lump reconsideration MUST NOT recreate a member-deleted linked Purchase!
+  it("enforces the 60-day order ID reuse window before multi-charge settlement", async () => {
+    const h = await setupMultiChargeHarness();
+    // (a) Reused order number > 60 days old (2026-07-01 vs 2026-10-10 = 101 days)
+    // with the same total MUST NOT attach October charges to the old unsettled Purchase!
+    const reusedOrderId = "SYN-REUSED-ORD-99";
+    const reuseOutcome = await reconcileReusedOrder(
+      h,
+      reusedOrderId,
+      "Old",
+      "add-on",
+      "prov-reuse",
+    );
+    expect(reuseOutcome).toMatchObject({
+      kind: "conflict",
+      reason: "order_id_reused_outside_window",
+    });
+  });
+
+  it("does not re-create a member-deleted linked Purchase during bank-lump reconsideration", async () => {
+    const h = await setupMultiChargeHarness();
     const deletedOrderId = "SYN-DELETED-LINK";
     const [deletedPurchase] = await createPurchaseEventRecords(
       ctx.db,
@@ -4818,32 +4701,7 @@ describe("multi-charge settlement set convergence", () => {
     );
     await h.insertOrderObs(
       deletedOrderId,
-      {
-        orderId: deletedOrderId,
-        merchant,
-        orderedAt: "2026-11-10",
-        currency: "USD",
-        printedGrandTotal: 80,
-        sourceEvent: "confirmation",
-        lines: [
-          { title: "Leg A", amount: 50, lineKind: "principal" },
-          { title: "Leg B", amount: 30, lineKind: "principal" },
-        ],
-        payments: [
-          {
-            amount: 50,
-            tender: "card",
-            cardLastFour: "4242",
-            chargedAt: "2026-11-10T12:00:00.000Z",
-          },
-          {
-            amount: 30,
-            tender: "card",
-            cardLastFour: "4242",
-            chargedAt: "2026-11-10T12:00:00.000Z",
-          },
-        ],
-      },
+      twoCardLegReceipt(deletedOrderId, merchant, "2026-11-10"),
       deletedPurchase!.id,
     );
     // Soft-delete the linked Purchase (member deletion: deletedAt set, mergedIntoId null).
@@ -4906,7 +4764,6 @@ describe("multi-charge settlement set convergence", () => {
       { kind: "transaction", transactionId: day15Tx.id },
       { actor: ctx.actor },
     );
-    expect(lumpRes.kind).toBe("created_from_transaction");
     if (lumpRes.kind !== "created_from_transaction")
       throw new Error("Expected a separate Day-15 bank purchase");
     const lumpId = parseEntityId("purchase", lumpRes.purchaseId);
@@ -5126,32 +4983,10 @@ describe("multi-charge settlement set convergence", () => {
       });
     }
 
-    const obs = await h.insertOrderObs("SYN-PDEP-1", {
-      orderId: "SYN-PDEP-1",
-      merchant,
-      orderedAt: orderDate,
-      currency: "USD",
-      printedGrandTotal: 80,
-      sourceEvent: "confirmation",
-      lines: [
-        { title: "Leg A", amount: 50, lineKind: "principal" },
-        { title: "Leg B", amount: 30, lineKind: "principal" },
-      ],
-      payments: [
-        {
-          amount: 50,
-          tender: "card",
-          cardLastFour: "4242",
-          chargedAt: `${orderDate}T12:00:00.000Z`,
-        },
-        {
-          amount: 30,
-          tender: "card",
-          cardLastFour: "4242",
-          chargedAt: `${orderDate}T12:00:00.000Z`,
-        },
-      ],
-    });
+    const obs = await h.insertOrderObs(
+      "SYN-PDEP-1",
+      twoCardLegReceipt("SYN-PDEP-1", merchant, orderDate),
+    );
     const blockedByAttachment = await reconcilePurchaseOrder(
       ctx.db,
       { kind: "order", observationId: obs.id },
@@ -5248,7 +5083,6 @@ describe("multi-charge settlement set convergence", () => {
       { kind: "order", observationId: obs.id },
       { actor: ctx.actor },
     );
-    expect(folded.kind).toBe("merged_duplicate");
     if (folded.kind !== "merged_duplicate" || !folded.settlementFoldId) {
       throw new Error("Expected merged_duplicate with settlementFoldId");
     }
@@ -5383,7 +5217,6 @@ describe("multi-charge settlement set convergence", () => {
       { kind: "order", observationId: obs.id },
       { actor: ctx.actor },
     );
-    expect(refolded.kind).toBe("merged_duplicate");
     if (refolded.kind !== "merged_duplicate" || !refolded.settlementFoldId) {
       throw new Error("Expected second merged_duplicate with settlementFoldId");
     }
@@ -5464,107 +5297,11 @@ describe("multi-charge settlement set convergence", () => {
 
   it("routes bank-triggered multi-leg unique capacity match through planner and rejects positioned CSV second ticket (P1 #1)", async () => {
     const h = await setupMultiChargeHarness();
-    await h.db
-      .insert(externalSource)
-      .values({ slug: "csv", label: "CSV Export" })
-      .onConflictDoNothing();
-    const impA = await insertWithShortcode(ctx.db, "transactionImport", {
-      source: "csv",
-      label: "Synthetic CSV BankTrig A",
-      fingerprint: `csv-bt-a-${randomUUID()}`,
-    });
-    const impB = await insertWithShortcode(ctx.db, "transactionImport", {
-      source: "csv",
-      label: "Synthetic CSV BankTrig B",
-      fingerprint: `csv-bt-b-${randomUUID()}`,
-    });
-
-    const tx1 = await h.seedVerifiedCharge({
-      amountMinor: 25_000n,
-      providerId: null,
-      positioned: { importId: impA.id, position: 1 },
-    });
-    const tx2 = await h.seedVerifiedCharge({
-      amountMinor: 25_000n,
-      providerId: null,
-      positioned: { importId: impB.id, position: 1 },
-    });
-
-    const [existingOrder] = await createPurchaseEventRecords(
-      ctx.db,
-      "purchase",
-      [
-        {
-          vendorId: h.vendor.id,
-          purchaserOverrideId: h.member.id,
-          orderId: "SYN-BANK-TRIG-POS",
-          date: orderDate,
-          statedTotal: 50_000n,
-        },
-      ],
-    );
-    await createPurchaseEventRecords(ctx.db, "expense", [
-      {
-        purchaseId: existingOrder!.id,
-        name: "Passenger ticket A",
-        cost: 25_000n,
-        date: orderDate,
-        costType: "services",
-        trade: "other",
-        lineBasis: "item_line",
-        lineKind: "principal",
-        economicRole: "vendor",
-      },
-      {
-        purchaseId: existingOrder!.id,
-        name: "Passenger ticket B",
-        cost: 25_000n,
-        date: orderDate,
-        costType: "services",
-        trade: "other",
-        lineBasis: "item_line",
-        lineKind: "principal",
-        economicRole: "vendor",
-      },
-    ]);
-    // Pre-allocate first equal ticket so remaining capacity == 25_000n == tx2.amount!
-    await h.db.insert(financialTransactionAllocation).values({
-      transactionId: tx1.id,
-      purchaseId: existingOrder!.id,
-      amountMinor: 25_000n,
-      confirmsMerchant: true,
-    });
-    await h.insertOrderObs(
+    const { tx2 } = await seedPreallocatedCsvTicket(
+      h,
       "SYN-BANK-TRIG-POS",
-      {
-        orderId: "SYN-BANK-TRIG-POS",
-        merchant,
-        orderedAt: orderDate,
-        currency: "USD",
-        printedGrandTotal: 500,
-        sourceEvent: "confirmation",
-        lines: [
-          { title: "Passenger ticket A", amount: 250, lineKind: "principal" },
-          { title: "Passenger ticket B", amount: 250, lineKind: "principal" },
-        ],
-        payments: [
-          {
-            amount: 250,
-            tender: "card",
-            cardLastFour: "4242",
-            chargedAt: `${orderDate}T12:00:00.000Z`,
-            description: "Ticket A",
-          },
-          {
-            amount: 250,
-            tender: "card",
-            cardLastFour: "4242",
-            chargedAt: `${orderDate}T12:00:00.000Z`,
-            description: "Ticket B",
-          },
-        ],
-      },
-      existingOrder!.id,
+      "Synthetic CSV BankTrig",
+      "csv-bt",
     );
 
     // Trigger via the BANK TRANSACTION — must route through planOrderSettlementSet
@@ -5617,7 +5354,6 @@ describe("multi-charge settlement set convergence", () => {
       amountMinor: 7_500n,
       providerId: "prov-single-unmatched",
       merchantText: "SQ *UNRELATED PAYMENT GATEWAY",
-      rawDescription: "SQ *UNRELATED PAYMENT GATEWAY",
     });
     const singleBankRes = await reconcilePurchaseOrder(
       ctx.db,
@@ -5848,7 +5584,6 @@ describe("multi-charge settlement set convergence", () => {
       { kind: "order", observationId: obs.id },
       { actor: ctx.actor },
     );
-    expect(folded.kind).toBe("merged_duplicate");
     if (folded.kind !== "merged_duplicate" || !folded.settlementFoldId) {
       throw new Error("Expected merged_duplicate with settlementFoldId");
     }
@@ -5930,7 +5665,6 @@ describe("multi-charge settlement set convergence", () => {
       { kind: "order", observationId: obs.id },
       { actor: ctx.actor },
     );
-    expect(refolded.kind).toBe("merged_duplicate");
     if (refolded.kind !== "merged_duplicate" || !refolded.settlementFoldId) {
       throw new Error("Expected second merged_duplicate with settlementFoldId");
     }
@@ -5985,10 +5719,7 @@ describe("multi-charge settlement set convergence", () => {
     // 3. Post-fold sourceOrderObservation bound to survivor blocks undo.
     const postObs = await h.insertOrderObs(
       "SYN-POST-FOLD-OBS-1",
-      {
-        ...h.ticketCandidate("SYN-POST-FOLD-OBS-1"),
-        orderId: "SYN-POST-FOLD-OBS-1",
-      },
+      h.ticketCandidate("SYN-POST-FOLD-OBS-1"),
       survivor2Id,
     );
     await expect(
@@ -6014,134 +5745,18 @@ describe("multi-charge settlement set convergence", () => {
   it("enforces 60-day ORDER_ID_REUSE_DAYS even when an older >60-day bound observation exists in priorScopeObservations (#6)", async () => {
     const h = await setupMultiChargeHarness();
     const reusedOrderId = "SYN-REUSED-BOUND-OBS-60";
-    const [oldPurchase] = await createPurchaseEventRecords(ctx.db, "purchase", [
-      {
-        vendorId: h.vendor.id,
-        purchaserOverrideId: h.member.id,
-        orderId: reusedOrderId,
-        date: "2026-07-01",
-        statedTotal: 53_500n,
-      },
-    ]);
-    await createPurchaseEventRecords(ctx.db, "expense", [
-      {
-        purchaseId: oldPurchase!.id,
-        name: "July ticket A",
-        cost: 25_000n,
-        date: "2026-07-01",
-        costType: "services",
-        trade: "other",
-        lineBasis: "item_line",
-        lineKind: "principal",
-        economicRole: "vendor",
-      },
-      {
-        purchaseId: oldPurchase!.id,
-        name: "July ticket B",
-        cost: 25_000n,
-        date: "2026-07-01",
-        costType: "services",
-        trade: "other",
-        lineBasis: "item_line",
-        lineKind: "principal",
-        economicRole: "vendor",
-      },
-      {
-        purchaseId: oldPurchase!.id,
-        name: "July seat add-on",
-        cost: 3_500n,
-        date: "2026-07-01",
-        costType: "services",
-        trade: "other",
-        lineBasis: "item_line",
-        lineKind: "principal",
-        economicRole: "vendor",
-      },
-    ]);
-    // Seed an older >60-day observation ALREADY bound to oldPurchase so it appears in priorScopeObservations!
-    await h.insertOrderObs(
+    const reuseOutcome = await reconcileReusedOrder(
+      h,
       reusedOrderId,
-      {
-        ...h.ticketCandidate(reusedOrderId),
-        orderedAt: "2026-07-01",
-        payments: [
-          {
-            amount: 250,
-            tender: "card",
-            cardLastFour: "4242",
-            chargedAt: "2026-07-01T12:00:00.000Z",
-            description: "Ticket A",
-          },
-          {
-            amount: 250,
-            tender: "card",
-            cardLastFour: "4242",
-            chargedAt: "2026-07-01T12:00:00.000Z",
-            description: "Ticket B",
-          },
-          {
-            amount: 35,
-            tender: "card",
-            cardLastFour: "4242",
-            chargedAt: "2026-07-01T12:00:00.000Z",
-            description: "Seat add-on",
-          },
-        ],
-      },
-      oldPurchase!.id,
+      "July",
+      "seat add-on",
+      "prov-reuse-bound",
+      true,
     );
-
-    const tx1 = await h.seedVerifiedCharge({
-      amountMinor: 25_000n,
-      providerId: "prov-reuse-bound-1",
-    });
-    const tx2 = await h.seedVerifiedCharge({
-      amountMinor: 25_000n,
-      providerId: "prov-reuse-bound-2",
-    });
-    const tx3 = await h.seedVerifiedCharge({
-      amountMinor: 3_500n,
-      providerId: "prov-reuse-bound-3",
-    });
-    const newObs = await h.insertOrderObs(
-      reusedOrderId,
-      h.ticketCandidate(reusedOrderId),
-    );
-
-    const outcome = await reconcilePurchaseOrder(
-      ctx.db,
-      { kind: "order", observationId: newObs.id },
-      { actor: ctx.actor },
-    );
-    expect(outcome).toMatchObject({
+    expect(reuseOutcome).toMatchObject({
       kind: "conflict",
       reason: "order_id_reused_outside_window",
     });
-
-    const oldAllocs = await h.db
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          eq(financialTransactionAllocation.purchaseId, oldPurchase!.id),
-          notDeleted(financialTransactionAllocation),
-        ),
-      );
-    expect(oldAllocs).toHaveLength(0);
-    const newAllocs = await h.db
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          inArray(financialTransactionAllocation.transactionId, [
-            tx1.id,
-            tx2.id,
-            tx3.id,
-          ]),
-          notDeleted(financialTransactionAllocation),
-        ),
-      );
-    expect(newAllocs).toHaveLength(0);
   });
 
   it("enforces complete-proof conservation when reinstating a cancelled order with multi-leg charges", async () => {
@@ -6593,7 +6208,6 @@ describe("multi-charge settlement set convergence", () => {
       { kind: "order", observationId: obs.id },
       { actor: ctx.actor },
     );
-    expect(folded.kind).toBe("merged_duplicate");
     if (folded.kind !== "merged_duplicate" || !folded.settlementFoldId) {
       throw new Error("Expected merged_duplicate with settlementFoldId");
     }

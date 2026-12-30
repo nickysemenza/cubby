@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { withNativeMeta } from "./native-schema-meta";
 import { mapRecord, recordKeys } from "./record";
-import { capitalize } from "./text-case";
 import { SHORTCODE_BODY_PATTERN } from "./shortcode-alphabet";
 import { SHORTCODE_PREFIX, type ShortcodeType } from "./entity-identities";
 
@@ -29,10 +28,7 @@ const shortcodeRegex = (type: ShortcodeType) =>
  * canonical form exactly; the leniency comes from `.toUpperCase()` running
  * first. Guarded by shortcode.unit.test.ts.
  */
-const makeShortcodeSchema = <T extends ShortcodeType, B extends string>(
-  type: T,
-  brand: B,
-) => {
+const makeShortcodeSchema = <T extends ShortcodeType>(type: T) => {
   const schema = z
     .string()
     .trim()
@@ -45,7 +41,7 @@ const makeShortcodeSchema = <T extends ShortcodeType, B extends string>(
         `Invalid ${type} shortcode: ${String(issue.input)} (expected ${SHORTCODE_PREFIX[type]}XXXX or ${SHORTCODE_PREFIX[type]}XXXXX)`,
     })
     .describe(`${type} shortcode, e.g. ${SHORTCODE_PREFIX[type]}4K7MN`)
-    .brand<B>(brand);
+    .brand<ShortcodeBrand<T>>();
   const swiftType = SWIFT_SHORTCODE_TYPES[type];
   if (swiftType) withNativeMeta(schema, { swiftType });
   return schema;
@@ -58,11 +54,8 @@ export const SHORTCODE_TYPES: readonly ShortcodeType[] =
 /** The Zod brand an entity's shortcode schema carries: `product` → `ProductShortcode`. */
 type ShortcodeBrand<T extends ShortcodeType> = `${Capitalize<T>}Shortcode`;
 
-const shortcodeBrand = <T extends ShortcodeType>(type: T): ShortcodeBrand<T> =>
-  `${capitalize(type)}Shortcode`;
-
 type ShortcodeSchemaFor<T extends ShortcodeType> = ReturnType<
-  typeof makeShortcodeSchema<T, ShortcodeBrand<T>>
+  typeof makeShortcodeSchema<T>
 >;
 
 /**
@@ -71,13 +64,13 @@ type ShortcodeSchemaFor<T extends ShortcodeType> = ReturnType<
  * so a new entity gets its schema (and brand) without a line here.
  */
 type ShortcodeSchemaMap = { [T in ShortcodeType]: ShortcodeSchemaFor<T> };
-// SAFETY: each entry is `makeShortcodeSchema(type, brand(type))` for its own
-// key, i.e. exactly `ShortcodeSchemaFor<type>`; the builder's `.brand<B>()` is
+// SAFETY: each entry is `makeShortcodeSchema(type)` for its own
+// key, i.e. exactly `ShortcodeSchemaFor<type>`; the builder's `.brand<ShortcodeBrand<T>>()` is
 // a deferred conditional inside a generic closure, so the compiler cannot
 // prove the per-key correlation this construction guarantees.
-// shortcode.unit.test.ts asserts it per entity at the type level.
+// shortcode.unit.test.ts asserts representative brands at the type level.
 const SHORTCODE_SCHEMA = mapRecord(SHORTCODE_TYPES, (type) =>
-  makeShortcodeSchema(type, shortcodeBrand(type)),
+  makeShortcodeSchema(type),
 ) as ShortcodeSchemaMap;
 export { SHORTCODE_SCHEMA };
 

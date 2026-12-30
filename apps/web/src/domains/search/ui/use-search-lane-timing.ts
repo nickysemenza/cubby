@@ -134,7 +134,7 @@ export function useSearchLaneQuery<
   const active = gate === "active";
   const activation = useMemo(
     // oxlint-disable-next-line react/purity -- stamps when the lane becomes active.
-    () => ({ timeline, active, at: performance.now() }),
+    () => ({ at: performance.now(), timeline, active }),
     [timeline, active],
   );
   const entry = timeline.cache.get(hashKey(options.queryKey));

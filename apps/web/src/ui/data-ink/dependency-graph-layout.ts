@@ -249,10 +249,6 @@ function placeLayeredGraph(
   const indexMap = new Map(graph.nodes.map((node, index) => [node.id, index]));
 
   const tieBreak = (a: string, b: string): number => {
-    const groupCmp = (groupByNodeId.get(a) ?? "").localeCompare(
-      groupByNodeId.get(b) ?? "",
-    );
-    if (groupCmp !== 0) return groupCmp;
     const kindCmp = (nodeMap.get(a)?.kind ?? "").localeCompare(
       nodeMap.get(b)?.kind ?? "",
     );
@@ -475,32 +471,20 @@ function placeClusterGraph(
   if (count === 0) return {};
 
   const idToIndex = new Map(graph.nodes.map((node, index) => [node.id, index]));
-  const clusterKeys: string[] = [];
-  const seenKeys = new Set<string>();
   const clusterKeyFor = (node: GraphNode) =>
     groupByNodeId.get(node.id) ?? node.kind ?? "default";
 
-  for (const node of graph.nodes) {
-    const key = clusterKeyFor(node);
-    if (!seenKeys.has(key)) {
-      seenKeys.add(key);
-      clusterKeys.push(key);
-    }
-  }
+  const clusterKeys = [...new Set(graph.nodes.map(clusterKeyFor))];
 
   const centroids = new Map<string, { x: number; y: number }>();
   const orbit =
     clusterKeys.length <= 1 ? 0 : Math.max(320, Math.sqrt(count) * 140);
   clusterKeys.forEach((key, index) => {
-    if (clusterKeys.length === 1) {
-      centroids.set(key, { x: 0, y: 0 });
-    } else {
-      const angle = -Math.PI / 2 + (index * Math.PI * 2) / clusterKeys.length;
-      centroids.set(key, {
-        x: Math.cos(angle) * orbit,
-        y: Math.sin(angle) * orbit * 0.78,
-      });
-    }
+    const angle = -Math.PI / 2 + (index * Math.PI * 2) / clusterKeys.length;
+    centroids.set(key, {
+      x: Math.cos(angle) * orbit,
+      y: Math.sin(angle) * orbit * 0.78,
+    });
   });
 
   const cx = new Float64Array(count);

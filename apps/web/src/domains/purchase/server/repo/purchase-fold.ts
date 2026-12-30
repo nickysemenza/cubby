@@ -76,10 +76,6 @@ const preservePurchaseItemAttribution = async (
     .from(expense)
     .where(and(inArray(expense.purchaseId, from), notDeleted(expense)));
   for (const row of rows) {
-    if (row.lineKind === "unclassified") {
-      await validateExpenseInheritance(tx, { ...row, purchaseId: to });
-      continue;
-    }
     if (row.lineKind !== "principal") {
       await validateExpenseInheritance(tx, { ...row, purchaseId: to });
       continue;
@@ -237,8 +233,8 @@ const carryChargeMetadata = async (
     pointsUsed: purchase.pointsUsed,
     lifecycleDisposition: purchase.lifecycleDisposition,
   };
-  const [dead] = await tx
-    .select(selection)
+  const rows = await tx
+    .select({ ...selection, id: purchase.id })
     .from(purchase)
     .leftJoin(
       vendorAccount,
@@ -247,20 +243,9 @@ const carryChargeMetadata = async (
         notDeleted(vendorAccount),
       ),
     )
-    .where(eq(purchase.id, deadId))
-    .limit(1);
-  const [survivor] = await tx
-    .select(selection)
-    .from(purchase)
-    .leftJoin(
-      vendorAccount,
-      and(
-        eq(purchase.vendorAccountId, vendorAccount.id),
-        notDeleted(vendorAccount),
-      ),
-    )
-    .where(eq(purchase.id, survivorId))
-    .limit(1);
+    .where(inArray(purchase.id, [deadId, survivorId]));
+  const dead = rows.find(({ id }) => id === deadId);
+  const survivor = rows.find(({ id }) => id === survivorId);
   if (!dead || !survivor)
     throw new Error("Both Purchases must exist before merging their metadata.");
   if (
@@ -558,11 +543,8 @@ const foldChargeContents = async (
   // Settlement allocations move onto the survivor, and where BOTH purchases held
   // a slice of the SAME transaction the two slices are SUMMED into one row.
   //
-  // ⚠️ `onConflictDoNothing` — what the images below correctly use — is exactly
-  // wrong for allocations and must never be copied onto that edge. An
-  // allocation carries an amount, so skipping the duplicate would destroy that
-  // money-shaped evidence and leave the transaction's allocations no longer
-  // summing to its amount. The mirror column is re-derived from the surviving
+  // Settlement allocations carry money. Coalesce duplicates to preserve the
+  // transaction total. The mirror column is re-derived from the surviving
   // allocations rather than repointed: a transaction holding a slice of both
   // purchases collapses to a single slice and becomes singly linked again.
   //

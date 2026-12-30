@@ -190,7 +190,7 @@ package struct QualityScore: Hashable {
         return [
             ScoreSegment(
                 id: "\(state)", label: count == 1 ? "1 check" : "\(ValueFormat.count(count)) checks",
-                state: state, weight: max(1, w))
+                state: state, weight: max(1, w), checkCount: count)
         ]
     }
 

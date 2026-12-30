@@ -94,6 +94,7 @@ package final class PhotoMatchStore {
     /// reloads and the "N of M analysed" caption key off this instead, so a background sweep
     /// classifying thousands of photos does not force those to refetch/re-render per photo.
     package private(set) var classifiedRevision = 0
+    @ObservationIgnored private var classifiedPublishTask: Task<Void, Never>?
 
     @ObservationIgnored private var entries: [ImageCode: ImageHashEntry] = [:]
     @ObservationIgnored private var queries: [String: HashQuery] = [:]
@@ -232,7 +233,7 @@ package final class PhotoMatchStore {
             checked: checkedIDs.contains(localIdentifier),
             coverage: coverage,
             serverError: error,
-            matchError: matchErrorsByID[localIdentifier] ?? error)
+            matchError: matchErrorsByID[localIdentifier])
     }
 
     /// Starts local/cloud fingerprint preparation for one photo before a `HashQuery` exists.
@@ -287,12 +288,24 @@ package final class PhotoMatchStore {
         for (id, snapshot) in snapshots { analysisByID[id] = snapshot }
         publishCellStates(for: snapshots.keys)
         uncoalescedClassifiedCount += snapshots.count
-        let now = Date()
-        guard uncoalescedClassifiedCount >= 50 || now.timeIntervalSince(lastClassifiedRevisionBump) >= 1
-        else { return }
+        let remaining = 1 - Date().timeIntervalSince(lastClassifiedRevisionBump)
+        if uncoalescedClassifiedCount >= 50 || remaining <= 0 {
+            classifiedPublishTask?.cancel()
+            publishClassifiedRevision()
+        } else if classifiedPublishTask == nil {
+            classifiedPublishTask = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.publishClassifiedRevision()
+            }
+        }
+    }
+
+    private func publishClassifiedRevision() {
+        classifiedPublishTask = nil
         classifiedRevision += 1
         uncoalescedClassifiedCount = 0
-        lastClassifiedRevisionBump = now
+        lastClassifiedRevisionBump = Date()
     }
 
     /// A PhotoKit edit or removal invalidates in-flight and published match evidence.
@@ -326,14 +339,13 @@ package final class PhotoMatchStore {
     private func computeCellState(for id: String) -> PhotoGridCellState {
         let snapshot = analysisByID[id]
         let stored = storedCandidates(for: id)
-        let hasPositiveMatch = !stored.isEmpty
         let matchError = matchErrorsByID[id] ?? error
         let possibleOwners = possibleDirectOwnerShortcodes(for: id)
         return PhotoGridCellState.derive(
             storedCandidates: stored,
             strongDirectOwnerShortcodes: strongDirectOwnerShortcodes(for: id),
             possibleDirectOwnerShortcodes: possibleOwners,
-            hasKnownResult: hasKnownResult(for: id) && (matchError == nil || hasPositiveMatch),
+            hasKnownResult: hasKnownResult(for: id),
             isPending: !cancelledCheckIDs.contains(id)
                 && (checkingIDs.contains(id) || queries[id] != nil || isLoading),
             indexIsComplete: hasIndex && remainingCount == 0 && !isRepairing,
@@ -359,6 +371,8 @@ package final class PhotoMatchStore {
 
     /// Repair rows a refresh skipped because no read-write session was active.
     package var hasDeferredRepair: Bool { deferredRepair != nil }
+    /// Whether a background hash-repair task is currently scheduled.
+    package var hasActiveRepairTask: Bool { repairTask != nil }
 
     package func acquire(_ id: UUID, access: PhotoLibrarySessionAccess) {
         observers[id] = access
@@ -402,6 +416,8 @@ package final class PhotoMatchStore {
         cellStateBoxes = [:]
         analysisByID = [:]
         ownerDisplayNames = [:]
+        classifiedPublishTask?.cancel()
+        classifiedPublishTask = nil
         uncoalescedClassifiedCount = 0; lastClassifiedRevisionBump = .distantPast
         entriesRevision += 1
         hasIndex = false; isLoading = false; isRepairing = false; repairStartedAt = nil
@@ -735,12 +751,7 @@ package final class PhotoMatchStore {
     nonisolated private static func merged(_ left: [DedupCandidate], _ right: [DedupCandidate])
         -> [DedupCandidate]
     {
-        Array(Set(left + right)).sorted {
-            if $0.confidence != $1.confidence { return $0.confidence == .strong }
-            if $0.distance != $1.distance { return $0.distance < $1.distance }
-            if $0.id != $1.id { return $0.id.rawValue < $1.id.rawValue }
-            return $0.basis == .content && $1.basis == .source
-        }
+        HashIndex.ranked(Set(left + right))
     }
 
     private func publishServerMatches(

@@ -36,7 +36,6 @@ import {
   financialTransactionAllocation,
   ledgerParty,
   orderMail,
-  product,
   purchase,
   sourceOrderObservation,
   type vendor,
@@ -175,6 +174,7 @@ export async function importOrderHistory(
     trigger: "manual",
   });
   const stableOrderId = `${input.orderId}-${input.revision}`.toLowerCase();
+  const checksum = input.revision.repeat(64);
   const lineIds = input.lines.map(
     (_, index) => `${stableOrderId}:line-${index + 1}`,
   );
@@ -194,9 +194,9 @@ export async function importOrderHistory(
           source: {
             kind: "vendor_export",
             externalKey: `history:order:${input.orderId}`,
-            checksum: input.revision.repeat(64),
+            checksum,
           },
-          evidenceChecksum: input.revision.repeat(64),
+          evidenceChecksum: checksum,
           extractionRevision: "history@fixture-1",
           extraction: {
             status: "ready",
@@ -235,15 +235,10 @@ export async function importOrderHistory(
       makeProductInput({ name: `${line.title} ${stableOrderId}` }),
       actor,
     );
-    const [row] = await getDb(db)
-      .select({ shortcode: product.shortcode })
-      .from(product)
-      .where(eq(product.id, created.entityId));
-    if (!row) throw new Error("test setup: product fixture not created");
     resolutions.push({
       stableOrderId,
       stableLineId: lineIds[index],
-      resolution: { kind: "existing", productId: row.shortcode },
+      resolution: { kind: "existing", productId: created.id },
     });
   }
   const result = await commitPurchaseImport(
@@ -436,8 +431,8 @@ export const mailSource = (mail: RetainedMail) => ({
 type PreparedOrder = PreparePurchaseImportInput["orders"][number];
 
 /**
- * One order of a member import. Each principal line defaults to
- * `expense_only`; `resolutions[i]` overrides line i.
+ * One order of a member import. Principal lines default to `expense_only`
+ * for services and `unresolved` otherwise. `resolutions[i]` overrides line i.
  */
 export type MemberImportOrder = Pick<
   PreparedOrder,
@@ -469,16 +464,19 @@ export async function prepareMemberImport(
     defaultTrade?: Trade;
   },
 ) {
-  const lineIds = (order: MemberImportOrder) =>
-    (order.extraction.candidate?.lines ?? []).map(
+  const orders = input.orders.map((order) => {
+    const lines = order.extraction.candidate?.lines ?? [];
+    const lineIds = lines.map(
       (_, index) => `${order.stableOrderId}:line-${index + 1}`,
     );
+    return { order, lines, lineIds };
+  });
   const prepareOperationId = `prepare:${input.key}`;
   const prepared = await preparePurchaseImport(
     db,
     {
       _runExecution: { operationId: prepareOperationId },
-      orders: input.orders.map((order) => ({
+      orders: orders.map(({ order, lineIds }) => ({
         stableOrderId: order.stableOrderId,
         itemOperationId: `item:${order.stableOrderId}`,
         vendorId: order.vendorId,
@@ -490,7 +488,7 @@ export async function prepareMemberImport(
         evidenceChecksum: order.source.checksum,
         extractionRevision: "synthetic@1",
         extraction: order.extraction,
-        lineIds: lineIds(order),
+        lineIds,
         primaryDocumentImageId: order.primaryDocumentImageId ?? null,
         screenshotImageId: null,
       })),
@@ -501,8 +499,8 @@ export async function prepareMemberImport(
     _runExecution: { run: prepared.runId, operationId: `commit:${input.key}` },
     prepareOperationId,
     defaultTrade: input.defaultTrade,
-    resolutions: input.orders.flatMap((order) =>
-      (order.extraction.candidate?.lines ?? []).flatMap((line, index) => {
+    resolutions: orders.flatMap(({ order, lines, lineIds }) =>
+      lines.flatMap((line, index) => {
         const resolution =
           order.resolutions?.[index] ??
           (line.lineKind === "principal"
@@ -517,7 +515,7 @@ export async function prepareMemberImport(
           ? [
               {
                 stableOrderId: order.stableOrderId,
-                stableLineId: lineIds(order)[index],
+                stableLineId: lineIds[index],
                 resolution,
               },
             ]

@@ -1,5 +1,5 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import {
   drizzle,
   type DrizzleSqliteDODatabase,
@@ -51,7 +51,11 @@ export class AiResponseCacheDurableObject
   readOrClaim(key: string, force: boolean): CacheClaim {
     const now = Date.now();
     const row = this.db
-      .select()
+      .select({
+        value: responses.value,
+        claimToken: responses.claimToken,
+        leaseExpiresAt: responses.leaseExpiresAt,
+      })
       .from(responses)
       .where(eq(responses.key, key))
       .get();
@@ -65,19 +69,13 @@ export class AiResponseCacheDurableObject
       };
     const token = crypto.randomUUID();
     // A forced claim keeps the current answer until its replacement publishes.
-    this.db
-      .insert(responses)
-      .values({
-        key,
-        value: null,
-        claimToken: token,
-        leaseExpiresAt: now + LEASE_MS,
-      })
-      .onConflictDoUpdate({
-        target: responses.key,
-        set: { claimToken: token, leaseExpiresAt: now + LEASE_MS },
-      })
-      .run();
+    this.db.run(sql`
+      INSERT INTO ${responses} ("key", "claim_token", "lease_expires_at")
+      VALUES (${key}, ${token}, ${now + LEASE_MS})
+      ON CONFLICT ("key") DO UPDATE SET
+        "claim_token" = excluded."claim_token",
+        "lease_expires_at" = excluded."lease_expires_at"
+    `);
     return { kind: "claimed", token };
   }
 
@@ -125,7 +123,6 @@ export class AiResponseCacheDurableObject
       .update(responses)
       .set({
         value: chunks.length ? `${CHUNKED}${chunks.length}` : value,
-        expiresAt: null,
         claimToken: null,
         leaseExpiresAt: null,
       })

@@ -10,25 +10,7 @@ import { classifyPurchaseExpenseSides } from "~/domains/financial-transaction/se
  * charge settles them, a pending charge estimates them, and otherwise the ECB
  * reference rate estimates them. Pure and deterministic; the repo applies it.
  *
- * Charge-side vs. refund-side split (`partitionExpensesBySide`):
- *   - Non-vendor lines (`economicRole !== "vendor"`, e.g. reimbursements) are
- *     excluded from both sides.
- *   - A line linked to a FinancialTransaction (`bookingTransactionKind`)
- *     follows that transaction's kind (`"refund"` -> refund-side;
- *     `"purchase" | "adjustment" | "fee"` -> charge-side; others excluded).
- *   - Otherwise sign + `lineKind` decides: receipt discounts
- *     (`lineKind === "discount"`) stay charge-side; another negative line is
- *     refund-side only when the Purchase has a `refund` allocation, the line
- *     is dated after `purchase.date`, or it is a foreign line outside
- *     `purchase.sourceStatedTotalMinor` (else it is a credit netted into the
- *     charge); positive `lineKind === "discount"` (a discount clawback on a
- *     return) is refund-side.
- *   - An unlinked positive `fee` is refund-side only when the Purchase has a
- *     refund (a refund-side line or a `refund` allocation) AND either (a) the
- *     fee is dated after `purchase.date` and on/after the earliest refund line
- *     date (if any), or (b) it is a foreign-currency fee outside
- *     `purchase.sourceStatedTotalMinor` (the other charge-side foreign lines
- *     already cover the stated order total).
+ * Charge and refund classification is owned by classifyPurchaseExpenseSides.
  *
  * Charge-side foreign lines pro-rate the charge's USD principal; refund-side
  * foreign lines pro-rate posted (else pending) refund allocations net of any

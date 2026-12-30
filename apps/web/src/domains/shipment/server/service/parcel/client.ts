@@ -504,9 +504,10 @@ export class ParcelClient {
     });
     if ("kind" in reserved) return reserved;
     const entity = input.entity ?? null;
+    const title = `Parcel add ${input.carrierCode}`;
     const sent = await this.send({
       url: ADD_DELIVERY_URL,
-      title: `Parcel add ${input.carrierCode}`,
+      title,
       apiKey: reserved.apiKey,
       init: {
         method: "POST",
@@ -540,7 +541,7 @@ export class ParcelClient {
         : `Parcel answered HTTP ${status}.`);
     await this.record({
       url: ADD_DELIVERY_URL,
-      title: `Parcel add ${input.carrierCode}`,
+      title,
       status,
       contentType: response.headers.get("Content-Type"),
       startedAt,

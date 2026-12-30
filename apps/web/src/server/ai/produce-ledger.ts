@@ -49,7 +49,7 @@ export type ProduceOutcome<T> =
 export async function runProduce<T>(
   work: () => Promise<T>,
 ): Promise<ProduceOutcome<T>> {
-  const ledger: Ledger = { refusal: undefined, costs: [] };
+  const ledger: Ledger = { costs: [] };
   try {
     const value = await ledgers.run(ledger, work);
     const costs = await Promise.all(ledger.costs);

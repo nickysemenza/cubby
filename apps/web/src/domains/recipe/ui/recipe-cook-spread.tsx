@@ -20,6 +20,7 @@ import {
   applySubRecipeDecision,
   collectSubRecipeLinePaths,
 } from "~/lib/recipe-decisions";
+import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { Image } from "~/ui/domain/image";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
@@ -36,7 +37,6 @@ import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { lookupIngredientRef } from "./recipe-instructions";
 import type { RecipeTreeNode, RecipeTreeRow } from "./recipe-tree";
 import type { RecipeWorkflowModel, SummaryLine } from "./recipe-workflow-model";
 import { summaryLineFor } from "./recipe-workflow-model";
@@ -178,19 +178,18 @@ const amountLabel = (
 ): string | null => {
   const authored = line.row.resolved.amounts[0];
   const grams = line.grams;
-  const displayMass = (value: number) =>
-    resolveQuantityDisplay(
-      value,
-      "g",
-      buildWeightPresentation(value),
-      preference,
-    ).primary;
   const massLabel =
     grams == null
       ? null
-      : line.gramsUpper != null && line.gramsUpper > grams
-        ? `${displayMass(grams)}–${displayMass(line.gramsUpper)}`
-        : displayMass(grams);
+      : resolveQuantityDisplay(
+          grams,
+          "g",
+          buildWeightPresentation(grams),
+          preference,
+          line.gramsUpper != null && line.gramsUpper > grams
+            ? line.gramsUpper
+            : null,
+        ).primary;
   if ((preference === "metric" || preference === "us") && grams != null) {
     return massLabel;
   }
@@ -214,25 +213,28 @@ const partsProse = (
 
 function SubRecipeChoice({
   row,
+  resolved,
   model,
   decisions,
   onDecisionsChange,
   preference,
 }: {
   row: RecipeTreeRow;
+  resolved: Extract<RecipeTreeRow["resolved"], { kind: "recipe" }>;
   model: RecipeWorkflowModel;
   decisions: RecipeDecisions;
   onDecisionsChange: (next: RecipeDecisions) => void;
   preference: UnitSystemPreference;
 }) {
-  if (row.resolved.kind !== "recipe") return null;
-  const subRecipeId = row.resolved.targetId;
-  const isOnHand = row.resolved.subRecipeMode === "on_hand";
+  const subRecipeId = resolved.targetId;
+  const isOnHand = resolved.subRecipeMode === "on_hand";
+  const parts =
+    row.kind === "subrecipe" ? partsProse(row.child, preference) : "";
   return (
     <div className="mt-1 ml-6 flex flex-col gap-1 text-xs">
       <Picker
         mode="segmented"
-        label={`${row.resolved.name}: make or use already made`}
+        label={`${resolved.name}: make or use already made`}
         options={[
           { value: "make", label: "Make" },
           { value: "on_hand", label: "Use jar" },
@@ -256,10 +258,8 @@ function SubRecipeChoice({
           );
         }}
       />
-      {row.kind === "subrecipe" ? (
-        <span className="text-muted-foreground italic">
-          Grind or mix {partsProse(row.child, preference)}.
-        </span>
+      {parts ? (
+        <span className="text-muted-foreground italic">{parts}</span>
       ) : isOnHand ? (
         <span className="text-muted-foreground italic">
           Weigh from the jar — its parts are skipped.
@@ -288,11 +288,12 @@ function MiseEnPlace({
   const [staged, setStaged] = useState<ReadonlySet<string>>(new Set());
   const tree = model.tree;
   if (!tree) return <LoadingLine align="center" />;
-  const lines = tree.sections.flatMap((section) =>
-    section.rows
-      .filter((row) => !row.resolved.excluded)
-      .map((row) => summaryLineFor(tree, row)),
-  );
+  const sections = tree.sections.map((section) => ({
+    ...section,
+    rows: section.rows.filter((row) => !row.resolved.excluded),
+  }));
+  const visible = sections.flatMap((section) => section.rows);
+  const readyCount = visible.filter((row) => staged.has(row.linePath)).length;
   const multipleSections = tree.sections.length > 1;
   return (
     <section aria-label="Mise en place" className="min-w-0">
@@ -306,12 +307,11 @@ function MiseEnPlace({
           Mise en place
         </h2>
         <span className="font-mono text-xs text-muted-foreground tabular-nums">
-          {staged.size}/{lines.length} ready
+          {readyCount}/{visible.length} ready
         </span>
       </Row>
       <Stack gap="md">
-        {tree.sections.map((section) => {
-          const rows = section.rows.filter((row) => !row.resolved.excluded);
+        {sections.map(({ rows, ...section }) => {
           if (rows.length === 0) return null;
           return (
             <div key={section.id}>
@@ -376,6 +376,7 @@ function MiseEnPlace({
                       {row.resolved.kind === "recipe" ? (
                         <SubRecipeChoice
                           row={row}
+                          resolved={row.resolved}
                           model={model}
                           decisions={decisions}
                           onDecisionsChange={onDecisionsChange}
@@ -398,39 +399,75 @@ function MiseEnPlace({
 
 type CookStep = {
   key: string;
-  text: string;
+  tokens: ReturnType<typeof parseRichTextSafe>;
   /** Line ids this step mentions. */
   lineIds: Set<string>;
   durations: { label: string; seconds: number }[];
 };
 
+type CookIngredientOccurrence = Pick<RecipeTreeRow, "linePath"> & {
+  resolved: Pick<RecipeTreeRow["resolved"], "name">;
+  authoredName?: string;
+};
+
+export function cookIngredientPath(
+  name: string,
+  local: readonly CookIngredientOccurrence[],
+  all: readonly CookIngredientOccurrence[],
+): string | undefined {
+  const key = name.toLowerCase();
+  const exact = (row: CookIngredientOccurrence) =>
+    row.resolved.name.toLowerCase() === key ||
+    row.authoredName?.toLowerCase() === key;
+  const loose = (row: CookIngredientOccurrence) =>
+    [row.resolved.name, row.authoredName].some((value) => {
+      const candidate = value?.toLowerCase();
+      return candidate && (candidate.includes(key) || key.includes(candidate));
+    });
+  for (const [rows, matches] of [
+    [local, exact],
+    [all, exact],
+    [local, loose],
+    [all, loose],
+  ] as const) {
+    const hits = rows.filter(matches);
+    if (hits.length) return hits.length === 1 ? hits[0]?.linePath : undefined;
+  }
+  return undefined;
+}
+
 const buildSteps = (model: RecipeWorkflowModel): CookStep[] => {
   const recipe = model.scaledRecipe;
-  const names = recipe.sections.flatMap((section) =>
-    section.ingredients.map((ing) =>
-      ing.type === "ingredient" ? ing.ingredient.name : ing.recipe.name,
-    ),
+  const rowsBySection = new Map(
+    model.tree?.sections.map((section) => [
+      section.id,
+      section.rows.flatMap(({ linePath, resolved, row }) =>
+        resolved.excluded
+          ? []
+          : [
+              {
+                linePath,
+                resolved,
+                authoredName: getRecipeIngredientName(row),
+              },
+            ],
+      ),
+    ]),
   );
-  const refs = new Map<string, { id: string }>();
-  for (const section of recipe.sections) {
-    for (const ing of section.ingredients) {
-      const name =
-        ing.type === "ingredient" ? ing.ingredient.name : ing.recipe.name;
-      const key = name.toLowerCase();
-      if (!refs.has(key)) refs.set(key, { id: ing.id });
-    }
-  }
+  const allRows = [...rowsBySection.values()].flat();
+  const names = allRows.flatMap((row) => [row.resolved.name, row.authoredName]);
   return recipe.sections.flatMap((section) =>
     section.instructions.map((instruction, index) => {
       const tokens = parseRichTextSafe(instruction.instruction, names);
       const lineIds = new Set<string>();
+      const localRows = rowsBySection.get(section.id) ?? [];
       for (const name of richTextIngredientNames(tokens)) {
-        const ref = lookupIngredientRef(refs, name);
-        if (ref) lineIds.add(ref.id);
+        const path = cookIngredientPath(name, localRows, allRows);
+        if (path) lineIds.add(path);
       }
       return {
         key: `${section.id}-${index}`,
-        text: instruction.instruction,
+        tokens,
         lineIds,
         durations: parseStepDurations(instruction.instruction),
       };
@@ -466,15 +503,6 @@ function Method({
     seconds: number,
   ) => void;
 }) {
-  const names = useMemo(
-    () =>
-      model.scaledRecipe.sections.flatMap((section) =>
-        section.ingredients.map((ing) =>
-          ing.type === "ingredient" ? ing.ingredient.name : ing.recipe.name,
-        ),
-      ),
-    [model.scaledRecipe.sections],
-  );
   // Build unambiguous inline scaled quantities only for non-divided ingredients
   // that appear once across the recipe, keeping times/temps/pan sizes untouched.
   const scaledAmountByName = useMemo(() => {
@@ -555,22 +583,19 @@ function Method({
                     isDone && "text-muted-foreground line-through",
                   )}
                 >
-                  {formatRichText(
-                    parseRichTextSafe(step.text, names),
-                    (name) => {
-                      const scaled = scaledAmountByName.get(name.toLowerCase());
-                      return (
-                        <span className="inline-flex flex-wrap items-baseline gap-1 font-medium">
-                          <span>{name}</span>
-                          {scaled ? (
-                            <span className="rounded-chip bg-domain-cook-surface px-1.5 py-0 font-mono text-xs font-normal text-domain-cook tabular-nums">
-                              {scaled}
-                            </span>
-                          ) : null}
-                        </span>
-                      );
-                    },
-                  )}
+                  {formatRichText(step.tokens, (name) => {
+                    const scaled = scaledAmountByName.get(name.toLowerCase());
+                    return (
+                      <span className="inline-flex flex-wrap items-baseline gap-1 font-medium">
+                        <span>{name}</span>
+                        {scaled ? (
+                          <span className="rounded-chip bg-domain-cook-surface px-1.5 py-0 font-mono text-xs font-normal text-domain-cook tabular-nums">
+                            {scaled}
+                          </span>
+                        ) : null}
+                      </span>
+                    );
+                  })}
                 </span>
               </Row>
               {step.durations.length > 0 ? (

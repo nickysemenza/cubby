@@ -23,12 +23,8 @@ import type {
   VectorStorePort,
 } from "~/server/generic/embedding/service/semantic/vector-store";
 
-export interface EntityEmbeddingCandidate extends SearchableEntityRef {
+export interface EntityEmbeddingCandidate extends SearchDocumentContext {
   similarity: number;
-  title: string;
-  subtitle: string | null;
-  body: string;
-  imageText: string;
 }
 
 export interface SearchDocumentContext extends SearchableEntityRef {
@@ -39,6 +35,8 @@ export interface SearchDocumentContext extends SearchableEntityRef {
 }
 
 const CANDIDATE_BUDGET = 100;
+const candidateBudget = (limit: number) =>
+  Math.min(CANDIDATE_BUDGET, Math.max(limit * 4, 24));
 
 /** Load live SearchDocument title/subtitle/body for a batch of entity refs. */
 export async function readSearchDocumentContexts(
@@ -77,17 +75,7 @@ export async function readSearchDocumentContexts(
       AND ${notDeleted("e")}
   `);
   return new Map(
-    rows.rows.map((row) => [
-      entityRefKey(row.entityKind, row.entityId),
-      {
-        entityKind: row.entityKind,
-        entityId: row.entityId,
-        title: row.title,
-        subtitle: row.subtitle,
-        body: row.body,
-        imageText: row.imageText,
-      },
-    ]),
+    rows.rows.map((row) => [entityRefKey(row.entityKind, row.entityId), row]),
   );
 }
 
@@ -191,7 +179,7 @@ export async function findSemanticEntityCandidates(
     : [...searchableEntities];
   const raw = await vectorStore.query(query, {
     entityKinds: kinds,
-    topK: Math.min(CANDIDATE_BUDGET, Math.max(options.limit * 4, 24)),
+    topK: candidateBudget(options.limit),
   });
   return {
     candidates: await resolveLiveMatches(db, raw, kinds, options.limit),
@@ -213,7 +201,7 @@ export async function findSimilarEntities(
     entityVectorId(seed.entityKind, seed.entityId),
     {
       entityKinds: [options.targetType],
-      topK: Math.min(CANDIDATE_BUDGET, Math.max(options.limit * 4, 24)),
+      topK: candidateBudget(options.limit),
     },
   );
   return {

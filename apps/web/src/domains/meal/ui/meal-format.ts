@@ -139,3 +139,15 @@ export const UNALLOCATED_LABELS = {
 
 export const statusLabel = (status: IngredientAvailabilityStatus): string =>
   AVAILABILITY_STATUS_LABELS[status];
+
+export const recipeOrdinal = (
+  recipes: readonly { recipeId: string }[],
+  recipeId: string,
+  index: number,
+): number | null => {
+  const matches = recipes.filter((r) => r.recipeId === recipeId);
+  if (matches.length < 2) return null;
+  return (
+    recipes.slice(0, index).filter((r) => r.recipeId === recipeId).length + 1
+  );
+};

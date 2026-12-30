@@ -308,7 +308,6 @@ async function readCandidate(
     bodyText: text,
     links,
     truncated,
-    nextByteOffset,
   } = mailReadContent(normalized.mail, {});
   const preview = {
     sender: from,
@@ -319,7 +318,7 @@ async function readCandidate(
   if (!matches(anchor, preview, links)) return null;
   const reversal = mailHasFinancialReversal(subject, text ?? "");
   const reversalOrderKeys =
-    reversal && !truncated && nextByteOffset === null
+    reversal && !truncated
       ? extractMailKeys({
           sender: from,
           subject,
@@ -343,7 +342,6 @@ async function readCandidate(
     },
     message,
     links,
-    authenticatedDomain,
   };
 }
 
@@ -530,14 +528,15 @@ export async function searchInvestigationGmail(
         anchor,
       );
       if (read) {
-        const { candidate, links, authenticatedDomain } = read;
+        const { candidate, links } = read;
         if (anchor.kind === "receipt" && scope) {
           const text = evidenceKey(
             [candidate.sender, candidate.subject, candidate.text].join("\n"),
           );
           if (
             !(
-              authenticatedDomain && authenticatedDomain === scope.senderDomain
+              candidate.senderDomain &&
+              candidate.senderDomain === scope.senderDomain
             ) &&
             !contextTerms.some((term) => text.includes(term)) &&
             !scope.anchors.some((clue) => matches(clue, candidate, links))
@@ -609,8 +608,8 @@ export async function verifyInvestigationGmailPivot(
     (candidate.anchor.kind === "tracking" ||
       candidate.anchor.kind === "receipt") &&
     orderDomains(anchor).length === 0 &&
-    read.authenticatedDomain
+    read.candidate.senderDomain
   )
-    return { ...anchor, senderDomains: [read.authenticatedDomain] };
+    return { ...anchor, senderDomains: [read.candidate.senderDomain] };
   return anchor;
 }

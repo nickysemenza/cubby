@@ -58,9 +58,14 @@ export const NOOP_TRACE_SPAN: TraceSpan = {
   recordException() {},
 };
 
-const exceptionType = (error: unknown): string => {
-  if (error instanceof Error) return error.name || "Error";
-  return typeof error === "string" ? "string" : "NonErrorThrow";
+export const exceptionType = (error: unknown): string => {
+  try {
+    if (error instanceof Error) return error.name || "Error";
+    return typeof error === "string" ? "string" : "NonErrorThrow";
+  } catch {
+    // SILENT: error metadata must not replace the original throw.
+    return "UnknownError";
+  }
 };
 
 export const wrapCfSpan = (span: CfSpan): TraceSpan => ({

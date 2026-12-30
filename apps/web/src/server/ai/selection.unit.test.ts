@@ -6,13 +6,11 @@ import {
   type DecisionPort,
 } from "~/server/ai/decision-model";
 import { type AiSelectionSpec } from "~/server/ai/policy/decision-choice";
-import {
-  type AiSelectionPort,
-  type AiSelectionUsage,
-  runAiSelection,
-} from "~/server/ai/selection";
+import { type AiSelectionPort, runAiSelection } from "~/server/ai/selection";
+import type { AiRunContext } from "~/server/ai/usage";
 import { createDatabase } from "~/server/db/database-runtime";
 
+import { decisionPortFor } from "./decision-port.fixtures";
 import { withAiInputs } from "./evaluation-inputs";
 import { FIELD_SUGGESTION_FEATURE } from "./policy/features";
 
@@ -20,7 +18,7 @@ const db = createDatabase(() => {
   throw new Error("Selection unit ports do not resolve a database runtime");
 });
 
-const usage: AiSelectionUsage = {
+const usage: AiRunContext = {
   db,
   runId: runEntityId.parse("00000000-0000-4000-8000-000000000001"),
   operation: "test-select",
@@ -47,23 +45,6 @@ const widgets: Widget[] = [
   { id: "b", label: "blue" },
   { id: "c", label: "green" },
 ];
-
-function decisionPortFor(
-  choice: string,
-  probabilities: Record<string, number>,
-) {
-  const port: DecisionPort = vi.fn(async () => ({
-    answers: {
-      selection: {
-        type: "choice" as const,
-        choice,
-        confidence: 0.9,
-        probabilities,
-      },
-    },
-  }));
-  return port;
-}
 
 describe("runAiSelection", () => {
   it("captures canonical roster identities even when their rendered labels are equal", async () => {
@@ -168,7 +149,6 @@ describe("runAiSelection", () => {
       decisionPort,
     });
 
-    // "c" was truncated away before the decision model ever saw it.
     expect(decisionPort).toHaveBeenCalledWith(
       expect.objectContaining({
         questions: {

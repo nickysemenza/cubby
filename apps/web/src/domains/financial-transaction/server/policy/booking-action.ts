@@ -59,7 +59,6 @@ export function bookingAction(input: {
     };
   const negative = input.transactionAmountMinor < 0n;
   const adapted = vendorLines.map((line) => ({
-    line,
     economicRole: line.economicRole,
     lineKind: line.lineKind,
     date: line.date ?? null,

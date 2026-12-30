@@ -336,9 +336,8 @@ pub fn resolve_line(
                 sub_recipe_mode,
                 WDecisionSource::Decision,
             )
-        } else if let Some(opt) = idx
-            .checked_sub(1)
-            .and_then(|i| usize::try_from(i).ok())
+        } else if let Some(opt) = usize::try_from(idx - 1)
+            .ok()
             .and_then(|i| primary.options.get(i))
         {
             from_option(
@@ -400,16 +399,7 @@ pub fn resolve_line(
             }
         }
     } else {
-        from_primary(
-            primary,
-            excluded,
-            sub_recipe_mode,
-            if explicit_excluded.is_some() {
-                WDecisionSource::Decision
-            } else {
-                WDecisionSource::Primary
-            },
-        )
+        from_primary(primary, excluded, sub_recipe_mode, WDecisionSource::Primary)
     };
 
     if let Some(amts) = decision

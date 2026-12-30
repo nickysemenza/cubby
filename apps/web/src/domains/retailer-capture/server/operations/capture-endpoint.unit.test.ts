@@ -90,7 +90,7 @@ const unexpected = () => {
 };
 
 function harness(initial: GrantLookup["kind"] = "active") {
-  const state = { kind: initial, captured: new Set<string>() };
+  const state = { kind: initial };
   const deps = {
     authenticateSession: vi.fn(async (request: Request) => {
       if (isNativeBearerCaptureRequest(request)) {
@@ -128,12 +128,7 @@ function harness(initial: GrantLookup["kind"] = "active") {
     config: vi.fn(async () => config),
     heartbeat: vi.fn(async () => undefined),
     mediaUpload: vi.fn(unexpected),
-    clip: vi.fn(async (_grant, input): Promise<BrowserClipOut> => {
-      const key = input.orderId ?? input.pageUrl;
-      const replayed = state.captured.has(key);
-      state.captured.add(key);
-      return clipped(replayed);
-    }),
+    clip: vi.fn<CaptureEndpointDeps["clip"]>(async () => clipped(false)),
     context: vi.fn(unexpected),
     investigate: vi.fn(unexpected),
     runStatus: vi.fn(async () => null),
@@ -156,8 +151,6 @@ const capture = (body: unknown, headers: Record<string, string> = keyed) =>
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
 
-const submission = order;
-
 async function read(response: Response) {
   const text = await response.text();
   return {
@@ -173,14 +166,17 @@ const post = (
 ) => Promise.resolve(handlers.clip.POST({ request, params: {} })).then(read);
 
 describe("POST /api/capture/clip with a browser key", () => {
-  it("ingests once, then replays a duplicate visit, with its stage", async () => {
+  it("forwards authenticated clips to deps.clip and returns the stage and deduped response", async () => {
     const { handlers, deps } = harness();
-    const first = await post(handlers, capture(submission));
+    deps.clip
+      .mockResolvedValueOnce(clipped(false))
+      .mockResolvedValueOnce(clipped(true));
+    const first = await post(handlers, capture(order));
     expect(first.status).toBe(200);
     expect(first.body).toMatchObject({ stage: "settled", deduped: false });
     expect(first.headers.get("access-control-allow-origin")).toBe(EXTENSION);
-    const second = await post(handlers, capture(submission));
-    expect(second.body).toMatchObject({ deduped: true });
+    const second = await post(handlers, capture(order));
+    expect(second.body).toMatchObject({ stage: "settled", deduped: true });
     expect(deps.clip).toHaveBeenCalledTimes(2);
     expect(deps.clip.mock.calls[0]?.[0]).toMatchObject({
       grantId: GRANT_ID,
@@ -194,7 +190,7 @@ describe("POST /api/capture/clip with a browser key", () => {
       (
         await post(
           handlers,
-          capture(submission, {
+          capture(order, {
             [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
             origin: EXTENSION,
           }),
@@ -203,7 +199,7 @@ describe("POST /api/capture/clip with a browser key", () => {
     ).toBe(401);
     const noInstance = await post(
       handlers,
-      capture(submission, {
+      capture(order, {
         cookie: "cubby-session=valid",
         origin: EXTENSION,
       }),
@@ -217,7 +213,7 @@ describe("POST /api/capture/clip with a browser key", () => {
       params: {},
     });
     expect(revoke.status).toBe(204);
-    const after = await post(handlers, capture(submission));
+    const after = await post(handlers, capture(order));
     expect(after.status).toBe(401);
     expect(after.body).toMatchObject({ error: "grant_revoked" });
     expect(after.headers.get("access-control-allow-origin")).toBe(EXTENSION);
@@ -226,7 +222,7 @@ describe("POST /api/capture/clip with a browser key", () => {
 
   it("stops when the key's member no longer holds the login", async () => {
     const { handlers, deps } = harness("binding_invalid");
-    const result = await post(handlers, capture(submission));
+    const result = await post(handlers, capture(order));
     expect(result.status).toBe(403);
     expect(result.body).toMatchObject({ error: "binding_invalid" });
     expect(deps.clip).not.toHaveBeenCalled();
@@ -271,12 +267,12 @@ describe("POST /api/capture/clip with a browser key", () => {
     const { handlers, deps } = harness();
     const chosen = await post(
       handlers,
-      capture({ ...submission, vendorAccountId: "VACCT-BBBB" }),
+      capture({ ...order, vendorAccountId: "VACCT-BBBB" }),
     );
     expect(chosen.status).toBe(422);
     const foreign = await post(
       handlers,
-      capture(submission, {
+      capture(order, {
         cookie: "cubby-session=valid",
         [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
         origin: "https://evil.example.test",
@@ -288,7 +284,7 @@ describe("POST /api/capture/clip with a browser key", () => {
       handlers,
       capture(
         JSON.stringify({
-          ...submission,
+          ...order,
           padding: "x".repeat(MAX_CLIP_BODY_BYTES),
         }),
       ),
@@ -297,12 +293,37 @@ describe("POST /api/capture/clip with a browser key", () => {
     expect(deps.clip).not.toHaveBeenCalled();
   });
 
+  it("decodes a valid clip when a UTF-8 character spans two stream chunks", async () => {
+    const { handlers, deps } = harness();
+    const title = "Café order";
+    const payload = JSON.stringify({ ...order, title });
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const bytes = encoder.encode(payload);
+        const split = bytes.indexOf(0xc3) + 1;
+        controller.enqueue(bytes.subarray(0, split));
+        controller.enqueue(bytes.subarray(split));
+        controller.close();
+      },
+    });
+    const options: RequestInit & { duplex: "half" } = {
+      method: "POST",
+      headers: { "content-type": "application/json", ...keyed },
+      body,
+      duplex: "half",
+    };
+    const request = new Request(`${ORIGIN}/api/capture/clip`, options);
+    expect((await post(handlers, request)).status).toBe(200);
+    expect(deps.clip.mock.calls[0]?.[1]).toMatchObject({ title });
+  });
+
   it("maps an ownership conflict to 409", async () => {
     const { handlers, deps } = harness();
     deps.clip.mockRejectedValueOnce(
       new ClipRefusal("account_conflict", "Another member's order."),
     );
-    const result = await post(handlers, capture(submission));
+    const result = await post(handlers, capture(order));
     expect(result.status).toBe(409);
     expect(result.body).toMatchObject({ error: "account_conflict" });
   });
@@ -312,7 +333,7 @@ describe("POST /api/capture/clip with a browser key", () => {
     const result = await post(
       handlers,
       capture({
-        ...submission,
+        ...order,
         pageUrl: "http://shop.example.test/orders/1",
       }),
     );
@@ -354,7 +375,7 @@ describe("POST /api/capture/clip with a browser key", () => {
     }
     const safari = await post(
       handlers,
-      capture(submission, { ...keyed, origin: safariOrigin }),
+      capture(order, { ...keyed, origin: safariOrigin }),
     );
     expect(safari.status).toBe(403);
   });
@@ -366,7 +387,7 @@ describe("POST /api/capture/clip with a browser key", () => {
       [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
     };
     const clip = (headers: Record<string, string>) =>
-      post(handlers, capture(submission, { ...native, ...headers }));
+      post(handlers, capture(order, { ...native, ...headers }));
     const configRequest = (headers: Record<string, string>) =>
       handlers.config.GET({
         request: new Request(`${ORIGIN}/api/capture/config`, {
@@ -390,8 +411,8 @@ describe("POST /api/capture/clip with a browser key", () => {
       (
         await post(
           handlers,
-          capture(submission, {
-            authorization: "Bearer native-session",
+          capture(order, {
+            authorization: "Bearer valid-native-session",
             [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
             origin: EXTENSION,
           }),
@@ -402,7 +423,7 @@ describe("POST /api/capture/clip with a browser key", () => {
       (
         await post(
           handlers,
-          capture(submission, {
+          capture(order, {
             cookie: "cubby-session=valid",
             [BROWSER_INSTANCE_HEADER]: INSTANCE_ID,
           }),

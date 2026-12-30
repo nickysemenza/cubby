@@ -107,9 +107,15 @@ import CubbyTestSupport
                 try await CliAuthSender.post(
                     token: "bearer.other", to: port, nonce: Self.nonce, origin: Self.origin)
                 Issue.record("Expected the second handoff to fail.")
+            } catch CliAuthSenderError.server(let status, _) {
+                // Listener was still open and refused the already-consumed handoff.
+                #expect(status == 403)
+            } catch let error as URLError {
+                // Listener already closed after delivering the first handoff.
+                #expect(
+                    error.code == .cannotConnectToHost || error.code == .networkConnectionLost)
             } catch {
-                // Either connection refused (listener closed) or 403 (already consumed):
-                // the first handoff stands either way.
+                Issue.record("Unexpected second-handoff error: \(error)")
             }
         }
 
@@ -229,11 +235,14 @@ import CubbyTestSupport
             let head =
                 "POST /handoff HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\n\r\n"
             let split = head.index(head.startIndex, offsetBy: 20)
+            let bodySplit = body.count / 2
             let response = try await Self.sendRaw(
                 to: port,
                 chunks: [
                     Data(String(head.prefix(upTo: split)).utf8),
-                    Data(String(head.suffix(from: split)).utf8) + body,
+                    Data(String(head.suffix(from: split)).utf8),
+                    Data(body.prefix(bodySplit)),
+                    Data(body.dropFirst(bodySplit)),
                 ])
             #expect(response.status == 200)
             #expect(try await received == "bearer.token")
@@ -283,8 +292,10 @@ import CubbyTestSupport
                 connection.stateUpdateHandler = { state in
                     switch state {
                     case .ready:
+                        connection.stateUpdateHandler = nil
                         continuation.resume()
                     case .failed(let error):
+                        connection.stateUpdateHandler = nil
                         continuation.resume(throwing: error)
                     default:
                         break

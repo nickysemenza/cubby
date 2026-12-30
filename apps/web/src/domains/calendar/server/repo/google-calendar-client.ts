@@ -245,15 +245,10 @@ type Fetcher = (
 type GoogleCalendarClientOptions = {
   baseUrl?: string;
   fetcher?: Fetcher;
-  sleep?: (ms: number) => Promise<void>;
   signal?: AbortSignal;
 };
 
-const CUBBY_FEED_MARKERS = [
-  "cubby.nickysemenza.com/api/calendar/",
-  "/api/calendar/feed",
-  "cubby.nickysemenza.com",
-];
+const CUBBY_FEED_MARKERS = ["/api/calendar/feed", "cubby.nickysemenza.com"];
 
 /** Cubby's outbound ICS feed, subscribed back into Google as a calendar. */
 const looksLikeCubbySubscription = (entry: {
@@ -269,10 +264,6 @@ const looksLikeCubbySubscription = (entry: {
     /^cubby\b/i.test(entry.summary ?? "")
   );
 };
-
-const kindOf = (calendarId: string): GoogleCalendarListItem["kind"] =>
-  GOOGLE_SPECIAL_CALENDARS.find((special) => special.id === calendarId)?.kind ??
-  "google";
 
 const requestSignal = (signal?: AbortSignal) => {
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
@@ -326,12 +317,7 @@ async function toApiError(
       status,
       reason: reason ?? null,
     });
-  if (
-    context.calendarScoped &&
-    (status === 404 || (status === 403 && reason === "forbidden"))
-  )
-    return new GoogleCalendarNotFoundError(message);
-  if (context.calendarScoped && status === 403)
+  if (context.calendarScoped && (status === 404 || status === 403))
     return new GoogleCalendarNotFoundError(message);
   return new GoogleCalendarApiError({
     status,
@@ -370,7 +356,6 @@ function createGoogleCalendarClient(
         return response.json();
       },
       {
-        sleep: options.sleep,
         signal: options.signal,
         delayFor: (outcome, attempt) => {
           if (outcome.ok) return null;
@@ -410,7 +395,7 @@ function createGoogleCalendarClient(
           );
           out.push({
             remoteCalendarId: entry.id,
-            kind: kindOf(entry.id),
+            kind: special?.kind ?? "google",
             name:
               entry.summaryOverride ??
               entry.summary ??
@@ -475,11 +460,17 @@ const localCalendarEndpoints = () => {
   };
 };
 
+function calendarOAuthCredentials() {
+  const worker = getGmailOAuthCredentials();
+  return {
+    clientId: worker?.clientId ?? env.GOOGLE_CLIENT_ID,
+    clientSecret: worker?.clientSecret ?? env.GOOGLE_CLIENT_SECRET,
+  };
+}
+
 /** Whether Google OAuth credentials are configured in the active environment. */
 export function googleCalendarOAuthConfigured(): boolean {
-  const worker = getGmailOAuthCredentials();
-  const clientId = worker?.clientId ?? env.GOOGLE_CLIENT_ID;
-  const clientSecret = worker?.clientSecret ?? env.GOOGLE_CLIENT_SECRET;
+  const { clientId, clientSecret } = calendarOAuthCredentials();
   return Boolean(clientId && clientSecret);
 }
 
@@ -493,9 +484,7 @@ export async function googleCalendarClientForAccount(
   accountId: string,
   options: { signal?: AbortSignal; fetcher?: Fetcher } = {},
 ): Promise<GoogleCalendarClient> {
-  const worker = getGmailOAuthCredentials();
-  const clientId = worker?.clientId ?? env.GOOGLE_CLIENT_ID;
-  const clientSecret = worker?.clientSecret ?? env.GOOGLE_CLIENT_SECRET;
+  const { clientId, clientSecret } = calendarOAuthCredentials();
   if (!clientId || !clientSecret)
     throw new GoogleCalendarAuthError(
       "Google OAuth is not configured for Google Calendar.",

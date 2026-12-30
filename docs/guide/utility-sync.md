@@ -22,6 +22,7 @@ same day twice replaces it. Utility bills need no overlap.
   bill PDFs.
 - **Record and split:** write both readings and bills with `utility.record`, dry
   run first, then read `utility_read.bills` to compare each bill with the
-  readings. Split the payment's Expense by service with
-  `finance.split_with_delta`; keep the `splitId` it returns, since
-  `finance.undo_split` needs it.
+  readings. Confirm the payment supports a reversible split, then split the
+  Expense by service with `finance.split_with_delta`. Keep the returned
+  `splitId` for `finance.undo_split`. Missing costs, data exceptions and
+  foreign-currency cases can return a null handle.

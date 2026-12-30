@@ -444,4 +444,27 @@ describe("entity graph exploration", () => {
         ?.connectionCount,
     ).toBe(2);
   });
+
+  it("clips a branch item and preserves nextOffset when maxEdges splits parallel edges", async () => {
+    const root = ref("ROOT");
+    const first = ref("FIRST");
+    const second = ref("SECOND");
+    const result = await exploreEntityGraph(
+      root,
+      1,
+      graphReader([
+        edge("e1-first", root, first),
+        edge("e2-second-a", root, second),
+        edge("e3-second-b", root, second),
+      ]),
+      { limits: { maxEdges: 2 } },
+    );
+
+    expect(result.completion.status).toBe("budget-limit");
+    expect(result.branches[0]).toMatchObject({
+      items: [first],
+      edgeIds: ["e1-first"],
+      nextOffset: 1,
+    });
+  });
 });

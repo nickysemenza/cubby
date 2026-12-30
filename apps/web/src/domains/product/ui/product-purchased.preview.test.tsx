@@ -73,7 +73,7 @@ it("opens matching expense and purchase links from the quantity and order total"
   }
 });
 
-it("shows unknown quantities without counting standalone lines as orders", async () => {
+it("displays zero supplied orders and missing order links for standalone lines", async () => {
   const harness = createEditorBrowserTestHarness();
   try {
     render(

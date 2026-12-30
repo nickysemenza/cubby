@@ -592,30 +592,158 @@ mod tests {
         }
         let index = PhotoHashIndex::new(entries.clone());
 
-        // Plant near matches at distances 0..=7 across arbitrary bit positions.
+        let brute_force = |query: &PhotoHashQuery| -> Vec<PhotoDedupCandidate> {
+            let mut best: HashMap<(String, PhotoMatchBasis), (PhotoMatchConfidence, u32)> =
+                HashMap::new();
+            let q_aspect = normalize_aspect(query.aspect_ratio);
+            let q_source_aspect = query.source_aspect_ratio.map(normalize_aspect);
+            let mut consider = |id: &str,
+                                basis: PhotoMatchBasis,
+                                h1: u64,
+                                h2: u64,
+                                lhs_ratio: Option<f64>,
+                                rhs_ratio: Option<f64>| {
+                let dist = (h1 ^ h2).count_ones();
+                if dist > MAX_CANDIDATE_DISTANCE {
+                    return;
+                }
+                let verdict = evaluate_photo_match(dist, lhs_ratio, rhs_ratio);
+                if verdict.confidence == PhotoMatchConfidence::Rejected {
+                    return;
+                }
+                let key = (id.to_string(), basis);
+                match best.get_mut(&key) {
+                    None => {
+                        best.insert(key, (verdict.confidence, dist));
+                    }
+                    Some((cur_conf, cur_dist)) => {
+                        let better = (verdict.confidence == PhotoMatchConfidence::Strong
+                            && *cur_conf == PhotoMatchConfidence::Possible)
+                            || (verdict.confidence == *cur_conf && dist < *cur_dist);
+                        if better {
+                            *cur_conf = verdict.confidence;
+                            *cur_dist = dist;
+                        }
+                    }
+                }
+            };
+
+            for entry in &entries {
+                let content_ratio = normalized_ratio(entry.width, entry.height);
+                let source_ratio = entry.source_aspect_ratio.map(normalize_aspect);
+                if let Some(eh) = entry.perceptual_hash {
+                    consider(
+                        &entry.id,
+                        PhotoMatchBasis::Content,
+                        query.perceptual_hash,
+                        eh,
+                        Some(q_aspect),
+                        content_ratio,
+                    );
+                    if let Some(qh) = query.source_hash {
+                        consider(
+                            &entry.id,
+                            PhotoMatchBasis::Content,
+                            qh,
+                            eh,
+                            q_source_aspect,
+                            content_ratio,
+                        );
+                    }
+                }
+                if let Some(es) = entry.source_hash {
+                    if let Some(qh) = query.source_hash {
+                        consider(
+                            &entry.id,
+                            PhotoMatchBasis::Source,
+                            qh,
+                            es,
+                            q_source_aspect,
+                            source_ratio,
+                        );
+                    }
+                    consider(
+                        &entry.id,
+                        PhotoMatchBasis::Source,
+                        query.perceptual_hash,
+                        es,
+                        Some(q_aspect),
+                        source_ratio,
+                    );
+                }
+            }
+
+            let mut out: Vec<PhotoDedupCandidate> = best
+                .into_iter()
+                .map(|((id, basis), (confidence, distance))| PhotoDedupCandidate {
+                    id,
+                    confidence,
+                    distance,
+                    basis,
+                })
+                .collect();
+            out.sort_by(|a, b| {
+                a.distance
+                    .cmp(&b.distance)
+                    .then_with(|| a.id.cmp(&b.id))
+                    .then_with(|| (a.basis as u8).cmp(&(b.basis as u8)))
+            });
+            out
+        };
+
+        let normalize = |mut v: Vec<PhotoDedupCandidate>| {
+            v.sort_by(|a, b| {
+                a.distance
+                    .cmp(&b.distance)
+                    .then_with(|| a.id.cmp(&b.id))
+                    .then_with(|| (a.basis as u8).cmp(&(b.basis as u8)))
+            });
+            v
+        };
+
+        // Plant near matches at distances 0..=7 across arbitrary bit positions,
+        // exercising both content-only and four-route (content + source) queries.
         for dist in 0..=7_u32 {
-            let base = entries[42].perceptual_hash.unwrap();
+            let base_content = entries[42].perceptual_hash.unwrap();
+            let base_source = entries[42].source_hash.unwrap();
             let mut mask = 0_u64;
             for k in 0..dist {
                 mask |= 1_u64 << ((k * 9 + 3) % 64);
             }
-            let query = PhotoHashQuery {
-                perceptual_hash: base ^ mask,
-                aspect_ratio: 4.0 / 3.0,
-                source_hash: None,
-                source_aspect_ratio: None,
-            };
-            let got = index.candidates(&query);
-            if dist <= MAX_CANDIDATE_DISTANCE {
-                assert!(
-                    got.iter().any(|c| c.id == "IMG-0042" && c.distance == dist),
-                    "missed distance {dist}"
-                );
-            } else {
-                assert!(
-                    !got.iter().any(|c| c.id == "IMG-0042"),
-                    "unexpected hit at distance {dist}"
-                );
+            for query in [
+                PhotoHashQuery {
+                    perceptual_hash: base_content ^ mask,
+                    aspect_ratio: 4.0 / 3.0,
+                    source_hash: None,
+                    source_aspect_ratio: None,
+                },
+                PhotoHashQuery {
+                    perceptual_hash: base_content ^ mask,
+                    aspect_ratio: 4.0 / 3.0,
+                    source_hash: Some(base_source ^ mask),
+                    source_aspect_ratio: Some(1.33),
+                },
+                PhotoHashQuery {
+                    perceptual_hash: base_source ^ mask,
+                    aspect_ratio: 4.0 / 3.0,
+                    source_hash: Some(base_content ^ mask),
+                    source_aspect_ratio: Some(1.33),
+                },
+            ] {
+                let got = normalize(index.candidates(&query));
+                let expected = brute_force(&query);
+                assert_eq!(got, expected, "mismatch at dist={dist}");
+                if dist <= MAX_CANDIDATE_DISTANCE {
+                    assert!(
+                        got.iter().any(|c| c.id == "IMG-0042" && c.distance == dist),
+                        "missed distance {dist}"
+                    );
+                } else {
+                    assert!(
+                        !got.iter().any(|c| c.id == "IMG-0042"),
+                        "unexpected hit at distance {dist}"
+                    );
+                }
             }
         }
     }

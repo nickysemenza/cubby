@@ -148,9 +148,19 @@ export function clipSummary(response: ClipResponse) {
 
 /** Whether `value` is an absolute `https:` URL the clip contract accepts. */
 export function isHttpsUrl(value: string | null | undefined): value is string {
-  if (!value || value.length > 2_000 || !URL.canParse(value)) return false;
-  const url = new URL(value);
-  return url.protocol === "https:" && !url.username && !url.password;
+  return parseHttpsUrl(value) !== null;
+}
+
+function parseHttpsUrl(value: string | null | undefined): URL | null {
+  if (!value || value.length > 2_000) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password
+      ? url
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Strict up-to-two-round percent-decoding matching `cubby-capture`. */
@@ -178,9 +188,8 @@ function hasSafeUrlPath(pathname: string): boolean {
  * malformed or email-bearing path (single- or double-encoded).
  */
 export function bareUrl(value: string | null | undefined): string | null {
-  if (!isHttpsUrl(value)) return null;
-  const url = new URL(value);
-  if (!hasSafeUrlPath(url.pathname)) return null;
+  const url = parseHttpsUrl(value);
+  if (!url || !hasSafeUrlPath(url.pathname)) return null;
   return url.origin + url.pathname;
 }
 

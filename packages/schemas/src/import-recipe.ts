@@ -219,9 +219,10 @@ const publicRecipeImageUrl = z
 
 // A scraped recipe's image is always a public URL. Cookbook photos
 // live in the EPUB archive and are attached by source recipe id instead.
-const recipeImageSourceSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("url"), url: publicRecipeImageUrl }),
-]);
+const recipeImageSourceSchema = z.object({
+  kind: z.literal("url"),
+  url: publicRecipeImageUrl,
+});
 
 const importedImageSource = z
   .union([

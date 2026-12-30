@@ -182,9 +182,6 @@ export interface ClippedSleepEvidenceRow<
   clippedStart: string;
   clippedEnd: string;
   clippedDurationMs: number;
-  rawDurationMs: number;
-  clippedAtStart: boolean;
-  clippedAtEnd: boolean;
   isClipped: boolean;
   /** True when a higher-priority overlapping stage trimmed this segment. */
   isOverlapTrimmed: boolean;
@@ -197,10 +194,7 @@ export type PlotEvidencePlan =
       kind: "expense_rows";
       input: PlotEvidenceExpenseInputBase;
       effectiveRange: PlotDrillRange;
-      isCumulative: boolean;
-      cumulativeThrough: string | null;
       timeBasis: EvidenceTimeBasis;
-      otherExcludedCount: number;
       scopeFilters: PlotExpenseRowsFilters;
       drill: PlotDrillTarget | null;
       listUnavailableReason: string | null;
@@ -231,7 +225,6 @@ export type PlotEvidencePlan =
       sleepStageKey: string | null;
       /** Exact wake-date aggregation window for sleep metrics; null for calendar-day metrics. */
       sleepWindow: SleepEvidenceWindow | null;
-      effectiveRange: PlotDrillRange;
       timeBasis: EvidenceTimeBasis;
     }
   | {
@@ -678,7 +671,6 @@ export function findRequestFiltersForSeries(
   }
   const funderOnlyRequest =
     hasFunderAxis &&
-    !hasBeneficiaryAxis &&
     !match.filters?.funders?.length &&
     !match.filters?.attributionRole;
   if (!funderOnlyRequest) return match.filters;
@@ -692,7 +684,7 @@ export function findRequestFiltersForSeries(
  * Collect the exact kept/reserved sibling keys at `depth = parentPath.length`
  * so `Other` complement membership is reproducibly proven to `plot.expenseRows`.
  */
-export function collectExpenseOtherExcludedKeys(
+function collectExpenseOtherExcludedKeys(
   siblings: readonly PlotSeriesOut[] | undefined,
   requestId: string,
   parentPath: ReadonlyArray<{ dimension: string; key: string }>,
@@ -929,7 +921,7 @@ export function inferExpenseRowsFilters(
   );
   if (hasFunderSibling && hasBeneficiarySibling) {
     candidate.attributionRole = "both";
-  } else if (hasFunderSibling && !hasBeneficiarySibling) {
+  } else if (hasFunderSibling) {
     candidate.attributionRole = "funder";
   }
 
@@ -1115,10 +1107,7 @@ export function resolvePlotEvidencePlan(
       kind: "expense_rows",
       input: expenseInput,
       effectiveRange,
-      isCumulative,
-      cumulativeThrough: isCumulative ? effectiveRange.end : null,
       timeBasis,
-      otherExcludedCount: pathResult.otherExcludedCount,
       scopeFilters,
       drill: series.drill,
       listUnavailableReason,
@@ -1164,9 +1153,12 @@ export function resolvePlotEvidencePlan(
 
   if (isHealthPlotMetric(series.metric)) {
     const hkType = HEALTH_METRIC_TO_HK_TYPE[series.metric];
-    const isSleep =
+    const sleepMetric =
       series.metric === "health.sleep_duration" ||
-      series.metric === "health.sleep_stages";
+      series.metric === "health.sleep_stages"
+        ? series.metric
+        : null;
+    const isSleep = sleepMetric !== null;
     const sleepWindow: SleepEvidenceWindow | null =
       isSleep || series.metric === "health.sleeping_hr"
         ? {
@@ -1183,11 +1175,9 @@ export function resolvePlotEvidencePlan(
       sleepWindow?.start ?? householdDateTime(range.start).toISOString();
     const stage =
       series.metric === "health.sleep_stages" ? series.breakdownKey : null;
-    const overlapLabels =
-      series.metric === "health.sleep_duration" ||
-      series.metric === "health.sleep_stages"
-        ? requiredSleepEvidenceStages(series.metric, stage)
-        : undefined;
+    const overlapLabels = sleepMetric
+      ? requiredSleepEvidenceStages(sleepMetric, stage)
+      : undefined;
     const before = sleepWindow
       ? sleepWindow.end
       : householdDateTime(shiftPlainDate(range.end, 1)).toISOString();
@@ -1203,10 +1193,8 @@ export function resolvePlotEvidencePlan(
         limit: isSleep ? SLEEP_EVIDENCE_FETCH_LIMIT : EVIDENCE_PAGE_SIZE,
       },
       typeLabel: HEALTH_HK_TYPE_LABELS[hkType] ?? hkType,
-      sleepStageKey:
-        series.metric === "health.sleep_stages" ? series.breakdownKey : null,
+      sleepStageKey: stage,
       sleepWindow,
-      effectiveRange: range,
       timeBasis,
     };
   }
@@ -1544,8 +1532,6 @@ export function clipSleepEvidenceSamples<T extends RawHealthReadingSample>(
       startMs: Date.parse(s.start),
       endMs: Date.parse(s.end),
     }));
-    const minRawStartMs = Math.min(...rawBounds.map((b) => b.startMs));
-    const maxRawEndMs = Math.max(...rawBounds.map((b) => b.endMs));
     const clippedAtStart =
       group.startMs === group.nightStartMs &&
       rawBounds.some((b) => b.startMs < group.nightStartMs);
@@ -1578,9 +1564,6 @@ export function clipSleepEvidenceSamples<T extends RawHealthReadingSample>(
       clippedStart,
       clippedEnd,
       clippedDurationMs: group.endMs - group.startMs,
-      rawDurationMs: maxRawEndMs - minRawStartMs,
-      clippedAtStart,
-      clippedAtEnd,
       isClipped: clippedAtStart || clippedAtEnd,
       isOverlapTrimmed,
       isMergedOverlap,

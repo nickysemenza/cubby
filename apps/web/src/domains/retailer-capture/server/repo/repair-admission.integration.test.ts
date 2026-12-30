@@ -107,7 +107,6 @@ function referenceReceiptsToRead(
     .orderBy(sql`${purchase.date} DESC NULLS LAST`, asc(purchase.id));
 }
 
-// Every member, store, order and amount here is synthetic.
 describe("receiptsToRead equivalence with reference admission query", () => {
   const ctx = withTestDb();
   const fixture = itemizePurchaseFixture(ctx);

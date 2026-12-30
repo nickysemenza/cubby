@@ -86,8 +86,7 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             self.carrierImageURL = carrierImageURL
             self.status =
                 status
-                ?? (delivered
-                    ? "delivered" : delayed ? "delayed" : outForDelivery ? "out_for_delivery" : "in_transit")
+                ?? Self.fallbackStatus(delivered: delivered, delayed: delayed, outForDelivery: outForDelivery)
             self.statusDay = statusDay
             self.delivered = delivered
             self.outForDelivery = outForDelivery
@@ -123,13 +122,18 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             delayed = try container.decodeIfPresent(Bool.self, forKey: .delayed) ?? false
             status =
                 try container.decodeIfPresent(String.self, forKey: .status)
-                ?? (delivered
-                    ? "delivered" : delayed ? "delayed" : outForDelivery ? "out_for_delivery" : "in_transit")
+                ?? Self.fallbackStatus(delivered: delivered, delayed: delayed, outForDelivery: outForDelivery)
             statusDay = try container.decodeIfPresent(String.self, forKey: .statusDay)
             etaFrom = try container.decodeIfPresent(String.self, forKey: .etaFrom)
             trackingSuffix = try container.decodeIfPresent(String.self, forKey: .trackingSuffix)
             itemNames = try container.decodeIfPresent([String].self, forKey: .itemNames) ?? []
             receivableCount = try container.decodeIfPresent(Int.self, forKey: .receivableCount) ?? 0
+        }
+
+        private static func fallbackStatus(delivered: Bool, delayed: Bool, outForDelivery: Bool) -> String {
+            if delivered { return "delivered" }
+            if delayed { return "delayed" }
+            return outForDelivery ? "out_for_delivery" : "in_transit"
         }
 
         /// "In this box: A ×2, B" for a box whose Shipment names more than one item.
@@ -163,15 +167,7 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
 
         /// True when the resolved thumbnail is a vendor or carrier brand mark rather than a product photo.
         public var thumbnailIsLogo: Bool {
-            let hasImage = imageURL.map { !$0.isEmpty } ?? false
-            if hasImage {
-                if imageIsBrandMark { return true }
-                if let carrierImageURL, !carrierImageURL.isEmpty, imageURL == carrierImageURL {
-                    return true
-                }
-                return false
-            }
-            return carrierImageURL.map { !$0.isEmpty } ?? false
+            thumbnailIsCarrierLogo || (imageIsBrandMark && imageURL?.isEmpty == false)
         }
 
         /// True when the resolved thumbnail is specifically the carrier's own logo, so callers can
@@ -365,45 +361,10 @@ nonisolated public struct HouseholdPulseSnapshotStore: Sendable {
     }
 
     static func keychain(accessGroup: String) -> HouseholdPulseSnapshotStore {
-        HouseholdPulseSnapshotStore(
-            read: {
-                var lookup = keychainQuery(accessGroup)
-                lookup[kSecReturnData as String] = true
-                lookup[kSecMatchLimit as String] = kSecMatchLimitOne
-                var result: AnyObject?
-                guard SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess else {
-                    return nil
-                }
-                return result as? Data
-            },
-            write: { data in
-                let base = keychainQuery(accessGroup)
-                guard let data else {
-                    SecItemDelete(base as CFDictionary)
-                    return
-                }
-                let update = [kSecValueData as String: data]
-                if SecItemUpdate(base as CFDictionary, update as CFDictionary) == errSecItemNotFound {
-                    var add = base
-                    add[kSecValueData as String] = data
-                    // The widget renders on the Lock Screen after first unlock; never in backups.
-                    add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-                    SecItemAdd(add as CFDictionary, nil)
-                }
-            })
-    }
-
-    private static func keychainQuery(_ accessGroup: String) -> [String: Any] {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.nickysemenza.cubby.household-pulse",
-            kSecAttrAccount as String: "snapshot",
-            kSecAttrAccessGroup as String: accessGroup,
-        ]
-        #if os(macOS)
-            query[kSecUseDataProtectionKeychain as String] = true
-        #endif
-        return query
+        let keychain = PulseKeychainItem(
+            service: "com.nickysemenza.cubby.household-pulse", account: "snapshot", accessGroup: accessGroup)
+        return HouseholdPulseSnapshotStore(
+            read: { keychain.read() }, write: { _ = keychain.write($0) })
     }
 }
 
@@ -460,39 +421,50 @@ nonisolated public struct HouseholdPulseThumbnailStore: Sendable {
     }
 
     static func keychain(accessGroup: String) -> HouseholdPulseThumbnailStore {
-        HouseholdPulseThumbnailStore(
-            read: {
-                var lookup = keychainQuery(accessGroup)
-                lookup[kSecReturnData as String] = true
-                lookup[kSecMatchLimit as String] = kSecMatchLimitOne
-                var result: AnyObject?
-                guard SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess else {
-                    return nil
-                }
-                return result as? Data
-            },
-            write: { data in
-                let base = keychainQuery(accessGroup)
-                guard let data else {
-                    let status = SecItemDelete(base as CFDictionary)
-                    return status == errSecSuccess || status == errSecItemNotFound
-                }
-                let update = [kSecValueData as String: data]
-                let updateStatus = SecItemUpdate(base as CFDictionary, update as CFDictionary)
-                if updateStatus == errSecSuccess { return true }
-                guard updateStatus == errSecItemNotFound else { return false }
-                var add = base
-                add[kSecValueData as String] = data
-                add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-                return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
-            })
+        let keychain = PulseKeychainItem(
+            service: "com.nickysemenza.cubby.delivery-thumbs", account: "thumbnails", accessGroup: accessGroup
+        )
+        return HouseholdPulseThumbnailStore(
+            read: { keychain.read() }, write: { keychain.write($0) })
+    }
+}
+
+nonisolated private struct PulseKeychainItem: Sendable {
+    let service: String
+    let account: String
+    let accessGroup: String
+
+    func read() -> Data? {
+        var lookup = query
+        lookup[kSecReturnData as String] = true
+        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: AnyObject?
+        guard SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess else { return nil }
+        return result as? Data
     }
 
-    private static func keychainQuery(_ accessGroup: String) -> [String: Any] {
+    func write(_ data: Data?) -> Bool {
+        let base = query
+        guard let data else {
+            let status = SecItemDelete(base as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let update = [kSecValueData as String: data]
+        let status = SecItemUpdate(base as CFDictionary, update as CFDictionary)
+        if status == errSecSuccess { return true }
+        guard status == errSecItemNotFound else { return false }
+        var add = base
+        add[kSecValueData as String] = data
+        // The widget renders after first unlock. Its data never belongs in backups.
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+
+    private var query: [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.nickysemenza.cubby.delivery-thumbs",
-            kSecAttrAccount as String: "thumbnails",
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
             kSecAttrAccessGroup as String: accessGroup,
         ]
         #if os(macOS)

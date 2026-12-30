@@ -52,6 +52,108 @@ import {
   updateShipmentRowWithIdentity,
 } from "./shipment-identity-writer";
 
+async function runRepeatableReadSerializationRace(
+  db: Parameters<typeof withTransaction>[0],
+  databaseUrl: string,
+  tx1Write: (
+    tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
+  ) => Promise<void>,
+  tx2Write: (
+    tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
+  ) => Promise<void>,
+) {
+  return withRawPg(databaseUrl, async (observer) => {
+    let resolveTx1Pid!: (pid: number) => void;
+    let rejectTx1Pid!: (err: unknown) => void;
+    let resolveTx2Pid!: (pid: number) => void;
+    let rejectTx2Pid!: (err: unknown) => void;
+    let markTx1Snap!: () => void;
+    let markTx2Snap!: () => void;
+    let markTx1Written!: () => void;
+    let releaseTx1!: () => void;
+    const tx1PidP = new Promise<number>((resolve, reject) => {
+      resolveTx1Pid = resolve;
+      rejectTx1Pid = reject;
+    });
+    const tx2PidP = new Promise<number>((resolve, reject) => {
+      resolveTx2Pid = resolve;
+      rejectTx2Pid = reject;
+    });
+    const tx1SnapP = new Promise<void>((resolve) => {
+      markTx1Snap = resolve;
+    });
+    const tx2SnapP = new Promise<void>((resolve) => {
+      markTx2Snap = resolve;
+    });
+    const tx1WrittenP = new Promise<void>((resolve) => {
+      markTx1Written = resolve;
+    });
+    const tx1GateP = new Promise<void>((resolve) => {
+      releaseTx1 = resolve;
+    });
+
+    const tx1Promise = withTransaction(
+      db,
+      async (tx) => {
+        const pidRes = await tx.execute<{ pid: number }>(
+          sql`SELECT pg_backend_pid()::int AS pid`,
+        );
+        resolveTx1Pid(pidRes.rows[0]!.pid);
+        await tx.execute(sql`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
+        markTx1Snap();
+        await tx2SnapP;
+
+        await tx1Write(tx);
+        markTx1Written();
+        await tx1GateP;
+      },
+      { isolationLevel: "repeatable read" },
+    );
+    tx1Promise.catch(rejectTx1Pid);
+
+    const tx2Promise = withTransaction(
+      db,
+      async (tx) => {
+        const pidRes = await tx.execute<{ pid: number }>(
+          sql`SELECT pg_backend_pid()::int AS pid`,
+        );
+        resolveTx2Pid(pidRes.rows[0]!.pid);
+        await tx.execute(sql`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
+        markTx2Snap();
+        await tx1SnapP;
+        await tx1WrittenP;
+
+        await tx2Write(tx);
+      },
+      { isolationLevel: "repeatable read" },
+    ).then(
+      () => ({ ok: true as const }),
+      (err: unknown) => {
+        rejectTx2Pid(err);
+        return {
+          ok: false as const,
+          code: findPgError(err)?.code,
+        };
+      },
+    );
+
+    try {
+      const [tx1Pid, tx2Pid] = await Promise.all([tx1PidP, tx2PidP]);
+      await waitForBlocked(observer, tx1Pid, tx2Pid);
+      releaseTx1();
+
+      await tx1Promise;
+      return await tx2Promise;
+    } finally {
+      markTx1Snap();
+      markTx2Snap();
+      markTx1Written();
+      releaseTx1();
+      await Promise.allSettled([tx1Promise, tx2Promise]);
+    }
+  });
+}
+
 async function withRawPg<T>(
   databaseUrl: string,
   fn: (client: Client, pid: number) => Promise<T>,
@@ -154,9 +256,6 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
       "vendor",
       "00000000-0000-4000-8000-0000000000d4",
     );
-    const vendorKind = "vendor";
-    const partyKind = "ledgerParty";
-    const emailKind = "email";
     for (const [id, shortcode, name] of [
       [carrierAId, "VEN-W2AA", "Carrier Alpha"],
       [carrierBId, "VEN-W2BB", "Carrier Beta"],
@@ -164,7 +263,7 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
       [carrierDId, "VEN-W2DD", "Carrier Delta"],
     ] as const) {
       await q.execute(
-        sql`INSERT INTO "Entity" (id, kind, shortcode) VALUES (${id}::uuid, ${vendorKind}, ${shortcode}) ON CONFLICT DO NOTHING`,
+        sql`INSERT INTO "Entity" (id, kind, shortcode) VALUES (${id}::uuid, ${"vendor"}, ${shortcode}) ON CONFLICT DO NOTHING`,
       );
       await q
         .insert(vendor)
@@ -178,7 +277,7 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
       "00000000-0000-4000-8000-0000000000e1",
     );
     await q.execute(
-      sql`INSERT INTO "Entity" (id, kind, shortcode) VALUES (${partyId}::uuid, ${partyKind}, 'LPY-W2EE')`,
+      sql`INSERT INTO "Entity" (id, kind, shortcode) VALUES (${partyId}::uuid, ${"ledgerParty"}, 'LPY-W2EE')`,
     );
     await q.insert(ledgerParty).values({
       id: partyId,
@@ -193,7 +292,7 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
       "00000000-0000-4000-8000-0000000000e2",
     );
     await q.execute(
-      sql`INSERT INTO "Entity" (id, kind, shortcode) VALUES (${emailId}::uuid, ${emailKind}, 'EML-W2EF')`,
+      sql`INSERT INTO "Entity" (id, kind, shortcode) VALUES (${emailId}::uuid, ${"email"}, 'EML-W2EF')`,
     );
     await q.insert(email).values({
       id: emailId,
@@ -692,43 +791,50 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
     const probeRefsJson = JSON.stringify([
       { trackingNumber: "SYNTRK0000000500", carrier: null },
     ]);
-    const planRes = await q.execute<{ "QUERY PLAN": unknown }>(sql`
-      EXPLAIN (FORMAT JSON)
-      WITH probe AS MATERIALIZED (
-        SELECT
-          ${shipmentTrackingKeySql(sql`b->>'trackingNumber'`)} AS tracking_key,
-          b->>'carrier' AS carrier_key
-        FROM jsonb_array_elements(${probeRefsJson}::jsonb) b
-        WHERE nullif(regexp_replace(b->>'trackingNumber', '[[:space:]]', '', 'g'), '') IS NOT NULL
-      ),
-      matched_shipments AS MATERIALIZED (
-        SELECT DISTINCT k."shipmentId" AS id
-        FROM "ShipmentTrackingKey" k
-        WHERE k."trackingKey" = ANY(ARRAY(
-          SELECT DISTINCT p.tracking_key
-          FROM probe p
-          WHERE p.tracking_key IS NOT NULL AND p.tracking_key <> ''
-        ))
-      )
-      SELECT s.id
-      FROM "Shipment" s
-      WHERE s.id = ANY(ARRAY(SELECT ms.id FROM matched_shipments ms))
-        AND s."deletedAt" IS NULL
-    `);
-    const planText = JSON.stringify(planRes.rows[0]?.["QUERY PLAN"]);
-    expect(planText).toContain("ShipmentTrackingKey_trackingKey_shipment_idx");
-    expect(planText).toContain("Shipment_pkey");
-    expect(planText).not.toContain('"Node Type":"Seq Scan"');
-
-    // Also confirm shipmentIdentityCandidatesSql narrows to the exact single candidate.
-    const hits = await q.execute<{ shortcode: string }>(sql`
+    const candidateQuery = sql`
       SELECT shortcode
       FROM ${shipmentIdentityCandidatesSql(
         sql`${probeRefsJson}::jsonb`,
         sql`'2026-02-01'::date`,
         sql`'2026-02-01'::date`,
       )} c
-    `);
+    `;
+    const planRes = await q.execute<{ "QUERY PLAN": unknown }>(
+      sql`EXPLAIN (FORMAT JSON) ${candidateQuery}`,
+    );
+    type PlanNode = {
+      "Node Type"?: string;
+      "Relation Name"?: string;
+      "Index Name"?: string;
+      Plans?: PlanNode[];
+    };
+    const collectNodes = (node: PlanNode): PlanNode[] => [
+      node,
+      ...(node.Plans?.flatMap(collectNodes) ?? []),
+    ];
+    const rootPlans = planRes.rows[0]?.["QUERY PLAN"] as
+      | Array<{ Plan: PlanNode }>
+      | undefined;
+    const nodes = rootPlans?.flatMap((entry) => collectNodes(entry.Plan)) ?? [];
+    expect(
+      nodes.some(
+        (node) =>
+          node["Index Name"] === "ShipmentTrackingKey_trackingKey_shipment_idx",
+      ),
+    ).toBe(true);
+    expect(nodes.some((node) => node["Index Name"] === "Shipment_pkey")).toBe(
+      true,
+    );
+    expect(
+      nodes.filter(
+        (node) =>
+          node["Node Type"] === "Seq Scan" &&
+          (node["Relation Name"] === "Shipment" ||
+            node["Relation Name"] === "ShipmentTrackingKey"),
+      ),
+    ).toEqual([]);
+
+    const hits = await q.execute<{ shortcode: string }>(candidateQuery);
     expect(hits.rows).toEqual([{ shortcode: "SHIP-P00500" }]);
   });
 
@@ -838,7 +944,11 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
       .where(eq(shipment.shortcode, seeded.shipmentIds[0]!));
     if (!seededRow) throw new Error("Missing seeded shipment");
 
-    await withRawPg(ctx.databaseUrl, async (observer) => {
+    const startKeyExpansionBlocker = (
+      shipmentId: typeof seededRow.id,
+      addedKey: string,
+      existingKey: string,
+    ) => {
       let resolveBlockerPid!: (pid: number) => void;
       let markBlockerLocked!: () => void;
       let releaseBlocker!: () => void;
@@ -851,7 +961,7 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
       const blockerGatePromise = new Promise<void>((resolve) => {
         releaseBlocker = resolve;
       });
-
+      const lockedKeys = `${addedKey}\n${existingKey}`;
       const blockerPromise = withTransaction(ctx.db, async (tx) => {
         const pidRes = await tx.execute<{ pid: number }>(
           sql`SELECT pg_backend_pid()::int AS pid`,
@@ -859,25 +969,40 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
         resolveBlockerPid(pidRes.rows[0]!.pid);
         await tx.execute(sql`
           SELECT pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0)),
-                 pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:A-KEY', 0)),
-                 pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:M-KEY', 0)),
+                 pg_advisory_xact_lock(hashtextextended(${`shipment-tracking-key:${addedKey}`}, 0)),
+                 pg_advisory_xact_lock(hashtextextended(${`shipment-tracking-key:${existingKey}`}, 0)),
                  set_config('cubby.ship_lock_mode', 'per_key', true),
-                 set_config('cubby.ship_locked_keys', E'A-KEY\nM-KEY', true)
+                 set_config('cubby.ship_locked_keys', ${lockedKeys}, true)
         `);
         markBlockerLocked();
         await blockerGatePromise;
 
-        // Blocker adds A-KEY (which sorts BEFORE M-KEY!) to the Shipment and commits!
-        await updateShipmentRowWithIdentity(tx, seededRow.id, {
+        // Blocker adds `addedKey` (< `existingKey`) to the Shipment and commits!
+        await updateShipmentRowWithIdentity(tx, shipmentId, {
           extraTrackingNumbers: [
             {
               carrierId: null,
               carrierName: null,
-              trackingNumber: "A-KEY",
+              trackingNumber: addedKey,
             },
           ],
         });
       });
+      return {
+        blockerPidPromise,
+        blockerLockedPromise,
+        releaseBlocker,
+        blockerPromise,
+      };
+    };
+
+    await withRawPg(ctx.databaseUrl, async (observer) => {
+      const {
+        blockerPidPromise,
+        blockerLockedPromise,
+        releaseBlocker,
+        blockerPromise,
+      } = startKeyExpansionBlocker(seededRow.id, "A-KEY", "M-KEY");
 
       let waiterPromise: Promise<unknown> | undefined;
       try {
@@ -944,45 +1069,12 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
     if (!seededRow2) throw new Error("Missing seeded2 shipment");
 
     await withRawPg(ctx.databaseUrl, async (observer) => {
-      let resolveBlockerPid!: (pid: number) => void;
-      let markBlockerLocked!: () => void;
-      let releaseBlocker!: () => void;
-      const blockerPidPromise = new Promise<number>((resolve) => {
-        resolveBlockerPid = resolve;
-      });
-      const blockerLockedPromise = new Promise<void>((resolve) => {
-        markBlockerLocked = resolve;
-      });
-      const blockerGatePromise = new Promise<void>((resolve) => {
-        releaseBlocker = resolve;
-      });
-
-      const blockerPromise = withTransaction(ctx.db, async (tx) => {
-        const pidRes = await tx.execute<{ pid: number }>(
-          sql`SELECT pg_backend_pid()::int AS pid`,
-        );
-        resolveBlockerPid(pidRes.rows[0]!.pid);
-        await tx.execute(sql`
-          SELECT pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0)),
-                 pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:A2-KEY', 0)),
-                 pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:M2-KEY', 0)),
-                 set_config('cubby.ship_lock_mode', 'per_key', true),
-                 set_config('cubby.ship_locked_keys', E'A2-KEY\nM2-KEY', true)
-        `);
-        markBlockerLocked();
-        await blockerGatePromise;
-
-        // Blocker adds A2-KEY (< M2-KEY) and commits.
-        await updateShipmentRowWithIdentity(tx, seededRow2.id, {
-          extraTrackingNumbers: [
-            {
-              carrierId: null,
-              carrierName: null,
-              trackingNumber: "A2-KEY",
-            },
-          ],
-        });
-      });
+      const {
+        blockerPidPromise,
+        blockerLockedPromise,
+        releaseBlocker,
+        blockerPromise,
+      } = startKeyExpansionBlocker(seededRow2.id, "A2-KEY", "M2-KEY");
 
       let intakePromise: Promise<unknown> | undefined;
       try {
@@ -1286,101 +1378,30 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
       .where(eq(shipmentObservation.shipmentId, shipRow.id));
     if (!shipObs) throw new Error("Missing shipment observation");
 
-    await withRawPg(ctx.databaseUrl, async (observer) => {
-      const remainingKeys = await q
-        .select({ trackingKey: shipmentTrackingKey.trackingKey })
-        .from(shipmentTrackingKey)
-        .where(eq(shipmentTrackingKey.shipmentId, shipRow.id));
-      expect(remainingKeys).toHaveLength(0);
+    const remainingKeys = await q
+      .select({ trackingKey: shipmentTrackingKey.trackingKey })
+      .from(shipmentTrackingKey)
+      .where(eq(shipmentTrackingKey.shipmentId, shipRow.id));
+    expect(remainingKeys).toHaveLength(0);
 
-      let resolveTx1Pid!: (pid: number) => void;
-      let resolveTx2Pid!: (pid: number) => void;
-      let markTx1Snap!: () => void;
-      let markTx2Snap!: () => void;
-      let markTx1Written!: () => void;
-      let releaseTx1!: () => void;
-      const tx1PidP = new Promise<number>((resolve) => {
-        resolveTx1Pid = resolve;
-      });
-      const tx2PidP = new Promise<number>((resolve) => {
-        resolveTx2Pid = resolve;
-      });
-      const tx1SnapP = new Promise<void>((resolve) => {
-        markTx1Snap = resolve;
-      });
-      const tx2SnapP = new Promise<void>((resolve) => {
-        markTx2Snap = resolve;
-      });
-      const tx1WrittenP = new Promise<void>((resolve) => {
-        markTx1Written = resolve;
-      });
-      const tx1GateP = new Promise<void>((resolve) => {
-        releaseTx1 = resolve;
-      });
-
-      // tx1 updates observation on soft-deleted shipment (must bump tracking:DIRECT-SQL-KEY).
-      const tx1Promise = withTransaction(
-        ctx.db,
-        async (tx) => {
-          const pidRes = await tx.execute<{ pid: number }>(
-            sql`SELECT pg_backend_pid()::int AS pid`,
-          );
-          resolveTx1Pid(pidRes.rows[0]!.pid);
-          await tx.execute(sql`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
-          markTx1Snap();
-          await tx2SnapP;
-
-          await updateShipmentObservationRowWithIdentity(tx, shipObs.id, {
-            event: {
-              ...shipObs.event,
-              time: { kind: "date", value: "2026-02-03" },
-            },
-          });
-          markTx1Written();
-          await tx1GateP;
-        },
-        { isolationLevel: "repeatable read" },
-      );
-
-      // tx2 restores the soft-deleted shipment concurrently in REPEATABLE READ.
-      const restorePromise = withTransaction(
-        ctx.db,
-        async (tx) => {
-          const pidRes = await tx.execute<{ pid: number }>(
-            sql`SELECT pg_backend_pid()::int AS pid`,
-          );
-          resolveTx2Pid(pidRes.rows[0]!.pid);
-          await tx.execute(sql`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
-          markTx2Snap();
-          await tx1SnapP;
-          await tx1WrittenP;
-
-          await restoreShipmentsWithIdentity(tx, [shipRow.id]);
-        },
-        { isolationLevel: "repeatable read" },
-      ).then(
-        () => ({ ok: true as const }),
-        (err: unknown) => ({
-          ok: false as const,
-          code: findPgError(err)?.code,
-        }),
-      );
-
-      try {
-        const [tx1Pid, tx2Pid] = await Promise.all([tx1PidP, tx2PidP]);
-        await waitForBlocked(observer, tx1Pid, tx2Pid);
-        releaseTx1();
-
-        await tx1Promise;
-        expect(await restorePromise).toEqual({ ok: false, code: "40001" });
-      } finally {
-        markTx1Snap();
-        markTx2Snap();
-        markTx1Written();
-        releaseTx1();
-        await Promise.allSettled([tx1Promise, restorePromise]);
-      }
-    });
+    // tx1 updates observation on soft-deleted shipment (must bump tracking:DIRECT-SQL-KEY);
+    // tx2 restores the soft-deleted shipment concurrently in REPEATABLE READ.
+    const restoreOutcome = await runRepeatableReadSerializationRace(
+      ctx.db,
+      ctx.databaseUrl,
+      async (tx) => {
+        await updateShipmentObservationRowWithIdentity(tx, shipObs.id, {
+          event: {
+            ...shipObs.event,
+            time: { kind: "date", value: "2026-02-03" },
+          },
+        });
+      },
+      async (tx) => {
+        await restoreShipmentsWithIdentity(tx, [shipRow.id]);
+      },
+    );
+    expect(restoreOutcome).toEqual({ ok: false, code: "40001" });
 
     // 3. Trackingless Shipment transition to tracked vs ShipmentObservation update
     //    under REPEATABLE READ: both must share 'tracking:shipment:<id>'.
@@ -1449,95 +1470,24 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
       tlObsEvent = createdObs.event;
     });
 
-    await withRawPg(ctx.databaseUrl, async (observer) => {
-      let resolveTx1Pid!: (pid: number) => void;
-      let resolveTx2Pid!: (pid: number) => void;
-      let markTx1Snap!: () => void;
-      let markTx2Snap!: () => void;
-      let markTx1Written!: () => void;
-      let releaseTx1!: () => void;
-      const tx1PidP = new Promise<number>((resolve) => {
-        resolveTx1Pid = resolve;
-      });
-      const tx2PidP = new Promise<number>((resolve) => {
-        resolveTx2Pid = resolve;
-      });
-      const tx1SnapP = new Promise<void>((resolve) => {
-        markTx1Snap = resolve;
-      });
-      const tx2SnapP = new Promise<void>((resolve) => {
-        markTx2Snap = resolve;
-      });
-      const tx1WrittenP = new Promise<void>((resolve) => {
-        markTx1Written = resolve;
-      });
-      const tx1GateP = new Promise<void>((resolve) => {
-        releaseTx1 = resolve;
-      });
-
-      const tx1Promise = withTransaction(
-        ctx.db,
-        async (tx) => {
-          const pidRes = await tx.execute<{ pid: number }>(
-            sql`SELECT pg_backend_pid()::int AS pid`,
-          );
-          resolveTx1Pid(pidRes.rows[0]!.pid);
-          await tx.execute(sql`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
-          markTx1Snap();
-          await tx2SnapP;
-
-          await updateShipmentObservationRowWithIdentity(tx, tlObsId, {
-            event: {
-              ...tlObsEvent,
-              time: { kind: "date", value: "2026-02-04" },
-            },
-          });
-          markTx1Written();
-          await tx1GateP;
-        },
-        { isolationLevel: "repeatable read" },
-      );
-
-      const assignKeyPromise = withTransaction(
-        ctx.db,
-        async (tx) => {
-          const pidRes = await tx.execute<{ pid: number }>(
-            sql`SELECT pg_backend_pid()::int AS pid`,
-          );
-          resolveTx2Pid(pidRes.rows[0]!.pid);
-          await tx.execute(sql`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
-          markTx2Snap();
-          await tx1SnapP;
-          await tx1WrittenP;
-
-          await updateShipmentRowWithIdentity(tx, tlId, {
-            trackingNumber: "TL-NOW-KEYED",
-          });
-        },
-        { isolationLevel: "repeatable read" },
-      ).then(
-        () => ({ ok: true as const }),
-        (err: unknown) => ({
-          ok: false as const,
-          code: findPgError(err)?.code,
-        }),
-      );
-
-      try {
-        const [tx1Pid, tx2Pid] = await Promise.all([tx1PidP, tx2PidP]);
-        await waitForBlocked(observer, tx1Pid, tx2Pid);
-        releaseTx1();
-
-        await tx1Promise;
-        expect(await assignKeyPromise).toEqual({ ok: false, code: "40001" });
-      } finally {
-        markTx1Snap();
-        markTx2Snap();
-        markTx1Written();
-        releaseTx1();
-        await Promise.allSettled([tx1Promise, assignKeyPromise]);
-      }
-    });
+    const assignKeyOutcome = await runRepeatableReadSerializationRace(
+      ctx.db,
+      ctx.databaseUrl,
+      async (tx) => {
+        await updateShipmentObservationRowWithIdentity(tx, tlObsId, {
+          event: {
+            ...tlObsEvent,
+            time: { kind: "date", value: "2026-02-04" },
+          },
+        });
+      },
+      async (tx) => {
+        await updateShipmentRowWithIdentity(tx, tlId, {
+          trackingNumber: "TL-NOW-KEYED",
+        });
+      },
+    );
+    expect(assignKeyOutcome).toEqual({ ok: false, code: "40001" });
   });
 
   it("preserves mixed-version old-worker lock compatibility and prevents overlapping identities on observation insert during tracking-key change", async () => {
@@ -1786,142 +1736,69 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
       sql`INSERT INTO "ShipmentIdentityLock" (key, revision) VALUES ('tracking:RR-FENCE-KEY', 1) ON CONFLICT DO NOTHING`,
     );
 
-    await withRawPg(ctx.databaseUrl, async (observer) => {
-      let resolveTx1Pid!: (pid: number) => void;
-      let resolveTx2Pid!: (pid: number) => void;
-      let markTx1Snap!: () => void;
-      let markTx2Snap!: () => void;
-      let markTx1Written!: () => void;
-      let releaseTx1!: () => void;
-      const tx1PidP = new Promise<number>((resolve) => {
-        resolveTx1Pid = resolve;
-      });
-      const tx2PidP = new Promise<number>((resolve) => {
-        resolveTx2Pid = resolve;
-      });
-      const tx1SnapP = new Promise<void>((resolve) => {
-        markTx1Snap = resolve;
-      });
-      const tx2SnapP = new Promise<void>((resolve) => {
-        markTx2Snap = resolve;
-      });
-      const tx1WrittenP = new Promise<void>((resolve) => {
-        markTx1Written = resolve;
-      });
-      const tx1GateP = new Promise<void>((resolve) => {
-        releaseTx1 = resolve;
-      });
+    const id1 = parseEntityId(
+      "shipment",
+      "20000000-0000-4000-8000-000000000001",
+    );
+    const id2 = parseEntityId(
+      "shipment",
+      "20000000-0000-4000-8000-000000000002",
+    );
 
-      const id1 = parseEntityId(
-        "shipment",
-        "20000000-0000-4000-8000-000000000001",
-      );
-      const id2 = parseEntityId(
-        "shipment",
-        "20000000-0000-4000-8000-000000000002",
-      );
-
-      const tx1Promise = withTransaction(
-        ctx.db,
-        async (tx) => {
-          const pidRes = await tx.execute<{ pid: number }>(
-            sql`SELECT pg_backend_pid()::int AS pid`,
-          );
-          resolveTx1Pid(pidRes.rows[0]!.pid);
-          // Force both snapshots to materialize before either writes.
-          await tx.execute(sql`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
-          markTx1Snap();
-          await tx2SnapP;
-
-          await insertShipmentWithIdentity(tx, {
-            id: id1,
-            shortcode: "SHIP-RR1",
-            name: "RR 1",
-            trackingNumber: "RR-FENCE-KEY",
-            extraTrackingNumbers: [],
-            purpose: "incoming",
-          });
-          const [pkg1] = await tx
-            .insert(shipmentSourcePackage)
-            .values({
-              shipmentId: id1,
-              sourceKey: "tracking_page:rr-fence",
-              packageKey: "rr-pkg-1",
-            })
-            .returning();
-          await insertShipmentObservationWithIdentity(tx, {
+    const tx2Outcome = await runRepeatableReadSerializationRace(
+      ctx.db,
+      ctx.databaseUrl,
+      async (tx) => {
+        await insertShipmentWithIdentity(tx, {
+          id: id1,
+          shortcode: "SHIP-RR1",
+          name: "RR 1",
+          trackingNumber: "RR-FENCE-KEY",
+          extraTrackingNumbers: [],
+          purpose: "incoming",
+        });
+        const [pkg1] = await tx
+          .insert(shipmentSourcePackage)
+          .values({
             shipmentId: id1,
-            sourceCaptureId: cap.id,
             sourceKey: "tracking_page:rr-fence",
-            sourcePackageId: pkg1!.id,
-            occurrenceKey: "rr-1",
-            fingerprint: "rr-fp-1",
-            event: {
-              sourceEventKey: "rr-ev-1",
-              kind: "carrier_possession",
-              timeBasis: "stated_event",
-              time: { kind: "date", value: "2026-02-01" },
-              rawStatus: "Scan",
-              location: null,
-              carrierId: null,
-              carrierName: null,
-              trackingNumber: "RR-FENCE-KEY",
-            },
-            firstSeenAt: new Date("2026-02-02T08:00:00Z"),
-            lastSeenAt: new Date("2026-02-02T08:00:00Z"),
-          });
-          markTx1Written();
-          await tx1GateP;
-        },
-        { isolationLevel: "repeatable read" },
-      );
-
-      const tx2Insert = withTransaction(
-        ctx.db,
-        async (tx) => {
-          const pidRes = await tx.execute<{ pid: number }>(
-            sql`SELECT pg_backend_pid()::int AS pid`,
-          );
-          resolveTx2Pid(pidRes.rows[0]!.pid);
-          await tx.execute(sql`SELECT 1 FROM "ShipmentIdentityLock" LIMIT 1`);
-          markTx2Snap();
-          await tx1SnapP;
-          await tx1WrittenP;
-
-          await insertShipmentWithIdentity(tx, {
-            id: id2,
-            shortcode: "SHIP-RR2",
-            name: "RR 2",
+            packageKey: "rr-pkg-1",
+          })
+          .returning();
+        await insertShipmentObservationWithIdentity(tx, {
+          shipmentId: id1,
+          sourceCaptureId: cap.id,
+          sourceKey: "tracking_page:rr-fence",
+          sourcePackageId: pkg1!.id,
+          occurrenceKey: "rr-1",
+          fingerprint: "rr-fp-1",
+          event: {
+            sourceEventKey: "rr-ev-1",
+            kind: "carrier_possession",
+            timeBasis: "stated_event",
+            time: { kind: "date", value: "2026-02-01" },
+            rawStatus: "Scan",
+            location: null,
+            carrierId: null,
+            carrierName: null,
             trackingNumber: "RR-FENCE-KEY",
-            extraTrackingNumbers: [],
-            purpose: "incoming",
-          });
-        },
-        { isolationLevel: "repeatable read" },
-      ).then(
-        () => ({ ok: true as const }),
-        (err: unknown) => ({
-          ok: false as const,
-          code: findPgError(err)?.code,
-        }),
-      );
-
-      try {
-        const [tx1Pid, tx2Pid] = await Promise.all([tx1PidP, tx2PidP]);
-        await waitForBlocked(observer, tx1Pid, tx2Pid);
-        releaseTx1();
-
-        await tx1Promise;
-        const tx2Outcome = await tx2Insert;
-        expect(tx2Outcome).toEqual({ ok: false, code: "40001" });
-      } finally {
-        markTx1Snap();
-        markTx2Snap();
-        markTx1Written();
-        releaseTx1();
-        await Promise.allSettled([tx1Promise, tx2Insert]);
-      }
-    });
+          },
+          firstSeenAt: new Date("2026-02-02T08:00:00Z"),
+          lastSeenAt: new Date("2026-02-02T08:00:00Z"),
+        });
+      },
+      async (tx) => {
+        await insertShipmentWithIdentity(tx, {
+          id: id2,
+          shortcode: "SHIP-RR2",
+          name: "RR 2",
+          trackingNumber: "RR-FENCE-KEY",
+          extraTrackingNumbers: [],
+          purpose: "incoming",
+        });
+      },
+    );
+    expect(tx2Outcome).toEqual({ ok: false, code: "40001" });
   });
 
   it("detects wrapped caller transactions via boundTransaction, leaves no durable rows on outer rollback, and refuses shared-to-exclusive upgrade", async () => {

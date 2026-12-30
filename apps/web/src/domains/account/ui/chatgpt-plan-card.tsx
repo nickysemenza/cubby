@@ -260,33 +260,28 @@ function AvailableModels({
   error: Error | null;
   onRetry: () => void;
 }) {
-  return (
-    <>
-      {" "}
-      {pending ? (
-        <StatusText>Loading available models…</StatusText>
-      ) : error !== null ? (
-        <InlineLoadFailure
-          title="available models"
-          error={error}
-          onRetry={onRetry}
-        />
-      ) : models?.length ? (
-        <StaticTable
-          rows={models}
-          rowKey={(model) => model.slug}
-          columns={(col) => [
-            col.text("Model", (model) => model.display_name, {
-              cellClassName: "break-words whitespace-normal",
-            }),
-            col.text("Model ID", (model) => model.slug, {
-              cellClassName: "font-mono break-all whitespace-normal",
-            }),
-          ]}
-        />
-      ) : (
-        <StatusText>No models are available for this account.</StatusText>
-      )}
-    </>
+  return pending ? (
+    <StatusText>Loading available models…</StatusText>
+  ) : error !== null ? (
+    <InlineLoadFailure
+      title="available models"
+      error={error}
+      onRetry={onRetry}
+    />
+  ) : models?.length ? (
+    <StaticTable
+      rows={models}
+      rowKey={(model) => model.slug}
+      columns={(col) => [
+        col.text("Model", (model) => model.display_name, {
+          cellClassName: "break-words whitespace-normal",
+        }),
+        col.text("Model ID", (model) => model.slug, {
+          cellClassName: "font-mono break-all whitespace-normal",
+        }),
+      ]}
+    />
+  ) : (
+    <StatusText>No models are available for this account.</StatusText>
   );
 }

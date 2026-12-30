@@ -5,7 +5,7 @@ import { z } from "zod";
 import { DEFAULT_TITLE, pageTitle, TITLE_SEPARATOR } from "~/lib/page-title";
 
 const routeMetaSchema = z.array(
-  z.object({ title: z.string().min(1).optional() }).passthrough(),
+  z.object({ title: z.string().min(1).optional() }),
 );
 
 /**

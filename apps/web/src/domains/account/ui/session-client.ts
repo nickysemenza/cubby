@@ -48,8 +48,8 @@ export function describeSessionClient(
       kind: native.platform === "ios" ? "phone" : "computer",
     };
   }
-  const cli = /^cubby-cli\/(?<version>\S+)/u.exec(ua)?.groups;
-  if (cli?.version) return { label: "Cubby CLI", kind: "terminal" };
+  if (/^cubby-cli\/\S/u.test(ua))
+    return { label: "Cubby CLI", kind: "terminal" };
 
   const legacy = /^(?<bundle>[^/]+)\/(?<build>\S+) CFNetwork\//u.exec(
     ua,

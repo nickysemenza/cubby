@@ -20,13 +20,12 @@ package nonisolated struct PhotoSelectionItem: Identifiable, Sendable {
     package var cachedFile: PhotoFile?
     package var existingImageID: ImageCode?
 
-    /// For the capture-date provenance caption's reverse-geocoded city (A2). Computed from the
-    /// retained `PHAsset` rather than stored, so it needs no separate population step; nil for a
-    /// picker/file import since `PhotoFile` carries no location metadata yet.
+    /// Capture location for the provenance caption, from PhotoKit or file EXIF.
     package var location: CLLocation? {
         switch source {
         case .library(let asset): asset.location
-        case .file: nil
+        case .file(let file):
+            file.gpsLocation.map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) }
         }
     }
 

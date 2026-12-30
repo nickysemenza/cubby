@@ -616,8 +616,8 @@ function createSyntheticPlotContext(options: SyntheticDbOptions = {}): {
             metrics: {},
           });
           // Count grouped dimension columns emitted by readGroupedQuery (k0, k1, k2, k3).
-          const dimCols = [0, 1, 2, 3].filter(
-            (i) => sqlText.includes(`"k${i}"`) || sqlText.includes(`k${i}`),
+          const dimCols = [0, 1, 2, 3].filter((i) =>
+            new RegExp(`(?:"k${i}"|\\bk${i}\\b)`).test(sqlText),
           ).length;
           // Last dimension is always the date bucket; categoricalDims = max(0, dimCols - 1).
           const catDims = Math.max(0, dimCols - 1);
@@ -1103,17 +1103,9 @@ describe("Starter & preset server resolution", () => {
 
     for (const starter of SHIPPED_PLOT_STARTERS) {
       const dateFrom =
-        starter.granularity === "day"
-          ? "2026-01-01"
-          : starter.granularity === "week"
-            ? "2025-12-01"
-            : "2026-01-01";
+        starter.granularity === "week" ? "2025-12-01" : "2026-01-01";
       const dateTo =
-        starter.granularity === "day"
-          ? "2026-01-14"
-          : starter.granularity === "week"
-            ? "2026-01-31"
-            : "2026-01-31";
+        starter.granularity === "day" ? "2026-01-14" : "2026-01-31";
 
       const queryInput: PlotQueryInput = {
         dateFrom,
@@ -1213,15 +1205,19 @@ describe("Dependency denial, catalog authorization, and missingness", () => {
     const denied = createSyntheticPlotContext({ healthAuthorized: false });
     const deniedCatalog = await getPlotCatalog(denied.context);
     expect(deniedCatalog.healthAuthorized).toBe(false);
-    expect(deniedCatalog.metrics.every((m) => !m.requiresHealthAccess)).toBe(
-      true,
+    const expectedPublicMetricIds = PLOT_METRICS.filter(
+      (m) => !m.requiresHealthAccess,
+    ).map((m) => m.id);
+    expect(deniedCatalog.metrics.map((m) => m.id)).toEqual(
+      expectedPublicMetricIds,
     );
-    const allowedIds = new Set(deniedCatalog.metrics.map((m) => m.id));
-    expect(
-      deniedCatalog.presets.every((p) =>
-        p.series.every((s) => allowedIds.has(s.metric)),
-      ),
-    ).toBe(true);
+    const allowedIds = new Set(expectedPublicMetricIds);
+    const expectedPublicPresetIds = PLOT_PRESETS.filter((p) =>
+      p.series.every((s) => allowedIds.has(s.metric)),
+    ).map((p) => p.id);
+    expect(deniedCatalog.presets.map((p) => p.id)).toEqual(
+      expectedPublicPresetIds,
+    );
 
     const allowed = createSyntheticPlotContext({ healthAuthorized: true });
     const fullCatalog = await getPlotCatalog(allowed.context);

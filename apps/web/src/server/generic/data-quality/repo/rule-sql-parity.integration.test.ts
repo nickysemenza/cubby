@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { productCategory } from "~/server/db/schema";
 
 import { storedEntryFor } from "./entry";
@@ -40,11 +41,15 @@ describe("checks decided in both SQL and TypeScript agree", () => {
             ([key, state]) => sql`${key}::text, ${state}`,
           ),
           sql`, `,
-        )}) AS live FROM ${entry.table}`,
+        )}) AS live FROM ${entry.table} WHERE ${notDeleted(entry.table)}`,
     );
     const stored = new Map(storedRows.parse(rows).map((row) => [row.id, row]));
     const seen = new Map<string, Set<EntityQualityCheckState>>();
-    for (const record of await entry.evaluate(ctx.db, [...stored.keys()])) {
+    const evaluated = await entry.evaluate(ctx.db, [...stored.keys()]);
+    expect(evaluated.map((record) => record.id).sort()).toEqual(
+      [...stored.keys()].sort(),
+    );
+    for (const record of evaluated) {
       const { checks: overlay, live } = stored.get(record.id)!;
       expect(record.checks).toMatchObject(overlay);
       expect(record.checks).toMatchObject(live);

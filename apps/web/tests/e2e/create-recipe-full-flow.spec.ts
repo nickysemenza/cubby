@@ -43,13 +43,11 @@ test.describe("Create Recipe - Full Flow", () => {
     );
 
     const amountValue = page.getByLabel("Amount", { exact: true });
-    await expect(amountValue).toBeVisible({ timeout: 5000 });
     await amountValue.fill("2");
     await page.getByLabel("Unit", { exact: true }).fill("cups");
 
     await page.getByRole("button", { name: /Add Instruction/i }).click();
     const instructionInput = page.getByRole("textbox", { name: "Step" });
-    await expect(instructionInput).toBeVisible({ timeout: 5000 });
     await instructionInput.fill(`Whisk the ${ingredientName} until smooth.`);
 
     await page.getByRole("button", { name: /^Create$/i }).click();
@@ -60,7 +58,7 @@ test.describe("Create Recipe - Full Flow", () => {
     await expect(
       page
         .getByTestId("detail-spec-plate")
-        .getByRole("heading", { name: recipeName, level: 1 }),
+        .getByRole("heading", { name: recipeName, level: 1, exact: true }),
     ).toBeVisible({ timeout: 10000 });
 
     const ingredientLink = page
@@ -107,7 +105,7 @@ test.describe("Create Recipe - Full Flow", () => {
     await expect(
       page
         .getByTestId("detail-spec-plate")
-        .getByRole("heading", { name: recipeName, level: 1 }),
+        .getByRole("heading", { name: recipeName, level: 1, exact: true }),
     ).toBeVisible();
 
     await gotoAuthenticatedPage(

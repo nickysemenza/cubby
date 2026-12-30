@@ -91,7 +91,6 @@ struct QuickLogFoodSheet: View {
     }
 
     let model: NutritionDiaryModel
-    let initialMode: Mode
     let initialSlot: DiaryMealSlot
     let initialMealID: String?
     let editing: EditingContext?
@@ -217,7 +216,6 @@ struct QuickLogFoodSheet: View {
         onOpenCombination: @escaping (DiaryCombinationItem, DiaryMealSlot) -> Void = { _, _ in }
     ) {
         self.model = model
-        self.initialMode = initialMode
         self.initialSlot = initialSlot
         self.initialMealID = initialMealID
         self.editing = editing
@@ -247,8 +245,9 @@ struct QuickLogFoodSheet: View {
         if let editing {
             _isEstimate = State(initialValue: editing.food.isEstimate)  // state-init-ok
             if let amt = editing.food.amount {
-                _amountValueText = State(initialValue: Self.quantityText(amt.value))  // state-init-ok
-                _amountUnit = State(initialValue: amt.unit)  // state-init-ok
+                let amount = DiaryAmount(value: amt.value, unit: amt.unit)
+                _amountValueText = State(initialValue: amount.editingText)  // state-init-ok
+                _amountUnit = State(initialValue: amount.unit)  // state-init-ok
             } else if case .manual = editing.food {
                 _amountValueText = State(initialValue: "")  // state-init-ok
             }
@@ -363,13 +362,14 @@ struct QuickLogFoodSheet: View {
         if mode == .quickMacros {
             guard !hasInvalidMacroNumbers else { return [] }
             let nutrients = quickMacrosNutrients
-            portion = nutrients.isEmpty ? nil : MacroRollup(manual: nutrients)
+            portion = nutrients.isEmpty ? nil : MacroRollup(manual: nutrients, isEstimate: isEstimate)
         } else if case .usdaFood(_, let unit, let kcal, let protein, let carbs, let fat) = selectedHit?.kind,
             let amount = parsedAmount, amount.unit == unit
         {
             let per100 = ["kcal": kcal, "protein": protein, "carbs": carbs, "fat": fat]
             portion = MacroRollup(
-                manual: RecipeScaling.foodNutrients(per100.compactMapValues { $0 }, by: amount.value / 100))
+                manual: RecipeScaling.foodNutrients(per100.compactMapValues { $0 }, by: amount.value / 100),
+                isEstimate: isEstimate)
         } else if case .manual(let nutrients) = selectedRecent?.source, !nutrients.isEmpty {
             let base = MacroRollup(manual: nutrients, isEstimate: selectedRecent?.isEstimate ?? false)
             if let original = selectedRecent?.lastAmount,
@@ -636,6 +636,13 @@ struct QuickLogFoodSheet: View {
             }
 
             if normalizedQuery.isEmpty {
+                if suggestionsMatchSelection, let failure = model.suggestionsError {
+                    Section {
+                        InlineLoadFailure(message: "Couldn’t load suggestions. " + failure) {
+                            await model.loadSuggestions(slot: selectedSlot, personID: selectedPersonID)
+                        }
+                    }
+                }
                 suggestionsContent
             }
 
@@ -766,7 +773,10 @@ struct QuickLogFoodSheet: View {
             }
             nutritionMappingNotice
             Toggle("Rough estimate", isOn: $isEstimate)
-            if let comparison = catalogNutrition?.ingredientComparison, let amount = parsedAmount {
+            if let nutrition = catalogNutrition, let comparison = nutrition.ingredientComparison,
+                let stored = parsedAmount
+            {
+                let amount = nutrition.amountOnBasis(DiaryAmount(value: stored.value, unit: stored.unit))
                 if let portionComparison = comparison.comparison(for: amount.unit) {
                     DisclosureGroup("Nutrition preview") {
                         IngredientNutritionFacts(
@@ -1194,7 +1204,7 @@ struct QuickLogFoodSheet: View {
         selectedRecent = item
         selectedHit = nil
         if let amount = item.draft(for: selectedPersonID).amount {
-            amountValueText = Self.quantityText(amount.value)
+            amountValueText = amount.editingText
             amountUnit = amount.unit
         } else {
             amountValueText = ""
@@ -1263,11 +1273,6 @@ struct QuickLogFoodSheet: View {
         guard !Task.isCancelled, request == usualAmountRequest else { return }
         if let defaults { usualAmounts = (request, defaults) }
         resolvedUsualRequest = request
-    }
-
-    private static func quantityText(_ value: Double) -> String {
-        let text = String(value)
-        return text.hasSuffix(".0") ? String(text.dropLast(2)) : text
     }
 
     private func buildAssignments(baseAmount: (value: Double, unit: String)?)

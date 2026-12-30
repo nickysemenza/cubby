@@ -204,7 +204,6 @@ package struct ProductGroupDetailSlot: View {
         in group: ProductGroupOut
     ) -> some View {
         let isCurrent = member.id.rawValue == productID.rawValue
-        let showUnitPrice = group.members.contains { $0.unitPrice != nil }
 
         return HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
             Thumb(
@@ -254,7 +253,7 @@ package struct ProductGroupDetailSlot: View {
 
                 metadataLine(for: member)
 
-                if showUnitPrice, let unitPrice = member.unitPrice {
+                if let unitPrice = member.unitPrice {
                     Text(unitPrice.label)
                         .font(.caption2.weight(.semibold).monospacedDigit())
                         .foregroundStyle(CubbyTokens.interaction)

@@ -19,6 +19,11 @@ import {
 } from "~/ui/primitives/popover";
 import { Row } from "~/ui/surfaces/row";
 
+function knownCommit(metadata: BuildMetadata) {
+  const commit = metadata.fullCommit ?? metadata.commit;
+  return commit === "unknown" ? null : commit;
+}
+
 export function SidebarBuildPopover({
   metadata,
   expanded,
@@ -28,9 +33,8 @@ export function SidebarBuildPopover({
   expanded: boolean;
   anchor: RefObject<HTMLDivElement | null>;
 }) {
-  const commit = metadata.fullCommit ?? metadata.commit;
+  const commit = knownCommit(metadata);
   const shortCommit = metadata.commit.slice(0, 7);
-  const hasCommit = commit !== "unknown";
   const buildDate = metadata.date && formatBuildDate(metadata.date);
   const linkClass =
     "inline-flex items-center gap-1 rounded-well text-primary hover:underline focus-visible:outline-2 focus-visible:outline-primary";
@@ -82,7 +86,7 @@ export function SidebarBuildPopover({
           <div className="flex items-center justify-between gap-2 border-b border-border py-1.5">
             <dt className="text-muted-foreground">Commit</dt>
             <dd className="font-mono text-xs">
-              {hasCommit ? (
+              {commit ? (
                 <a
                   href={commitUrl(commit)}
                   target="_blank"
@@ -104,7 +108,7 @@ export function SidebarBuildPopover({
             </div>
           )}
         </dl>
-        {hasCommit && (
+        {commit && (
           <Button
             type="button"
             variant="ghost"
@@ -142,6 +146,7 @@ export function SidebarBuildPopover({
 }
 
 export function AppFooter({ metadata }: { metadata: BuildMetadata }) {
+  const commit = knownCommit(metadata);
   const buildDate = metadata.date && formatBuildDate(metadata.date);
   return (
     <footer className="safe-bottom border-t border-hairline-soft print:hidden">
@@ -155,18 +160,21 @@ export function AppFooter({ metadata }: { metadata: BuildMetadata }) {
           <span data-testid="build-metadata">
             {buildDate && `${buildDate} · `}
             <span>{metadata.branch}</span>@
-            <a
-              href={commitUrl(metadata.commit)}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={`View ${metadata.branch}@${metadata.commit} on GitHub`}
-              className="inline-flex min-h-11 items-center px-1 underline-offset-2 transition-colors hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-0 sm:px-0"
-            >
-              {metadata.commit}
-            </a>
+            {commit ? (
+              <a
+                href={commitUrl(commit)}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`View ${metadata.branch}@${metadata.commit} on GitHub`}
+                className="inline-flex min-h-11 items-center px-1 underline-offset-2 transition-colors hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-0 sm:px-0"
+              >
+                {metadata.commit}
+              </a>
+            ) : (
+              <span>{metadata.commit}</span>
+            )}
           </span>
-          {/* Statically false in every build, so the link never reaches a
-              production bundle (enforced by tooling/checks/check-client-bundle.ts). */}
+          {/* Production bundles omit Local Explorer, enforced by check-client-bundle.ts. */}
           {import.meta.env.DEV && (
             <>
               <span aria-hidden="true" className="text-muted-foreground/40">

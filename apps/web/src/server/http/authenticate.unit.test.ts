@@ -373,7 +373,10 @@ describe("MCP tokens", () => {
       await authenticate(
         request({
           method: "POST",
-          headers: { origin: "https://cubby.example" },
+          headers: {
+            origin: "https://cubby.example",
+            cookie: "better-auth.session_token=synthetic",
+          },
         }),
         MCP_AUTH,
       ),

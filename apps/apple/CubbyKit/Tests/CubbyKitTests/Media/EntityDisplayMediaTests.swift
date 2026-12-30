@@ -100,11 +100,36 @@ struct EntityDisplayMediaTests {
         let media = row.displayMedia
         #expect(media.coverMode == .pinned)
         #expect(media.heroImage?.id == ImageCode("IMG-2B2B"))
+        try #require(media.gallery.count == 2)
         #expect(!media.isCover(media.gallery[0]))
         #expect(media.isCover(media.gallery[1]))
         #expect(media.gallery[1].prefersOriginalOverCutout)
         #expect(
             media.gallery[1].resolvedURL(surface: .hero, entityKind: .product)
                 == URL(string: "https://images.example/grinder-2.jpg"))
+    }
+
+    @Test func containFitMatchesSharedSchemaEntityPolicy() {
+        let containEntities: [EntityKey] = [
+            .product,
+            .ingredient,
+            .device,
+            .cookbook,
+            .inventory,
+            .vendor,
+            .purchase,
+            .expense,
+            .shopOrder,
+            .shipment,
+            .financialTransaction,
+            .sourceTransactionRecord,
+        ]
+        for kind in containEntities {
+            #expect(DisplayMediaRepresentation.prefersContainFit(entityKind: kind))
+        }
+        #expect(!DisplayMediaRepresentation.prefersContainFit(entityKind: .location))
+        #expect(!DisplayMediaRepresentation.prefersContainFit(entityKind: .meal))
+        #expect(DisplayMediaRepresentation.prefersContainFit(entityKind: .location, purpose: "label"))
+        #expect(DisplayMediaRepresentation.prefersContainFit(entityKind: .location, source: "screenshot"))
     }
 }

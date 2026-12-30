@@ -7,6 +7,7 @@ import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
   inventoryCaptureRequest,
   mealCaptureRequest,
@@ -42,7 +43,8 @@ type Resolution = ResolvedRecord | null | undefined;
 
 /** The top lexical match for a name, read through the palette's search. */
 function useTopMatch(term: string | null, entityKind: SearchableEntity) {
-  const [query] = useDebouncedValue(term?.trim() ?? "", {
+  const currentTerm = term?.trim() ?? "";
+  const [query] = useDebouncedValue(currentTerm, {
     wait: RESOLVE_DEBOUNCE_MS,
   });
   const enabled = query.length > 0;
@@ -55,9 +57,8 @@ function useTopMatch(term: string | null, entityKind: SearchableEntity) {
     enabled,
     staleTime: 30_000,
   });
-  const currentTerm = term?.trim() ?? "";
   if (!currentTerm) return null;
-  if (query !== currentTerm || !enabled || result.isPending) return undefined;
+  if (query !== currentTerm || result.isPending) return undefined;
   const primary = result.data?.groups[0]?.primary;
   return primary && primary.entityKind === entityKind
     ? { id: primary.id, title: primary.title }
@@ -135,14 +136,7 @@ function ResolvedValue({
         No {noun} matches “{term}”; pick one in the editor
       </span>
     );
-  return (
-    <span>
-      {value.title}{" "}
-      <span className="font-mono text-xs text-muted-foreground">
-        {value.id}
-      </span>
-    </span>
-  );
+  return <span>{value.title}</span>;
 }
 
 function draftRows(
@@ -240,11 +234,13 @@ export function QuickAddDraftGroup({
   onOpenEditor,
   onFindWhere,
   onDropReceipt,
+  onNavigate,
 }: {
   draft: QuickAddDraft;
   onOpenEditor: (request: EntityEditDialogRequest) => void;
   onFindWhere: (term: string) => void;
   onDropReceipt: () => void;
+  onNavigate?: () => void;
 }) {
   const resolution = useQuickAddResolution(draft);
   if (draft.verb === "receipt")
@@ -259,42 +255,47 @@ export function QuickAddDraftGroup({
         </CommandItem>
       </CommandGroup>
     );
-  if (draft.verb === "recount")
+  if (draft.verb === "recount" || draft.verb === "where") {
+    const isRecount = draft.verb === "recount";
     return (
-      <CommandGroup heading="Recount">
+      <CommandGroup heading={isRecount ? "Recount" : "Where"}>
         <CommandItem
-          value={`quick-add recount ${draft.term}`}
+          value={`quick-add ${draft.verb} ${draft.term}`}
           onSelect={() => onFindWhere(draft.term)}
         >
           <EntityIcon entity="inventory" className="size-4" />
           <span>
-            Recount <b className="font-medium">{draft.term}</b>
+            {isRecount ? (
+              <>
+                Recount <b className="font-medium">{draft.term}</b>
+              </>
+            ) : (
+              <>
+                Find where <b className="font-medium">{draft.term}</b> is
+              </>
+            )}
           </span>
           <span className="ml-auto text-xs text-muted-foreground">
-            Searches Inventory · Space peeks to recount
+            {isRecount
+              ? "Searches Inventory · Space peeks to recount"
+              : "Searches Inventory"}
           </span>
         </CommandItem>
       </CommandGroup>
     );
-  if (draft.verb === "where")
-    return (
-      <CommandGroup heading="Where">
-        <CommandItem
-          value={`quick-add where ${draft.term}`}
-          onSelect={() => onFindWhere(draft.term)}
-        >
-          <EntityIcon entity="inventory" className="size-4" />
-          <span>
-            Find where <b className="font-medium">{draft.term}</b> is
-          </span>
-          <span className="ml-auto text-xs text-muted-foreground">
-            Searches Inventory
-          </span>
-        </CommandItem>
-      </CommandGroup>
-    );
+  }
   const pending =
     resolution.product === undefined || resolution.location === undefined;
+  const resolvedProduct =
+    resolution.product &&
+    productShortcode.safeParse(resolution.product.id).success
+      ? resolution.product
+      : null;
+  const resolvedLocation =
+    resolution.location &&
+    locationShortcode.safeParse(resolution.location.id).success
+      ? resolution.location
+      : null;
   return (
     <CommandGroup heading="Quick add · draft">
       <CommandItem
@@ -319,6 +320,35 @@ export function QuickAddDraftGroup({
           ))}
         </dl>
       </CommandItem>
+      {resolvedProduct || resolvedLocation ? (
+        <div
+          className="flex flex-wrap items-center gap-2 px-8 pt-1 pb-1.5 text-xs text-muted-foreground"
+          onClickCapture={(event) => {
+            if (
+              event.target instanceof HTMLElement &&
+              event.target.closest("a")
+            ) {
+              onNavigate?.();
+            }
+          }}
+        >
+          <span>Matched:</span>
+          {resolvedProduct ? (
+            <EntityRefLink
+              entity="product"
+              id={resolvedProduct.id}
+              name={resolvedProduct.title}
+            />
+          ) : null}
+          {resolvedLocation ? (
+            <EntityRefLink
+              entity="location"
+              id={resolvedLocation.id}
+              name={resolvedLocation.title}
+            />
+          ) : null}
+        </div>
+      ) : null}
     </CommandGroup>
   );
 }

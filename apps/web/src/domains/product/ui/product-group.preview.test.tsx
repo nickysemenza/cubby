@@ -47,7 +47,6 @@ const oil32Id = testShortcode("product", "PRD-OL32");
 const oil64Id = testShortcode("product", "PRD-OL64");
 const saltId = testShortcode("product", "PRD-SALT");
 const mugBlueId = testShortcode("product", "PRD-MUGB");
-const mugSlateId = testShortcode("product", "PRD-MUGS");
 
 const groupMembers = [
   {
@@ -126,46 +125,11 @@ function makeRow(
   return extra ? Object.assign({}, row, extra) : row;
 }
 
-const oilRows = [
-  makeRow(
-    oil16Id,
-    "Bramble Cold-Pressed Olive Oil 16 oz",
-    11.99,
-    samplePhoto("#4a7c59", "16 oz"),
-    { groupDiff: "16 oz" },
-  ),
-  makeRow(
-    oil32Id,
-    "Bramble Cold-Pressed Olive Oil 32 oz",
-    19.5,
-    samplePhoto("#3a6347", "32 oz"),
-    { groupDiff: "32 oz" },
-  ),
-  makeRow(
-    oil64Id,
-    "Bramble Cold-Pressed Olive Oil 64 oz",
-    33.99,
-    samplePhoto("#2a4a35", "64 oz"),
-    { groupDiff: "64 oz" },
-  ),
-];
-
-const mugRows = [
-  makeRow(
-    mugBlueId,
-    "Bramble Stoneware Mug Blue",
-    18,
-    samplePhoto("#3b6d9c", "Blue"),
-    { groupDiff: "Blue" },
-  ),
-  makeRow(
-    mugSlateId,
-    "Bramble Stoneware Mug Slate",
-    16,
-    samplePhoto("#556270", "Slate"),
-    { groupDiff: "Slate" },
-  ),
-];
+const oilRows = groupMembers.map((member) =>
+  makeRow(member.id, member.name, member.lastPaid.price, member.imageUrl, {
+    groupDiff: member.facts.amount.value,
+  }),
+);
 
 const foldedListRows = [
   makeRow(
@@ -229,7 +193,10 @@ it("renders Product Sizes table cleanly", async () => {
   );
 
   await screen.findByRole("heading", { name: "Sizes" });
-  expect(screen.getAllByText("Current").length).toBeGreaterThan(0);
+  const currentRow = screen.getByRole("row", {
+    name: /Bramble Cold-Pressed Olive Oil 32 oz/u,
+  });
+  expect(within(currentRow).getByText("Current")).toBeVisible();
   expect(screen.getByRole("button", { name: /Add a size/i })).toBeTruthy();
   expect(screen.getByRole("columnheader", { name: "Purchased" })).toBeVisible();
   expect(
@@ -253,11 +220,7 @@ it("renders folded and opened Products list with leading diffs and selection sta
     queryKey: ["folded-list-preview", params],
     execute: async () => {
       const items =
-        params.foldGroupLeaderId === oil16Id
-          ? oilRows
-          : params.foldGroupLeaderId === mugBlueId
-            ? mugRows
-            : foldedListRows;
+        params.foldGroupLeaderId === oil16Id ? oilRows : foldedListRows;
       return {
         items,
         meta: {

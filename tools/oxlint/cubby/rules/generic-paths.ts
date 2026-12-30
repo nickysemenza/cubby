@@ -1,5 +1,6 @@
 import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 import { ENTITY_IDENTITIES } from "@cubby/schemas/values/entity-identities";
+import { jsxStringAttribute, unwrapExpression } from "../shared/static-ast.ts";
 
 /**
  * Enforcement for AGENTS.md generic-by-default constraints: each rule flags a
@@ -10,29 +11,6 @@ import { ENTITY_IDENTITIES } from "@cubby/schemas/values/entity-identities";
 function memberPropertyName(node: ESTree.Node): string | undefined {
   if (node.type !== "MemberExpression" || node.computed) return undefined;
   return node.property.type === "Identifier" ? node.property.name : undefined;
-}
-
-/** A JSX attribute's string literal value, if it has one. */
-function jsxStringAttribute(
-  node: ESTree.JSXOpeningElement,
-  name: string,
-): string | undefined {
-  for (const attribute of node.attributes) {
-    if (
-      attribute.type !== "JSXAttribute" ||
-      attribute.name.type !== "JSXIdentifier" ||
-      attribute.name.name !== name ||
-      !attribute.value
-    )
-      continue;
-    const value =
-      attribute.value.type === "JSXExpressionContainer"
-        ? attribute.value.expression
-        : attribute.value;
-    if (value.type === "Literal" && typeof value.value === "string")
-      return value.value;
-  }
-  return undefined;
 }
 
 /** Native number and date inputs: typed entry goes through the shared controls. */
@@ -219,19 +197,6 @@ function classNameText(node: ESTree.Node): string | undefined {
       return classNameText(node.expression);
     default:
       return undefined;
-  }
-}
-
-function unwrapExpression(node: ESTree.Node): ESTree.Node {
-  switch (node.type) {
-    case "TSAsExpression":
-    case "TSSatisfiesExpression":
-    case "TSNonNullExpression":
-    case "TSTypeAssertion":
-    case "ParenthesizedExpression":
-      return unwrapExpression(node.expression);
-    default:
-      return node;
   }
 }
 
@@ -454,14 +419,6 @@ function rawShortcodeExprName(node: ESTree.Node): string | null {
     !expr.computed &&
     expr.property.type === "Identifier"
   ) {
-    if (
-      expr.property.name === "run" &&
-      expr.object.type === "MemberExpression" &&
-      !expr.object.computed &&
-      expr.object.property.type === "Identifier" &&
-      expr.object.property.name === "data"
-    )
-      return "run";
     return expr.property.name;
   }
   if (
@@ -787,12 +744,18 @@ export const noRawEntityShortcodeRule = defineRule({
   },
 });
 
+function isClassSource(node: ESTree.Node): boolean {
+  return (
+    (node.type === "CallExpression" && isClassBuilder(node)) ||
+    ((node.type === "Property" || node.type === "VariableDeclarator") &&
+      isClassRecipe(node))
+  );
+}
+
 function isNestedInClassSource(node: ESTree.Node): boolean {
   for (let cur = node.parent; cur; cur = cur.parent) {
     if (cur.type === "JSXOpeningElement") return true;
-    if (cur.type === "CallExpression" && isClassBuilder(cur)) return true;
-    if (cur.type === "Property" && isClassRecipe(cur)) return true;
-    if (cur.type === "VariableDeclarator" && isClassRecipe(cur)) return true;
+    if (isClassSource(cur)) return true;
   }
   return false;
 }
@@ -804,9 +767,7 @@ function isInClassString(node: ESTree.Node): boolean {
   for (let cur = node.parent; cur; cur = cur.parent) {
     if (cur.type === "JSXAttribute")
       return cur.name.type === "JSXIdentifier" && cur.name.name === "className";
-    if (cur.type === "CallExpression" && isClassBuilder(cur)) return true;
-    if (cur.type === "Property" && isClassRecipe(cur)) return true;
-    if (cur.type === "VariableDeclarator" && isClassRecipe(cur)) return true;
+    if (isClassSource(cur)) return true;
   }
   return false;
 }
@@ -941,15 +902,12 @@ export const classTextRules = Object.fromEntries(
                   check(node, node.value);
               },
               TemplateLiteral(node) {
-                const candidate = node.quasis.some((quasi) => {
-                  const text = quasi.value.cooked ?? quasi.value.raw;
-                  return !prefilter || prefilter(text);
-                });
-                if (candidate && isInClassString(node))
-                  for (const quasi of node.quasis) {
-                    const text = quasi.value.cooked ?? quasi.value.raw;
-                    if (!prefilter || prefilter(text)) check(node, text);
-                  }
+                const candidates = node.quasis
+                  .map(({ value }) => value.cooked ?? value.raw)
+                  .filter((text) => !prefilter || prefilter(text));
+                if (candidates.length > 0 && isInClassString(node)) {
+                  for (const text of candidates) check(node, text);
+                }
               },
             };
           return {

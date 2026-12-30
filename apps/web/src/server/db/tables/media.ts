@@ -6,6 +6,7 @@ import type {
   LedgerPartyId,
   ProductId,
 } from "@cubby/schemas/identifiers";
+import type { ImageCaptureLocation } from "@cubby/schemas/image-capture-fields";
 import {
   imageDerivativePurpose,
   imageDerivativeStatus,
@@ -17,7 +18,6 @@ import {
   imageSightingMatchKind,
   imageSightingSourceType,
   type ImageSightingCamera,
-  type ImageSightingLocation,
 } from "@cubby/schemas/image-sighting-fields";
 import { sql, getTableName } from "drizzle-orm";
 import {
@@ -84,7 +84,7 @@ export const imageSighting = pgTable(
     capturedAt: timestamp("capturedAt", { mode: "date" }),
     capturedAtOffsetMinutes: integer("capturedAtOffsetMinutes"),
     addedAt: timestamp("addedAt", { mode: "date" }),
-    location: jsonb("location").$type<ImageSightingLocation | null>(),
+    location: jsonb("location").$type<ImageCaptureLocation | null>(),
     placeName: text("placeName"),
     camera: jsonb("camera").$type<ImageSightingCamera | null>(),
     matchKind: text("matchKind", {

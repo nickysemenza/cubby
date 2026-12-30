@@ -371,7 +371,7 @@ describe("image attempt retirement", () => {
       const lease = await cloudDescription();
       if (sent)
         await recordCloudImageProviderRequest(ctx.db, {
-          receiptId: lease.id,
+          jobId: lease.id,
           attemptId: lease.attemptId,
         });
       await getDb(ctx.db)

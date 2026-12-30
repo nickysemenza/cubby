@@ -17,10 +17,13 @@ export function VendorMark({
   logo?: ImageUrlSummary | null;
   className?: string;
 }) {
-  const image = useEntityDisplayImage({
-    entityKind: "vendor",
-    entityId: vendorId ?? "",
-  });
+  const image = useEntityDisplayImage(
+    {
+      entityKind: "vendor",
+      entityId: vendorId ?? "",
+    },
+    logo ?? (vendorId ? undefined : null),
+  );
   return (
     <EntityIdentityMark
       entity="vendor"

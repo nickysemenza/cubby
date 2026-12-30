@@ -1151,17 +1151,21 @@ describe("mail research admission", () => {
     if (!successor) throw new Error("Grouped wait successor missing");
     expect(holders).not.toContain(successor);
     expect(grouped.every(({ runId }) => runId === successor)).toBe(true);
-    expect(assignments.find(({ id }) => id === forged.id)?.runId).not.toBe(
-      successor,
-    );
+    // The ordinary sweep can reopen the unverified notice independently.
+    const forgedOwner = assignments.find(({ id }) => id === forged.id)?.runId;
+    if (!forgedOwner) throw new Error("Synthetic forged notice lost its owner");
+    expect(forgedOwner).not.toBe(successor);
+    expect(await frozenSources(forgedOwner)).toContainEqual({
+      orderMailId: forged.id,
+      checksum: forged.rawChecksum,
+    });
     const expectedSources = waiting.map((item) => ({
       orderMailId: item.id,
       checksum: item.rawChecksum,
     }));
-    expect(await frozenSources(successor)).toEqual(
-      expect.arrayContaining(expectedSources),
-    );
-    expect(await frozenSources(successor)).toHaveLength(6);
+    const roster = await frozenSources(successor);
+    expect(roster).toEqual(expect.arrayContaining(expectedSources));
+    expect(roster).toHaveLength(expectedSources.length);
     const transfers = await getDb(ctx.db)
       .select({ runId: runOperation.runId, result: runOperation.result })
       .from(runOperation)
@@ -1449,10 +1453,11 @@ describe("mail research admission", () => {
             waiting.map(({ id }) => id),
           ),
         );
-    const reopened = (await owners()).filter(
-      (row) => row.runId !== holder.row.id,
-    );
+    const beforeAdvance = await owners();
+    const reopened = beforeAdvance.filter((row) => row.runId !== holder.row.id);
     expect(reopened).toHaveLength(5);
+    const stillHeld = beforeAdvance.find((row) => row.runId === holder.row.id);
+    if (!stillHeld?.id) throw new Error("Synthetic window must hold one Email");
     // The first two admitted waits are still active.
     const [link, rewait] = waiting
       .slice(0, 2)
@@ -1544,9 +1549,11 @@ describe("mail research admission", () => {
       expect((await owners()).find((row) => row.id === rewait.id)?.runId).toBe(
         rewait.runId,
       );
-      expect((await owners()).some((row) => row.runId === holder.row.id)).toBe(
-        false,
-      );
+      const advanced = await owners();
+      const newOwner = advanced.find((row) => row.id === stillHeld.id)?.runId;
+      expect(newOwner).toEqual(expect.any(String));
+      expect(newOwner).not.toBe(holder.row.id);
+      expect(advanced.some((row) => row.runId === holder.row.id)).toBe(false);
     } finally {
       Reflect.set(globalThis, clock, offset);
     }
@@ -1927,12 +1934,19 @@ describe("mail research admission", () => {
         )[0]?.runId;
       expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
       const successor = await owner();
-      expect(successor !== holder.row.id).toBe(readmitted);
-      if (!readmitted || !successor) return;
-      // The current revision's own gap stays settled.
-      await settle(successor);
-      expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
-      expect(await owner()).toBe(successor);
+      expect(successor).toBeDefined();
+      expect(successor === holder.row.id).toBe(!readmitted);
+      let afterErrors: unknown[] = [];
+      let afterOwner = successor;
+      if (readmitted) {
+        if (!successor) throw new Error("Readmitted Email has no successor");
+        // The current revision's own gap stays settled.
+        await settle(successor);
+        afterErrors = (await importPendingEmails(ctx.db)).errors;
+        afterOwner = await owner();
+      }
+      expect(afterErrors).toEqual([]);
+      expect(afterOwner).toBe(successor);
     },
   );
 
@@ -2054,12 +2068,9 @@ describe("mail research admission", () => {
       .where(eq(run.shortcode, request.run));
     if (!control)
       throw new Error("Synthetic controlled discovery was not saved");
-    expect(await retainedControlledMailIds(ctx.db, control.id)).not.toEqual(
-      expect.arrayContaining([settled.id]),
-    );
-    expect(await retainedControlledMailIds(ctx.db, control.id)).not.toEqual(
-      expect.arrayContaining([blocked.id]),
-    );
+    const retained = await retainedControlledMailIds(ctx.db, control.id);
+    expect(retained).not.toContain(settled.id);
+    expect(retained).not.toContain(blocked.id);
     const wait = () =>
       waitForActiveMailboxImports(ctx.db, {
         mailboxId: mail.mailboxId,
@@ -2191,10 +2202,14 @@ describe("mail research admission", () => {
       .from(emailTable)
       .where(inArray(emailTable.orderMailId, [mail.id, selected.id, fresh.id]));
     expect(
-      owned.every((email) =>
-        children.some((child) => child.id === email.runId),
-      ),
-    ).toBe(true);
+      owned
+        .map((email) => email.orderMailId)
+        .sort((a, b) => (a ?? "").localeCompare(b ?? "")),
+    ).toEqual(
+      [mail.id, selected.id, fresh.id].sort((a, b) => a.localeCompare(b)),
+    );
+    for (const email of owned)
+      expect(children.map((child) => child.id)).toContain(email.runId);
     const preserved = await getDb(ctx.db)
       .select({ status: emailTable.status, runId: emailTable.runId })
       .from(emailTable)
@@ -2247,17 +2262,24 @@ describe("mail research admission", () => {
       (await readSenderAttributions(ctx.db, ["receipts@shop.example"]))[0]
         ?.state,
     ).toBe("verified");
-    const { promise: holding, resolve: held } = Promise.withResolvers<void>();
+    const { promise: holding, resolve: held } = Promise.withResolvers<number>();
     const { promise: released, resolve: release } =
       Promise.withResolvers<void>();
     const holder = withTransaction(ctx.db, async (tx) => {
-      await tx.execute(
-        sql`SELECT id FROM "LedgerParty" WHERE id = ${party.id}::uuid FOR NO KEY UPDATE`,
+      const locked = await tx.execute<{ pid: number }>(
+        sql`SELECT pg_backend_pid() AS pid FROM "LedgerParty" WHERE id = ${party.id}::uuid FOR NO KEY UPDATE`,
       );
-      held();
+      const rows = Array.isArray(locked) ? locked : locked.rows;
+      if (!rows[0]) throw new Error("Synthetic member lock was not acquired");
+      held(rows[0].pid);
       await released;
     });
-    await holding;
+    const holderPid = await Promise.race([
+      holding,
+      holder.then(() => {
+        throw new Error("Synthetic member lock ended before admission");
+      }),
+    ]);
     const admission = admitMailImport(ctx.db, {
       ledgerPartyId: party.id,
       userId: ctx.actor.userId,
@@ -2269,30 +2291,35 @@ describe("mail research admission", () => {
         vendorId: seller.output.id,
       },
     });
-    await pollUntil(
-      async () => {
-        const waiting = await getDb(ctx.db).execute(
-          sql`SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid() LIMIT 1`,
-        );
-        const rows = Array.isArray(waiting) ? waiting : waiting.rows;
-        return rows.length > 0 ? true : undefined;
-      },
-      {
-        label: "admission waiting on the member lock",
-        timeoutMs: 4_000,
-        intervalMs: 20,
-      },
-    );
-    await setSenderAttribution(
-      ctx.db,
-      {
-        sender: "receipts@shop.example",
-        vendorId: null,
-        expectedVendorIds: [seller.output.id],
-      },
-      ctx.actor,
-    );
-    release();
+    void admission.catch(() => undefined);
+    try {
+      await pollUntil(
+        async () => {
+          const waiting = await getDb(ctx.db).execute(
+            sql`SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND ${holderPid} = ANY(pg_blocking_pids(pid)) LIMIT 1`,
+          );
+          const rows = Array.isArray(waiting) ? waiting : waiting.rows;
+          return rows.length > 0 ? true : undefined;
+        },
+        {
+          label: "admission waiting on the member lock",
+          timeoutMs: 4_000,
+          intervalMs: 20,
+        },
+      );
+      await setSenderAttribution(
+        ctx.db,
+        {
+          sender: "receipts@shop.example",
+          vendorId: null,
+          expectedVendorIds: [seller.output.id],
+        },
+        ctx.actor,
+      );
+    } finally {
+      release();
+      await Promise.allSettled([holder, admission]);
+    }
     await holder;
     await expect(admission).resolves.toEqual([]);
     expect(
@@ -3450,9 +3477,9 @@ describe("newest-first pending admission", () => {
         const at = phase && { phase, sweepStartedAt };
         const sent: { body: unknown; delaySeconds?: number }[] = [];
         const page = await sweepPage(at, undefined, sent);
-        expect((await importRuns()).flatMap((row) => row.sources)).toEqual(
-          expect.arrayContaining([mails[0]!.id, mails[2]!.id]),
-        );
+        expect(
+          (await importRuns()).flatMap((row) => row.sources).sort(),
+        ).toEqual([mails[0]!.id, mails[2]!.id].sort());
         // Later phases and the end of the sweep look for stored mail again.
         expect(page.itemError).toMatchObject({ errors: [expect.any(Error)] });
         const failures = getDb(ctx.db)

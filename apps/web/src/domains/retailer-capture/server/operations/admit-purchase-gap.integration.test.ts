@@ -11,14 +11,7 @@ import {
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { stageBrowserUploads } from "~/domains/image/server/repo/image-storage";
 import { runServicesFor } from "~/domains/purchase-import/server/operations/agent-services";
@@ -26,11 +19,9 @@ import { undoPurchaseItemization } from "~/domains/purchase-money/server/repo/pu
 import {
   controlRun,
   markRunFailed,
-  redispatchFundingPausedImports,
-} from "~/domains/run/server/repo/run-control";
-import {
-  resumeAuthorizedRuns,
   pauseRunForAuthorization,
+  redispatchFundingPausedImports,
+  resumeAuthorizedRuns,
 } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
@@ -44,14 +35,14 @@ import {
 } from "~/server/db/browser-companion-schema";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { vendor, vendorAccount } from "~/server/db/schema";
 import {
   expense,
   financialTransactionAllocation,
   image,
   purchase,
   run,
-  vendor as vendorTable,
+  vendor,
+  vendorAccount,
 } from "~/server/db/schema";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { readRecordWorkQueueWith } from "~/server/generic/work-queue/repo/work-queue";
@@ -130,7 +121,6 @@ describe("a repair Run that Cubby starts by itself", () => {
   );
   afterEach(() => {
     setCfEnv(undefined);
-    vi.restoreAllMocks();
   });
 
   it("starts one private Run for a paid order", async () => {
@@ -357,13 +347,14 @@ describe("a repair Run that Cubby starts by itself", () => {
       "javascript:open('{orderId}')",
       `${ORIGIN}/orders`,
       `${ORIGIN}/orders/latest#{orderId}`,
+      `${ORIGIN}/orders#{orderId}`,
       `${ORIGIN}/orders/{orderId}-1`,
       null,
     ]) {
       await q()
-        .update(vendorTable)
+        .update(vendor)
         .set({ orderUrlTemplate })
-        .where(eq(vendorTable.id, home.vendor.id));
+        .where(eq(vendor.id, home.vendor.id));
       expect([orderUrlTemplate, await home.admit()]).toEqual([
         orderUrlTemplate,
         null,
@@ -467,9 +458,9 @@ describe("a repair Run that Cubby starts by itself", () => {
 
   describe("a Run no browser took a page of", () => {
     type Home = Awaited<ReturnType<typeof household>>;
-    async function paidOrder(orderId = "SYN-1001") {
+    async function paidOrder() {
       const home = await household();
-      const target = await home.order(orderId);
+      const target = await home.order("SYN-1001");
       await home.payAll();
       return { home, target };
     }
@@ -923,9 +914,9 @@ describe("a repair Run that Cubby starts by itself", () => {
       await home.order("SYN-1001");
       await home.payAll();
       await q()
-        .update(vendorTable)
+        .update(vendor)
         .set({ orderUrlTemplate: ORIGIN + "/%6Frders?orderId={orderId}" })
-        .where(eq(vendorTable.id, home.vendor.id));
+        .where(eq(vendor.id, home.vendor.id));
       expect(await home.admit()).toBeNull();
     });
 
@@ -1026,9 +1017,9 @@ describe("a repair Run that Cubby starts by itself", () => {
           .set({ date: shiftPlainDate(today(), -40) }),
       link: () =>
         q()
-          .update(vendorTable)
+          .update(vendor)
           .set({ orderUrlTemplate: null })
-          .where(eq(vendorTable.website, ORIGIN)),
+          .where(eq(vendor.website, ORIGIN)),
       payment: () => q().delete(financialTransactionAllocation),
       store: async () => {
         const twin = await insert(ctx.db, "vendor", {
@@ -1168,7 +1159,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       await home.payAll();
       const setStore = (ordersListUrl: string | null, path: string) =>
         q()
-          .update(vendorTable)
+          .update(vendor)
           .set({
             agentHints: {
               ordersListUrl,
@@ -1178,7 +1169,7 @@ describe("a repair Run that Cubby starts by itself", () => {
             },
             orderUrlTemplate: `${ORIGIN}${path}?orderId={orderId}`,
           })
-          .where(eq(vendorTable.id, home.vendor.id));
+          .where(eq(vendor.id, home.vendor.id));
       for (const [list, path] of [
         [null, "/order-details"],
         [`${ORIGIN}/history`, "/history"],
@@ -1727,17 +1718,6 @@ describe("a repair Run that Cubby starts by itself", () => {
         .where(eq(run.id, original.id));
       await expect(control("retry")).rejects.toThrow(/targets|retry/);
       expect(await repairs()).toBe(1);
-    });
-
-    it("does not open the history through a template with a fragment", async () => {
-      const home = await household();
-      await home.order("SYN-1001");
-      await home.payAll();
-      await q()
-        .update(vendorTable)
-        .set({ orderUrlTemplate: ORIGIN + "/orders#{orderId}" })
-        .where(eq(vendorTable.id, home.vendor.id));
-      expect(await home.admit()).toBeNull();
     });
 
     it("waits a day once a store sent two orders to another page", async () => {

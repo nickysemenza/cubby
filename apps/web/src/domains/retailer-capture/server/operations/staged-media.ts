@@ -1,7 +1,4 @@
-import {
-  BROWSER_MEDIA_CONTENT_TYPES,
-  BROWSER_MEDIA_MAX_BYTES,
-} from "@cubby/schemas/browser-companion";
+import { BROWSER_MEDIA_CONTENT_TYPES } from "@cubby/schemas/browser-companion";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
@@ -147,10 +144,7 @@ export async function attachStagedMediaBatch<T>(
         },
       });
       prepared.push({ input, bound });
-      if (
-        bound.record.size > BROWSER_MEDIA_MAX_BYTES ||
-        !isBrowserMediaType(bound.record.contentType)
-      )
+      if (!isBrowserMediaType(bound.record.contentType))
         throw new ClipRefusal(
           "invalid_payload",
           "A Browser Companion upload is a JPEG, PNG, WebP or PDF of at most 25 MiB.",

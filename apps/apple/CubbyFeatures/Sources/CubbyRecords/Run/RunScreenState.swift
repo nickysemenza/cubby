@@ -109,7 +109,10 @@ final class RunScreenState {
         } catch  where Task.isCancelled || error.isCancellation {
         } catch {
             Diagnostics.report(error, context: "run.console.detail")
-            if session === requestedSession { detailError = error.userMessage }
+            guard session === requestedSession, detailReadAt.map({ $0 <= sentAt }) ?? true else {
+                return
+            }
+            detailError = error.userMessage
         }
     }
 

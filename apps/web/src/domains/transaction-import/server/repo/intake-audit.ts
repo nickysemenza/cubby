@@ -17,11 +17,12 @@ function evidenceChanges<T extends object>(
   const changes: AuditChangeMap = {};
   for (const [key, value] of Object.entries(after)) {
     if (key === "id") continue;
+    const previousValue: unknown = previous.get(key);
     if (
-      canonicalJson(jsonSnapshot.parse(previous.get(key))) !==
+      canonicalJson(jsonSnapshot.parse(previousValue)) !==
       canonicalJson(jsonSnapshot.parse(value))
     )
-      changes[key] = { from: previous.get(key) ?? null, to: value };
+      changes[key] = { from: previousValue ?? null, to: value };
   }
   return Object.keys(changes).length ? changes : undefined;
 }

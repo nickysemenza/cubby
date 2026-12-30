@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 
 import { Image } from "~/ui/domain/image";
 
-import { monthLabel } from "./report-figures";
+import { monthLabel } from "../project-formatting";
 import { money } from "./report-parts";
 import type { ReportPhoto } from "./report-photos";
 
@@ -124,7 +124,7 @@ function RunningSpend({
   const y = (value: number) => 100 - ((value - floor) / (peak - floor)) * 100;
   const x = (index: number) => (index / points.length) * 100;
   const line = points
-    .map((value, index) => `H${x(index)}V${y(value)}H${x(index + 1)}`)
+    .map((value, index) => `V${y(value)}H${x(index + 1)}`)
     .join("");
   const last = points.at(-1) ?? 0;
   const ends = [...new Set([...months.slice(0, 1), ...months.slice(-1)])];
@@ -177,7 +177,7 @@ function RunningSpend({
       </div>
       <div className="flex justify-between font-mono text-xs text-muted-foreground tabular-nums">
         {ends.map((month) => (
-          <span key={month}>{monthLabel(month)}</span>
+          <span key={month}>{monthLabel(month, "full")}</span>
         ))}
       </div>
     </figure>

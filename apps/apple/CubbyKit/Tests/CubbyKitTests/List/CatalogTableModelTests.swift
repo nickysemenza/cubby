@@ -100,7 +100,7 @@ struct CatalogTableModelTests {
         #expect(oneDiameter.totalRowCount == 3)
         #expect(oneDiameter.matchingRowCount == 1)
         // Single matching member of a group does NOT render a group band.
-        #expect(oneDiameter.entries.count == 1)
+        try #require(oneDiameter.entries.count == 1)
         if case .row(let row, let inGroup, _, _) = oneDiameter.entries[0] {
             #expect(row.id.rawValue == "PRD-2C02")
             #expect(inGroup == false)

@@ -16,15 +16,9 @@ type GraphOption =
       type: "recipe";
       recipe: Pick<SubRecipeLine["recipe"], "id" | "name">;
     };
-type GraphLine =
-  | (Pick<IngredientLine, "type"> & {
-      ingredient: Pick<IngredientLine["ingredient"], "id" | "name">;
-      options?: readonly GraphOption[];
-    })
-  | (Pick<SubRecipeLine, "type"> & {
-      recipe: Pick<SubRecipeLine["recipe"], "id" | "name">;
-      options?: readonly GraphOption[];
-    });
+type GraphLine = GraphOption & {
+  options?: readonly GraphOption[];
+};
 export type RecipeGraphRecipe = Pick<SubRecipeLine["recipe"], "id"> & {
   defaultSubstituteIngredientId?: IngredientShortcode | null;
   sections: { ingredients: GraphLine[] }[];

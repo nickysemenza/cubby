@@ -50,12 +50,10 @@ import {
 type ColumnGranularity = "roots" | "all";
 
 interface SpendingColumnData {
-  id: string;
   name: string;
   emoji: string | null;
   isUncategorized: boolean;
   groupOnly?: boolean;
-  rootName?: string;
 }
 
 const GRANULARITY_OPTIONS = [
@@ -300,7 +298,6 @@ function CategoryMatrixWorkspace() {
           title: root.name,
           exportLabel: root.name,
           data: {
-            id: root.id,
             name: root.name,
             emoji: fieldValueOf(root.fields.emoji) ?? null,
             isUncategorized: false,
@@ -337,12 +334,10 @@ function CategoryMatrixWorkspace() {
           title: `${rootName} · ${spc.name}`,
           exportLabel: spc.name,
           data: {
-            id: spc.id,
             name: spc.name,
             emoji: fieldValueOf(spc.fields.emoji) ?? null,
             isUncategorized: false,
             groupOnly: spc.groupOnly,
-            rootName,
           },
         });
       }
@@ -356,7 +351,6 @@ function CategoryMatrixWorkspace() {
         title: "Expenses without a resolved Spending category",
         exportLabel: "Unclassified",
         data: {
-          id: UNCATEGORIZED_SPENDING_KEY,
           name: "Unclassified",
           emoji: null,
           isUncategorized: true,
@@ -581,10 +575,7 @@ function CategoryMatrixWorkspace() {
             const isMapped = Boolean(
               effSpcId &&
               !col.data.isUncategorized &&
-              (granularity === "roots"
-                ? workspace.isSpendingDescendant(effSpcId, col.key)
-                : effSpcId === col.key ||
-                  workspace.isSpendingDescendant(effSpcId, col.key)),
+              workspace.isSpendingDescendant(effSpcId, col.key),
             );
 
             if (!metric || (metric.netCents === 0 && metric.count === 0)) {

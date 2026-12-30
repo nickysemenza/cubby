@@ -492,30 +492,26 @@ describe("Whole Foods Market sibling seller attribution and post-match promotion
         ledgerPartyId: h.otherMember.id,
       },
     );
-    const [ownRecent, ownStale, otherOwn] = await createPurchaseEventRecords(
-      ctx.db,
-      "purchase",
-      [
-        {
-          vendorId: h.amazon.id,
-          vendorAccountId: h.amazonAccount.id,
-          orderId: "111-0000002-0000001",
-          date: "2026-04-08",
-        },
-        {
-          vendorId: h.amazon.id,
-          vendorAccountId: h.amazonAccount.id,
-          orderId: "111-0000002-0000002",
-          date: "2024-01-01",
-        },
-        {
-          vendorId: h.amazon.id,
-          vendorAccountId: otherAmazonAccount.id,
-          orderId: "111-0000002-0000003",
-          date: "2026-04-08",
-        },
-      ],
-    );
+    const [ownRecent] = await createPurchaseEventRecords(ctx.db, "purchase", [
+      {
+        vendorId: h.amazon.id,
+        vendorAccountId: h.amazonAccount.id,
+        orderId: "111-0000002-0000001",
+        date: "2026-04-08",
+      },
+      {
+        vendorId: h.amazon.id,
+        vendorAccountId: h.amazonAccount.id,
+        orderId: "111-0000002-0000002",
+        date: "2024-01-01",
+      },
+      {
+        vendorId: h.amazon.id,
+        vendorAccountId: otherAmazonAccount.id,
+        orderId: "111-0000002-0000003",
+        date: "2026-04-08",
+      },
+    ]);
 
     const targets = await readKeyedOrderTargets(ctx.db, {
       ledgerPartyId: h.member.id,
@@ -531,12 +527,6 @@ describe("Whole Foods Market sibling seller attribution and post-match promotion
     expect(targets.map((row) => row.purchaseId)).toEqual([
       ownRecent!.shortcode,
     ]);
-    expect(targets.map((row) => row.purchaseId)).not.toContain(
-      ownStale!.shortcode,
-    );
-    expect(targets.map((row) => row.purchaseId)).not.toContain(
-      otherOwn!.shortcode,
-    );
   });
 
   it("promotes bank-first Amazon placeholder from linked/same-order WFM mail, preserves allocations, and stays on WFM across Amazon replay", async () => {

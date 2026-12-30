@@ -63,6 +63,7 @@ function Editor({
   );
 }
 
+const warningPrefix = /Saving updates the garment details shared/i;
 const warning = /listed owners include Alex and Sam/i;
 
 describe("shared garment edit warning", () => {
@@ -74,25 +75,29 @@ describe("shared garment edit warning", () => {
 
   it("appears for garment changes and clears when they are reverted", () => {
     render(<Editor />, { wrapper: harness.wrapper });
-    expect(screen.queryByText(warning)).toBeNull();
+    expect(screen.queryByText(warningPrefix)).toBeNull();
     fireEvent.change(screen.getByLabelText("Notes"), {
       target: { value: "Photo on file" },
     });
-    expect(screen.queryByText(warning)).toBeNull();
+    expect(screen.queryByText(warningPrefix)).toBeNull();
 
     fireEvent.change(screen.getByLabelText("Name"), {
       target: { value: "Work overshirt" },
     });
-    expect(screen.getByRole("status").textContent).toMatch(warning);
+    const statusText = screen.getByRole("status").textContent;
+    expect(statusText).toMatch(warningPrefix);
+    expect(statusText).toMatch(warning);
 
     fireEvent.change(screen.getByLabelText("Name"), {
       target: { value: "Work shirt" },
     });
-    expect(screen.queryByText(warning)).toBeNull();
+    expect(screen.queryByText(warningPrefix)).toBeNull();
     fireEvent.change(screen.getByLabelText("Color"), {
       target: { value: "" },
     });
-    expect(screen.getByRole("status").textContent).toMatch(warning);
+    const colorStatusText = screen.getByRole("status").textContent;
+    expect(colorStatusText).toMatch(warningPrefix);
+    expect(colorStatusText).toMatch(warning);
   });
 
   it.each([
@@ -110,6 +115,7 @@ describe("shared garment edit warning", () => {
     fireEvent.change(screen.getByLabelText("Name"), {
       target: { value: "Work overshirt" },
     });
-    expect(screen.queryByText(warning)).toBeNull();
+    expect(screen.queryByText(warningPrefix)).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });

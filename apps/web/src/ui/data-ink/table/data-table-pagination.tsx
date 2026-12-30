@@ -1,5 +1,4 @@
 import type { RowData } from "@tanstack/react-table";
-import { cn } from "cn";
 
 import { formatCount } from "~/lib/number-format";
 import { type QueryTiming, QueryTimingIndicator } from "~/lib/query-timing";
@@ -14,21 +13,17 @@ const PAGE_SIZES = [25, 50, 100, 250, 500];
 /** Quiet page-size choice: the option itself says "50 per page". */
 function PageSizeSelect<TData extends RowData>({
   table,
-  className,
 }: {
   table: Table<TData>;
-  className?: string;
 }) {
   // Several tables set a bespoke page size (a detail-page section's 10, a
   // recipe's ingredient count). The combobox renders its *matching item's*
   // label, so an off-scale size with no item shows a blank box — fold the
   // current size into the options so the control always reads its real value.
   const current = table.state.pagination.pageSize;
-  if (isUnpaged(current)) return null;
-  const pageSizes = table.options.meta?.pageSizeOptions ?? PAGE_SIZES;
-  const sizes = pageSizes.includes(current)
-    ? pageSizes
-    : [...pageSizes, current].sort((a, b) => a - b);
+  const sizes = PAGE_SIZES.includes(current)
+    ? PAGE_SIZES
+    : [...PAGE_SIZES, current].sort((a, b) => a - b);
 
   return (
     <Picker
@@ -36,16 +31,14 @@ function PageSizeSelect<TData extends RowData>({
       label="Page size"
       options={sizes.map((pageSize) => ({
         value: `${pageSize}`,
-        label: isUnpaged(pageSize)
-          ? "All"
-          : `${formatCount(pageSize)} per page`,
+        label: `${formatCount(pageSize)} per page`,
       }))}
       value={`${current}`}
       onValueChange={(value) => {
         if (value) table.setPageSize(Number(value));
       }}
       compact
-      className={cn("w-32", className)}
+      className="w-32"
     />
   );
 }
@@ -61,7 +54,8 @@ interface DataTablePaginationProps<TData extends RowData> {
 
 /**
  * Cubby's minimal pager: selection and timing on the left; Previous, a plain
- * "Page 2 of 9" and Next on the right. A single page shows only its count.
+ * "Page 2 of 9" and Next on the right. On a single paged page, `"embedded"`
+ * shows only the count while `"page"` also keeps `PageSizeSelect`.
  */
 export function DataTablePagination<TData extends RowData>({
   table,

@@ -282,12 +282,13 @@ private struct PhotoMatchEntryView: View {
 
     private func reason(_ reason: PhotoMatchVerdict.Reason) -> String {
         switch reason {
-        case .exactDistance: "Distance 0–2 is strong; aspect-ratio agreement is not required."
-        case .aspectRatiosAgree: "Distance 3–6 and aspect ratios agree within 2%."
+        case .exactDistance: "Distance meets the strong-match threshold without comparing aspect ratios."
+        case .aspectRatiosAgree: "Distance is within candidate range and aspect ratios agree."
         case .missingAspectRatio:
-            "Distance 3–6, but dimensions needed for aspect-ratio comparison are missing."
-        case .aspectRatiosDiffer: "Distance 3–6, but aspect ratios differ by more than 2%."
-        case .distanceTooLarge: "Distance exceeds 6, outside the candidate threshold."
+            "Distance is within candidate range. Dimensions for the aspect-ratio comparison are missing."
+        case .aspectRatiosDiffer:
+            "Distance is within candidate range. Aspect ratios differ beyond the allowed tolerance."
+        case .distanceTooLarge: "Distance exceeds the candidate threshold."
         }
     }
 }

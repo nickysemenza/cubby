@@ -41,7 +41,7 @@ export type LlmShipmentReading =
  */
 function verifiedSmsShipment(
   extraction: SmsShipmentExtraction,
-  input: { content: string; receivedAt: string },
+  input: { content: string; receivedOn: string },
 ): LlmShipmentReading {
   if (!extraction.isShipmentNotice)
     return { outcome: "ignored", detail: "Not a shipment notice." };
@@ -76,7 +76,7 @@ function verifiedSmsShipment(
       detail: "The message names no tracking number, seller or order.",
     };
 
-  const notificationDay = householdLocalDate(new Date(input.receivedAt));
+  const notificationDay = input.receivedOn;
   const rawStatus = (extraction.statusText || input.content).slice(0, 4000);
   // An estimate printing only a time window is for the day the text arrived.
   const eventDate =
@@ -168,7 +168,10 @@ export async function extractSmsShipmentWithLlm(
           operation: "message-intake.sms-shipment",
         },
       );
-  return verifiedSmsShipment(extraction, input);
+  return verifiedSmsShipment(extraction, {
+    content: input.content,
+    receivedOn,
+  });
 }
 
 const MODEL_MARKDOWN_CHARS = 24_000;

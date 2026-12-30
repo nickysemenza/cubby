@@ -43,7 +43,6 @@ struct HealthLiveTypeSnapshot: Equatable, Sendable {
     let backfillComplete: Bool
     let recentPassComplete: Bool
     let earliestAuthorizedDate: Date?
-    let lastAttemptAt: Date?
     let lastSuccessAt: Date?
 }
 
@@ -99,7 +98,6 @@ struct HealthArchiveSummary: Equatable, Sendable {
     let totalSamples: Int
     let measurementsWithSamples: Int
     let oldestSample: Date?
-    let newestSample: Date?
     let pausedReason: String?
     let run: HealthRun?
     /// When the run was last reported; nil for the live session on this iPhone.
@@ -123,7 +121,6 @@ struct HealthArchiveSummary: Equatable, Sendable {
         }
         self.measurementsWithSamples = status.coverage.filter { $0.count > 0 }.count
         self.oldestSample = status.coverage.compactMap(\.earliest).min()
-        self.newestSample = status.coverage.compactMap(\.latest).max()
         self.lastCheckedAt = status.coverage.map(\.checkedAt).max()
 
         var total = 0
@@ -208,7 +205,6 @@ struct HealthArchiveSummary: Equatable, Sendable {
     /// locks, missing permissions, or unavailable types.
     var isAllChecked: Bool {
         connected && !isSyncing && totalTypes > 0 && checkedTypes == totalTypes && !hasIssues
-            && incompleteTypes == 0 && unavailableTypes == 0
     }
 
     /// The run stopped reporting while it still had work: the iPhone app was closed or suspended.
@@ -233,7 +229,7 @@ struct HealthArchiveSummary: Equatable, Sendable {
         if hasIssues {
             return ("Needs attention", .warning, .warning)
         }
-        if hasUncheckedTypes || incompleteTypes > 0 || unavailableTypes > 0 {
+        if hasUncheckedTypes {
             return ("Partial history", .warning, .inProgress)
         }
         if isAllChecked {
@@ -246,16 +242,12 @@ struct HealthArchiveSummary: Equatable, Sendable {
     var progressFraction: Double? {
         guard connected, totalTypes > 0 else { return nil }
         let raw = Double(checkedTypes) / Double(totalTypes)
-        return isAllChecked || checkedTypes == totalTypes ? min(raw, 1) : min(raw, 0.99)
+        return checkedTypes == totalTypes ? min(raw, 1) : min(raw, 0.99)
     }
 
     var progressHeadline: String? {
         guard connected, totalTypes > 0 else { return nil }
         return "History imported · \(checkedTypes) of \(totalTypes) types"
-    }
-
-    var narrative: HealthSyncNarrative? {
-        connected ? HealthSyncNarrative(summary: self, now: .now) : nil
     }
 
     var attentionSummary: String? {
@@ -411,10 +403,8 @@ struct HealthMeasurementRowState: Equatable, Sendable {
     let checkedAt: Date?
     let earliestAuthorized: Date?
     let dateSpan: String?
-    let isEmptyResult: Bool
 
     init(
-        type: String,
         connected: Bool,
         isActiveType: Bool,
         coverage: HealthStatusCoverageItem?,
@@ -436,7 +426,6 @@ struct HealthMeasurementRowState: Equatable, Sendable {
         self.checkedAt = checkedDate
 
         let count = Int((coverage?.count ?? 0).rounded())
-        self.isEmptyResult = coverage != nil && count == 0
 
         if liveType?.state == .syncing || check?.state == .syncing {
             self.isSyncing = true
@@ -741,7 +730,7 @@ nonisolated enum HealthPresentation {
             return true
         }
 
-        guard let candidate = meaningful.last ?? meaningful.first else {
+        guard let candidate = meaningful.last else {
             return trimmed
         }
         let words =
@@ -770,14 +759,6 @@ nonisolated enum HealthPresentation {
         case "degC": return "°C"
         case "degF": return "°F"
         case "ml/(kg*min)", "mL/min·kg": return "mL/kg·min"
-        case "m/s": return "m/s"
-        case "kcal": return "kcal"
-        case "min": return "min"
-        case "hr": return "hr"
-        case "s": return "s"
-        case "ms": return "ms"
-        case "mmHg": return "mmHg"
-        case "%": return "%"
         case "kg": return "lb"
         default: return raw
         }

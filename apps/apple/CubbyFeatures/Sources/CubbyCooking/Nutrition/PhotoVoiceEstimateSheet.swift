@@ -20,7 +20,6 @@ struct PhotoVoiceEstimateSheet: View {
     }
 
     let model: NutritionDiaryModel
-    let initialMode: Mode
     let initialSlot: DiaryMealSlot
     let initialMealID: String?
 
@@ -57,7 +56,6 @@ struct PhotoVoiceEstimateSheet: View {
         initialMealID: String? = nil
     ) {
         self.model = model
-        self.initialMode = initialMode
         self.initialSlot = initialSlot
         self.initialMealID = initialMealID
         _mode = State(initialValue: initialMode)  // state-init-ok

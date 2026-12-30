@@ -64,10 +64,7 @@ export async function lockSourceObservationRemoval(
   if (!ids.length) return;
   const db = unwrapDb(tx);
   const observations = await db
-    .select({
-      source: sourceTransactionRecord.source,
-      eventId: sourceTransactionRecord.eventId,
-    })
+    .select({ eventId: sourceTransactionRecord.eventId })
     .from(sourceTransactionRecord)
     .where(inArray(sourceTransactionRecord.id, [...ids]));
   await acquireMoneyLock(tx);
@@ -77,7 +74,6 @@ export async function lockSourceObservationRemoval(
     .select()
     .from(sourceTransactionRecord)
     .where(inArray(sourceTransactionRecord.id, ownerIds));
-  await acquireMoneyLock(tx);
   const locked = await db
     .select()
     .from(sourceTransactionRecord)

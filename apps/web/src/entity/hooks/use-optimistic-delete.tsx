@@ -99,10 +99,8 @@ export function useOptimisticDelete<
     useMemo<OptimisticDeleteMutationOptions | null>(() => {
       if (!deletable) return null;
 
-      // No invalidation here. The root MutationCache owns it, from the
-      // descriptor's own fan-out — which is WIDER than the surface patched below,
-      // and correctly so. Coupling the two is what forced the patch to walk a
-      // whole entity fan-out and rewrite unrelated caches on the way past.
+      // No invalidation here: the root MutationCache owns invalidation from the
+      // descriptor's fan-out.
       const onSuccess = () => {
         toast.success(`${deletable.entityLabel} deleted`);
       };
@@ -231,18 +229,14 @@ export function useOptimisticDelete<
 
     return (row: TData) => (
       <>
-        {deletable && (
-          <>
-            <DropdownMenuSeparator />
-            <VerbMenuItem
-              verb="delete"
-              onSelect={(e) => {
-                e.stopPropagation();
-                requestDelete(row);
-              }}
-            />
-          </>
-        )}
+        <DropdownMenuSeparator />
+        <VerbMenuItem
+          verb="delete"
+          onSelect={(e) => {
+            e.stopPropagation();
+            requestDelete(row);
+          }}
+        />
       </>
     );
   }, [deletable, requestDelete]);

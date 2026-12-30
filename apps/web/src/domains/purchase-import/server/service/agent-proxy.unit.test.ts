@@ -1,7 +1,17 @@
-import { describe, expect, it } from "vite-plus/test";
+import { testShortcode } from "@cubby/schemas/testing";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import * as runControl from "~/domains/run/server/repo/run-control";
+import { withCfEnv } from "~/server/cf-env";
+import type {
+  AuthenticatedRequestContext,
+  CurrentParty,
+} from "~/server/http/request-context";
 
 import {
   normalizeAgentJsonValue,
+  proxyPurchaseAgentRequest,
   purchaseAgentRequestIsWritable,
   createPurchaseAgentRequest,
   redactAgentEventLine,
@@ -56,24 +66,87 @@ describe("purchase-agent proxy mutation fence", () => {
     expect(
       purchaseAgentRequestIsWritable({
         method: "POST",
-        status: "failed",
-        suffix: "abort",
+        status: "running",
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       purchaseAgentRequestIsWritable({
         method: "POST",
         status: "failed",
-        suffix: "",
       }),
     ).toBe(false);
     expect(
       purchaseAgentRequestIsWritable({
         method: "GET",
         status: "completed",
-        suffix: "",
       }),
     ).toBe(true);
+  });
+
+  it("returns a readable gateway error for a malformed upstream snapshot", async () => {
+    const actorUserId = "synthetic-user";
+    const ledgerPartyId = "synthetic-party";
+    const publicId = testShortcode("run", "agent-proxy");
+    const scope = vi
+      .spyOn(runControl, "findRunScopeByShortcode")
+      .mockResolvedValue(
+        fromPartial({
+          actorUserId,
+          ledgerPartyId,
+          public: {
+            purpose: "agent_work",
+            status: "completed",
+            agentId: "synthetic-agent",
+          },
+        }),
+      );
+    const upstream = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response("{", {
+          headers: {
+            "content-type": "application/json",
+            "set-cookie": "synthetic=private",
+          },
+        }),
+      )
+      .mockResolvedValueOnce(Response.json(null));
+    try {
+      await withCfEnv(
+        fromPartial<Env>({
+          PURCHASE_IMPORT_RUN: {
+            getByName: () => fromPartial({ fetch: upstream }),
+          },
+        }),
+        async () => {
+          const read = () =>
+            proxyPurchaseAgentRequest({
+              request: new Request("https://example.invalid/agent/stream"),
+              suffix: "stream",
+              publicId,
+              context: fromPartial<AuthenticatedRequestContext>({
+                auth: { userId: actorUserId },
+              }),
+              party: fromPartial<CurrentParty>({ id: ledgerPartyId }),
+            });
+          const malformed = await read();
+          expect(malformed.status).toBe(502);
+          expect(malformed.headers.get("cache-control")).toBe(
+            "private, no-store",
+          );
+          expect(malformed.headers.has("set-cookie")).toBe(false);
+          expect(await malformed.json()).toEqual({
+            error: "Purchase Agent returned an invalid JSON response",
+          });
+
+          const validNull = await read();
+          expect(validNull.status).toBe(200);
+          expect(await validNull.text()).toBe("data: null\n\n");
+        },
+      );
+    } finally {
+      scope.mockRestore();
+    }
   });
 
   it("redacts secrets and binary payloads in live transcript events", () => {

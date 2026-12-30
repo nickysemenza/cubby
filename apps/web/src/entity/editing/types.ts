@@ -6,12 +6,6 @@ import type {
 } from "~/server/entity-kernel/contracts";
 
 import type {
-  EntityMutationData,
-  EntityMutationVariables,
-  StandardAction,
-  StandardEntity,
-} from "../entity-contracts";
-import type {
   EntityEditDraft,
   EntityEditCreateInput,
   EntityEditRecordFor,
@@ -28,12 +22,6 @@ export type EditableEntity = TypedEditableEntity;
 
 /** The transport-level operation executed against the entity router. */
 export type EntityEditOperation = "create" | "update" | "delete";
-
-/**
- * Commands also carry the bulk forms, which act on `ids` rather than one
- * record and so have no semantic intent definition of their own.
- */
-type EntityEditCommandOperation = EntityEditOperation;
 
 /**
  * A semantic editing capability such as `full`, `capture`, `schedule`, or
@@ -141,7 +129,7 @@ export interface EntityEditField<
 
 export type EntityEditCommand<
   E extends EditableEntity,
-  O extends EntityEditCommandOperation = EntityEditCommandOperation,
+  O extends EntityEditOperation = EntityEditOperation,
 > = O extends "create"
   ? {
       entity: E;
@@ -339,12 +327,3 @@ export type EntityBulkUpdateOutcome =
       result: EntityBulkUpdateResult;
     }
   | { ok: false; issues: readonly EntityEditIssue[] };
-
-export type EntityActionVariables<
-  E extends StandardEntity,
-  A extends StandardAction,
-> = EntityMutationVariables<E, A>;
-export type EntityActionData<
-  E extends StandardEntity,
-  A extends StandardAction,
-> = EntityMutationData<E, A>;

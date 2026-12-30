@@ -15,6 +15,11 @@ struct Scan: AsyncParsableCommand {
     func run() async throws {
         try await CLI.run {
             let context = try CLIContext.make(from: global)
+            if global.json {
+                let raw = try await context.client.scanJSON(raw: code, at: LocationCode(locationID))
+                print(try CLI.formatJSON(raw, compact: global.compact))
+                return
+            }
             let result = try await context.client.scan(raw: code, at: LocationCode(locationID))
 
             print("\(result.outcome.rawValue): \(result.product.name)")

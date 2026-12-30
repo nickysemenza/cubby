@@ -213,20 +213,6 @@ export async function prepareRows(
 }
 
 /**
- * New observations (including fresh anchor rows with minted ids) in one kernel append.
- */
-async function appendIntake(
-  tx: DrizzleTransaction,
-  observations: Omit<
-    typeof sourceTransactionRecord.$inferInsert,
-    "shortcode"
-  >[],
-) {
-  if (!observations.length) return [];
-  return insertManyWithShortcode(tx, "sourceTransactionRecord", observations);
-}
-
-/**
  * The money scope one intake commits under. Intake changes only its source's
  * evidence and heads, so intakes of one source serialize on that source while
  * acceptance, merges and account restructuring (exclusive `cubby:money`)
@@ -309,21 +295,15 @@ export async function lockAndLoadSourceIntake(
       ...input.confirmedWithdrawals,
     ]),
   ];
-  // Provider identities match through `providerIds`; their shared scope
-  // (`provider:monarch`) would load the source's whole history. A positioned
-  // scope names one collection, so it stays bounded by that collection.
-  const scopes = [
-    ...new Set(
-      prepared.flatMap((row) =>
-        row.identity?.kind === "positioned" ? [row.identity.scope] : [],
-      ),
-    ),
-  ];
   const preparedKeys = new Set(prepared.map((row) => row.key));
-  // An unambiguous legacy reference within this source joins re-exports.
-  const positioned = prepared.filter(
-    (row) => row.identity?.kind === "positioned",
+  const positioned = prepared.flatMap((row) =>
+    row.identity?.kind === "positioned"
+      ? [{ ...row, identity: row.identity }]
+      : [],
   );
+  // A positioned scope names one collection; providerIds match provider identities.
+  const scopes = [...new Set(positioned.map((row) => row.identity.scope))];
+  // An unambiguous legacy reference within this source joins re-exports.
   const incomingAliases = requestedRows(
     positioned.map((row) => ({
       key: row.key,
@@ -464,7 +444,7 @@ export async function lockAndLoadSourceIntake(
   // A retained membership remains authoritative even if later exports make its alias ambiguous.
   for (const incoming of positioned) {
     const member = members.find(
-      (item) => item.membership.rowPosition === incoming.identity?.position,
+      (item) => item.membership.rowPosition === incoming.identity.position,
     );
     const owner =
       member &&
@@ -646,7 +626,11 @@ export async function applySourceIntake(
             };
           },
         );
-        createdObservations = await appendIntake(tx, rowsToInsert);
+        createdObservations = await insertManyWithShortcode(
+          tx,
+          "sourceTransactionRecord",
+          rowsToInsert,
+        );
         for (const created of createdObservations) {
           if (created.id === created.eventId && created.identityKind)
             mintedOwners.set(identityKey(storedIdentity(created)), created);
@@ -828,12 +812,6 @@ export async function applySourceIntake(
     rowCountStored: outcome.rowCountStored,
     completed: outcome.completed,
     withdrawn: outcome.withdrawn,
-    occurrenceCodes: [
-      ...new Set([
-        ...outcome.chosenOwners.map((ref) => owner(ref).shortcode),
-        ...outcome.withdrawalCodes,
-      ]),
-    ],
     conflicts: conflictReceipts(outcome.conflicts, {
       event: (ref) => owner(ref).shortcode,
       observation: (ref) => mintedObservation(ref).shortcode,

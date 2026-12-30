@@ -140,15 +140,8 @@ struct PhotoMatchStoreTests {
         #expect(gridState([], known: false, serverError: "offline").badge == .unchecked)
         #expect(gridState([strong], strong: ["MEL-9", "MEL-9"]).badge == .imported(ownerCount: 1))
         #expect(gridState([strong], strong: ["MEL-9", "TSK-2"]).badge == .imported(ownerCount: 2))
-        #expect(
-            gridState([possible], possible: ["TSK-2"]).badge
-                == .suggested(hint: PhotoGridBadge.ownerName(for: "TSK-2")))
+        #expect(gridState([possible], possible: ["TSK-2"]).badge == .suggested(hint: "Task"))
         #expect(gridState([possible]).badge == .suggested(hint: nil))
-        let all: [PhotoGridBadge] = [
-            .none, .unchecked, .imported(ownerCount: 1), .suggested(hint: nil),
-            .uploading(progress: nil), .possibleOnTarget,
-        ]
-        #expect(Set(all.map { "\($0)" }).count == all.count)
     }
 
     @Test func attachModeAndUploadOverrideTheMatchBadge() {
@@ -402,10 +395,11 @@ struct PhotoMatchStoreTests {
         let session = UUID()
         store.acquire(session, access: .readOnly)
         await store.refresh(client: client)
+        #expect(!store.hasActiveRepairTask)
         // Explicit selection checks refresh too; still no repair.
         let item = try selection(hash: "0123456789abcdef")
         try await store.check([item], client: client)
-        for _ in 0..<10 { await Task.yield() }
+        #expect(!store.hasActiveRepairTask)
         #expect(store.hasIndex)
         #expect(store.storedCandidates(for: item.id).map(\.id) == [ImageCode("IMG-6789")])
         #expect(!store.isRepairing)

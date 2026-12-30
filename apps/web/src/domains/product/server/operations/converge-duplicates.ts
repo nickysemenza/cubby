@@ -1,5 +1,5 @@
 import { systemActor } from "@cubby/schemas/context";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 
 import {
   existingNeedsYouDedupeKeys,
@@ -14,7 +14,9 @@ import { sharesProductGroup } from "~/domains/product/server/repo/product-groups
 import {
   findPhotoPurchaseDuplicatePairs,
   loadEmbeddedSameBrandPhotoPurchaseCandidates,
+  type CatalogDuplicateWindow,
   type FindPhotoPurchaseDuplicatePairsResult,
+  type VisualDuplicateCursor,
 } from "~/domains/product/server/repo/product-identity-convergence";
 import {
   evaluateProvenIdentityMatch,
@@ -34,6 +36,7 @@ import {
   productionVectorStore,
   type VectorStorePort,
 } from "~/server/generic/embedding/service/semantic/vector-store";
+import { createLogger } from "~/server/observability/log";
 
 function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
   const len = Math.min(a.length, b.length);
@@ -51,13 +54,34 @@ function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
   return denom === 0 ? 0 : dot / denom;
 }
 
+const log = createLogger("product.duplicateConvergence");
+const VISUAL_PAGE_SIZE = 2000;
+
 async function computePhotoPurchaseVisualSimilarities(
   db: Database,
   vectorStore: Pick<VectorStorePort, "configured" | "getByIds">,
-): Promise<ReadonlyMap<string, number> | undefined> {
-  if (!vectorStore.configured()) return undefined;
-  const candidates = await loadEmbeddedSameBrandPhotoPurchaseCandidates(db);
-  if (candidates.length === 0) return undefined;
+  after: VisualDuplicateCursor | null | undefined,
+): Promise<{
+  visualSimilarities?: ReadonlyMap<string, number>;
+  nextVisualAfter: VisualDuplicateCursor | null;
+}> {
+  if (after === null || !vectorStore.configured())
+    return { nextVisualAfter: null };
+  const available = await loadEmbeddedSameBrandPhotoPurchaseCandidates(
+    db,
+    after,
+    VISUAL_PAGE_SIZE + 1,
+  );
+  const candidates = available.slice(0, VISUAL_PAGE_SIZE);
+  const last = candidates.at(-1);
+  const nextVisualAfter =
+    available.length > VISUAL_PAGE_SIZE && last
+      ? {
+          photoProductId: last.photoProductId,
+          purchaseProductId: last.purchaseProductId,
+        }
+      : null;
+  if (!last) return { nextVisualAfter };
 
   const uniqueImageIds = [
     ...new Set(
@@ -67,16 +91,15 @@ async function computePhotoPurchaseVisualSimilarities(
       ]),
     ),
   ];
-  if (uniqueImageIds.length === 0) return undefined;
 
   let vectors: { id: string; values: number[] }[];
   try {
     vectors = await vectorStore.getByIds(
       uniqueImageIds.map((imageId) => photoVectorId(imageId)),
     );
-  } catch {
-    // Best-effort: fall back to text/structured convergence if Vectorize is unavailable.
-    return undefined;
+  } catch (error) {
+    log.warn("Visual duplicate comparison unavailable", { error });
+    return { nextVisualAfter };
   }
 
   const byVectorId = new Map(vectors.map((v) => [v.id, v.values] as const));
@@ -99,11 +122,65 @@ async function computePhotoPurchaseVisualSimilarities(
       similarities.set(a < b ? `${a}:${b}` : `${b}:${a}`, best);
     }
   }
-  return similarities;
+  return { visualSimilarities: similarities, nextVisualAfter };
 }
 
 type DuplicatePair = FindPhotoPurchaseDuplicatePairsResult["autoMerge"][number];
 type DuplicatePairProduct = DuplicatePair["photoProduct"];
+
+type DuplicateSweepCursor = {
+  catalogWindow?: CatalogDuplicateWindow | null;
+  visualAfter?: VisualDuplicateCursor | null;
+  pairAfter: string | null;
+};
+
+function readSweepCursor(
+  after: string | null | undefined,
+): DuplicateSweepCursor {
+  if (!after?.startsWith("2~")) {
+    const legacy = /^(auto|review):.*product:([^|]+)\|product:(.+)$/u.exec(
+      after ?? "",
+    );
+    return {
+      pairAfter: legacy ? `${legacy[1]}:${legacy[2]}:${legacy[3]}` : null,
+    };
+  }
+  const [, left, right, photo, purchase, pairAfter] = after.split("~");
+  return {
+    catalogWindow:
+      left === "-"
+        ? null
+        : {
+            leftAfter: left ? parseEntityId("product", left) : null,
+            rightAfter: right ? parseEntityId("product", right) : null,
+          },
+    visualAfter:
+      photo === "-"
+        ? null
+        : photo && purchase
+          ? {
+              photoProductId: parseEntityId("product", photo),
+              purchaseProductId: parseEntityId("product", purchase),
+            }
+          : undefined,
+    pairAfter: pairAfter || null,
+  };
+}
+
+function sweepCursor({
+  catalogWindow,
+  visualAfter,
+  pairAfter,
+}: DuplicateSweepCursor): string {
+  return [
+    "2",
+    catalogWindow === null ? "-" : catalogWindow?.leftAfter,
+    catalogWindow?.rightAfter,
+    visualAfter === null ? "-" : visualAfter?.photoProductId,
+    visualAfter?.purchaseProductId,
+    pairAfter,
+  ].join("~");
+}
 
 const MAX_SKIP_REASONS = 20;
 const DEDUPE_LOOKUP_CHUNK = 500;
@@ -220,12 +297,19 @@ export async function convergePhotoPurchaseDuplicatesPage(
   const dryRun = options.dryRun ?? false;
   const maxMerges = Math.max(1, Math.min(options.maxMerges ?? 20, 200));
   const maxQuestions = Math.max(0, Math.min(options.maxQuestions ?? 20, 200));
-  const visualSimilarities = await computePhotoPurchaseVisualSimilarities(
-    db,
-    options.vectorStore ?? productionVectorStore,
-  );
-  const { autoMerge, reviewQueue } = await findPhotoPurchaseDuplicatePairs(db, {
-    limit: 15_000,
+  const cursor = readSweepCursor(options.after);
+  const { visualSimilarities, nextVisualAfter } =
+    await computePhotoPurchaseVisualSimilarities(
+      db,
+      options.vectorStore ?? productionVectorStore,
+      cursor.visualAfter,
+    );
+  const {
+    autoMerge,
+    reviewQueue,
+    nextCatalogWindow = null,
+  } = await findPhotoPurchaseDuplicatePairs(db, {
+    catalogWindow: cursor.catalogWindow,
     visualSimilarities,
   });
 
@@ -251,6 +335,24 @@ export async function convergePhotoPurchaseDuplicatesPage(
   // within Worker subrequest/wall-clock limits even across blocked pairs.
   const maxPreviews = Math.max(maxMerges + maxQuestions, 40);
   let previews = 0;
+  const preparePair = async (pair: DuplicatePair) => {
+    const { keep, lose } = chooseDuplicateKeeper(
+      pair.photoProduct,
+      pair.purchaseProduct,
+    );
+    const distinctModels = distinctRecordedModels([keep.model, lose.model]);
+    if (distinctModels.length > 0) {
+      result.skippedBlocked += 1;
+      noteReason(`different recorded models (${distinctModels.join(", ")})`);
+      return null;
+    }
+    const answer = await currentPairDecision(db, "product", keep.id, lose.id);
+    if (answer?.kind === "distinct") {
+      result.skippedDistinct += 1;
+      return null;
+    }
+    return { keep, lose, answer };
+  };
   const keyOf = (pair: DuplicatePair) =>
     productPairDedupeKey(pair.photoProduct.id, pair.purchaseProduct.id);
   const scanPairs = (
@@ -258,11 +360,14 @@ export async function convergePhotoPurchaseDuplicatesPage(
     pairs: readonly DuplicatePair[],
   ) =>
     pairs
-      .map((pair) => ({ pair, key: `${phase}:${keyOf(pair)}` }))
-      .filter(({ key }) => options.after == null || key > options.after)
+      .map((pair) => ({
+        pair,
+        key: `${phase}:${[pair.photoProduct.id, pair.purchaseProduct.id].sort().join(":")}`,
+      }))
+      .filter(({ key }) => cursor.pairAfter === null || key > cursor.pairAfter)
       .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const mergeCandidates = scanPairs("auto", autoMerge);
-  let lastScanned = options.after ?? null;
+  let lastScanned = cursor.pairAfter;
 
   let index = 0;
   for (
@@ -280,21 +385,9 @@ export async function convergePhotoPurchaseDuplicatesPage(
     )
       continue;
     result.scanned += 1;
-    const { keep, lose } = chooseDuplicateKeeper(
-      pair.photoProduct,
-      pair.purchaseProduct,
-    );
-    const distinctModels = distinctRecordedModels([keep.model, lose.model]);
-    if (distinctModels.length > 0) {
-      result.skippedBlocked += 1;
-      noteReason(`different recorded models (${distinctModels.join(", ")})`);
-      continue;
-    }
-    const answer = await currentPairDecision(db, "product", keep.id, lose.id);
-    if (answer?.kind === "distinct") {
-      result.skippedDistinct += 1;
-      continue;
-    }
+    const prepared = await preparePair(pair);
+    if (!prepared) continue;
+    const { keep, lose } = prepared;
     if (await sharesProductGroup(db, keep.id, lose.id)) {
       result.skippedBlocked += 1;
       noteReason(SAME_GROUP_REASON);
@@ -405,7 +498,7 @@ export async function convergePhotoPurchaseDuplicatesPage(
     unasked.has(keyOf(pair)),
   );
   if (result.remaining > 0) {
-    result.nextAfter = lastScanned;
+    result.nextAfter = sweepCursor({ ...cursor, pairAfter: lastScanned });
     result.remaining += candidates.length;
     result.skipReasons = [...reasons];
     return result;
@@ -429,21 +522,9 @@ export async function convergePhotoPurchaseDuplicatesPage(
     )
       continue;
     result.scanned += 1;
-    const { keep, lose } = chooseDuplicateKeeper(
-      pair.photoProduct,
-      pair.purchaseProduct,
-    );
-    const distinctModels = distinctRecordedModels([keep.model, lose.model]);
-    if (distinctModels.length > 0) {
-      result.skippedBlocked += 1;
-      noteReason(`different recorded models (${distinctModels.join(", ")})`);
-      continue;
-    }
-    const answer = await currentPairDecision(db, "product", keep.id, lose.id);
-    if (answer?.kind === "distinct") {
-      result.skippedDistinct += 1;
-      continue;
-    }
+    const prepared = await preparePair(pair);
+    if (!prepared) continue;
+    const { keep, lose, answer } = prepared;
     if (answer?.kind === "same") continue;
     // A card whose "Same" answer could never merge only adds noise.
     previews += 1;
@@ -503,7 +584,15 @@ export async function convergePhotoPurchaseDuplicatesPage(
     result.questionsOpened += 1;
   }
   result.remaining += candidates.length - reviewIndex;
-  if (result.remaining > 0 && maxQuestions > 0) result.nextAfter = lastScanned;
+  if (result.remaining > 0 && maxQuestions > 0) {
+    result.nextAfter = sweepCursor({ ...cursor, pairAfter: lastScanned });
+  } else if (nextCatalogWindow || nextVisualAfter) {
+    result.nextAfter = sweepCursor({
+      catalogWindow: nextCatalogWindow,
+      visualAfter: nextVisualAfter,
+      pairAfter: null,
+    });
+  }
   result.skipReasons = [...reasons];
   return result;
 }

@@ -44,24 +44,27 @@ export const resolveVendorPurchases = (value: string | undefined) =>
         ? { purchaseCountMin: Number(value) }
         : {};
 
-export const resolveLatestPurchaseDate = (preset: string | undefined) => {
-  if (preset === "has" || preset === "none") {
-    return { latestPurchaseDatePresenceFilter: preset };
-  }
-  const { dateFrom, dateTo } = resolveDateRange(preset);
-  return {
-    latestPurchaseDateFrom: dateFrom,
-    latestPurchaseDateTo: dateTo,
+function dateWindow(from: string, to: string, presence?: string) {
+  return (preset: string | undefined) => {
+    if (presence && (preset === "has" || preset === "none")) {
+      return { [presence]: preset };
+    }
+    const { dateFrom, dateTo } = resolveDateRange(preset);
+    return { [from]: dateFrom, [to]: dateTo };
   };
-};
+}
 
-export const resolveVerifiedDate = (preset: string | undefined) => {
-  if (preset === "has" || preset === "none") {
-    return { verifiedPresenceFilter: preset };
-  }
-  const { dateFrom, dateTo } = resolveDateRange(preset);
-  return { verifiedFrom: dateFrom, verifiedTo: dateTo };
-};
+export const resolveLatestPurchaseDate = dateWindow(
+  "latestPurchaseDateFrom",
+  "latestPurchaseDateTo",
+  "latestPurchaseDatePresenceFilter",
+);
+
+export const resolveVerifiedDate = dateWindow(
+  "verifiedFrom",
+  "verifiedTo",
+  "verifiedPresenceFilter",
+);
 
 export const resolveProductTaskFilter = (value: string | undefined) => {
   if (value === "has" || value === "none") {
@@ -88,17 +91,6 @@ export const resolveTaskDueFilter = (value: string | undefined) => {
   return resolveDueRange(value);
 };
 
-export const resolvePostedDate = (preset: string | undefined) => {
-  const { dateFrom, dateTo } = resolveDateRange(preset);
-  return { postedDateFrom: dateFrom, postedDateTo: dateTo };
-};
-
-export const resolveCreatedDate = (preset: string | undefined) => {
-  const { dateFrom, dateTo } = resolveDateRange(preset);
-  return { createdFrom: dateFrom, createdTo: dateTo };
-};
-
-export const resolveUpdatedDate = (preset: string | undefined) => {
-  const { dateFrom, dateTo } = resolveDateRange(preset);
-  return { updatedFrom: dateFrom, updatedTo: dateTo };
-};
+export const resolvePostedDate = dateWindow("postedDateFrom", "postedDateTo");
+export const resolveCreatedDate = dateWindow("createdFrom", "createdTo");
+export const resolveUpdatedDate = dateWindow("updatedFrom", "updatedTo");

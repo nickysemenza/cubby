@@ -55,7 +55,6 @@ const projectExpenseStats = async (
   projectIds?: readonly ProjectId[],
   options: { includesHousehold?: boolean } = {},
 ): Promise<ProjectExpenseStatsRow[]> => {
-  if (projectIds?.length === 0) return [];
   // Scope candidate expansion to `projectIds` unless the household food project
   // (`PRJ-HSHD`) is included: expanding food candidates across most of the
   // ledger forces nested-loop index scans in `expenseSharesStoredOrLiveSql`,
@@ -112,18 +111,14 @@ const projectTaskStatsRows = (db: Database, projectIds?: ProjectId[]) => {
 };
 
 const mergeProjectOwnRollups = (
-  projectIds: ProjectId[],
   expenseRows: ProjectExpenseStatsRow[],
   taskRows: Awaited<ReturnType<typeof projectTaskStatsRows>>,
 ): Map<ProjectId, ProjectOwnRollup> => {
   const out = new Map<ProjectId, ProjectOwnRollup>();
-  for (const id of projectIds) out.set(id, { ...EMPTY_PROJECT_OWN_ROLLUP });
-  const selected = new Set(projectIds);
   for (const row of expenseRows) {
-    if (!row.projectId || !selected.has(row.projectId)) continue;
-    const existing = out.get(row.projectId)!;
+    if (!row.projectId) continue;
     out.set(row.projectId, {
-      ...existing,
+      ...EMPTY_PROJECT_OWN_ROLLUP,
       spent: row.spent,
       actualSpent: row.actualSpent,
       committedSpent: row.committedSpent,
@@ -133,7 +128,7 @@ const mergeProjectOwnRollups = (
   }
   for (const row of taskRows) {
     if (!row.projectId) continue;
-    const existing = out.get(row.projectId) ?? { ...EMPTY_PROJECT_OWN_ROLLUP };
+    const existing = out.get(row.projectId) ?? EMPTY_PROJECT_OWN_ROLLUP;
     out.set(row.projectId, {
       ...existing,
       taskCount: row.taskCount,
@@ -143,17 +138,15 @@ const mergeProjectOwnRollups = (
   return out;
 };
 
+type ProjectDateRow = {
+  projectId: ProjectId | null;
+  contentStart: string | null;
+  contentEnd: string | null;
+};
+
 const mergeProjectContentDates = (
-  taskRows: Array<{
-    projectId: ProjectId | null;
-    contentStart: string | null;
-    contentEnd: string | null;
-  }>,
-  expenseRows: Array<{
-    projectId: ProjectId | null;
-    contentStart: string | null;
-    contentEnd: string | null;
-  }>,
+  taskRows: ProjectDateRow[],
+  expenseRows: ProjectDateRow[],
 ): Map<ProjectId, ProjectContentDates> => {
   const out = new Map<ProjectId, ProjectContentDates>();
   for (const row of [...taskRows, ...expenseRows]) {
@@ -194,15 +187,7 @@ export async function projectRollupsAndContentDates(
     projectTaskStatsRows(db, projectIds),
   ]);
   return {
-    ownRollups: mergeProjectOwnRollups(
-      uniq(
-        [...expenseRows, ...taskRows].flatMap(({ projectId }) =>
-          projectId ? [projectId] : [],
-        ),
-      ),
-      expenseRows,
-      taskRows,
-    ),
+    ownRollups: mergeProjectOwnRollups(expenseRows, taskRows),
     contentDates: mergeProjectContentDates(taskRows, expenseRows),
     unpricedExpenseIds: new Map(
       expenseRows.flatMap((row) =>
@@ -268,8 +253,7 @@ export async function projectContentDates(
   db: Database,
   projectIds?: ProjectId[],
 ): Promise<Map<ProjectId, ProjectContentDates>> {
-  const out = new Map<ProjectId, ProjectContentDates>();
-  if (projectIds?.length === 0) return out;
+  if (projectIds?.length === 0) return new Map();
 
   const scope = (column: SQL) =>
     projectIds ? inArray(column, projectIds) : isNotNull(column);
@@ -351,12 +335,6 @@ export async function projectContentDatesExcluding(
  * task-relations.ts's `taskDependencyIds`) — kept as a named export since it's
  * consumed by name elsewhere (crud.ts's reader).
  */
-export async function projectDependencyIds(
-  db: Database,
-  projectIds: ProjectId[],
-): Promise<{
-  blockedBy: Map<ProjectId, ProjectId[]>;
-  blocking: Map<ProjectId, ProjectId[]>;
-}> {
+export function projectDependencyIds(db: Database, projectIds: ProjectId[]) {
   return dependencyIdsFor(db, "project", projectIds);
 }

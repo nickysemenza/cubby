@@ -195,7 +195,7 @@ export async function ensureEntityListSsr<E extends ListEntity>(options: {
       foldGroups:
         view === "table" &&
         projection.foldGroups === true &&
-        (groupBy?.length ?? 0) === 0,
+        groupBy.length === 0,
       groupBy,
     }),
     // Initial rendering must not hold the primary read behind the batch timer;

@@ -9,10 +9,8 @@ type ScoredEntity = CompiledEntity & {
 export const scoredEntitiesFor = (
   entities: readonly CompiledEntity[],
 ): ScoredEntity[] =>
-  entities.flatMap((entity) =>
-    entity.dataQuality === null
-      ? []
-      : [{ ...entity, dataQuality: entity.dataQuality }],
+  entities.filter(
+    (entity): entity is ScoredEntity => entity.dataQuality !== null,
   );
 
 /**

@@ -29,11 +29,11 @@ const stageBadge = (stage: RecordStage): BadgeVariant =>
       : "default";
 
 /** Routine states stay quiet; only a member gap or a failure calls for attention. */
-export function statusTone(
-  domain: "task" | "project" | "audit" | "confidence",
+function statusTone(
+  domain: "task" | "project" | "audit",
   value: string | null | undefined,
 ): BadgeVariant {
-  if (domain === "audit" || domain === "confidence") return "secondary";
+  if (domain === "audit") return "secondary";
   const options =
     domain === "task"
       ? selectControlOptions.taskStatus
@@ -69,15 +69,7 @@ const AUDIT_LABELS = new Map([
   ["delete", "Deleted"],
 ]);
 
-/**
- * Project + task statuses (the two DB-backed enums in `@cubby/schemas/project`)
- * mapped onto an icon and label; the tone comes from `statusTone`. Both domains
- * share this one map since their status enums are disjoint except for the
- * states they hold in common (not_started/in_progress/done). Human-facing
- * labels for these raw enum values live in `~/domains/project/ui/shared.tsx`
- * (`PROJECT_STATUS_LABELS`/`TASK_STATUS_LABELS`) — this map is presentation
- * (icon) only.
- */
+/** Labels and icons for the shared project and task status presentation. */
 const projectStatus = new Map([
   ["done", { label: "Done", icon: SuccessIcon }],
   ["in_progress", { label: "In progress", icon: PendingIcon }],

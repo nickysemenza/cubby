@@ -45,7 +45,7 @@ const plotStarterSeriesSpecSchema = z.object({
 });
 export type PlotStarterSeriesSpec = z.infer<typeof plotStarterSeriesSpecSchema>;
 
-export const plotFormulaStarterSchema = z.object({
+const plotFormulaStarterSchema = z.object({
   id: z
     .string()
     .min(1)
@@ -846,14 +846,10 @@ export function filterPlotStarters(params: {
   domain?: PlotDomain | "all";
   query?: string;
   healthAuthorized?: boolean;
-  includeUnavailable?: boolean;
 }): PlotFormulaStarter[] {
-  const pool = params.includeUnavailable
-    ? PLOT_FORMULA_STARTERS
-    : SHIPPED_PLOT_STARTERS;
   const q = params.query?.trim().toLowerCase() ?? "";
 
-  return pool.filter((starter) => {
+  return SHIPPED_PLOT_STARTERS.filter((starter) => {
     if (params.healthAuthorized === false && starter.requiresHealthAccess) {
       return false;
     }
@@ -1063,11 +1059,9 @@ export function decodeStarterUrlState(
     baseStarter?.series;
   if (raw.series) {
     try {
-      const parsed = z
-        .array(plotStarterSeriesSpecSchema)
-        .min(1)
-        .max(6)
-        .safeParse(JSON.parse(raw.series));
+      const parsed = plotFormulaStarterSchema.shape.series.safeParse(
+        JSON.parse(raw.series),
+      );
       if (parsed.success) {
         series = parsed.data;
       } else {

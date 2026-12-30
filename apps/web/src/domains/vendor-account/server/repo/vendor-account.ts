@@ -214,7 +214,7 @@ const loadVendorAccountRunActivity = async (
   if (ids.length === 0) return activity;
   const rows = await unwrapDb(db)
     .select({
-      vendorAccountId: run.vendorAccountId,
+      vendorAccountId: sql<string>`${run.vendorAccountId}`,
       lastRunAt: max(run.startedAt),
       lastSuccessAt:
         sql<Date | null>`max(${run.endedAt}) FILTER (WHERE ${run.status} = ${completedRun})`.mapWith(
@@ -225,7 +225,6 @@ const loadVendorAccountRunActivity = async (
     .where(inArray(run.vendorAccountId, [...ids]))
     .groupBy(run.vendorAccountId);
   for (const row of rows) {
-    if (row.vendorAccountId === null) continue;
     activity.set(parseEntityId("vendorAccount", row.vendorAccountId), {
       lastRunAt: row.lastRunAt,
       lastSuccessAt: row.lastSuccessAt,
@@ -400,7 +399,7 @@ export const updateVendorAccount = defineMutationWriter({
     await withTransaction(db, async (tx) => {
       if (refs.vendorId) {
         const [current] = await tx
-          .select({ id: vendorAccount.id, vendorId: vendorAccount.vendorId })
+          .select({ vendorId: vendorAccount.vendorId })
           .from(vendorAccount)
           .where(and(eq(vendorAccount.id, id), notDeleted(vendorAccount)))
           .for("update")
@@ -462,7 +461,6 @@ export async function setVendorAccountOwnerDefault(
   return await withTransaction(db, async (tx) => {
     const [current] = await tx
       .select({
-        id: vendorAccount.id,
         enabled: vendorAccount.inventoryOwnerDefaultEnabled,
         partyShortcode: ledgerParty.shortcode,
         updatedAt: vendorAccount.updatedAt,

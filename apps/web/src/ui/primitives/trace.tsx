@@ -8,8 +8,6 @@ import {
   DisclosureTrigger,
 } from "~/ui/surfaces/disclosure";
 
-// Adapted from the shadcn base-mira `trace` registry item (AI Elements):
-// running lines show a spinner icon instead of the registry's shimmer utility.
 
 function Trace({ className, ...props }: React.ComponentProps<"div">) {
   return (

@@ -67,14 +67,16 @@ export function previewListOperation(
     execute: (signal) => {
       if (state === "loading")
         return new Promise((_resolve, reject) => {
-          signal.addEventListener("abort", () => {
+          const abort = () => {
             const reason: unknown = signal.reason;
             reject(
               reason instanceof Error
                 ? reason
                 : new Error("Preview aborted", { cause: reason }),
             );
-          });
+          };
+          if (signal.aborted) abort();
+          else signal.addEventListener("abort", abort, { once: true });
         });
       if (state === "error") return Promise.reject(previewFailure(entity));
       rows ??= state === "edge" ? edgeRows(entity) : [];

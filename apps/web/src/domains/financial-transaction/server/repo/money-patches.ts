@@ -25,6 +25,15 @@ export function* distinctRuns<T extends { id: string }>(changes: readonly T[]) {
 
 export type MoneyPatch = { id: string; values: Record<string, unknown> };
 
+export function assertFiniteMoneyPatchValue(key: string, value: unknown): void {
+  if (
+    (typeof value === "number" && !Number.isFinite(value)) ||
+    (value instanceof Date && !Number.isFinite(value.getTime()))
+  ) {
+    throw new RangeError(`Invalid money column value for ${key}`);
+  }
+}
+
 // Populate over the original composite so missing keys retain their exact
 // stored values (including timestamp precision), while explicit null clears.
 export function moneyPatchSql(
@@ -40,11 +49,7 @@ export function moneyPatchSql(
       Object.entries(values).map(([key, value]) => {
         const column = columns.get(key);
         if (!column) throw new Error(`Unknown money column ${key}`);
-        if (
-          (typeof value === "number" && !Number.isFinite(value)) ||
-          (value instanceof Date && !Number.isFinite(value.getTime()))
-        )
-          throw new RangeError(`Invalid money column value for ${key}`);
+        assertFiniteMoneyPatchValue(key, value);
         names.add(column.name);
         return [column.name, value];
       }),

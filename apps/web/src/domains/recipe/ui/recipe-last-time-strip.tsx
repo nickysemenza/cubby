@@ -19,13 +19,16 @@ import { Stack } from "~/ui/surfaces/stack";
 const scaledYieldVolumeMl = (
   recipeYield: RecipeYield | null | undefined,
   factor: number,
-): number | null => {
+): { lower: number; upper: number } | null => {
   if (!recipeYield || !Number.isFinite(factor) || factor <= 0) return null;
   const candidates = [recipeYield, ...(recipeYield.equivalents ?? [])];
   for (const candidate of candidates) {
     const ml = safeConvertAmount(candidate, [], "volume");
     if (ml.isOk() && ml.value.value > 0) {
-      return ml.value.value * factor;
+      return {
+        lower: ml.value.value * factor,
+        upper: (ml.value.upper_value ?? ml.value.value) * factor,
+      };
     }
   }
   return null;
@@ -78,11 +81,12 @@ export function RecipeLastTimeStrip({
           item.usableCapacityMl != null && item.usableCapacityMl > 0,
       )
       .sort((a, b) => a.usableCapacityMl - b.usableCapacityMl);
-    if (vessels.length === 0) return null;
-    const tooSmall = vessels.filter((v) => v.usableCapacityMl < volMl);
-    if (tooSmall.length === 0) return null;
-    const largestTooSmall = tooSmall[tooSmall.length - 1]!;
-    const fitting = vessels.find((v) => v.usableCapacityMl >= volMl) ?? null;
+    const largestTooSmall = vessels.findLast(
+      (v) => v.usableCapacityMl < volMl.upper,
+    );
+    if (!largestTooSmall) return null;
+    const fitting =
+      vessels.find((v) => v.usableCapacityMl >= volMl.upper) ?? null;
     return {
       volMl,
       tooSmall: largestTooSmall,
@@ -90,7 +94,11 @@ export function RecipeLastTimeStrip({
     };
   }, [equipmentQuery.data, factor, recipeYield]);
 
-  if (!latest && !potTip) return null;
+  const failed = [
+    { label: "cook history", query: previousQuery },
+    { label: "kitchen equipment", query: equipmentQuery },
+  ].filter(({ query }) => enabled && query.isLoadingError);
+  if (!latest && !potTip && failed.length === 0) return null;
 
   const latestYield =
     latest?.actualYieldGrams != null
@@ -104,14 +112,32 @@ export function RecipeLastTimeStrip({
 
   return (
     <Stack gap="sm" className="print:hidden">
+      {failed.map(({ label, query }) => (
+        <Alert key={label} variant="warning">
+          <AlertDescription>
+            Couldn’t load {label}.{" "}
+            <Button
+              type="button"
+              size="xs"
+              variant="link"
+              onClick={() => void query.refetch()}
+            >
+              Retry {label}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ))}
       {potTip ? (
         <Alert variant="warning">
           <AlertTitle>
             {potTip.fitting ? "Try the larger pot" : "Check pot capacity"}
           </AlertTitle>
           <AlertDescription>
-            About {formatLiters(potTip.volMl)} at {formatCount(factor, 2)}×.{" "}
-            {potTip.tooSmall.name} holds{" "}
+            About {formatLiters(potTip.volMl.lower)}
+            {potTip.volMl.upper > potTip.volMl.lower
+              ? `–${formatLiters(potTip.volMl.upper)}`
+              : ""}{" "}
+            at {formatCount(factor, 2)}×. {potTip.tooSmall.name} holds{" "}
             {formatLiters(potTip.tooSmall.usableCapacityMl)}
             {potTip.fitting
               ? `; ${potTip.fitting.name} holds ${formatLiters(potTip.fitting.usableCapacityMl)}`

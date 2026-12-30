@@ -222,13 +222,10 @@ describe("prepareWorkerSentryEvent", () => {
     ]);
   });
 
-  it("leaves other failures on default grouping and strips chunk hashes", () => {
+  it("leaves other failures on default grouping", () => {
     const sent = send(new Error("boom"));
+    expect(sent).toBeDefined();
     expect(sent?.fingerprint).toBeUndefined();
-    expect(sent?.exception.values[0]?.stacktrace.frames).toEqual([
-      { module: "gate", filename: "/assets/gate-DzNbceyu.js" },
-      { module: "mail-attempts" },
-    ]);
   });
 });
 

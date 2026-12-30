@@ -16,9 +16,8 @@ export async function createFromProductTerm(
   fallbackCreate: (name: string) => Promise<ComboboxItem<ProductShortcode>>,
   term: string,
 ): Promise<ComboboxItem<ProductShortcode>> {
-  const trimmed = term.trim();
-  const parsed = upcSchema.safeParse(trimmed);
-  if (!parsed.success) return fallbackCreate(trimmed);
+  const parsed = upcSchema.safeParse(term);
+  if (!parsed.success) return fallbackCreate(term.trim());
   try {
     const mutation = client.getMutationCache().build(
       client,

@@ -11,15 +11,12 @@ import {
   applyImageMetadataExtraction,
 } from "~/domains/image/server/repo/image-metadata";
 import {
+  MAX_METADATA_PREFIX_BYTES,
   extractImageMetadata,
   type ImageEmbeddedMetadata,
 } from "~/domains/image/server/service/image-metadata";
 import { getS3ObjectRange } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
-
-/** A container's leading bytes hold every tag this parser reads; never worth
- * fetching more than a few MiB even for a multi-hundred-megabyte original. */
-const MAX_METADATA_FETCH_BYTES = 4 * 1024 * 1024;
 
 /** `null` on a 404 (object missing — recorded as `original_missing` rather
  * than masked as "no metadata"); throws on any other failed fetch, same as
@@ -94,16 +91,13 @@ export async function extractAndStoreImageMetadata(
 /** The producer sees only the declared immutable original identity. */
 async function produceImageMetadata(
   input: { key: string; contentType: string },
-  ports: Pick<
-    ExtractImageMetadataPorts,
-    "getBytes" | "extract"
-  > = productionExtractImageMetadataPorts,
+  ports: Pick<ExtractImageMetadataPorts, "getBytes" | "extract">,
 ): Promise<{ missing: boolean; metadata: StoredImageEmbeddedMetadata | null }> {
   // Retry transient storage reads. Inspection and serialization are one attempt.
   let bytes: Awaited<ReturnType<typeof ports.getBytes>>;
   for (let attempt = 1; ; attempt++) {
     try {
-      bytes = await ports.getBytes(input.key, MAX_METADATA_FETCH_BYTES);
+      bytes = await ports.getBytes(input.key, MAX_METADATA_PREFIX_BYTES);
       break;
     } catch (error) {
       if (attempt >= 3) throw error;

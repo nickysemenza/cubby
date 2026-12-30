@@ -78,7 +78,7 @@ export function EntityIdentityMark({
   const glyphSize =
     pixels <= 14 ? 10 : pixels <= 18 ? 12 : pixels <= 28 ? 16 : 20;
   const people =
-    entity === "ledgerTransfer" && name && !emoji ? transferPeople(name) : [];
+    entity === "ledgerTransfer" && !emoji ? transferPeople(name, record) : [];
   const fallbackMark =
     people.length > 0 ? (
       // Two people share the box, giver above receiver.

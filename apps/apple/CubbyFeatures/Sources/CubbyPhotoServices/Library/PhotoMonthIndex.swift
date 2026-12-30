@@ -9,9 +9,8 @@ protocol PhotoMonthAsset {
 }
 
 /// The month-grouped photo index `PhotoLibraryStore` keeps in memory for the app's lifetime.
-/// `append` is O(batch size) and `apply` (a PhotoKit change) is O(changed assets): rebuilding
-/// `assetsByID` and the month grouping from every loaded asset per 200-asset batch is quadratic
-/// in library size.
+/// Mutations update their assets and affected month buckets. Removal scans the old bucket and
+/// publication maps the contents of each affected month.
 ///
 /// `months` is kept sorted as the index changes, never sorted on read: re-grouping and re-sorting
 /// every asset on each access (reading `PHAsset.creationDate` per comparison) was a main-thread
@@ -47,7 +46,7 @@ struct PhotoMonthIndex<Asset: PhotoMonthAsset> {
 
     func asset(for localIdentifier: String) -> Asset? { assetsByID[localIdentifier] }
 
-    /// O(batch size): adds a freshly-fetched batch without touching any asset already indexed.
+    /// Adds a fetched batch and republishes affected months.
     mutating func append(_ batch: some Sequence<Asset>) {
         var touched: Set<Date> = []
         for asset in batch { insert(asset, touched: &touched) }
@@ -63,7 +62,6 @@ struct PhotoMonthIndex<Asset: PhotoMonthAsset> {
     ) {
         var touched: Set<Date> = []
         for asset in removed { remove(id: asset.localIdentifier, touched: &touched) }
-        for asset in changed { remove(id: asset.localIdentifier, touched: &touched) }
         for asset in changed { insert(asset, touched: &touched) }
         for asset in inserted { insert(asset, touched: &touched) }
         publish(touched)

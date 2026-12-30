@@ -18,7 +18,7 @@ import {
   compoundSplitItems,
   parsedIngredientToFormItem,
   parseIngredientLines,
-  resolveParsedIngredientGroups,
+  resolvedIngredientFormItem,
 } from "./ingredient-line-utils";
 import { extractCanonicalUrlFromHtml } from "./recipe-form-utils";
 import { formSchema, type RecipeFormValues } from "./types";
@@ -214,13 +214,8 @@ describe("parsedIngredientToFormItem", () => {
       ["plain yogurt", { id: yogurtId, name: "Plain yogurt", aliases: [] }],
     ]);
 
-    const [items] = await resolveParsedIngredientGroups(
-      [parsedGroup],
-      async (name) => {
-        const found = nameToMatch.get(name.toLowerCase());
-        if (!found) throw new Error(`Unexpected ingredient: ${name}`);
-        return found;
-      },
+    const items = parsedGroup.map((item) =>
+      resolvedIngredientFormItem(item, nameToMatch),
     );
 
     const formValues: RecipeFormValues = formSchema.parse({
@@ -234,7 +229,7 @@ describe("parsedIngredientToFormItem", () => {
       sections: [
         {
           name: null,
-          ingredients: items!,
+          ingredients: items,
           instructions: [{ instruction: "Mix together." }],
         },
       ],
@@ -368,6 +363,28 @@ describe("parsedIngredientToFormItem", () => {
       recipeFormValuesToUpdateInput(initialForm, existing, {}, false),
     ).toBeNull();
 
+    const named = {
+      ...existing,
+      sections: existing.sections.map((section) => ({
+        ...section,
+        name: "Base",
+      })),
+    };
+    const blankName = {
+      ...initialForm,
+      sections: [{ ...initialForm.sections[0]!, name: " " }],
+    };
+    expect(formSchema.safeParse(blankName).success).toBe(true);
+    expect(
+      recipeFormValuesToUpdateInput(blankName, named, {}, false)?.data.sections,
+    ).toEqual([{ id: sectionId, name: null }]);
+    expect(
+      formSchema.safeParse({
+        ...blankName,
+        sections: [{ ...blankName.sections[0]!, name: "A" }],
+      }).success,
+    ).toBe(false);
+
     const otherSectionId = "44444444-4444-4444-8444-444444444444";
     const otherSection = {
       ...existing.sections[0]!,
@@ -425,7 +442,8 @@ describe("parsedIngredientToFormItem", () => {
       false,
     );
     const { options: _readOptions, ...storedV2Scalars } = storedV2;
-    expect(update?.data.sections?.[0]?.ingredients?.[0]).toMatchObject({
+    const updatedLine = update?.data.sections?.[0]?.ingredients?.[0];
+    expect(updatedLine).toMatchObject({
       id: lineId,
       type: "ingredient",
       ingredientId: primaryId,
@@ -433,7 +451,6 @@ describe("parsedIngredientToFormItem", () => {
       ...storedV2Scalars,
       options: [
         {
-          id: "33333333-3333-4333-8333-333333333333",
           type: "ingredient",
           ingredientId: altId,
           quantity: null,
@@ -441,6 +458,7 @@ describe("parsedIngredientToFormItem", () => {
         },
       ],
     });
+    expect(updatedLine?.options?.[0]).not.toHaveProperty("id");
   });
 
   it("maps defaultSubstituteIngredient across recipeToFormValues, create, and update diffing", () => {
@@ -519,9 +537,8 @@ describe("compound ingredient split", () => {
   const line = (raw: string) => ({ raw, parsed: wasm.parse_ingredient(raw) });
 
   it("splits an amount-less compound line into one item per row", () => {
-    const children = compoundSplitItems(
-      line("salt and freshly ground black pepper"),
-    );
+    const input = line("salt and freshly ground black pepper");
+    const children = compoundSplitItems(input);
     expect(
       children.map((child) => [child.raw, child.parsed.items[0]?.name]),
     ).toEqual([
@@ -529,7 +546,7 @@ describe("compound ingredient split", () => {
       ["salt and freshly ground black pepper", "black pepper"],
     ]);
     // A split child tracks its own item, so it never reads as parser drift.
-    const fresh = wasm.parse_ingredient("salt and freshly ground black pepper");
+    const fresh = input.parsed;
     expect(trackedItemName(fresh, ["Black pepper"])).toBe("black pepper");
     expect(trackedItemName(fresh, ["salt and pepper"])).toBe("salt");
   });

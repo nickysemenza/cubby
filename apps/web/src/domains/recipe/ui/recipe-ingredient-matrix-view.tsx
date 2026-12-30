@@ -23,7 +23,7 @@ export const RecipeIngredientMatrixView = memo(
             </h2>
             <span className="eyebrow">Ingredient × component</span>
           </div>
-          {recipe.yield?.value ? (
+          {recipe.yield ? (
             <span className="font-heading text-sm text-primary">
               Yields {formatYield(recipe.yield)}
             </span>

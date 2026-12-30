@@ -66,8 +66,6 @@ struct HealthArchiveView: View {
             disconnectFailure = nil
             filter = ""
             showAll = false
-            failed = false
-            refreshFailed = false
             await refresh(silent: false)
         }
         // Its own task: the chart's catalog and query never hold up the archive status.
@@ -517,7 +515,6 @@ private struct HealthMeasurementRow: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let rowState = HealthMeasurementRowState(
-                type: type,
                 connected: connected,
                 isActiveType: isActiveType,
                 coverage: coverage,

@@ -39,7 +39,8 @@ function describeCalories(
   if (!interval)
     return value === "pending" ? "Calories pending" : "No calorie data";
   const result = amountRange(interval.lower, interval.upper, 0, target);
-  return `${result.spoken} kilocalories${target == null ? "" : ` of ${formatCount(target)} target`}${coverageNote(value) ? `, ${coverageNote(value)}` : ""}`;
+  const note = coverageNote(value);
+  return `${result.spoken} kilocalories${target == null ? "" : ` of ${formatCount(target)} target`}${note ? `, ${note}` : ""}`;
 }
 
 const DAY_LABELS = {
@@ -137,9 +138,13 @@ export function DiaryWeekStrip({
           };
         });
         // Several people share one caption; it names whoever is least complete.
-        const completeness = details
-          .flatMap(({ day }) => (day ? [dayCompleteness(day)] : []))
-          .toSorted((left, right) => right.rank - left.rank)[0];
+        let completeness: DayCompleteness | undefined;
+        for (const { day } of details) {
+          if (!day) continue;
+          const current = dayCompleteness(day);
+          if (!completeness || current.rank > completeness.rank)
+            completeness = current;
+        }
         const detailLabel = details
           .map(({ name, label }) =>
             members.length > 1 ? `${name}, ${label}` : label,
@@ -193,7 +198,7 @@ export function DiaryWeekStrip({
                     ? Math.min(target, actual?.lower ?? 0)
                     : (day?.eaten ?? 0);
                   const spread =
-                    hasTarget && actual && !actual.partial
+                    hasTarget && actual
                       ? Math.max(0, Math.min(target, actual.upper) - eaten)
                       : 0;
                   const planned = !day?.planned
@@ -202,9 +207,9 @@ export function DiaryWeekStrip({
                       ? Math.max(
                           0,
                           Math.min(target, projected?.upper ?? 0) -
-                            Math.min(target, actual?.upper ?? 0),
+                            (eaten + spread),
                         )
-                      : (day?.planned ?? 0);
+                      : day.planned;
                   return (
                     <span
                       key={id}

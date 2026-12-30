@@ -87,9 +87,7 @@ export function importReviewRows(name: string, withHistory = false) {
       autoApplied: sql<boolean>`source."autoApplied"`.as("autoApplied"),
       resolutions: sql<unknown>`source.resolutions`.as("resolutions"),
       createdAt: sql<Date>`source."createdAt"`
-        .mapWith({
-          mapFromDriverValue: (value) => decision.at.mapFromDriverValue(value),
-        })
+        .mapWith(decision.at)
         .as("createdAt"),
     })
     .from(sql`(${contents}) source`)

@@ -1,3 +1,4 @@
+import { relatedFilterPrefix } from "@cubby/schemas/compiler/entity-definitions/relationship-shape";
 import { tsModule, tsReference } from "../../artifacts.ts";
 import {
   EntityDeclarationError,
@@ -72,7 +73,7 @@ export const renderRelatedViewArtifacts = (
       for (const view of views.filter(
         (candidate) => candidate.source === entity.key && candidate.filter,
       )) {
-        const prefix = view.filterPrefix ?? view.target;
+        const prefix = relatedFilterPrefix(view);
         const previous = fields.get(`${prefix}Id`);
         const currentMember =
           entities.find((target) => target.key === view.target)

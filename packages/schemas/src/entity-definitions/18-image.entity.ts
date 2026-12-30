@@ -1043,7 +1043,7 @@ const { definition, readSchemas } = defineEntityModel(
           key: "metadataOutcome",
           column: {
             specialized: "enum:ImageMetadataOutcome",
-            enum: { values: ["original_missing", "extraction_failed"] },
+            enum: { values: imageMetadataOutcome.options },
           },
           kind: "enum",
           nullable: true,

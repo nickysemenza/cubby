@@ -113,7 +113,6 @@ const UNPAGED = { pageIndex: 0, pageSize: Number.MAX_SAFE_INTEGER } as const;
 type PaginationOptions = {
   manualPagination?: boolean;
   rowCount?: number;
-  pageCount?: number;
   initialState?: { pagination?: unknown };
   state?: { pagination?: unknown };
 };
@@ -121,11 +120,10 @@ type PaginationOptions = {
 function withUnpagedDefault<TOptions extends PaginationOptions>(
   options: TOptions,
 ): TOptions {
-  // A row or page count is a server's paging; it keeps TanStack's pages.
+  // A row count is a server's paging; it keeps TanStack's pages.
   if (
     options.manualPagination ||
     options.rowCount !== undefined ||
-    options.pageCount !== undefined ||
     options.state?.pagination !== undefined ||
     options.initialState?.pagination !== undefined
   )
@@ -618,10 +616,5 @@ export function createCubbyColumnCollection<TData extends RowData>(
 export function materializeCubbyColumns<TData extends RowData>(
   columns: CubbyColumnCollection<TData>,
 ): CubbyColumnDef<TData>[] {
-  return columns.visit(
-    (definition) =>
-      // SAFETY: the generic collector captured this definition's TValue; TanStack
-      // consumes the outer array opaquely and never exposes a cross-column TValue.
-      definition as CubbyColumnDef<TData>,
-  );
+  return columns.visit((definition) => definition as CubbyColumnDef<TData>);
 }

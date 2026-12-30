@@ -71,37 +71,19 @@ const BACKLOG: ReadonlyArray<{
   },
 ];
 
-export interface MaintenanceRunOperations {
-  status: typeof maintenance.status.queryOptions;
-  run: typeof maintenance.run.mutationOptions;
-}
-
-const defaultOperations: MaintenanceRunOperations = {
-  status: maintenance.status.queryOptions,
-  run: maintenance.run.mutationOptions,
-};
-
 /** The daily pass: Run now, the last or running pass, and every backlog it drains. */
-export function MaintenanceRunCard({
-  operations = defaultOperations,
-  visible = true,
-}: {
-  operations?: MaintenanceRunOperations;
-  visible?: boolean;
-}) {
+export function MaintenanceRunCard() {
   const status = useQuery({
-    ...operations.status(),
-    enabled: visible,
-    refetchInterval: (query) =>
-      visible && maintenanceRefetchInterval(query.state.data),
+    ...maintenance.status.queryOptions(),
+    refetchInterval: (query) => maintenanceRefetchInterval(query.state.data),
   });
   const launch = useActionMutation({
-    mutationFn: operations.run,
+    mutationFn: maintenance.run.mutationOptions,
     onSuccess: () => void status.refetch(),
     success: (data) => (
       <span className="inline-flex flex-wrap items-center gap-1">
         {data.existing ? "Already running:" : "Started"}
-        <RunLink runId={data.runId} />
+        <EntityRefLink entity="run" id={data.runId} />
       </span>
     ),
   });
@@ -130,7 +112,6 @@ export function MaintenanceRunCard({
     );
   }
 
-  // The Problems page section supplies the title; this owns the pass line.
   return (
     <Stack gap="md" data-testid="maintenance-run-card">
       <Row align="start" justify="between" gap="md" wrap>
@@ -153,11 +134,6 @@ export function MaintenanceRunCard({
   );
 }
 
-/** The pass's Run, named and linked like every other record. */
-function RunLink({ runId }: { runId: string }) {
-  return <EntityRefLink entity="run" id={runId} />;
-}
-
 function ActivePass({ run }: { run: MaintenanceRunSummary }) {
   const step = run.current;
   return (
@@ -173,7 +149,7 @@ function ActivePass({ run }: { run: MaintenanceRunSummary }) {
             "Finishing…"
           )}
         </span>
-        <RunLink runId={run.runId} />
+        <EntityRefLink entity="run" id={run.runId} />
       </Row>
       {step && step.left !== null && step.found > 0 && (
         <ProgressMeter
@@ -183,7 +159,7 @@ function ActivePass({ run }: { run: MaintenanceRunSummary }) {
             total: step.found,
             unit: "items",
           })}
-          label={`${formatCount(step.done + step.failed + step.skipped)} of ${formatCount(step.found)} · ${formatCount(step.left)} left${step.failed > 0 ? ` · ${formatCount(step.failed)} failed` : ""}`}
+          label={`${formatCount(step.done + step.failed + step.skipped)} of ${formatCount(step.found)} · ${formatCount(step.left)} left`}
         />
       )}
       {run.status === "paused_auth" && step?.pausedReason && (
@@ -231,7 +207,7 @@ function LastPass({ run }: { run: MaintenanceRunSummary }) {
           )}
         </span>
       </span>
-      <RunLink runId={run.runId} />
+      <EntityRefLink entity="run" id={run.runId} />
     </Panel>
   );
 }

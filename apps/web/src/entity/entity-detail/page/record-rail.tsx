@@ -324,12 +324,14 @@ export function RecordGapsSection({
   const anchorOf = (check: (typeof gaps)[number]) =>
     assessment && !placed.has(check) ? assessment.anchor(check) : undefined;
   const target = hash.replace(/^#/u, "");
-  const targeted =
+  const targetedAnchor =
     target !== "" &&
-    gaps.slice(RAIL_GAPS).some((check) => anchorOf(check) === target);
+    gaps.slice(RAIL_GAPS).some((check) => anchorOf(check) === target)
+      ? target
+      : null;
   useEffect(() => {
-    if (targeted) setExpanded(true);
-  }, [targeted]);
+    if (targetedAnchor) setExpanded(true);
+  }, [targetedAnchor]);
   if (!assessment || gaps.length === 0) return null;
   const folded = Math.max(gaps.length - RAIL_GAPS, 0);
   const open = expanded || folded === 0;

@@ -6,9 +6,9 @@ import {
 
 import { Picker } from "~/ui/forms/picker";
 
-const OPTIONS = ORDER_SCOPES.map((value) => ({
-  value,
-  label: ORDER_SCOPE_LABELS[value],
+const ITEMS = ORDER_SCOPES.map((id) => ({
+  id,
+  name: ORDER_SCOPE_LABELS[id],
 }));
 
 /** Whose orders a screen shows. Every screen opens on Mine; the choice lasts
@@ -21,14 +21,13 @@ export function OrderScopePicker({
   onValueChange: (value: OrderScope) => void;
 }) {
   return (
-    <Picker
+    <Picker<OrderScope>
       mode="segmented"
       label="Whose orders"
-      options={OPTIONS}
-      value={value}
-      onValueChange={(next) => {
-        const scope = ORDER_SCOPES.find((option) => option === next);
-        if (scope) onValueChange(scope);
+      items={ITEMS}
+      value={{ id: value, name: ORDER_SCOPE_LABELS[value] }}
+      setValue={(next) => {
+        if (next) onValueChange(next.id);
       }}
     />
   );

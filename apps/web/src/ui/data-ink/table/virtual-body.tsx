@@ -97,7 +97,6 @@ export function VirtualTableBody<TItem extends RowData>({
     scrollRestorationId,
     colSpan,
     columnSizeVars,
-    isFetchingNextPage,
     isFetchNextPageError,
     isTransitioning,
     tableContainerWidth,
@@ -243,10 +242,9 @@ export function VirtualTableBody<TItem extends RowData>({
     totals: readonly GroupColumnTotal[] | undefined,
   ): SectionColumnTotal[] =>
     (totals ?? []).flatMap((total) => {
-      const index = paintedColumns.findIndex(
+      const column = paintedColumns.find(
         (column) => column.id === total.columnId,
       );
-      const column = paintedColumns[index];
       if (!column) return [];
       return [
         {
@@ -327,9 +325,9 @@ export function VirtualTableBody<TItem extends RowData>({
                       Retry
                     </button>
                   </>
-                ) : isFetchingNextPage || infiniteScroll?.hasNextPage ? (
+                ) : (
                   <LoadingLine label="Loading more…" />
-                ) : null}
+                )}
               </div>
             </TableCell>
           </TableRow>

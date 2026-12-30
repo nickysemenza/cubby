@@ -34,33 +34,22 @@ function groupSummary(
   };
 }
 
-function expenseContext(
+function drillContext(
+  entity: "expense" | "product",
   groupBy: GroupDrillContext["groupBy"],
   groups: readonly ListGroupSummary[] = [],
 ): GroupDrillContext {
   return {
     groupBy,
-    grouping: entityMetadata(queryClient, "expense").listFields.grouping,
-    fields: getEntityFilters(queryClient, "expense"),
-    groups,
-  };
-}
-
-function productContext(
-  groupBy: GroupDrillContext["groupBy"],
-  groups: readonly ListGroupSummary[] = [],
-): GroupDrillContext {
-  return {
-    groupBy,
-    grouping: entityMetadata(queryClient, "product").listFields.grouping,
-    fields: getEntityFilters(queryClient, "product"),
+    grouping: entityMetadata(queryClient, entity).listFields.grouping,
+    fields: getEntityFilters(queryClient, entity),
     groups,
   };
 }
 
 describe("group drill-down parity examples (#8)", () => {
   it("computes leap and non-leap February month bucket bounds accurately", () => {
-    const context = expenseContext([{ key: "date", bucket: "month" }]);
+    const context = drillContext("expense", [{ key: "date", bucket: "month" }]);
     expect(groupPathFilters(context, ["2024-02-01"])).toEqual([
       { id: "date", value: "2024-02-01..2024-02-29" },
     ]);
@@ -70,7 +59,7 @@ describe("group drill-down parity examples (#8)", () => {
   });
 
   it("computes a week bucket crossing a year boundary", () => {
-    const context = expenseContext([{ key: "date", bucket: "week" }]);
+    const context = drillContext("expense", [{ key: "date", bucket: "week" }]);
     expect(groupPathFilters(context, ["2025-12-29"])).toEqual([
       { id: "date", value: "2025-12-29..2026-01-04" },
     ]);
@@ -78,17 +67,20 @@ describe("group drill-down parity examples (#8)", () => {
 
   it("handles empty date and empty category buckets according to filter capability", () => {
     // Expense.date disallows noValue in its range grouping filter; Product.purchaseDate allows it.
-    const expenseDateCtx = expenseContext([{ key: "date", bucket: "month" }]);
+    const expenseDateCtx = drillContext("expense", [
+      { key: "date", bucket: "month" },
+    ]);
     expect(groupPathFilters(expenseDateCtx, [FILTER_NONE])).toBeUndefined();
 
-    const productPurchaseDateCtx = productContext([
+    const productPurchaseDateCtx = drillContext("product", [
       { key: "purchaseDate", bucket: "month" },
     ]);
     expect(groupPathFilters(productPurchaseDateCtx, [FILTER_NONE])).toEqual([
       { id: "purchaseDate", value: "none" },
     ]);
 
-    const catCtx = productContext(
+    const catCtx = drillContext(
+      "product",
       [{ key: "categoryId", level: 1 }],
       [groupSummary([FILTER_NONE], { label: "None", subtree: false })],
     );
@@ -108,7 +100,8 @@ describe("group drill-down parity examples (#8)", () => {
   });
 
   it("drills into a category subtree while preserving unrelated filters and restoring cleanly on back", () => {
-    const context = productContext(
+    const context = drillContext(
+      "product",
       [{ key: "categoryId", level: 1 }],
       [groupSummary(["CAT-1ABC"], { label: "Apparel", subtree: true })],
     );

@@ -3,7 +3,13 @@ import {
   sourceMajorToMinor,
   sourceMinorToMajor,
 } from "@cubby/schemas/values/money";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type RefCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { NumberInput } from "~/ui/forms/number-input";
 
@@ -61,6 +67,7 @@ export const COMMON_FOREIGN_CURRENCY_OPTIONS = [
 export function ForeignAmountInput({
   id,
   name,
+  ref,
   currency,
   minorValue,
   onMinorChange,
@@ -76,6 +83,7 @@ export function ForeignAmountInput({
 }: {
   id?: string;
   name?: string;
+  ref?: RefCallback<HTMLInputElement>;
   currency: string | null | undefined;
   minorValue: number | null | undefined;
   onMinorChange: (nextMinor: number | null) => void;
@@ -129,7 +137,10 @@ export function ForeignAmountInput({
     <>
       <NumberInput
         key={code}
-        ref={inputRef}
+        ref={(input) => {
+          inputRef.current = input;
+          return ref?.(input);
+        }}
         id={id}
         name={name}
         startAdornment={prefix}

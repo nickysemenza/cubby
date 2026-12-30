@@ -123,6 +123,12 @@ nonisolated struct MeasuredAmount: Hashable, Sendable {
     /// The known bounds, reading "nothing contributes" as an exact zero.
     var total: MeasuredBounds? { isEmpty ? MeasuredBounds(0) : bounds }
 
+    /// A proxy or supplement can overstate or understate intake.
+    var factualTotal: MeasuredBounds? {
+        guard !hasProxy, let total, total.supplementFdcIds.isEmpty else { return nil }
+        return total
+    }
+
     static func + (lhs: Self, rhs: Self) -> Self {
         guard let left = lhs.estimate else { return rhs }
         guard let right = rhs.estimate else { return lhs }
@@ -150,12 +156,6 @@ nonisolated struct MeasuredAmount: Hashable, Sendable {
     /// Scaling preserves which contributions are missing or pending.
     mutating func replaceScaledEstimate(_ estimate: MeasureEstimate) {
         self.estimate = estimate
-    }
-
-    func divided(by shares: MeasuredBounds) -> Self {
-        guard bounds != nil else { return self }
-        guard shares.lower > 0, shares.upper.isFinite else { return .missing }
-        return scaled(by: 1 / shares.upper, upperFactor: shares.isPoint ? nil : 1 / shares.lower)
     }
 }
 
@@ -195,8 +195,7 @@ nonisolated enum GoalProgress: Hashable, Sendable {
     case overAtLeast(Double)
 
     init(intake: MeasuredAmount, goal: NutrientGoal) {
-        // A proxy may overstate or understate the actual intake. It is not a lower bound.
-        guard !intake.hasProxy, let total = intake.total, total.supplementFdcIds.isEmpty else {
+        guard let total = intake.factualTotal else {
             self = intake.hasPending ? .pending : .unknown
             return
         }

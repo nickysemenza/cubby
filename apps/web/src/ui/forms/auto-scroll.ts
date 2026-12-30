@@ -12,11 +12,6 @@ export interface DndAutoScrollOptions {
   onScroll?: (container: HTMLElement) => void;
 }
 
-interface DndScrollVelocity {
-  x: number;
-  y: number;
-}
-
 function edgeVelocity(
   value: number,
   start: number,
@@ -41,7 +36,7 @@ function computeDndScrollVelocity(
     edgeSize = 32,
     maxSpeed = 18,
   }: Omit<DndAutoScrollOptions, "onScroll"> = {},
-): DndScrollVelocity {
+): DndPoint {
   return {
     x:
       axis === "vertical"
@@ -66,12 +61,11 @@ function containsPoint(element: HTMLElement, point: DndPoint): boolean {
 
 /** Prefer the deepest registered scroll region under the pointer. */
 function findDndScrollContainer(
-  containers: Iterable<HTMLElement | null>,
+  containers: readonly HTMLElement[],
   point: DndPoint,
 ): HTMLElement | null {
-  const candidates = [...containers].filter(
-    (element): element is HTMLElement =>
-      !!element && containsPoint(element, point),
+  const candidates = containers.filter((element) =>
+    containsPoint(element, point),
   );
   for (let index = candidates.length - 1; index >= 0; index -= 1) {
     const candidate = candidates[index];

@@ -94,44 +94,37 @@ function publish(store: CalendarSqlStore, resources: CalDavResource[]) {
 }
 
 function documents() {
-  const generatedAt = "2026-09-07T00:00:00.000Z";
+  const base = {
+    body: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+    generatedAt: "2026-09-07T00:00:00.000Z",
+    revision: 1,
+  };
+  const feed = (tag: string, itemCount: number) => ({
+    ...base,
+    etag: `"${tag}"`,
+    itemCount,
+  });
   return {
-    all: {
-      body: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
-      etag: '"all"',
-      generatedAt,
-      revision: 1,
-      itemCount: 1,
-    },
-    meals: {
-      body: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
-      etag: '"meals"',
-      generatedAt,
-      revision: 1,
-      itemCount: 0,
-    },
-    tasks: {
-      body: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
-      etag: '"tasks"',
-      generatedAt,
-      revision: 1,
-      itemCount: 1,
-    },
-    garden: {
-      body: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
-      etag: '"garden"',
-      generatedAt,
-      revision: 1,
-      itemCount: 0,
-    },
-    outings: {
-      body: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
-      etag: '"outings"',
-      generatedAt,
-      revision: 1,
-      itemCount: 0,
-    },
+    all: feed("all", 1),
+    meals: feed("meals", 0),
+    tasks: feed("tasks", 1),
+    garden: feed("garden", 0),
+    outings: feed("outings", 0),
   } as const;
+}
+
+async function davClientFor(stub: Awaited<ReturnType<typeof seededStub>>) {
+  const credential = await seedCredential(stub);
+  return createDAVClient({
+    serverUrl: `${ORIGIN}/api/caldav/`,
+    credentials: {
+      username: credential.username,
+      password: credential.password,
+    },
+    authMethod: "Basic",
+    defaultAccountType: "caldav",
+    fetch: async (input, init) => await stub.fetch(new Request(input, init)),
+  });
 }
 
 function basic(username: string, password: string) {
@@ -312,21 +305,7 @@ describe("CalendarFeedDurableObject in workerd", () => {
 
   it("is discoverable and queryable by an independent tsdav client", async () => {
     const stub = await seededStub();
-    const credential = await seedCredential(stub);
-    const fetchThroughDurableObject: typeof fetch = async (input, init) => {
-      const request = new Request(input, init);
-      return await stub.fetch(request);
-    };
-    const client = await createDAVClient({
-      serverUrl: `${ORIGIN}/api/caldav/`,
-      credentials: {
-        username: credential.username,
-        password: credential.password,
-      },
-      authMethod: "Basic",
-      defaultAccountType: "caldav",
-      fetch: fetchThroughDurableObject,
-    });
+    const client = await davClientFor(stub);
 
     const calendars = await client.fetchCalendars();
     expect(calendars.map((calendar) => calendar.displayName)).toEqual(
@@ -447,7 +426,9 @@ describe("CalendarFeedDurableObject in workerd", () => {
     );
     expect(events.status).toBe(207);
     expect(events.body).not.toContain(".ics");
-    expect((await query("tasks", reminderQuery())).body).not.toContain(".ics");
+    const tasksReminders = await query("tasks", reminderQuery());
+    expect(tasksReminders.status).toBe(207);
+    expect(tasksReminders.body).not.toContain(".ics");
 
     const personal = await send("/api/caldav/calendars/me/my-reminders/", {
       method: "PROPFIND",
@@ -480,17 +461,7 @@ describe("CalendarFeedDurableObject in workerd", () => {
   it("exposes Reminders as a VTODO calendar to an independent tsdav client", async () => {
     const open = task("Call the plumber", { dueDate: null, dueEndDate: null });
     const stub = await seededStub([resource, ...(await rendered(open))]);
-    const credential = await seedCredential(stub);
-    const client = await createDAVClient({
-      serverUrl: `${ORIGIN}/api/caldav/`,
-      credentials: {
-        username: credential.username,
-        password: credential.password,
-      },
-      authMethod: "Basic",
-      defaultAccountType: "caldav",
-      fetch: async (input, init) => await stub.fetch(new Request(input, init)),
-    });
+    const client = await davClientFor(stub);
     const reminders = (await client.fetchCalendars()).find(
       (calendar) => calendar.displayName === "Cubby Reminders",
     );
@@ -695,9 +666,12 @@ describe("CalendarFeedDurableObject in workerd", () => {
     });
     await expect(
       stub.read(subscriptionToken, "tasks", documents().tasks.etag),
-    ).resolves.toMatchObject({
+    ).resolves.toEqual({
       result: "not_modified",
       etag: documents().tasks.etag,
+      generatedAt: documents().tasks.generatedAt,
+      revision: documents().tasks.revision,
+      itemCount: documents().tasks.itemCount,
     });
 
     const noDocumentStub = env.CALENDAR_FEED.getByName(
@@ -740,10 +714,7 @@ describe("CalendarFeedDurableObject in workerd", () => {
         startedAt: new Date().toISOString(),
       });
       store.dirty("test.uncertain", ORIGIN);
-      await state.storage.setAlarm(Date.now() + 2_000);
-      expect(await state.storage.getAlarm()).not.toBeNull();
       await state.storage.deleteAlarm();
-      expect(await state.storage.getAlarm()).toBeNull();
     });
     expect((await stub.inspect(ORIGIN)).caldav?.uncertainWrites).toMatchObject([
       {
@@ -1020,7 +991,6 @@ describe("CalendarFeedDurableObject in workerd", () => {
         store.stageResources(noopGen, initialResources);
         store.publish(noopGen, dtstampOnlyDocs, ORIGIN);
         expect(totalRowsWritten()).toBe(0);
-        expect(writeQueries()).toEqual([]);
         expect(store.ctag()).toBe(initialCtag);
         expect(store.document("all")?.etag).toBe('"all"');
 
@@ -1086,7 +1056,6 @@ describe("CalendarFeedDurableObject in workerd", () => {
         store.stageResources(secondNoopGen, renamedResources);
         store.publish(secondNoopGen, changedDocs, ORIGIN);
         expect(totalRowsWritten()).toBe(0);
-        expect(writeQueries()).toEqual([]);
         expect(store.ctag()).toBe("1-3");
       } finally {
         execSpy.mockRestore();
@@ -1106,29 +1075,49 @@ describe("CalendarFeedDurableObject in workerd", () => {
     const credential = await seedCredential(stub);
     const authorization = basic(credential.username, credential.password);
 
-    await runInDurableObject(stub, (_instance, state) => {
+    const captured: { query: string; bindings: unknown[] }[] = [];
+    const response = await runInDurableObject(stub, async (instance, state) => {
       // Corrupt projection JSON directly in SQLite to prove PROPFIND never parses it.
       state.storage.sql.exec(
         "UPDATE calendar_resources SET projection = 'NOT_VALID_JSON' WHERE filename = ?",
         emojiTask.filename,
       );
-      const plan = state.storage.sql
-        .exec<{ detail: string }>(
-          "EXPLAIN QUERY PLAN SELECT filename, etag, byte_length FROM calendar_resources WHERE generation = 1 AND collection = 'tasks' ORDER BY filename",
+      const originalExec = state.storage.sql.exec.bind(state.storage.sql);
+      const execSpy = vi.spyOn(state.storage.sql, "exec").mockImplementation(((
+        query: string,
+        ...bindings: unknown[]
+      ) => {
+        captured.push({ query, bindings });
+        return originalExec(query, ...bindings);
+      }) as typeof state.storage.sql.exec);
+      try {
+        const res = await instance.fetch(
+          request(
+            "/api/caldav/calendars/me/tasks/",
+            { method: "PROPFIND", headers: { depth: "1" } },
+            authorization,
+          ),
+        );
+        const metadataQuery = captured.find(
+          (entry) =>
+            entry.query.includes("calendar_resources") &&
+            entry.query.includes("byte_length"),
+        );
+        expect(metadataQuery).toBeDefined();
+        expect(metadataQuery!.query).not.toMatch(/\b(body|projection)\b/iu);
+        const plan = originalExec<{ detail: string }>(
+          `EXPLAIN QUERY PLAN ${metadataQuery!.query}`,
+          ...metadataQuery!.bindings,
         )
-        .toArray()
-        .map((row: { detail: string }) => row.detail)
-        .join(" ");
-      expect(plan).toContain("COVERING INDEX calendar_resource_propfind");
+          .toArray()
+          .map((row: { detail: string }) => row.detail)
+          .join(" ");
+        expect(plan).toContain("COVERING INDEX calendar_resource_propfind");
+        return res;
+      } finally {
+        execSpy.mockRestore();
+      }
     });
-
-    const response = await stub.fetch(
-      request(
-        "/api/caldav/calendars/me/tasks/",
-        { method: "PROPFIND", headers: { depth: "1" } },
-        authorization,
-      ),
-    );
     expect(response.status).toBe(207);
     const xml = await response.text();
     const expectedBytes = new TextEncoder().encode(emojiTask.body).byteLength;

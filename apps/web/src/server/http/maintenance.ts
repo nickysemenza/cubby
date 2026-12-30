@@ -22,7 +22,7 @@ export function isMaintenanceMode(env: unknown): boolean {
 }
 
 export function assertNotInMaintenance(env: unknown): void {
-  if (maintenanceSwitch.safeParse(env).data?.MAINTENANCE_MODE === "true")
+  if (isMaintenanceMode(env))
     throw new Error("Cubby maintenance: retry this delivery after cutover.");
 }
 

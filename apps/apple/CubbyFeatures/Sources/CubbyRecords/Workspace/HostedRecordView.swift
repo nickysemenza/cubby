@@ -70,6 +70,7 @@ package struct HostedRecordView: View {
         .onDisappear {
             slot.isOnScreen = false
             HostedRecords.shared.hide(owner: slot.id)
+            slot.host = nil
         }
         .onChange(of: model.nativeWorkspaces.identityGeneration) { _, _ in show() }
         .onChange(of: shown) { _, _ in show() }

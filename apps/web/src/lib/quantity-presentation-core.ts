@@ -90,27 +90,8 @@ function formatDisplayRange(
     : `${lowLabel.replace(/\s+[a-z].*$/i, "")}–${highLabel}`;
 }
 
-function packageCountForShortfall(
-  shortfall: number,
-  basisPerPackage: number,
-): number {
-  if (
-    !Number.isFinite(shortfall) ||
-    shortfall <= 0 ||
-    !Number.isFinite(basisPerPackage) ||
-    basisPerPackage <= 0
-  ) {
-    return 0;
-  }
-  return wasm.package_count_for(shortfall, basisPerPackage);
-}
-
 const IRREGULAR_PLURALS: Record<string, string> = {
-  box: "boxes",
-  pouch: "pouches",
-  bunch: "bunches",
   loaf: "loaves",
-  glass: "glasses",
   dish: "dishes",
 };
 
@@ -181,7 +162,6 @@ export function groupEquivalentsByFamily(
         items = items.filter((eq) => eq.unit.trim().toLowerCase() !== "fl oz");
       }
     }
-    if (items.length === 0) continue;
     groups.push({
       family,
       label: FAMILY_GROUP_LABELS[family],
@@ -274,34 +254,18 @@ export function resolveQuantityDisplay(
   let primaryEq = equivalents[0]!;
   let secondaryEq: FormattedEquivalent | null = equivalents[1] ?? null;
 
-  if (preference === "us") {
-    const usSameFamily = equivalents.find(
-      (eq) => eq.system === "us" && eq.family === presentation.family,
+  if (preference === "us" || preference === "metric") {
+    const opposite = preference === "us" ? "metric" : "us";
+    const sameFamily = equivalents.find(
+      (eq) => eq.system === preference && eq.family === presentation.family,
     );
-    const usAny = equivalents.find((eq) => eq.system === "us");
-    const chosen = usSameFamily ?? usAny ?? primaryEq;
+    const anyPreferred = equivalents.find((eq) => eq.system === preference);
+    const chosen = sameFamily ?? anyPreferred ?? primaryEq;
     const alt =
       equivalents.find(
         (eq) =>
           eq.unit !== chosen.unit &&
-          eq.system === "metric" &&
-          eq.family === chosen.family,
-      ) ??
-      equivalents.find((eq) => eq.unit !== chosen.unit) ??
-      null;
-    primaryEq = chosen;
-    secondaryEq = alt;
-  } else if (preference === "metric") {
-    const metricSameFamily = equivalents.find(
-      (eq) => eq.system === "metric" && eq.family === presentation.family,
-    );
-    const metricAny = equivalents.find((eq) => eq.system === "metric");
-    const chosen = metricSameFamily ?? metricAny ?? primaryEq;
-    const alt =
-      equivalents.find(
-        (eq) =>
-          eq.unit !== chosen.unit &&
-          eq.system === "us" &&
+          eq.system === opposite &&
           eq.family === chosen.family,
       ) ??
       equivalents.find((eq) => eq.unit !== chosen.unit) ??
@@ -413,7 +377,7 @@ export function resolvePackageBuy(
 ): ResolvedPackageBuy {
   const pkg: PackagePresentation | null = presentation?.package ?? null;
   if (pkg && pkg.basisPerPackage > 0 && shortfall > 0) {
-    const count = packageCountForShortfall(shortfall, pkg.basisPerPackage);
+    const count = wasm.package_count_for(shortfall, pkg.basisPerPackage);
     const sizeLabel = formatDisplayQuantity(pkg.size.value, pkg.size.unit);
     const otherSizeLabels = pkg.otherSizes.map((s) =>
       formatDisplayQuantity(s.value, s.unit),
@@ -578,7 +542,7 @@ export function computeDualCost(
       item.presentation?.package?.packagePrice != null &&
       item.presentation.package.basisPerPackage > 0
     ) {
-      const count = packageCountForShortfall(
+      const count = wasm.package_count_for(
         item.shortfall,
         item.presentation.package.basisPerPackage,
       );
@@ -607,7 +571,7 @@ export function computeDualCost(
     hasOverages: isMeaningfulCostDelta(overageDelta, comparisonScale),
     pricedCount,
     totalCount,
-    unpricedCount: Math.max(0, totalCount - pricedCount),
+    unpricedCount: totalCount - pricedCount,
     checkoutUnknownCount,
     usedUnknownCount,
   };

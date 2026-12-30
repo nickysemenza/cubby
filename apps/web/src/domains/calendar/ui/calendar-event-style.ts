@@ -9,10 +9,21 @@ export const GOOGLE_EVENT_COLOR = "#4285f4";
 export const calendarColor = (value: string | undefined) =>
   value && /^#[\da-f]{6}$/i.test(value) ? value : GOOGLE_EVENT_COLOR;
 
-export const eventColor = (item: CalendarEventItem) =>
+type EventCalendarColors = {
+  calendars: readonly Pick<
+    CalendarEventItem["calendars"][number],
+    "color" | "name"
+  >[];
+};
+type EventCalendarText = Pick<
+  CalendarEventItem,
+  "title" | "allDay" | "recurring" | "startAt"
+>;
+
+export const eventColor = (item: EventCalendarColors) =>
   calendarColor(item.calendars[0]?.color);
 
-export function calendarEventStyle(item: CalendarEventItem): CSSProperties {
+export function calendarEventStyle(item: EventCalendarColors): CSSProperties {
   const colors = item.calendars.map(({ color }) => calendarColor(color));
   const primary = eventColor(item);
   const stripe =
@@ -39,7 +50,7 @@ export const compactEventTime = (instant: string) =>
     .replace(/:00(?=\s)/, "")
     .replace(/\s*([AP])M$/, (_, p: string) => p.toLowerCase());
 
-export function calendarEventTitle(item: CalendarEventItem) {
+export function calendarEventTitle(item: EventCalendarText) {
   const time =
     !item.allDay && item.startAt ? compactEventTime(item.startAt) : "";
   return [time, item.recurring ? "↻" : "", item.title]
@@ -47,7 +58,9 @@ export function calendarEventTitle(item: CalendarEventItem) {
     .join(" ");
 }
 
-export function calendarEventLabel(item: CalendarEventItem) {
+export function calendarEventLabel(
+  item: EventCalendarText & EventCalendarColors,
+) {
   const time =
     !item.allDay && item.startAt ? eventTime(item.startAt) : "All day";
   return [

@@ -30,6 +30,10 @@ const gridOf = (placement: Placement) =>
       ),
   );
 
+it("round-trips four-digit years below 100", () => {
+  expect(plainDateOfEpochDay(epochDayOf("0099-01-01"))).toBe("0099-01-01");
+});
+
 describe("calendar layout golden vectors", () => {
   it.each(vectors.placeWeeks)("placeWeeks: $name", (vector) => {
     const placement = placeWeeks(rangeOf(vector.range), vector.weeksPerRow);

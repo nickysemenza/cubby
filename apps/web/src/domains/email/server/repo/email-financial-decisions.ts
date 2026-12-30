@@ -1,8 +1,10 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import type { FinancialAccountId } from "@cubby/schemas/identifiers";
 import type { paymentNoticeMatch } from "@cubby/schemas/mailbox-research";
 import type { z } from "zod";
 
 import type { EmailFinancialAssociationRow } from "~/domains/email/server/repo/email-decision-sql";
+import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -15,9 +17,9 @@ export async function decideEmailFinancialAssociation(
     "emailId" | "evidenceChecksum" | "transactionId" | "sourceAccountLabel"
   > &
     (
-      | Pick<EmailFinancialAssociationRow, "reviewedAccountId" | "reviewReason">
+      | { reviewedAccountId: FinancialAccountId; reviewReason: string }
       | {
-          matchedAccountId: EmailFinancialAssociationRow["reviewedAccountId"];
+          matchedAccountId: FinancialAccountId;
           fundingTransactionId?: string;
           issuerVendorId?: string | null;
           accountAliasKey?: string | null;
@@ -28,12 +30,6 @@ export async function decideEmailFinancialAssociation(
     ),
 ) {
   const field = `financial:${input.evidenceChecksum}:${input.transactionId}`;
-  const actorKind =
-    actor.channel === "system"
-      ? ("system" as const)
-      : actor.agentId
-        ? ("agent" as const)
-        : ("member" as const);
   await repositoryQueries(db)
     .insert(decision)
     .values({
@@ -43,8 +39,6 @@ export async function decideEmailFinancialAssociation(
       slot: field,
       field,
       value: input,
-      other: null,
-      actorKind,
-      actorId: actor.agentId ?? actor.userId,
+      ...decisionActor(actor),
     });
 }

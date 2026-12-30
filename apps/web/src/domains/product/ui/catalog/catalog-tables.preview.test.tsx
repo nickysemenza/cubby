@@ -32,6 +32,7 @@ import { mock } from "~/lib/test/mock-schema";
 import { Button } from "~/ui/primitives/button";
 
 import { CatalogHomePage } from "./catalog-home-page";
+import { applyListSearchPatch } from "./catalog-preview-search.fixtures";
 import { ProductCategoryCatalogSlot } from "./category-catalog-view";
 import { productListSlots } from "./product-catalog-slot";
 
@@ -451,15 +452,9 @@ function ProductsHeaderHarness({
         >
           <Slot
             search={search}
-            navigate={(patch) => {
-              setSearch((current) => {
-                const next: ListSearch = { ...current, ...patch };
-                for (const [key, value] of Object.entries(next)) {
-                  if (value === undefined) delete next[key];
-                }
-                return next;
-              });
-            }}
+            navigate={(patch) =>
+              setSearch((current) => applyListSearchPatch(current, patch))
+            }
           />
           {showDisplayProbe ? (
             <>
@@ -492,15 +487,9 @@ function ProductsCatalogSlotHarness({
       <div className="mx-auto max-w-6xl">
         <Slot
           search={search}
-          navigate={(patch) => {
-            setSearch((current) => {
-              const next: ListSearch = { ...current, ...patch };
-              for (const [key, value] of Object.entries(next)) {
-                if (value === undefined) delete next[key];
-              }
-              return next;
-            });
-          }}
+          navigate={(patch) =>
+            setSearch((current) => applyListSearchPatch(current, patch))
+          }
         />
       </div>
     </div>
@@ -714,7 +703,7 @@ it("wires Catalog home, Category page tables, and Products Catalog view with fil
     name: /1\/2 in\. Copper 90-Degree Press Elbow/u,
   });
   expect(within(elbow).getAllByText("Low", { exact: false })).toHaveLength(2);
-  // The costliest elbow is in another category, so this one has no badge.
+  // FITTINGS_CATALOG supplies no price position for the middle elbow, so no badge renders.
   const middleElbow = within(fittingsSection).getByRole("row", {
     name: /3\/4 in\. Copper 90-Degree Press Elbow/u,
   });
@@ -864,12 +853,10 @@ it("wires Catalog home, Category page tables, and Products Catalog view with fil
     ),
   );
   await captureShot("07-products-catalog-tables-phone");
-  const showAsTable = within(catalogFittings).queryByRole("button", {
+  const showAsTable = await within(catalogFittings).findByRole("button", {
     name: "Show as table",
   });
-  if (showAsTable) {
-    await userEvent.click(showAsTable);
-  }
+  await userEvent.click(showAsTable);
   await waitFor(() => {
     const scrollContainer = catalogFittings.querySelector<HTMLElement>(
       '[data-slot="table-container"]',

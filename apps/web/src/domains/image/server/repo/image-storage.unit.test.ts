@@ -1004,16 +1004,13 @@ describe("bindStagedImageUpload", () => {
     expect(storage.deletedKeys).toEqual([]);
   });
 
-  it("keeps a re-PUT to the staged key away from the attached file", async () => {
+  it("releases the staged object and row while keeping the bound copy once attached", async () => {
     const bound = await service.bindStagedImageUpload(
       database,
       stagedUploadCode,
       cover,
     );
-    // A reused presigned PUT rewrites the staged object after inspection.
-    storage.stagedObject = new Response(Buffer.from("tampered"));
     await service.releaseBoundImageUpload(database, bound, "attached");
-    // The attachment reads only the copy; the staged object and row are gone.
     expect(bound.record.sha256).toBe(sha256);
     expect(storage.deletedKeys).toEqual([stagedKey]);
     expect(storage.deletedImageIds).toEqual([stagedImageId]);

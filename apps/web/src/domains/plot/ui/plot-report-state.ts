@@ -39,6 +39,16 @@ export const reportIdSchema = z.enum([
   "sleep-after-concerts",
   "festival-activity",
 ]);
+export type PlotReportId = z.infer<typeof reportIdSchema>;
+
+const HEALTH_PLOT_REPORT_IDS = new Set<PlotReportId>([
+  "sleep-after-concerts",
+  "festival-activity",
+]);
+
+export function isHealthPlotReport(id: PlotReportId): boolean {
+  return HEALTH_PLOT_REPORT_IDS.has(id);
+}
 export const plotReportStateSchema = z.object({
   id: reportIdSchema,
   member: ledgerPartyShortcode.optional(),

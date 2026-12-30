@@ -78,7 +78,8 @@ private final class HealthLifecycleObserver {
 /// Design guarantees:
 /// - **Read-only**: always requests authorization with an empty write set; never writes to HealthKit.
 /// - **Scope-isolated**: anchors and checkpoints are segregated by `(origin, loginID, installationID, generation)`.
-/// - **Bounded batches**: emits at most 200 samples and 200 deletions per `HealthSyncBatch`.
+/// - **Bounded batches**: `HealthSyncConfiguration.maxSamplesPerBatch` and
+///   `HealthSyncConfiguration.maxDeletionsPerBatch` cap each `HealthSyncBatch`.
 /// - **Durable checkpoints**: advances `HKQueryAnchor` and snapshot digests ONLY after the injected
 ///   `HealthBatchUploader` returns without throwing; transient failures replay additions and deletions.
 /// - **Recent-first + complete history**: runs a bounded recent-priority pass before draining full
@@ -922,6 +923,7 @@ public actor HealthSyncEngine {
             checkpoint.recentPassComplete = false
             checkpoint.drainedCount = 0
             checkpoint.estimatedSampleCount = nil
+            checkpoint.lastHistoryEstimateAttemptAt = nil
             try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
         }
 
@@ -954,11 +956,16 @@ public actor HealthSyncEngine {
         // Phase B: Resumable unpredicated HKAnchoredObjectQuery drain with per-kind bounded pages.
         // Captures complete accessible history AND all additions and deletions. The next page is
         // read while the current one uploads; its anchor only commits after that upload succeeds.
-        if !checkpoint.backfillComplete && checkpoint.estimatedSampleCount == nil {
-            // Size the history once so the ETA has a basis. For a backfill already under way,
-            // uploaded samples stand in for what the drain processed.
+        let estimateRetryInterval: TimeInterval = 60 * 60
+        let shouldEstimate =
+            checkpoint.lastHistoryEstimateAttemptAt.map {
+                Date.now.timeIntervalSince($0) >= estimateRetryInterval
+            } ?? true
+        if !checkpoint.backfillComplete && checkpoint.estimatedSampleCount == nil && shouldEstimate {
+            // A failed estimate leaves the ETA unknown. Retry separately from the page turns.
             checkpoint.estimatedSampleCount = try await estimateHistory(
                 sampleType: sampleType, earliestAuthorizedDate: checkpoint.earliestAuthorizedDate)
+            checkpoint.lastHistoryEstimateAttemptAt = .now
             checkpoint.drainedCount = max(checkpoint.drainedCount, checkpoint.totalUploadedSampleCount)
             if checkpointReplaced(identifier, since: revision) { return }
             try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
@@ -1423,10 +1430,9 @@ public actor HealthSyncEngine {
         try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
     }
 
-    // MARK: - Bounded Batch Emission (<= 200 samples & <= 200 deletions per batch)
+    // MARK: - Bounded Batch Emission
 
     private struct BatchEmitCounts {
-        let batchesEmitted: Int
         let samplesUploaded: Int
         let deletionsUploaded: Int
     }
@@ -1456,17 +1462,14 @@ public actor HealthSyncEngine {
                     scope: scope,
                     uploader: uploader
                 )
-                return BatchEmitCounts(batchesEmitted: 1, samplesUploaded: 0, deletionsUploaded: 0)
+                return BatchEmitCounts(samplesUploaded: 0, deletionsUploaded: 0)
             }
-            return BatchEmitCounts(batchesEmitted: 0, samplesUploaded: 0, deletionsUploaded: 0)
+            return BatchEmitCounts(samplesUploaded: 0, deletionsUploaded: 0)
         }
 
         var samplesSent = 0
         var deletesSent = 0
         for index in 0..<totalBatches {
-            try Task.checkCancellation()
-            try verifyActiveScope(scope)
-
             let s = index < sampleSlices.count ? sampleSlices[index] : []
             let d = index < deleteSlices.count ? deleteSlices[index] : []
             let isLastBatch = index == totalBatches - 1
@@ -1483,7 +1486,6 @@ public actor HealthSyncEngine {
         }
 
         return BatchEmitCounts(
-            batchesEmitted: totalBatches,
             samplesUploaded: samplesSent,
             deletionsUploaded: deletesSent
         )
@@ -1880,6 +1882,10 @@ public actor HealthSyncEngine {
                     hasGap = true
                     gapReason = "backfillIncomplete"
                 }
+            } else if cp.lastErrorSummary?.hasPrefix("healthDataUnavailable:") == true {
+                state = .unavailable
+                hasGap = true
+                gapReason = "healthDataUnavailable"
             } else if cp.waitingForUnlock {
                 state = .waitingForUnlock
                 waitingLocked += 1

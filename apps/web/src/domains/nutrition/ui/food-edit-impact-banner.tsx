@@ -9,6 +9,7 @@ import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen
 import { formatDateSpan } from "~/lib/date-span";
 import { formatCount } from "~/lib/number-format";
 import { Description } from "~/ui/primitives/description";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -18,7 +19,10 @@ const signedKcal = (value: number) =>
 export function FoodEditImpactBanner(
   input: z.input<typeof diaryFoodEditImpactInput>,
 ) {
-  const impact = useQuery(diary.foodEditImpact.queryOptions(input)).data;
+  const read = useQuery(diary.foodEditImpact.queryOptions(input));
+  if (read.isError)
+    return <QueryError query={read} title="nutrition edit impact" />;
+  const impact = read.data;
   if (!impact || (!impact.totalDirectServings && !impact.usedInRecipeCount))
     return null;
   const delta = impact.estimatedKcalDelta;
@@ -43,7 +47,11 @@ export function FoodEditImpactBanner(
       )}
       {impact.usedInRecipeCount > 0 && (
         <Disclosure
-          summary={`${countLabel(impact.usedInRecipeCount, "parent recipe")} affected`}
+          summary={
+            impact.usedInRecipes.length < impact.usedInRecipeCount
+              ? `${formatCount(impact.usedInRecipes.length)} of ${formatCount(impact.usedInRecipeCount)} affected parent recipes shown`
+              : `${countLabel(impact.usedInRecipeCount, "parent recipe")} affected`
+          }
         >
           <ul className="space-y-1">
             {impact.usedInRecipes.map(({ recipeId, name, role }) => (

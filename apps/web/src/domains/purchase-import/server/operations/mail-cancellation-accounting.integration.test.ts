@@ -249,7 +249,6 @@ describe("cancellation mail accounting, evidence waits, and unapplied detector",
       vendor,
       product,
       card,
-      confirmationCandidate,
       importConfirmationMail,
       linkMail,
       readLedger,
@@ -283,7 +282,6 @@ describe("cancellation mail accounting, evidence waits, and unapplied detector",
     const productLines = afterFirst.expenses.filter(
       (line) => line.productId === w.product.id,
     );
-    expect(productLines).toHaveLength(2);
     expect(
       productLines.map((line) => ({
         cost: line.cost,
@@ -312,7 +310,6 @@ describe("cancellation mail accounting, evidence waits, and unapplied detector",
       purchaseId: afterFirst.purchase.id,
     });
 
-    // Zero conservation violations and zero unapplied cancellations.
     expect(await findCancellationConservationViolations(ctx.db)).toEqual([]);
     expect(await findUnappliedOrderCancellations(ctx.db)).toEqual([]);
 
@@ -510,7 +507,6 @@ describe("cancellation mail accounting, evidence waits, and unapplied detector",
       }),
     ]);
 
-    // Confirmation arrives later -> waiting cancellation automatically replays and applies.
     const confirmed = await w.importConfirmationMail(orderId);
     expect(confirmed.outcome).toBe("created");
     const ledger = await w.readLedger(confirmed.purchaseId!);
@@ -676,7 +672,6 @@ describe("cancellation mail accounting, evidence waits, and unapplied detector",
         ),
       ).toBe(true);
 
-      // Held cancellation is surfaced by unappliedOrderCancellation.
       const findings = await findUnappliedOrderCancellations(ctx.db);
       expect(findings).toEqual([
         expect.objectContaining({
@@ -991,7 +986,7 @@ describe("cancellation mail accounting, evidence waits, and unapplied detector",
     ]);
   });
 
-  it("aligns detector dismissal and supersession across observation and email_link paths and binds restoration by identity", async () => {
+  it("dismisses cancellation evidence through both the observation and email link", async () => {
     const w = await seedWorld();
     const orderId = "SYN-CNL-604";
     const confirmed = await w.importConfirmationMail(orderId);

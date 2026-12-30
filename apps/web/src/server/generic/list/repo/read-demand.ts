@@ -20,26 +20,31 @@ export type ReadDemand = Readonly<{
   }> | null;
 }>;
 
+const envelopeKeys: Partial<Record<Entity, readonly string[]>> =
+  entityFieldEnvelopeKeys;
+const envelopeDependencies: Partial<
+  Record<Entity, Readonly<Partial<Record<string, readonly string[]>>>>
+> = entityFieldEnvelopeDependencies;
+const declaredAssignmentKeys: Partial<Record<Entity, readonly string[]>> =
+  entityFieldAssignmentKeys;
+
 /** Projector and classification dependencies share the manifest's field owner. */
 export function compileReadDemand(
   entity: Entity,
   requested?: ListProjection,
   available: ListProjection = [],
 ): ReadDemand {
-  const governed: readonly string[] =
-    Object.entries(entityFieldEnvelopeKeys).find(
-      ([key]) => key === entity,
-    )?.[1] ?? [];
-  const dependencies: Readonly<Partial<Record<string, readonly string[]>>> =
-    Object.entries(entityFieldEnvelopeDependencies).find(
-      ([key]) => key === entity,
-    )?.[1] ?? {};
+  const governed = envelopeKeys[entity] ?? [];
+  const dependencies = envelopeDependencies[entity] ?? {};
   const model = entityFieldModels[entity];
+  const fields = new Map<string, (typeof model.fields)[number]>(
+    model.fields.map((field) => [field.key, field]),
+  );
   const projection = new Set(requested ?? governed);
   const supported = new Set(available);
   const keys = new Set<string>(
     governed.filter((key) => {
-      const field = model.fields.find((field) => field.key === key);
+      const field = fields.get(key);
       return (
         projection.has(key) ||
         (field?.readKey != null && projection.has(field.readKey))
@@ -59,17 +64,16 @@ export function compileReadDemand(
     return { projection: [...projection], envelope: [], facts: null };
   const assignments = new Set<string>();
   const stored = new Set<string>();
-  const assignmentKeys: readonly string[] =
-    Object.entries(entityFieldAssignmentKeys).find(
-      ([key]) => key === entity,
-    )?.[1] ?? [];
+  const assignmentKeys = declaredAssignmentKeys[entity] ?? [];
+  const envelope: string[] = [];
   for (const key of keys) {
-    const field = model.fields.find((field) => field.key === key);
+    const field = fields.get(key);
     if (!field)
       throw new Error(`Missing declared envelope field: ${entity}.${key}`);
     if (field.resolution && supported.has("fieldResolutions"))
       projection.add("fieldResolutions");
     const readKey = field.readKey ?? key;
+    envelope.push(readKey);
     if (supported.has(readKey)) projection.add(readKey);
     if (assignmentKeys.includes(key)) assignments.add(key);
     for (const dependency of [
@@ -92,9 +96,7 @@ export function compileReadDemand(
   }
   return {
     projection: [...projection],
-    envelope: [...keys].map(
-      (key) => model.fields.find((field) => field.key === key)?.readKey ?? key,
-    ),
+    envelope,
     facts: {
       stored: [...stored],
       assignments: [...assignments],

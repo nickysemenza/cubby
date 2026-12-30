@@ -195,9 +195,7 @@ export const ingredientListOverride = defineListOverride<
                   ),
                   className: "w-72 overflow-hidden",
                 },
-                cell: (info) => (
-                  <ProductPillsCell products={info.getValue() ?? []} />
-                ),
+                cell: (info) => <ProductPillsCell products={info.getValue()} />,
               },
             ),
           );

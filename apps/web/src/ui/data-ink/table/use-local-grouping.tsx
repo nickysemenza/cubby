@@ -46,8 +46,6 @@ export interface LocalGroupingResult {
   groupConfig: GroupConfig | undefined;
   /** Current grouping key, or `"none"` when ungrouped. */
   groupBy: string;
-  /** Switches the active grouping dimension (or `"none"`). */
-  setGroupBy: (next: string) => void;
   /** Ready-to-render `Group by` menu control for `RTable`'s `additionalToolbarContent`. */
   control: React.ReactNode;
 }
@@ -182,7 +180,7 @@ export function useLocalGrouping<T extends RowData>({
     [options, groupBy, setGroupBy],
   );
 
-  return { groupConfig, groupBy, setGroupBy, control };
+  return { groupConfig, groupBy, control };
 }
 
 function LocalGroupByControl<T>({

@@ -38,9 +38,6 @@ const receiptColumns = {
     typeof activityExecutor
   > | null>`${data}->'executor'`.as("executor"),
   assignedUserId: nullableText("assignedUserId").as("assignedUserId"),
-  assignedConnectionId: nullableText("assignedConnectionId").as(
-    "assignedConnectionId",
-  ),
   diagnostics: sql<unknown>`${data}->'diagnostics'`.as("diagnostics"),
   result: sql<unknown>`${data}->'result'`.as("result"),
   error: nullableText("error").as("error"),
@@ -54,41 +51,25 @@ const receiptColumns = {
     .as("completedAt"),
 };
 
-/**
- * Member/device history projected from append-only execution receipts, not a work queue.
- * It reads every receipt ever kept; outside tests use `imageExecutionReceiptsForJobs`.
- */
-export const imageExecutionReceipts = new QueryBuilder()
-  .selectDistinctOn([text("id")], receiptColumns)
-  .from(imageProcessingEvent)
-  .where(eq(imageProcessingEvent.event, "execution.receipt"))
-  .orderBy(
-    text("id"),
-    desc(imageProcessingEvent.occurredAt),
-    desc(imageProcessingEvent.id),
-  )
-  .as("imageExecutionReceipts");
-
-/**
- * Execution receipts scoped to a known set of job IDs so Postgres filters via
- * `ImageProcessingEvent_job_time_idx` before `DISTINCT ON`.
- */
-export function imageExecutionReceiptsForJobs(jobIds: readonly string[] | SQL) {
+/** Project the latest append-only receipt for each attempt in the requested scope. */
+export function projectImageExecutionReceipts(jobFilter: SQL | undefined) {
   return new QueryBuilder()
     .selectDistinctOn([text("id")], receiptColumns)
     .from(imageProcessingEvent)
-    .where(
-      and(
-        sql`${imageProcessingEvent.jobId} = ANY(${uuidArrayParam(jobIds)})`,
-        eq(imageProcessingEvent.event, "execution.receipt"),
-      ),
-    )
+    .where(and(eq(imageProcessingEvent.event, "execution.receipt"), jobFilter))
     .orderBy(
       text("id"),
       desc(imageProcessingEvent.occurredAt),
       desc(imageProcessingEvent.id),
     )
     .as("imageExecutionReceipts");
+}
+
+/** Filter by the job index before selecting the newest receipt per attempt. */
+export function imageExecutionReceiptsForJobs(jobIds: readonly string[] | SQL) {
+  return projectImageExecutionReceipts(
+    sql`${imageProcessingEvent.jobId} = ANY(${uuidArrayParam(jobIds)})`,
+  );
 }
 
 /** Read one attempt through the owning job's event index. */

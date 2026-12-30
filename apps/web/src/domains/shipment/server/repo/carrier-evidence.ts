@@ -10,7 +10,6 @@ import type {
 import {
   SHIPMENT_IDENTITY_PERIOD_DAYS,
   type ShipmentCarrierFamily,
-  USPS_INTERNATIONAL_TRACKING_PATTERN,
 } from "@cubby/schemas/shipment-fields";
 import { and, eq, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
@@ -25,7 +24,6 @@ import {
   carrierFromNumberInContext,
   normalizeTrackingNumber,
   trackingIdentityNumber,
-  USPS_NUMBER,
 } from "~/domains/shipment/server/repo/carrier-recognition";
 import {
   shipmentEventDaySql,
@@ -401,20 +399,19 @@ export async function assessCarrierPacket(
       if (!source.texts.some((text) => retainedCarrierClaim(claim, text)))
         continue;
       if (
-        (claim.evidence.kind === "statement" ||
-          claim.evidence.kind === "label") &&
-        [...references].some(
-          (number) =>
-            number !== normalizeTrackingNumber(claim.trackingNumber) &&
-            normalizeTrackingNumber(
-              claim.evidence.kind === "statement" ||
-                claim.evidence.kind === "label"
-                ? claim.evidence.quote
-                : "",
-            ).includes(number),
+        claim.evidence.kind === "statement" ||
+        claim.evidence.kind === "label"
+      ) {
+        const claimNumber = normalizeTrackingNumber(claim.trackingNumber);
+        const normalizedQuote = normalizeTrackingNumber(claim.evidence.quote);
+        if (
+          [...references].some(
+            (number) =>
+              number !== claimNumber && normalizedQuote.includes(number),
+          )
         )
-      )
-        continue;
+          continue;
+      }
     }
     explicit.push({ claim, carrier });
   }
@@ -467,55 +464,7 @@ export function carrierFormatExcludes(
     )
   )
     return false;
-  const normalized = normalizeTrackingNumber(number);
-  return (
-    FEDEX_ONLY_NUMBER.test(normalized) &&
-    !USPS_NUMBER.test(normalized) &&
-    !USPS_INTERNATIONAL_TRACKING_PATTERN.test(normalized)
-  );
-}
-
-// Carrier identity and aliases remain Vendors. Only advisory published-format knowledge lives here.
-const carrierFormatRules = [
-  {
-    name: "UPS",
-    names: ["ups", "united parcel service"],
-    source: "https://www.ups.com/us/en/support/tracking-support",
-    matches: (number: string) =>
-      /^(1Z[A-Z0-9]{16}|T\d{10}|\d{9}|\d{12})$/.test(number),
-  },
-  {
-    name: "FedEx",
-    names: ["fedex", "federal express", "fedex ground", "fedex ground economy"],
-    source: "https://developer.fedex.com/api/en-us/catalog/ship/docs.html",
-    matches: (number: string) => /^\d{12}$/.test(number),
-  },
-];
-
-/** Advisory coverage only; matching a Vendor's name/aliases never establishes or excludes identity. */
-export function carrierFormatEvidence(
-  number: string,
-  vendorNames: readonly string[] = [],
-) {
-  const names = new Set(vendorNames.map((name) => name.trim().toLowerCase()));
-  const applicable = vendorNames.length
-    ? carrierFormatRules.filter((rule) =>
-        rule.names.some((name) => names.has(name)),
-      )
-    : carrierFormatRules;
-  const matched = applicable.filter((rule) =>
-    rule.matches(normalizeTrackingNumber(number)),
-  );
-  return {
-    outcome:
-      matched.length > 1
-        ? "ambiguous_match"
-        : matched.length === 1
-          ? "documented_match"
-          : "unsupported_format",
-    carriers: matched.map((rule) => rule.name),
-    sources: applicable.map((rule) => rule.source),
-  };
+  return FEDEX_ONLY_NUMBER.test(normalizeTrackingNumber(number));
 }
 
 /**
@@ -660,11 +609,7 @@ export function carrierCaptureEvidence(capture: {
   }
   const original = capture.originalContent;
   if (!original) return { texts: [], links: [] };
-  const extracted = extractEmailCaptureEvidence(original);
-  return {
-    texts: extracted.texts,
-    links: extracted.links,
-  };
+  return extractEmailCaptureEvidence(original);
 }
 
 function trackingUrl(href: string): URL | null {
@@ -729,11 +674,10 @@ function carrierTrackingLink(
     const values = keys.flatMap((key) => url.searchParams.getAll(key));
     if (
       values.length !== 1 ||
-      normalizeTrackingNumber(values[0] ?? "") !==
-        normalizeTrackingNumber(number)
+      normalizeTrackingNumber(values[0] ?? "") !== wanted
     )
       return null;
-    return host === "ups.com" ? "UPS" : host === "fedex.com" ? "FedEx" : null;
+    return host === "ups.com" ? "UPS" : "FedEx";
   }
   // Last-mile carriers' public trackers (Swiship, GOFO, OnTrac, UniUni…) name
   // the parcel once, in the path or a query value, in a format that family issues.
@@ -803,7 +747,7 @@ function sourceCarrierClaims(
             continue;
           const claim: ShipmentCarrierClaim = {
             trackingNumber: number,
-            carrierName: name.trim(),
+            carrierName: name,
             role: "carrier",
             service: null,
             evidence: { kind: "statement", quote },

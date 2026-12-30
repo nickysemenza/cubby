@@ -1,14 +1,7 @@
 import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 
 import { isSqlTag, sqlTokens } from "../shared/sql-text.ts";
-
-function propertyKeyName(property: ESTree.ObjectProperty): string | undefined {
-  if (!property.computed && property.key.type === "Identifier")
-    return property.key.name;
-  if (property.key.type === "Literal" && typeof property.key.value === "string")
-    return property.key.value;
-  return undefined;
-}
+import { propertyKey } from "../shared/static-ast.ts";
 
 function isRqbQueryCall(callee: ESTree.Expression): boolean {
   if (callee.type !== "MemberExpression" || callee.computed) return false;
@@ -68,12 +61,12 @@ export const noRqbObjectWhereRule = defineRule({
         if (options?.type !== "ObjectExpression") return;
         for (const property of options.properties) {
           if (property.type !== "Property") continue;
-          if (propertyKeyName(property) !== "where") continue;
+          if (propertyKey(property) !== "where") continue;
           if (property.value.type !== "ObjectExpression") continue;
           const hasRawOrSpread = property.value.properties.some(
             (entry) =>
               entry.type === "SpreadElement" ||
-              (entry.type === "Property" && propertyKeyName(entry) === "RAW"),
+              (entry.type === "Property" && propertyKey(entry) === "RAW"),
           );
           if (!hasRawOrSpread)
             context.report({ node: property.value, messageId: "objectWhere" });
@@ -86,7 +79,7 @@ export const noRqbObjectWhereRule = defineRule({
 function hasRelationalShape(options: ESTree.ObjectExpression): boolean {
   return options.properties.some((property) => {
     if (property.type === "SpreadElement") return true;
-    const key = propertyKeyName(property);
+    const key = propertyKey(property);
     return key === "with" || key === "extras";
   });
 }

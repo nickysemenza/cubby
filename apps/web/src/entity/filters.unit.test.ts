@@ -488,9 +488,6 @@ describe("value lists in the URL", () => {
     expect(
       buildFiltersFromManifest(specs, filterGetterFromColumnFilters(reloaded)),
     ).toEqual({ tagFilters: picked });
-    expect(buildFiltersFromManifest(specs, () => picked)).toEqual({
-      tagFilters: picked,
-    });
   });
 
   it("still splits an unescaped link and typed entry on every comma", () => {

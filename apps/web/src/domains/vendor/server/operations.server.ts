@@ -103,5 +103,5 @@ export const vendorHandlers = implementOperationDomain(vendorContract, {
       ),
     };
   },
-  fetchLogo: (context, input) => fetchVendorLogoWorkflow(context, input),
+  fetchLogo: fetchVendorLogoWorkflow,
 });

@@ -112,8 +112,6 @@ public struct ActionPlacement: Sendable {
     public let actionBar: [PlacedAction]
     /// Detail More: verbs, create, share, web, destructive.
     public let more: [[PlacedAction]]
-    /// Record handoffs drawn as an inline web row in their declared detail section.
-    public let sectionHandoffs: [String: [PlacedAction]]
 
     public init(entity: EntityDescriptor, row: EntityRow) {
         self.init(entity: entity, raw: row.raw, availability: row.actionAvailability)
@@ -186,15 +184,6 @@ public struct ActionPlacement: Sendable {
             [resolver.openOnWeb] + handoffs,
             [detailDelete].compactMap { $0 } + detailVerbs.filter(\.isDestructive),
         ].filter { !$0.isEmpty }
-        sectionHandoffs = Dictionary(
-            grouping: handoffs,
-            by: { action in
-                if case .plan(let plan) = action.kind, case .handoff(let section, _) = plan.kind {
-                    section
-                } else {
-                    ""
-                }
-            })
     }
 
     /// The selection bar for `rows`: Bulk edit, Merge (two or more), declared bulk verbs, Delete.

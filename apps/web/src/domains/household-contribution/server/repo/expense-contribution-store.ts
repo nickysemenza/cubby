@@ -91,9 +91,8 @@ const CONTRIBUTION_EXPENSE_COLUMNS = [
 
 const dirtyMatchesColumns = (
   alias: string,
-  columns: readonly string[] | null,
+  columns: readonly string[],
 ): SQL => {
-  if (columns === null) return sql`true`;
   const a = sql.identifier(alias);
   return sql`(${a}.op <> ${sqlEnumConstant(derivedWriteOpSchema, "update")} OR ${a}.columns IS NULL OR EXISTS (SELECT 1 FROM unnest(${a}.columns) AS col WHERE col = ANY(${textArrayParam(columns)})))`;
 };
@@ -933,55 +932,51 @@ export function buildExpenseContributionWeightsSql(params: {
         UNION ALL
         ${unpricedExplicitSource}
       `
-    : dirty.dirtyIds.length === 0
-      ? sql`
-          SELECT
-            ec."expenseId",
-            ec."ledgerPartyId",
-            ec."partyDeleted",
-            ec.weight
-          FROM "ExpenseContribution" ec
-          JOIN ${expense} ON ${expense.id} = ec."expenseId"
-          WHERE ec.role = ${roleSql}
-            AND ${condition}
-          UNION ALL
-          ${unpricedExplicitSource}
-        `
-      : sql`
-          SELECT
-            ec."expenseId",
-            ec."ledgerPartyId",
-            ec."partyDeleted",
-            ec.weight
-          FROM "ExpenseContribution" ec
-          JOIN ${expense} ON ${expense.id} = ec."expenseId"
-          WHERE ec.role = ${roleSql}
-            AND ${condition}
-            AND ec."expenseId" <> ALL(${uuidArrayParam(dirty.dirtyIds)})
-          UNION ALL
-          SELECT
-            live."expenseId",
-            live."ledgerPartyId",
-            live."partyDeleted",
-            live.weight
-          FROM (
-            ${expenseAllocationSeedsSql({
-              expenseIds: dirty.dirtyIds,
-              expandPurchaseSiblings: true,
-              includeFuture: true,
-            })}
-            SELECT
-              seeded."expenseId",
-              seeded."ledgerPartyId",
-              seeded."partyDeleted",
-              seeded.weight
-            FROM seeded
-            WHERE seeded.role = ${roleSql}
-              AND seeded."expenseId" = ANY(${uuidArrayParam(dirty.dirtyIds)})
-          ) live
-          UNION ALL
-          ${unpricedExplicitSource}
-        `;
+    : sql`
+        SELECT
+          ec."expenseId",
+          ec."ledgerPartyId",
+          ec."partyDeleted",
+          ec.weight
+        FROM "ExpenseContribution" ec
+        JOIN ${expense} ON ${expense.id} = ec."expenseId"
+        WHERE ec.role = ${roleSql}
+          AND ${condition}
+          ${
+            dirty.dirtyIds.length > 0
+              ? sql`AND ec."expenseId" <> ALL(${uuidArrayParam(dirty.dirtyIds)})`
+              : sql``
+          }
+        ${
+          dirty.dirtyIds.length > 0
+            ? sql`
+                UNION ALL
+                SELECT
+                  live."expenseId",
+                  live."ledgerPartyId",
+                  live."partyDeleted",
+                  live.weight
+                FROM (
+                  ${expenseAllocationSeedsSql({
+                    expenseIds: dirty.dirtyIds,
+                    expandPurchaseSiblings: true,
+                    includeFuture: true,
+                  })}
+                  SELECT
+                    seeded."expenseId",
+                    seeded."ledgerPartyId",
+                    seeded."partyDeleted",
+                    seeded.weight
+                  FROM seeded
+                  WHERE seeded.role = ${roleSql}
+                    AND seeded."expenseId" = ANY(${uuidArrayParam(dirty.dirtyIds)})
+                ) live
+              `
+            : sql``
+        }
+        UNION ALL
+        ${unpricedExplicitSource}
+      `;
 
   const isLive = sql`lp.id IS NOT NULL AND NOT raw."partyDeleted" AND ${notDeleted("lp")}`;
   const isDeletedGuest = sql`lp.id IS NOT NULL AND lp.kind = ${guestKindSql} AND (raw."partyDeleted" OR NOT (${notDeleted("lp")}))`;

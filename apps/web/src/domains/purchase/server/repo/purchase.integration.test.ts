@@ -1,22 +1,21 @@
+import { entityMergePreviewOut } from "@cubby/schemas/entity-connections";
 import type {
-  ExpenseId,
   ExpenseShortcode,
+  FinancialTransactionId,
   PurchaseId,
   PurchaseShortcode,
   VendorShortcode,
 } from "@cubby/schemas/identifiers";
-import { parseEntityId } from "@cubby/schemas/identifiers";
 import { reconcilePurchase, splitExpenseInput } from "@cubby/schemas/purchase";
 import type { RawExpenseOut } from "@cubby/schemas/work-raw-read";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
-import { createExpense } from "~/domains/expense/server/repo/crud";
-import { readExpense } from "~/domains/expense/server/repo/crud";
+import { createExpense, readExpense } from "~/domains/expense/server/repo/crud";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import * as settlement from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
@@ -44,6 +43,7 @@ import {
   entityAttachment,
   expense,
   image,
+  financialTransactionAllocation,
   purchase,
   vendorAccount,
 } from "~/server/db/schema";
@@ -52,7 +52,9 @@ import { listAuditLog } from "~/server/generic/audit-log/operations/audit-log.se
 import { purchaseChecks } from "~/server/generic/data-quality/repo/checks/purchase";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
+import { loadOperationHandler } from "~/server/operation-runtime/operation-handlers.server";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   makeExpenseInput,
@@ -75,7 +77,6 @@ import {
 import { purchaseProductsRelationAdapter } from "./purchase-products";
 import { purchaseOperatorReport } from "./report-purchase-operator";
 
-// Full-filter totals must include unloaded purchases and credits, without summing stated totals.
 describe("purchase list totals", () => {
   const ctx = withTestDb();
   it.each([
@@ -133,17 +134,23 @@ describe("purchase list totals", () => {
       });
     },
   );
+});
 
-  // Category-only rows still carry stored freshness, without hydrating Vendor fields.
-  it("reads category identity and stored freshness without loading vendor fields", async () => {
+describe("purchase category projection", () => {
+  const ctx = withTestDb();
+  it("reads an assigned category without loading Vendor fields", async () => {
     const vendorId = await vendorShortcodeByName(
       ctx.db,
       "Base purchase vendor",
     );
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Synthetic list category",
+    });
     const { output: created } = await createRepoEntity(ctx, "purchase", {
       vendorId,
       date: "2026-01-15",
       orderId: "BASE-001",
+      spendingCategoryId: category.shortcode,
     });
     const page = await purchaseScaffold.read(ctx.db, {
       filters: { vendorId },
@@ -157,11 +164,15 @@ describe("purchase list totals", () => {
     expect(page.data).toHaveLength(1);
     expect(page.data[0]).toMatchObject({
       id: created.id,
-      spendingCategoryId: null,
+      spendingCategoryId: category.shortcode,
     });
     expect(page.data[0]).not.toHaveProperty("vendorId");
     expect(page.data[0]).not.toHaveProperty("orderUrl");
   });
+});
+
+describe("purchase cancellation", () => {
+  const ctx = withTestDb();
   it("records a reviewed cancellation only after complete offsets", async () => {
     const vendorId = await vendorShortcodeByName(
       ctx.db,
@@ -224,7 +235,10 @@ describe("purchase list totals", () => {
     expect(report.operator?.health).toBe("warning");
     expect(report.operator?.summary).toContain("Cancellation reversals");
   });
+});
 
+describe("purchase order evidence", () => {
+  const ctx = withTestDb();
   it("distinguishes a receipt locator containing /order/ from an identified order", async () => {
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic receipt merchant",
@@ -271,7 +285,11 @@ describe("purchase list totals", () => {
     expect(await observe(null)).toBe("not_applicable");
     expect(await observe("SYN-1001")).toBe("gap");
   });
+});
 
+describe("purchase totals across pages", () => {
+  const ctx = withTestDb();
+  // Full-filter totals must include unloaded purchases and credits, without summing stated totals.
   it("sums live ledger rows across pages and respects the purchase filter", async () => {
     const vendorId = await vendorShortcodeByName(
       ctx.db,
@@ -294,6 +312,25 @@ describe("purchase list totals", () => {
         }),
       );
     }
+    const otherVendor = await vendorShortcodeByName(
+      ctx.db,
+      "Other totals vendor",
+    );
+    const { output: otherPurchase } = await createRepoEntity(ctx, "purchase", {
+      vendorId: otherVendor,
+      date: "2026-01-15",
+      orderId: "OTHER-TOTAL",
+      statedTotal: 10,
+    });
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Out-of-scope totals expense",
+        purchaseId: otherPurchase.id,
+        cost: 10,
+      }),
+    );
     const page = await purchaseScaffold.read(ctx.db, {
       filters: { vendorId },
       sorts: [],
@@ -518,10 +555,12 @@ describe("purchase application workflows", () => {
       limit: 20,
     });
     expect(
-      linkedAudit.entries.filter(
-        (entry) => entry.action === "update" && entry.changes?.purchaseId,
-      ),
-    ).toHaveLength(1);
+      linkedAudit.entries
+        .filter(
+          (entry) => entry.action === "update" && entry.changes?.purchaseId,
+        )
+        .map((entry) => entry.changes?.purchaseId),
+    ).toEqual([{ from: null, to: source.id }]);
     const { items: parts } = await splitExpenseWorkflow(
       context,
       splitExpenseInput.parse({
@@ -580,15 +619,19 @@ describe("purchase application workflows", () => {
         id: purchaseId,
         items: [{ id: item.id }],
       });
-    await products("attach", source.id);
-    expect(
+    const linkedProductIds = async (id: PurchaseShortcode) =>
       (
-        await purchaseProductsRelationAdapter.listPage(ctx.db, source.id, {
+        await purchaseProductsRelationAdapter.listPage(ctx.db, id, {
           offset: 0,
           limit: 50,
         })
-      ).items.map((row) => row.productId),
-    ).toEqual([item.id]);
+      ).items.map(({ productId }) => productId);
+    expect(await products("attach", source.id)).toMatchObject({
+      action: "attach",
+      entity: "purchase",
+      relation: "products",
+    });
+    expect(await linkedProductIds(source.id)).toEqual([item.id]);
     const merged = await executeEntity(context, {
       action: "merge",
       entity: "purchase",
@@ -601,43 +644,32 @@ describe("purchase application workflows", () => {
       expect(saved.purchaseId).toBe(keep.id);
       expect(saved.cost).toBe(part.cost);
     }
-    expect(
-      (
-        await purchaseProductsRelationAdapter.listPage(ctx.db, keep.id, {
-          offset: 0,
-          limit: 50,
-        })
-      ).items.map((row) => row.productId),
-    ).toEqual([item.id]);
-    await products("detach", keep.id);
-    expect(
-      (
-        await purchaseProductsRelationAdapter.listPage(ctx.db, keep.id, {
-          offset: 0,
-          limit: 50,
-        })
-      ).items,
-    ).toEqual([]);
+    expect(await linkedProductIds(keep.id)).toEqual([item.id]);
+    expect(await products("detach", keep.id)).toMatchObject({
+      action: "detach",
+      entity: "purchase",
+      relation: "products",
+    });
+    expect(await linkedProductIds(keep.id)).toEqual([]);
   });
 });
 
-const purchaseUuid = async (
+const fixtureUuid = async <Entity extends "purchase" | "expense">(
   db: Database,
-  shortcode: PurchaseShortcode,
-): Promise<PurchaseId> => {
-  const id = await resolveLiveShortcode(db, shortcode, "purchase");
-  if (!id) throw new Error(`test setup: purchase ${shortcode} did not resolve`);
-  return parseEntityId("purchase", id);
+  entity: Entity,
+  shortcode: string,
+) => {
+  const id = await resolveLiveShortcode(db, shortcode, entity);
+  if (!id)
+    throw new Error(`test setup: ${entity} ${shortcode} did not resolve`);
+  return id;
 };
 
-const expenseUuid = async (
-  db: Database,
-  shortcode: ExpenseShortcode,
-): Promise<ExpenseId> => {
-  const id = await resolveLiveShortcode(db, shortcode, "expense");
-  if (!id) throw new Error(`test setup: expense ${shortcode} did not resolve`);
-  return parseEntityId("expense", id);
-};
+const purchaseUuid = (db: Database, shortcode: PurchaseShortcode) =>
+  fixtureUuid(db, "purchase", shortcode);
+
+const expenseUuid = (db: Database, shortcode: ExpenseShortcode) =>
+  fixtureUuid(db, "expense", shortcode);
 
 const vendorShortcodeByName = async (
   db: Database,
@@ -753,22 +785,26 @@ describe("purchase repository — splitExpense", () => {
 
     const saw = parts.find((p) => p.name === "saw portion");
     const blade = parts.find((p) => p.name === "blade portion");
-    expect(saw).toBeDefined();
-    expect(blade).toBeDefined();
-    expect(saw?.costType).toBe("tools");
-    expect(saw?.trade).toBe("cabinetry");
-    expect(saw?.projectId).toBe(project.id);
-    expect(saw?.productId).toBe(product.id);
-    expect(blade?.costType).toBe("materials");
-    expect(blade?.trade).toBe("other");
-    expect(blade?.projectId).toBeNull();
-    expect(blade?.productId).toBeNull();
+    expect(saw).toMatchObject({
+      cost: 70,
+      costType: "tools",
+      trade: "cabinetry",
+      projectId: project.id,
+      productId: product.id,
+    });
+    expect(blade).toMatchObject({
+      cost: 30,
+      costType: "materials",
+      trade: "other",
+      projectId: null,
+      productId: null,
+    });
 
     const [originalRow] = await getDb(ctx.db)
       .select({ deletedAt: expense.deletedAt })
       .from(expense)
       .where(eq(expense.id, comboUuid));
-    expect(originalRow?.deletedAt).not.toBeNull();
+    expect(originalRow?.deletedAt).toBeInstanceOf(Date);
     const lines = await getPurchaseExpenses(ctx.db, chargeUuid);
     expect(lines.map((l) => l.id).sort()).toEqual(
       parts.map((p) => p.id).sort(),
@@ -823,18 +859,36 @@ describe("purchase repository — splitExpense", () => {
 
     const charge = await readPurchaseById(ctx.db, chargeUuid);
     expect(charge.statedTotal).toBeNull();
-    expect(
-      (await getPurchaseExpenses(ctx.db, chargeUuid)).reduce(
-        (sum, l) => sum + (l.cost ?? 0),
-        0,
-      ),
-    ).toBe(100);
+    const lines = await getPurchaseExpenses(ctx.db, chargeUuid);
+    expect(lines.map(({ id, cost }) => ({ id, cost }))).toEqual([
+      { id: combo.id, cost: 100 },
+    ]);
     expect(charge.expenseTotal).toBe(100);
     expect(await readExpense(ctx.db, combo.id)).toMatchObject({
       cost: 100,
     });
   });
 });
+
+const attachDocumentRow = async (
+  db: Database,
+  purchaseIdUuid: PurchaseId,
+  label: string,
+) => {
+  const img = await insertWithShortcode(db, "image", {
+    key: `test-documents/${label}.pdf`,
+    filename: `${label}.pdf`,
+    contentType: "application/pdf",
+    size: 100,
+    status: "UPLOADED",
+  });
+  const join = await insertAndReturn(db, entityAttachment, {
+    entityId: purchaseIdUuid,
+    entityKind: "purchase",
+    imageId: img.id,
+  });
+  return { image: img, imageId: img.id, joinId: join.id };
+};
 
 describe("purchase repository — mergePurchases", () => {
   const ctx = withTestDb();
@@ -941,8 +995,11 @@ describe("purchase repository — mergePurchases", () => {
             id: sourceOrderObservation.id,
             purchaseId: sourceOrderObservation.purchaseId,
           })
-          .from(sourceOrderObservation),
-      ).toEqual(expect.arrayContaining(originals));
+          .from(sourceOrderObservation)
+          .orderBy(sourceOrderObservation.id),
+      ).toEqual(
+        originals.toSorted((left, right) => left.id.localeCompare(right.id)),
+      );
     } finally {
       spy.mockRestore();
     }
@@ -983,11 +1040,16 @@ describe("purchase repository — mergePurchases", () => {
         eq(purchase.id, keeper.entityId),
       );
     });
-    const pid = await locked.promise;
-    const folding = withTransaction(ctx.db, (tx) =>
-      foldChargeInto(tx, donor.entityId, keeper.entityId, ctx.actor),
-    );
+    // Reject readiness when the editor fails before acquiring the lock.
+    void editing.catch(locked.reject);
+    let folding: Promise<unknown> | undefined;
     try {
+      const pid = await locked.promise;
+      folding = withTransaction(ctx.db, (tx) =>
+        foldChargeInto(tx, donor.entityId, keeper.entityId, ctx.actor),
+      );
+      // Observe rejection while the independent blocking probe is in flight.
+      void folding.catch(() => {});
       await expect
         .poll(async () => {
           const result = await getDb(ctx.db).execute(
@@ -999,8 +1061,11 @@ describe("purchase repository — mergePurchases", () => {
         .toBe(true);
     } finally {
       release.resolve();
-      await editing;
+      // Preserve a readiness or blocking-probe failure, while still joining
+      // every transaction before the test database is torn down.
+      await Promise.allSettled([editing, folding]);
     }
+    await editing;
     await folding;
     const [saved] = await getDb(ctx.db)
       .select({ notes: purchase.notes })
@@ -1010,26 +1075,6 @@ describe("purchase repository — mergePurchases", () => {
       "Keeper research\nConcurrent research\n\nDonor research",
     );
   });
-
-  const attachDocumentRow = async (
-    purchaseShortcodeId: PurchaseShortcode,
-    label: string,
-  ) => {
-    const purchaseIdUuid = await purchaseUuid(ctx.db, purchaseShortcodeId);
-    const img = await insertWithShortcode(ctx.db, "image", {
-      key: `test-documents/${label}.pdf`,
-      filename: `${label}.pdf`,
-      contentType: "application/pdf",
-      size: 100,
-      status: "UPLOADED",
-    });
-    const join = await insertAndReturn(ctx.db, entityAttachment, {
-      entityId: purchaseIdUuid,
-      entityKind: "purchase",
-      imageId: img.id,
-    });
-    return { imageId: img.id, joinId: join.id };
-  };
 
   it("preserves both notes in requested donor order without exact duplicates", async () => {
     const vendorId = await vendorShortcodeByName(
@@ -1153,7 +1198,11 @@ describe("purchase repository — mergePurchases", () => {
       rawPayload: { retained: "source" },
       linkedPurchaseId: await purchaseUuid(ctx.db, loser.id),
     });
-    const loserDoc = await attachDocumentRow(loser.id, "loser-invoice");
+    const loserDoc = await attachDocumentRow(
+      ctx.db,
+      await purchaseUuid(ctx.db, loser.id),
+      "loser-invoice",
+    );
 
     const queue = captureBackgroundQueue();
     const merged = await mergePurchases(
@@ -1209,13 +1258,12 @@ describe("purchase repository — mergePurchases", () => {
       .select({ deletedAt: entityAttachment.deletedAt })
       .from(entityAttachment)
       .where(eq(entityAttachment.id, loserDoc.joinId));
-    expect(oldJoin?.deletedAt).not.toBeNull();
+    expect(oldJoin?.deletedAt).toBeInstanceOf(Date);
 
     // The loser is gone even at the public boundary: a soft-deleted shortcode
     // resolves to nothing rather than throwing a uuid-keyed NOT_FOUND.
     expect(await readPurchase(ctx.db, loser.id)).toBeNull();
 
-    // The keeper's rollup now covers both sides' money.
     expect(merged.purchase.expenseCount).toBe(2);
     expect(merged.purchase.expenseTotal).toBe(30);
   });
@@ -1224,7 +1272,8 @@ describe("purchase repository — mergePurchases", () => {
     const vendorId = await vendorShortcodeByName(ctx.db, "Settlement Merge");
     const createCharge = (date: string) =>
       createRepoEntity(ctx, "purchase", { vendorId, date });
-    const { output: keeper } = await createCharge("2024-02-01");
+    const { output: keeper, entityId: keeperId } =
+      await createCharge("2024-02-01");
     const { output: loserA } = await createCharge("2024-02-02");
     const { output: loserB } = await createCharge("2024-02-03");
     const loserIds = await Promise.all(
@@ -1250,8 +1299,9 @@ describe("purchase repository — mergePurchases", () => {
       sourceAliases: [],
       notes: null,
     });
+    const transactions: FinancialTransactionId[] = [];
     for (const [index, purchaseId] of loserIds.entries()) {
-      await insertSettlementTransaction(ctx.db, {
+      const transaction = await insertSettlementTransaction(ctx.db, {
         accountId: account.id,
         purchaseId,
         kind: "purchase",
@@ -1264,12 +1314,80 @@ describe("purchase repository — mergePurchases", () => {
         sourceCategory: null,
         notes: null,
       });
+      transactions.push(transaction.id);
     }
+    const allocations = () =>
+      getDb(ctx.db)
+        .select({
+          id: financialTransactionAllocation.id,
+          transactionId: financialTransactionAllocation.transactionId,
+          purchaseId: financialTransactionAllocation.purchaseId,
+          amountMinor: financialTransactionAllocation.amountMinor,
+          deletedAt: financialTransactionAllocation.deletedAt,
+        })
+        .from(financialTransactionAllocation)
+        .where(
+          inArray(financialTransactionAllocation.transactionId, transactions),
+        )
+        .orderBy(financialTransactionAllocation.amountMinor);
+    const before = await allocations();
+    expect(before).toEqual(
+      loserIds.map((purchaseId, index) => ({
+        id: expect.any(String),
+        purchaseId,
+        transactionId: transactions[index],
+        amountMinor: BigInt((index + 1) * 100),
+        deletedAt: null,
+      })),
+    );
+
+    const previewMerge = await loadOperationHandler("entity.mergePreview");
+    const preview = await previewMerge({
+      data: {
+        entity: "purchase",
+        ids: [keeper.id, loserA.id, loserB.id],
+        keepId: keeper.id,
+      },
+      request: {
+        headers: new Headers(),
+        signal: new AbortController().signal,
+        principal: {
+          ...systemPrincipal(
+            requireActor(
+              createTestRequestContext(ctx.db, {
+                auth: { userId: ctx.actor.userId },
+              }),
+            ),
+          ),
+          channel: "browser",
+          credential: "cookie",
+        },
+      },
+    });
+    if (!preview.ok) throw new Error(JSON.stringify(preview.error));
+    const { candidates } = entityMergePreviewOut.parse(preview.data);
+    for (const loser of [loserA, loserB]) {
+      expect(
+        candidates.find((candidate) => candidate.id === loser.id)?.connections,
+      ).toContainEqual(
+        expect.objectContaining({
+          edgeKey: "FinancialTransactionAllocation.purchaseId",
+          disposition: expect.objectContaining({
+            code: "move-and-sum-amounts-then-soft-delete-source",
+            effect: "move-dedupe",
+          }),
+        }),
+      );
+    }
+    expect(await allocations()).toEqual(before);
 
     await mergePurchases(
       ctx.db,
       { keepId: keeper.id, mergeIds: [loserA.id, loserB.id] },
       ctx.actor,
+    );
+    expect(await allocations()).toEqual(
+      before.map((slice) => ({ ...slice, purchaseId: keeperId })),
     );
     for (const loserId of loserIds) {
       const deleteAudits = await getDb(ctx.db)
@@ -1337,6 +1455,10 @@ describe("purchase repository — updatePurchase collision + liveness guards", (
       (await readPurchaseById(ctx.db, await purchaseUuid(ctx.db, held.id)))
         .orderId,
     ).toBe("#11325");
+    expect(
+      (await readPurchaseById(ctx.db, await purchaseUuid(ctx.db, sibling.id)))
+        .orderId,
+    ).toBe("WN-1");
 
     const { output: moved } = await updatePurchase(
       ctx.db,
@@ -1359,18 +1481,11 @@ describe("purchase repository — deletion cascades", () => {
       orderId: "EMPTY-DELETE-1",
     });
     const purchaseId = await purchaseUuid(ctx.db, emptyPurchase.id);
-    const document = await insertWithShortcode(ctx.db, "image", {
-      key: "test-documents/empty-delete.pdf",
-      filename: "empty-delete.pdf",
-      contentType: "application/pdf",
-      size: 100,
-      status: "UPLOADED",
-    });
-    const join = await insertAndReturn(ctx.db, entityAttachment, {
-      entityId: purchaseId,
-      entityKind: "purchase",
-      imageId: document.id,
-    });
+    const { image: document, joinId } = await attachDocumentRow(
+      ctx.db,
+      purchaseId,
+      "empty-delete",
+    );
 
     await expect(
       deletePurchases(ctx.db, [emptyPurchase.id], ctx.actor),
@@ -1387,13 +1502,10 @@ describe("purchase repository — deletion cascades", () => {
       await getDb(ctx.db)
         .select()
         .from(entityAttachment)
-        .where(eq(entityAttachment.id, join.id)),
+        .where(eq(entityAttachment.id, joinId)),
     ).toHaveLength(0);
     expect(
-      await getDb(ctx.db)
-        .select()
-        .from(image)
-        .where(eq(image.shortcode, document.id)),
+      await getDb(ctx.db).select().from(image).where(eq(image.id, document.id)),
     ).toHaveLength(0);
 
     const auditRows = await getDb(ctx.db)
@@ -1406,7 +1518,7 @@ describe("purchase repository — deletion cascades", () => {
           eq(auditLog.action, "delete"),
         ),
       );
-    expect(auditRows).toEqual([{ action: "delete" }]);
+    expect(auditRows).toHaveLength(1);
   });
 
   it("blocks deleting a Purchase while live expenses remain attached", async () => {
@@ -1423,18 +1535,11 @@ describe("purchase repository — deletion cascades", () => {
     const chargeId = line.purchaseId!;
     const chargeUuid = await purchaseUuid(ctx.db, chargeId);
 
-    const img = await insertWithShortcode(ctx.db, "image", {
-      key: "test-documents/deleted-charge.pdf",
-      filename: "deleted-charge.pdf",
-      contentType: "application/pdf",
-      size: 100,
-      status: "UPLOADED",
-    });
-    const join = await insertAndReturn(ctx.db, entityAttachment, {
-      entityId: chargeUuid,
-      entityKind: "purchase",
-      imageId: img.id,
-    });
+    const { joinId } = await attachDocumentRow(
+      ctx.db,
+      chargeUuid,
+      "deleted-charge",
+    );
 
     await expect(
       deletePurchases(ctx.db, [chargeId], ctx.actor),
@@ -1455,7 +1560,7 @@ describe("purchase repository — deletion cascades", () => {
     const [joinRow] = await getDb(ctx.db)
       .select({ deletedAt: entityAttachment.deletedAt })
       .from(entityAttachment)
-      .where(eq(entityAttachment.id, join.id));
+      .where(eq(entityAttachment.id, joinId));
     expect(joinRow?.deletedAt).toBeNull();
   });
 
@@ -1479,7 +1584,6 @@ describe("purchase repository — deletion cascades", () => {
       ledgerPartyId: member.id,
     });
 
-    // createPurchase rejects cross-vendor vendorAccountId.
     await expect(
       createRepoEntity(ctx, "purchase", {
         vendorId: vendorA.shortcode,
@@ -1488,7 +1592,6 @@ describe("purchase repository — deletion cascades", () => {
       }),
     ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
 
-    // Valid creation succeeds.
     const created = await createRepoEntity(ctx, "purchase", {
       vendorId: vendorA.shortcode,
       vendorAccountId: accountA.shortcode,
@@ -1637,26 +1740,3 @@ describe("purchase repository — deletion cascades", () => {
     expect(siblings).toEqual([siblingRetailer.id, unbookedRetailer.id].sort());
   });
 });
-
-/**
- * The load-bearing guard: attaching charges to expenses must be invisible to
- * every spend number in the app, and `statedTotal` must never reach one.
- */
-/**
- * `resolvePurchaseSort` — the sort keys that are NOT columns on `Purchase`:
- * the joined vendor name and correlated rollups. The generic
- * column path can't produce them, so a regression here silently falls back to
- * the default order rather than erroring.
- */
-
-/**
- * `computeChanges` diffs raw DB columns, so a moved FK like `vendorId` lands
- * in `AuditLog.changes` as the internal uuid — every existing row has it baked
- * in that way. `getAuditLog` resolves it to the public shortcode at READ time
- * (batched onto the same `lookupShortcodes` round-trip that already resolves
- * the entry's own `entityId`), which is the only fix that also covers history
- * instead of just new writes. See `EDGE_KEY_TARGET_ENTITY` in
- * `server/db/entity-incoming-edges.ts` — the (entityKind, fieldName) → target
- * entity map this derives from `INCOMING_EDGES` rather than a second,
- * hand-kept table.
- */

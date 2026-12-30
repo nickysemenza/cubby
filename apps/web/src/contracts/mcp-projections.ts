@@ -11,13 +11,6 @@ import { z } from "zod";
  * generator loads them with the tool declarations.
  */
 
-function parseAs<TSchema extends z.ZodType, TInput>(
-  schema: TSchema,
-  input: TInput,
-): z.output<TSchema> {
-  return schema.parse(input);
-}
-
 const linkedProductsInput = z.array(productRefOut).optional();
 const usdaProjectionInput = foodSummary.extend({
   linkedProducts: linkedProductsInput,
@@ -51,8 +44,8 @@ function orderNutrientSummary<T extends { name: string; unit: string }>(
   summary: T[],
 ): T[] {
   return summary
-    .map((entry, index) => ({ entry, index, rank: nutrientRank(entry) }))
-    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry) => ({ entry, rank: nutrientRank(entry) }))
+    .sort((a, b) => a.rank - b.rank)
     .map((entry) => entry.entry);
 }
 
@@ -84,8 +77,8 @@ const linkedProductsProjection = (food: UsdaListProjectionInput) =>
     name: product.name,
   }));
 
-export function slimUsdaFood<TInput>(row: TInput) {
-  const food = parseAs(usdaProjectionInput, row);
+export function slimUsdaFood(row: unknown) {
+  const food = usdaProjectionInput.parse(row);
   return mcpUsdaFoodOut.parse({
     fdc_id: food.fdc_id,
     ...usdaIdentityProjection(food),
@@ -94,8 +87,8 @@ export function slimUsdaFood<TInput>(row: TInput) {
   });
 }
 
-export function slimUsdaFoodListItem<TInput>(row: TInput) {
-  const food = parseAs(usdaListProjectionInput, row);
+export function slimUsdaFoodListItem(row: unknown) {
+  const food = usdaListProjectionInput.parse(row);
   return mcpUsdaFoodListItemOut.parse({
     fdc_id: food.fdc_id,
     ...usdaIdentityProjection(food),
@@ -194,22 +187,17 @@ function coverageFor(entity: keyof typeof entitySummary, item: ProjectionItem) {
   );
   if (!parsed.success) return undefined;
   const quality = parsed.data;
+  const checksOf = (kind: "missing" | "defect") => [
+    ...new Set(
+      (quality.gaps ?? [])
+        .filter((gap) => gap.kind === kind)
+        .map((gap) => gap.check),
+    ),
+  ];
   return {
     status: quality.status ?? null,
-    missingChecks: [
-      ...new Set(
-        (quality.gaps ?? [])
-          .filter((gap) => gap.kind === "missing")
-          .map((gap) => String(gap.check)),
-      ),
-    ],
-    defectChecks: [
-      ...new Set(
-        (quality.gaps ?? [])
-          .filter((gap) => gap.kind === "defect")
-          .map((gap) => String(gap.check)),
-      ),
-    ],
+    missingChecks: checksOf("missing"),
+    defectChecks: checksOf("defect"),
   };
 }
 
@@ -269,8 +257,7 @@ export function projectEntityResult<TResult extends ProjectableEntityResult>(
     })
     .passthrough()
     .parse(result);
-  if (!["get", "list", "create", "update", "merge"].includes(payload.action))
-    return result;
+  if (!["get", "list", "merge"].includes(payload.action)) return result;
   if (payload.action === "list") {
     return {
       ...payload,
@@ -284,7 +271,7 @@ export function projectEntityResult<TResult extends ProjectableEntityResult>(
     item: summarizeEntityItem(
       payload.entity,
       payload.item,
-      ["create", "update", "merge"].includes(payload.action),
+      payload.action === "merge",
     ),
   };
 }

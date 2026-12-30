@@ -108,7 +108,7 @@ function SharedRankings({
         value && patch({ recipePool: value as RankingRecipePool })
       }
       options={[
-        { value: "tried", label: "Tried by me" },
+        { value: "tried", label: "Tried" },
         { value: "all", label: "All recipes" },
       ]}
     />

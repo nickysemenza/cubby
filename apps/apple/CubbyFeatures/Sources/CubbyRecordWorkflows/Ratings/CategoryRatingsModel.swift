@@ -80,9 +80,22 @@ final class CategoryRatingsModel {
 
     /// Reloads everything already on screen, so a save on an older row keeps that row visible.
     func loadRecent() async {
-        let limit = min(200, max(Self.pageSize, experiences.count))
-        let input = RankingExperiencesInput(categoryId: scope.categoryId, limit: limit)
-        await recent.refresh { [client] in try await client.rankingExperiences(input) }
+        let depth = max(Self.pageSize, experiences.count)
+        let categoryID = scope.categoryId
+        await recent.refresh { [client] in
+            let limit = min(200, depth)
+            var result = try await client.rankingExperiences(.init(categoryId: categoryID, limit: limit))
+            var seen = Set(result.items.map(\.id))
+            while result.items.count < depth, let cursor = result.nextCursor {
+                try Task.checkCancellation()
+                let page = try await client.rankingExperiences(
+                    .init(categoryId: categoryID, limit: min(200, depth - result.items.count), cursor: cursor)
+                )
+                result.items += page.items.filter { seen.insert($0.id).inserted }
+                result.nextCursor = page.nextCursor
+            }
+            return result
+        }
     }
 
     func loadEarlier() async {

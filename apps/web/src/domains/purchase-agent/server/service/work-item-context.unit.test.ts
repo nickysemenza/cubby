@@ -245,10 +245,12 @@ describe("ephemeral attachment images", () => {
       type: "text",
       text: expect.stringContaining("Image omitted"),
     });
-    // The durable messages are never rewritten.
-    expect(images(durable)).toEqual([]);
-    // The request projection still trims older seen images as before.
-    expect(images(currentWorkItemMessages(hydrated))).toEqual(["B", "C"]);
+    // Hydration must leave each stored placeholder untouched.
+    expect(
+      durable
+        .filter((message) => message.role === "toolResult")
+        .map(({ content }) => content[1]),
+    ).toEqual([first, second, third]);
     held.retain(hydrated.slice(-2));
     expect(images(hydrateAttachmentImages(durable, held))).toEqual(["C"]);
     held.retain([]);
@@ -295,8 +297,8 @@ describe("ephemeral attachment images", () => {
     expect(images(read("A", "B", "C", "D"))).toEqual(["A", "B", "C", "D"]);
     const next = read("E");
     expect(images(next)).toEqual(["A", "B", "C", "D", "E"]);
-    for (const id of "ABCDE")
-      expect(JSON.stringify(next)).toContain("IMG-" + id.repeat(5));
+    const nextText = JSON.stringify(next);
+    for (const id of "ABCDE") expect(nextText).toContain("IMG-" + id.repeat(5));
     read("A", "B");
     expect(images(read("C", "D", "E")).slice(-5)).toEqual([
       "A",
@@ -316,10 +318,28 @@ describe("ephemeral attachment images", () => {
   it("evicts by size but always keeps the newest image", () => {
     const held = new AttachmentImages(4, 10);
     const old = held.hold({ data: "O".repeat(8), mimeType: "image/png" });
-    held.hold({ data: "N".repeat(20), mimeType: "image/png" });
+    const newest = held.hold({ data: "N".repeat(20), mimeType: "image/png" });
     expect(held.size).toBe(1);
-    const key = /attachment-image:([\w-]+)/u.exec(old.text)?.[1];
-    expect(held.get(key!)).toBeUndefined();
+    const messages = [
+      fromPartial<Message>({
+        role: "toolResult",
+        toolCallId: "image",
+        toolName: "mcp__cubby__purchase_import_read",
+        content: [old, newest],
+        isError: false,
+      }),
+    ];
+    const hydrated = hydrateAttachmentImages(messages, held);
+    expect(images(hydrated)).toEqual(["N"]);
+    expect(hydrated[0]).toMatchObject({
+      content: [
+        {
+          type: "text",
+          text: expect.stringContaining("Read that attachment again"),
+        },
+        { type: "image", data: "N".repeat(20) },
+      ],
+    });
   });
 });
 

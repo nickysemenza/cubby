@@ -68,7 +68,7 @@ const plotFormulaNodeSchema = z.discriminatedUnion("op", [
   }),
   z.object({
     op: z.literal("const"),
-    value: z.number().finite(),
+    value: z.number(),
     label: z.string().min(1).max(40).optional(),
   }),
   z.object({

@@ -11,6 +11,7 @@ import { loadGmailCursor } from "~/domains/purchase-import/server/repo/gmail/per
 import { listMemberMailboxes } from "~/domains/purchase-import/server/repo/gmail/targets";
 import { vendorSearchTerms } from "~/domains/purchase-import/server/repo/gmail/vendor-identity";
 import { vendorMailQueries } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
+import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import { GENERIC_BRAND_SYSTEM_KEY } from "~/domains/vendor/server/repo/product-brand";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -32,6 +33,7 @@ export async function vendorMailSearchReport(
   const [[row], mailboxes] = await Promise.all([
     getDb(db)
       .select({
+        shortcode: vendor.shortcode,
         systemKey: vendor.systemKey,
         website: vendor.website,
         orderEmailSenders: vendor.orderEmailSenders,
@@ -48,8 +50,24 @@ export async function vendorMailSearchReport(
         text: "Generic / Unbranded is a Brand only and has no order-mail searches.",
       },
     ];
+  const attributions = row
+    ? await readSenderAttributions(db, row.orderEmailSenders)
+    : [];
+  const attributed = new Set(
+    attributions
+      .filter(({ vendorId: owner }) => owner === row?.shortcode)
+      .map(({ sender }) => sender),
+  );
   const queries = row
-    ? vendorMailQueries(vendorId, vendorSearchTerms(row))
+    ? vendorMailQueries(
+        vendorId,
+        vendorSearchTerms({
+          ...row,
+          orderEmailSenders: row.orderEmailSenders.filter((address) =>
+            attributed.has(address.trim().toLowerCase()),
+          ),
+        }),
+      )
     : [];
   if (queries.length === 0)
     return [

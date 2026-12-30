@@ -1,6 +1,6 @@
 "use client";
 
-import { addDays, type Locale } from "date-fns";
+import { addDays } from "date-fns";
 import {
   createContext,
   type ReactElement,
@@ -14,11 +14,7 @@ import {
 
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 
-import {
-  type EventCalendarI18nConfig,
-  type EventCalendarI18nOverrides,
-  mergeEventCalendarI18n,
-} from "./event-calendar-i18n";
+import { DEFAULT_EVENT_CALENDAR_I18N } from "./event-calendar-i18n";
 import {
   buildEventIndex,
   defaultEventOrder,
@@ -28,7 +24,6 @@ import {
   toZoned,
   type EventCalendarDayBucket,
   type EventCalendarIndex,
-  type WeekStartsOn,
   zonedStartOfDay,
 } from "./event-calendar-lib";
 import type {
@@ -41,7 +36,6 @@ import type {
   EventCalendarProposedUpdate,
   EventCalendarSegment,
   EventCalendarSlotInfo,
-  EventCalendarUpdateResult,
 } from "./event-calendar-types";
 
 interface EventCalendarActivationConfig {
@@ -58,17 +52,8 @@ interface EventCalendarCallbacks<TData> {
     segment: EventCalendarSegment<TData>,
     e: React.MouseEvent,
   ) => void;
-  onEventUpdate?: (
-    update: EventCalendarProposedUpdate<TData>,
-  ) => EventCalendarUpdateResult;
+  onEventUpdate?: (update: EventCalendarProposedUpdate<TData>) => boolean;
   canDropEvent?: (update: EventCalendarProposedUpdate<TData>) => boolean;
-  onDragBlocked?: (
-    occurrence: EventCalendarOccurrence<TData>,
-    info: {
-      gesture: "move";
-      reason: "readOnly" | "disabled" | "interactions-off";
-    },
-  ) => void;
   onSlotClick?: (slot: EventCalendarSlotInfo, e: React.MouseEvent) => void;
   onEventsChange?: (events: CalendarEvent<TData>[]) => void;
 }
@@ -115,24 +100,16 @@ export interface UseEventCalendarStateOptions<
   /** The period's events are still loading: each day draws a placeholder box. */
   loading?: boolean;
   timeZone?: string;
-  locale?: Locale;
-  weekStartsOn?: WeekStartsOn;
-  i18n?: EventCalendarI18nOverrides;
-  getEventPriority?: (event: CalendarEvent<TData>) => number;
   eventOrder?: (
     a: EventCalendarOccurrence<TData>,
     b: EventCalendarOccurrence<TData>,
   ) => number;
-  weekendDays?: number[];
   activation?: Partial<EventCalendarActivationConfig>;
 }
 
 interface EventCalendarSettings<TData> extends EventCalendarCallbacks<TData> {
   timeZone: string;
-  locale?: Locale;
-  weekStartsOn: WeekStartsOn;
-  i18n: EventCalendarI18nConfig;
-  weekendDays: number[];
+  i18n: typeof DEFAULT_EVENT_CALENDAR_I18N;
   activation?: Partial<EventCalendarActivationConfig>;
   eventOrder: (
     a: EventCalendarOccurrence<TData>,
@@ -153,10 +130,8 @@ export interface EventCalendarState<TData> {
 interface EventCalendarInternals<TData> {
   getIndex(): EventCalendarIndex<TData>;
   setDrag(drag: EventCalendarDragState<TData> | null): void;
-  applyProposedUpdate(update: EventCalendarProposedUpdate<TData>): boolean;
+  applyProposedUpdate(update: EventCalendarProposedUpdate<TData>): void;
   getSettingsVersion(): number;
-  getRootEl(): HTMLElement | null;
-  setRootEl(el: HTMLElement | null): void;
 }
 
 export interface EventCalendarInstance<TData> {
@@ -166,46 +141,28 @@ export interface EventCalendarInstance<TData> {
   internals: EventCalendarInternals<TData>;
 }
 
-const DEFAULT_WEEKEND_DAYS = [0, 6];
-const priorityOrderCache = new WeakMap<object, unknown>();
-function priorityEventOrder<TData>(
-  priority: (event: CalendarEvent<TData>) => number,
+function priorityEventOrder(
+  a: EventCalendarOccurrence,
+  b: EventCalendarOccurrence,
 ) {
-  const cached = priorityOrderCache.get(priority);
-  if (cached) {
-    // SAFETY: the cache is keyed by this exact priority function, and the only
-    // value ever stored under it is the order built for that function's TData.
-    return cached as EventCalendarSettings<TData>["eventOrder"];
-  }
-  const order = (
-    a: EventCalendarOccurrence<TData>,
-    b: EventCalendarOccurrence<TData>,
-  ) => priority(b.event) - priority(a.event) || defaultEventOrder(a, b);
-  priorityOrderCache.set(priority, order);
-  return order;
+  return (
+    (b.event.priority ?? 0) - (a.event.priority ?? 0) || defaultEventOrder(a, b)
+  );
 }
 
 function resolveSettings<TData>(
   options: UseEventCalendarStateOptions<TData>,
 ): EventCalendarSettings<TData> {
-  const priority =
-    options.getEventPriority ??
-    ((event: CalendarEvent<TData>) => event.priority ?? 0);
   return {
     timeZone:
       // oxlint-disable-next-line cubby/no-inline-display-format -- reads the runtime zone
       options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
-    locale: options.locale,
-    weekStartsOn:
-      options.weekStartsOn ?? options.locale?.options?.weekStartsOn ?? 0,
-    i18n: mergeEventCalendarI18n(options.i18n),
-    weekendDays: options.weekendDays ?? DEFAULT_WEEKEND_DAYS,
+    i18n: DEFAULT_EVENT_CALENDAR_I18N,
     activation: options.activation,
-    eventOrder: options.eventOrder ?? priorityEventOrder(priority),
+    eventOrder: options.eventOrder ?? priorityEventOrder,
     onEventClick: options.onEventClick,
     onEventUpdate: options.onEventUpdate,
     canDropEvent: options.canDropEvent,
-    onDragBlocked: options.onDragBlocked,
     onSlotClick: options.onSlotClick,
     onEventsChange: options.onEventsChange,
   };
@@ -221,12 +178,10 @@ function createEventCalendarStore<TData>(
     drag: null,
   };
   let snapshot: EventCalendarState<TData> | null = null;
-  let rootEl: HTMLElement | null = null;
   let indexCache: {
     events: CalendarEvent<TData>[];
     rangeKey: string;
     zone: string;
-    weekStartsOn: WeekStartsOn;
     order: EventCalendarSettings<TData>["eventOrder"];
     value: EventCalendarIndex<TData>;
   } | null = null;
@@ -237,7 +192,6 @@ function createEventCalendarStore<TData>(
   const range = (period: CalendarPeriod, date: Date) =>
     getViewDateRange(period, date, {
       timeZone: settings.timeZone,
-      weekStartsOn: settings.weekStartsOn,
     });
   const state = (): EventCalendarState<TData> => {
     if (snapshot) return snapshot;
@@ -257,9 +211,6 @@ function createEventCalendarStore<TData>(
   const notify = () => {
     listeners.forEach((listener) => listener());
   };
-  const setEvents = (events: CalendarEvent<TData>[]) => {
-    settings.onEventsChange?.(events);
-  };
   const getIndex = () => {
     const current = state();
     const rangeKey = getRangeKey(current.visibleRange);
@@ -268,42 +219,36 @@ function createEventCalendarStore<TData>(
       indexCache.events === current.events &&
       indexCache.rangeKey === rangeKey &&
       indexCache.zone === settings.timeZone &&
-      indexCache.weekStartsOn === settings.weekStartsOn &&
       indexCache.order === settings.eventOrder
     )
       return indexCache.value;
     const value = buildEventIndex(current.events, current.visibleRange, {
       timeZone: settings.timeZone,
-      weekStartsOn: settings.weekStartsOn,
       eventOrder: settings.eventOrder,
     });
     indexCache = {
       events: current.events,
       rangeKey,
       zone: settings.timeZone,
-      weekStartsOn: settings.weekStartsOn,
       order: settings.eventOrder,
       value,
     };
     return value;
   };
   const applyProposedUpdate = (update: EventCalendarProposedUpdate<TData>) => {
-    const result = settings.onEventUpdate?.(update);
-    if (result === false) return false;
-    const adjusted = result && typeof result === "object" ? result : update;
-    setEvents(
+    if (settings.onEventUpdate?.(update) === false) return;
+    settings.onEventsChange?.(
       state().events.map((event) =>
         event.id === update.event.id
           ? {
               ...event,
-              start: adjusted.start ?? update.start,
-              end: adjusted.end ?? update.end,
-              allDay: adjusted.allDay ?? update.allDay,
+              start: update.start,
+              end: update.end,
+              allDay: update.allDay,
             }
           : event,
       ),
     );
-    return true;
   };
   const internals: EventCalendarInternals<TData> = {
     getIndex,
@@ -314,10 +259,6 @@ function createEventCalendarStore<TData>(
     },
     applyProposedUpdate,
     getSettingsVersion: () => settingsVersion,
-    getRootEl: () => rootEl,
-    setRootEl: (element) => {
-      rootEl = element;
-    },
   };
   const instance: EventCalendarInstance<TData> = {
     getState: state,
@@ -341,11 +282,7 @@ function createEventCalendarStore<TData>(
         "date",
         "loading",
         "timeZone",
-        "locale",
-        "weekStartsOn",
-        "i18n",
         "eventOrder",
-        "weekendDays",
         "activation",
       ];
       const changed = watched.some((key) => prev[key] !== next[key]);
@@ -474,14 +411,7 @@ export function useEventCalendarWeek<TData = unknown>(day: Date) {
             a.bars.every((segment, index) => segment === b.bars[index]))),
     },
   );
-  return {
-    bars: row.bars,
-    laneCount: row.bars.reduce(
-      (max, segment) => Math.max(max, (segment.lane ?? 0) + 1),
-      0,
-    ),
-    rowStart: row.rowStart,
-  };
+  return row;
 }
 
 export function useEventCalendarSettings<TData = unknown>() {

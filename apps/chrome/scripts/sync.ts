@@ -32,6 +32,10 @@ function runOrDie(
   env: NodeJS.ProcessEnv = process.env,
 ) {
   const res = spawnSync(cmd, args, { stdio: "inherit", env });
+  if (res.error) {
+    console.error(res.error.message);
+    process.exit(1);
+  }
   if (res.status !== 0) process.exit(res.status ?? 1);
 }
 
@@ -55,8 +59,9 @@ const needsInstall =
 if (needsInstall) {
   await mkdir(dirname(installedBin), { recursive: true });
   await copyFile(builtBin, installedBin);
-  runOrDie(installedBin, ["--install-host"]);
 }
+// Registration can fail after the binary is copied. Retry it on every sync.
+runOrDie(installedBin, ["--install-host"]);
 
 // 3. Stage & atomically swap `dist/` into `Extension/` as a dev override under update.lock.
 runOrDie(installedBin, ["--stage-local", dist, "--activate"]);

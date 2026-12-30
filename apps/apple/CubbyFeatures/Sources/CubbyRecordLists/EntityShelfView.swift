@@ -19,10 +19,9 @@ package extension ListPresentationChoice {
 package struct EntityShelfView: View {
     package let descriptor: EntityDescriptor
     package let rows: [EntityRow]
-    package var density: ListPresentationChoice = .cards
-    package var section: AppSection = .browse
-    package var usesColumn = true
-    package var subtitleOverride: ((EntityRow) -> String?)? = nil
+    package var density: ListPresentationChoice
+    package var section: AppSection
+    package var usesColumn: Bool
     /// The list's Group by sections; each gets a header pinned while its cards scroll.
     package var sections: [EntityListSection]? = nil
     private let sectionIcon: ((EntityListSection) -> CubbyIcon?)?
@@ -38,7 +37,6 @@ package struct EntityShelfView: View {
         density: ListPresentationChoice = .cards,
         section: AppSection = .browse,
         usesColumn: Bool = true,
-        subtitleOverride: ((EntityRow) -> String?)? = nil,
         sections: [EntityListSection]? = nil,
         sectionIcon: ((EntityListSection) -> CubbyIcon?)? = nil,
         sectionActions: ((EntityListSection) -> EntityListSectionHeader.Actions)? = nil
@@ -48,7 +46,6 @@ package struct EntityShelfView: View {
         self.density = density
         self.section = section
         self.usesColumn = usesColumn
-        self.subtitleOverride = subtitleOverride
         self.sections = sections
         self.sectionIcon = sectionIcon
         self.sectionActions = sectionActions
@@ -129,12 +126,11 @@ package struct EntityShelfView: View {
 
     @ViewBuilder
     private func destination(for row: EntityRow) -> some View {
-        let override = subtitleOverride?(row)
-        let facts = override == nil ? subtitleFacts(for: row) : []
+        let facts = subtitleFacts(for: row)
         let card = EntityCard(
             title: row.title,
-            subtitle: override ?? subtitle(from: facts, row: row),
-            subtitlePieces: subtitleOverride == nil && facts.contains { $0.dateValue != nil } ? facts : nil,
+            subtitle: subtitle(from: facts, row: row),
+            subtitlePieces: facts.contains { $0.dateValue != nil } ? facts : nil,
             identifier: row.id,
             imageURL: row.imageURL,
             symbol: descriptor.recordSymbol(in: row),
@@ -200,8 +196,6 @@ struct EntityCard: View {
     var emoji: String? = nil
     let density: ListPresentationChoice
     var selected = false
-    var loadingDetails = false
-    var failedDetails = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: density == .compact ? 4 : CubbyTokens.Space.sm) {
@@ -239,12 +233,6 @@ struct EntityCard: View {
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                     .lineLimit(1)
             }
-            if loadingDetails || failedDetails {
-                Text(loadingDetails ? "Loading details…" : "Some details unavailable")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .padding(density == .compact ? 6 : CubbyTokens.Space.sm)
@@ -269,14 +257,11 @@ struct EntityCard: View {
             subtitlePieces?.map { piece in
                 piece.label.map { "\($0): \(piece.value)" } ?? piece.value
             }.joined(separator: ", ") ?? subtitle
-        return [
-            title, spokenSubtitle, identifier, loadingDetails ? "Loading details" : nil,
-            failedDetails ? "Some details unavailable" : nil,
-        ]
-        .compactMap { value in
-            guard let value, !value.isEmpty else { return nil }
-            return value
-        }
-        .joined(separator: ", ")
+        return [title, spokenSubtitle, identifier]
+            .compactMap { value in
+                guard let value, !value.isEmpty else { return nil }
+                return value
+            }
+            .joined(separator: ", ")
     }
 }

@@ -1,12 +1,7 @@
 import { inventoryListItemOut } from "@cubby/schemas/entities/inventory";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import {
-  inventoryShortcode,
-  locationShortcode,
-  productShortcode,
-} from "@cubby/schemas/identifiers";
+import { productShortcode } from "@cubby/schemas/identifiers";
 import { useCallback, useState } from "react";
-import { z } from "zod";
 
 import { VerbMenuItem } from "~/entity/actions/action-verb-ui";
 import type {
@@ -15,7 +10,10 @@ import type {
 } from "~/entity/actions/entity-actions";
 
 import { BulkDiscardInventoryDialog } from "./bulk-discard-inventory-dialog";
-import type { InventoryDialogItem } from "./dialog-item";
+import {
+  inventoryDialogItemSchema,
+  type InventoryDialogItem,
+} from "./dialog-item";
 
 /**
  * "Discard" for one shelf row or a whole selection of them.
@@ -35,11 +33,10 @@ import type { InventoryDialogItem } from "./dialog-item";
  * is how `product-stocked-at`'s identity rows, Locations that *are* the
  * product rather than entries holding it, stay out of this.
  */
-const discardableRow = z.object({
-  id: inventoryShortcode,
-  amount: z.object({ value: z.number(), unit: z.string() }),
-  location: z.object({ id: locationShortcode, name: z.string() }),
-  product: z.object({ id: productShortcode, name: z.string() }),
+const discardableRow = inventoryDialogItemSchema.extend({
+  product: inventoryDialogItemSchema.shape.product.extend({
+    id: productShortcode,
+  }),
 });
 
 const canonicalDiscardRow = discardableRow.omit({ amount: true }).extend({

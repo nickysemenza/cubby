@@ -75,7 +75,12 @@ export const testIngredientLine = (line: {
 const subRecipeFieldSchemas = (): z.ZodRawShape => {
   if (!(sectionIngredientOut instanceof z.ZodDiscriminatedUnion))
     throw new Error("Expected sectionIngredientOut discriminated union");
-  const option = sectionIngredientOut.options[1];
+  const option = sectionIngredientOut.options.find(
+    (candidate): candidate is z.ZodObject =>
+      candidate instanceof z.ZodObject &&
+      candidate.shape.type instanceof z.ZodLiteral &&
+      candidate.shape.type.values.has("recipe"),
+  );
   if (!(option instanceof z.ZodObject))
     throw new Error("Expected recipe line option ZodObject");
   const recipe = option.shape.recipe;

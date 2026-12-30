@@ -245,10 +245,16 @@ describe("food logging amounts", () => {
         kind: "recipe",
         batch: withMacros({
           cost: { status: "unavailable", reason: "no_data" },
-          nutrition: buildNutrition(() => ({
-            status: "unavailable",
-            reason: "no_data",
-          })),
+          nutrition: buildNutrition((nutrient) =>
+            nutrient === "kcal"
+              ? {
+                  status: "complete",
+                  lower: 800,
+                  upper: null,
+                  coverage: { covered: 1, total: 1 },
+                }
+              : { status: "unavailable", reason: "no_data" },
+          ),
         }),
         yieldBasis: {
           kind: "actual",

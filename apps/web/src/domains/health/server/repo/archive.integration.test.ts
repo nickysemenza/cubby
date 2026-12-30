@@ -434,7 +434,7 @@ describe("Health archive", () => {
     const resume = new Promise<void>((resolve) => {
       resumeHydration = resolve;
     });
-    const findFoodsBatch = vi.fn(async () => [null]);
+    const findFoodsBatch = async () => [null];
     const read = (
       client: { findFoodsBatch: () => Promise<null[]> },
       memberId: string = owner.shortcode,
@@ -616,10 +616,15 @@ describe("Health archive", () => {
         checkInWeekday: 5,
       }),
     );
-    const decision = await service.decideCheckIn(actor, {
-      checkInDate: "2026-01-02",
-      decision: "accept",
-    });
+    const accept = { checkInDate: "2026-01-02", decision: "accept" } as const;
+    const [decision, replayedDecision] = await Promise.all([
+      service.decideCheckIn(actor, accept),
+      service.decideCheckIn(actor, accept),
+    ]);
+    expect(replayedDecision).toEqual(decision);
+    expect((await service.listCheckIns(actor, { limit: 5 })).items).toEqual([
+      decision,
+    ]);
     expect(decision.acceptedTargetKcal).toBe(2100);
     expect(decision.proposal.trendWeightKg).toBe(71);
     const cached = () =>
@@ -704,6 +709,64 @@ describe("Health archive", () => {
     expect(dirty?.writeToken).not.toBe(before?.writeToken);
     expect(await benchmark()).toMatchObject({ trendWeightKg: 71 });
     expect((await repo.getReplayState(owner.id))?.earliestDirtyDate).toBeNull();
+  });
+
+  it("pages stored Coaching history in descending date and ascending identity order", async () => {
+    const { phone, owner } = await setup();
+    const service = createDefaultCoachingService(ctx.db, phone.usdaClient);
+    const actor = phone.actorContext;
+    const records = [
+      {
+        date: "2026-01-01",
+        externalKey: "older",
+        payload: { kind: "trend_benchmark", trendWeightKg: 71 },
+      },
+      {
+        date: "2026-01-02",
+        externalKey: "z",
+        payload: { kind: "trend_benchmark", trendWeightKg: 71 },
+      },
+      {
+        date: "2026-01-02",
+        externalKey: "a",
+        payload: { kind: "trend_benchmark", trendWeightKg: 71 },
+      },
+      {
+        date: "2026-01-02",
+        externalKey: "weight",
+        payload: { kind: "body_measurement", weightKg: 71 },
+      },
+    ];
+    await service.upsertHistoryBatch(
+      actor,
+      upsertCoachingHistoryBatchInputSchema.parse({
+        memberId: owner.shortcode,
+        batchKey: "history-page-order",
+        source: "prior_quick",
+        records,
+        recompute: false,
+      }),
+    );
+    const query = {
+      memberId: owner.shortcode,
+      limit: 2,
+      includeDeleted: false,
+    };
+    const first = await service.readHistory(actor, query);
+    expect(first.items.map((item) => item.externalKey)).toEqual([
+      "weight",
+      "a",
+    ]);
+    expect(first.nextCursor).toBeTruthy();
+    const second = await service.readHistory(actor, {
+      ...query,
+      cursor: first.nextCursor!,
+    });
+    expect(second.items.map((item) => item.externalKey)).toEqual([
+      "z",
+      "older",
+    ]);
+    expect(second.nextCursor).toBeNull();
   });
 
   it("recomputes a future overview after that day closes", async () => {
@@ -989,7 +1052,11 @@ describe("Health archive", () => {
       limit: 1,
       cursor: first.nextCursor ?? undefined,
     });
-    expect(next.samples[0]?.uuid).not.toBe(first.samples[0]?.uuid);
+    expect(first.samples.map((sample) => sample.uuid)).toHaveLength(1);
+    expect(next.samples.map((sample) => sample.uuid)).toHaveLength(1);
+    expect([first.samples[0]!.uuid, next.samples[0]!.uuid]).toEqual(
+      [record.uuid, original.uuid].sort().reverse(),
+    );
     expect(next.nextCursor).toBeNull();
     expect((await healthStatus(phone)).coverage[0]?.count).toBe(2);
     await uploadHealth(phone, {
@@ -1014,6 +1081,22 @@ describe("Health archive", () => {
     const touchingBefore = randomUUID();
     const touchingAfter = randomUUID();
     const straddleEnd = randomUUID();
+    const sleepSample = (
+      uuid: string,
+      start: string,
+      end: string,
+      label: string,
+    ) => ({
+      uuid,
+      start,
+      end,
+      label,
+      source: "Test Watch",
+      unit: null,
+      value: null,
+      detail: "{}",
+      parts: 0,
+    });
     await uploadHealth(phone, {
       generation,
       type: sleepType,
@@ -1021,77 +1104,47 @@ describe("Health archive", () => {
       deleted: [],
       samples: [
         // 17:45 -> 18:15 PDT on 2030-03-14 (straddles 18:00 start bound)
-        {
-          uuid: straddleStart,
-          start: "2030-03-15T00:45:00.000Z",
-          end: "2030-03-15T01:15:00.000Z",
-          source: "Test Watch",
-          unit: null,
-          value: null,
-          detail: "{}",
-          parts: 0,
-          label: "asleepCore",
-        },
+        sleepSample(
+          straddleStart,
+          "2030-03-15T00:45:00.000Z",
+          "2030-03-15T01:15:00.000Z",
+          "asleepCore",
+        ),
         // Inside window
-        {
-          uuid: insideRem,
-          start: "2030-03-15T05:00:00.000Z",
-          end: "2030-03-15T06:00:00.000Z",
-          source: "Test Watch",
-          unit: null,
-          value: null,
-          detail: "{}",
-          parts: 0,
-          label: "asleepREM",
-        },
+        sleepSample(
+          insideRem,
+          "2030-03-15T05:00:00.000Z",
+          "2030-03-15T06:00:00.000Z",
+          "asleepREM",
+        ),
         // Awake inside window
-        {
-          uuid: insideAwake,
-          start: "2030-03-15T06:00:00.000Z",
-          end: "2030-03-15T06:15:00.000Z",
-          source: "Test Watch",
-          unit: null,
-          value: null,
-          detail: "{}",
-          parts: 0,
-          label: "awake",
-        },
+        sleepSample(
+          insideAwake,
+          "2030-03-15T06:00:00.000Z",
+          "2030-03-15T06:15:00.000Z",
+          "awake",
+        ),
         // Ends at exact start bound -> 0 overlap
-        {
-          uuid: touchingBefore,
-          start: "2030-03-15T00:00:00.000Z",
-          end: "2030-03-15T01:00:00.000Z",
-          source: "Test Watch",
-          unit: null,
-          value: null,
-          detail: "{}",
-          parts: 0,
-          label: "asleepCore",
-        },
+        sleepSample(
+          touchingBefore,
+          "2030-03-15T00:00:00.000Z",
+          "2030-03-15T01:00:00.000Z",
+          "asleepCore",
+        ),
         // Starts at exact end bound -> 0 overlap
-        {
-          uuid: touchingAfter,
-          start: "2030-03-16T01:00:00.000Z",
-          end: "2030-03-16T02:00:00.000Z",
-          source: "Test Watch",
-          unit: null,
-          value: null,
-          detail: "{}",
-          parts: 0,
-          label: "asleepCore",
-        },
+        sleepSample(
+          touchingAfter,
+          "2030-03-16T01:00:00.000Z",
+          "2030-03-16T02:00:00.000Z",
+          "asleepCore",
+        ),
         // 17:45 -> 18:15 PDT on 2030-03-15 (straddles 18:00 end bound)
-        {
-          uuid: straddleEnd,
-          start: "2030-03-16T00:45:00.000Z",
-          end: "2030-03-16T01:15:00.000Z",
-          source: "Test Watch",
-          unit: null,
-          value: null,
-          detail: "{}",
-          parts: 0,
-          label: "asleepDeep",
-        },
+        sleepSample(
+          straddleEnd,
+          "2030-03-16T00:45:00.000Z",
+          "2030-03-16T01:15:00.000Z",
+          "asleepDeep",
+        ),
       ],
     });
 
@@ -1105,16 +1158,21 @@ describe("Health archive", () => {
       before,
       limit: 20,
     });
-    expect(startBounded.samples.map((s) => s.uuid)).not.toContain(
-      straddleStart,
-    );
+    expect(startBounded.samples.map((s) => s.uuid)).toEqual([
+      straddleEnd,
+      insideAwake,
+      insideRem,
+    ]);
 
     // browseOverlappingHealth includes both straddling intervals and excludes touching bounds.
-    const asleepPage = await browseOverlappingHealth(ctx.db, owner.id, {
+    const overlap = {
       type: sleepType,
       from,
       before,
       labels: ["asleepREM", "asleepDeep", "asleepCore", "asleepUnspecified"],
+    };
+    const asleepPage = await browseOverlappingHealth(ctx.db, owner.id, {
+      ...overlap,
       limit: 20,
     });
     expect(asleepPage.samples.map((s) => s.uuid)).toEqual([
@@ -1126,19 +1184,13 @@ describe("Health archive", () => {
 
     // Cursor pagination works over overlapping results.
     const paged1 = await browseOverlappingHealth(ctx.db, owner.id, {
-      type: sleepType,
-      from,
-      before,
-      labels: ["asleepREM", "asleepDeep", "asleepCore", "asleepUnspecified"],
+      ...overlap,
       limit: 2,
     });
     expect(paged1.samples.map((s) => s.uuid)).toEqual([straddleEnd, insideRem]);
     expect(paged1.nextCursor).toBeTruthy();
     const paged2 = await browseOverlappingHealth(ctx.db, owner.id, {
-      type: sleepType,
-      from,
-      before,
-      labels: ["asleepREM", "asleepDeep", "asleepCore", "asleepUnspecified"],
+      ...overlap,
       limit: 2,
       cursor: paged1.nextCursor ?? undefined,
     });
@@ -1176,7 +1228,8 @@ describe("Health archive", () => {
       deleted: [],
       samples: [
         at("08:00:00", 50),
-        // A second device sampling faster inside one 5-minute step.
+        // Both devices cover this bin, but the watch samples more frequently.
+        at("08:08:00", 52),
         at("08:05:00", 70, "Test Watch"),
         at("08:06:00", 70, "Test Watch"),
         at("08:07:00", 70, "Test Watch"),
@@ -1197,7 +1250,7 @@ describe("Health archive", () => {
       interval(day, "08:30", "08:40"),
       interval("2030-01-16", "08:00", "09:00"),
     ]);
-    expect([...result]).toEqual([[day, 60]]);
+    expect([...result]).toEqual([[day, 57]]);
     expect(await readSleepingHeartRate(ctx.db, owner.id, [])).toEqual(
       new Map(),
     );
@@ -1290,6 +1343,14 @@ describe("Health archive", () => {
       before.length,
     );
 
+    await uploadHealth(phone, {
+      generation: batch.generation,
+      type,
+      uuid: randomUUID(),
+      index: 0,
+      data: "{",
+    });
+    expect(await client.select().from(healthReadingPart)).toHaveLength(1);
     await disconnectHealth(phone, true);
     for (const table of [
       healthStream,

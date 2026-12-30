@@ -1,5 +1,11 @@
 import { productShortcode } from "@cubby/schemas/identifiers";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { createRef } from "react";
 import {
   afterEach,
@@ -138,6 +144,20 @@ function makeSharedUsdaPreview(): RepairPreviewData {
   });
 }
 
+function stubPreview(preview: RepairPreviewData) {
+  return overrideOperationDispatch(async (operation) => {
+    if (operation === "product.nutritionRepairPreview")
+      return { ok: true, data: preview };
+    return {
+      ok: false,
+      error: {
+        code: "NOT_FOUND",
+        message: `Unexpected operation ${operation}`,
+      },
+    };
+  });
+}
+
 describe("NutritionRepair", () => {
   it("hides unchanged Unknown kcal rows on weight-only proposals, renders title shortcodes as links, and wires hotkey approve", async () => {
     const preview = makeWeightOnlyPreview();
@@ -200,11 +220,11 @@ describe("NutritionRepair", () => {
       { wrapper: harness.wrapper },
     );
 
-    expect(await screen.findByText("Weights: 0 → 1 of 2")).toBeTruthy();
-    expect(screen.getByText("Calories: 0/2")).toBeTruthy();
-    expect(screen.getByText("Servings: 0/2")).toBeTruthy();
+    expect(await screen.findByText("Weights: 0 → 1 of 2")).toBeVisible();
+    expect(screen.getByText("Calories: 0/2")).toBeVisible();
+    expect(screen.getByText("Servings: 0/2")).toBeVisible();
     expect(screen.queryByText(/Unknown kcal/u)).toBeNull();
-    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeEnabled();
     // Shortcode inside the quoted title is rendered as an entity link, not raw text.
     await waitFor(() => {
       expect(container.querySelector('a[href*="IMG-AAA2"]')).not.toBeNull();
@@ -212,7 +232,12 @@ describe("NutritionRepair", () => {
 
     // Toggling "All rows" reveals the hidden unchanged nutrition rows.
     fireEvent.click(screen.getByRole("button", { name: /All rows/u }));
-    expect(screen.getAllByText(/Unknown kcal/u).length).toBeGreaterThan(0);
+    for (const layout of [
+      screen.getByRole("table"),
+      screen.getByTestId("nutrition-repair-mobile"),
+    ]) {
+      expect(within(layout).getByText(/2 oz · Unknown kcal/u)).toBeVisible();
+    }
 
     // Hotkey callback approves the selected product with its revision.
     expect(approveRef.current).toBeTypeOf("function");
@@ -243,54 +268,84 @@ describe("NutritionRepair", () => {
         source: "Variant match requires review.",
       },
     });
-    restore = overrideOperationDispatch(
-      async (key): Promise<OperationResult<OperationWireValue>> => {
-        if (key === "product.nutritionRepairPreview") {
-          return { ok: true, data: preview };
-        }
-        return {
-          ok: false,
-          error: {
-            code: "NOT_FOUND",
-            message: `Unexpected operation ${key}`,
-          },
-        };
-      },
-    );
+    restore = stubPreview(preview);
 
     render(<NutritionRepair questionId={QUESTION_ID} onDone={vi.fn()} />, {
       wrapper: harness.wrapper,
     });
 
-    expect(await screen.findByText("Shared USDA link")).toBeTruthy();
-    expect(screen.getByText("Carrots, raw")).toBeTruthy();
-    expect(screen.getByText("41 kcal · 0.93 g protein")).toBeTruthy();
+    expect(await screen.findByText("Shared USDA link")).toBeVisible();
+    expect(screen.getByText("Carrots, raw")).toBeVisible();
+    expect(screen.getByText("41 kcal · 0.93 g protein")).toBeVisible();
     // Combined USDA boilerplate on Loose Baby Carrots is suppressed once lifted to the banner.
     expect(screen.queryByText(/USDA generic reference/u)).toBeNull();
     // Deliberate item starts unchecked (2 of 3 selected).
-    expect(screen.getByText("2 of 3 selected")).toBeTruthy();
+    expect(screen.getByText("2 of 3 selected")).toBeVisible();
+    expect(
+      screen.getByText(/New products matching Carrots, raw/u),
+    ).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     await waitFor(() => {
-      expect(screen.getByText("0 of 3 selected")).toBeTruthy();
+      expect(screen.getByText("0 of 3 selected")).toBeVisible();
+      expect(
+        screen.queryByText(/New products matching Carrots, raw/u),
+      ).toBeNull();
     });
     expect(
-      screen.getByRole<HTMLButtonElement>("button", {
-        name: /Approve selected \(0\)/u,
-      }).disabled,
-    ).toBe(true);
+      screen.getByRole("button", { name: /Approve selected \(0\)/u }),
+    ).toBeDisabled();
 
     const selectAllButton = screen.getByRole<HTMLButtonElement>("button", {
       name: "Select all",
     });
     await waitFor(() => {
-      expect(selectAllButton.disabled).toBe(false);
+      expect(selectAllButton).toBeEnabled();
     });
     fireEvent.click(selectAllButton);
     // Select all only re-selects the 2 ordinary products, never the deliberate variant.
     await waitFor(() => {
-      expect(screen.getByText("2 of 3 selected")).toBeTruthy();
+      expect(screen.getByText("2 of 3 selected")).toBeVisible();
+      const table = within(screen.getByRole("table"));
+      expect(
+        table.getByRole("checkbox", {
+          name: "Include Sunridge Baby Carrots, 4 lb",
+        }),
+      ).toBeChecked();
+      expect(
+        table.getByRole("checkbox", { name: "Include Loose Baby Carrots" }),
+      ).toBeChecked();
+      expect(
+        table.getByRole("checkbox", {
+          name: "Include Shredded Carrot Variant, 1 lb",
+        }),
+      ).not.toBeChecked();
     });
+  });
+
+  it("describes a label change with no displayed nutrition delta without calling it weight-only", async () => {
+    const preview = makeSharedUsdaPreview();
+    const id = productShortcode.parse("PRD-AAA5");
+    preview.products.push({
+      id,
+      name: "Label-only revision",
+      change: {
+        id,
+        label: {
+          servingGrams: 30,
+          nutrients: { kcal: 50, protein: 2 },
+          source: null,
+        },
+        source: "Verified package label.",
+      },
+    });
+    restore = stubPreview(preview);
+    render(<NutritionRepair questionId={QUESTION_ID} onDone={vi.fn()} />, {
+      wrapper: harness.wrapper,
+    });
+    const mobile = within(await screen.findByTestId("nutrition-repair-mobile"));
+    expect(mobile.getByText("No displayed nutrition changes")).toBeVisible();
+    expect(mobile.queryByText(/Weight only/u)).toBeNull();
   });
 
   it("keeps footer actions usable on error and disables hotkey approval", async () => {
@@ -329,10 +384,12 @@ describe("NutritionRepair", () => {
       { wrapper: harness.wrapper },
     );
 
-    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This proposal could not be verified.",
+    );
     expect(
       screen.getByRole("button", { name: "Dismiss proposal" }),
-    ).toBeTruthy();
+    ).toBeEnabled();
     expect(approveRef.current).toBeNull();
   });
 
@@ -340,20 +397,7 @@ describe("NutritionRepair", () => {
     const preview = makeWeightOnlyPreview();
     preview.products[0]!.deliberateSelection = true;
     const approveRef = createRef<(() => void) | null>();
-    restore = overrideOperationDispatch(
-      async (key): Promise<OperationResult<OperationWireValue>> => {
-        if (key === "product.nutritionRepairPreview") {
-          return { ok: true, data: preview };
-        }
-        return {
-          ok: false,
-          error: {
-            code: "NOT_FOUND",
-            message: `Unexpected operation ${key}`,
-          },
-        };
-      },
-    );
+    restore = stubPreview(preview);
 
     render(
       <NutritionRepair
@@ -365,13 +409,27 @@ describe("NutritionRepair", () => {
       { wrapper: harness.wrapper },
     );
 
+    const table = within(await screen.findByRole("table"));
+    const mobile = within(screen.getByTestId("nutrition-repair-mobile"));
+    for (const layout of [table, mobile]) {
+      expect(
+        layout.getByText(/Check the variant and serving against the package/u),
+      ).toBeVisible();
+    }
+    const checkbox = table.getByRole("checkbox", {
+      name: /Include Dried Sage Sprigs/u,
+    });
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Approve change" }),
+      ).toBeEnabled(),
+    );
+    expect(checkbox).toBeChecked();
     expect(
-      (
-        await screen.findAllByText(
-          /Check the variant and serving against the package/u,
-        )
-      ).length,
-    ).toBeGreaterThan(0);
+      screen.getByRole("button", { name: "Approve change" }),
+    ).not.toHaveAttribute("aria-keyshortcuts");
     expect(approveRef.current).toBeNull();
   });
 });

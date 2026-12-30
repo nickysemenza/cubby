@@ -7,21 +7,6 @@ import {
 import type { SortingState } from "@tanstack/react-table";
 
 /**
- * Primary sort only — for single-sort consumers (the remote USDA list API).
- * List pages use `buildSortsParams` (the full shift-click stack).
- */
-export const buildSortParams = (
-  sorting: SortingState,
-  initialSort: string,
-): SortParams => {
-  const sortParams: SortParams = {
-    direction: sorting[0]?.desc ? "desc" : "asc",
-    orderBy: sorting[0]?.id ?? initialSort,
-  };
-  return sortParams;
-};
-
-/**
  * Full sort stack for the list operation input. A cleared sort (a third click
  * with enableSortingRemoval) falls back to the table's opening sort.
  */

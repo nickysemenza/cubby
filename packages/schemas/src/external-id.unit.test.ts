@@ -13,13 +13,24 @@ describe("external identifiers", () => {
     expect(externalIdSource.safeParse("home_depot").success).toBe(false);
   });
 
-  it("allows only one identifier in each source/kind slot", () => {
+  it("requires exactly one primary in each source/kind replacement slot", () => {
     expect(
       externalIdInputs.safeParse([
         { source: "amazon", kind: "asin", externalId: "B000000001" },
         { source: "amazon", kind: "asin", externalId: "B000000002" },
       ]).success,
     ).toBe(false);
+    expect(
+      externalIdInputs.safeParse([
+        {
+          source: "amazon",
+          kind: "asin",
+          externalId: "B000000002",
+          isPrimary: false,
+        },
+        { source: "amazon", kind: "asin", externalId: "B000000001" },
+      ]).success,
+    ).toBe(true);
     expect(
       externalIdInputs.safeParse([
         { source: "home-depot", kind: "internet_number", externalId: "1" },

@@ -7,11 +7,6 @@ import { FormWrapper, UnifiedTextField } from "~/ui/forms/form-utils";
 
 import { Overlay } from "./overlay";
 
-function deferred() {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  return { promise, resolve: () => resolve() };
-}
-
 afterEach(() => vi.unstubAllGlobals());
 
 // Real external native submission must stay isolated from ancestor forms, and
@@ -26,8 +21,8 @@ for (const mobile of [false, true]) {
         removeEventListener() {},
       })),
     );
-    const validation = deferred();
-    const completion = deferred();
+    const validation = Promise.withResolvers<void>();
+    const completion = Promise.withResolvers<void>();
     const parentSubmit = vi.fn();
     const save = vi.fn(async () => {
       await completion.promise;
@@ -76,7 +71,6 @@ for (const mobile of [false, true]) {
       );
     }
     render(<Example />);
-    expect(screen.getAllByRole("button", { name: "Apply" })).toHaveLength(1);
     const apply = screen.getByRole("button", { name: "Apply" });
     expect(apply).toHaveAttribute("form", "part-form");
     expect(
@@ -92,11 +86,10 @@ for (const mobile of [false, true]) {
     validation.resolve();
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    const closeButton = screen.queryByRole("button", { name: "Close" });
     expect(
-      screen
-        .queryByRole("button", { name: "Close" })
-        ?.hasAttribute("disabled") ?? true,
-    ).toBe(true);
+      closeButton instanceof HTMLButtonElement ? closeButton.disabled : null,
+    ).toBe(mobile ? null : true);
     completion.resolve();
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
@@ -147,7 +140,7 @@ it("shows a rejected resolver even when the caller supplies an empty error list"
 
 describe("ordinary overlay actions", () => {
   it("blocks dismissal for a returned promise and exposes failure for retry", async () => {
-    const write = deferred();
+    const write = Promise.withResolvers<void>();
     const change = vi.fn();
     const save = vi
       .fn()
@@ -172,10 +165,8 @@ describe("ordinary overlay actions", () => {
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(change).not.toHaveBeenCalled();
     write.resolve();
-    await screen.findByRole("alert");
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "SQLSTATE 23514: synthetic_part_check",
-    );
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("SQLSTATE 23514: synthetic_part_check");
     fireEvent.click(screen.getByRole("button", { name: "Attach" }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
     await waitFor(() =>

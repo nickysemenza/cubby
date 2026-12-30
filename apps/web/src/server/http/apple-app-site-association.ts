@@ -73,7 +73,6 @@ function detailRouteComponents(): AasaComponent[] {
   return components;
 }
 
-/** Pure builder for the AASA document — kept separate from the Response so the shape is unit-testable without a fetch handler. */
 function buildAppleAppSiteAssociation() {
   return {
     applinks: {

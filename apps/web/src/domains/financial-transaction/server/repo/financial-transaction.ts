@@ -695,18 +695,14 @@ export async function insertFreshFinancialTransactions(
     })),
     owners,
   );
-  layer.audit(actor, [
-    ...evidenceAuditEntries(
+  layer.audit(
+    actor,
+    evidenceAuditEntries(
       "sourceTransactionRecord",
       acceptedSourceChanges.before,
       acceptedSourceChanges.after,
     ),
-    ...created.map((row) => ({
-      entityKind: "financialTransaction" as const,
-      entityId: row.id,
-      action: "create" as const,
-    })),
-  ]);
+  );
   return created;
 }
 

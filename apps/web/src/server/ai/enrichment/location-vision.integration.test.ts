@@ -5,10 +5,10 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { deleteImages } from "~/domains/image/server/repo/image";
+import { readLocationAiDescription } from "~/domains/location/server/repo/ai-description";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
-  aiAnalysis,
   answer,
   inventoryEntry,
   location as locationTable,
@@ -77,7 +77,9 @@ describe("describeLocation previous description", () => {
           return work(tx);
         });
       const ai: LocationVisionAiPort = {
-        ...portSaying("Synthetic stale answer"),
+        detectInventoryItems: async () => {
+          throw new Error("not used");
+        },
         describeLocation: async () => {
           if (change === "cancelled") cancelled = true;
           else
@@ -102,11 +104,8 @@ describe("describeLocation previous description", () => {
           : /Location inputs changed/,
       );
       expect(
-        await getDb(ctx.db)
-          .select()
-          .from(aiAnalysis)
-          .where(eq(aiAnalysis.entityId, location.entityId)),
-      ).toEqual([]);
+        await readLocationAiDescription(ctx.db, location.entityId),
+      ).toBeNull();
     },
   );
 
@@ -178,13 +177,12 @@ describe("describeLocation previous description", () => {
       allowCommit.resolve();
       await deletion;
     }
-    expect(await analysis).toBeInstanceOf(Error);
+    const error = await analysis;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/Location inputs changed/);
     expect(
-      await getDb(ctx.db)
-        .select()
-        .from(aiAnalysis)
-        .where(eq(aiAnalysis.entityId, location.entityId)),
-    ).toEqual([]);
+      await readLocationAiDescription(ctx.db, location.entityId),
+    ).toBeNull();
   });
 
   it("returns the description that stood before this run, and null for the first", async () => {
@@ -252,7 +250,6 @@ describe("describeLocation previous description", () => {
   });
 });
 
-// Concurrent approvals used to check the shelf before either inserted stock.
 describe("detectInventoryItems provenance", () => {
   const ctx = withTestDb();
 
@@ -306,6 +303,7 @@ describe("detectInventoryItems provenance", () => {
   });
 });
 
+// Concurrent approvals used to check the shelf before either inserted stock.
 describe("location vision stock approval", () => {
   const ctx = withTestDb();
 

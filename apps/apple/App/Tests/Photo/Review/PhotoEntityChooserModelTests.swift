@@ -478,7 +478,8 @@ struct PhotoEntityChooserModelTests {
         model.setSearchQuery("LED-1")
         #expect(model.isSearching == false)
         await model.loadInitial()
-        #expect(recorder.snapshot().contains { $0.query == nil })
+        await Task.yield()
+        #expect(recorder.snapshot().map(\.query) == [nil])
     }
 
     @Test(arguments: ["purchase", "gardenEntry", "meal", "inventory"])
@@ -644,8 +645,10 @@ struct PhotoEntityChooserModelTests {
         #expect(model.hasDateMatches)
         #expect(model.dateMatches.map(\.id) == ["PLT-touched", "PLT-active"])
         #expect(model.recentRows.map(\.id) == ["PLT-older"])
-        let dateCall = recorder.snapshot().first { !$0.filters.isEmpty }
-        #expect(dateCall?.filters.names.isEmpty == false)
+        let dateCall = try #require(recorder.snapshot().first { !$0.filters.isEmpty })
+        #expect(dateCall.filters.names == ["activeFrom", "activeTo"])
+        #expect(dateCall.filters["activeFrom"] == ["2026-09-10"])
+        #expect(dateCall.filters["activeTo"] == ["2026-09-10"])
     }
 
     private nonisolated static func day(_ value: String) -> Date {

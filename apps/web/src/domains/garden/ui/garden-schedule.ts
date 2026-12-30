@@ -2,7 +2,6 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   type GardenCropKey,
   type GardenGuideWindow,
-  gardenCropLabel,
 } from "@cubby/schemas/garden-guide";
 
 import type {
@@ -45,10 +44,7 @@ const GUIDE_SOURCE_SHORT_NAMES: Readonly<Record<string, string>> = {
   sloat: "Sloat Garden Ctr",
 };
 
-export function shortGuideSourceName(
-  sourceId: string,
-  fullName: string,
-): string {
+function shortGuideSourceName(sourceId: string, fullName: string): string {
   const mapped = GUIDE_SOURCE_SHORT_NAMES[sourceId];
   if (mapped) return mapped;
   const colonIdx = fullName.indexOf(":");
@@ -221,7 +217,6 @@ const plantingSegments = (
 export function plantingScheduleRows(
   plantings: readonly PlantingOut[],
   year: number,
-  guideKeyByPlant?: ReadonlyMap<string, GardenCropKey | null>,
   today = householdLocalDate(),
 ): ScheduleRow[] {
   const window = yearWindow(year);
@@ -247,73 +242,47 @@ export function plantingScheduleRows(
     locations.set(key, current);
   }
   return [...locations.entries()]
-    .sort(([a, aRows], [b, bRows]) =>
-      (
-        aRows[0]?.planting.locationName ??
-        (a === "unplaced" ? "No current location" : a)
-      ).localeCompare(
-        bRows[0]?.planting.locationName ??
-          (b === "unplaced" ? "No current location" : b),
-      ),
-    )
-    .flatMap(([locationId, entries]) => {
-      const cropKeys = new Set(
-        entries.flatMap(({ planting }) => {
-          const key = guideKeyByPlant?.get(planting.plantId);
-          return key ? [key] : [];
+    .map(([locationId, entries]) => ({
+      locationId,
+      entries,
+      label:
+        entries[0]?.planting.locationName ??
+        (locationId === "unplaced" ? "No current location" : locationId),
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label))
+    .flatMap(({ locationId, entries, label }) => [
+      {
+        id: `location:${locationId}`,
+        name: label,
+        depth: 0,
+        group: true,
+        segments: [],
+      },
+      ...entries
+        .sort((a, b) =>
+          a.planting.displayName.localeCompare(b.planting.displayName),
+        )
+        .map(({ planting, segments }) => {
+          const effectivePlantingStatus = fieldValueOf(planting.fields.status);
+          return {
+            id: `planting:${planting.id}`,
+            name: planting.displayName,
+            depth: 1,
+            meta: `${effectivePlantingStatus}${planting.plannedWindow ? ` · Planned window: ${planting.plannedWindow}` : ""}`,
+            metaShort: (effectivePlantingStatus ?? "Unknown").replaceAll(
+              "_",
+              " ",
+            ),
+            segments,
+            noDateLabel:
+              segments.length === 0
+                ? planting.plannedWindow
+                  ? `Planned window: ${planting.plannedWindow}`
+                  : "No dated milestones"
+                : undefined,
+          };
         }),
-      );
-      const guideRows = [...cropKeys]
-        .sort((a, b) => cropName(a).localeCompare(cropName(b)))
-        .flatMap((key) =>
-          guideScheduleRows(year, key).map((row) => ({
-            ...row,
-            id: `${row.id}:location:${locationId}`,
-            name: row.group ? `Guide: ${row.name}` : row.name,
-            depth: row.depth + 1,
-          })),
-        );
-      return [
-        {
-          id: `location:${locationId}`,
-          name:
-            entries[0]?.planting.locationName ??
-            (locationId === "unplaced" ? "No current location" : locationId),
-          depth: 0,
-          group: true,
-          segments: [],
-        },
-        ...entries
-          .sort((a, b) =>
-            a.planting.displayName.localeCompare(b.planting.displayName),
-          )
-          .map(({ planting, segments }) => {
-            const effectivePlantingStatus = fieldValueOf(
-              planting.fields.status,
-            );
-            return {
-              id: `planting:${planting.id}`,
-              name: planting.displayName,
-              depth: 1,
-              meta: `${effectivePlantingStatus}${planting.plannedWindow ? ` · Planned window: ${planting.plannedWindow}` : ""}`,
-              metaShort: (effectivePlantingStatus ?? "Unknown").replaceAll(
-                "_",
-                " ",
-              ),
-              segments,
-              noDateLabel:
-                segments.length === 0
-                  ? planting.plannedWindow
-                    ? `Planned window: ${planting.plannedWindow}`
-                    : "No dated milestones"
-                  : undefined,
-            };
-          }),
-        ...guideRows,
-      ];
-    });
+    ]);
 }
-
-export const cropName = (key: GardenCropKey) => gardenCropLabel(key);
 
 type PlantingOut = ListRowOf<"planting">;

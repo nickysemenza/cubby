@@ -30,7 +30,7 @@ import {
 } from "../repo/repair-ask";
 import { leaveAsIs } from "../repo/repair-question";
 import { startPurchaseRepairRun } from "./browser-repair";
-import { linkLines } from "./link-products";
+import { linkLines, SAME_TITLE_DOUBT_REASON } from "./link-products";
 import {
   RepairDoubt,
   RepairRefused,
@@ -57,7 +57,7 @@ export async function answerRepairQuestion(
   const ask = readRepairAsk(row.metadata);
   if (!ask) {
     return {
-      error: nothingSaved(["This question changed since you opened it."]),
+      error: nothingSaved("This question changed since you opened it."),
     };
   }
   const title = `\u201C${ask.title}\u201D`;
@@ -72,12 +72,12 @@ export async function answerRepairQuestion(
   const now = await askAgain(tx, actor, ask);
   if (now instanceof Error) {
     await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
-    return { error: nothingSaved([`${title}: ${now.message}`]) };
+    return { error: nothingSaved(`${title}: ${now.message}`) };
   }
   if (!now) {
     await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
     return {
-      error: nothingSaved([`${title} changed since you opened this.`]),
+      error: nothingSaved(`${title} changed since you opened this.`),
     };
   }
   const pick = now.choices.find(
@@ -99,7 +99,7 @@ export async function answerRepairQuestion(
       })
       .where(eq(needsYouQuestion.id, row.id));
     return {
-      error: nothingSaved([`${title} changed since you opened this.`]),
+      error: nothingSaved(`${title} changed since you opened this.`),
     };
   }
 
@@ -109,7 +109,7 @@ export async function answerRepairQuestion(
     else await write(tx, actor, now, "save", pick.choice);
   } catch (error) {
     if (!isRefusal(error)) throw error;
-    throw nothingSaved([`${title}: ${error.message}`]);
+    throw nothingSaved(`${title}: ${error.message}`);
   }
   await markNeedsYouAnswered(tx, {
     id: row.id,
@@ -157,11 +157,8 @@ async function readOrder(
   }
 }
 
-const nothingSaved = (reasons: string[]) =>
-  createAppError(
-    "CONSTRAINT_VIOLATION",
-    `Nothing was saved. ${reasons.join(" ")}`,
-  );
+const nothingSaved = (reason: string) =>
+  createAppError("CONSTRAINT_VIOLATION", `Nothing was saved. ${reason}`);
 const isRefusal = (error: unknown) =>
   error instanceof RepairRefused || error instanceof AppError;
 
@@ -188,9 +185,7 @@ const write = (
     runId: parseEntityId("run", ask.runId),
     generation: ask.generation,
     shared: ask.shared,
-    sameTitle: ask.reason.includes(
-      "Another item on this purchase has the same title.",
-    ),
+    sameTitle: ask.reason.includes(SAME_TITLE_DOUBT_REASON),
     confirmed,
   };
   const request = {

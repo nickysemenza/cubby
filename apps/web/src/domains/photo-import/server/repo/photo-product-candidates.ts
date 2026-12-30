@@ -12,6 +12,7 @@ import {
   type ImageShortcode,
   type ProductCategoryShortcode,
   type ProductId,
+  type VendorId,
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
@@ -160,7 +161,7 @@ export async function loadPhotoAcceptedSourceLines(
   for (const order of orders) {
     if (!order.purchaseId) continue;
     const purchaseLines = linesByPurchaseId.get(order.purchaseId);
-    if (!purchaseLines?.length) continue;
+    if (!purchaseLines) continue;
     const parsed = sourceOrderLinesSchema.safeParse(order.lines);
     if (!parsed.success) continue;
     for (const [lineIndex, sourceLine] of parsed.data.entries()) {
@@ -266,7 +267,8 @@ export function rankPhotoProductCandidates(
 ): RankedCandidate[] {
   const { name } = wantedIdentity;
   const wanted = productIdentityWords(name);
-  const scored = candidates.flatMap((candidate) => {
+  const firstTitle = [name, ...evidenceTexts].join("\n");
+  const scored: RankedCandidate[] = candidates.flatMap((candidate) => {
     const { shared, sharedIdentity, brandMatch, relevant } =
       productIdentityOverlap(wantedIdentity, candidate);
     const explicitComparison = comparisons.get(candidate.id);
@@ -323,14 +325,6 @@ export function rankPhotoProductCandidates(
       convergence.tier !== "review_queue"
     )
       return [];
-    const firstTitle = [name, ...evidenceTexts].join("\n");
-    const secondTitle = [
-      candidate.name,
-      candidate.model,
-      ...(candidate.aliases ?? []),
-    ]
-      .filter(Boolean)
-      .join("\n");
     const structuredColorConflict =
       Boolean(wantedIdentity.color?.trim()) &&
       Boolean(candidate.color?.trim()) &&
@@ -350,7 +344,12 @@ export function rankPhotoProductCandidates(
             : explicitComparison.size,
         }
       : {
-          ...unknownProductVariantComparison(firstTitle, secondTitle),
+          ...unknownProductVariantComparison(
+            firstTitle,
+            [candidate.name, candidate.model, ...(candidate.aliases ?? [])]
+              .filter(Boolean)
+              .join("\n"),
+          ),
           color: { relation: convergence.colorRelation },
           size: { relation: convergence.sizeRelation },
         };
@@ -362,10 +361,9 @@ export function rankPhotoProductCandidates(
     // One additional identity word (often the exact color or size) must outrank
     // every provenance preference combined. Provenance breaks ties between
     // plausible variants; it cannot turn a different variant into the match.
-    const identityScore =
-      shared.length * 30 +
-      (shared.length / Math.max(1, wanted.size)) * 35 +
-      (effectiveBrandMatch ? 50 : 0);
+    const wordScore =
+      shared.length * 30 + (shared.length / Math.max(1, wanted.size)) * 35;
+    const brandScore = effectiveBrandMatch ? 50 : 0;
     const categoryScore = convergence.categoryMatch ? 20 : 0;
     const visualScore =
       candidate.visualSimilarity !== undefined && candidate.visualSimilarity > 0
@@ -389,20 +387,9 @@ export function rankPhotoProductCandidates(
       convergenceTier === "distinct_variant" ? "none" : convergence.proofTier;
     // A proven identity outranks every fuzzy signal combined.
     const provenScore = proofTier === "proven" ? 400 : 0;
-    const score =
-      identityScore +
-      categoryScore +
-      visualScore +
-      provenanceScore +
-      identifierScore +
-      provenScore -
-      variantPenalty;
     const factors = [
-      {
-        label: "Shared identity words",
-        points: identityScore - (effectiveBrandMatch ? 50 : 0),
-      },
-      { label: "Brand match", points: effectiveBrandMatch ? 50 : 0 },
+      { label: "Shared identity words", points: wordScore },
+      { label: "Brand match", points: brandScore },
       { label: "Category match", points: categoryScore },
       { label: "Visual photo similarity", points: visualScore },
       { label: "Exact external identifier", points: identifierScore },
@@ -410,14 +397,15 @@ export function rankPhotoProductCandidates(
       { label: "Purchase and photo history", points: provenanceScore },
       { label: "Explicit variant conflict", points: -variantPenalty },
     ].filter((factor) => factor.points !== 0);
+    const score = factors.reduce((sum, factor) => sum + factor.points, 0);
     return [
       {
-        candidate,
+        ...candidate,
+        sharedNameTerms: sharedTerms,
+        brandMatches: effectiveBrandMatch,
+        variant,
         score,
         factors,
-        sharedIdentity: sharedTerms,
-        brandMatch: effectiveBrandMatch,
-        variant,
         convergenceTier,
         proofTier,
         provenBasis: proofTier === "proven" ? convergence.provenBasis : null,
@@ -425,35 +413,8 @@ export function rankPhotoProductCandidates(
     ];
   });
   return scored
-    .sort(
-      (a, b) =>
-        b.score - a.score ||
-        a.candidate.shortcode.localeCompare(b.candidate.shortcode),
-    )
-    .slice(0, limit)
-    .map(
-      ({
-        candidate,
-        score,
-        factors,
-        sharedIdentity,
-        brandMatch,
-        variant,
-        convergenceTier,
-        proofTier,
-        provenBasis,
-      }) => ({
-        ...candidate,
-        sharedNameTerms: sharedIdentity,
-        brandMatches: brandMatch,
-        variant,
-        score,
-        factors,
-        convergenceTier,
-        proofTier,
-        provenBasis,
-      }),
-    );
+    .sort((a, b) => b.score - a.score || a.shortcode.localeCompare(b.shortcode))
+    .slice(0, limit);
 }
 
 /**
@@ -500,22 +461,24 @@ export async function photoProductCandidates(
     proposal.product.kind === "existing"
       ? (proposal.product.existing?.id ?? proposal.committedProduct?.id)
       : null;
-  const [existingBrand] = existingCode
-    ? await getDb(db)
-        .select({ code: vendor.shortcode })
-        .from(product)
-        .leftJoin(
-          vendor,
-          and(eq(vendor.id, product.brandId), notDeleted(vendor)),
-        )
-        .where(and(eq(product.shortcode, existingCode), notDeleted(product)))
-    : [];
+  const changes = proposal.review?.productChanges;
+  const hasBrandChange = changes && "brandId" in changes;
+  const [existingBrand] =
+    existingCode && !hasBrandChange
+      ? await getDb(db)
+          .select({ code: vendor.shortcode })
+          .from(product)
+          .leftJoin(
+            vendor,
+            and(eq(vendor.id, product.brandId), notDeleted(vendor)),
+          )
+          .where(and(eq(product.shortcode, existingCode), notDeleted(product)))
+      : [];
   const brandId =
     proposal.product.kind === "create"
       ? proposal.product.create.brandId
-      : proposal.review?.productChanges &&
-          "brandId" in proposal.review.productChanges
-        ? proposal.review.productChanges.brandId
+      : hasBrandChange
+        ? changes.brandId
         : existingBrand?.code
           ? parseShortcodeFor("vendor", existingBrand.code)
           : null;
@@ -685,11 +648,11 @@ async function vendorNamedOnce(db: Database, name: string | null | undefined) {
   const trimmed = name?.trim();
   if (!trimmed) return null;
   const rows = await getDb(db)
-    .select({ id: vendor.id })
+    .select({ id: vendor.id, name: vendor.name })
     .from(vendor)
     .where(and(notDeleted(vendor), vendorNamedSql(trimmed)))
     .limit(2);
-  return rows.length === 1 ? rows[0]!.id : null;
+  return rows.length === 1 ? rows[0]! : null;
 }
 
 export async function findPhotoProductCandidates(
@@ -720,21 +683,23 @@ export async function findPhotoProductCandidates(
   const { name } = input;
   // A typed brand that names exactly one live Vendor is that brand: without
   // it, the brand flag stays false and same-brand variants need two shared words.
-  const brandId = input.brandId
-    ? await resolveOrThrow(db, "vendor", input.brandId)
-    : await vendorNamedOnce(db, input.brandName);
+  let brandId: VendorId | null;
+  let brandName: string | null | undefined;
+  if (input.brandId) {
+    brandId = await resolveOrThrow(db, "vendor", input.brandId);
+    const [selectedBrand] = await getDb(db)
+      .select({ name: vendor.name })
+      .from(vendor)
+      .where(eq(vendor.id, brandId));
+    brandName = selectedBrand?.name ?? input.brandName;
+  } else {
+    const matchedVendor = await vendorNamedOnce(db, input.brandName);
+    brandId = matchedVendor?.id ?? null;
+    brandName = matchedVendor?.name ?? input.brandName;
+  }
   const categoryId = input.categoryId
     ? await resolveOrThrow(db, "productCategory", input.categoryId)
     : null;
-  const selectedBrand = brandId
-    ? (
-        await getDb(db)
-          .select({ name: vendor.name })
-          .from(vendor)
-          .where(eq(vendor.id, brandId))
-      )[0]
-    : null;
-  const brandName = selectedBrand?.name ?? input.brandName;
   const words = [...productIdentityWords(name)];
   const brand = brandName?.trim();
   const descriptors = words
@@ -753,9 +718,7 @@ export async function findPhotoProductCandidates(
   const identifiers = photoCandidateIdentifiers(input.evidenceTexts ?? []);
   const verifiedGtins = verifiedGtinsOf(input.externalIds);
   const lookupIdentifiers = photoLookupIdentifiers(identifiers, verifiedGtins);
-  // Zero-LLM proof over the whole catalog, so a proven Product is never
-  // truncated out of the bounded candidate pool below.
-  const proven = await findProvenProducts(db, {
+  const baseIdentity = {
     name,
     brandId,
     brandName: brandName ?? null,
@@ -765,6 +728,11 @@ export async function findPhotoProductCandidates(
     size: input.size ?? null,
     sizeSystem: input.sizeSystem ?? null,
     fit: input.fit ?? null,
+  };
+  // Zero-LLM proof over the whole catalog, so a proven Product is never
+  // truncated out of the bounded candidate pool below.
+  const proven = await findProvenProducts(db, {
+    ...baseIdentity,
     gtins: verifiedGtins,
   });
   const provenById = new Map(
@@ -943,26 +911,21 @@ export async function findPhotoProductCandidates(
     input.size
       ? `Size: ${input.sizeSystem ? `${input.sizeSystem} ` : ""}${input.size}`
       : null,
-    ...identifiers.sort(),
+    ...identifiers,
   ]
     .filter(Boolean)
     .join("\n");
   const wantedIdentity = {
-    name,
-    brandName: brandName ?? null,
-    brandId,
-    categoryId,
-    model: input.model ?? null,
-    size: input.size ?? null,
-    sizeSystem: input.sizeSystem ?? null,
-    color: input.color ?? null,
-    fit: input.fit ?? null,
+    ...baseIdentity,
     verifiedGtins,
   };
+  const evidenceTextValues = (input.evidenceTexts ?? []).map(
+    (evidence) => evidence.text,
+  );
   const preliminary = rankPhotoProductCandidates(
     wantedIdentity,
     candidateFacts,
-    (input.evidenceTexts ?? []).map((evidence) => evidence.text),
+    evidenceTextValues,
     new Map(),
     candidateFacts.length,
   );
@@ -996,7 +959,7 @@ export async function findPhotoProductCandidates(
   const ranked = rankPhotoProductCandidates(
     wantedIdentity,
     candidateFacts,
-    (input.evidenceTexts ?? []).map((evidence) => evidence.text),
+    evidenceTextValues,
     variantComparisons,
   );
   const evidence = await loadPhotoProductEvidence(
@@ -1063,11 +1026,7 @@ export async function findPhotoProductCandidates(
 }
 
 /** Bounded top-N own item photos per Product with representations hydrated only for kept rows. */
-async function loadTopProductOwnPhotos(
-  db: Database,
-  ids: ProductId[],
-  limitPerProduct: number,
-) {
+async function loadTopProductOwnPhotos(db: Database, ids: ProductId[]) {
   const byProduct = new Map<
     ProductId,
     Array<{
@@ -1112,7 +1071,7 @@ async function loadTopProductOwnPhotos(
       capturedAt: ranked.capturedAt,
     })
     .from(ranked)
-    .where(lte(ranked.rn, limitPerProduct))
+    .where(lte(ranked.rn, OWN_PHOTO_LIMIT))
     .orderBy(asc(ranked.productId), asc(ranked.rn));
   if (!rows.length) return byProduct;
   const representations = await loadImageRepresentations(
@@ -1134,11 +1093,7 @@ async function loadTopProductOwnPhotos(
 }
 
 /** Bounded top-N recent purchase lines per Product plus total line count in one SQL query. */
-async function loadTopProductPurchaseLines(
-  db: Database,
-  ids: ProductId[],
-  limitPerProduct: number,
-) {
+async function loadTopProductPurchaseLines(db: Database, ids: ProductId[]) {
   if (!ids.length) return [];
   const ranked = getDb(db)
     .select({
@@ -1193,7 +1148,7 @@ async function loadTopProductPurchaseLines(
       totalCount: ranked.totalCount,
     })
     .from(ranked)
-    .where(lte(ranked.rn, limitPerProduct))
+    .where(lte(ranked.rn, PURCHASE_LINE_LIMIT))
     .orderBy(asc(ranked.productId), asc(ranked.rn));
 }
 
@@ -1255,14 +1210,14 @@ export async function loadPhotoProductEvidence(
   ]);
   const [inventoryEntries, ownPhotosByProduct] = await Promise.all([
     loadProductInventoryEntries(db, ids),
-    loadTopProductOwnPhotos(db, ids, OWN_PHOTO_LIMIT),
+    loadTopProductOwnPhotos(db, ids),
   ]);
   const [categories, expenseRows] = await Promise.all([
     loadCategorySummaries(
       db,
       products.flatMap((item) => (item.categoryId ? [item.categoryId] : [])),
     ),
-    loadTopProductPurchaseLines(db, ids, PURCHASE_LINE_LIMIT),
+    loadTopProductPurchaseLines(db, ids),
   ]);
   const inventoryGroups = products.map(
     (item) => inventoryEntries.get(item.id) ?? [],
@@ -1288,12 +1243,9 @@ export async function loadPhotoProductEvidence(
       return [item.id, entries];
     }),
   );
-  const expenseCountByProduct = new Map<string, number>();
   const expensesByProduct = new Map<string, typeof expenseRows>();
   for (const row of expenseRows) {
     if (!row.productId) continue;
-    if (!expenseCountByProduct.has(row.productId))
-      expenseCountByProduct.set(row.productId, row.totalCount);
     const list = expensesByProduct.get(row.productId);
     if (list) list.push(row);
     else expensesByProduct.set(row.productId, [row]);
@@ -1306,6 +1258,7 @@ export async function loadPhotoProductEvidence(
   }
   const rows = products.map((item) => {
     const itemExternalIds = externalIdsByProduct.get(item.id) ?? [];
+    const purchaseLines = expensesByProduct.get(item.id) ?? [];
     return {
       id: parseShortcodeFor("product", item.shortcode),
       name: item.name,
@@ -1326,7 +1279,7 @@ export async function loadPhotoProductEvidence(
         : null,
       externalIds: mapProductExternalIds(itemExternalIds),
       identifiers: itemExternalIds.map((entry) => entry.externalId),
-      purchaseLineCount: expenseCountByProduct.get(item.id) ?? 0,
+      purchaseLineCount: purchaseLines[0]?.totalCount ?? 0,
       stockReceiptAllowed:
         item.expectedQuantity !== 1 ||
         !publicInventoryByProduct
@@ -1335,7 +1288,7 @@ export async function loadPhotoProductEvidence(
       quantity: quantities.get(item.id),
       inventoryEntries: publicInventoryByProduct.get(item.id) ?? [],
       ownPhotos: ownPhotosByProduct.get(item.id) ?? [],
-      purchaseLines: (expensesByProduct.get(item.id) ?? []).map((row) => ({
+      purchaseLines: purchaseLines.map((row) => ({
         expenseId: parseShortcodeFor("expense", row.expenseId),
         purchaseId: row.purchaseCode
           ? parseShortcodeFor("purchase", row.purchaseCode)

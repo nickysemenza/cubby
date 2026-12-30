@@ -34,14 +34,11 @@ import {
  * purchase line, a project resource, a resolved shortcode), and all this needs
  * from any of them is a name to show beside a quantity field.
  */
-function hasStringManufacturer(
-  row: EntityActionRow,
-): row is EntityActionRow & { brandName: string } {
-  return "brandName" in row && typeof row.brandName === "string";
-}
-
 const asBulkAddProduct = (row: EntityActionRow): BulkAddProduct => {
-  const brandName = hasStringManufacturer(row) ? row.brandName : null;
+  const brandName =
+    "brandName" in row && typeof row.brandName === "string"
+      ? row.brandName
+      : null;
   return {
     id: parseShortcodeFor("product", row.id),
     name: row.name || row.id,
@@ -83,23 +80,34 @@ export function useAddToInventoryAction(): EntityActionHandles {
       try {
         // A row that does not say what its product is waits for the record that does.
         const products = await Promise.all(
-          rows.map(async (row) =>
-            rowCategoryFeature(row) === undefined
-              ? queryClient.fetchQuery(
-                  entityDetailFor("product").queryOptions(row.id),
-                )
-              : row,
-          ),
+          rows.map(async (row) => {
+            const feature = rowCategoryFeature(row);
+            if (feature !== undefined)
+              return { feature, product: asBulkAddProduct(row) };
+            const detail = await queryClient.fetchQuery(
+              entityDetailFor("product").queryOptions(row.id),
+            );
+            if (!detail)
+              throw new Error("This Product is no longer available.");
+            return {
+              feature: rowCategoryFeature(detail),
+              product: {
+                id: detail.id,
+                name: detail.name,
+                brandName: fieldValueOf(detail.fields.brandName),
+              },
+            };
+          }),
         );
-        if (products.some(isServiceRow)) {
+        if (products.some(({ feature }) => isServiceProductFeature(feature))) {
           toast.error("Services are not kept in inventory");
           return { success: false };
         }
+        setStaged(products.map(({ product }) => product));
       } catch (error) {
         showErrorToast(error, "Couldn't check the product");
         return { success: false };
       }
-      setStaged(rows.map(asBulkAddProduct));
       // The write happens in the dialog, so the bar's job is done once the
       // rows are staged — and the selection survives, because a cancelled
       // dialog should leave the operator where they were.

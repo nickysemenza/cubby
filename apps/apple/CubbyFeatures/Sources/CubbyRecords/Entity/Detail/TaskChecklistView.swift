@@ -220,7 +220,7 @@ struct TaskDependencyCardContent: View {
                 InlineLoadFailure(message: failure) {
                     await names.load(TaskDependencyNames.ids(of: row), client: app.client)
                 }
-            } else if names.loadedIDs == nil, missing > 0 {
+            } else if names.loadedIDs != TaskDependencyNames.ids(of: row), missing > 0 {
                 LoadingIndicator(label: "Loading \(title.lowercased())")
             } else if missing > 0 {
                 HStack {

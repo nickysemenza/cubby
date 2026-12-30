@@ -31,24 +31,20 @@ export function entityCalendar(kind: EntityCalendarItemKind) {
   const source: EntityCalendarSourceKind =
     kind === "expense" || kind === "purchase" ? "spending" : kind;
   const kinds: EntityCalendarSourceKind[] = [source];
+  const entity = calendarSourceEntity(source);
   return function EntityCalendar({ search, navigate }: ListSlotProps) {
     const queryClient = useQueryClient();
-    useEntityMetadata(calendarSourceEntity(source));
+    useEntityMetadata(entity);
     const specs = useMemo(
       () => calendarEntityFilterSpecs(queryClient, source),
       [queryClient],
     );
     // Opens on the same default as the entity's other list views.
-    const { initialFilter } = entityMetadata(
-      queryClient,
-      calendarSourceEntity(source),
-    ).summary.list;
+    const { initialFilter } = entityMetadata(queryClient, entity).summary.list;
     const isMobile = useIsMobile();
     const defaultPeriod = defaultCalendarPeriod(isMobile);
     const period = calendarPeriodParam.parse(search.period) ?? defaultPeriod;
-    const filterOptions = useDeferredReferenceFilterOptions(
-      calendarSourceEntity(source),
-    );
+    const filterOptions = useDeferredReferenceFilterOptions(entity);
     const filters = useMemo(
       () => ({
         filters: {

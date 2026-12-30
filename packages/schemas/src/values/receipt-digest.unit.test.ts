@@ -162,14 +162,10 @@ describe("receiptDigest", () => {
         order({ price: "25.00" }),
         order({ price: "20.00" }),
         {
-          jsonLd: [
-            { "@type": "Invoice", referencesOrder: { orderStatus: "a" } },
-          ],
+          jsonLd: [{ wrapper: { orderStatus: "a" } }],
         },
         {
-          jsonLd: [
-            { "@type": "Invoice", referencesOrder: { orderStatus: "b" } },
-          ],
+          jsonLd: [{ wrapper: { orderStatus: "b" } }],
         },
       ].map((patch) => digest(receipt(patch))),
     );

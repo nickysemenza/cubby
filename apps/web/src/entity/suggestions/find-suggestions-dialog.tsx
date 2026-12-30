@@ -65,10 +65,8 @@ const FAMILY_NOUN = {
 
 /** The dialog's starting scope; an entity list presets its own fields. */
 export type FindSuggestionsPreset = {
-  families?: readonly Family[];
   field?: {
     entity: ShortcodeEntity;
-    fields?: readonly string[];
     /** The list's current filters, so the Sweep covers what is shown. */
     filters?: SweepFieldTarget["filters"];
   };
@@ -109,10 +107,6 @@ function FamilyRow({
 }
 
 /**
- * An entity list's way into a Sweep of its own decision fields, scoped to
- * the list's current filters; the started Sweep is followed on Suggestions.
- */
-/**
  * A list's sweep over its current filters, as an `Actions` menu item. The dialog
  * is separate because it must outlive the menu that opened it.
  */
@@ -143,7 +137,6 @@ export function useFindSuggestionsAction({
             open
             onOpenChange={setOpen}
             preset={{
-              families: ["field"],
               // The list's filter patch as the Sweep's JSON target filters.
               field: { entity, filters: jsonFilters.parse(filters) },
             }}
@@ -178,14 +171,12 @@ export function FindSuggestionsDialog({
 }) {
   const queryClient = useQueryClient();
   const [families, setFamilies] = useState<ReadonlySet<Family>>(
-    () => new Set(preset?.families ?? FAMILY_ROWS.map((row) => row.family)),
+    () => new Set(FAMILY_ROWS.map((row) => row.family)),
   );
   const [fieldEntity, setFieldEntity] = useState<string | null>(
     preset?.field?.entity ?? null,
   );
-  const [fields, setFields] = useState<string[]>([
-    ...(preset?.field?.fields ?? []),
-  ]);
+  const [fields, setFields] = useState<string[]>([]);
 
   const toggle = (family: Family, checked: boolean) =>
     setFamilies((previous) => {

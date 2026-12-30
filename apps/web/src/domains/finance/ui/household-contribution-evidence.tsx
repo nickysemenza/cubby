@@ -26,6 +26,8 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { formatSignedPosition } from "./household-contribution-format";
+
 const CONTRIBUTION_TERM_META: Record<
   HouseholdContributionTerm,
   {
@@ -81,13 +83,6 @@ function formatExactCents(cents: number): string {
   return formatCurrency(cents / 100, 2, { fixedCents: true });
 }
 
-function formatSignedPositionLocal(value: number): string {
-  const cents = Math.round(value * 100);
-  if (cents === 0) return formatCurrency(0, 2, { fixedCents: true });
-  const abs = formatCurrency(Math.abs(cents) / 100, 2, { fixedCents: true });
-  return cents > 0 ? `+${abs}` : `−${abs}`;
-}
-
 function isExpenseRow(
   row: HouseholdContributionTermEvidenceOut["rows"][number],
 ): row is HouseholdContributionExpenseEvidenceRowOut {
@@ -112,7 +107,7 @@ export function ContributionTermEvidenceTable({
   isFetchingMore = false,
 }: {
   evidence: HouseholdContributionTermEvidenceOut;
-  expectedAmountCents?: number;
+  expectedAmountCents: number;
   onClose?: () => void;
   onLoadMore?: () => void;
   isFetchingMore?: boolean;
@@ -123,34 +118,31 @@ export function ContributionTermEvidenceTable({
     : `Through ${evidence.asOf}`;
   const isExpenseTerm =
     evidence.term === "funded" || evidence.term === "consumed";
-  const reconciles =
-    expectedAmountCents === undefined ||
-    evidence.totalCents === expectedAmountCents;
+  const reconciles = evidence.totalCents === expectedAmountCents;
 
   const expenseRows = isExpenseTerm ? evidence.rows.filter(isExpenseRow) : [];
   const transferRows = !isExpenseTerm
     ? evidence.rows.filter(isTransferRow)
     : [];
 
+  const dateColumn = <Row extends { date: string }>(
+    noun: "row" | "transfer",
+  ): StaticTableColumn<Row> => ({
+    id: "date",
+    header: "Date",
+    headClassName: "w-28",
+    cellClassName:
+      "font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums",
+    cell: (row) => row.date,
+    footerClassName: "text-xs font-medium",
+    footer: evidence.hasMore
+      ? `Authoritative total (all ${countLabel(evidence.rowCount, noun)})`
+      : "Authoritative total",
+  });
+
   const expenseColumns: StaticTableColumn<HouseholdContributionExpenseEvidenceRowOut>[] =
     [
-      {
-        id: "date",
-        header: "Date",
-        headClassName: "w-28",
-        cellClassName:
-          "font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums",
-        cell: (row) => row.date,
-        footerClassName: "text-xs font-medium",
-        footer: (
-          <>
-            Authoritative total
-            {evidence.hasMore
-              ? ` (all ${countLabel(evidence.rowCount, "row")})`
-              : ""}
-          </>
-        ),
-      },
+      dateColumn("row"),
       {
         id: "expense",
         header: "Expense",
@@ -222,23 +214,7 @@ export function ContributionTermEvidenceTable({
 
   const transferColumns: StaticTableColumn<HouseholdContributionTransferEvidenceRowOut>[] =
     [
-      {
-        id: "date",
-        header: "Date",
-        headClassName: "w-28",
-        cellClassName:
-          "font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums",
-        cell: (row) => row.date,
-        footerClassName: "text-xs font-medium",
-        footer: (
-          <>
-            Authoritative total
-            {evidence.hasMore
-              ? ` (all ${countLabel(evidence.rowCount, "transfer")})`
-              : ""}
-          </>
-        ),
-      },
+      dateColumn("transfer"),
       {
         id: "transfer",
         header: "Transfer",
@@ -311,7 +287,7 @@ export function ContributionTermEvidenceTable({
               )}
               {reconciles
                 ? "Reconciles"
-                : `Ledger ${formatExactCents(expectedAmountCents ?? 0)}`}
+                : `Ledger ${formatExactCents(expectedAmountCents)}`}
             </Badge>
           </Row>
           <span className="text-2xs text-muted-foreground">
@@ -410,19 +386,44 @@ export function PartyEquationBreakdown({
   const toggleTerm = (term: HouseholdContributionTerm) =>
     setActiveTerm((prev) => (prev === term ? null : term));
 
-  const expectedAmountCentsForTerm = (
-    term: HouseholdContributionTerm,
-  ): number => {
-    switch (term) {
-      case "funded":
-        return Math.round(row.initiallyOutlaid * 100);
-      case "consumed":
-        return Math.round(row.consumed * 100);
-      case "transfers_sent":
-        return Math.round(row.transfersSent * 100);
-      case "transfers_received":
-        return Math.round(row.transfersReceived * 100);
-    }
+  const termAmount = {
+    funded: row.initiallyOutlaid,
+    consumed: row.consumed,
+    transfers_sent: row.transfersSent,
+    transfers_received: row.transfersReceived,
+  } satisfies Record<HouseholdContributionTerm, number>;
+
+  const renderTerm = (term: HouseholdContributionTerm, sign = "") => {
+    const { title, inspectLabel } = CONTRIBUTION_TERM_META[term];
+    const active = activeTerm === term;
+    return (
+      <div
+        className={cn(
+          "flex items-center justify-between gap-2 rounded-control border bg-sheet px-3 py-2 transition-colors",
+          active ? "border-primary bg-fill-1" : "border-border",
+        )}
+      >
+        <dt className="space-y-0.5">
+          <span className="block text-muted-foreground">
+            {sign}
+            {title}
+          </span>
+          <button
+            type="button"
+            aria-pressed={active}
+            onClick={() => toggleTerm(term)}
+            className="text-2xs font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            {active
+              ? `Hide ${inspectLabel.toLowerCase()}`
+              : `${inspectLabel} ›`}
+          </button>
+        </dt>
+        <dd className="font-mono font-medium tabular-nums">
+          {formatCurrency(termAmount[term], 2, { fixedCents: true })}
+        </dd>
+      </div>
+    );
   };
 
   const positionCents = Math.round(row.position * 100);
@@ -443,87 +444,9 @@ export function PartyEquationBreakdown({
       </div>
 
       <dl className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
-        <div
-          className={cn(
-            "flex items-center justify-between gap-2 rounded-control border bg-sheet px-3 py-2 transition-colors",
-            activeTerm === "funded"
-              ? "border-primary bg-fill-1"
-              : "border-border",
-          )}
-        >
-          <dt className="space-y-0.5">
-            <span className="block text-muted-foreground">Initial funding</span>
-            <button
-              type="button"
-              aria-pressed={activeTerm === "funded"}
-              onClick={() => toggleTerm("funded")}
-              className="text-2xs font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              {activeTerm === "funded"
-                ? "Hide funded evidence"
-                : "Funded evidence ›"}
-            </button>
-          </dt>
-          <dd className="font-mono font-medium tabular-nums">
-            {formatCurrency(row.initiallyOutlaid, 2, { fixedCents: true })}
-          </dd>
-        </div>
-
-        <div
-          className={cn(
-            "flex items-center justify-between gap-2 rounded-control border bg-sheet px-3 py-2 transition-colors",
-            activeTerm === "transfers_sent"
-              ? "border-primary bg-fill-1"
-              : "border-border",
-          )}
-        >
-          <dt className="space-y-0.5">
-            <span className="block text-muted-foreground">
-              + Transfers sent
-            </span>
-            <button
-              type="button"
-              aria-pressed={activeTerm === "transfers_sent"}
-              onClick={() => toggleTerm("transfers_sent")}
-              className="text-2xs font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              {activeTerm === "transfers_sent"
-                ? "Hide sent transfers"
-                : "Sent transfers ›"}
-            </button>
-          </dt>
-          <dd className="font-mono font-medium tabular-nums">
-            {formatCurrency(row.transfersSent, 2, { fixedCents: true })}
-          </dd>
-        </div>
-
-        <div
-          className={cn(
-            "flex items-center justify-between gap-2 rounded-control border bg-sheet px-3 py-2 transition-colors",
-            activeTerm === "transfers_received"
-              ? "border-primary bg-fill-1"
-              : "border-border",
-          )}
-        >
-          <dt className="space-y-0.5">
-            <span className="block text-muted-foreground">
-              − Transfers received
-            </span>
-            <button
-              type="button"
-              aria-pressed={activeTerm === "transfers_received"}
-              onClick={() => toggleTerm("transfers_received")}
-              className="text-2xs font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              {activeTerm === "transfers_received"
-                ? "Hide received transfers"
-                : "Received transfers ›"}
-            </button>
-          </dt>
-          <dd className="font-mono font-medium tabular-nums">
-            {formatCurrency(row.transfersReceived, 2, { fixedCents: true })}
-          </dd>
-        </div>
+        {renderTerm("funded")}
+        {renderTerm("transfers_sent", "+ ")}
+        {renderTerm("transfers_received", "− ")}
 
         <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-sheet px-3 py-2">
           <dt className="space-y-0.5">
@@ -539,31 +462,7 @@ export function PartyEquationBreakdown({
           </dd>
         </div>
 
-        <div
-          className={cn(
-            "flex items-center justify-between gap-2 rounded-control border bg-sheet px-3 py-2 transition-colors",
-            activeTerm === "consumed"
-              ? "border-primary bg-fill-1"
-              : "border-border",
-          )}
-        >
-          <dt className="space-y-0.5">
-            <span className="block text-muted-foreground">− Consumption</span>
-            <button
-              type="button"
-              aria-pressed={activeTerm === "consumed"}
-              onClick={() => toggleTerm("consumed")}
-              className="text-2xs font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              {activeTerm === "consumed"
-                ? "Hide consumed evidence"
-                : "Consumed evidence ›"}
-            </button>
-          </dt>
-          <dd className="font-mono font-medium tabular-nums">
-            {formatCurrency(row.consumed, 2, { fixedCents: true })}
-          </dd>
-        </div>
+        {renderTerm("consumed", "− ")}
 
         <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-sheet px-3 py-2">
           <dt className="space-y-0.5">
@@ -582,7 +481,7 @@ export function PartyEquationBreakdown({
                 positionCents === 0 && "text-muted-foreground",
               )}
             >
-              {formatSignedPositionLocal(row.position)}
+              {formatSignedPosition(row.position)}
             </span>
           </dd>
         </div>
@@ -594,7 +493,7 @@ export function PartyEquationBreakdown({
             term: activeTerm,
             since,
             asOf,
-            expectedAmountCents: expectedAmountCentsForTerm(activeTerm),
+            expectedAmountCents: Math.round(termAmount[activeTerm] * 100),
             onClose: () => setActiveTerm(null),
           })
         : null}

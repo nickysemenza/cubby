@@ -47,11 +47,16 @@ const PATH =
 export function schemaAtReadPath(
   schema: z.ZodType,
   path: string,
+  exactSchema?: z.ZodType,
 ): z.ZodType | null {
   if (!PATH.test(path)) return null;
   const steps = [...path.matchAll(/([A-Za-z_]\w*)|\[(\d*)\]/gu)].map(
     (match) => match[1] ?? (match[2] === "" ? null : Number(match[2])),
   );
+  const agrees = (leaf: z.ZodType | null, first: z.ZodType) =>
+    exactSchema !== undefined
+      ? leaf === first
+      : leaf?._zod.def.type === first._zod.def.type;
   const active = new WeakMap<z.ZodType, Set<number>>();
   const walk = (current: z.ZodType, position: number): z.ZodType | null => {
     const seen = active.get(current) ?? new Set<number>();
@@ -59,6 +64,7 @@ export function schemaAtReadPath(
     seen.add(position);
     active.set(current, seen);
     try {
+      if (position === steps.length && current === exactSchema) return current;
       if (
         current instanceof z.ZodOptional ||
         current instanceof z.ZodNullable ||
@@ -66,12 +72,9 @@ export function schemaAtReadPath(
         current instanceof z.ZodPrefault ||
         current instanceof z.ZodCatch ||
         current instanceof z.ZodReadonly ||
-        current instanceof z.ZodNonOptional
+        current instanceof z.ZodNonOptional ||
+        current instanceof z.ZodLazy
       ) {
-        const inner = current.unwrap();
-        return inner instanceof z.ZodType ? walk(inner, position) : null;
-      }
-      if (current instanceof z.ZodLazy) {
         const inner = current.unwrap();
         return inner instanceof z.ZodType ? walk(inner, position) : null;
       }
@@ -97,11 +100,7 @@ export function schemaAtReadPath(
         );
         const first = inhabited[0];
         if (!first) return null;
-        return inhabited.every(
-          (leaf) => leaf?._zod.def.type === first._zod.def.type,
-        )
-          ? first
-          : null;
+        return inhabited.every((leaf) => agrees(leaf, first)) ? first : null;
       }
       if (position === steps.length) return current;
       const step = steps[position];
@@ -124,8 +123,7 @@ export function schemaAtReadPath(
             child instanceof z.ZodType ? walk(child, position + 1) : null,
           );
           const first = leaves[0];
-          return first &&
-            leaves.every((leaf) => leaf?._zod.def.type === first._zod.def.type)
+          return first && leaves.every((leaf) => agrees(leaf, first))
             ? first
             : null;
         }
@@ -173,7 +171,7 @@ const valuePath = (
       (leaf instanceof z.ZodArray || leaf instanceof z.ZodTuple)
         ? `${path}[]`
         : path;
-    const item = schemaAtReadPath(schema, itemPath);
+    const item = itemPath === path ? leaf : schemaAtReadPath(schema, itemPath);
     return (
       item?._zod.def.type === "string" ||
       schemaAtReadPath(schema, `${itemPath}.id`)?._zod.def.type === "string"
@@ -213,7 +211,12 @@ function rendererInputAvailable(
   const actual = schemaAtReadPath(root, path);
   const wanted = schemaAtReadPath(z.object({ value: expected }), "value");
   if (actual === null || wanted === null) return false;
-  if (actual instanceof z.ZodNever || actual === wanted) return true;
+  if (actual instanceof z.ZodNever) return true;
+  if (
+    schemaAtReadPath(root, path, expected) === expected ||
+    (actual === wanted && schemaAtReadPath(root, path, wanted) === wanted)
+  )
+    return true;
   if (wanted instanceof z.ZodObject)
     return (
       actual instanceof z.ZodObject &&
@@ -846,14 +849,18 @@ const checkListTimeline = (
   lookup: FieldLookup,
 ) => {
   const dateKey = (key: string, where: string) => {
-    const [root, endpoint] = key.split(".");
+    const [root, endpoint, extra] = key.split(".");
     const field = lookup.read(root ?? key, where);
     if (
       field.kind === "dateRange" &&
+      extra === undefined &&
       (endpoint === "start" || endpoint === "end")
     )
       return;
-    if (field.kind !== "date" && field.kind !== "timestamp")
+    if (
+      endpoint !== undefined ||
+      (field.kind !== "date" && field.kind !== "timestamp")
+    )
       throw new EntityDeclarationError(
         `${lookup.context}.${where} ${key} must be a date or timestamp field.`,
       );
@@ -1269,16 +1276,7 @@ export const compilePresentation = (
       rowCommand: list.rowCommand,
       swipe: list.swipe,
       links: list.links,
-      timeline:
-        list.timeline === null
-          ? null
-          : {
-              ...list.timeline,
-              lifecycle:
-                list.timeline.lifecycle === null
-                  ? null
-                  : list.timeline.lifecycle,
-            },
+      timeline: list.timeline,
     },
   };
 };

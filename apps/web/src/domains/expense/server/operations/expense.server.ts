@@ -24,7 +24,6 @@ import {
 import {
   buildExpenseAnalysisGrid,
   loadAnalysisBucketEmoji,
-  loadExpenseAnalysisCauses,
   loadExpenseAnalysisPeriod,
   loadExpenseFacetCounts,
   previousExpenseFilters,
@@ -130,7 +129,6 @@ export function expenseAnalyzeWorkflow(
       loadExpenseAnalysisPeriod(
         db,
         currentWhere,
-        currentWhere,
         input.rowDimension,
         input.columnDimension,
         projectScope,
@@ -139,7 +137,6 @@ export function expenseAnalyzeWorkflow(
       comparison
         ? loadExpenseAnalysisPeriod(
             db,
-            previousWhere,
             previousWhere,
             input.rowDimension,
             input.columnDimension,
@@ -160,32 +157,12 @@ export function expenseAnalyzeWorkflow(
       output = grid.limitResult;
     } else {
       const emoji = await loadAnalysisBucketEmoji(db, input, grid);
-      const [currentCauses, previousCauses] = await Promise.all([
-        loadExpenseAnalysisCauses(
-          db,
-          input,
-          currentWhere,
-          projectScope,
-          currentPeriod.causes,
-        ),
-        comparison
-          ? loadExpenseAnalysisCauses(
-              db,
-              input,
-              previousWhere,
-              projectScope,
-              previousPeriod?.causes,
-            )
-          : Promise.resolve(null),
-      ]);
       output = readyExpenseAnalysisOutput(
         input,
         comparison,
         currentPeriod,
         previousPeriod,
         grid,
-        currentCauses,
-        previousCauses,
         emoji,
       );
     }

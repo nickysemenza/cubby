@@ -394,10 +394,13 @@ struct ApprovePreparedOrdersTests {
     @Test("A failed commit keeps the server's raw error and is not reported as done")
     func failure() async throws {
         let (form, answers) = try ready()
-        let service = FakeCommit(failure: URLError(.badServerResponse))
+        let apiError = CubbyAPIError(
+            status: 422, operationID: "run.commitPreparedImport",
+            detail: .init(code: "INVALID_RESOLUTION", message: "Distinctive raw server refusal"))
+        let service = FakeCommit(failure: apiError)
         let model = ReportSlotModel(slot: .runImportPreparedOrders, id: "RUN-4K7M", service: service)
         #expect(await model.approve(form, answers: answers, confirmed: true) == nil)
-        #expect(model.actionError != nil)
+        #expect(model.actionError == "Distinctive raw server refusal")
         #expect(model.actionNotice == nil)
     }
 }

@@ -72,7 +72,7 @@ export function chunkReportSlots(slots: readonly ReportSlot[]): ReportSlot[][] {
   const batchable = [
     ...new Set(slots.filter((slot) => !isPagedReport(slot))),
   ].sort();
-  return batchable.length === 0 ? [] : chunk(batchable, REPORT_BATCH_LIMIT);
+  return chunk(batchable, REPORT_BATCH_LIMIT);
 }
 
 /** The outputs an open quality check asks about: they stay visible while empty. */
@@ -235,12 +235,11 @@ export function usePageLoads<E extends GenericDetailEntity>({
   const sections = sectionsOn(page, surface);
   const connected = sections.find(({ body }) => body.kind === "connected");
   // Everything a section shows or declares in `reads` is loaded, drawn or not.
-  const wanted = new Set(
-    sections.flatMap((section) => [
-      ...sectionShows(page, section, surface),
-      ...section.reads,
-    ]),
-  );
+  const outputsOf = (section: ResolvedSection): OutputKey[] => [
+    ...sectionShows(page, section, surface),
+    ...section.reads,
+  ];
+  const wanted = new Set(sections.flatMap(outputsOf));
   // One filtered preview answers for all of Connected, direct links included,
   // because it is the read the section draws.
   const viaPreview = new Set<OutputKey>(
@@ -309,14 +308,8 @@ export function usePageLoads<E extends GenericDetailEntity>({
     })),
   });
 
-  const reportSlotsOf = (outputs: Iterable<OutputKey>): ReportSlot[] =>
-    suffixes(outputs, "report:").map((slot) => reportSlot.parse(slot));
-  const outputsOf = (section: ResolvedSection): OutputKey[] => [
-    ...sectionShows(page, section, surface),
-    ...section.reads,
-  ];
-  // Closed evidence loads beside the rest, not with it, so a slow report there
-  // holds nothing up. What grows with the record's history waits to be opened.
+  // Closed evidence loads beside the rest, so a slow report there holds
+  // nothing up. What grows with the record's history waits to be opened.
   const [onOpening, withPage] = partition(
     sections,
     ({ loadOnOpen }) => loadOnOpen !== null,
@@ -325,29 +318,41 @@ export function usePageLoads<E extends GenericDetailEntity>({
     withPage,
     ({ weight, folded, tab }) => weight === "evidence" && (folded || tab),
   );
-  const anyOpen = (group: readonly ResolvedSection[]) =>
-    group.some((section) => isOpen(section.id));
-  const batched = new Set<ReportSlot>();
-  const reportBatches = [
-    { group: first, reads: true, polls: true },
-    { group: aside, reads: true, polls: anyOpen(aside) },
-    ...onOpening.map((section) => ({
-      group: [section],
-      reads: isOpen(section.id),
-      polls: isOpen(section.id),
-    })),
-  ].flatMap(({ group, reads, polls }, index) => {
-    const slots = reportSlotsOf(group.flatMap(outputsOf)).filter(
-      (slot) => !batched.has(slot),
-    );
-    for (const slot of slots) batched.add(slot);
-    return chunkReportSlots(slots).map((chunked) => ({
-      slots: chunked,
-      reads,
+  const groups = [first, aside, ...onOpening.map((section) => [section])];
+  const consumers = new Map<ReportSlot, Set<number>>();
+  groups.forEach((group, index) => {
+    for (const key of suffixes(group.flatMap(outputsOf), "report:")) {
+      const slot = reportSlot.parse(key);
+      const indexes = consumers.get(slot) ?? new Set<number>();
+      indexes.add(index);
+      consumers.set(slot, indexes);
+    }
+  });
+
+  // Batch slots with identical consumers to keep keys stable as folds open.
+  // An eager consumer keeps the slot eager even if it is also drawn lazily.
+  const slotsByConsumers = new Map<string, ReportSlot[]>();
+  for (const [slot, indexes] of consumers) {
+    const key = [...indexes].join(",");
+    const slots = slotsByConsumers.get(key) ?? [];
+    slots.push(slot);
+    slotsByConsumers.set(key, slots);
+  }
+  const reportBatches = [...slotsByConsumers.values()].flatMap((slots) => {
+    const indexes = consumers.get(slots[0]!)!;
+    const first = indexes.has(0);
+    const onOpening = !first && !indexes.has(1);
+    const polls =
+      first ||
+      [...indexes].some((index) =>
+        groups[index]?.some((section) => isOpen(section.id)),
+      );
+    return chunkReportSlots(slots).map((slots) => ({
+      slots,
+      reads: !onOpening || polls,
       polls,
-      /** Read for the page itself, so its run status is current. */
-      first: index === 0,
-      onOpening: index > 1,
+      first,
+      onOpening,
     }));
   });
   const useReportSetting =
@@ -639,9 +644,15 @@ export function usePageLoads<E extends GenericDetailEntity>({
     };
   };
 
-  const recordsOf = (viewKey: string): SharedRecordsEntry | undefined => {
-    const index = recordViews.indexOf(viewKey);
-    const query = index === -1 ? undefined : records[index];
+  const queryEntry = <T>(
+    viewKey: string,
+    views: readonly string[],
+    queries: readonly Pick<
+      UseQueryResult<T>,
+      "isPending" | "isError" | "error" | "data" | "refetch"
+    >[],
+  ) => {
+    const query = queries[views.indexOf(viewKey)];
     if (!query) return undefined;
     return {
       isPending: query.isPending,
@@ -651,19 +662,10 @@ export function usePageLoads<E extends GenericDetailEntity>({
       refetch: () => void query.refetch(),
     };
   };
-
-  const chartOf = (viewKey: string): SharedChartEntry | undefined => {
-    const index = chartViews.indexOf(viewKey);
-    const query = index === -1 ? undefined : charts[index];
-    if (!query) return undefined;
-    return {
-      isPending: query.isPending,
-      isError: query.isError,
-      error: query.error,
-      data: query.data,
-      refetch: () => void query.refetch(),
-    };
-  };
+  const recordsOf = (viewKey: string): SharedRecordsEntry | undefined =>
+    queryEntry(viewKey, recordViews, records);
+  const chartOf = (viewKey: string): SharedChartEntry | undefined =>
+    queryEntry(viewKey, chartViews, charts);
 
   const context: PageLoadsContextValue = {
     reportOf,

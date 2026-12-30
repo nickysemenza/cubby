@@ -264,33 +264,33 @@ describe("getAuditLog — orders: mine", () => {
     expect(unlinkedIds).toContain(otherExpense.shortcode);
     expect(unlinkedIds).toContain(otherShipment.shortcode);
     expect(unlinkedIds).toContain(otherCharge.shortcode);
-    // Without `orders: "mine"` (or with no linked member), the SQL is unchanged.
-    const baselineSql = (
+    // Without `orders: "mine"` (or with no linked member), the SQL and params are unchanged.
+    const baselineQuery = (
       await buildAuditLogQuery(ctx.db, {
         memberPartyId: viewer.id,
         memberPartyShortcode: viewer.shortcode,
         limit: 6,
       })
-    ).query.toSQL().sql;
-    const everyoneSql = (
+    ).query.toSQL();
+    const everyoneQuery = (
       await buildAuditLogQuery(ctx.db, {
         orders: "everyone",
         memberPartyId: viewer.id,
         memberPartyShortcode: viewer.shortcode,
         limit: 6,
       })
-    ).query.toSQL().sql;
-    const unlinkedMineSql = (
+    ).query.toSQL();
+    const unlinkedMineQuery = (
       await buildAuditLogQuery(ctx.db, {
         orders: "mine",
         memberPartyId: viewer.id,
         memberPartyShortcode: null,
         limit: 6,
       })
-    ).query.toSQL().sql;
-    expect(everyoneSql).toBe(baselineSql);
-    expect(unlinkedMineSql).toBe(baselineSql);
-    expect(baselineSql).not.toContain("PurchaseReadSnapshot");
+    ).query.toSQL();
+    expect(everyoneQuery).toEqual(baselineQuery);
+    expect(unlinkedMineQuery).toEqual(baselineQuery);
+    expect(baselineQuery.sql).not.toContain("PurchaseReadSnapshot");
   });
 
   it("pages cleanly across hidden rows without skipping or repeating entries", async () => {
@@ -471,14 +471,15 @@ describe("getAuditLog — orders: mine", () => {
         "QUERY PLAN": z.array(
           z.object({
             Plan: z.unknown(),
-            "Planning Time": z.number(),
-            "Execution Time": z.number(),
           }),
         ),
       }),
     );
 
-    const runExplain = async () => {
+    const expectAuditIndexScan = async (
+      minVisited: number,
+      maxVisited: number,
+    ) => {
       const { query } = await buildAuditLogQuery(ctx.db, {
         orders: "mine",
         memberPartyId: viewer.id,
@@ -487,7 +488,7 @@ describe("getAuditLog — orders: mine", () => {
       });
       const built = query.toSQL();
       const result = await db.execute(
-        sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${toDrizzleSql(built)}`,
+        sql`EXPLAIN (ANALYZE, FORMAT JSON) ${toDrizzleSql(built)}`,
         "objects",
       );
       const parsed = explainJsonSchema.parse(result);
@@ -511,23 +512,18 @@ describe("getAuditLog — orders: mine", () => {
         node.Plans?.forEach(visit);
       };
       visit(top.Plan);
-      return {
-        auditScans,
-        planningMs: top["Planning Time"],
-        executionMs: top["Execution Time"],
-      };
+      expect(auditScans).toHaveLength(1);
+      expect(auditScans[0]).toMatchObject({
+        nodeType: "Index Scan",
+        indexName: "AuditLog_createdAt_id_idx",
+        rows: 7,
+      });
+      const visited = auditScans[0]!.rows + auditScans[0]!.removed;
+      expect(visited).toBeGreaterThanOrEqual(minVisited);
+      expect(visited).toBeLessThan(maxVisited);
     };
 
-    const typical = await runExplain();
-    expect(typical.auditScans).toHaveLength(1);
-    expect(typical.auditScans[0]).toMatchObject({
-      nodeType: "Index Scan",
-      indexName: "AuditLog_createdAt_id_idx",
-      rows: 7,
-    });
-    expect(
-      typical.auditScans[0]!.rows + typical.auditScans[0]!.removed,
-    ).toBeLessThan(25);
+    await expectAuditIndexScan(7, 25);
 
     // Now prepend 500 consecutive rows for the other member's purchase.
     await db.execute(sql`
@@ -543,16 +539,7 @@ describe("getAuditLog — orders: mine", () => {
     `);
     await db.execute(sql`ANALYZE "AuditLog"`);
 
-    const worstCase = await runExplain();
-    expect(worstCase.auditScans).toHaveLength(1);
-    expect(worstCase.auditScans[0]).toMatchObject({
-      nodeType: "Index Scan",
-      indexName: "AuditLog_createdAt_id_idx",
-      rows: 7,
-    });
-    expect(
-      worstCase.auditScans[0]!.rows + worstCase.auditScans[0]!.removed,
-    ).toBeLessThan(520);
+    await expectAuditIndexScan(507, 520);
 
     // Also test a long run of 500 other-member expenses (nested purchasePartySql).
     await db.execute(sql`
@@ -568,32 +555,12 @@ describe("getAuditLog — orders: mine", () => {
     `);
     await db.execute(sql`ANALYZE "AuditLog"`);
 
-    const expenseWorstCase = await runExplain();
-    expect(expenseWorstCase.auditScans).toHaveLength(1);
-    expect(expenseWorstCase.auditScans[0]).toMatchObject({
-      nodeType: "Index Scan",
-      indexName: "AuditLog_createdAt_id_idx",
-      rows: 7,
-    });
-    expect(
-      expenseWorstCase.auditScans[0]!.rows +
-        expenseWorstCase.auditScans[0]!.removed,
-    ).toBeLessThan(1020);
+    await expectAuditIndexScan(1007, 1020);
 
     // Also test when PurchaseReadSnapshot is dirty/missing for that purchase.
     await db.execute(
       sql`DELETE FROM "PurchaseReadSnapshot" WHERE "purchaseId" = ${otherPurchase.id}::uuid`,
     );
-    const dirtyWorstCase = await runExplain();
-    expect(dirtyWorstCase.auditScans).toHaveLength(1);
-    expect(dirtyWorstCase.auditScans[0]).toMatchObject({
-      nodeType: "Index Scan",
-      indexName: "AuditLog_createdAt_id_idx",
-      rows: 7,
-    });
-    expect(
-      dirtyWorstCase.auditScans[0]!.rows +
-        dirtyWorstCase.auditScans[0]!.removed,
-    ).toBeLessThan(1020);
+    await expectAuditIndexScan(1007, 1020);
   });
 });

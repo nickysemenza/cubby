@@ -51,9 +51,9 @@ package struct IngredientNutritionProductSlot: View {
 package struct CookbookContentsSlot: View {
     let cookbookID: String
     let extraction: FieldEnvelope?
-    var rowLimit: Int? = nil
-    var onOpenAll: (() -> Void)? = nil
-    var showsExtractionReport = true
+    let rowLimit: Int?
+    let onOpenAll: (() -> Void)?
+    let showsExtractionReport: Bool
     private var hasReadableExtraction: Bool? {
         extraction?.effectiveValue?.boolValue.map { !$0 }
     }

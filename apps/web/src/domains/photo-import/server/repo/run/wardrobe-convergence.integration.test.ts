@@ -25,6 +25,7 @@ import { commitPhotoGroup } from "~/domains/photo-import/server/repo/run/writer"
 import { convergePhotoPurchaseDuplicatesPage } from "~/domains/product/server/operations/converge-duplicates";
 import { updateProduct } from "~/domains/product/server/repo/crud";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
+import { findPhotoPurchaseDuplicatePairs } from "~/domains/product/server/repo/product-identity-convergence";
 import {
   evaluateProvenIdentityMatch,
   extractOrderLineStructuredFields,
@@ -1474,6 +1475,22 @@ describe("order-independent Wardrobe convergence (3 arrival orders)", () => {
       },
       ctx.actor,
     );
+
+    // Each window has one Product, so the proof must be found across windows.
+    let page = await findPhotoPurchaseDuplicatePairs(ctx.db, { limit: 2 });
+    expect(page.autoMerge).toEqual([]);
+    const provenPairs = [];
+    for (let pages = 1; page.nextCatalogWindow && pages < 12; pages++) {
+      page = await findPhotoPurchaseDuplicatePairs(ctx.db, {
+        limit: 2,
+        catalogWindow: page.nextCatalogWindow,
+      });
+      provenPairs.push(...page.autoMerge);
+    }
+    expect(page.nextCatalogWindow).toBeNull();
+    expect(provenPairs).toMatchObject([
+      { photoProduct: { id: loser.id }, purchaseProduct: { id: keeper.id } },
+    ]);
 
     const sweep = await convergePhotoPurchaseDuplicatesPage(ctx.db, {
       dryRun: false,

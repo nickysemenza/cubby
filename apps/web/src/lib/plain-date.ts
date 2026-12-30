@@ -13,7 +13,9 @@
  */
 export function parsePlainDate(value: string): Date {
   const [year, month, day] = value.split("-").map(Number);
-  return new Date(year ?? 0, (month ?? 1) - 1, day ?? 1);
+  const date = new Date(2000, 0, 1);
+  date.setFullYear(year ?? 0, (month ?? 1) - 1, day ?? 1);
+  return date;
 }
 
 /**
@@ -22,7 +24,7 @@ export function parsePlainDate(value: string): Date {
  * normalizes to UTC and can shift the date by a day.
  */
 export function formatPlainDate(date: Date): string {
-  const year = date.getFullYear();
+  const year = String(date.getFullYear()).padStart(4, "0");
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;

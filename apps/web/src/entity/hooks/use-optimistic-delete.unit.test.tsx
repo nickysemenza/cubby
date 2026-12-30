@@ -175,8 +175,14 @@ describe("useOptimisticDelete", () => {
     await waitFor(() => expect(command.requests).toHaveLength(1));
     command.resolve(refusedProduct);
     await waitFor(() =>
-      expect(harness.queryClient.getQueryData(key)).toEqual(original),
+      expect(
+        harness.queryClient
+          .getMutationCache()
+          .getAll()
+          .map(({ state }) => state.error?.message),
+      ).toContain("Delete refused"),
     );
+    expect(harness.queryClient.getQueryData(key)).toEqual(original);
   });
 
   it("opens one real confirmation dialog for every selected row and preserves selection on cancel", async () => {

@@ -1,14 +1,12 @@
 import { defineRule, type ESTree } from "vite-plus/lint/plugins";
+import {
+  jsxAttributeByName,
+  jsxStringAttribute,
+  propertyKey,
+  unwrapExpression,
+} from "../shared/static-ast.ts";
 
 type PropertyNode = Extract<ESTree.Node, { type: "Property" }>;
-
-function propertyKey(node: PropertyNode): string | null {
-  if (!node.computed && node.key.type === "Identifier") return node.key.name;
-  if (node.key.type === "Literal" && typeof node.key.value === "string") {
-    return node.key.value;
-  }
-  return null;
-}
 
 function memberPropertyName(node: ESTree.MemberExpression): string | null {
   if (!node.computed && node.property.type === "Identifier") {
@@ -21,50 +19,6 @@ function memberPropertyName(node: ESTree.MemberExpression): string | null {
     return node.property.value;
   }
   return null;
-}
-
-function unwrapExpression(node: ESTree.Node): ESTree.Node {
-  let current = node;
-  while (
-    current.type === "TSAsExpression" ||
-    current.type === "TSSatisfiesExpression" ||
-    current.type === "TSNonNullExpression" ||
-    current.type === "ParenthesizedExpression"
-  ) {
-    current = current.expression;
-  }
-  return current;
-}
-
-function jsxAttributeByName(
-  node: ESTree.JSXOpeningElement,
-  name: string,
-): ESTree.JSXAttribute | undefined {
-  for (const attr of node.attributes) {
-    if (
-      attr.type === "JSXAttribute" &&
-      attr.name.type === "JSXIdentifier" &&
-      attr.name.name === name
-    ) {
-      return attr;
-    }
-  }
-  return undefined;
-}
-
-function jsxStringAttribute(
-  node: ESTree.JSXOpeningElement,
-  name: string,
-): string | undefined {
-  const attr = jsxAttributeByName(node, name);
-  if (!attr?.value) return undefined;
-  const val =
-    attr.value.type === "JSXExpressionContainer"
-      ? unwrapExpression(attr.value.expression)
-      : attr.value;
-  return val.type === "Literal" && typeof val.value === "string"
-    ? val.value
-    : undefined;
 }
 
 function jsxNumericAttribute(
@@ -93,7 +47,7 @@ function jsxTruthyBooleanAttribute(
   if (!attr) return false;
   if (!attr.value) return true;
   if (attr.value.type === "Literal") {
-    return attr.value.value === true || attr.value.value === "true";
+    return attr.value.value === "true";
   }
   if (attr.value.type === "JSXExpressionContainer") {
     const expr = unwrapExpression(attr.value.expression);
@@ -235,17 +189,17 @@ export const noPieChartRule = defineRule({
   },
 });
 
-/** 4. Require non-SVG `<EChart>` in domains to be paired with `ChartCard` or `PeriodChart`. */
+/** 4. Check for shared chart-wrapper imports in files with non-SVG EChart. */
 export const requireChartCardRule = defineRule({
   meta: {
     type: "suggestion",
     docs: {
       description:
-        "Wrap domain EChart views in ChartCard or PeriodChart so they expose the universal Rows view.",
+        "Require a shared chart wrapper import in domain EChart files. This module-level guard does not verify JSX ancestry.",
     },
     messages: {
       missing:
-        'Non-SVG <EChart> in domains/ should be wrapped in ChartCard or PeriodChart so every chart ships an accessible Rows view (or use renderer="svg" for sparklines).',
+        'Pair non-SVG <EChart> with the shared ChartCard or PeriodChart for accessible Rows. This check looks for the shared import (or renderer="svg" for sparklines).',
     },
   },
   create(context) {
@@ -261,7 +215,12 @@ export const requireChartCardRule = defineRule({
             specifier.imported.type === "Identifier"
               ? specifier.imported.name
               : specifier.imported.value;
-          if (imported === "ChartCard" || imported === "PeriodChart") {
+          if (
+            (imported === "ChartCard" &&
+              node.source.value === "~/ui/data-ink/chart-card") ||
+            (imported === "PeriodChart" &&
+              node.source.value === "~/ui/data-ink/period-chart")
+          ) {
             hasWrapper = true;
           }
         }
@@ -293,7 +252,7 @@ export const noRepeatedMatrixCurrencyRule = defineRule({
     },
     messages: {
       repeated:
-        "Avoid calling formatCurrency() inside matrix renderCell/getCell callbacks; omit repeated `$` with formatCompactMatrixCurrency() (and declare currency once in the header/total/footer) or pass `{ showSymbol: false }`.",
+        "Avoid calling formatCurrency() inside matrix renderCell/getCell callbacks; omit repeated `$` with formatCompactMatrixCurrency() and declare currency once in the header, total or footer.",
     },
   },
   create(context) {
@@ -308,18 +267,6 @@ export const noRepeatedMatrixCurrencyRule = defineRule({
         node.type === "FunctionExpression" ||
         node.type === "FunctionDeclaration"
       );
-    }
-
-    function hasShowSymbolFalse(call: ESTree.CallExpression): boolean {
-      for (const arg of call.arguments) {
-        const expr = unwrapExpression(arg);
-        if (expr.type !== "ObjectExpression") continue;
-        const prop = isObjectProperty(expr, "showSymbol");
-        if (!prop) continue;
-        const val = unwrapExpression(prop.value);
-        if (val.type === "Literal" && val.value === false) return true;
-      }
-      return false;
     }
 
     function isBoundaryHelperName(name: string): boolean {
@@ -365,7 +312,7 @@ export const noRepeatedMatrixCurrencyRule = defineRule({
     ]);
 
     function isInsideMetadataProp(node: ESTree.Node): boolean {
-      let cur: ESTree.Node | undefined = node.parent;
+      let cur = node.parent;
       while (cur) {
         if (
           cur.type === "Property" &&
@@ -393,6 +340,14 @@ export const noRepeatedMatrixCurrencyRule = defineRule({
       return false;
     }
 
+    function repeatsCurrency(node: ESTree.CallExpression) {
+      return (
+        node.callee.type === "Identifier" &&
+        node.callee.name === "formatCurrency" &&
+        !isInsideMetadataProp(node)
+      );
+    }
+
     function collectFormatCurrencyCalls(
       root: ESTree.Node,
       seen = new Set<ESTree.Node>(),
@@ -400,13 +355,7 @@ export const noRepeatedMatrixCurrencyRule = defineRule({
       if (seen.has(root)) return [];
       seen.add(root);
       const calls: ESTree.CallExpression[] = [];
-      if (
-        root.type === "CallExpression" &&
-        root.callee.type === "Identifier" &&
-        root.callee.name === "formatCurrency" &&
-        !hasShowSymbolFalse(root) &&
-        !isInsideMetadataProp(root)
-      ) {
+      if (root.type === "CallExpression" && repeatsCurrency(root)) {
         calls.push(root);
       }
       for (const [key, value] of Object.entries(root)) {
@@ -458,13 +407,7 @@ export const noRepeatedMatrixCurrencyRule = defineRule({
       FunctionExpression: enterFunction,
       "FunctionExpression:exit": exitFunction,
       CallExpression(node) {
-        if (cellCallbackDepth === 0) return;
-        if (
-          node.callee.type === "Identifier" &&
-          node.callee.name === "formatCurrency" &&
-          !hasShowSymbolFalse(node) &&
-          !isInsideMetadataProp(node)
-        ) {
+        if (cellCallbackDepth > 0 && repeatsCurrency(node)) {
           flaggedInDefs.add(node);
           context.report({ node, messageId: "repeated" });
         }

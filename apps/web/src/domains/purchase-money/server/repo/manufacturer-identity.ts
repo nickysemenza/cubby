@@ -10,8 +10,6 @@ export const MODEL_STYLE_MATCH_REASON =
 
 const MANUFACTURER_PART = "manufacturer_part" satisfies ExternalIdKind;
 
-const hasDigit = /\d/u;
-const MIN_MODEL_LENGTH = 3;
 const MAX_SOURCE_WORDS = 3;
 
 const comparableToken = (value: string) =>
@@ -22,10 +20,7 @@ const titleWords = (title: string) =>
 
 /** Title words that look like a model/style number (alphanumeric with a digit). */
 export const modelStyleTokens = (title: string): string[] =>
-  titleWords(title).filter(
-    (word) =>
-      comparableToken(word).length >= MIN_MODEL_LENGTH && hasDigit.test(word),
-  );
+  titleWords(title).filter((word) => comparableModel(word) !== null);
 
 /**
  * Whether an order line names an existing Product's `model` AND its

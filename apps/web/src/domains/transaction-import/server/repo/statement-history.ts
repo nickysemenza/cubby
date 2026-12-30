@@ -401,7 +401,6 @@ async function selectStatementHistoryPage(
           date: row.date,
         },
         roster,
-        { recoverDescriptor: true },
       );
       if (match.kind === "matched") account = match.account;
     }

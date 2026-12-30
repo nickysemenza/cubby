@@ -3,16 +3,8 @@ import type { ActorContext } from "@cubby/schemas/context";
  * Scan-into-location: the single owner of "a code was read while standing at a
  * location, now what".
  *
- * It lives server-side rather than being composed on the client for two
- * reasons. First, it must be atomic — two reads of the same product a moment
- * apart can both observe "not stocked here" and race to create, which the
- * partial unique index on `(productId, locationId, placement)` turns into a
- * raw 23505 the UI can do nothing with. Second, the decision depends on
- * `placement`, and the obvious client-side read (`loadProductInventoryEntries`)
- * does not filter it — a resolver built on that would cheerfully offer to move
- * a faucet out of the wall it is plumbed into.
- *
- * The branching itself is pure and lives in `scan-plan.ts`.
+ * Read-then-insert conflict recovery lives below; stock-only placement
+ * semantics live in `scan.ts`, and pure branching lives in `scan-plan.ts`.
  */
 import { EMPTY_MUTATION_SIDE_EFFECTS } from "@cubby/schemas/mutation-side-effects";
 import type {
@@ -43,7 +35,7 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import { planScan, type ScanFacts } from "./scan-plan";
+import { planScan } from "./scan-plan";
 
 /**
  * One scanned object is one unit. A sweep records presence, so there is no
@@ -87,15 +79,7 @@ export async function scanAtLocation(
 
   return withInventoryReceiveLock(db, productId, async (transactionDb) => {
     const stockRows = await getProductStockRows(transactionDb, productId);
-    const facts: ScanFacts = {
-      product: { id: product.id, name: product.name },
-      stock: stockRows.map((row) => ({
-        id: row.id,
-        amount: row.amount,
-        location: { id: row.location.id, name: row.location.name },
-      })),
-    };
-    const plan = planScan(facts, input.locationId);
+    const plan = planScan(stockRows, input.locationId);
 
     const productOut = {
       id: product.id,
@@ -105,9 +89,8 @@ export async function scanAtLocation(
     };
     const now = new Date();
 
-    const confirm = async (observed: ProductStockRow | undefined) => {
+    const confirm = async (observed: ProductStockRow) => {
       if (
-        !observed ||
         !(await markInventoryEntryVerified(
           transactionDb,
           observed,
@@ -136,7 +119,7 @@ export async function scanAtLocation(
     }
 
     if (plan.kind === "confirm") {
-      await confirm(stockRows.find((row) => row.id === plan.entryId));
+      await confirm(plan.entry);
 
       return {
         outcome: "confirmed",
@@ -172,6 +155,12 @@ export async function scanAtLocation(
         const rows = await getProductStockRows(transactionDb, productId);
         const here = rows.filter((row) => row.location.id === input.locationId);
         if (here.length > 1) throw ambiguousStock();
+        if (!here[0]) {
+          throw createAppError(
+            "INVENTORY_STALE",
+            "The stock at this location changed during the scan. Rescan to verify it.",
+          );
+        }
         await confirm(here[0]);
         return {
           outcome: "confirmed" as const,

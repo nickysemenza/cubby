@@ -26,10 +26,11 @@ export type RetainedMailProvider = (typeof RETAINED_MAIL_PROVIDERS)[number];
 
 /** A retained mail source key: `<provider>:<mailboxId>:<messageId>[:attachment:<part>]`. */
 export function parseMailSourceKey(externalKey: string) {
-  const [, rawProvider, mailboxId, messageId, attachmentId] =
-    /^(gmail):(.+?):([^:]+)(?::attachment:(.+))?$/u.exec(externalKey) ?? [];
-  const provider: RetainedMailProvider | undefined =
-    rawProvider === "gmail" ? rawProvider : undefined;
+  const match = /^gmail:(.+?):([^:]+)(?::attachment:(.+))?$/u.exec(externalKey);
+  const provider: RetainedMailProvider | undefined = match
+    ? "gmail"
+    : undefined;
+  const [, mailboxId, messageId, attachmentId] = match ?? [];
   return { provider, mailboxId, messageId, attachmentId };
 }
 
@@ -116,6 +117,13 @@ type OrderMailContentColumns = {
   headers: Record<string, string> | null;
 };
 
+const disposedMailContent = (
+  headers: Record<string, string> | null,
+): RetainedMailContent =>
+  headers
+    ? { ...EMPTY_RETAINED_MAIL_CONTENT, headers }
+    : EMPTY_RETAINED_MAIL_CONTENT;
+
 /**
  * Load an `OrderMail`'s full `RetainedMailContent` from R2 (`contentObjectKey`),
  * or return an empty shell with inline attribution `headers` after disposal.
@@ -127,9 +135,7 @@ export async function resolveOrderMailContent(
   if (row.contentObjectKey !== null) {
     return getOrderMailContent(storage, row.contentObjectKey);
   }
-  return row.headers
-    ? { ...EMPTY_RETAINED_MAIL_CONTENT, headers: row.headers }
-    : EMPTY_RETAINED_MAIL_CONTENT;
+  return disposedMailContent(row.headers);
 }
 
 const HYDRATION_CONCURRENCY = 8;
@@ -172,9 +178,7 @@ export async function hydrateRetainedMailRows<
     const content =
       row.contentObjectKey !== null
         ? fetched.get(row.contentObjectKey)!
-        : row.headers
-          ? { ...EMPTY_RETAINED_MAIL_CONTENT, headers: row.headers }
-          : EMPTY_RETAINED_MAIL_CONTENT;
+        : disposedMailContent(row.headers);
     return { ...row, content };
   });
 }

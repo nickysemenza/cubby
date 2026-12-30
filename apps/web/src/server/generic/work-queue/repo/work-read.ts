@@ -20,7 +20,6 @@ export function workReadFailure(error: Error, depth = 0): "time_budget" | null {
 export async function workRead<T>(
   db: Database,
   read: (db: Database) => Promise<T>,
-  resume?: () => T | undefined,
 ): Promise<T> {
   const caller = databaseTraceCaller() ?? "Work read";
   try {
@@ -28,8 +27,6 @@ export async function workRead<T>(
   } catch (error) {
     const postgres = findPgError(error);
     if (!(error instanceof Error) || !workReadFailure(error)) throw error;
-    const page = resume?.();
-    if (page !== undefined) return page;
     // oxlint-disable-next-line eslint/preserve-caught-error -- Expected timeouts carry only the PostgreSQL diagnosis; the driver error includes SQL and binds.
     throw new Error(`${caller} timed out`, {
       cause: postgres

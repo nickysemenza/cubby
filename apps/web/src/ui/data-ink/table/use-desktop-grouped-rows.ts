@@ -10,7 +10,7 @@ import {
   groupSections,
 } from "./use-grouped-list";
 
-type DesktopGroupItem =
+export type DesktopGroupItem =
   | {
       kind: "header";
       key: string;
@@ -28,12 +28,9 @@ type DesktopGroupItem =
       actions?: ReactNode;
       columnTotals?: readonly GroupColumnTotal[];
     }
-  /** groupRowIndex: position within the row's group, so zebra striping can
-   *  restart at each section header instead of running through it. */
   | {
       kind: "row";
       rowIndex: number;
-      groupRowIndex: number;
       occurrenceKey?: string;
     }
   /** An expanded row's full-width detail (`RTable`'s `renderRowDetail`). */
@@ -88,17 +85,15 @@ export function useDesktopGroupedRows<TItem extends RowData>(
                 },
               ]
             : []),
-          ...section.items.map(({ rowIndex }, groupRowIndex) => ({
+          ...section.items.map(({ rowIndex }) => ({
             kind: "row" as const,
             rowIndex,
-            groupRowIndex,
             occurrenceKey: JSON.stringify([section.key, rows[rowIndex]?.id]),
           })),
         ])
       : rows.map((_, rowIndex) => ({
           kind: "row" as const,
           rowIndex,
-          groupRowIndex: rowIndex,
         }));
     if (!detailed) return items;
     return items.flatMap((item): DesktopGroupItem[] =>

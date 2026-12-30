@@ -32,11 +32,9 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   repositoryQueries as getDb,
-  type RepositoryQueryInput,
+  type RepositoryQueryInput as Db,
 } from "~/server/db/repository-access.boundary";
 import { recordChange } from "~/server/generic/changes/repo/change";
-
-type Db = RepositoryQueryInput;
 
 // A previously failed calculation could have been stamped with a null result.
 const decisionTotalsAreStale = sql`(
@@ -66,11 +64,6 @@ export const decisionTotalsColumnsFor = (
   decisionTotalsComputedAt:
     decisions && !hasNutritionAffectingDecisions(decisions) ? new Date() : null,
 });
-
-/** True when a write of these decisions owes a derived catch-up. */
-export const decisionTotalsNeedDrain = (
-  decisions: RecipeDecisions | null | undefined,
-): boolean => hasNutritionAffectingDecisions(decisions);
 
 /**
  * Match explicit product picks by shortcode even if the write removed the
@@ -176,8 +169,8 @@ export const enumerateStaleMealRecipeDecisionTotals = async (
 export type PreparedMealRecipeDecisionTotals = {
   id: string;
   decisions: RecipeDecisions | null;
-  /** `Recipe.totalsPublishedAt` as Postgres text, so the guard compares at full precision. */
   rowVersion: string;
+  /** `Recipe.totalsPublishedAt` as Postgres text, so the guard compares at full precision. */
   recipeTotalsPublishedAt: string | null;
   totals: StoredRecipeTotals | null;
 };
@@ -227,8 +220,7 @@ export const prepareMealRecipeDecisionTotals = async (
     const totals = totalsById.get(row.id) ?? null;
     // An absent engine result leaves the row eligible for a future catch-up.
     // The current catch-up still advances past this ID.
-    if (totals == null && hasNutritionAffectingDecisions(row.decisions))
-      return [];
+    if (totals == null && totalsById.has(row.id)) return [];
     return [{ ...row, totals }];
   });
 };
@@ -268,8 +260,7 @@ export const commitMealRecipeDecisionTotals = async (
       AND mr.decisions IS NOT DISTINCT FROM input.decisions
       AND r."totalsPublishedAt"::text IS NOT DISTINCT FROM input."recipeTotalsPublishedAt"
     RETURNING mr.id`);
-  const ids = result.rows.map((row) => row.id);
-  if (ids.length > 0)
+  if (result.rows.length > 0)
     await recordChange(db, { kind: "projection", categories: ["meal"] });
-  return ids.length;
+  return result.rows.length;
 };

@@ -63,7 +63,7 @@ package struct Thumb: View {
 
     package var body: some View {
         RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
-            .fill(plated ? Self.plate : CubbyTokens.well)
+            .fill(plated ? CubbyTokens.mediaPlate : CubbyTokens.well)
             .overlay {
                 if let emoji, !emoji.isEmpty {
                     glyph
@@ -136,9 +136,6 @@ package struct Thumb: View {
                     contentMode: imageMode == .fill ? .aspectFill : .aspectFit)
             ])
     }
-
-    /// Near-white, not white: a plate the eye reads as a tile, not a hole in the dark screen.
-    private static let plate = CubbyTokens.mediaPlate
 
     /// The fallback glyph grows with Dynamic Type but stays inside the fixed thumbnail slot.
     private var glyphSize: CGFloat { min(size * 0.34 * glyphScale, size * 0.6) }

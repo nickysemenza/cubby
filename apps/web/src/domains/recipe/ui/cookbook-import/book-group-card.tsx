@@ -6,12 +6,12 @@ import type {
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueries } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import pluralize from "pluralize";
 import { useCallback, useId, useMemo, useRef } from "react";
 
 import { useSecondClock } from "~/domains/run/ui/run-health-model";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { flattenRecipes } from "~/lib/cookbook-graph";
+import { normalizeTitle } from "~/lib/recipe-normalization";
 import { cookbookRecipeSignature } from "~/lib/recipe-signature";
 import { Image } from "~/ui/domain/image";
 import { RemoveButton } from "~/ui/forms/remove-button";
@@ -46,7 +46,6 @@ import {
   ExtractStatusLine,
   ImportStageStrip,
 } from "./extract-status";
-import { normalize } from "./import-helpers";
 import { parsedLinesFor, toRecipeCardView } from "./recipe-card-view";
 import { FailuresPanel, RunReportPanel } from "./run-report-panel";
 import type { Book, BookHandlers } from "./types";
@@ -164,7 +163,7 @@ export function BookGroupCard({
     () =>
       new Map<string, ExistingRecipe>(
         (existingData ?? []).map((row) => [
-          normalize(row.title),
+          normalizeTitle(row.title),
           { id: row.id, sig: row.sig, hasImage: row.hasImage },
         ]),
       ),
@@ -253,7 +252,7 @@ export function BookGroupCard({
           handlers={handlers}
           ready={ready}
           name={name}
-          recipeCount={flat.length}
+          flat={flat}
           existingByName={existingByName}
           ingredientMatches={bookMatchMap}
           ingredientMatchesLoading={bookMatchesLoading}
@@ -268,7 +267,7 @@ function BookDetails({
   handlers,
   ready,
   name,
-  recipeCount,
+  flat,
   existingByName,
   ingredientMatches,
   ingredientMatchesLoading,
@@ -277,7 +276,7 @@ function BookDetails({
   handlers: BookHandlers;
   ready: boolean;
   name: string;
-  recipeCount: number;
+  flat: ReturnType<typeof flattenRecipes>;
   existingByName: Map<string, ExistingRecipe>;
   ingredientMatches: IngredientMatchMap;
   ingredientMatchesLoading: boolean;
@@ -350,10 +349,11 @@ function BookDetails({
 
       <ImportStageStrip book={book} />
 
-      <ImportProgress book={book} total={recipeCount} />
+      <ImportProgress book={book} total={flat.length} />
 
       <PhotoImportControls
         book={book}
+        flat={flat}
         handlers={handlers}
         existingByName={existingByName}
       />
@@ -362,6 +362,7 @@ function BookDetails({
         <BookTree
           book={book}
           extraction={extraction}
+          flat={flat}
           handlers={handlers}
           existingByName={existingByName}
           ingredientMatches={ingredientMatches}
@@ -413,7 +414,7 @@ function ImportProgress({ book, total }: { book: Book; total: number }) {
     return (
       <ProgressMeter
         value={countedProgress({
-          done: progress.done,
+          done: Math.max(0, progress.done - (progress.failed ?? 0)),
           total: progress.total,
           active: progress.active ?? 0,
           failed: progress.failed ?? 0,
@@ -434,10 +435,12 @@ function ImportProgress({ book, total }: { book: Book; total: number }) {
 
 function PhotoImportControls({
   book,
+  flat,
   handlers,
   existingByName,
 }: {
   book: Book;
+  flat: ReturnType<typeof flattenRecipes>;
   handlers: BookHandlers;
   existingByName: Map<string, ExistingRecipe>;
 }) {
@@ -445,19 +448,15 @@ function PhotoImportControls({
   const originalEpubInputId = useId();
   const recipesById = useMemo(
     () =>
-      new Map(
-        (book.extraction ? flattenRecipes(book.extraction) : []).map(
-          (entry) => [entry.recipe.id, entry.recipe] as const,
-        ),
-      ),
-    [book.extraction],
+      new Map(flat.map((entry) => [entry.recipe.id, entry.recipe] as const)),
+    [flat],
   );
   const needsOriginalEpub = [...book.selected].some((id) => {
     const item = recipesById.get(id);
     return (
       item !== undefined &&
       item.photos.length > 0 &&
-      !existingByName.get(normalize(item.name))?.hasImage
+      !existingByName.get(normalizeTitle(item.name))?.hasImage
     );
   });
   const photoWarningCount = [...book.photos.values()].filter(
@@ -472,30 +471,32 @@ function PhotoImportControls({
             Recipe photos need the original{" "}
             {book.bundleManifest ? ".cookbook file" : "EPUB or PDF"}.
           </Description>
-          <label
-            htmlFor={originalEpubInputId}
-            className="cursor-pointer text-xs font-medium text-primary hover:underline"
-          >
-            Choose original {book.bundleManifest ? ".cookbook" : "EPUB or PDF"}
-          </label>
           <Input
             id={originalEpubInputId}
             type="file"
             accept=".epub,.pdf,.cookbook,application/epub+zip,application/pdf"
-            className="hidden"
-            aria-label={`Original EPUB or PDF for ${book.name}`}
+            className="peer sr-only"
             onChange={(event) => {
               const file = event.target.files?.[0];
               if (file) void handlers.bindOriginalEpub(book.source, file);
               event.target.value = "";
             }}
           />
+          <label
+            htmlFor={originalEpubInputId}
+            className="cursor-pointer text-xs font-medium text-primary peer-focus-visible:ring-2 peer-focus-visible:ring-ring hover:underline"
+          >
+            Choose original {book.bundleManifest ? ".cookbook" : "EPUB or PDF"}
+          </label>
         </Panel>
       )}
       {book.photoProgress ? (
         <ProgressMeter
           value={countedProgress({
-            done: book.photoProgress.done,
+            done: Math.max(
+              0,
+              book.photoProgress.done - (book.photoProgress.failed ?? 0),
+            ),
             total: book.photoProgress.total,
             active: book.photoProgress.active ?? 0,
             failed: book.photoProgress.failed ?? 0,
@@ -525,6 +526,7 @@ function PhotoImportControls({
 function BookTree({
   book,
   extraction,
+  flat,
   handlers,
   existingByName,
   ingredientMatches,
@@ -532,6 +534,7 @@ function BookTree({
 }: {
   book: Book;
   extraction: CookbookExtraction;
+  flat: ReturnType<typeof flattenRecipes>;
   handlers: BookHandlers;
   existingByName: Map<string, ExistingRecipe>;
   ingredientMatches: IngredientMatchMap;
@@ -570,11 +573,9 @@ function BookTree({
   const namesById = useMemo(
     () =>
       new Map(
-        flattenRecipes(extraction).map(
-          (entry) => [entry.recipe.id, entry.recipe.name] as const,
-        ),
+        flat.map((entry) => [entry.recipe.id, entry.recipe.name] as const),
       ),
-    [extraction],
+    [flat],
   );
 
   // A reference links only if its target will exist once this import finishes:
@@ -593,16 +594,14 @@ function BookTree({
       if (!targetName) return undefined;
       const linkable =
         book.selected.has(targetId) ||
-        existingByName.has(normalize(targetName));
-      // A target outside the rendered list (there is none today, but a filtered
-      // view would have some) gets a chip without a jump rather than a jump
-      // that scrolls nowhere.
-      const listed = rowIndexById.has(targetId);
-      const link: SubRecipeLink = { targetId, label: targetName, linkable };
-      if (listed) link.onJump = () => scrollToId(targetId);
-      return link;
+        existingByName.has(normalizeTitle(targetName));
+      return {
+        label: targetName,
+        linkable,
+        onJump: () => scrollToId(targetId),
+      };
     },
-    [book.selected, existingByName, namesById, rowIndexById, scrollToId],
+    [book.selected, existingByName, namesById, scrollToId],
   );
 
   // Card views and parsed lines are built for the whole book rather than per
@@ -612,21 +611,21 @@ function BookTree({
   const cardViews = useMemo(
     () =>
       new Map(
-        flattenRecipes(extraction).map(
+        flat.map(
           (entry) => [entry.recipe.id, toRecipeCardView(entry.recipe)] as const,
         ),
       ),
-    [extraction],
+    [flat],
   );
   const parsedLines = useMemo(
     () =>
       new Map(
-        flattenRecipes(extraction).map(
+        flat.map(
           (entry) =>
             [entry.recipe.id, parsedLinesFor(entry.recipe, linkFor)] as const,
         ),
       ),
-    [extraction, linkFor],
+    [flat, linkFor],
   );
 
   return (
@@ -680,7 +679,7 @@ function ChapterRow({
       <div className="text-xs font-semibold text-muted-foreground">{title}</div>
       {context.length > 0 && (
         <Disclosure
-          summary={`${countLabel(context.length, "technique")} / ${pluralize("essay", context.length)} — read, not importable`}
+          summary={`${countLabel(context.length, "reading section")} — read, not importable`}
         >
           <ul className="space-y-0.5 text-2xs text-muted-foreground">
             {context.map((item) => (
@@ -716,7 +715,7 @@ function RecipeRow({
   ingredientMatchesLoading: boolean;
 }) {
   const item = row.item;
-  const existing = existingByName.get(normalize(item.name));
+  const existing = existingByName.get(normalizeTitle(item.name));
   // An imported recipe compares its would-be signature to the stored one →
   // "no changes" vs "will update"; anything not yet imported is "new".
   const status: RecipeImportStatus = !existing
@@ -724,7 +723,7 @@ function RecipeRow({
     : cookbookRecipeSignature(item, row.chapter) !== existing.sig
       ? "will-update"
       : "unchanged";
-  if (!cardView) return null;
+  if (!cardView || !parsedLines) return null;
   return (
     <RecipeImportCard
       recipe={cardView}

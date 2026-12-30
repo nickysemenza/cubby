@@ -20,7 +20,6 @@ import { computeOutingTicketCosts } from "~/domains/outing/server/repo/outing-co
 
 import {
   classifyEntertainmentExpense,
-  classifyEntertainmentExpenseBucket,
   computePlotOutings,
   type OutingsAnalyticsDataset,
 } from "./compute";
@@ -187,8 +186,6 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
         endDate: null,
         placeId: PLACE_CLUB,
         projectId: null,
-        projectShortcode: null,
-        projectName: null,
       },
       {
         id: OUTING_FEST_2025,
@@ -199,8 +196,6 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
         endDate: "2025-07-01",
         placeId: PLACE_PARK,
         projectId: PROJECT_TRIP,
-        projectShortcode: testShortcode("project", "PRJ-TRIP"),
-        projectName: "Solstice Weekend",
       },
       {
         id: OUTING_CLUB_2025,
@@ -211,8 +206,6 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
         endDate: null,
         placeId: PLACE_UNMAPPED,
         projectId: null,
-        projectShortcode: null,
-        projectName: null,
       },
     ],
     sets: [
@@ -376,9 +369,9 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
       },
     ],
     ticketCosts,
-    entertainmentExpenses: [
+    entertainmentExpenses: (() => {
       // Dual-linked to BOTH outing and outing's project -> must deduplicate!
-      {
+      const dualLinkedTicket = {
         id: EXP_TICKET_DUAL,
         shortcode: testShortcode("expense", "EXP-TKT1"),
         name: "Solstice Fest VIP Passes",
@@ -394,88 +387,75 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
           "CAT-ENTS",
         ),
         spendingCategoryName: "Concerts & Tickets",
-      },
-      // Duplicate row with same expense ID to verify strict deduplication
-      {
-        id: EXP_TICKET_DUAL,
-        shortcode: testShortcode("expense", "EXP-TKT1"),
-        name: "Solstice Fest VIP Passes",
-        date: "2025-03-10",
-        costCents: 40000,
-        outingId: OUTING_FEST_2025,
-        projectId: PROJECT_TRIP,
-        projectShortcode: testShortcode("project", "PRJ-TRIP"),
-        projectName: "Solstice Weekend",
-        purchaseShortcode: null,
-        spendingCategoryShortcode: testShortcode(
-          "spendingCategory",
-          "CAT-ENTS",
-        ),
-        spendingCategoryName: "Concerts & Tickets",
-      },
-      {
-        id: EXP_HOTEL,
-        shortcode: testShortcode("expense", "EXP-HOTL"),
-        name: "Riverfront Hotel 2 Nights",
-        date: "2025-06-29",
-        costCents: 32000,
-        outingId: null,
-        projectId: PROJECT_TRIP,
-        projectShortcode: testShortcode("project", "PRJ-TRIP"),
-        projectName: "Solstice Weekend",
-        purchaseShortcode: null,
-        spendingCategoryShortcode: testShortcode(
-          "spendingCategory",
-          "CAT-LODG",
-        ),
-        spendingCategoryName: "Lodging",
-      },
-      {
-        id: EXP_FLIGHT,
-        shortcode: testShortcode("expense", "EXP-FLGT"),
-        name: "Roundtrip Airfare",
-        date: "2025-04-12",
-        costCents: 25000,
-        outingId: null,
-        projectId: PROJECT_TRIP,
-        projectShortcode: testShortcode("project", "PRJ-TRIP"),
-        projectName: "Solstice Weekend",
-        purchaseShortcode: null,
-        spendingCategoryShortcode: testShortcode(
-          "spendingCategory",
-          "CAT-TRAV",
-        ),
-        spendingCategoryName: "Travel",
-      },
-      {
-        id: EXP_MERCH,
-        shortcode: testShortcode("expense", "EXP-MRCH"),
-        name: "Festival Tour Poster",
-        date: "2025-07-01",
-        costCents: 3500,
-        outingId: OUTING_FEST_2025,
-        projectId: null,
-        projectShortcode: null,
-        projectName: null,
-        purchaseShortcode: null,
-        spendingCategoryShortcode: null,
-        spendingCategoryName: null,
-      },
-      {
-        id: EXP_UNDATED,
-        shortcode: testShortcode("expense", "EXP-UNDT"),
-        name: "Parking Cash",
-        date: null,
-        costCents: 2000,
-        outingId: null,
-        projectId: PROJECT_TRIP,
-        projectShortcode: testShortcode("project", "PRJ-TRIP"),
-        projectName: "Solstice Weekend",
-        purchaseShortcode: null,
-        spendingCategoryShortcode: null,
-        spendingCategoryName: null,
-      },
-    ],
+      };
+      return [
+        dualLinkedTicket,
+        // Duplicate row with same expense ID to verify strict deduplication
+        { ...dualLinkedTicket },
+        {
+          id: EXP_HOTEL,
+          shortcode: testShortcode("expense", "EXP-HOTL"),
+          name: "Riverfront Hotel 2 Nights",
+          date: "2025-06-29",
+          costCents: 32000,
+          outingId: null,
+          projectId: PROJECT_TRIP,
+          projectShortcode: testShortcode("project", "PRJ-TRIP"),
+          projectName: "Solstice Weekend",
+          purchaseShortcode: null,
+          spendingCategoryShortcode: testShortcode(
+            "spendingCategory",
+            "CAT-LODG",
+          ),
+          spendingCategoryName: "Lodging",
+        },
+        {
+          id: EXP_FLIGHT,
+          shortcode: testShortcode("expense", "EXP-FLGT"),
+          name: "Roundtrip Airfare",
+          date: "2025-04-12",
+          costCents: 25000,
+          outingId: null,
+          projectId: PROJECT_TRIP,
+          projectShortcode: testShortcode("project", "PRJ-TRIP"),
+          projectName: "Solstice Weekend",
+          purchaseShortcode: null,
+          spendingCategoryShortcode: testShortcode(
+            "spendingCategory",
+            "CAT-TRAV",
+          ),
+          spendingCategoryName: "Travel",
+        },
+        {
+          id: EXP_MERCH,
+          shortcode: testShortcode("expense", "EXP-MRCH"),
+          name: "Festival Tour Poster",
+          date: "2025-07-01",
+          costCents: 3500,
+          outingId: OUTING_FEST_2025,
+          projectId: null,
+          projectShortcode: null,
+          projectName: null,
+          purchaseShortcode: null,
+          spendingCategoryShortcode: null,
+          spendingCategoryName: null,
+        },
+        {
+          id: EXP_UNDATED,
+          shortcode: testShortcode("expense", "EXP-UNDT"),
+          name: "Parking Cash",
+          date: null,
+          costCents: 2000,
+          outingId: null,
+          projectId: PROJECT_TRIP,
+          projectShortcode: testShortcode("project", "PRJ-TRIP"),
+          projectName: "Solstice Weekend",
+          purchaseShortcode: null,
+          spendingCategoryShortcode: null,
+          spendingCategoryName: null,
+        },
+      ];
+    })(),
     ownedArtistProducts: [
       // Compilation linked to TWO artists -> must be counted once in totalOwnedMediaProducts
       {
@@ -609,10 +589,13 @@ describe("computePlotOutings", () => {
     );
     expect(personal.member?.id).toBe(testShortcode("ledgerParty", "PTY-SAMS"));
     expect(
-      personal.worthIt?.rows.every(
-        (r) => r.member?.id === testShortcode("ledgerParty", "PTY-SAMS"),
-      ),
-    ).toBe(true);
+      personal.worthIt?.rows.map((r) => [r.member?.id, r.outing.id]),
+    ).toEqual([
+      [
+        testShortcode("ledgerParty", "PTY-SAMS"),
+        testShortcode("outing", "OUT-FEST"),
+      ],
+    ]);
 
     // Household report stays household-wide when member is omitted
     const household = computePlotOutings(
@@ -773,6 +756,15 @@ describe("computePlotOutings", () => {
           publicSlug: null,
         },
       ],
+      setAttendances: [
+        ...dataset.setAttendances,
+        // Give Alex explicit attendance on the placeholder set so cmp-placeholder isolates placeholder filtering.
+        {
+          outingSetId: PLACEHOLDER_SET,
+          ledgerPartyId: PARTY_ALEX,
+          rating: null,
+        },
+      ],
       comparisons: [
         ...dataset.comparisons,
         {
@@ -821,9 +813,9 @@ describe("computePlotOutings", () => {
       (r) => r.setKey === testShortcode("outing", "OUT-FEST") + "/1",
     );
     expect(duoRow?.directGap).toBe(2.5);
-    expect(duoRow?.fittedStarsA).not.toBeNull();
-    expect(duoRow?.fittedStarsB).not.toBeNull();
-    expect(duoRow?.consensusRank).not.toBeNull();
+    expect(typeof duoRow?.fittedStarsA).toBe("number");
+    expect(typeof duoRow?.fittedStarsB).toBe("number");
+    expect(typeof duoRow?.consensusRank).toBe("number");
     // Opaque setKey never exposes internal OutingSet UUIDs
     expect(
       taste.rows.every(
@@ -1003,50 +995,37 @@ describe("computePlotOutings", () => {
     expect(taste.votingActivity[0]?.skipCount).toBe(1);
   });
 
-  it("classifies entertainment expense buckets deterministically without guessing tickets from outing links", () => {
+  it("classifies entertainment expenses from names and categories", () => {
     expect(
       classifyEntertainmentExpense({
         name: "Boutique Hotel Stay",
         spendingCategoryName: null,
-        hasOutingLink: false,
       }),
     ).toEqual({ bucket: "lodging", ambiguous: false });
     expect(
       classifyEntertainmentExpense({
         name: "Airport Rideshare",
         spendingCategoryName: "Transit",
-        hasOutingLink: false,
       }),
     ).toEqual({ bucket: "travel", ambiguous: false });
     expect(
       classifyEntertainmentExpense({
         name: "GA Floor Pass",
         spendingCategoryName: "Concerts",
-        hasOutingLink: true,
       }),
     ).toEqual({ bucket: "tickets", ambiguous: false });
     expect(
       classifyEntertainmentExpense({
         name: "Tour Hoodie Merch",
         spendingCategoryName: null,
-        hasOutingLink: true,
       }),
     ).toEqual({ bucket: "other_trip", ambiguous: false });
-    // Ambiguous outing-linked expense must NOT be guessed as tickets
     expect(
       classifyEntertainmentExpense({
         name: "Venue Locker Charge",
         spendingCategoryName: null,
-        hasOutingLink: true,
       }),
     ).toEqual({ bucket: "other_trip", ambiguous: true });
-    expect(
-      classifyEntertainmentExpenseBucket({
-        name: "Venue Locker Charge",
-        spendingCategoryName: null,
-        hasOutingLink: true,
-      }),
-    ).toBe("other_trip");
   });
 
   it("excludes unattended outings/sets from household totals, discloses ambiguous spend, and handles late imports", () => {
@@ -1071,8 +1050,6 @@ describe("computePlotOutings", () => {
           endDate: null,
           placeId: PLACE_CLUB,
           projectId: null,
-          projectShortcode: null,
-          projectName: null,
         },
       ],
       sets: [

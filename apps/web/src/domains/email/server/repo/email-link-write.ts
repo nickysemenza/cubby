@@ -1,4 +1,3 @@
-import { buildActorContext } from "@cubby/schemas/context";
 import type { EmailLinkProposer } from "@cubby/schemas/email-fields";
 import {
   userId,
@@ -107,7 +106,6 @@ export async function publishEmailLinkDecision(
     );
     if (
       previous &&
-      previous.eventId === eventId &&
       previous.decision === input.decision &&
       previous.evidenceChecksum === input.evidenceChecksum &&
       previous.authority === authority &&
@@ -116,14 +114,14 @@ export async function publishEmailLinkDecision(
     ) {
       return previous;
     }
-    const memberChoice = current.find(
-      (row) =>
-        row.authority === "member" &&
-        row.purchaseId === input.purchaseId &&
-        (["dismissed", "distinct"].includes(row.decision) ||
-          row.eventId === eventId),
-    );
     if (authority === "automatic") {
+      const memberChoice = current.find(
+        (row) =>
+          row.authority === "member" &&
+          row.purchaseId === input.purchaseId &&
+          (["dismissed", "distinct"].includes(row.decision) ||
+            row.eventId === eventId),
+      );
       if (memberChoice) return memberChoice;
       if (
         current.some(
@@ -154,10 +152,8 @@ export async function publishEmailLinkDecision(
         .map((link) => link.id),
     );
     const field = `link:${input.purchaseId}:${eventId}`;
-    const actor = buildActorContext(
-      userId.parse(input.decidedByUserId),
-      authority === "member" ? "web" : "system",
-    );
+    const actorId = userId.parse(input.decidedByUserId);
+    const actorKind = authority === "member" ? "member" : "system";
     const [target] =
       authority === "member"
         ? await q
@@ -178,43 +174,30 @@ export async function publishEmailLinkDecision(
         eventGroup
         ? eventGroup
         : null;
-    const actorKind =
-      actor.channel === "system"
-        ? ("system" as const)
-        : actor.agentId
-          ? ("agent" as const)
-          : ("member" as const);
-    const actorId = actor.agentId ?? actor.userId;
+    const rootDecision = {
+      channel: "assignment" as const,
+      kind: "set" as const,
+      subject: root,
+      slot: field,
+      field,
+      value,
+      other: null,
+      actorKind,
+      actorId,
+    } satisfies typeof storedDecision.$inferInsert;
+    const groupField =
+      input.decision === "linked"
+        ? "purchaseId"
+        : `distinct:${input.purchaseId}`;
     const rowsToInsert = [
-      {
-        channel: "assignment" as const,
-        kind: "set" as const,
-        subject: root,
-        slot: field,
-        field,
-        value,
-        other: null,
-        actorKind,
-        actorId,
-      },
+      rootDecision,
       ...(group
         ? [
             {
-              channel: "assignment" as const,
-              kind: "set" as const,
+              ...rootDecision,
               subject: group,
-              slot:
-                input.decision === "linked"
-                  ? "purchaseId"
-                  : `distinct:${input.purchaseId}`,
-              field:
-                input.decision === "linked"
-                  ? "purchaseId"
-                  : `distinct:${input.purchaseId}`,
-              value,
-              other: null,
-              actorKind,
-              actorId,
+              slot: groupField,
+              field: groupField,
             },
           ]
         : []),
@@ -223,15 +206,12 @@ export async function publishEmailLinkDecision(
           (previous) => previous.field !== field || previous.subject !== root,
         )
         .map((previous) => ({
-          channel: "assignment" as const,
+          ...rootDecision,
           kind: "none" as const,
           subject: previous.subject,
           slot: previous.field,
           field: previous.field,
           value: { ...value, purchaseId: previous.field.split(":")[1]! },
-          other: null,
-          actorKind,
-          actorId,
         })),
     ];
     const [ref] = await q

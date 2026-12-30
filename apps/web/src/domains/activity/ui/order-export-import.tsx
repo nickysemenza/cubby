@@ -47,7 +47,7 @@ export function OrderExportImport() {
 
   async function readFile(next: File) {
     discard();
-    if (!/\.csv$/iu.test(next.name) || next.size > ORDER_EXPORT_MAX_BYTES) {
+    if (!/\.csv$/iu.test(next.name)) {
       setFileError(
         "Choose a CSV up to 2 MB. Extract the CSV from the retailer’s ZIP first.",
       );

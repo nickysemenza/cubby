@@ -284,15 +284,17 @@ describe("settling receipts ingested over MCP", () => {
       { reviewHold: { detail: UNCORROBORATED } },
     );
 
+  const orderDecisions = () =>
+    q()
+      .select({ subject: decision.subject, field: decision.field })
+      .from(decision)
+      .where(like(decision.subject, "purchaseEvent:%"))
+      .orderBy(asc(decision.subject), asc(decision.field));
+
   it("keeps a changed copy of a held receipt held, and files nothing for its order", async () => {
     const home = await household();
     const item = await insert(ctx.db, "product", { name: "Synthetic mug" });
     await hold(home, "TEST-1");
-    const orderDecisions = () =>
-      q()
-        .select({ subject: decision.subject })
-        .from(decision)
-        .where(like(decision.subject, "purchaseEvent:%"));
     const before = await orderDecisions();
     const base = order(home, "#test-1");
     const { items } = await ingest({
@@ -1056,11 +1058,6 @@ describe("settling receipts ingested over MCP", () => {
       input({ ...other, source: { externalKey: "synthetic:other" } }),
       { reviewHold: { detail: "Synthetic hold" } },
     );
-    const orderDecisions = () =>
-      q()
-        .select({ subject: decision.subject, field: decision.field })
-        .from(decision)
-        .where(like(decision.subject, "purchaseEvent:%"));
     const before = await orderDecisions();
     const { items } = await ingest({
       ...named,

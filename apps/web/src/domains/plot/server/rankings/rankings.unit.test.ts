@@ -504,6 +504,18 @@ describe("buildFoodFavorites and buildForgottenFavorites", () => {
     expect(forgotten.counts.neverTriedCount).toBe(1);
     expect(forgotten.candidates[0]!.target.id).toBe(recipeOne);
     expect(forgotten.candidates[0]!.bucket).toBe("forgotten");
+
+    const stricter = buildForgottenFavorites(food.items, {
+      maxRank: 4,
+      minDaysSinceEaten: 30,
+      minComparisons: curry.comparisons + 1,
+    });
+    expect(stricter.counts.recentlyEatenCount).toBe(1);
+    expect(
+      stricter.candidates.map((candidate) => candidate.target.id),
+    ).not.toContain(recipeOne);
+    expect(stricter.counts.matchingCount).toBe(0);
+    expect(food.items).toContain(curry);
   });
 
   it("excludes skipped and future planned portions from retrospective firstEatenDateByFitId and matches canonical recipe targets", () => {
@@ -701,7 +713,7 @@ describe("buildMethodComparison and computeSpearmanCorrelation", () => {
       maxRank: 15,
       minDaysSinceEaten: 30,
     });
-    const fullOutput = plotRankingsOutputSchema.parse({
+    plotRankingsOutputSchema.parse({
       dateFrom: "2026-01-01",
       dateTo: "2026-03-01",
       asOf: "2026-03-01",
@@ -717,7 +729,6 @@ describe("buildMethodComparison and computeSpearmanCorrelation", () => {
       forgottenFavorites: forgotten,
       methodComparison: method,
     });
-    expect(fullOutput.member.id).toBe(memberOne);
   });
 });
 

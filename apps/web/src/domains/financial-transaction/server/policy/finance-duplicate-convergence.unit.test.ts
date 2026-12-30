@@ -265,7 +265,6 @@ const order = (
     vendorName: "Northstar Supply",
     purchaserOverrideId: null,
     allocationCount: 0,
-    expenseCount: 1,
     isReplaceableBankLump: false,
     hasItemizedLines: false,
     itemizedVendorSumMinor: statedTotalMinor,
@@ -457,7 +456,6 @@ describe("findDuplicatePurchaseCandidates", () => {
       orderId: "ORD-123",
       date: "2026-06-11",
       hasItemizedLines: true,
-      expenseCount: 3,
     });
     expect(
       findDuplicatePurchaseCandidates({
@@ -487,7 +485,6 @@ describe("findDuplicatePurchaseCandidates", () => {
       orderId: "ORD-SMALL",
       statedTotalMinor: 950n,
       hasItemizedLines: true,
-      expenseCount: 2,
     });
     expect(
       findDuplicatePurchaseCandidates({
@@ -517,7 +514,6 @@ describe("findDuplicatePurchaseCandidates", () => {
       orderId: "ORD-200",
       date: "2026-06-11",
       hasItemizedLines: true,
-      expenseCount: 3,
     });
     expect(
       findDuplicatePurchaseCandidates({
@@ -544,15 +540,17 @@ describe("findDuplicatePurchaseCandidates", () => {
       orderId: "ORD-201",
       date: "2026-06-11",
       hasItemizedLines: true,
-      expenseCount: 2,
     });
     const ambiguous = findDuplicatePurchaseCandidates({
       purchases: [bankLump, itemized, secondItemized],
       distinctPairs: none,
     });
-    expect(ambiguous.every((action) => action.kind === "open_question")).toBe(
-      true,
-    );
+    expect(
+      ambiguous.map(({ kind, unallocated }) => ({ kind, id: unallocated.id })),
+    ).toEqual([
+      { kind: "open_question", id: itemized.id },
+      { kind: "open_question", id: secondItemized.id },
+    ]);
   });
 
   it("does not auto-merge a bank lump when itemized lines do not sum to the total", () => {
@@ -568,7 +566,6 @@ describe("findDuplicatePurchaseCandidates", () => {
       statedTotalMinor: 8_400n,
       itemizedVendorSumMinor: 8_100n,
       hasItemizedLines: true,
-      expenseCount: 3,
     });
     expect(
       findDuplicatePurchaseCandidates({
@@ -596,7 +593,6 @@ describe("findDuplicatePurchaseCandidates", () => {
       statedTotalMinor: 2_500n,
       itemizedVendorSumMinor: 2_300n,
       hasItemizedLines: true,
-      expenseCount: 2,
     });
     expect(
       findDuplicatePurchaseCandidates({
@@ -685,21 +681,18 @@ describe("findDuplicatePurchaseCandidates", () => {
       vendorId: "vendor-1",
       orderId: "ORD-SAME",
       hasItemizedLines: true,
-      expenseCount: 2,
       purchaserOverrideId: "party-1",
     });
     const otherMemberItemized = order("itemized-other", {
       vendorId: "vendor-1",
       orderId: "ORD-OTHER",
       hasItemizedLines: true,
-      expenseCount: 2,
       purchaserOverrideId: "party-2",
     });
     const unpinnedItemized = order("itemized-unpinned", {
       vendorId: "vendor-1",
       orderId: "ORD-UNPINNED",
       hasItemizedLines: true,
-      expenseCount: 2,
       purchaserOverrideId: null,
     });
 
@@ -738,9 +731,7 @@ describe("matchRefundToPurchase", () => {
   ): RefundPurchaseCandidate => ({
     purchaseId: id,
     purchaseShortcode: `PUR-${id}`,
-    accountIds: ["card-1"],
     chargeDates: ["2026-03-01"],
-    chargeAmountMinor: 25_000n,
     remainingChargeMinor: 25_000n,
     vendorName: "Harbor Outfitters",
     chargeDescriptors: [
@@ -758,18 +749,15 @@ describe("matchRefundToPurchase", () => {
     // remains in the window. Both stay held as unallocated.
     const exact = paidPurchase("EXACT", {
       chargeDates: ["2026-03-02"],
-      chargeAmountMinor: 6_000n,
       remainingChargeMinor: 6_000n,
     });
     const larger = paidPurchase("LARGER", {
       chargeDates: ["2026-03-05"],
-      chargeAmountMinor: 8_000n,
       remainingChargeMinor: 8_000n,
     });
     expect(
       matchRefundToPurchase(
         {
-          accountId: "card-1",
           amountMinor: -6_000n,
           date: "2026-03-14",
           merchant: "Harbor Outfitters",
@@ -783,13 +771,11 @@ describe("matchRefundToPurchase", () => {
     // plausible candidate remains so the match is unique.
     const tooSmall = paidPurchase("SMALL", {
       chargeDates: ["2026-03-05"],
-      chargeAmountMinor: 4_000n,
       remainingChargeMinor: 4_000n,
     });
     expect(
       matchRefundToPurchase(
         {
-          accountId: "card-1",
           amountMinor: -6_000n,
           date: "2026-03-14",
           merchant: "Harbor Outfitters",
@@ -800,12 +786,10 @@ describe("matchRefundToPurchase", () => {
     ).toEqual({ purchaseId: "EXACT", purchaseShortcode: "PUR-EXACT" });
   });
 
-  it("matches split-payment and cross-account refunds identically to single-account orders", () => {
-    // $100 order settled by two $50 charges across card-1 and gift-card-2.
+  it("matches refunds against combined capacity and evidence from multiple charge legs", () => {
+    // $100 order settled by two $50 charges.
     const splitOrder = paidPurchase("SPLIT", {
-      accountIds: ["card-1", "gift-card-2"],
       chargeDates: ["2026-03-01", "2026-03-04"],
-      chargeAmountMinor: 10_000n,
       remainingChargeMinor: 10_000n,
       vendorName: null,
       chargeDescriptors: [
@@ -816,11 +800,10 @@ describe("matchRefundToPurchase", () => {
         },
       ],
     });
-    // Refund lands on a different card or gift-card account for $60 (exceeds either $50 leg, fits $100 Purchase).
+    // The $60 refund exceeds either individual leg and fits the Purchase.
     expect(
       matchRefundToPurchase(
         {
-          accountId: "card-3",
           amountMinor: -6_000n,
           date: "2026-03-18",
           merchant: "Harbor Outfitters",
@@ -834,14 +817,12 @@ describe("matchRefundToPurchase", () => {
   it("requires an actual charge leg within the refund window rather than matching a gap between far-apart legs", () => {
     const gapOrder = paidPurchase("GAP", {
       chargeDates: ["2026-01-01", "2026-07-01"],
-      chargeAmountMinor: 10_000n,
       remainingChargeMinor: 10_000n,
     });
     // May 1 is 120 days after Jan 1 (> 90) and 61 days before Jul 1 (< -3).
     expect(
       matchRefundToPurchase(
         {
-          accountId: "card-1",
           amountMinor: -6_000n,
           date: "2026-05-01",
           merchant: "Harbor Outfitters",
@@ -857,10 +838,9 @@ describe("matchRefundToPurchase", () => {
     ["2024-05-29", "2024-02-29", true],
     ["2024-05-29", "2024-06-01", true],
     ["2024-05-29", "2024-06-02", false],
-    // Date.UTC interprets a year from 0 to 99 as 1900 to 1999.
-    ["0100-01-01", "0099-12-31", false],
-    ["1999-12-31", "0099-12-31", true],
-    ["9999-12-31", "10000-01-03", true],
+    ["0100-01-01", "0099-12-31", true],
+    ["1999-12-31", "0099-12-31", false],
+    ["9999-12-31", "9999-12-30", true],
   ] as const)(
     "checks a refund on %s against a charge on %s (eligible %s)",
     (refundDate, chargeDate, matches) => {
@@ -885,13 +865,11 @@ describe("matchRefundToPurchase", () => {
 
   it("links a unique partial return and refuses ambiguous or over-capacity matches", () => {
     const only = paidPurchase("ONLY", {
-      chargeAmountMinor: 40_000n,
       remainingChargeMinor: 40_000n,
     });
     expect(
       matchRefundToPurchase(
         {
-          accountId: "card-1",
           amountMinor: -15_000n,
           date: "2026-03-18",
           merchant: "Harbor Outfitters",
@@ -904,13 +882,11 @@ describe("matchRefundToPurchase", () => {
     // Two candidate orders for a partial refund stay manual.
     const second = paidPurchase("SECOND", {
       chargeDates: ["2026-03-10"],
-      chargeAmountMinor: 35_000n,
       remainingChargeMinor: 35_000n,
     });
     expect(
       matchRefundToPurchase(
         {
-          accountId: "card-1",
           amountMinor: -15_000n,
           date: "2026-03-18",
           merchant: "Harbor Outfitters",
@@ -924,7 +900,6 @@ describe("matchRefundToPurchase", () => {
     expect(
       matchRefundToPurchase(
         {
-          accountId: "card-1",
           amountMinor: -15_000n,
           date: "2026-03-18",
           merchant: "Harbor Outfitters",

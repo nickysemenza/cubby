@@ -109,22 +109,23 @@ export function VendorMergeReview({
   >([]);
   const preview = useQuery(vendor.previewMerge.queryOptions(input));
   const choices = preview.data?.orderChoices ?? [];
+  const blockedFolds = new Set(preview.data?.blockedFolds ?? []);
   const selected = choices.flatMap((row) =>
     orderChoices.filter(
       (choice) =>
-        choice.survivor === row.survivor && choice.absorbed === row.absorbed,
+        choice.survivor === row.survivor &&
+        choice.absorbed === row.absorbed &&
+        !(choice.choice === "same" && blockedFolds.has(row.absorbed)),
     ),
   );
   const merge = useActionMutation({
     mutationFn: vendor.merge.mutationOptions,
-    // Now that the merge reports what it moved, say so: "Merged into Amazon"
-    // gave no way to tell a no-op merge from one that repointed 40 purchases.
     success: ({ vendor, mergeSummary }) => {
       const moved =
         mergeSummary.purchasesRepointed + mergeSummary.purchasesFolded;
       return moved === 0
         ? `Merged into ${vendor.name}`
-        : `Merged into ${vendor.name} — ${moved} purchase(s) moved`;
+        : `Merged into ${vendor.name} — ${purchases(moved)} moved`;
     },
     onSuccess: close,
   });
@@ -145,7 +146,7 @@ export function VendorMergeReview({
       )}
       {choices.map(({ survivor, absorbed, orderId }) => {
         const choice = selected.find((item) => item.absorbed === absorbed);
-        const blocked = preview.data?.blockedFolds.includes(absorbed);
+        const blocked = blockedFolds.has(absorbed);
         return (
           <fieldset key={absorbed} className="space-y-1">
             <legend className="text-xs font-medium">
@@ -168,7 +169,7 @@ export function VendorMergeReview({
                 const next = ORDER_CHOICES.find(
                   (option) => option.value === value,
                 );
-                if (!next) return;
+                if (!next || (next.value === "same" && blocked)) return;
                 setOrderChoices((previous) => [
                   ...previous.filter((item) => item.absorbed !== absorbed),
                   { survivor, absorbed, choice: next.value },

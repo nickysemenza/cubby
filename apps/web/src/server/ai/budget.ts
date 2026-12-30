@@ -28,7 +28,7 @@ import { planPauseRefusal } from "./funding-sources";
 export class AiBudgetExhaustedError extends WorkDeferredError {
   constructor(
     windowEnd: Date,
-    message = `Every AI funding source refused; work resumes at ${windowEnd.toISOString()}.`,
+    message = `Every AI funding source refused; work resumes at ${fundingResumeAt(windowEnd).toISOString()}.`,
   ) {
     super(
       message,
@@ -100,7 +100,7 @@ export function paidFundingStopMessage(raw: string, windowEnd: Date) {
       : kind === "gateway_balance_empty"
         ? "AI Gateway balance empty"
         : "exhausted provider credit balance";
-  return `Paid models unavailable: ${why} (${raw.trim()}); retrying at ${windowEnd.toISOString()}.`;
+  return `Paid models unavailable: ${why} (${raw.trim()}); retrying at ${fundingResumeAt(windowEnd).toISOString()}.`;
 }
 
 /**

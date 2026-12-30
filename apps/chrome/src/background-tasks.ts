@@ -1,9 +1,10 @@
 /**
  * Guarded background-tab helpers and the Pi durable agent command loop.
  *
- * Neither assumes a long-lived worker: every open tab is recorded in
- * `chrome.storage.session` so a worker restart closes orphaned tabs and fails
- * any in-flight Pi agent command cleanly.
+ * Session storage lets a restarted worker recover owned tabs. It can restore
+ * an idle observation, close interrupted runner tabs, and report interrupted
+ * commands when the grant and quiet-hours policy allow it. Evidence slots
+ * recover independently.
  *
  * Guardrails:
  * - One interactive runner, plus bounded evidence tabs scoped to origin/profile.
@@ -170,7 +171,9 @@ export function waitForLoad(
   timeout = LOAD_TIMEOUT,
   probe = true,
   source?: Pick<RunPage, "documentId" | "url">,
+  signal?: AbortSignal,
 ) {
+  if (signal?.aborted) return Promise.resolve(null);
   return new Promise<chrome.tabs.Tab | null>((resolve) => {
     let settled = false;
     const finish = (tab: chrome.tabs.Tab | null) => {
@@ -180,6 +183,7 @@ export function waitForLoad(
       if (probeInterval !== null) clearInterval(probeInterval);
       chrome.tabs.onUpdated.removeListener(onUpdated);
       chrome.tabs.onRemoved.removeListener(onRemoved);
+      signal?.removeEventListener("abort", onAbort);
       resolve(tab);
     };
     const onUpdated: chrome.tabs.TabUpdated = (id, change, tab) => {
@@ -195,6 +199,7 @@ export function waitForLoad(
     const onRemoved = (id: number) => {
       if (id === tabId) finish(null);
     };
+    const onAbort = () => finish(null);
     const fallbackAt = performance.now() + 2_500;
     const probeReady = async () => {
       if (settled) return;
@@ -250,6 +255,7 @@ export function waitForLoad(
     const timer = setTimeout(() => finish(null), timeout);
     chrome.tabs.onUpdated.addListener(onUpdated);
     chrome.tabs.onRemoved.addListener(onRemoved);
+    signal?.addEventListener("abort", onAbort, { once: true });
     void chrome.tabs
       .get(tabId)
       .then((tab) => {
@@ -580,7 +586,15 @@ async function openTab(
       return null;
     if ((await sha256Hex(url)) === previous.reportedHash)
       return { tabId, loaded: Promise.resolve(tab) };
-    const loaded = waitForLoad(tabId, url, LOAD_TIMEOUT, probe, previous);
+    const navigation = new AbortController();
+    const loaded = waitForLoad(
+      tabId,
+      url,
+      LOAD_TIMEOUT,
+      probe,
+      previous,
+      navigation.signal,
+    );
     // Bind the navigation to the observed document, even across same-URL reloads.
     const [sent] = await chrome.scripting
       .executeScript({
@@ -593,7 +607,10 @@ async function openTab(
         args: [previous.url, url],
       })
       .catch(() => []);
-    if (!sent?.result) return null;
+    if (!sent?.result) {
+      navigation.abort();
+      return null;
+    }
     return { tabId, loaded };
   }
   const tab = await chrome.tabs.create({ url: "about:blank", active });
@@ -609,8 +626,21 @@ async function openTab(
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   if (mayNavigate && !mayNavigate(tabId)) return null;
-  const loaded = waitForLoad(tabId, url, LOAD_TIMEOUT, probe);
-  await chrome.tabs.update(tabId, { url }).catch(() => {});
+  const navigation = new AbortController();
+  const loaded = waitForLoad(
+    tabId,
+    url,
+    LOAD_TIMEOUT,
+    probe,
+    undefined,
+    navigation.signal,
+  );
+  try {
+    await chrome.tabs.update(tabId, { url });
+  } catch {
+    navigation.abort();
+    return null;
+  }
   return { tabId, loaded };
 }
 
@@ -903,10 +933,14 @@ async function openGuardedBackgroundTab(options: {
     owns: (id: number) => boolean;
   };
 }): Promise<GuardedTabOutcome> {
-  const expectedHost = hostOf(options.url);
-  if (!expectedHost || !URL.canParse(options.url))
+  let requestedUrl: URL;
+  try {
+    requestedUrl = new URL(options.url);
+  } catch {
     return { ok: false, kind: "open_failed" };
-  const requestedUrl = new URL(options.url);
+  }
+  const expectedHost = hostOf(requestedUrl);
+  if (!expectedHost) return { ok: false, kind: "open_failed" };
   const requestedIsRoot = isPlainHomepageUrl(requestedUrl);
   const storeDomain = options.command?.storeDomain;
 
@@ -1273,9 +1307,7 @@ export async function captureUrlInBackground(options: {
       const requireSamePath = Boolean(
         options.targets?.targetProductId || expectedOrderId,
       );
-      const requestedUrl = URL.canParse(options.url)
-        ? new URL(options.url)
-        : null;
+      const requestedUrl = new URL(options.url);
       try {
         const guarded = await openGuardedBackgroundTab({
           url: options.url,
@@ -1334,7 +1366,6 @@ export async function captureUrlInBackground(options: {
             if (!post.ok) return "navigated";
             if (
               requireSamePath &&
-              requestedUrl &&
               readUrl &&
               URL.canParse(readUrl) &&
               pagePath(new URL(readUrl)) !== pagePath(requestedUrl)
@@ -1376,8 +1407,6 @@ export async function captureUrlInBackground(options: {
 // ---- Pi durable agent browser command loop -------------------------------
 
 type ClaimedAgentCommand = NonNullable<BrowserAgentCommandClaimOut["command"]>;
-
-type AgentCommandClaimResponse = BrowserAgentCommandClaimResponse;
 
 async function reportAgentCommandResult(
   connection: Connection,
@@ -1596,7 +1625,7 @@ function pairVisibleOrderLinks(
 
 function observationImages(bundle: PageBundle, inspection: PageInspection) {
   // Keep the existing staging order and reserve space for row references.
-  const ranked = bundle.candidateImageUrls ?? [];
+  const ranked = bundle.candidateImageUrls;
   const urls = new Set(ranked.slice(0, 4));
   for (const asset of bundle.tableAssets ?? []) {
     if (
@@ -1708,8 +1737,9 @@ async function executeClaimedAgentCommand(
   }
   const fail = (code: AgentErrorCode, message: string) =>
     reportAgentFailure(connection, command, initiatingGrantId, code, message);
+  const verifiedUrl = verifiedPageUrl(command.url);
   if (
-    !verifiedPageUrl(command.url) ||
+    !verifiedUrl ||
     hostOf(command.url) !== command.expectedHost ||
     isCubbyOrigin(command.url, connection) ||
     isDenied(command.url, initialState)
@@ -1725,7 +1755,13 @@ async function executeClaimedAgentCommand(
     );
 
   const observe = (pressed?: string[]) =>
-    observeAgentPage(connection, command, initiatingGrantId, pressed);
+    observeAgentPage(
+      connection,
+      command,
+      verifiedUrl,
+      initiatingGrantId,
+      pressed,
+    );
   const outcome = await observe();
   // A button led to another page. Load this one again and press nothing.
   return typeof outcome === "boolean"
@@ -1874,6 +1910,7 @@ async function prepareHiddenPage(
 async function observeAgentPage(
   connection: Connection,
   command: ClaimedAgentCommand,
+  verifiedUrl: string,
   initiatingGrantId: string,
   pressed?: string[],
 ) {
@@ -2050,7 +2087,7 @@ async function observeAgentPage(
         // A suspended device can outlive the timing budget. Keep the observation.
         ...(captureMs.success && { captureMs: captureMs.data }),
         observation: {
-          url: verifiedPageUrl(command.url) ?? bundle.pageUrl,
+          url: verifiedUrl,
           finalUrl: bundle.pageUrl,
           origin: new URL(bundle.pageUrl).origin,
           title: (bundle.title || guarded.settledTab.title || "").slice(0, 400),
@@ -2077,8 +2114,6 @@ async function observeAgentPage(
         },
         initiatingGrantId,
       );
-    }
-    if (ok)
       await keepAgentTab(
         guarded,
         observed,
@@ -2086,6 +2121,7 @@ async function observeAgentPage(
         initiatingGrantId,
         bundle.pageUrl,
       );
+    }
     return ok;
   } catch (error) {
     if (!(await stillBound(command.url))) return false;
@@ -2230,7 +2266,7 @@ async function executeEvidenceClaim(
 ) {
   const { target } = claim;
   const destination = browserEvidenceDestination(target);
-  if (!destination || target.kind !== "carrier_tracking") return;
+  if (!destination) return;
   const { trackingNumber } = target;
   const { href: url, origin: scope } = destination;
   const initialAutomaticOrigins = (await readState()).config?.config
@@ -2371,12 +2407,7 @@ async function executeEvidenceClaim(
         await chrome.storage.session.remove(evidenceTabKey(slot));
         handedOff = true;
         await chrome.tabs.ungroup?.(ownedTab).catch(() => {});
-        await rememberVerificationTab(
-          grantId,
-          ownedTab,
-          tab.url,
-          paused ? scope : undefined,
-        );
+        await rememberVerificationTab(grantId, ownedTab, tab.url, scope);
       }
     }
     await report({ kind: "refused", reason }, explanation);
@@ -2458,7 +2489,7 @@ async function executeEvidenceClaim(
         }
         if (!(await localAccess()) || !(await hasHostPermission(live.url)))
           return null;
-        return { ...live, url: live.url };
+        return { url: live.url, active: live.active };
       };
       let expanded = false;
       let disclosureIssue: string | undefined;
@@ -2488,8 +2519,6 @@ async function executeEvidenceClaim(
                 : "No tracking number found";
           case "multiple":
             return "More than one tracking number";
-          case "different":
-            return "Different tracking number";
           default:
             return observation?.accessIssue;
         }
@@ -2629,7 +2658,7 @@ function evidencePoll(
 }
 
 /** Full fallback poll interval while the command doorbell WebSocket is healthy. */
-export const DOORBELL_FALLBACK_POLL_MS = 15 * 60_000;
+const DOORBELL_FALLBACK_POLL_MS = 15 * 60_000;
 
 export const lastCommandPollKey = (grantId: string) =>
   `lastCommandPoll:${grantId}`;
@@ -2736,7 +2765,7 @@ export async function runAgentCommands(
         if (slot !== undefined) busyEvidenceSlots.add(slot);
         let done: ReturnType<typeof dispatchEvidence> | undefined;
         try {
-          const res = await cubby<AgentCommandClaimResponse>(
+          const res = await cubby<BrowserAgentCommandClaimResponse>(
             connection,
             "commands/next",
             {

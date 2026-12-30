@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { budgetRemaining, splitExpenseSpend } from "./spend";
+import { splitExpenseSpend } from "./spend";
 
 describe("splitExpenseSpend", () => {
   it("returns all zeroes for an empty list", () => {
@@ -77,81 +77,5 @@ describe("splitExpenseSpend", () => {
     const rawSum = expenses.reduce((t, p) => t + (p.cost ?? 0), 0);
     expect(split.net).toBe(rawSum);
     expect(split.net).toBe(split.actual + split.committed - split.credits);
-  });
-});
-
-describe("budgetRemaining", () => {
-  const split = splitExpenseSpend([
-    { cost: 60_000, future: false },
-    { cost: 46_600, future: true },
-    { cost: -75_000, future: true },
-  ]);
-
-  it("is null when there is no estimate", () => {
-    expect(budgetRemaining(null, split)).toBeNull();
-  });
-
-  it("subtracts net spend from the estimate", () => {
-    expect(budgetRemaining(175_000, split)).toBe(175_000 - split.net);
-  });
-
-  it("can go negative when net exceeds the estimate", () => {
-    const over = splitExpenseSpend([{ cost: 200, future: false }]);
-    expect(budgetRemaining(150, over)).toBe(-50);
-  });
-});
-
-// A product's net cost basis (ProductExpenseHistory) reuses this split rather
-// than summing costs directly: a bare sum would blend planned rows into money
-// actually spent, and NaN out on the null costs the ledger genuinely carries.
-describe("net cost basis over a product's linked expenses", () => {
-  const netCost = (expenses: Parameters<typeof splitExpenseSpend>[0]) => {
-    const split = splitExpenseSpend(expenses);
-    return split.actual - split.credits;
-  };
-
-  it("nets an acquisition against a later sale", () => {
-    expect(
-      netCost([
-        { cost: 180, future: false },
-        { cost: -150, future: false },
-      ]),
-    ).toBe(30);
-  });
-
-  it("is zero for a full return", () => {
-    expect(
-      netCost([
-        { cost: 180, future: false },
-        { cost: -180, future: false },
-      ]),
-    ).toBe(0);
-  });
-
-  it("treats a 0-cost disposal as leaving the basis untouched", () => {
-    expect(
-      netCost([
-        { cost: 180, future: false },
-        { cost: 0, future: false },
-      ]),
-    ).toBe(180);
-  });
-
-  it("contributes nothing (not NaN) for a null cost", () => {
-    expect(
-      netCost([
-        { cost: 180, future: false },
-        { cost: null, future: false },
-      ]),
-    ).toBe(180);
-  });
-
-  it("excludes planned rows — they are not money out the door", () => {
-    expect(
-      netCost([
-        { cost: 180, future: false },
-        { cost: 500, future: true },
-      ]),
-    ).toBe(180);
   });
 });

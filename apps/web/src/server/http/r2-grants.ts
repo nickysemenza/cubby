@@ -3,6 +3,7 @@ import { MAX_IMAGE_UPLOAD_BYTES } from "@cubby/schemas/image";
 import { z } from "zod";
 
 import { env as processEnv } from "~/env";
+import { decodeBase64Url, encodeBase64Url } from "~/lib/base64";
 import {
   getAppOrigin,
   getExecutionCtx,
@@ -41,28 +42,15 @@ const grantPayloadSchema = z.discriminatedUnion("purpose", [
 export type R2GrantPayload = z.infer<typeof grantPayloadSchema>;
 
 function toBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]!);
-  }
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
+  return encodeBase64Url(bytes);
 }
 
 function fromBase64Url(encoded: string): Uint8Array<ArrayBuffer> | null {
   if (!/^[A-Za-z0-9_-]+$/u.test(encoded)) return null;
-  const padded = encoded
-    .replaceAll("-", "+")
-    .replaceAll("_", "/")
-    .padEnd(Math.ceil(encoded.length / 4) * 4, "=");
   try {
-    const binary = atob(padded);
-    const bytes = new Uint8Array(new ArrayBuffer(binary.length));
-    for (let i = 0; i < binary.length; i += 1) {
-      bytes[i] = binary.charCodeAt(i);
-    }
+    const decoded = decodeBase64Url(encoded);
+    const bytes = new Uint8Array(new ArrayBuffer(decoded.length));
+    bytes.set(decoded);
     return bytes;
   } catch {
     return null;
@@ -328,9 +316,10 @@ async function readBodyWithLimit(
 
 function parseContentLength(header: string | null): number | null | "invalid" {
   if (header === null) return null;
-  if (!/^\d+$/u.test(header.trim())) return "invalid";
-  const value = Number(header.trim());
-  if (!Number.isSafeInteger(value) || value < 0) return "invalid";
+  const digits = header.trim();
+  if (!/^\d+$/u.test(digits)) return "invalid";
+  const value = Number(digits);
+  if (!Number.isSafeInteger(value)) return "invalid";
   return value;
 }
 
@@ -464,22 +453,19 @@ export async function handleR2UploadRequest(
 
   const fixedLengthStreamCtor = getFixedLengthStreamConstructor();
   let stored: { httpEtag: string } | null;
-  if (contentLength === 0) {
-    stored = await env.MEDIA_BUCKET.put(payload.key, new Uint8Array(0), {
-      httpMetadata,
-    });
-  } else if (contentLength !== null && request.body && fixedLengthStreamCtor) {
+  if (contentLength && request.body && fixedLengthStreamCtor) {
     // True streaming into R2 with zero isolate buffering; FixedLengthStream
     // enforces exact byte count against the validated Content-Length header.
     const fixed = new fixedLengthStreamCtor(contentLength);
     const pipePromise = request.body.pipeTo(fixed.writable);
-    const [putResult] = await Promise.allSettled([
+    const [putResult, pipeResult] = await Promise.allSettled([
       env.MEDIA_BUCKET.put(payload.key, fixed.readable, { httpMetadata }),
       pipePromise,
     ]);
     if (putResult.status === "rejected") {
       throw putResult.reason;
     }
+    if (pipeResult.status === "rejected") throw pipeResult.reason;
     stored = putResult.value;
   } else {
     let bytes: Uint8Array;

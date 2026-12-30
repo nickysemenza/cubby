@@ -12,7 +12,6 @@ import {
 } from "~/domains/financial-transaction/server/policy/keyed-historical-attachment";
 import {
   canonicalDescriptor,
-  deduplicateSourceAliases,
   descriptionAlias,
   externalAlias,
   matchStatementAccount,
@@ -59,7 +58,6 @@ export function computeObservationAliasKey(row: {
 
 export type BankRecordGuardRecord = {
   id: string;
-  eventId: string;
   deletedAt: Date | null;
   disposition: string;
   withdrawnAt: Date | null;
@@ -68,7 +66,6 @@ export type BankRecordGuardRecord = {
 };
 
 export type BankRecordGuardOwner = {
-  id: string;
   currentObservationId: string | null;
   disposition: string;
   withdrawnAt: Date | null;
@@ -84,11 +81,9 @@ export type BankRecordGuardOwner = {
 export function evaluateBankRecordCurrentGuard(input: {
   record: BankRecordGuardRecord | null;
   owner: BankRecordGuardOwner | null;
-  effectiveCurrentObservationId: string | null;
   effectiveDisposition: string;
 }): { current: true } | { current: false; reason: string } {
-  const { record, owner, effectiveCurrentObservationId, effectiveDisposition } =
-    input;
+  const { record, owner, effectiveDisposition } = input;
   if (!record || !owner) {
     return { current: false, reason: "missing_record" };
   }
@@ -114,10 +109,7 @@ export function evaluateBankRecordCurrentGuard(input: {
   ) {
     return { current: false, reason: "not_open" };
   }
-  if (
-    effectiveCurrentObservationId === null ||
-    record.id !== effectiveCurrentObservationId
-  ) {
+  if (record.id !== owner.currentObservationId) {
     return { current: false, reason: "not_current_observation" };
   }
   return { current: true };
@@ -185,18 +177,12 @@ export function resolveDeterministicBankAccount<
     }
   }
 
-  const normalizedAccounts = input.accounts.map((account) => ({
-    ...account,
-    sourceAliases: deduplicateSourceAliases(account.sourceAliases),
-  }));
-  const match = matchStatementAccount(input.statementRow, normalizedAccounts);
-  const resolveOriginal = (matched: A) =>
-    input.accounts.find((a) => a.id === matched.id) ?? matched;
+  const match = matchStatementAccount(input.statementRow, input.accounts);
 
   if (match.kind === "matched" && match.rule === "account_alias") {
     return {
       kind: "resolved",
-      account: resolveOriginal(match.account),
+      account: match.account,
       source: "account_alias",
     };
   }
@@ -209,14 +195,13 @@ export function resolveDeterministicBankAccount<
   if (match.kind === "matched") {
     return {
       kind: "resolved",
-      account: resolveOriginal(match.account),
+      account: match.account,
       source: "card_last_four",
     };
   }
   return {
     kind: "unmapped",
-    ambiguousCandidates:
-      match.kind === "ambiguous" ? match.candidates.map(resolveOriginal) : [],
+    ambiguousCandidates: match.kind === "ambiguous" ? match.candidates : [],
   };
 }
 
@@ -257,7 +242,6 @@ export type BankDedupPeer = {
   physicalImportId?: string | null;
   transactionId: string | null;
   onSameAccount: boolean;
-  deferredToProviderId: string | null;
 };
 
 export type BankDedupInput = {
@@ -309,6 +293,16 @@ function perSourcePeersValid(
   });
 }
 
+function distinctBookedTargets(group: readonly StatementCopy[] | null) {
+  return [
+    ...new Set(
+      group?.flatMap(({ transactionId }) =>
+        transactionId ? [transactionId] : [],
+      ),
+    ),
+  ];
+}
+
 function asStatementCopy(
   peer: BankDedupPeer,
 ): StatementCopy & { accountDescriptor: string | null; bookable: boolean } {
@@ -326,7 +320,6 @@ function asStatementCopy(
     bookable:
       peer.reviewState === "ready" &&
       peer.disposition === "open" &&
-      !peer.deferredToProviderId &&
       peer.onSameAccount,
   };
 }
@@ -488,17 +481,9 @@ export function evaluateBankDedup(
   };
   const renamedRows: RenamedCopy[] = input.peers.map(asStatementCopy);
   const renamedGroup = renamedAccountCopyGroup(selfRenamed, renamedRows);
-  const renamedTargets = [
-    ...new Set(
-      (renamedGroup ?? []).flatMap((m) =>
-        m.transactionId ? [m.transactionId] : [],
-      ),
-    ),
-  ];
+  const renamedTargets = distinctBookedTargets(renamedGroup);
   const standIns = renamedCopyStandIns([selfRenamed, ...renamedRows]);
-  const activePeers = input.peers.filter(
-    (p) => !p.deferredToProviderId && !standIns.has(p.occurrenceId),
-  );
+  const activePeers = input.peers.filter((p) => !standIns.has(p.occurrenceId));
 
   // 2. Cross-source 1:1 copy group proof.
   const copyGroup = crossSourceCopyGroup(
@@ -513,13 +498,7 @@ export function evaluateBankDedup(
       )
       .map(asStatementCopy),
   );
-  const copyTargets = [
-    ...new Set(
-      (copyGroup ?? []).flatMap((m) =>
-        m.transactionId ? [m.transactionId] : [],
-      ),
-    ),
-  ];
+  const copyTargets = distinctBookedTargets(copyGroup);
   const copyTarget = copyTargets.length === 1 ? copyTargets[0]! : null;
 
   const isCopy = (row: BankDedupCandidate): boolean =>
@@ -538,11 +517,9 @@ export function evaluateBankDedup(
         ) &&
         perSourcePeersValid(activePeers, row.id)));
 
-  if (open.length === 1 && isCopy(open[0]!)) {
-    return { kind: "attach", candidate: open[0]!, rule: "one_to_one_copy" };
-  }
-  const copied = open.find((row) => row.id === copyTarget && isCopy(row));
-  if (copied) {
+  const copied =
+    open.length === 1 ? open[0] : open.find((row) => row.id === copyTarget);
+  if (copied && isCopy(copied)) {
     return { kind: "attach", candidate: copied, rule: "one_to_one_copy" };
   }
 

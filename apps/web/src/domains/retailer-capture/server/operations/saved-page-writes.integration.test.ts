@@ -134,10 +134,10 @@ describe("what a Run on a saved page may do", () => {
       initialPage: { pageRef: agent.pageRef },
     });
 
-    const [first] = [
-      await fill(agent, codes[0]!),
-      await fill(agent, codes[1]!, "fill", 2),
-    ];
+    const first = await fill(agent, codes[0]!);
+    const second = await fill(agent, codes[1]!, "fill", 2);
+    expect(first).toMatchObject({ value: { status: "applied" } });
+    expect(second).toMatchObject({ value: { status: "applied" } });
     for (const { id } of charges.slice(0, 2))
       expect(await nameOf(id)).toBe("Kiln Watch Plan");
     expect(await q().$count(run)).toBe(1);

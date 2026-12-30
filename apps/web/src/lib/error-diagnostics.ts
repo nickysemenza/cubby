@@ -17,6 +17,9 @@ const httpFailureSchema = z.object({
   elapsedMs: z.number(),
 });
 
+export const CLOUDFLARE_OBSERVABILITY_URL =
+  "https://dash.cloudflare.com/?to=/:account/workers-and-pages/observability";
+
 export const errorDiagnosticsSchema = z.object({
   origin: z.literal("server"),
   operation: z.string(),
@@ -33,11 +36,7 @@ export const errorDiagnosticsSchema = z.object({
     .regex(/^https:\/\/nicky-semenza\.sentry\.io\/issues\/\?query=/u)
     .optional(),
   cfRayId: z.string().optional(),
-  cloudflareUrl: z
-    .literal(
-      "https://dash.cloudflare.com/?to=/:account/workers-and-pages/observability",
-    )
-    .optional(),
+  cloudflareUrl: z.literal(CLOUDFLARE_OBSERVABILITY_URL).optional(),
 });
 
 export type ErrorDiagnostics = z.infer<typeof errorDiagnosticsSchema>;
@@ -47,9 +46,6 @@ export const sentryEventUrl = (eventId: string): string =>
 
 export const savedSentryEventId = (message: string): string | null =>
   /(?:^|\n)Sentry event: ([a-f\d]{32})(?:\n|$)/iu.exec(message)?.[1] ?? null;
-
-export const CLOUDFLARE_OBSERVABILITY_URL =
-  "https://dash.cloudflare.com/?to=/:account/workers-and-pages/observability";
 
 const errorNodeSchema = z.object({
   name: z.string().optional().catch(undefined),

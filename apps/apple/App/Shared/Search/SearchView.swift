@@ -13,9 +13,7 @@ struct SearchView: View {
     @State private var search: SearchModel?
 
     init(search: SearchModel? = nil) {
-        // `search` is a test/preview injection seam; every production call site is
-        // `SearchView()` with no argument, and this is the persistent Search tab root — never
-        // re-presented via an item-keyed sheet with a changing `search` value.
+        // The Mac browsing shell supplies its persistent model. The phone tab creates its own.
         _search = State(initialValue: search)  // state-init-ok
     }
 
@@ -46,8 +44,7 @@ struct SearchView: View {
     }
 }
 
-/// Plain-state search UI, split out so snapshot tests can render it directly (seeded via
-/// `SearchModel`'s `#if DEBUG` preview initializer) without `SearchView`'s network-backed `.task`.
+/// Search content driven by the model supplied by the tab or browsing shell.
 struct SearchContent: View {
     @Bindable var search: SearchModel
     @Environment(AppModel.self) private var model
@@ -477,9 +474,10 @@ struct SearchContent: View {
         /// Edit › Copy (⌘C) on the selected hit puts its `RecordCopyText` on the pasteboard.
         private func copyItems(_ groups: [SearchModel.ResultGroup]) -> [String] {
             guard let selected = model.navigator.selectedRecords[.search],
-                let hit = groups.first(where: { $0.key == selected.key })?.hits.first(where: {
-                    $0.id == selected.id
-                })
+                let hit = groups.lazy
+                    .filter({ $0.key == selected.key })
+                    .flatMap(\.hits)
+                    .first(where: { $0.id == selected.id })
             else { return [] }
             return [RecordCopyText.text(key: selected.key, id: hit.id, title: hit.title)]
         }
@@ -544,7 +542,7 @@ struct SearchContent: View {
             dismissSearch()
             model.navigator.openInPlace(link)
         case .products(let rows, _) where rows.count == 1:
-            if let row = rows.first { openEntity(.product, id: row.id) }
+            openEntity(.product, id: rows[0].id)
         case .products, .unknownCode, .text:
             // A multi-product match or an unknown code renders inline via `lookupOutcome`;
             // plain text is already what `query` is driving the ordinary search with.
@@ -557,9 +555,7 @@ struct SearchContent: View {
         defer { creatingProduct = false }
         do {
             let found = try await model.client.findOrCreateProduct(raw: code)
-            RecentEntities.record(found.product.id.rawValue)
-            dismissSearch()
-            model.navigator.openInPlace(.entity(.product, id: found.product.id.rawValue))
+            openEntity(.product, id: found.product.id.rawValue)
         } catch {
             model.handle(error, context: "search.createProduct") { await createProduct(code: code) }
         }

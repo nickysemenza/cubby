@@ -69,7 +69,7 @@ describe("compileGuideMarkdown", () => {
     expect(second).toEqual(first);
   });
 
-  it("renders pre-compiled how-values-are-determined.md during SSR in sub-millisecond time", async () => {
+  it("renders pre-compiled how-values-are-determined.md during SSR within 50 ms", async () => {
     const markdown = readFileSync(
       path.join(repoRoot, "docs/guide/how-values-are-determined.md"),
       "utf8",

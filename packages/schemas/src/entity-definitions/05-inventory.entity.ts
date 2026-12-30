@@ -1,5 +1,5 @@
 import { fkEdge } from "./edges";
-import { relatedFilterTriplet } from "./filter-helpers";
+import { presenceOptions, relatedFilterTriplet } from "./filter-helpers";
 import { borrowedImagesField } from "./image-fields";
 import { historicalDateRangePresets } from "../date-range";
 import {
@@ -108,11 +108,6 @@ const { definition, readSchemas } = defineEntityModel(
       brand: "InventoryId",
       shortcode: "INV-",
     },
-    // Inventory has no name field; `displayName` ("<product> · <location>")
-    // is declared here for the titleField compiler check, but the joins it
-    // needs (product/location names) aren't loaded on the bare entity output —
-    // only `inventoryListItemOut`/`inventoryWithLocationAndProductOut` (see
-    // `inventoryDisplayName` in packages/schemas/src/inventory.ts) carry it.
     presentation: {
       edit: {
         sections: [
@@ -682,10 +677,8 @@ const { definition, readSchemas } = defineEntityModel(
         {
           output: false,
           display: { detail: false, list: false },
-          // Storage-less and deliberately absent from `output`: the bare
-          // entity read has no product/location join to compute it from. See
-          // `inventoryDisplayName` in `@cubby/schemas/inventory`, used directly
-          // by the list/detail output schemas instead.
+          // List and detail reads derive the name from product and location
+          // via `inventoryDisplayNameSql`. The bare read omits those joins.
           key: "displayName",
           kind: "text",
           validation: readOnly(z.string()),
@@ -974,10 +967,10 @@ const { definition, readSchemas } = defineEntityModel(
           columnId: "brandName",
           field: "brandFilter",
           kind: "text",
-          placeholder: "Filter by brandName...",
+          placeholder: "Filter by brand...",
           derived: true,
           deriveSchema: true,
-          schemaDescription: "Filter by product brandName (substring)",
+          schemaDescription: "Filter by product brand name (substring)",
         },
         {
           columnId: "category",
@@ -1073,8 +1066,7 @@ const { definition, readSchemas } = defineEntityModel(
           },
           placeholder: "Filter verification date...",
           options: [
-            { value: "has", label: "Has verification", meta: true },
-            { value: "none", label: "(none)", meta: true },
+            ...presenceOptions("Has verification"),
             ...historicalDateRangePresets,
           ],
           expandRef: {
@@ -1227,16 +1219,6 @@ const { definition, readSchemas } = defineEntityModel(
             { table: "InventoryEntry", from: "productId", to: "id" },
           ]),
           {
-            table: "Location",
-            match: { id: "id" },
-            columns: ["deletedAt", "id"],
-            path: [{ table: "InventoryEntry", from: "locationId", to: "id" }],
-          },
-          ...attachedImageInputs([
-            { table: "Location", from: "id", to: "id" },
-            { table: "InventoryEntry", from: "locationId", to: "id" },
-          ]),
-          {
             table: "Product",
             match: { id: "id" },
             columns: ["deletedAt", "brandId"],
@@ -1255,51 +1237,6 @@ const { definition, readSchemas } = defineEntityModel(
             { table: "Vendor", from: "id", to: "id" },
             { table: "Product", from: "brandId", to: "id" },
             { table: "InventoryEntry", from: "productId", to: "id" },
-          ]),
-          {
-            table: "Location",
-            match: { id: "id" },
-            columns: ["deletedAt", "productId"],
-            path: [{ table: "InventoryEntry", from: "locationId", to: "id" }],
-          },
-          {
-            table: "Product",
-            match: { id: "id" },
-            columns: ["deletedAt", "id"],
-            path: [
-              { table: "Location", from: "productId", to: "id" },
-              { table: "InventoryEntry", from: "locationId", to: "id" },
-            ],
-          },
-          ...attachedImageInputs([
-            { table: "Product", from: "id", to: "id" },
-            { table: "Location", from: "productId", to: "id" },
-            { table: "InventoryEntry", from: "locationId", to: "id" },
-          ]),
-          {
-            table: "Product",
-            match: { id: "id" },
-            columns: ["deletedAt", "brandId"],
-            path: [
-              { table: "Location", from: "productId", to: "id" },
-              { table: "InventoryEntry", from: "locationId", to: "id" },
-            ],
-          },
-          {
-            table: "Vendor",
-            match: { id: "id" },
-            columns: ["deletedAt", "id"],
-            path: [
-              { table: "Product", from: "brandId", to: "id" },
-              { table: "Location", from: "productId", to: "id" },
-              { table: "InventoryEntry", from: "locationId", to: "id" },
-            ],
-          },
-          ...attachedImageInputs([
-            { table: "Vendor", from: "id", to: "id" },
-            { table: "Product", from: "brandId", to: "id" },
-            { table: "Location", from: "productId", to: "id" },
-            { table: "InventoryEntry", from: "locationId", to: "id" },
           ]),
           { table: "Location", match: { id: "locationId" } },
           {

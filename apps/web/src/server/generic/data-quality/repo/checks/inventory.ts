@@ -2,15 +2,20 @@ import { and, eq, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
-import { expenseAcquisitionSql } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
-import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { outer } from "~/server/db/helpers/related";
 import { inventoryEntry, location } from "~/server/db/retained-tables";
 import { product } from "~/server/db/schema";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { filled, not, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
+
+import {
+  hasAcquiringExpense,
+  hasPurchaseProductLink,
+} from "./product-acquisition";
 
 /** Bump when the rules or their declared scoring metadata change. */
 const INVENTORY_QUALITY_RULES_VERSION = 3;
@@ -64,23 +69,8 @@ async function loadInventoryQualityRecords(
       acquisitionOrigin: product.acquisitionOrigin,
       stockTracked: sql<boolean>`COALESCE(${effectiveFieldSql<boolean | null>("product", "stockTracked", "Product")}, false)`,
       hasProductAcquisition: sql<boolean>`(
-        EXISTS (
-          SELECT 1 FROM "Expense" dq_inv_acq
-          WHERE dq_inv_acq."productId" = ${inventoryEntry.productId}
-            AND ${notDeleted("dq_inv_acq")}
-            AND ${sql.raw(actualExpenseSql("dq_inv_acq"))}
-            AND ${sql.raw(expenseAcquisitionSql("dq_inv_acq"))}
-        )
-        OR EXISTS (
-          SELECT 1 FROM "EntityLink" dq_inv_pp
-          JOIN "Purchase" dq_inv_pur
-            ON dq_inv_pur."id" = dq_inv_pp."fromEntityId"
-            AND ${notDeleted("dq_inv_pur")}
-          WHERE dq_inv_pp."toEntityId" = ${inventoryEntry.productId}
-            AND ${notDeleted("dq_inv_pp")}
-            AND dq_inv_pp."kind" = 'purchaseProduct'
-            AND dq_inv_pp."acquisitionConfirmed" = true
-        )
+        ${hasAcquiringExpense(outer(inventoryEntry.productId))}
+        OR ${hasPurchaseProductLink(outer(inventoryEntry.productId))}
       )`,
       hasDisplayImage: sql<boolean>`${await entityDisplayImagePresenceSql("inventory", sql`${inventoryEntry.id}`)}`,
     })

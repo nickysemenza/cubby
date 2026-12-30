@@ -437,7 +437,8 @@ it("admits authorized paid calls while retaining earlier full-window reservation
   const forwarded = upstream.mock.calls.find(([url]) =>
     String(url).startsWith(GATEWAY_BASE_URL),
   );
-  const headers = new Headers(forwarded?.[1]?.headers);
+  if (!forwarded) throw new Error("Paid call never reached the gateway");
+  const headers = new Headers(forwarded[1]?.headers);
   expect(headers.get("cf-aig-byok-alias")).toBeNull();
   expect(headers.get("cf-aig-no-wholesale")).toBeNull();
   peer.record(first);
@@ -517,6 +518,66 @@ it("releases a fully read credit refusal only after its exact failed no-usage re
     outstandingUsd: 0,
     stopped: false,
   });
+});
+
+it("rejects when the budget server fails to acknowledge a refusal or failure report", async () => {
+  vi.stubGlobal("fetch", upstream);
+  upstream.mockImplementation(async (url, init) => {
+    if (String(url) === "http://127.0.0.1:9/budget") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as {
+        action?: string;
+      };
+      if (payload.action === "reserve")
+        return Response.json({ id: "synthetic-eval:refusal-fail" });
+      if (payload.action === "refused")
+        return new Response("budget stop rejected refusal", { status: 403 });
+      return new Response("internal budget failure", { status: 500 });
+    }
+    return Response.json(
+      { error: { code: "insufficient_quota" } },
+      { status: 400 },
+    );
+  });
+
+  await expect(
+    liveGateway.fetch(
+      new Request("https://model.test/openai/responses", {
+        method: "POST",
+        headers: {
+          "cf-aig-byok-alias": "subscriber-credit",
+          "cf-aig-no-wholesale": "true",
+        },
+        body: JSON.stringify({ model: FAST_MODEL }),
+      }),
+      { ...env, EVAL_BUDGET_URL: "http://127.0.0.1:9/budget" },
+    ),
+  ).rejects.toThrow(/refused-report failed \(403\)/u);
+
+  upstream.mockImplementation(async (url, init) => {
+    if (String(url) === "http://127.0.0.1:9/budget") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as {
+        action?: string;
+      };
+      if (payload.action === "reserve")
+        return Response.json({ id: "synthetic-eval:stop-fail" });
+      return new Response("budget unavailable", { status: 500 });
+    }
+    return new Response("upstream 500", { status: 500 });
+  });
+
+  await expect(
+    liveGateway.fetch(
+      new Request("https://model.test/openai/responses", {
+        method: "POST",
+        headers: {
+          "cf-aig-byok-alias": "subscriber-credit",
+          "cf-aig-no-wholesale": "true",
+        },
+        body: JSON.stringify({ model: FAST_MODEL }),
+      }),
+      { ...env, EVAL_BUDGET_URL: "http://127.0.0.1:9/budget" },
+    ),
+  ).rejects.toThrow(/failure-report failed \(500\)/u);
 });
 
 it.each([null, Number.NaN])(

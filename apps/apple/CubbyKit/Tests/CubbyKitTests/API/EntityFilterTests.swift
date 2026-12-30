@@ -38,7 +38,11 @@ struct EntityFilterTests {
         FilterStub.handler.withLock { handler in
             handler = { request in
                 seen.withLock {
-                    $0.append((request.httpMethod, request.url?.path ?? "", try? Self.bodyData(request)))
+                    $0.append(
+                        (
+                            request.httpMethod, request.url?.path ?? "",
+                            try? StubNetworking.requestBody(request)
+                        ))
                 }
                 return (200, response)
             }
@@ -52,22 +56,6 @@ struct EntityFilterTests {
         let envelope = try JSONDecoder().decode(JSONValue.self, from: try #require(request.body))
         #expect(envelope["operation"]?.stringValue == path.split(separator: "/").last.map(String.init))
         return try #require(envelope["input"])
-    }
-
-    private static func bodyData(_ request: URLRequest) throws -> Data {
-        if let body = request.httpBody { return body }
-        let stream = try #require(request.httpBodyStream)
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            if count < 0 { throw stream.streamError ?? URLError(.cannotDecodeRawData) }
-            if count == 0 { break }
-            data.append(contentsOf: buffer.prefix(count))
-        }
-        return data
     }
 
     struct Row: Sendable {

@@ -216,13 +216,17 @@ describe("mail coverage bounding, pagination and filtering", () => {
 
     // 2. Walk cursor pages until exhausted: every Vendor appears exactly once.
     const seenVendorIds = new Set(page1.rows.map((row) => row.vendorId));
+    expect(seenVendorIds.size).toBe(page1.rows.length);
     let cursor = page1.nextCursor;
     let pages = 1;
     while (cursor) {
       const nextRaw = await callMcpCoverage({ cursor, pageSize: 25 });
       expect(nextRaw.isError).not.toBe(true);
       const next = mcpCoverageOut.parse(nextRaw.structuredContent);
-      for (const row of next.rows) seenVendorIds.add(row.vendorId);
+      for (const row of next.rows) {
+        expect(seenVendorIds.has(row.vendorId)).toBe(false);
+        seenVendorIds.add(row.vendorId);
+      }
       cursor = next.nextCursor;
       pages += 1;
     }

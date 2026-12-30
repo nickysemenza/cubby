@@ -4,6 +4,7 @@ import type {
 } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 
+import { formatPercent } from "~/lib/number-format";
 import {
   hasNutritionAffectingDecisions,
   pruneDefaultDecisions,
@@ -16,10 +17,6 @@ export type DecisionSummary = {
   entries: Array<[string, RecipeLineDecision]>;
   total: number;
   onHandCount: number;
-  excludedCount: number;
-  optionCount: number;
-  substituteCount: number;
-  amountsOverrideCount: number;
   affectsNutrition: boolean;
 };
 
@@ -29,31 +26,15 @@ export function summarizeRecipeDecisions(
 ): DecisionSummary {
   const pruned = decisions ? pruneDefaultDecisions(decisions) : {};
   const entries = Object.entries(pruned);
-  let onHandCount = 0;
-  let excludedCount = 0;
-  let optionCount = 0;
-  let substituteCount = 0;
-  let amountsOverrideCount = 0;
-
-  for (const [, entry] of entries) {
-    if (entry.subRecipeMode === "on_hand") onHandCount += 1;
-    if (entry.excluded === true) excludedCount += 1;
-    if (entry.optionIndex !== undefined) optionCount += 1;
-    if (entry.substituteIngredientId !== undefined) substituteCount += 1;
-    if (entry.amountsOverride && entry.amountsOverride.length > 0) {
-      amountsOverrideCount += 1;
-    }
-  }
+  const onHandCount = entries.filter(
+    ([, entry]) => entry.subRecipeMode === "on_hand",
+  ).length;
 
   return {
     pruned,
     entries,
     total: entries.length,
     onHandCount,
-    excludedCount,
-    optionCount,
-    substituteCount,
-    amountsOverrideCount,
     affectsNutrition: hasNutritionAffectingDecisions(pruned),
   };
 }
@@ -90,6 +71,8 @@ export function formatLineDecisionLabel(entry: RecipeLineDecision): string {
     const first = entry.amountsOverride[0]!;
     parts.push(formatAmount(first.value, first.unit));
   }
+  if (entry.retainedFraction !== undefined)
+    parts.push(`${formatPercent(entry.retainedFraction)} retained`);
   return parts.join(" · ") || "Custom choice";
 }
 

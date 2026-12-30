@@ -1,12 +1,5 @@
 import type { IngredientId } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-/**
- * Ingredient-centric Problems detectors.
- *
- * Recipe-used ingredients with no product (uncostable), ingredients carrying
- * unused/redundant aliases (a WASM parse-sweep over every live line), unused
- * ingredients (split by linked-product), and the alias-pruning fix.
- */
 import type { IngredientWithUnusedAliases } from "@cubby/schemas/problems-raw-read";
 import { and, eq, isNotNull, sql } from "drizzle-orm";
 

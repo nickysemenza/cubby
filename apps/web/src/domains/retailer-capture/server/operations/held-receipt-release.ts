@@ -1,5 +1,5 @@
 import type { ReleaseHeldReceiptOut } from "@cubby/schemas/browser-companion";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
 
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -35,7 +35,7 @@ export async function releaseMemberHeldReceipt(
     ? await repositoryQueries(context.db)
         .select({ shortcode: purchase.shortcode })
         .from(purchase)
-        .where(eq(purchase.id, out.purchaseId as never))
+        .where(eq(purchase.id, parseEntityId("purchase", out.purchaseId)))
     : [];
   return {
     released: true,

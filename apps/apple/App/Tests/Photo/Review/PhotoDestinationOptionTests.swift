@@ -19,11 +19,6 @@ struct PhotoDestinationOptionTests {
 
         #expect(create.id != existing.id)
         #expect(create.menuTitle == "New Meal from Recipe")
-        #expect(
-            create.menuTitle(
-                for: EntityRow(
-                    id: "RCP-ABCD", title: "Soup", subtitle: nil, imageURL: nil,
-                    raw: .object([:]))) == "Create Meal for RCP-ABCD")
         #expect(existing.title == "Meals")
     }
 

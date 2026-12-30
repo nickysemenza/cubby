@@ -32,7 +32,7 @@ const MAX_GIF_FRAME_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_GIF_FRAMES: usize = 64;
 /// JPEG decodes whole frames; reuse the model-evidence working-memory budget.
 const MAX_JPEG_PIXELS: u64 = 6_000_000;
-const MAX_JPEG_WORKING: u64 = 48 * 1024 * 1024;
+const MAX_JPEG_WORKING: usize = 48 * 1024 * 1024;
 const JPEG_BYTES_PER_PIXEL: u64 = 16;
 /// Past the full-resolution budget a JPEG decodes at 1/8 scale: every block
 /// is still entropy-decoded, only its DC term is transformed. The cap bounds
@@ -40,7 +40,7 @@ const JPEG_BYTES_PER_PIXEL: u64 = 16;
 const MAX_SCALED_JPEG_PIXELS: u64 = MAX_STREAMED_PIXELS;
 /// WebP decodes whole frames: the output frame plus the VP8 YUV planes, or
 /// the VP8L ARGB scratch and transforms, stay under this per pixel.
-const MAX_WEBP_WORKING: u64 = MAX_JPEG_WORKING;
+const MAX_WEBP_WORKING: u64 = MAX_JPEG_WORKING as u64;
 const WEBP_BYTES_PER_PIXEL: u64 = 12;
 
 enum Probe {
@@ -263,7 +263,7 @@ fn probe_scaled_jpeg(bytes: &[u8]) -> Result<Probe, String> {
         // Sequential scans stream MCU rows into scaled planes; progressive
         // scans keep the whole frame's coefficients until the last scan.
         CodingProcess::DctProgressive
-            if jpeg_coefficient_bytes(bytes).is_none_or(|b| b > MAX_JPEG_WORKING) =>
+            if jpeg_coefficient_bytes(bytes).is_none_or(|b| b > MAX_JPEG_WORKING as u64) =>
         {
             return Ok(Probe::Unchecked);
         }
@@ -272,9 +272,7 @@ fn probe_scaled_jpeg(bytes: &[u8]) -> Result<Probe, String> {
     if let Err(error) = decoder.scale(1, 1) {
         return unrenderable(error);
     }
-    decoder.set_max_decoding_buffer_size(
-        usize::try_from(MAX_JPEG_WORKING).map_err(|e| e.to_string())?,
-    );
+    decoder.set_max_decoding_buffer_size(MAX_JPEG_WORKING);
     match decoder.decode() {
         // JPEG has no alpha: decoded pixels are visible.
         Ok(_) => Ok(Probe::Decoded),
@@ -290,7 +288,7 @@ fn probe_jpeg(bytes: &[u8]) -> Result<Probe, String> {
     let (width, height) = decoder.dimensions();
     let padded = u64::from(width.div_ceil(32) * 32) * u64::from(height.div_ceil(32) * 32);
     if u64::from(width) * u64::from(height) > MAX_JPEG_PIXELS
-        || padded * JPEG_BYTES_PER_PIXEL > MAX_JPEG_WORKING
+        || padded * JPEG_BYTES_PER_PIXEL > MAX_JPEG_WORKING as u64
     {
         return probe_scaled_jpeg(bytes);
     }
@@ -545,17 +543,17 @@ mod tests {
 
     #[test]
     fn unsupported_formats_and_budgets_are_unchecked() {
-        assert_eq!(
-            probe_image_render(&vec![0; MAX_PROBE_SOURCE + 1]).unwrap(),
-            RENDER_UNCHECKED
+        let mut png = encode(
+            DynamicImage::ImageRgb8(RgbImage::from_pixel(1, 1, Rgb([1, 2, 3]))),
+            ImageFormat::Png,
         );
-        // HEIC and AVIF stay header-only.
+        assert_eq!(probe_image_render(&png).unwrap(), RENDER_DECODED);
+        png.resize(MAX_PROBE_SOURCE + 1, 0);
+        assert_eq!(probe_image_render(&png).unwrap(), RENDER_UNCHECKED);
+
+        // HEIC stays header-only.
         assert_eq!(
             probe_image_render(b"\0\0\0\x18ftypheic\0\0\0\0heicmif1").unwrap(),
-            RENDER_UNCHECKED
-        );
-        assert_eq!(
-            probe_image_render(b"\0\0\0\x18ftypavif\0\0\0\0avifmif1").unwrap(),
             RENDER_UNCHECKED
         );
         // A WebP frame past the working-memory budget.

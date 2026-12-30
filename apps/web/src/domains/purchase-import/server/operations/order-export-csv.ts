@@ -430,6 +430,12 @@ function ebayRows(rows: CsvRow[]) {
       else unparsedAmounts.push([header, literal]);
     }
     const invalidAmount = unparsedAmounts.length > 0;
+    const foreignCurrency =
+      (transactionCurrency !== null &&
+        payoutCurrency !== null &&
+        transactionCurrency !== payoutCurrency) ||
+      amounts.some(({ currency }) => currency !== "USD");
+    const incompleteEvent = !settlementKey || !date || !amounts.length;
     const adjustment = /refund|fee|label|dispute|claim|charge|credit/iu.test(
       type,
     );
@@ -438,23 +444,13 @@ function ebayRows(rows: CsvRow[]) {
         ? "Item detail row. The parent report row carries the settlement amounts."
         : invalidAmount
           ? "A printed monetary field has an unsupported amount or no explicit currency."
-          : (transactionCurrency &&
-                payoutCurrency &&
-                transactionCurrency !== payoutCurrency) ||
-              amounts.some(({ currency }) => currency !== "USD")
+          : foreignCurrency
             ? "Foreign currency requires settlement review."
-            : !settlementKey || !date || !amounts.length
+            : incompleteEvent
               ? "No unique settlement event with a printed date and monetary amount."
               : "Seller-side evidence. Review the posted transaction and any allocations separately.";
     const status =
-      invalidAmount ||
-      !settlementKey ||
-      !date ||
-      !amounts.length ||
-      (transactionCurrency &&
-        payoutCurrency &&
-        transactionCurrency !== payoutCurrency) ||
-      amounts.some(({ currency }) => currency !== "USD")
+      invalidAmount || incompleteEvent || foreignCurrency
         ? "held"
         : adjustment
           ? "adjustment"
@@ -503,8 +499,10 @@ export function parseOrderExport(csv: string) {
       .replace(/[–—]/gu, "-")
       .replace(/["'‘’“”]/gu, "")
       .replace(/\s+/gu, " ");
+  let fields: string[] = [];
   const header = records.findIndex((record) => {
     const names = record.map(normalizeHeader);
+    fields = names;
     return (
       (names.includes("order id") && names.includes("product name")) ||
       ((names.includes("type") || names.includes("transaction type")) &&
@@ -516,7 +514,6 @@ export function parseOrderExport(csv: string) {
     csvError(
       "Choose an Amazon physical order history CSV or an eBay Seller Hub transaction report CSV.",
     );
-  const fields = records[header]!.map(normalizeHeader);
   const indexes = new Map(
     fields.flatMap((field, index) => (field ? [[field, index] as const] : [])),
   );

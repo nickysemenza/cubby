@@ -49,7 +49,7 @@ struct RecordPageSectionFrame<Actions: View, Content: View>: View {
                     .keptMounted(hidden: !open)
             }
         }
-        .padding(place == .side ? CubbyTokens.Space.md : CubbyTokens.Space.md)
+        .padding(CubbyTokens.Space.md)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
@@ -149,7 +149,6 @@ struct RecordPageSectionFrame<Actions: View, Content: View>: View {
 struct RecordPageFiguresView: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
-    let title: String
     /// Figures whose last read failed, whatever they still show.
     let retry: [String]
     let figures: [RecordPageFigure]
@@ -163,8 +162,6 @@ struct RecordPageFiguresView: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
 
     private var usesCompactRow: Bool {
         figures.count >= 2 && figures.count <= 3
@@ -552,9 +549,6 @@ struct RecordPageSectionView: View {
     let reportBatch: ReportBatchModel?
     var reportBatches: ReportBatchStore? = nil
     let runSession: RunConsoleSession?
-    var runCommands: [RunCommand] = []
-    var busyRunCommandID: String? = nil
-    var onRunCommand: ((RunCommand) -> Void)? = nil
     /// Optional slice of fact rows when splitting facts across iPhone's "All details" fold.
     var factSlice: Range<Int>? = nil
     /// Fact keys owned elsewhere on compact phone (such as Task's quick-tap Due/Assignee card).
@@ -2237,8 +2231,9 @@ struct SimilarRecordsCard: View {
             let document = try await appModel.client.relatedness(for: subject)
             guard !Task.isCancelled else { return }
             group = document
+        } catch  where Task.isCancelled || error.isCancellation {
         } catch {
-            // Unavailable or failed relatedness stays hidden so no empty chrome appears.
+            Diagnostics.report(error, context: "recordPage.relatedness")
         }
     }
 }

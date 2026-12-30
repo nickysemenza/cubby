@@ -357,15 +357,19 @@ export async function readUndoableWrites(
   const sealed = new Set(receiptRepairs.map(({ receiptRef }) => receiptRef));
   return [
     ...writes
-      .filter(({ receipt }) => !receipt.sharedReceiptProduct)
-      .map(shownWrite),
+      .filter(({ receipt, undone }) => !undone && !receipt.sharedReceiptProduct)
+      .map((entry) => ({ at: entry.at, write: shownWrite(entry) })),
     ...itemizations
       .filter(
-        ({ receipt }) =>
-          !receipt.mail?.reuseExistingOrder && !sealed.has(receipt.receiptRef),
+        ({ receipt, undone }) =>
+          !undone &&
+          !receipt.mail?.reuseExistingOrder &&
+          !sealed.has(receipt.receiptRef),
       )
-      .map((entry) => itemizationWrite(code, entry)),
-  ].filter(({ undone }) => !undone);
+      .map((entry) => ({ at: entry.at, write: itemizationWrite(code, entry) })),
+  ]
+    .sort((left, right) => right.at.getTime() - left.at.getTime())
+    .map(({ write }) => write);
 }
 
 /** A receipt as its member sees it. */

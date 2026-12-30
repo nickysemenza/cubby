@@ -324,10 +324,10 @@ function DateBound({
           );
         }}
       />
-      {mode === "date" && (
+      {mode === "date" && bound !== undefined && (
         <DatePickerInput
           aria-label={`${label} date`}
-          value={bound !== undefined && days === undefined ? bound : null}
+          value={bound}
           onChange={(date) => {
             if (date) onChange(date);
           }}
@@ -916,9 +916,8 @@ const resultLine = ({ matching, total, noun }: FilterResultCount) =>
       : `${formatCount(matching)} of ${formatCount(total)}${noun ? ` ${noun}` : ""}`;
 
 /**
- * Panel sections in first-appearance order, the active fields lifted out.
- * The open row keeps the section it opened in: moving it mid-edit would
- * remount its editor under the cursor.
+ * Partition roster fields into active, first-appearance named groups, and
+ * unavailable sections (FiltersPanel mounts focusedField in its own view).
  */
 function panelSections(
   fields: readonly FilterBarField[],
@@ -969,15 +968,14 @@ function filterTypeLabel(field: FilterBarField): string {
       : "yes / no";
   if (field.presentation) return listFieldTypeLabel(field.presentation);
   if (field.referenceEntity) return "record";
+  const valueType = field.valueType ?? "enum";
   return {
     entity: "record",
     enum: "choice",
-    boolean: "yes / no",
-    presence: "yes / no",
     date: "date",
     number: "number",
     text: "text",
-  }[field.valueType ?? "enum"];
+  }[valueType];
 }
 
 /** Describe only controls that the shared value editor actually renders. */
@@ -1451,34 +1449,32 @@ function ActiveFilterChips({
           );
         });
       })}
-      {chipFields.length > 0 && (
-        <Popover>
-          <PopoverTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-label="Add filter"
-                className="text-pill h-5 shrink-0 rounded-chip border border-dashed border-border px-1.5 text-muted-foreground"
-              />
-            }
-          >
-            <AddIcon className="size-3" />
-            Filter
-          </PopoverTrigger>
-          <PopoverContent align="start" className="w-[28rem] p-0">
-            <FiltersPanel
-              filters={filters}
-              fields={fields}
-              onChange={onChange}
-              searchKey={searchKey}
-              onEditorChange={onEditorChange}
-              resultCount={resultCount}
+      <Popover>
+        <PopoverTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="Add filter"
+              className="text-pill h-5 shrink-0 rounded-chip border border-dashed border-border px-1.5 text-muted-foreground"
             />
-          </PopoverContent>
-        </Popover>
-      )}
+          }
+        >
+          <AddIcon className="size-3" />
+          Filter
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-[28rem] p-0">
+          <FiltersPanel
+            filters={filters}
+            fields={fields}
+            onChange={onChange}
+            searchKey={searchKey}
+            onEditorChange={onEditorChange}
+            resultCount={resultCount}
+          />
+        </PopoverContent>
+      </Popover>
       {counted ? (
         <span className="ml-auto text-xs text-muted-foreground tabular-nums">
           {counted}

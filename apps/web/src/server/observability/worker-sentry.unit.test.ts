@@ -22,22 +22,16 @@ describe("workerSentryOptions", () => {
     );
 
     expect(options.tracesSampler).toBeTypeOf("function");
-    expect(
-      options.tracesSampler?.({
-        name: "GET /products",
-        attributes: {},
-        inheritOrSampleWith: (fallback) => fallback,
-        parentSampled: true,
-      }),
-    ).toBe(0.05);
-    expect(
-      options.tracesSampler?.({
-        name: "GET /products",
-        attributes: {},
-        inheritOrSampleWith: (fallback) => fallback,
-        parentSampled: false,
-      }),
-    ).toBe(0.05);
+    for (const parentSampled of [true, false]) {
+      expect(
+        options.tracesSampler?.({
+          name: "GET /products",
+          attributes: {},
+          inheritOrSampleWith: () => (parentSampled ? 1 : 0),
+          parentSampled,
+        }),
+      ).toBe(0.05);
+    }
   });
 });
 

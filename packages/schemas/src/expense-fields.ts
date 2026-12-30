@@ -63,9 +63,8 @@ export const EXPENSE_DATE_REQUIRED_MESSAGE =
  * cost is unknown (null — e.g. a historical acquisition). Any other known cost
  * needs the date it was spent.
  */
-const unknownOrZeroCost = z.union([z.null(), z.undefined(), z.literal(0)]);
 export const canClearExpenseDate = (cost: unknown): boolean =>
-  unknownOrZeroCost.safeParse(cost).success;
+  cost === null || cost === undefined || cost === 0;
 
 export const hasValidExpenseDate = (expense: {
   cost: number | null;
@@ -82,13 +81,9 @@ export const PRODUCT_QUANTITY_DESCRIPTION =
 
 /**
  * Product units — signed, fractional, and zero only where the cost is negative.
- * Fractional because the unit is the shelf's unit and `InventoryEntry.amount`
- * has always been divisible; see `Expense.productQuantity` in schema.ts. See
- * `Expense.productQuantity` in schema.ts for the full ledger rule; the DB CHECK
- * enforces the same pairing. The cross-field half cannot live on this schema
- * (it has no view of `cost`), so `assertQuantitySignMatchesCost` owns it and is
- * what every write path actually calls — this only rejects the value that is
- * wrong regardless of cost.
+ * Fractional because the shelf unit is divisible. The DB CHECK and
+ * `assertQuantitySignMatchesCost` enforce the cross-field cost pairing,
+ * which cannot live on this schema because it has no view of `cost`.
  */
 export const signedProductQuantity = z
   .number()

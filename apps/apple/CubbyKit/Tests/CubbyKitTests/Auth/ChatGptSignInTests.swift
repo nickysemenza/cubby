@@ -24,13 +24,20 @@
                 host: try host(hostId: "urn:uuid:example", clientId: nil))
             let redirect = URL(string: "http://127.0.0.1:12345/auth/callback")!
             let url = try attempt.authorizationURL(redirect: redirect)
-            let query = Dictionary(
-                uniqueKeysWithValues: URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!.map
-                { ($0.name, $0.value!) })
+            let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+            let items = try #require(components.queryItems)
+            var query: [String: String] = [:]
+            for item in items {
+                #expect(query[item.name] == nil, "Duplicate query item \(item.name)")
+                query[item.name] = try #require(item.value, "Missing value for \(item.name)")
+            }
             #expect(query["client_id"] == "dynamic_agent_client")
-            #expect(
-                query["code_challenge"]
-                    == Data(SHA256.hash(data: Data(attempt.verifier.utf8))).chatGptBase64URL)
+            let expectedChallenge = Data(SHA256.hash(data: Data(attempt.verifier.utf8)))
+                .base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+            #expect(query["code_challenge"] == expectedChallenge)
             #expect(query["resource"] == "https://api.openai.com/v1")
             let result = try attempt.authorization(
                 callback: URL(
@@ -114,7 +121,7 @@
             let listener = try ChatGptLoopbackCallback(state: "expected")
             defer { listener.close() }
             _ = try await listener.start()
-            await #expect(throws: ChatGptSignInError.self) {
+            await #expect(throws: ChatGptSignInError.timedOut) {
                 // The sign-in's lifetime ends before any callback arrives.
                 try await listener.receive(expiry: {})
             }

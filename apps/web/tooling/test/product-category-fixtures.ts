@@ -1,9 +1,6 @@
 import { productCategorySummary } from "@cubby/schemas/product-category-fields";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
-import type {
-  ProductCategoryFeature,
-  RawProductCategorySummary,
-} from "@cubby/schemas/product-category-fields";
+import type { ProductCategoryFeature } from "@cubby/schemas/product-category-fields";
 import {
   type ProductCategoryId,
   type ProductCategoryShortcode,
@@ -77,26 +74,17 @@ export const taxonomyShortcode = (
 ): ProductCategoryShortcode =>
   testShortcode("productCategory", categoryCodes[feature]);
 
-const categorySummaryFixture = (
-  feature: ProductCategoryFeature,
-): RawProductCategorySummary => ({
-  id: taxonomyShortcode(feature),
-  name: categoryNames[feature],
-  path: [{ id: taxonomyShortcode(feature), name: categoryNames[feature] }],
-  feature,
-});
-
 /** A current public category reference, distinct from SQL fixture inputs. */
 export const categoryReadFixture = (feature: ProductCategoryFeature) => {
-  const raw = categorySummaryFixture(feature);
+  const id = taxonomyShortcode(feature);
+  const name = categoryNames[feature];
   return productCategorySummary.parse({
-    id: raw.id,
-    name: raw.name,
+    id,
+    name,
     fields: {
-      path: fieldValueFixture(
-        productCategorySummary.shape.fields.shape.path,
-        raw.path,
-      ),
+      path: fieldValueFixture(productCategorySummary.shape.fields.shape.path, [
+        { id, name },
+      ]),
     },
   });
 };

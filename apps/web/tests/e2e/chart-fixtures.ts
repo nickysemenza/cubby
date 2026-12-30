@@ -369,10 +369,12 @@ export async function seedChartJourneyDataset(
  * navigation so `<head>`'s `appearanceScript` applies `data-theme` pre-paint.
  */
 export async function applyChartTheme(page: Page, theme: ChartTheme) {
-  await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+  await page.emulateMedia({
+    colorScheme: theme === "light" ? "dark" : "light",
+    reducedMotion: "reduce",
+  });
   await page.addInitScript((scheme) => {
     window.localStorage.setItem("cubby.appearance", JSON.stringify(scheme));
-    document.documentElement.dataset.theme = scheme;
   }, theme);
 }
 
@@ -384,26 +386,11 @@ export async function expectThemeAndNoHorizontalOverflow(
   page: Page,
   theme: ChartTheme,
 ) {
-  await expect
-    .poll(() =>
-      page.evaluate(() => ({
-        theme: document.documentElement.dataset.theme ?? null,
-        scrollWidth: document.documentElement.scrollWidth,
-        clientWidth: document.documentElement.clientWidth,
-      })),
-    )
-    .toEqual({
-      theme,
-      scrollWidth: expect.any(Number),
-      clientWidth: expect.any(Number),
-    });
-
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   const metrics = await page.evaluate(() => ({
-    theme: document.documentElement.dataset.theme ?? null,
     scrollWidth: document.documentElement.scrollWidth,
     clientWidth: document.documentElement.clientWidth,
   }));
-  expect(metrics.theme).toBe(theme);
   expect(
     metrics.scrollWidth,
     `Horizontal overflow detected (${metrics.scrollWidth}px > ${metrics.clientWidth}px) in ${theme} theme`,

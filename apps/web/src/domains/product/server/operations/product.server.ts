@@ -7,10 +7,7 @@ import {
 } from "@cubby/schemas/pagination";
 import { productSummariesOut } from "@cubby/schemas/product";
 import { productPickerItemOut } from "@cubby/schemas/product";
-import {
-  productListInventoryEntryOut,
-  productExternalIdCollisionsOut,
-} from "@cubby/schemas/product";
+import { productListInventoryEntryOut } from "@cubby/schemas/product";
 import type {
   ProductListInventoryEntryOut,
   ProductQuantitySummaryOut,
@@ -84,6 +81,7 @@ import {
   lookupUPC,
   selectUpcImageBackfill,
   summarizeUpcImageBackfill,
+  type FindOrCreateByUPCResult,
 } from "~/domains/product/server/repo/write/product-orchestration";
 import {
   createProductWriteActions,
@@ -144,37 +142,24 @@ export async function searchProducts(
   const { filters, pagination } = input;
   const lexical = await productSearch(
     context.db,
-    {
-      nameFilter: filters.nameFilter,
-      brandFilter: filters.brandFilter,
-      upcFilter: filters.upcFilter,
-      categoryFilter: filters.categoryFilter,
-    },
+    filters,
     normalizeSorts(input.sort),
     pagination,
   );
   const nameQuery = filters.nameFilter?.trim() ?? "";
-  if (
-    !shouldUseSemanticComboboxFallback({
-      lexicalCount: lexical.data.length,
+  const useSemantic =
+    pagination.pageIndex === 0 &&
+    lexical.count <= lexical.data.length &&
+    shouldUseSemanticComboboxFallback({
+      lexicalCount: lexical.count,
       query: nameQuery,
-      hasStructuredFilters: Boolean(
-        filters.brandFilter || filters.upcFilter || filters.categoryFilter,
+      hasStructuredFilters: Object.entries(filters).some(
+        ([key, value]) => key !== "nameFilter" && value !== undefined,
       ),
-    })
-  ) {
-    return buildPaginatedResponse(
-      pagination,
-      await publicFieldEnvelopeRows({
-        db: context.db,
-        entity: "product",
-        schema: productPickerItemOut,
-        rows: lexical.data,
-      }),
-      lexical.count,
-    );
-  }
-  const semantic = await semanticProductCandidates(context.db, nameQuery, 5);
+    });
+  const semantic = useSemantic
+    ? await semanticProductCandidates(context.db, nameQuery, 5)
+    : [];
   const semanticIds = (Array.isArray(semantic) ? semantic : [])
     .filter((candidate) =>
       candidate.reranked
@@ -182,15 +167,15 @@ export async function searchProducts(
         : candidate.similarity >= SEMANTIC_MATCH_MIN_SIMILARITY,
     )
     .map((candidate) => parseEntityId("product", candidate.item.entityId));
-  const semanticItems = (
-    await getProductPickerItemsByIds(context.db, semanticIds)
-  ).filter(
-    (item) => !lexical.data.some((lexicalItem) => lexicalItem.id === item.id),
-  );
-  const data = [...lexical.data, ...semanticItems].slice(
-    0,
-    pagination.pageSize,
-  );
+  const semanticItems = semanticIds.length
+    ? (await getProductPickerItemsByIds(context.db, semanticIds)).filter(
+        (item) =>
+          !lexical.data.some((lexicalItem) => lexicalItem.id === item.id),
+      )
+    : [];
+  const data = useSemantic
+    ? [...lexical.data, ...semanticItems].slice(0, pagination.pageSize)
+    : lexical.data;
   return {
     ...buildPaginatedResponse(
       pagination,
@@ -200,7 +185,7 @@ export async function searchProducts(
         schema: productPickerItemOut,
         rows: data,
       }),
-      Math.max(lexical.count, lexical.data.length + semanticItems.length),
+      useSemantic ? data.length : lexical.count,
     ),
     ...(!Array.isArray(semantic) ? { semanticUnavailable: semantic } : {}),
   };
@@ -391,17 +376,8 @@ export async function* backfillProductUpcImagesWorkflow(
         context.upcLookupClient,
         candidate,
       ),
-    finalize: ({ succeeded }) => {
-      const summary = summarizeUpcImageBackfill(
-        succeeded.map(({ result }) => result),
-      );
-      return {
-        found: summary.found,
-        imported: summary.imported,
-        failed: summary.failed,
-        skipped: summary.skipped,
-      };
-    },
+    finalize: ({ succeeded }) =>
+      summarizeUpcImageBackfill(succeeded.map(({ result }) => result)),
   });
 }
 
@@ -415,6 +391,19 @@ function catalogLookup(
       suggestUsdaFoodsForProduct(context, code),
   };
 }
+const publicProductMatch = async (
+  db: ProductWorkflowContext["db"],
+  result: FindOrCreateByUPCResult,
+) => ({
+  ...result,
+  product: await readPublicEntityRow({
+    db,
+    entity: "product",
+    projection: "output",
+    row: result.product,
+  }),
+});
+
 export const productHandlers = implementOperationDomain(productContract, {
   nutritionCatalogPreview: async (context, input) =>
     previewNutritionCatalogPage(context.db, catalogLookup(context), {
@@ -461,15 +450,7 @@ export const productHandlers = implementOperationDomain(productContract, {
       input.defaultName,
       context.actorContext,
     );
-    return {
-      ...result,
-      product: await readPublicEntityRow({
-        db: context.db,
-        entity: "product",
-        projection: "output",
-        row: result.product,
-      }),
-    };
+    return publicProductMatch(context.db, result);
   },
   findOrCreateByCode: async (context, input) => {
     const result = await findOrCreateByCode(
@@ -479,15 +460,7 @@ export const productHandlers = implementOperationDomain(productContract, {
       input,
       context.actorContext,
     );
-    return {
-      ...result,
-      product: await readPublicEntityRow({
-        db: context.db,
-        entity: "product",
-        projection: "output",
-        row: result.product,
-      }),
-    };
+    return publicProductMatch(context.db, result);
   },
   categoryDistribution: async (context) => {
     const distribution = await getCategoryDistribution(context.db);
@@ -534,7 +507,7 @@ export const productHandlers = implementOperationDomain(productContract, {
       await productShortcodes.one(context.db, input.parentProductId),
     ),
   group: async (context, input) => {
-    if ("ids" in input) {
+    if (input.ids !== undefined) {
       return {
         results: await readProductGroups(
           context.db,
@@ -547,14 +520,14 @@ export const productHandlers = implementOperationDomain(productContract, {
       await productShortcodes.one(context.db, input.id),
     );
   },
-  versions: async (context) => readProductVersions(context.db),
+  versions: (context) => readProductVersions(context.db),
   catalog: async (context, input) =>
     readProductCatalog(
       context.db,
       await categoryShortcodes.one(context.db, input.categoryId),
       input.groupingScope,
     ),
-  catalogHome: async (context) => readProductCatalogHome(context.db),
+  catalogHome: (context) => readProductCatalogHome(context.db),
   correctGroup: async (context, { id: shortcode, correction }) => {
     const id = await productShortcodes.one(context.db, shortcode);
     await correctProductGroup(
@@ -647,10 +620,8 @@ export const productHandlers = implementOperationDomain(productContract, {
         : null,
     };
   },
-  externalIdCollisions: async (context, input) =>
-    productExternalIdCollisionsOut.parse(
-      await findProductExternalIdCollisions(context.db, input),
-    ),
+  externalIdCollisions: (context, input) =>
+    findProductExternalIdCollisions(context.db, input),
   bulkProductCandidates: (context, input) =>
     lookupBulkProductCandidates(context.db, input),
   fetchPageMarkdown: async (context, input) => {

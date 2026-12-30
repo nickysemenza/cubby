@@ -23,7 +23,6 @@ import {
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   artist,
@@ -34,7 +33,7 @@ import {
 } from "~/server/db/schema";
 import {
   asActor,
-  createEntityCrud,
+  createEntityReader,
   defineMutationWriter,
   defineRepository,
   mergeInputFor,
@@ -105,30 +104,29 @@ export const artistScaffold = listScaffold("artist", artist, {
     },
     bindings: (bind) => {
       const relations = bind.ids(async ({ db, ids }) => {
+        const membersByGroup = new Map<
+          string,
+          { id: ArtistShortcode; name: string }[]
+        >();
+        const groupsByMember = new Map<
+          string,
+          { id: ArtistShortcode; name: string }[]
+        >();
+        const productsByArtist = new Map<
+          string,
+          { id: ProductShortcode; name: string }[]
+        >();
         if (ids.length === 0) {
-          return {
-            membersByGroup: new Map<
-              string,
-              { id: ArtistShortcode; name: string }[]
-            >(),
-            groupsByMember: new Map<
-              string,
-              { id: ArtistShortcode; name: string }[]
-            >(),
-            productsByArtist: new Map<
-              string,
-              { id: ProductShortcode; name: string }[]
-            >(),
-          };
+          return { membersByGroup, groupsByMember, productsByArtist };
         }
 
         const queryDb = repositoryQueries(db);
         const [memberRows, groupRows, productRows] = await Promise.all([
           queryDb
             .select({
-              groupId: entityLink.fromEntityId,
-              memberShortcode: artist.shortcode,
-              memberName: artist.name,
+              ownerId: entityLink.fromEntityId,
+              shortcode: artist.shortcode,
+              name: artist.name,
             })
             .from(entityLink)
             .innerJoin(
@@ -144,9 +142,9 @@ export const artistScaffold = listScaffold("artist", artist, {
             .orderBy(asc(artist.name)),
           queryDb
             .select({
-              memberId: entityLink.toEntityId,
-              groupShortcode: artist.shortcode,
-              groupName: artist.name,
+              ownerId: entityLink.toEntityId,
+              shortcode: artist.shortcode,
+              name: artist.name,
             })
             .from(entityLink)
             .innerJoin(
@@ -162,9 +160,9 @@ export const artistScaffold = listScaffold("artist", artist, {
             .orderBy(asc(artist.name)),
           queryDb
             .select({
-              artistId: entityLink.toEntityId,
-              productShortcode: product.shortcode,
-              productName: product.name,
+              ownerId: entityLink.toEntityId,
+              shortcode: product.shortcode,
+              name: product.name,
             })
             .from(entityLink)
             .innerJoin(
@@ -180,44 +178,26 @@ export const artistScaffold = listScaffold("artist", artist, {
             .orderBy(asc(product.name)),
         ]);
 
-        const membersByGroup = new Map<
-          string,
-          { id: ArtistShortcode; name: string }[]
-        >();
-        for (const row of memberRows) {
-          const list = membersByGroup.get(row.groupId) ?? [];
-          list.push({
-            id: parseShortcodeFor("artist", row.memberShortcode),
-            name: row.memberName,
-          });
-          membersByGroup.set(row.groupId, list);
-        }
-
-        const groupsByMember = new Map<
-          string,
-          { id: ArtistShortcode; name: string }[]
-        >();
-        for (const row of groupRows) {
-          const list = groupsByMember.get(row.memberId) ?? [];
-          list.push({
-            id: parseShortcodeFor("artist", row.groupShortcode),
-            name: row.groupName,
-          });
-          groupsByMember.set(row.memberId, list);
-        }
-
-        const productsByArtist = new Map<
-          string,
-          { id: ProductShortcode; name: string }[]
-        >();
-        for (const row of productRows) {
-          const list = productsByArtist.get(row.artistId) ?? [];
-          list.push({
-            id: parseShortcodeFor("product", row.productShortcode),
-            name: row.productName,
-          });
-          productsByArtist.set(row.artistId, list);
-        }
+        const appendByOwner = <TCode extends string>(
+          target: Map<string, { id: TCode; name: string }[]>,
+          rows: readonly { ownerId: string; shortcode: string; name: string }[],
+          parse: (code: string) => TCode,
+        ) => {
+          for (const row of rows) {
+            const list = target.get(row.ownerId) ?? [];
+            list.push({ id: parse(row.shortcode), name: row.name });
+            target.set(row.ownerId, list);
+          }
+        };
+        appendByOwner(membersByGroup, memberRows, (code) =>
+          parseShortcodeFor("artist", code),
+        );
+        appendByOwner(groupsByMember, groupRows, (code) =>
+          parseShortcodeFor("artist", code),
+        );
+        appendByOwner(productsByArtist, productRows, (code) =>
+          parseShortcodeFor("product", code),
+        );
 
         return { membersByGroup, groupsByMember, productsByArtist };
       });
@@ -245,17 +225,13 @@ export const artistScaffold = listScaffold("artist", artist, {
   },
 });
 
-const artistCrud = createEntityCrud({
-  table: artist,
+const artistCrud = createEntityReader({
   entity: "artist",
   scaffold: artistScaffold,
   output: rawArtistOut,
-  auditUpdateFields: ["name", "aliases", "notes"],
-  toUpdate: (data: Record<string, unknown>) => buildPartialUpdateValues(data),
 });
 
 export const readArtist = artistCrud.getByShortcode;
-export const readArtistById = artistCrud.getByID;
 
 async function syncArtistExternalIds(
   tx: DrizzleTransaction,
@@ -296,10 +272,7 @@ export async function setArtistMembersTx(
   memberShortcodes: readonly ArtistShortcode[],
 ): Promise<void> {
   const uniqueCodes = uniq(memberShortcodes);
-  const memberIds =
-    uniqueCodes.length > 0
-      ? await resolveAllOrThrow(tx, "artist", uniqueCodes)
-      : [];
+  const memberIds = await resolveAllOrThrow(tx, "artist", uniqueCodes);
   if (memberIds.includes(groupArtistId)) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
@@ -342,10 +315,7 @@ export const createArtist = defineMutationWriter({
         notes: data.notes?.trim() || null,
       });
       const createdId = parseEntityId("artist", row.id);
-      await syncArtistExternalIds(tx, createdId, {
-        spotifyArtistId: data.spotifyArtistId,
-        musicbrainzMbid: data.musicbrainzMbid,
-      });
+      await syncArtistExternalIds(tx, createdId, data);
       if (data.memberArtistIds && data.memberArtistIds.length > 0) {
         await setArtistMembersTx(tx, createdId, data.memberArtistIds);
       }
@@ -407,7 +377,7 @@ export const updateArtist = defineMutationWriter({
           "aliases",
           "notes",
         ]);
-        if (changes && Object.keys(changes).length > 0) {
+        if (changes) {
           await logAuditEntry(tx, actor, {
             entityKind: "artist",
             entityId: resolvedId,
@@ -417,10 +387,7 @@ export const updateArtist = defineMutationWriter({
         }
       }
 
-      await syncArtistExternalIds(tx, resolvedId, {
-        spotifyArtistId: data.spotifyArtistId,
-        musicbrainzMbid: data.musicbrainzMbid,
-      });
+      await syncArtistExternalIds(tx, resolvedId, data);
       if (data.memberArtistIds !== undefined) {
         await setArtistMembersTx(tx, resolvedId, data.memberArtistIds);
       }
@@ -614,7 +581,6 @@ export async function mergeArtists(
       survivorChanges: { mergedFrom: { from: null, to: loserIds } },
     });
 
-    // Validate acyclicity of artistMember graph after repointing!
     const currentMemberIds = await tx
       .select({ to: entityLink.toEntityId })
       .from(entityLink)

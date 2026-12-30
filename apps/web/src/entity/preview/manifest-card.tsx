@@ -1,11 +1,9 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import pluralize from "pluralize";
-import { type ReactNode, useMemo } from "react";
+import type { ReactNode } from "react";
 import { match } from "ts-pattern";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
   type EntityDetailRoute,
   browserEntityDetailLink,
@@ -16,16 +14,14 @@ import { Image } from "~/ui/domain/image";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { OpenIcon } from "~/ui/icons/open.gen";
 import { Badge } from "~/ui/primitives/badge";
-import { Description } from "~/ui/primitives/description";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { DetailSpecPlateLoading } from "~/ui/primitives/loading-skeletons";
 import { Row } from "~/ui/surfaces/row";
 
 import {
-  entityDisplayImageKey,
-  useEntityDisplayImages,
-} from "../entity-media/entity-display-images";
-import { NutrientsSummary } from "../presentation/nutrients-summary";
+  KEY_NUTRIENTS,
+  NutrientsSummary,
+} from "../presentation/nutrients-summary";
 
 // The single "manifest" hovercard renderer. Every entity preview is expressed
 // as a declarative ManifestCardProps (built by a per-entity toXCard spec) and
@@ -35,21 +31,12 @@ import { NutrientsSummary } from "../presentation/nutrients-summary";
 
 // ── Declarative shape ───────────────────────────────────────────────────────
 
-type CrossLinkSearchValue =
-  | string
-  | number
-  | boolean
-  | null
-  | readonly string[]
-  | readonly number[];
-
 type CrossLink = {
   to: EntityDetailRoute;
   // `{ id }` covers usda-food — the one detail route that stays keyed on
   // something other than a shortcode (`String(fdc_id)`); every other entity's
   // route wants `{ shortcode }` containing its canonical public id.
   params: { id: string } | { shortcode: string };
-  search?: Readonly<Record<string, CrossLinkSearchValue>>;
   /** Leading icon — the target entity's icon (or a view icon for self-views). */
   icon?: ReactNode;
   label: string;
@@ -67,19 +54,11 @@ export type ManifestStat = {
 
 export type BodyBlock =
   | { kind: "thumb"; url: string }
-  | { kind: "nutrients"; nutrients: Record<string, number>; label?: string }
+  | { kind: "nutrients"; nutrients: Record<string, number>; label: string }
   | {
       kind: "stats";
       stats: ManifestStat[];
       layout?: "grid" | "list";
-    }
-  | {
-      kind: "products";
-      products: {
-        id: string;
-        name: string;
-        brandName: string | null;
-      }[];
     }
   | {
       kind: "quality";
@@ -175,10 +154,6 @@ export function ManifestCard({
               key={cl.label}
               to={cl.to}
               params={cl.params}
-              // SAFETY: each cross-link owns a matching route/search pair;
-              // their heterogeneous union loses that correlation here.
-              // TanStack can't statically validate search across a route union.
-              search={cl.search as never}
               className={actionLink}
             >
               {cl.icon}
@@ -238,17 +213,6 @@ function SectionLabel({ children }: { children: ReactNode }) {
 }
 
 function BodyBlockView({ block }: { block: BodyBlock }) {
-  const productRefs = useMemo(
-    () =>
-      block.kind === "products"
-        ? block.products.slice(0, 4).map((product) => ({
-            entityKind: "product" as const,
-            entityId: product.id,
-          }))
-        : [],
-    [block],
-  );
-  const displayImages = useEntityDisplayImages(productRefs);
   return match(block)
     .with({ kind: "thumb" }, (b) => (
       <Image
@@ -259,19 +223,19 @@ function BodyBlockView({ block }: { block: BodyBlock }) {
         className="h-24 w-full rounded-md object-contain"
       />
     ))
-    .with({ kind: "nutrients" }, (b) => (
-      <div className="flex flex-col gap-1">
-        <SectionLabel>{b.label ?? "Per 100g"}</SectionLabel>
-        <NutrientsSummary nutrients={b.nutrients} dense />
-      </div>
-    ))
-    .with({ kind: "stats" }, (b) =>
-      b.layout === "list" ? (
-        <FactsDensityProvider density="compact">
+    .with({ kind: "nutrients" }, (b) =>
+      KEY_NUTRIENTS.some(({ code }) => (b.nutrients[code] ?? 0) > 0) ? (
+        <div className="flex flex-col gap-1">
+          <SectionLabel>{b.label}</SectionLabel>
+          <NutrientsSummary nutrients={b.nutrients} dense />
+        </div>
+      ) : null,
+    )
+    .with({ kind: "stats" }, (b) => (
+      <FactsDensityProvider density="compact">
+        {b.layout === "list" ? (
           <Facts layout="list" facts={b.stats} />
-        </FactsDensityProvider>
-      ) : (
-        <FactsDensityProvider density="compact">
+        ) : (
           <RecordPillHost host="strip">
             <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
               {packGridStats(b.stats).map((s) => (
@@ -313,9 +277,9 @@ function BodyBlockView({ block }: { block: BodyBlock }) {
               ))}
             </div>
           </RecordPillHost>
-        </FactsDensityProvider>
-      ),
-    )
+        )}
+      </FactsDensityProvider>
+    ))
     .with({ kind: "quality" }, (b) => (
       <div className="grid gap-0.5 border-t border-border pt-1.5 text-xs">
         <div className="flex items-baseline justify-between gap-2">
@@ -343,33 +307,6 @@ function BodyBlockView({ block }: { block: BodyBlock }) {
               : null}
           </p>
         ) : null}
-      </div>
-    ))
-    .with({ kind: "products" }, (b) => (
-      <div className="flex flex-col gap-1">
-        <SectionLabel>{pluralize("Product", b.products.length)}</SectionLabel>
-        <div className="flex flex-col gap-1">
-          {b.products.slice(0, 4).map((p) => (
-            <EntityRefLink
-              displayImage={
-                displayImages[
-                  entityDisplayImageKey({
-                    entityKind: "product",
-                    entityId: p.id,
-                  })
-                ] ?? null
-              }
-              key={p.id}
-              entity="product"
-              data={p}
-            />
-          ))}
-          {b.products.length > 4 && (
-            <Description as="span" size="2xs">
-              +{b.products.length - 4} more
-            </Description>
-          )}
-        </div>
       </div>
     ))
     .exhaustive();

@@ -103,14 +103,7 @@ const ESTIMATE_AMOUNT_LABELS = {
 const EMPTY_ESTIMATED = new Map<string, IngredientUsage>();
 const EMPTY_RECIPE_MAP: Readonly<Record<string, DecisionRecipeGraph>> = {};
 const EMPTY_DECISIONS: RecipeDecisions = {};
-const DEFAULT_NUTRIENT_KEYS = new Set([
-  "kcal",
-  "protein",
-  "fat",
-  "carbs",
-  "fiber",
-  "sodium",
-]);
+const DEFAULT_NUTRIENT_KEYS = new Set<string>(KEY_NUTRIENT_KEYS);
 
 // The row data with the re-anchorable scaling % + base flag + resolved line
 // choice + optional recursive sub-recipe rows baked in. RTable memoizes rows
@@ -123,13 +116,19 @@ type ScalingRow = IngredientDataItem & {
   ownerRecipeId?: RecipeShortcode;
   scalingPct: number | null;
   isScalingBase: boolean;
+  canPickScalingBase: boolean;
+  estimatedUsage?: RecipeCosting["estimatedRows"] extends ReadonlyMap<
+    string,
+    infer Usage
+  >
+    ? Usage
+    : never;
   resolved: ResolvedLineChoice;
   subRows?: ScalingRow[];
 };
 
 const getScalingRowId = (row: ScalingRow) => row.treeRowId;
-const getScalingSubRows = (row: ScalingRow) =>
-  row.subRows && row.subRows.length > 0 ? row.subRows : undefined;
+const getScalingSubRows = (row: ScalingRow) => row.subRows;
 
 const scaleWAmount = (amt: WAmount, factor: number): WAmount =>
   factor === 1
@@ -200,6 +199,8 @@ function buildSubRecipeScalingRows(
         ),
         scalingPct: treeRow.kind === "stub" ? null : treeRow.pct,
         isScalingBase: false,
+        canPickScalingBase: false,
+        estimatedUsage: childCosting?.estimatedRows.get(treeRow.id),
         resolved: scaleResolvedAmounts(treeRow.resolved, factor),
         subRows: nestedSubRows,
       });
@@ -322,13 +323,13 @@ export const RecipeIngredientList: React.FC<{
     useState<(typeof TIER1_NUTRIENT_KEYS)[number]>("kcal");
 
   const substituteNames = useMemo(() => {
-    if (!ingMap) return undefined;
+    if (tree || !ingMap) return undefined;
     const names: Record<string, string> = {};
     for (const [id, ing] of Object.entries(ingMap)) {
       names[id] = ing.name;
     }
     return names;
-  }, [ingMap]);
+  }, [ingMap, tree]);
 
   // Index gaps for O(1) per-cell lookup: ingredient rows key on ingredientId,
   // sub-recipe rows key on the section-ingredient rowId (row.id).
@@ -388,7 +389,14 @@ export const RecipeIngredientList: React.FC<{
     () => (costing ? pickDefaultBaseRowId(costing) : null),
     [costing],
   );
-  const baseId = pickedBaseId ?? defaultBaseId;
+  const pickedRow = costing?.rows.find((row) => row.id === pickedBaseId);
+  const pickedWeight = pickedRow?.priceInfo?.gram;
+  const baseId =
+    pickedWeight?.isOk() &&
+    pickedWeight.value.value > 0 &&
+    !decisions[pickedBaseId!]?.excluded
+      ? pickedBaseId
+      : defaultBaseId;
   const scalingPct = useMemo(
     () =>
       costing
@@ -398,14 +406,14 @@ export const RecipeIngredientList: React.FC<{
   );
 
   const resolvedByPath = useMemo(() => {
-    if (!rootRecipe) return null;
+    if (tree || !rootRecipe) return null;
     return resolveRecipeDecisions(
       rootRecipe,
       recipeMap,
       decisions,
       substituteNames,
     ).resolvedByPath;
-  }, [rootRecipe, recipeMap, decisions, substituteNames]);
+  }, [tree, rootRecipe, recipeMap, decisions, substituteNames]);
 
   const rootTreeRowById = useMemo(() => {
     const map = new Map<string, RecipeTreeRow>();
@@ -445,7 +453,10 @@ export const RecipeIngredientList: React.FC<{
           ),
           scalingPct: scalingPct.get(r.id) ?? null,
           isScalingBase: r.id === baseId,
+          canPickScalingBase: true,
+          estimatedUsage: estimatedRows.get(r.id),
           resolved:
+            treeRow?.resolved ??
             resolvedByPath?.get(r.id) ??
             resolveLineChoice(r, r.id, recipeMap, decisions, substituteNames),
           subRows,
@@ -454,6 +465,7 @@ export const RecipeIngredientList: React.FC<{
     [
       costing,
       rootTreeRowById,
+      estimatedRows,
       rootRecipe?.id,
       scalingPct,
       baseId,
@@ -503,9 +515,7 @@ export const RecipeIngredientList: React.FC<{
         recipeMap={recipeMap}
         decisions={decisions}
         onDecisionsChange={onDecisionsChange}
-        onPromoteOption={
-          (row.ownerRecipeId ?? rootRecipe?.id) ? onPromoteOption : undefined
-        }
+        onPromoteOption={onPromoteOption}
         onSetSubRecipeDefault={onSetSubRecipeDefault}
         isMutating={isMutating}
         renderPrimaryName={() =>
@@ -533,13 +543,24 @@ export const RecipeIngredientList: React.FC<{
     return (
       <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
         {measure.isOk() ? (
-          <QuantityDisplay
-            value={measure.value.value}
-            basisUnit="g"
-            presentation={buildWeightPresentation(measure.value.value)}
-            preference={unitPreference}
-            className="text-xs"
-          />
+          measure.value.upper_value != null &&
+          measure.value.upper_value > measure.value.value ? (
+            resolveQuantityDisplay(
+              measure.value.value,
+              "g",
+              buildWeightPresentation(measure.value.value),
+              unitPreference,
+              measure.value.upper_value,
+            ).primary
+          ) : (
+            <QuantityDisplay
+              value={measure.value.value}
+              basisUnit="g"
+              presentation={buildWeightPresentation(measure.value.value)}
+              preference={unitPreference}
+              className="text-xs"
+            />
+          )
         ) : (
           <MissingMeasureCell
             gap={gapForRow(row)}
@@ -547,7 +568,7 @@ export const RecipeIngredientList: React.FC<{
             reason={measure.error}
           />
         )}
-        {estimatedRows.has(row.id) && measure.isOk() && <EstimateMarker />}
+        {row.estimatedUsage != null && measure.isOk() && <EstimateMarker />}
       </span>
     );
   };
@@ -574,7 +595,7 @@ export const RecipeIngredientList: React.FC<{
             reason={measure.error}
           />
         )}
-        {estimatedRows.has(row.id) && measure.isOk() && <EstimateMarker />}
+        {row.estimatedUsage != null && measure.isOk() && <EstimateMarker />}
       </span>
     );
   };
@@ -674,7 +695,7 @@ export const RecipeIngredientList: React.FC<{
 
           // Unmeasured estimated rows have no amount; flag the estimate here so
           // the derived weight/calorie values read as guesses, not measurements.
-          const usage = estimatedRows.get(row.id);
+          const usage = row.estimatedUsage;
           if (!row.resolved.excluded && amounts.length === 0 && usage) {
             return (
               <Description as="span">
@@ -768,6 +789,13 @@ export const RecipeIngredientList: React.FC<{
             const pct = row.scalingPct;
             if (pct == null) {
               return <NoneValue />;
+            }
+            if (!row.canPickScalingBase) {
+              return (
+                <span className="font-mono text-xs tabular-nums">
+                  {formatScalingPct(pct)}
+                </span>
+              );
             }
             return (
               <button
@@ -960,42 +988,44 @@ export const RecipeIngredientList: React.FC<{
 
   // On a phone each line is a name, its amount and what it costs; the full
   // table with every measure is one tap away.
-  const phoneRows: PhoneRow[] = displayData.map((row) => {
-    const [amount, ...equivalents] = row.resolved.amounts;
-    const excluded = row.resolved.excluded;
-    const grams = row.priceInfo?.gram;
-    return {
-      kind: "row",
-      id: row.treeRowId,
-      title: renderChoice(row),
-      trailing: amount ? (
-        <span
-          className={cn(
-            "font-mono text-sm whitespace-nowrap tabular-nums",
-            excluded && "text-muted-foreground line-through",
-          )}
-        >
-          {tryFormatAmount(amount)}
-        </span>
-      ) : null,
-      detail: excluded
-        ? [{ id: "excluded", node: "Left out" }]
-        : [
-            ...equivalents.map((equivalent, index) => ({
-              id: `amount-${index}`,
-              node: tryFormatAmount(equivalent),
-            })),
-            ...(grams?.isOk() && amount?.unit !== "g"
-              ? [{ id: "weight", node: renderWeight(row) }]
-              : []),
-            ...(row.priceInfo?.price
-              ? [{ id: "cost", node: renderCost(row) }]
-              : []),
-          ],
-    };
-  });
   const showPhoneRows =
     isMobile && !phoneTable && costing !== null && displayData.length > 0;
+  const phoneRows: PhoneRow[] = showPhoneRows
+    ? displayData.map((row) => {
+        const [amount, ...equivalents] = row.resolved.amounts;
+        const excluded = row.resolved.excluded;
+        const grams = row.priceInfo?.gram;
+        return {
+          kind: "row",
+          id: row.treeRowId,
+          title: renderChoice(row),
+          trailing: amount ? (
+            <span
+              className={cn(
+                "font-mono text-sm whitespace-nowrap tabular-nums",
+                excluded && "text-muted-foreground line-through",
+              )}
+            >
+              {tryFormatAmount(amount)}
+            </span>
+          ) : null,
+          detail: excluded
+            ? [{ id: "excluded", node: "Left out" }]
+            : [
+                ...equivalents.map((equivalent, index) => ({
+                  id: `amount-${index}`,
+                  node: tryFormatAmount(equivalent),
+                })),
+                ...(grams?.isOk() && amount?.unit !== "g"
+                  ? [{ id: "weight", node: renderWeight(row) }]
+                  : []),
+                ...(row.priceInfo?.price
+                  ? [{ id: "cost", node: renderCost(row) }]
+                  : []),
+              ],
+        };
+      })
+    : [];
 
   return (
     <Stack gap="md">
@@ -1011,7 +1041,6 @@ export const RecipeIngredientList: React.FC<{
           // Costing is null until it loads; a recipe with no ingredients has
           // costed zero rows and shows the empty table, not a spinner.
           isLoading={costing === null}
-          error={undefined}
           ariaLabel="Recipe Ingredients Table"
           embedded
           showColumnMenu
@@ -1053,7 +1082,7 @@ export const RecipeIngredientList: React.FC<{
               ? "opacity-55"
               : // Wash estimated rows in a soft honey tint so usage-adjusted numbers
                 // read as approximate at a glance, not just via the "est." markers.
-                estimatedRows.has(row.original.id)
+                row.original.estimatedUsage != null
                 ? "bg-[var(--chart-seq-2)]/25"
                 : undefined
           }

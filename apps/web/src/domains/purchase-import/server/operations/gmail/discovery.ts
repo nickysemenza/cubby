@@ -110,6 +110,7 @@ import {
   checkpointMailboxCoverage,
   loadGmailCursor,
   persistGmailEvents,
+  readExistingGmailMessageIds,
   updateLockedGmailCoverage,
 } from "../../repo/gmail/persistence";
 import { gmailProviderForUser } from "../../repo/gmail/provider";
@@ -190,16 +191,6 @@ const discoveryMode = (coverage: MailboxCoverage): DiscoveryMode =>
   !coverage.scoped.some((query) => !query.completed)
     ? "new_mail"
     : "targeted";
-const scopedQueriesPending = (
-  coverage: MailboxCoverage | null,
-  queries: GmailSyncTarget["scopedQueries"],
-) =>
-  coverage
-    ? mergeMailboxQueries(coverage, queries).scoped.some(
-        (query) => !query.completed,
-      )
-    : queries.length > 0;
-
 async function latestBroadDiscovery(
   db: Database,
   identity: { ledgerPartyId: string; mailboxId: string },
@@ -264,30 +255,23 @@ async function discoveryPassScopes(
     "broad" | "trigger" | "memberRequested" | "frozen" | "planning"
   >,
   coverage: MailboxCoverage | null,
-  hasBroadOwner: boolean,
+  broadOwner: () => Promise<RunId | null>,
   historyEnabled: boolean,
 ): Promise<MailboxDiscoveryScope[]> {
   if (input.broad) return [broadDiscoveryScope];
   const newMail = { kind: "mailbox", mode: "new_mail" } as const;
-  if (!historyEnabled)
+  const deferHistory =
+    !historyEnabled ||
+    (!coverage?.broad.completed &&
+      input.trigger === "scheduled" &&
+      !input.memberRequested &&
+      ((await broadOwner()) ||
+        isPendingBroadDiscovery(await latestBroadDiscovery(db, identity))));
+  if (deferHistory)
     return input.planning ||
       (coverage && discoveryMode(coverage) === "new_mail")
       ? [newMail]
       : [];
-  if (
-    !coverage?.broad.completed &&
-    input.trigger === "scheduled" &&
-    !input.memberRequested
-  ) {
-    const latest = hasBroadOwner
-      ? undefined
-      : await latestBroadDiscovery(db, identity);
-    if (hasBroadOwner || isPendingBroadDiscovery(latest))
-      return input.planning ||
-        (coverage && discoveryMode(coverage) === "new_mail")
-        ? [newMail]
-        : [];
-  }
   // A bounded selection has its own order and never starts a history pass.
   if (input.frozen.backfillStep) {
     return orderedMailSearches(
@@ -450,131 +434,121 @@ async function createDiscoveryPasses(
         coverage = merged;
       }
     }
-    const broadOwner =
-      !coverage?.broad.completed &&
-      (await findQueuedDiscoveryScope(tx, {
+    let queuedBroad: Promise<RunId | null> | undefined;
+    const broadOwner = () =>
+      (queuedBroad ??= findQueuedDiscoveryScope(tx, {
         ...identity,
         scope: broadDiscoveryScope,
       }));
-    if (input.broad && (coverage?.broad.completed || broadOwner)) return [];
+    if (input.broad && (coverage?.broad.completed || (await broadOwner())))
+      return [];
     const scopes = await discoveryPassScopes(
       tx,
       identity,
       input,
       coverage,
-      Boolean(broadOwner),
+      broadOwner,
       allowHistoryQueries,
     );
-    const scheduled: RunId[] = [];
-    for (const scope of scopes) {
-      // Once MailboxCursor.coverage already holds the merged query roster,
-      // individual non-controlled Runs only need their own scope's query (0 or 1),
-      // avoiding duplicating the entire vendor query roster onto every Run row.
-      const runFrozen: z.output<typeof mailboxDiscoveryInput> =
-        coverage && !input.frozen.controlled && !input.frozen.backfillStep
-          ? {
-              ...input.frozen,
-              scopedQueries:
-                scope.kind === "query"
-                  ? input.frozen.scopedQueries.filter(
-                      (q) => q.key === scope.key,
-                    )
-                  : [],
-            }
-          : input.frozen;
-      const decision = await mailDiscoveryAdmission(tx, {
-        ...identity,
-        scope,
-        recovery: false,
-        memberRequested: input.memberRequested,
-      });
-      if (decision !== "available") {
-        const canQueue =
-          scope.kind === "mailbox"
-            ? Boolean(coverage || input.broad)
-            : input.frozen.backfillStep ||
-              Boolean(
-                await findQueuedDiscoveryScope(tx, {
-                  ...identity,
-                  scope: broadDiscoveryScope,
-                }),
-              );
-        const queued = canQueue
-          ? await findQueuedDiscoveryScope(tx, { ...identity, scope })
-          : null;
-        if (canQueue && !queued) {
-          const progress = mailboxDiscoveryProgress.parse({
-            attempt: 0,
-            phase: "paused",
-            discoveryScope: scope,
-            admissionClass: "automatic",
-            admissionRequestedAt: new Date().toISOString(),
-          });
-          const runId = await ensureRun(tx, input.actor, {
-            purpose: "mail_discovery",
-            trigger: input.trigger,
-            cause: input.cause,
-            status: "completed",
-            execution: false,
-            clientKey: input.clientKey,
-            notes: input.notes,
-            input: runFrozen,
-            progress,
-          });
-          await getDb(tx)
-            .update(runTable)
-            .set({
-              status: "paused",
-              endedAt: null,
-              failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
-              dispatchError:
-                "Mail discovery is queued for shared search capacity",
-              progress: { ...progress, attempt: 0 },
-            })
-            .where(eq(runTable.id, runId));
-          await launch(runId);
-          scheduled.push(runId);
-        } else if (queued) {
-          const [lost] = await getDb(tx)
-            .select({ id: runTable.id })
-            .from(runTable)
-            .where(
-              and(
-                eq(runTable.id, queued),
-                lt(
-                  runTable.updatedAt,
-                  new Date(Date.now() - LOST_ADMISSION_WAIT_MS),
-                ),
-              ),
-            );
-          if (lost) await launch(lost.id);
-        }
-        break;
-      }
-      const runId = await ensureRun(tx, input.actor, {
-        purpose: "mail_discovery",
-        trigger: input.trigger,
-        cause: input.cause,
-        status: "running",
-        execution: false,
-        ...(input.clientKey ? { clientKey: input.clientKey } : {}),
-        notes: input.notes,
-        input: runFrozen,
-        progress: mailboxDiscoveryProgress.parse({
+    const [scope] = scopes;
+    if (!scope) return [];
+    // Once MailboxCursor.coverage already holds the merged query roster,
+    // individual non-controlled Runs only need their own scope's query (0 or 1),
+    // avoiding duplicating the entire vendor query roster onto every Run row.
+    const runFrozen: z.output<typeof mailboxDiscoveryInput> =
+      coverage && !input.frozen.controlled && !input.frozen.backfillStep
+        ? {
+            ...input.frozen,
+            scopedQueries:
+              scope.kind === "query"
+                ? input.frozen.scopedQueries.filter((q) => q.key === scope.key)
+                : [],
+          }
+        : input.frozen;
+    const decision = await mailDiscoveryAdmission(tx, {
+      ...identity,
+      scope,
+      recovery: false,
+      memberRequested: input.memberRequested,
+    });
+    if (decision !== "available") {
+      const canQueue =
+        scope.kind === "mailbox"
+          ? Boolean(coverage || input.broad)
+          : input.frozen.backfillStep || Boolean(await broadOwner());
+      const queued = canQueue
+        ? await findQueuedDiscoveryScope(tx, { ...identity, scope })
+        : null;
+      if (canQueue && !queued) {
+        const progress = mailboxDiscoveryProgress.parse({
           attempt: 0,
-          phase: "listing",
+          phase: "paused",
           discoveryScope: scope,
           admissionClass: "automatic",
-        }),
-      });
-      // Generation and wake intent commit with creation; a concurrent drain
-      // must never claim a half-launched discovery.
-      await launch(runId);
-      scheduled.push(runId);
-      // One active discovery Run per mailbox.
-      break;
+          admissionRequestedAt: new Date().toISOString(),
+        });
+        const runId = await ensureRun(tx, input.actor, {
+          purpose: "mail_discovery",
+          trigger: input.trigger,
+          cause: input.cause,
+          status: "completed",
+          execution: false,
+          clientKey: input.clientKey,
+          notes: input.notes,
+          input: runFrozen,
+          progress,
+        });
+        await getDb(tx)
+          .update(runTable)
+          .set({
+            status: "paused",
+            endedAt: null,
+            failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+            dispatchError:
+              "Mail discovery is queued for shared search capacity",
+            progress,
+          })
+          .where(eq(runTable.id, runId));
+        await launch(runId);
+        return [runId];
+      } else if (queued) {
+        const [lost] = await getDb(tx)
+          .select({ id: runTable.id })
+          .from(runTable)
+          .where(
+            and(
+              eq(runTable.id, queued),
+              lt(
+                runTable.updatedAt,
+                new Date(Date.now() - LOST_ADMISSION_WAIT_MS),
+              ),
+            ),
+          );
+        if (lost) await launch(lost.id);
+      }
+      return [];
     }
-    return scheduled;
+    const runId = await ensureRun(tx, input.actor, {
+      purpose: "mail_discovery",
+      trigger: input.trigger,
+      cause: input.cause,
+      status: "running",
+      execution: false,
+      ...(input.clientKey ? { clientKey: input.clientKey } : {}),
+      notes: input.notes,
+      input: runFrozen,
+      progress: mailboxDiscoveryProgress.parse({
+        attempt: 0,
+        phase: "listing",
+        discoveryScope: scope,
+        admissionClass: "automatic",
+      }),
+    });
+    // Generation and wake intent commit with creation; a concurrent drain
+    // must never claim a half-launched discovery.
+    await launch(runId);
+    // One active discovery Run per mailbox.
+    return [runId];
   }).catch((error: unknown) => {
     throw mailDiscoveryBackpressure(error) ?? error;
   });
@@ -673,7 +647,7 @@ async function trySkipZeroWorkNewMail(
     if (historyEnabledAt) {
       const merged = mergeMailboxQueries(coverage, target.scopedQueries);
       if (JSON.stringify(merged) !== JSON.stringify(coverage)) return null;
-      if (scopedQueriesPending(coverage, target.scopedQueries)) return null;
+      if (merged.scoped.some((query) => !query.completed)) return null;
     }
     const decision = await mailDiscoveryAdmission(tx, {
       ...identity,
@@ -775,7 +749,7 @@ export async function startMailDiscovery(
     }
     if (!requested)
       throw new Error("A broad Gmail crawl requires one connected mailbox.");
-    const [owned] = (await listMemberMailboxes(tx)).filter(
+    const owned = (await listMemberMailboxes(tx)).find(
       (row) =>
         row.ledgerPartyId === requested.ledgerPartyId &&
         row.userId === requested.userId &&
@@ -783,14 +757,15 @@ export async function startMailDiscovery(
     );
     return owned ? [{ ...requested, scopedQueries: [] }] : [];
   });
-  const selected = requested
-    ? targets.filter(
-        (target) =>
-          target.ledgerPartyId === requested.ledgerPartyId &&
-          target.userId === requested.userId &&
-          target.mailboxId === requested.mailboxId,
-      )
-    : targets;
+  const selected =
+    requested && !options.broad
+      ? targets.filter(
+          (target) =>
+            target.ledgerPartyId === requested.ledgerPartyId &&
+            target.userId === requested.userId &&
+            target.mailboxId === requested.mailboxId,
+        )
+      : targets;
   if (requested && selected.length === 0)
     throw new Error(
       "Selected discovery mailbox is not connected to this member.",
@@ -1042,6 +1017,13 @@ export async function listMailDiscovery(
       : undefined;
   const scope = claimed.progress.discoveryScope;
   const broad = scope?.kind === "mailbox" && scope.mode === "broad";
+  const frozenQueries = new Set(
+    claimed.input.scopedQueries
+      .filter(({ key }) => key === queryKey)
+      .map(({ query }) => query),
+  );
+  const isFrozenQuery = (query: MailboxCoverage["scoped"][number]) =>
+    query.key === queryKey && frozenQueries.has(query.query);
   // One Run pages through its search, or its new-mail catch-up, to the end.
   // A search the roster revised or retired ends with the page in hand.
   const continuing = (coverage: MailboxCoverage) =>
@@ -1057,13 +1039,7 @@ export async function listMailDiscovery(
           )
         : queryKey !== undefined
           ? coverage.scoped.some(
-              (query) =>
-                query.key === queryKey &&
-                !query.completed &&
-                claimed.input.scopedQueries.some(
-                  (frozen) =>
-                    frozen.key === query.key && frozen.query === query.query,
-                ),
+              (query) => !query.completed && isFrozenQuery(query),
             )
           : Boolean(coverage.history.pageToken);
   if (claimed.progress.page)
@@ -1143,32 +1119,15 @@ export async function listMailDiscovery(
       claimed.input.controlled
         ? claimed.input.scopedQueries.map((query) => query.key)
         : queryKey !== undefined
-          ? coverage.scoped
-              .filter(
-                (current) =>
-                  current.key === queryKey &&
-                  claimed.input.scopedQueries.some(
-                    (frozen) =>
-                      frozen.key === current.key &&
-                      frozen.query === current.query,
-                  ),
-              )
-              .map((query) => query.key)
+          ? coverage.scoped.filter(isFrozenQuery).map((query) => query.key)
           : undefined,
     );
     if (broad && page.messageIds.length) {
-      const existing = await getDb(db)
-        .select({ id: emailTable.messageId })
-        .from(emailTable)
-        .where(
-          and(
-            eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
-            eq(emailTable.mailboxId, claimed.input.mailboxId),
-            eq(emailTable.provider, "gmail"),
-            inArray(emailTable.messageId, page.messageIds),
-          ),
-        );
-      const known = new Set(existing.map(({ id }) => id));
+      const known = await readExistingGmailMessageIds(db, {
+        ledgerPartyId: claimed.ledgerPartyId,
+        mailboxId: claimed.input.mailboxId,
+        messageIds: page.messageIds,
+      });
       page.messageIds = page.messageIds.filter((id) => !known.has(id));
     }
     const more = continuing(page.nextCoverage);
@@ -1224,10 +1183,10 @@ export async function saveMailDiscoveryBatch(
           signal: ports.signal,
         }))
     )(claimed.row.actorUserId);
-    const removed = new Map(
-      (page?.events ?? [])
+    const removed = new Set(
+      page.events
         .filter((event) => event.kind === "message_deleted")
-        .map((event) => [event.messageId, "deleted" as const]),
+        .map((event) => event.messageId),
     );
     const ingested = await ingestGmailMessages(db, provider, {
       ledgerPartyId: claimed.ledgerPartyId,
@@ -1712,7 +1671,6 @@ async function releaseDiscoveryRoster(
   previous: CompletedDiscovery,
   input: z.output<typeof mailboxDiscoveryInput>,
 ) {
-  if (input.controlled) return;
   const scope = mailboxDiscoveryProgress.safeParse(previous.progress).data
     ?.discoveryScope;
   const kept = input.scopedQueries.filter(

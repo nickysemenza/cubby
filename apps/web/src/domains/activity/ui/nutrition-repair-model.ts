@@ -8,7 +8,7 @@ export type RepairPreviewProduct = RepairPreviewData["products"][number];
 export type RepairComparisonRow = RepairPreviewData["comparisons"][number];
 
 const UNIT_PATTERNS: Record<"oz" | "lb" | "g" | "kg", string> = {
-  oz: "(?:fl\\.?\\s*)?(?:oz\\.?|ounces?)",
+  oz: "(?:oz\\.?|ounces?)",
   lb: "(?:lbs?\\.?|pounds?)",
   g: "(?:g\\.?|grams?)",
   kg: "(?:kg\\.?|kilograms?)",
@@ -33,7 +33,7 @@ export function highlightPackageUnitInTitle(
     "iu",
   );
   const hit = pattern.exec(title);
-  if (!hit || hit.index === undefined) return null;
+  if (!hit) return null;
   return {
     before: title.slice(0, hit.index),
     match: hit[0],
@@ -84,7 +84,7 @@ export interface SharedUsdaGroup {
   description: string | null;
   genericReference: string | null;
   confirmRawForm: boolean;
-  productIds: ProductShortcode[];
+  productCount: number;
   selectedCount: number;
   /** Changed comparison rows shared identically by every selected product in the group. */
   sharedComparisons: Array<{ basis: string; before: string; after: string }>;
@@ -114,12 +114,12 @@ export function buildSharedUsdaGroups(
       items.find((p) => p.fdcDescription)?.fdcDescription ??
       items.find((p) => p.genericReference)?.genericReference ??
       null;
-    const genericReference =
-      items.find((p) => p.genericReference)?.genericReference ?? null;
     const confirmRawForm = items.some((p) =>
       /confirm raw form/iu.test(p.change.source),
     );
     const selectedItems = items.filter((p) => chosenSet.has(p.id));
+    const genericReference =
+      selectedItems.find((p) => p.genericReference)?.genericReference ?? null;
     const sharedComparisons: Array<{
       basis: string;
       before: string;
@@ -157,19 +157,12 @@ export function buildSharedUsdaGroups(
       description,
       genericReference,
       confirmRawForm,
-      productIds: items.map((p) => p.id),
+      productCount: items.length,
       selectedCount: selectedItems.length,
       sharedComparisons,
     });
   }
   return groups;
-}
-
-export interface ProductComparisonView {
-  /** Rows that represent a meaningful nutrition change (not covered by a shared banner). */
-  visibleChanges: RepairComparisonRow[];
-  /** Rows hidden by default (unchanged unknowns, weight-only unknown package lines, or shared-banner duplicates). */
-  hiddenRows: RepairComparisonRow[];
 }
 
 function isUnknownOnlyPackageRow(row: RepairComparisonRow): boolean {
@@ -180,38 +173,22 @@ function isUnknownOnlyPackageRow(row: RepairComparisonRow): boolean {
   );
 }
 
-/**
- * Partition one product's comparison rows into meaningful nutrition deltas vs
- * unchanged or redundant rows that collapse behind "Show full breakdown".
- */
-export function partitionProductComparisons(
+/** Omit unchanged, uninformative, and shared-banner rows from the default view. */
+export function visibleProductComparisons(
   rows: readonly RepairComparisonRow[],
   sharedGroup?: SharedUsdaGroup,
-): ProductComparisonView {
-  const visibleChanges: RepairComparisonRow[] = [];
-  const hiddenRows: RepairComparisonRow[] = [];
-  for (const row of rows) {
-    if (row.before === row.after) {
-      hiddenRows.push(row);
-      continue;
-    }
-    if (isUnknownOnlyPackageRow(row)) {
-      hiddenRows.push(row);
-      continue;
-    }
-    const coveredByBanner = sharedGroup?.sharedComparisons.some(
-      (shared) =>
-        shared.basis === row.basis &&
-        shared.before === row.before &&
-        shared.after === row.after,
-    );
-    if (coveredByBanner) {
-      hiddenRows.push(row);
-      continue;
-    }
-    visibleChanges.push(row);
-  }
-  return { visibleChanges, hiddenRows };
+): RepairComparisonRow[] {
+  return rows.filter(
+    (row) =>
+      row.before !== row.after &&
+      !isUnknownOnlyPackageRow(row) &&
+      !sharedGroup?.sharedComparisons.some(
+        (shared) =>
+          shared.basis === row.basis &&
+          shared.before === row.before &&
+          shared.after === row.after,
+      ),
+  );
 }
 
 /**

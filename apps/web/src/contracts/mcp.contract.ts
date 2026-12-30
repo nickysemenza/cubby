@@ -1,5 +1,5 @@
 import { WAYFINDING_DOMAINS } from "@cubby/schemas/entity-definitions/definition-constants";
-import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
+import { shortcodeEntities } from "@cubby/schemas/entity-roster";
 import { anyShortcodeSchema, nonEmptyTuple } from "@cubby/schemas/identifiers";
 import {
   mcpToolCatalogOut,

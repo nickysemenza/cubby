@@ -90,7 +90,6 @@ describe("persistent graph map", () => {
   });
   it("reveals the first loaded page only after explicit expansion", () => {
     expect(graphBranchCount(branch, new Map(), root)).toBe(0);
-    expect(projectGraphMap(page, root, new Map()).nodes).toHaveLength(1);
     const shown = projectGraphMap(
       page,
       root,
@@ -187,13 +186,20 @@ describe("persistent graph map", () => {
     ).toHaveLength(500);
   });
   it("connects a discovered path without making it a fabricated relationship branch", () => {
+    const withoutBranches = { ...page, branches: [] };
     const result = projectGraphMap(
-      { ...page, branches: [] },
+      withoutBranches,
       root,
       new Map(),
       new Set([edge.id]),
     );
-    expect(result.nodes).toHaveLength(2);
+    expect(result.nodes.map(graphRefKey)).toEqual([
+      graphRefKey(root),
+      graphRefKey(child),
+    ]);
+    expect(result.edges).toEqual([edge]);
+    expect(result.anchors.get(graphRefKey(child))).toBe(graphRefKey(root));
+    expect(projectGraphMap(withoutBranches, root, new Map()).edges).toEqual([]);
   });
   it("places a dense fan compactly without moving earlier records", () => {
     const rootID = graphRefKey(root);

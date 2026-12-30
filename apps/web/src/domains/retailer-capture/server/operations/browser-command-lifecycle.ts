@@ -150,8 +150,8 @@ export function parseVerifiedBrowserUrl(
   if (!raw) return null;
   const verified = verifiedPageUrl(raw);
   if (!verified) return null;
-  const parsed = URL.parse(verified);
-  if (!parsed || isForbiddenBrowserHost(parsed.hostname)) return null;
+  const parsed = new URL(verified);
+  if (isForbiddenBrowserHost(parsed.hostname)) return null;
   return parsed;
 }
 
@@ -161,7 +161,6 @@ export function isOriginAllowedForRun(
 ): boolean {
   const normalized = normalizeBrowserDomain(host);
   if (!normalized || isForbiddenBrowserHost(normalized)) return false;
-  if (allowedOrigins.length === 0) return false;
   return allowedOrigins.some(
     (domain) => domain !== "*" && browserHostMatchesDomain(normalized, domain),
   );
@@ -237,7 +236,7 @@ export function scopeObservationLinks(
 }
 
 type BrowserTarget = {
-  input: z.output<typeof purchaseRepairRunInput>;
+  input: PurchaseRepairRunInput;
   member: CaptureMember;
 };
 
@@ -529,14 +528,13 @@ async function authorizedVisitKind(
 }
 
 /** The folded titles of the items recorded on a Run's one purchase. */
-async function purchaseItems(db: Database, { input }: BrowserTarget) {
-  if (!("purchaseId" in input)) return new Set<string>();
+async function purchaseItems(db: Database, purchaseId: PurchaseId) {
   const rows = await repositoryQueries(db)
     .select({ name: expense.name })
     .from(expense)
     .where(
       and(
-        eq(expense.purchaseId, parseEntityId("purchase", input.purchaseId)),
+        eq(expense.purchaseId, purchaseId),
         eq(expense.lineKind, "principal"),
         eq(expense.lineBasis, "item_line"),
         notDeleted(expense),
@@ -622,8 +620,7 @@ async function unattendedVisitKind(
   const { initialUrl } = target.input;
   if (
     (await orderBinding(db, target, url)) === false ||
-    (isUnattended(target.run) &&
-      "purchaseId" in target.input &&
+    ("purchaseId" in target.input &&
       (await repositoryQueries(db).$count(
         purchase,
         and(
@@ -999,7 +996,7 @@ function reusableObservation(
   if (command?.status !== "completed" || !command.completedAt || !page) return;
   if (
     page.incomplete ||
-    (page.truncated && command.piTaskId !== "seed") ||
+    (page.truncated && command.piTaskId !== SEED_COMMAND) ||
     page.challenge.detected
   )
     return;
@@ -1674,8 +1671,8 @@ export async function readBrowserCommand(
     status: row.status,
     url: row.url,
     observation,
-    errorCode: row.errorCode ?? null,
-    errorMessage: row.errorMessage ?? null,
+    errorCode: row.errorCode,
+    errorMessage: row.errorMessage,
   };
 }
 
@@ -1823,7 +1820,10 @@ export async function claimNextBrowserCommand(
         )
         .limit(batchSize);
 
-    const valid: Awaited<ReturnType<typeof batch>> = [];
+    type Candidate = Awaited<ReturnType<typeof batch>>[number];
+    const valid: Array<
+      Candidate & { repairInput: PurchaseRepairRunInput | null }
+    > = [];
     const staleIds: string[] = [];
     let waiting = 0;
     let after: Cursor | undefined;
@@ -1849,7 +1849,7 @@ export async function claimNextBrowserCommand(
               now,
             ))
           )
-            valid.push(item);
+            valid.push({ ...item, repairInput: null });
           else staleIds.push(item.command.id);
           continue;
         }
@@ -1873,7 +1873,7 @@ export async function claimNextBrowserCommand(
           (await mayContinue(tx, target)) &&
           (await commandStillAllowed(tx, target, item.command))
         )
-          valid.push(item);
+          valid.push({ ...item, repairInput: target.input });
         else staleIds.push(item.command.id);
       }
       after = candidates.length === batchSize ? candidates.at(-1) : undefined;
@@ -1940,8 +1940,9 @@ export async function claimNextBrowserCommand(
         );
     }
     pickupMs = Math.max(0, now.getTime() - chosen.command.createdAt.getTime());
-    const captureScope = productCaptureInput.safeParse(chosen.runInput).data;
-    if (captureScope) {
+    const runInput = chosen.repairInput;
+    if (runInput === null) {
+      const captureScope = productCaptureInput.parse(chosen.runInput);
       const [target] = await q
         .select({ shortcode: product.shortcode })
         .from(product)
@@ -1978,11 +1979,10 @@ export async function claimNextBrowserCommand(
               }
             : undefined,
         },
-        pendingCount: Math.max(0, valid.length - 1 + waiting),
+        pendingCount: valid.length - 1 + waiting,
       };
     }
     const run = { trigger: chosen.runTrigger };
-    const runInput = purchaseRepairRunInput.parse(chosen.runInput);
     const storeDomain = runInput.allowedOrigins
       .filter((domain) =>
         browserHostMatchesDomain(chosen.command.expectedHost, domain),
@@ -2007,7 +2007,7 @@ export async function claimNextBrowserCommand(
           }),
         target: await claimTarget(tx, runInput),
       },
-      pendingCount: Math.max(0, valid.length - 1 + waiting),
+      pendingCount: valid.length - 1 + waiting,
     };
   };
   // Capture validates its Product under the same lock order as admission and
@@ -2108,6 +2108,47 @@ export async function reportBrowserCommandResult(
       return { accepted: false, status: "cancelled" as const, signal: null };
     }
 
+    const recordFailure = async (failure: {
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      observedUrl?: string;
+    }) => {
+      const updated = await q
+        .update(browserAgentCommand)
+        .set({
+          status: "failed",
+          claimedByGrantId: null,
+          claimToken: null,
+          claimExpiresAt: null,
+          errorCode: failure.errorCode,
+          errorMessage: failure.errorMessage,
+          updatedAt: now,
+          completedAt: now,
+        })
+        .where(claimFence)
+        .returning({ status: browserAgentCommand.status });
+      if (updated.length !== 1) {
+        return { accepted: false, status: "expired" as const, signal: null };
+      }
+      return {
+        accepted: true,
+        status: "failed" as const,
+        signal: {
+          runId: row.runId,
+          taskId: row.piTaskId,
+          key: row.id,
+          value: {
+            commandId: row.id,
+            status: "failed",
+            errorCode: failure.errorCode,
+            ...(failure.observedUrl
+              ? { observedUrl: failure.observedUrl }
+              : {}),
+          },
+        },
+      };
+    };
+
     if (input.outcome === "completed") {
       const finalParsed = parseVerifiedBrowserUrl(input.observation.finalUrl);
       const landed =
@@ -2119,10 +2160,11 @@ export async function reportBrowserCommandResult(
           loaded.input.allowedOrigins,
         );
       const walk = searchInput(loaded.input);
+      const runInput = loaded.input;
       const admission =
         isUnattended(loaded.run) &&
-        "admission" in loaded.input &&
-        loaded.input.admission;
+        "admission" in runInput &&
+        runInput.admission;
       const kept =
         (walk &&
           (await searchedPage(
@@ -2139,7 +2181,10 @@ export async function reportBrowserCommandResult(
                 input.observation,
                 row.url,
                 admission.orderNumber,
-                await purchaseItems(tx, loaded),
+                await purchaseItems(
+                  tx,
+                  parseEntityId("purchase", runInput.purchaseId),
+                ),
               )));
       const refusal =
         (kept && !kept.page && kept) ||
@@ -2151,37 +2196,10 @@ export async function reportBrowserCommandResult(
                 "Landed page host is not approved or is denied for this member.",
             });
       if (!landed || refusal) {
-        const updated = await q
-          .update(browserAgentCommand)
-          .set({
-            status: "failed",
-            claimedByGrantId: null,
-            claimToken: null,
-            claimExpiresAt: null,
-            errorCode: refusal?.errorCode,
-            errorMessage: refusal?.errorMessage,
-            updatedAt: now,
-            completedAt: now,
-          })
-          .where(claimFence)
-          .returning({ status: browserAgentCommand.status });
-        if (updated.length !== 1) {
-          return { accepted: false, status: "expired" as const, signal: null };
-        }
-        return {
-          accepted: true,
-          status: "failed" as const,
-          signal: {
-            runId: row.runId,
-            taskId: row.piTaskId,
-            key: row.id,
-            value: {
-              commandId: row.id,
-              status: "failed",
-              errorCode: refusal?.errorCode,
-            },
-          },
-        };
+        return recordFailure({
+          errorCode: refusal?.errorCode,
+          errorMessage: refusal?.errorMessage,
+        });
       }
 
       const sanitizedObservation = {
@@ -2230,38 +2248,11 @@ export async function reportBrowserCommandResult(
       };
     }
 
-    const updated = await q
-      .update(browserAgentCommand)
-      .set({
-        status: "failed",
-        claimedByGrantId: null,
-        claimToken: null,
-        claimExpiresAt: null,
-        errorCode: input.errorCode,
-        errorMessage: input.errorMessage,
-        updatedAt: now,
-        completedAt: now,
-      })
-      .where(claimFence)
-      .returning({ status: browserAgentCommand.status });
-    if (updated.length !== 1) {
-      return { accepted: false, status: "expired" as const, signal: null };
-    }
-    return {
-      accepted: true,
-      status: "failed" as const,
-      signal: {
-        runId: row.runId,
-        taskId: row.piTaskId,
-        key: row.id,
-        value: {
-          commandId: row.id,
-          status: "failed",
-          errorCode: input.errorCode,
-          ...(input.observedUrl ? { observedUrl: input.observedUrl } : {}),
-        },
-      },
-    };
+    return recordFailure({
+      errorCode: input.errorCode,
+      errorMessage: input.errorMessage,
+      observedUrl: input.observedUrl,
+    });
   });
 
   if (

@@ -1,4 +1,4 @@
-import type { PlotLayoutMode } from "@cubby/schemas/plot";
+import type { PlotLayoutMode, PlotQueryOutput } from "@cubby/schemas/plot";
 import { cn } from "cn";
 import { useId, useState } from "react";
 
@@ -10,12 +10,10 @@ import type { EffectivePlotLayout } from "./plot-layout";
 import type { PlotGapMode, PlotScaleMode } from "./plot-scale";
 import type { PlotTrendlineMode } from "./plot-trendline";
 import {
-  countSeriesDisplayOverrides,
   getSeriesDisplayEntry,
-  hasSeriesDisplayOverrides,
   resetSeriesDisplayEntry,
+  resolveSeriesDisplayNotes,
   updateSeriesDisplayEntry,
-  type PanelDisplayDefaults,
   type SeriesDisplay,
   type SeriesDisplayEntry,
 } from "./series-display";
@@ -30,10 +28,10 @@ export interface SeriesDisplayControlsProps {
   layout?: EffectivePlotLayout | PlotLayoutMode;
   /** True when multiple series share one Y-axis in an overlay. */
   sharedOverlayAxis?: boolean;
-  /** False when the panel comparison is off or this series has no comparison baseline. */
+  /** False when the panel comparison is off or this series has no finite comparison baseline. */
   compareAvailable?: boolean;
-  /** Optional panel defaults shown as context on "Inherit" controls. */
-  panelDefaults?: Partial<PanelDisplayDefaults>;
+  /** Active panel comparison mode. */
+  compareMode?: PlotQueryOutput["compare"];
   /** Optional compatibility hints for this series. */
   isBarSeries?: boolean;
   isModeledTrend?: boolean;
@@ -172,7 +170,7 @@ export function SeriesDisplayControls({
   layout,
   sharedOverlayAxis,
   compareAvailable,
-  panelDefaults,
+  compareMode,
   isBarSeries,
   isModeledTrend,
   gapBridgeEligible,
@@ -180,49 +178,25 @@ export function SeriesDisplayControls({
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const entry = getSeriesDisplayEntry(display, requestId);
-  const overrideCount = countSeriesDisplayOverrides(entry);
-  const hasOverrides = hasSeriesDisplayOverrides(entry);
   const summaryTags = summarizeOverrides(entry);
+  const overrideCount = summaryTags.length;
+  const hasOverrides = overrideCount > 0;
 
-  const isOverlayShared =
-    sharedOverlayAxis === true ||
-    (layout === "overlay" && sharedOverlayAxis !== false);
-  const isNonLaneLayout =
-    layout === "normalized" ||
-    layout === "breakdown" ||
-    layout === "donut" ||
-    layout === "scatter";
-
-  const scaleNote = isOverlayShared
-    ? "Per-series scale applies in synced lanes; overlay shares one Y-axis."
-    : isNonLaneLayout
-      ? "Per-series scale applies in synced lanes only."
-      : null;
-
-  const compareUnavailable =
-    compareAvailable === false || panelDefaults?.compareMode === "none";
-  const compareNote = compareUnavailable
-    ? panelDefaults?.compareMode === "none"
-      ? "Comparison baseline unavailable: enable Compare on the panel."
-      : "Comparison baseline unavailable for this series in this window."
-    : null;
-
-  const trendlineNote =
-    isModeledTrend && entry?.trendline === "rolling"
-      ? "Rolling average skipped: series is already a modeled trend."
-      : isNonLaneLayout &&
-          entry?.trendline !== undefined &&
-          entry.trendline !== "none"
-        ? "Smoothing and fit apply in synced lanes or overlay."
-        : null;
-
-  const gapNote =
-    (entry?.gapMode === "bridge_all" || entry?.gapMode === "bridge_single") &&
-    (isBarSeries || gapBridgeEligible === false)
-      ? isBarSeries
-        ? "Gap bridging is unavailable on bar series."
-        : "Gap bridging only applies to continuous series with missing gaps."
-      : null;
+  const notes = resolveSeriesDisplayNotes({
+    entry,
+    layout,
+    sharedOverlayAxis,
+    compareMode,
+    hasCompareBaseline: compareAvailable,
+    useBar: isBarSeries,
+    isModeledTrend,
+    gapBridgeEligible,
+  });
+  const withPeriod = (note: string | null) => (note ? `${note}.` : null);
+  const scaleNote = withPeriod(notes.scaleNote);
+  const compareNote = withPeriod(notes.compareNote);
+  const trendlineNote = withPeriod(notes.trendlineNote);
+  const gapNote = withPeriod(notes.gapNote);
 
   const update = (patch: Partial<SeriesDisplayEntry>) => {
     onChange(updateSeriesDisplayEntry(display, requestId, patch));

@@ -2,61 +2,18 @@ import type { ActorContext } from "@cubby/schemas/context";
 /**
  * The shared tail of every non-merge entity removal.
  *
- * ## The invariant
- *
- * Root AGENTS.md: every path that removes an entity must soft-delete that
- * entity's `SearchDocument` rows **in the same transaction** (so `embedding.sync`
- * retires its Vectorize slot). A live search artifact pointing at a removed id
- * is permanent damage — soft deletes aren't restorable, diagnostics flag it
- * forever, and until then search can return a result that no longer resolves.
- *
- * ## Why it lives here
- *
- * It used to be a hand-copied `softDeleteEntityEmbeddingsTx(tx, "<entity>", ids)`
- * at 21 call sites across 18 files, next to a hand-copied delete-audit block,
- * backstopped only by a runtime detector and a real-DB test whose whole job was
- * proving nobody forgot. `merge/core.ts` already closed that hole for merges by
- * deriving the cascade from the entity itself; {@link cascadeRemoval} extends
- * the same proof to everything else.
- *
- * Three things make it structural rather than conventional:
- *
- *  - **The cascade is derived from `entity`, never passed.** `isSearchable` is a
- *    type predicate over the manifest's own roster, so it cannot be disabled or
- *    aimed at the wrong entity type.
- *  - **Audit is inside and mandatory.** Unlike `finalizeMerge` (whose actor is
- *    optional because `mergeIngredients` genuinely has none), there is no
- *    skip-audit arm — that would reintroduce the hole. Callers reach for this
- *    function because they need the audit entries; the cascade rides along.
- *  - **`RemovalAuditEntry` can only be minted here.** Its symbol witness is
- *    module-private and added by the builder below, which is reachable only
- *    after the cascade. A hand-written `{action: "delete"}` no longer
- *    typechecks anywhere in the codebase.
- *
- * ## What it deliberately does not do
- *
- * It does not remove the entity's own rows. Removal statements differ per
- * entity (soft vs hard, which children cascade, which unique-index slot has to
- * be vacated first, and in what order) and several sites depend on that order —
- * `inventory/bulk.ts` hard-deletes emptied sources up front to free slot keys,
- * and `ingredient/merge.ts` hard-removes where the other merges soft-delete.
- * Absorbing the row removal is a separate, deeper front door; this is the tail
- * every one of those paths shares.
- *
- * Consequently the embedding is always *soft*-deleted regardless of how the row
- * died. A soft-deleted embedding is excluded from both semantic search and
- * orphan detection, so one cascade covers hard and soft removals alike and no
- * caller needs a mode flag — see `merge/core.ts` and `inventory/bulk.ts` for
- * the two hard-delete paths that rely on this.
+ * Every path that removes an entity must soft-delete that entity's
+ * `SearchDocument` rows in the same transaction (so `embedding.sync` retires
+ * its Vectorize slot) regardless of whether the entity row itself is soft- or
+ * hard-deleted. Callers still own removing the entity's own rows and ordering
+ * any unique-key vacating deletes ahead of {@link cascadeRemoval}.
  */
-import type { Entity } from "@cubby/schemas/entity";
 import type {
   AuditableEntity,
   ShortcodeEntity,
 } from "@cubby/schemas/entity-manifest";
 import { entityMembership } from "@cubby/schemas/entity-manifest";
 import type { EntityId } from "@cubby/schemas/identifiers";
-import type { SearchableEntity } from "@cubby/schemas/search";
 import { searchableEntities } from "@cubby/schemas/search";
 import { inArray } from "drizzle-orm";
 
@@ -97,10 +54,6 @@ export type RemovalAuditEntry = {
 };
 
 const SEARCHABLE = entityMembership(searchableEntities);
-
-/** Whether removing a row of this entity must cascade derived search state. */
-const isSearchable = (entity: Entity): entity is SearchableEntity =>
-  SEARCHABLE.has(entity);
 
 /**
  * Delete audit entries for a batch of removed ids, attaching per-parent cascade
@@ -176,7 +129,7 @@ export const cascadeRemoval = async <E extends RemovableEntity>(
   await tombstoneEntityIdentities(tx, ids);
   if (entity === "product" || entity === "vendor")
     await retireResearchDuplicates(databaseForTransaction(tx), entity, ids);
-  if (isSearchable(entity)) {
+  if (SEARCHABLE.has(entity)) {
     await softDeleteEntitySearchArtifactsTx(tx, entity, [...ids]);
   }
 

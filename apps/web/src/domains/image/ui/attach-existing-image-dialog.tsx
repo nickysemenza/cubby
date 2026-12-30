@@ -44,12 +44,9 @@ const PURPOSE_OPTIONS: readonly PickerOption[] = [
 export function AttachExistingImageDialog({
   image,
   onClose,
-  findTargets = search.find,
 }: {
   image: ImageWithEntity;
   onClose: () => void;
-  /** The target search; a test injects an in-memory transport. */
-  findTargets?: typeof search.find;
 }) {
   const [query, setQuery] = useState("");
   const [target, setTarget] = useState<ComboboxItem | null>(null);
@@ -65,7 +62,7 @@ export function AttachExistingImageDialog({
           : [...galleryEntities],
         limit: pagination.pageSize,
       },
-      findTargets,
+      search.find,
     ),
     enabled: query.trim().length > 0,
   });

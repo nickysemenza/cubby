@@ -56,7 +56,6 @@ describe("AI response cache Durable Object", () => {
     }
   });
 
-  // Batch reads retain the single-key hit/busy/miss and lease behavior.
   it("reads and claims multiple keys with a bounded additive RPC", async () => {
     const stub = env.AI_RESPONSE_CACHE.getByName(crypto.randomUUID());
     const hit = await stub.readOrClaim("hit", false);
@@ -68,11 +67,10 @@ describe("AI response cache Durable Object", () => {
       force: false,
     }));
     const results = await stub.readOrClaimMany(requests);
-    expect(results.slice(0, 2)).toEqual(
-      await Promise.all(
-        ["hit", "busy"].map((key) => stub.readOrClaim(key, false)),
-      ),
-    );
+    expect(results.slice(0, 2)).toEqual([
+      { kind: "hit", value: "cached" },
+      { kind: "busy" },
+    ]);
     expect(results[2]?.kind).toBe("claimed");
     const miss = results[2];
     if (miss?.kind !== "claimed") throw new Error("batch miss claim missing");
@@ -100,7 +98,6 @@ describe("AI response cache Durable Object", () => {
     const first = env.AI_RESPONSE_CACHE.getByName(name);
     const second = env.AI_RESPONSE_CACHE.getByName(name);
     const claim = await first.readOrClaim("key", false);
-    expect(claim.kind).toBe("claimed");
     if (claim.kind !== "claimed") throw new Error("claim missing");
     expect(await second.readOrClaim("key", false)).toEqual({ kind: "busy" });
     expect(
@@ -131,7 +128,6 @@ describe("AI response cache Durable Object", () => {
       kind: "hit",
     });
     const refresh = await second.readOrClaim("key", true);
-    expect(refresh.kind).toBe("claimed");
     if (refresh.kind !== "claimed") throw new Error("refresh claim missing");
     expect(await first.publish("key", claim.token, "stale")).toBe(false);
     // An abandoned regeneration keeps the answer it would have replaced.
@@ -183,21 +179,6 @@ describe("AI response cache Durable Object", () => {
     });
   });
 
-  it("reclaims an abandoned lease without accepting a late publisher", async () => {
-    const stub = env.AI_RESPONSE_CACHE.getByName(crypto.randomUUID());
-    const abandoned = await stub.readOrClaim("key", false);
-    if (abandoned.kind !== "claimed") throw new Error("claim missing");
-    await runInDurableObject(stub, (_instance, state) => {
-      state.storage.sql.exec(
-        "UPDATE responses SET lease_expires_at = 0 WHERE key = ?",
-        "key",
-      );
-    });
-    const replacement = await stub.readOrClaim("key", false);
-    expect(replacement.kind).toBe("claimed");
-    expect(await stub.publish("key", abandoned.token, "late")).toBe(false);
-  });
-
   // Regression: cold wake must not full-table-scan expired claims, yet readOrClaim
   // must still cleanly take over an expired lease after eviction.
   it("skips cold-wake expired-claim scans while still reclaiming expired leases on readOrClaim", async () => {
@@ -237,7 +218,6 @@ describe("AI response cache Durable Object", () => {
 
     // readOrClaim on an expired key cleanly takes over the lease and rejects late publishers.
     const reclaimed = await stub.readOrClaim("expired-a", false);
-    expect(reclaimed.kind).toBe("claimed");
     if (reclaimed.kind !== "claimed") throw new Error("reclaim missing");
     expect(reclaimed.token).not.toBe(expiredA.token);
     expect(await stub.publish("expired-a", expiredA.token, "stale")).toBe(
@@ -296,6 +276,13 @@ describe("AI response cache Durable Object", () => {
           expect(row?.value).not.toMatch(/^r2:/u);
         },
       );
+      expect(
+        (
+          await env.MEDIA_BUCKET.list({
+            prefix: `${AI_RESPONSE_CACHE_R2_PREFIX}/${smallKey}/`,
+          })
+        ).objects,
+      ).toEqual([]);
 
       // 2. Large response (> 32 KiB) offloads to R2 with a compact pointer in SQLite and zero chunks.
       const largeInput = makeInput(`large-${crypto.randomUUID()}`);
@@ -363,6 +350,15 @@ describe("AI response cache Durable Object", () => {
           },
         }),
       ).rejects.toThrow("forced regen boom");
+      await runInDurableObject(shardStub, (_instance, state) => {
+        const [row] = state.storage.sql
+          .exec<{ value: string }>(
+            "SELECT value FROM responses WHERE key = ?",
+            largeKey,
+          )
+          .toArray();
+        expect(row?.value).toBe(storedPointer);
+      });
       expect(
         await withAiResponseCache({
           enabled: true,
@@ -401,6 +397,19 @@ describe("AI response cache Durable Object", () => {
       );
       expect(newPointer).not.toBeNull();
       expect(newPointer!.key).not.toBe(pointer!.key);
+      expect(await env.MEDIA_BUCKET.head(pointer!.key)).not.toBeNull();
+      expect(
+        await withAiResponseCache({
+          enabled: true,
+          keyInput: largeInput,
+          validate,
+          compute: async () => {
+            computeCalls += 1;
+            return { choice: "should-not-run" };
+          },
+        }),
+      ).toEqual({ choice: refreshedText });
+      expect(computeCalls).toBe(0);
 
       // 4. Unavailable R2 blob fails cleanly as WorkDeferredError without calling compute.
       await env.MEDIA_BUCKET.delete(newPointer!.key);

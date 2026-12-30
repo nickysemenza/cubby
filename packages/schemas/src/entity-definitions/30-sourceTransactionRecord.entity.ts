@@ -39,6 +39,11 @@ const enumPresentation = (values: readonly string[], quiet?: string) => ({
   },
 });
 
+const reviewStatePresentation = enumPresentation(
+  sourceOccurrenceReviewState.options,
+  "ready",
+);
+
 const { definition, readSchemas } = defineEntityModel({
   key: "sourceTransactionRecord",
   edges: [
@@ -393,11 +398,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         reference: { entity: "sourceTransactionRecord" },
         display: { list: false },
-        validation: {
-          read: shortcodeSchema("sourceTransactionRecord"),
-          create: null,
-          update: null,
-        },
+        validation: readOnly(shortcodeSchema("sourceTransactionRecord")),
       },
       {
         key: "identityKind",
@@ -487,12 +488,8 @@ const { definition, readSchemas } = defineEntityModel({
         key: "reviewState",
         column: { defaultValue: "ready" },
         kind: "enum",
-        ...enumPresentation(sourceOccurrenceReviewState.options, "ready"),
-        display: {
-          ...enumPresentation(sourceOccurrenceReviewState.options, "ready")
-            .display,
-          list: false,
-        },
+        ...reviewStatePresentation,
+        display: { ...reviewStatePresentation.display, list: false },
         validation: readOnly(sourceOccurrenceReviewState),
       },
       readField("version", "number", z.number().int().positive(), {
@@ -514,7 +511,7 @@ const { definition, readSchemas } = defineEntityModel({
         column: true,
         kind: "text",
         display: { list: false },
-        validation: { read: z.string(), create: null, update: null },
+        validation: readOnly(z.string()),
       },
       readField(
         "id",
@@ -1653,5 +1650,3 @@ export default defineEntity(
   ],
   readSchemas,
 );
-
-export { readSchemas };

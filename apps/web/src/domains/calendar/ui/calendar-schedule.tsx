@@ -32,26 +32,31 @@ const milestoneFields = [
   ["season.end", "Finished"],
 ] as const;
 
+function taskDueSegments(
+  task: CalendarScheduleOut["tasks"][number],
+  last: string | null,
+  color?: string,
+): ScheduleSegment[] {
+  const first = task.due?.start ?? task.due?.end ?? null;
+  if (!first || !last) return [];
+  return [
+    {
+      id: `task:${task.id}:due`,
+      label: "Due",
+      startDate: first < last ? first : last,
+      endDate: first < last ? last : first,
+      variant: "range",
+      ...(color ? { color } : {}),
+    },
+  ];
+}
+
 /** Preserve one record row while rendering each known lifecycle date. */
 function calendarScheduleRows(
   data: CalendarScheduleOut,
   windowEnd: string,
 ): ScheduleRow[] {
   const tasks: ScheduleRow[] = data.tasks.map((task) => {
-    const first = task.due?.start ?? task.due?.end ?? null;
-    const last = effectiveTaskDueDate(task);
-    const segments: ScheduleSegment[] =
-      first && last
-        ? [
-            {
-              id: `task:${task.id}:due`,
-              label: "Due",
-              startDate: first < last ? first : last,
-              endDate: first < last ? last : first,
-              variant: "range",
-            },
-          ]
-        : [];
     return {
       id: `task:${task.id}`,
       name: task.name,
@@ -60,7 +65,7 @@ function calendarScheduleRows(
         .filter(Boolean)
         .join(" · "),
       metaShort: TASK_STATUS_LABELS[task.status],
-      segments,
+      segments: taskDueSegments(task, effectiveTaskDueDate(task)),
       noDateLabel: "No due date",
     };
   });
@@ -178,7 +183,6 @@ function calendarSchedulePackedRows(
   };
 
   for (const task of data.tasks) {
-    const first = task.due?.start ?? task.due?.end ?? null;
     const last = effectiveTaskDueDate(task);
     const done = task.status === "done";
     const late = !done && last !== null && last < today;
@@ -197,19 +201,7 @@ function calendarSchedulePackedRows(
         <IncompleteIcon aria-hidden />
       ),
       tone: late ? "late" : done ? "muted" : undefined,
-      segments:
-        first && last
-          ? [
-              {
-                id: `task:${task.id}:due`,
-                label: "Due",
-                startDate: first < last ? first : last,
-                endDate: first < last ? last : first,
-                variant: "range",
-                color: TASK_COLOR,
-              },
-            ]
-          : [],
+      segments: taskDueSegments(task, last, TASK_COLOR),
       noDateLabel: "No due date",
     };
     if (row.segments.length === 0) {
@@ -298,24 +290,21 @@ interface CalendarScheduleProps {
   anchorDate: string;
 }
 
+function scheduleRecordRef(row: ScheduleRow) {
+  if (row.id.startsWith("task:"))
+    return { kind: "task" as const, id: row.id.slice("task:".length) };
+  if (row.id.startsWith("planting:"))
+    return { kind: "planting" as const, id: row.id.slice("planting:".length) };
+  return null;
+}
+
 function renderScheduleLabel(row: ScheduleRow) {
-  if (row.id.startsWith("task:")) {
-    return (
-      <EntityRefLink
-        entity="task"
-        data={{ id: row.id.slice("task:".length), name: row.name }}
-      />
-    );
-  }
-  if (row.id.startsWith("planting:")) {
-    return (
-      <EntityRefLink
-        entity="planting"
-        data={{ id: row.id.slice("planting:".length), name: row.name }}
-      />
-    );
-  }
-  return row.name;
+  const ref = scheduleRecordRef(row);
+  return ref ? (
+    <EntityRefLink entity={ref.kind} id={ref.id} name={row.name} />
+  ) : (
+    row.name
+  );
 }
 
 export function CalendarSchedule({
@@ -356,13 +345,8 @@ export function CalendarSchedule({
   );
   const onRowActivate = useCallback(
     (row: ScheduleRow) => {
-      if (row.id.startsWith("task:")) {
-        void navigate(entityDetailLink("task", row.id.slice("task:".length)));
-      } else if (row.id.startsWith("planting:")) {
-        void navigate(
-          entityDetailLink("planting", row.id.slice("planting:".length)),
-        );
-      }
+      const ref = scheduleRecordRef(row);
+      if (ref) void navigate(entityDetailLink(ref.kind, ref.id));
     },
     [navigate],
   );

@@ -11,6 +11,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -569,14 +570,20 @@ describe("EntityProvenanceInspector (Hybrid C · 3-lens)", () => {
     await waitFor(() => {
       expect(document.querySelector('[data-lens-body="sources"]')).toBeTruthy();
     });
-    const cards = [...document.querySelectorAll("[data-source-card]")];
-    expect(cards.length).toBeGreaterThan(0);
-    const receipt = document.querySelector(
-      '[data-source-select="evidence:Order Receipt"]',
-    );
-    expect(receipt?.textContent).toContain("+33 pts");
+    const sourceButton = (label: string) => {
+      const sources = screen.getByRole("list", {
+        name: "Contributing sources",
+      });
+      const card = within(sources)
+        .getAllByRole("listitem")
+        .find((item) => within(item).queryByText(label, { exact: true }));
+      if (!card) throw new Error(`Source card is missing: ${label}`);
+      return within(card).getByRole("button");
+    };
+    const receipt = sourceButton("Order Receipt");
+    expect(receipt).toHaveTextContent("+33 pts");
 
-    fireEvent.click(receipt!);
+    fireEvent.click(receipt);
     expect(
       document
         .querySelector('[data-contribution-row="unit-price"]')
@@ -587,25 +594,18 @@ describe("EntityProvenanceInspector (Hybrid C · 3-lens)", () => {
         ?.className,
     ).toContain("opacity-45");
 
-    fireEvent.click(
-      document.querySelector('[data-source-select="bank:Bank Charge"]')!,
-    );
+    fireEvent.click(sourceButton("Bank Charge"));
     expect(
       document.querySelector('[data-contribution-row="unit-price"]')
         ?.textContent,
     ).toContain("Shadowed: Bank Charge stands below the winner");
 
     // Peeling Primary Evidence hands the price to the bank charge.
-    fireEvent.click(
-      document.querySelector('[data-source-select="bank:Bank Charge"]')!,
-    );
+    fireEvent.click(sourceButton("Bank Charge"));
     fireEvent.click(document.querySelector('[data-lens-button="layers"]')!);
     fireEvent.click(document.querySelector('[data-layer-peel="evidence"]')!);
     fireEvent.click(document.querySelector('[data-lens-button="sources"]')!);
-    expect(
-      document.querySelector('[data-source-select="bank:Bank Charge"]')
-        ?.textContent,
-    ).toContain("Supplies 1");
+    expect(sourceButton("Bank Charge")).toHaveTextContent("Supplies 1");
   });
 
   it("displays the winning candidate (not candidates[0]) and surfaces load-more errors inline", async () => {

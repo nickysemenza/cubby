@@ -22,7 +22,6 @@ import {
   type SmsShipmentParse,
 } from "~/domains/message-intake/server/repo/sms-shipment-parser";
 import { extractToastReceiptUrl } from "~/domains/message-intake/server/repo/toast-receipt-parser";
-import { smsShipmentEvidence } from "~/domains/message-intake/server/service/shipment-handler";
 import { canonical } from "~/domains/shipment/server/repo/evidence-intake";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -55,26 +54,14 @@ async function messageIntakeKey(
 }
 
 function previewShipment(parse: SmsShipmentParse): string {
-  const evidence = smsShipmentEvidence(
-    {
-      userId: "preview",
-      externalKey: "preview",
-      sender: "preview",
-      receivedAt: new Date(0).toISOString(),
-      content: "preview",
-    },
-    parse,
-    null,
-    new Date(0).toISOString(),
-  ).shipments[0]!;
   return [
     `Carrier: ${parse.carrierName ?? "unknown"}`,
     `Tracking: ${parse.trackingNumber ?? "none"}`,
     ...(parse.vendorName ? [`From: ${parse.vendorName}`] : []),
     ...(parse.orderId ? [`Order: ${parse.orderId}`] : []),
-    ...evidence.observations.map(
+    ...parse.observations.map(
       (observation) =>
-        `${observation.kind} · ${observation.timeBasis} · ${observation.time.kind === "unknown" ? "unknown" : observation.time.value}`,
+        `${observation.kind} · ${observation.timeBasis} · ${observation.time.value}`,
     ),
   ].join("\n");
 }
@@ -156,22 +143,15 @@ export async function ingestMessage(
         dryRun: true,
       });
     }
+    const deliveryCue = hasDeliveryCue(input.content);
     return out({
-      status: parse
-        ? "recorded"
-        : hasDeliveryCue(input.content)
-          ? "queued"
-          : "ignored",
-      domain: parse || hasDeliveryCue(input.content) ? "shipment" : null,
-      parserStage: parse
-        ? "deterministic"
-        : hasDeliveryCue(input.content)
-          ? "llm"
-          : null,
+      status: parse ? "recorded" : deliveryCue ? "queued" : "ignored",
+      domain: parse || deliveryCue ? "shipment" : null,
+      parserStage: parse ? "deterministic" : deliveryCue ? "llm" : null,
       receiptId: null,
       summary: parse
         ? "Would record Shipment evidence inline."
-        : hasDeliveryCue(input.content)
+        : deliveryCue
           ? "Would ask the fast model to read this text."
           : "No delivery wording to read.",
       preview: parse ? previewShipment(parse) : null,

@@ -37,12 +37,16 @@ import { Stack } from "~/ui/surfaces/stack";
 type IntegrityGroup = "invariant" | "hygiene" | "coverage";
 
 type ScorecardRouteTarget =
-  | { kind: "route"; to: "/work"; label: string }
-  | { kind: "route"; to: "/finance/triage"; label: string }
-  | { kind: "route"; to: "/system/pipelines"; label: string }
-  | { kind: "route"; to: "/system/sources"; label: string }
-  | { kind: "route"; to: "/cookbooks"; label: string }
-  | { kind: "route"; to: "/products"; label: string }
+  | {
+      kind: "route";
+      to:
+        | "/work"
+        | "/finance/triage"
+        | "/system/pipelines"
+        | "/system/sources"
+        | "/cookbooks";
+      label: string;
+    }
   | {
       kind: "quality-view";
       view: "external-ids" | "lineage";
@@ -55,17 +59,16 @@ type ScorecardRouteTarget =
         | "ingredientsWithPartialCoverage";
       label: string;
     }
-  | { kind: "referential-liveness" }
-  | { kind: "none" };
+  | { kind: "referential-liveness" };
 
-interface IntegrityCheckDefinition {
+type IntegrityCheckDefinition = {
   group: IntegrityGroup;
   title: string;
   description: string;
-  /** True when the countsOnly snapshot intentionally skips this detector lane. */
-  skippedInCountsOnly?: boolean;
-  remediation: ScorecardRouteTarget;
-}
+} & (
+  | { skippedInCountsOnly: true; remediation?: never }
+  | { skippedInCountsOnly?: false; remediation: ScorecardRouteTarget }
+);
 
 /**
  * Exhaustive classification of every `problems.report({ countsOnly: true }).byType`
@@ -286,7 +289,6 @@ const INTEGRITY_SCORECARD_CHECKS: Record<ProblemKey, IntegrityCheckDefinition> =
       description:
         "External UPC provider cache proposals; skipped during live count scans.",
       skippedInCountsOnly: true,
-      remediation: { kind: "none" },
     },
   };
 
@@ -534,7 +536,7 @@ function RemediationCell({
   onRepaired: () => void;
 }) {
   const { remediation } = row.def;
-  if (remediation.kind === "referential-liveness") {
+  if (remediation?.kind === "referential-liveness") {
     return (
       <ReferentialLivenessActions
         count={row.skipped || row.timedOut ? null : row.count}
@@ -544,12 +546,10 @@ function RemediationCell({
       />
     );
   }
-  if (row.skipped || row.timedOut || row.count === 0) {
+  if (!remediation || row.timedOut || row.count === 0) {
     return <span className="text-xs text-muted-foreground">—</span>;
   }
   switch (remediation.kind) {
-    case "none":
-      return <span className="text-xs text-muted-foreground">—</span>;
     case "route":
       return (
         <Link
@@ -753,7 +753,11 @@ export function IntegrityScorecard({
 
   const reportQuery = useQuery({
     ...operations.problemsReport.queryOptions(COUNTS_ONLY_INPUT),
-    select: (result) => (isProblemsCount(result) ? result : null),
+    select: (result) => {
+      if (!isProblemsCount(result))
+        throw new Error("The integrity scan did not return counts.");
+      return result;
+    },
   });
 
   const report = reportQuery.data;
@@ -771,7 +775,7 @@ export function IntegrityScorecard({
       return {
         key,
         def,
-        count: skipped ? 0 : (report.byType[key] ?? 0),
+        count: skipped ? 0 : report.byType[key],
         timedOut,
         skipped,
       };
@@ -797,6 +801,11 @@ export function IntegrityScorecard({
     (sum, row) => sum + (row.timedOut || row.skipped ? 0 : row.count),
     0,
   );
+  const hygieneClear = hygieneRows.filter(
+    (row) => !row.timedOut && !row.skipped && row.count === 0,
+  ).length;
+  const invariantTimedOut = invariantRows.some((row) => row.timedOut);
+  const hygieneTimedOut = hygieneRows.some((row) => row.timedOut);
   const hygieneOpen = hygieneRows.filter(
     (row) => !row.timedOut && !row.skipped && row.count > 0,
   ).length;
@@ -860,7 +869,12 @@ export function IntegrityScorecard({
                 id: "invariants",
                 label: "Hard invariants",
                 value: formatCount(invariantTotal),
-                tone: invariantTotal > 0 ? "destructive" : "positive",
+                tone:
+                  invariantTotal > 0
+                    ? "destructive"
+                    : invariantTimedOut
+                      ? "warning"
+                      : "positive",
                 context:
                   invariantFailing > 0
                     ? `${formatCount(invariantFailing)} of ${formatCount(invariantRows.length)} failing`
@@ -870,11 +884,12 @@ export function IntegrityScorecard({
                 id: "hygiene",
                 label: "Hygiene defects",
                 value: formatCount(hygieneTotal),
-                tone: hygieneTotal > 0 ? "warning" : "positive",
+                tone:
+                  hygieneTotal > 0 || hygieneTimedOut ? "warning" : "positive",
                 context:
                   hygieneOpen > 0
                     ? `${formatCount(hygieneOpen)} of ${formatCount(hygieneRows.length)} open`
-                    : `${formatCount(hygieneRows.length)}/${formatCount(hygieneRows.length)} clear`,
+                    : `${formatCount(hygieneClear)}/${formatCount(hygieneRows.length)} clear`,
               },
               {
                 id: "coverage",
@@ -888,7 +903,9 @@ export function IntegrityScorecard({
                 value: formatCount(report.total),
                 tone:
                   report.total === 0
-                    ? "positive"
+                    ? incompleteSet.size > 0
+                      ? "warning"
+                      : "positive"
                     : invariantTotal > 0
                       ? "destructive"
                       : "warning",
@@ -936,7 +953,7 @@ export function IntegrityScorecard({
             count={
               hygieneOpen > 0
                 ? `${formatCount(hygieneTotal)} open`
-                : `${formatCount(hygieneRows.length)}/${formatCount(hygieneRows.length)} clear`
+                : `${formatCount(hygieneClear)}/${formatCount(hygieneRows.length)} clear`
             }
             caption="Deduplication, orphan cleanup, fulfillment anomalies, and conversion gaps."
           >

@@ -370,13 +370,10 @@ describe("photo import transaction", () => {
 
     // A re-run of the same analysis version, then a newer version in its own row.
     for (const version of [1, 2])
-      await persistLocalImageAnalysis(
-        ctx.db,
-        staged.id,
-        { ...analysis, analysisVersion: version },
-        version,
-        sha256,
-      );
+      await persistLocalImageAnalysis(ctx.db, staged.id, {
+        ...analysis,
+        analysisVersion: version,
+      });
     expect(await read()).toEqual(snapshot("First"));
 
     // Assigning the uploaded image again records the new suggestions and leaves the analysis alone.

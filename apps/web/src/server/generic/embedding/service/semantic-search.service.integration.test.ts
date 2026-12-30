@@ -1,4 +1,5 @@
 import type { SearchableEntityRef } from "@cubby/schemas/search";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
@@ -66,11 +67,9 @@ const fakeVectorStore = (): VectorStorePort & {
     configured: () => true,
     async upsert(items) {
       for (const item of items) vectors.set(item.id, item.values);
-      return new Map(items.map((item) => [item.id, crypto.randomUUID()]));
     },
     async deleteByIds(refs) {
       for (const ref of refs) vectors.delete(ref);
-      return new Map(refs.map((id) => [id, crypto.randomUUID()]));
     },
     async query() {
       return [];
@@ -281,15 +280,26 @@ describe("semantic search background tasks", () => {
     expect(embeddingEdgeHits).toHaveLength(1);
     expect(embeddingEdgePuts).toHaveLength(1);
     const [key, stored] = embeddingEdgePuts[0]!;
-    expect(new URL(key).pathname).toMatch(/\/512\/[a-f0-9]{64}$/u);
+    expect(embeddingEdgeHits[0]?.[0]).toBe(key);
     expect(stored.headers.get("cache-control")).toBe("max-age=86400");
-    edgeHit.mockImplementation(async (url: string) =>
-      /\/512\/[a-f0-9]{64}$/u.test(new URL(url).pathname) ? stored : undefined,
+    const cachedQuery = "synthetic cold query";
+    const coldKey = new URL(key);
+    coldKey.pathname = coldKey.pathname.replace(
+      /[^/]+$/,
+      await sha256Hex(cachedQuery),
     );
-    expect(await embedQueryWithMeta("synthetic edge hit")).toEqual({
+    const edgeEntries = new Map([
+      [key, stored],
+      [coldKey.href, stored.clone()],
+    ]);
+    edgeHit.mockImplementation(async (url: string) =>
+      edgeEntries.get(url)?.clone(),
+    );
+    expect(await embedQueryWithMeta(cachedQuery)).toEqual({
       vector,
       cacheStatus: "edge",
     });
+    expect(await embedQueryWithMeta("synthetic unrelated edge key")).toBeNull();
     const prepared = await withAiInputs(
       true,
       () => embedQuery("  SYNTHETIC   QUERY LEDGER PROOF  ", { db: ctx.db }),
@@ -297,6 +307,13 @@ describe("semantic search background tasks", () => {
     );
     expect(prepared.result).toEqual(vector);
     expect(prepared.incomplete).toBe(false);
+    const missing = await withAiInputs(
+      true,
+      () => embedQuery("synthetic unprepared query", { db: ctx.db }),
+      { providerFree: true },
+    );
+    expect(missing.result).toBeNull();
+    expect(missing.incomplete).toBe(true);
     expect(provider).toHaveBeenCalledTimes(1);
   });
 
@@ -452,13 +469,9 @@ describe("semantic search background tasks", () => {
     }
     const calls: string[][] = [];
     const port = fakeEmbeddingPort(calls);
-    const saved = await embedFixtures(ctx.db, [...refs, refs[0]!], port);
-    expect(saved).toHaveLength(10);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toHaveLength(10);
-    expect(await countUnembeddedSearchDocuments(ctx.db)).toBe(0);
     await embedFixtures(ctx.db, refs, port);
     expect(calls).toHaveLength(1);
+    expect(calls[0]).toHaveLength(10);
   });
 
   it("the maintenance embeddings backlog counts only embeddable documents", async () => {
@@ -483,7 +496,7 @@ describe("semantic search background tasks", () => {
   });
 
   it("searchDocumentPdfs filters to cubby/documents/ and verifies live Image and owning Product records in Postgres", async () => {
-    const { entityAttachment, image } = await import("~/server/db/schema");
+    const { entityAttachment } = await import("~/server/db/schema");
     const { insertWithShortcode } =
       await import("~/server/generic/shortcode/repo/shortcode-utils");
     const { env } = await import("~/env");
@@ -629,8 +642,6 @@ describe("semantic search background tasks", () => {
       stages: [{ name: "aiSearch" }, { name: "resolveDocuments" }],
     });
     expect(out.results[0]?.snippet).toContain("burr collar clockwise");
-    // Ensure unused schema import warning is avoided while keeping table reference explicit.
-    expect(image.key.name).toBe("key");
   });
 
   it("syncPhotoEmbeddings embeds uploaded photos including AVIF into photo:<id>, skips PDFs, backs off failed renditions, resolves live Products, and cleans up tombstones", async () => {
@@ -644,46 +655,30 @@ describe("semantic search background tasks", () => {
       makeProductInput({ name: "Ceramic Pour Over" }),
       ctx.actor,
     );
-    const photo = await insertWithShortcode(ctx.db, "image", {
-      key: "cubby/images/pour-over.jpg",
-      filename: "pour-over.jpg",
-      contentType: "image/jpeg",
-      size: 4096,
-      status: "UPLOADED",
-      sha256: "1".repeat(64),
-    });
-    const subjectPhoto = await insertWithShortcode(ctx.db, "image", {
-      key: "cubby/images/query-photo.jpg",
-      filename: "query-photo.jpg",
-      contentType: "image/jpeg",
-      size: 4096,
-      status: "UPLOADED",
-      sha256: "2".repeat(64),
-    });
-    const pdfDoc = await insertWithShortcode(ctx.db, "image", {
-      key: "cubby/documents/skip-me.pdf",
-      filename: "skip-me.pdf",
-      contentType: "application/pdf",
-      size: 4096,
-      status: "UPLOADED",
-      sha256: "3".repeat(64),
-    });
-    const avifPhoto = await insertWithShortcode(ctx.db, "image", {
-      key: "cubby/images/embed-me.avif",
-      filename: "embed-me.avif",
-      contentType: "image/avif",
-      size: 4096,
-      status: "UPLOADED",
-      sha256: "4".repeat(64),
-    });
-    const brokenPhoto = await insertWithShortcode(ctx.db, "image", {
-      key: "cubby/images/broken.jpg",
-      filename: "broken.jpg",
-      contentType: "image/jpeg",
-      size: 4096,
-      status: "UPLOADED",
-      sha256: "5".repeat(64),
-    });
+    const upload = (
+      filename: string,
+      contentType: string,
+      hash: string,
+      folder = "images",
+    ) =>
+      insertWithShortcode(ctx.db, "image", {
+        key: `cubby/${folder}/${filename}`,
+        filename,
+        contentType,
+        size: 4096,
+        status: "UPLOADED",
+        sha256: hash.repeat(64),
+      });
+    const photo = await upload("pour-over.jpg", "image/jpeg", "1");
+    const subjectPhoto = await upload("query-photo.jpg", "image/jpeg", "2");
+    const pdfDoc = await upload(
+      "skip-me.pdf",
+      "application/pdf",
+      "3",
+      "documents",
+    );
+    const avifPhoto = await upload("embed-me.avif", "image/avif", "4");
+    const brokenPhoto = await upload("broken.jpg", "image/jpeg", "5");
     await getDb(ctx.db).insert(entityAttachment).values({
       entityKind: "product",
       entityId: owner.entityId,
@@ -793,19 +788,39 @@ describe("semantic search background tasks", () => {
       .where(eq(image.id, brokenPhoto.id));
     expect(failedRowAfterSecond?.attempts).toBe(1);
 
-    const { matches: visualHits, unavailable } = await findVisualProductMatches(
-      ctx.db,
-      { imageId: subjectPhoto.id, topK: 10 },
-      {
-        configured: () => true,
-        vectorStore: productionVectorStore,
-        embedImages: port.embedImages,
-      },
-    );
+    const lookup = () =>
+      findVisualProductMatches(
+        ctx.db,
+        { imageId: subjectPhoto.id, topK: 10 },
+        port,
+      );
+    const { matches: visualHits, unavailable } = await lookup();
     expect(unavailable).toBeNull();
     expect(visualHits).toHaveLength(1);
     expect(visualHits[0]?.productId).toBe(owner.entityId);
     expect(visualHits[0]?.imageId).toBe(photo.id);
+    const [indexedPhoto] = await getDb(ctx.db)
+      .select({ hash: image.photoVectorHash })
+      .from(image)
+      .where(eq(image.id, photo.id));
+    await getDb(ctx.db)
+      .update(image)
+      .set({ storageStatus: "missing" })
+      .where(eq(image.id, photo.id));
+    expect((await lookup()).matches).toEqual([]);
+    await getDb(ctx.db)
+      .update(image)
+      .set({
+        storageStatus: "available",
+        photoVectorHash: null,
+      })
+      .where(eq(image.id, photo.id));
+    expect((await lookup()).matches).toEqual([]);
+
+    await getDb(ctx.db)
+      .update(image)
+      .set({ photoVectorHash: indexedPhoto?.hash })
+      .where(eq(image.id, photo.id));
 
     // #2096: a rejected stored-vector query is a diagnostic, not "no match".
     const failed = await findVisualProductMatches(

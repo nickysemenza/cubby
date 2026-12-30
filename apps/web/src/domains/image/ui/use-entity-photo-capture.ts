@@ -52,12 +52,7 @@ import { entityImageOf } from "@cubby/schemas/entity";
  */
 import type { GalleryEntity } from "@cubby/schemas/entity-manifest";
 import type { ImageShortcode } from "@cubby/schemas/identifiers";
-import type { ImageOut } from "@cubby/schemas/image";
-import {
-  ALLOWED_IMAGE_TYPES,
-  MAX_IMAGE_UPLOAD_BYTES,
-  imageOut,
-} from "@cubby/schemas/image";
+import { type ImageOut, imageOut } from "@cubby/schemas/image";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 
@@ -74,6 +69,8 @@ import {
   PresignedUploadError,
   putPresignedObject,
 } from "~/lib/presigned-upload";
+
+import { validateImageUploadFile } from "./use-image-upload";
 
 type GalleryEntityId<E extends GalleryEntity> = EntityMutationVariables<
   E,
@@ -94,8 +91,6 @@ const readGalleryImages = async (
 };
 
 export interface UseEntityPhotoCaptureOptions {
-  /** Run after the standard cache invalidation, for a caller with extra ripple. */
-  onInvalidated?: () => void;
   /** Injectable transport seams for tests; production keeps the real ones. */
   transport?: EntityMutationTransport;
   uploadImageOperation?: typeof imageUpload.uploadImage;
@@ -111,7 +106,6 @@ export interface UseEntityPhotoCaptureOptions {
 export function useEntityPhotoCapture<E extends GalleryEntity>(
   entity: E,
   {
-    onInvalidated,
     transport,
     uploadImageOperation = imageUpload.uploadImage,
     readImages = readGalleryImages,
@@ -126,8 +120,7 @@ export function useEntityPhotoCapture<E extends GalleryEntity>(
 
   const invalidate = useCallback(() => {
     void invalidateOperationTags(queryClient, ripple[entity]);
-    onInvalidated?.();
-  }, [queryClient, entity, onInvalidated]);
+  }, [queryClient, entity]);
 
   /**
    * Attach `file` to `id`. Throws on failure — callers own the toast (a
@@ -146,20 +139,16 @@ export function useEntityPhotoCapture<E extends GalleryEntity>(
       file: File,
       { asCover = true }: { asCover?: boolean } = {},
     ): Promise<ImageShortcode> => {
-      const contentType = ALLOWED_IMAGE_TYPES.find(
-        (type) => type === file.type,
-      );
-      if (!contentType) {
+      const validated = validateImageUploadFile(file, {
+        emptyTypeLabel: "unknown",
+      });
+      if (!validated.ok) {
         // iOS hands over an empty or exotic MIME type often enough that this
         // needs to fail as a readable message, not an opaque server zod reject
         // three steps into a walk.
-        throw new Error(
-          `Unsupported image type: ${file.type || "unknown"}. Allowed: JPEG, PNG, GIF, WebP, HEIC.`,
-        );
+        throw new Error(validated.message);
       }
-      if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
-        throw new Error(`${file.name} exceeds the upload size limit.`);
-      }
+      const { contentType } = validated;
 
       const init = await uploadImage.mutateAsync({
         filename: file.name,
@@ -221,35 +210,8 @@ export function useEntityPhotoCapture<E extends GalleryEntity>(
     [entity, entityKind, uploadImage, updateEntity, invalidate, readImages],
   );
 
-  /**
-   * Throw away the frame just taken and hand the stop back for another go.
-   *
-   * Scoped to the immediately-preceding capture, never a history: this detaches
-   * one specific new image (deleting its R2 object, since nothing else
-   * references it) and leaves every prior photo untouched. That is a discard of
-   * something not yet meaningfully saved, not the entity-level restore/undo the
-   * project deliberately doesn't implement.
-   *
-   * Idempotent — the detach deletes by `imageId IN (...)`, so a double tap is a
-   * no-op.
-   */
-  const discardCapture = useCallback(
-    async (id: GalleryEntityId<E>, imageId: ImageShortcode): Promise<void> => {
-      // SAFETY: see the `pendingImageIds` assertion in `capture` above — same
-      // generic update payload, this time the `removeImageIds` write field
-      // every gallery entity accepts.
-      await updateEntity.mutateAsync({
-        id,
-        data: { removeImageIds: [imageId] },
-      } as GalleryUpdateVariables<E>);
-      invalidate();
-    },
-    [updateEntity, invalidate],
-  );
-
   return {
     capture,
-    discardCapture,
     isCapturing: uploadImage.isPending || updateEntity.isPending,
   };
 }

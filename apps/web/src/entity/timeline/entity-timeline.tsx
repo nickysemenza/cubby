@@ -1,7 +1,7 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import { ENTITY_TIMELINE_KIND_LABELS } from "@cubby/schemas/entity-timeline";
 import {
   ENTITY_TIMELINE_DEFAULT_PAGE_SIZE,
+  ENTITY_TIMELINE_KIND_LABELS,
   type EntityTimelineEvent,
   type EntityTimelineGroup,
   type EntityTimelineMeta,
@@ -155,7 +155,7 @@ function useKindLabel(entity: TimelineEntity): KindLabel {
     if (table) return table;
     if (!kind.startsWith("field:")) return kind;
     const key = kind.slice("field:".length);
-    const [fieldKey = key, endpoint] = key.split(".");
+    const [fieldKey, endpoint] = key.split(".");
     const label = fields.find((field) => field.key === fieldKey)?.label;
     if (!label) return key;
     if (endpoint === undefined) return label;
@@ -206,7 +206,6 @@ const ORDER_OPTIONS: readonly (PickerOption & {
   { value: "asc", label: "Oldest", icon: <MoveUpIcon className="size-4" /> },
 ];
 
-/** One labelled From / To chip of the band. */
 function BandDate({
   label,
   value,
@@ -485,19 +484,16 @@ function EventGroup({
   kindLabel: KindLabel;
   showDate?: boolean;
 }) {
+  const hasDate = showDate && group.date !== null;
   return (
     <>
-      {showDate || group.label ? (
+      {hasDate || group.label ? (
         <RecordHeading
           label={
             <span className="flex flex-wrap items-baseline gap-2">
-              {showDate ? (
+              {hasDate && group.date !== null ? (
                 <span className="tabular-nums">
-                  {group.date === null ? (
-                    "Date unknown"
-                  ) : (
-                    <DateDisplay start={group.date} />
-                  )}
+                  <DateDisplay start={group.date} />
                 </span>
               ) : null}
               {group.label && (
@@ -718,12 +714,6 @@ function LifecyclesView({
   );
 }
 
-/**
- * `resources.<entity>.timeline` rendered for one entity: summary tiles, the
- * declared or custom events grouped by date, and lifecycle rows when the
- * capability supplies them. A list page mounts it with its filters and the
- * `timelineFrom/To/Order/Mode` search keys; a detail page with `ids`.
- */
 interface ResolvedControls {
   from: string | undefined;
   to: string | undefined;
@@ -766,11 +756,7 @@ function useTimelineControls({
   };
 }
 
-/**
- * Page through the records in scope. A page change keeps the previous page on
- * screen until the next one arrives; any other control change starts over at
- * the first page.
- */
+/** Page through the records in scope using the current response metadata. */
 function TimelinePager({
   meta,
   onPageChange,
@@ -832,6 +818,11 @@ function isEmptyTimeline(data: EntityTimelineOut | undefined) {
   );
 }
 
+/**
+ * `entity.timeline` rendered for one entity. A list page mounts it with its
+ * filters and the `timelineFrom/To/Order/Mode` search keys; a detail page with
+ * `ids`.
+ */
 export function EntityTimeline<E extends TimelineEntity>({
   entity,
   filters,
@@ -861,6 +852,7 @@ export function EntityTimeline<E extends TimelineEntity>({
     state.order,
   ]);
   const [page, setPage] = useState({ scopeKey, pageIndex: 0 });
+  if (page.scopeKey !== scopeKey) setPage({ scopeKey, pageIndex: 0 });
   const pageIndex = page.scopeKey === scopeKey ? page.pageIndex : 0;
   const query = useQuery({
     ...entityTimelineFor(entity, operations.timeline).queryOptions(
@@ -877,26 +869,25 @@ export function EntityTimeline<E extends TimelineEntity>({
     onRetry: () => void query.refetch(),
   });
   const inBand = controlsPlacement === "band";
-  const band = (hasRows: boolean, meta?: EntityTimelineMeta) =>
-    inBand ? (
-      <ControlsBand
-        state={state}
-        hasRows={hasRows}
-        cohort={
-          meta &&
-          `${formatCount(meta.totalCount)} ${meta.totalCount === 1 ? "record" : "records"}`
-        }
-        onChange={onChange}
-      />
-    ) : null;
-
   const kindLabel = useKindLabel(entity);
   const hasRows = data?.rows !== undefined;
   const activeMode: EntityTimelineMode = hasRows ? state.mode : "events";
+  const undatedGroups =
+    activeMode === "lifecycles" && data?.rows
+      ? data.groups.filter((group) => group.date === null)
+      : [];
   return (
     <Stack gap="md">
       {inBand ? (
-        band(hasRows, data?.meta)
+        <ControlsBand
+          state={state}
+          hasRows={hasRows}
+          cohort={
+            data?.meta &&
+            `${formatCount(data.meta.totalCount)} ${data.meta.totalCount === 1 ? "record" : "records"}`
+          }
+          onChange={onChange}
+        />
       ) : (
         <Controls
           from={state.from}
@@ -941,11 +932,8 @@ export function EntityTimeline<E extends TimelineEntity>({
                   extent={data.extent}
                   kindLabel={kindLabel}
                 />
-                {data.groups.some((group) => group.date === null) ? (
-                  <EventsView
-                    groups={data.groups.filter((group) => group.date === null)}
-                    kindLabel={kindLabel}
-                  />
+                {undatedGroups.length > 0 ? (
+                  <EventsView groups={undatedGroups} kindLabel={kindLabel} />
                 ) : null}
               </>
             ) : (

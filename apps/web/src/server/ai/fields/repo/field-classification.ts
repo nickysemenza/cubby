@@ -93,7 +93,9 @@ export function createRowClassificationGate(
       const policy = declaredClassificationPolicies[id];
       const reference = classificationReference(id);
       if (reference === null) {
-        const rootKey = policy.readPath.split(".")[0] ?? policy.column;
+        const dot = policy.readPath.indexOf(".");
+        const rootKey =
+          dot === -1 ? policy.readPath : policy.readPath.slice(0, dot);
         basis[rootKey] = basisValueOf(row[policy.column] ?? row[rootKey]);
         continue;
       }

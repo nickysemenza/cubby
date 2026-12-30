@@ -28,7 +28,11 @@ export function useRememberRecordSequence(
   total: number | undefined,
 ) {
   useEffect(() => {
-    if (!rows?.length) return;
+    if (!rows) return;
+    if (rows.length === 0) {
+      if (total === 0) sequences.delete(entity);
+      return;
+    }
     sequences.set(entity, {
       ids: rows.map((row) => row.id),
       total: total ?? rows.length,

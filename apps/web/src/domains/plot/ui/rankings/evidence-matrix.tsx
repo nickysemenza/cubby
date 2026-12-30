@@ -20,6 +20,27 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+function readCell(
+  cells: ReadonlyMap<string, PlotHeadToHeadCell>,
+  rowId: string,
+  colId: string,
+): PlotHeadToHeadCell {
+  return (
+    cells.get(`${rowId}::${colId}`) ?? {
+      rowId,
+      colId,
+      state: rowId === colId ? "self" : "unplayed",
+      wins: 0,
+      losses: 0,
+      draws: 0,
+      skips: 0,
+      voids: 0,
+      latestOutcome: null,
+      latestAt: null,
+    }
+  );
+}
+
 export interface HeadToHeadMatrixTargetMeta {
   id: string;
   subtitle?: string | null;
@@ -100,7 +121,10 @@ export function HeadToHeadEvidenceMatrix({
   highlightedId: string | null;
   onHighlight: (id: string | null) => void;
 }) {
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{
+    rowId: string;
+    colId: string;
+  } | null>(null);
 
   const cellByKey = useMemo(
     () => new Map(cells.map((cell) => [`${cell.rowId}::${cell.colId}`, cell])),
@@ -127,8 +151,8 @@ export function HeadToHeadEvidenceMatrix({
     return out;
   }, [items, targets]);
 
-  const selectedCell = selectedKey
-    ? (cellByKey.get(selectedKey) ?? null)
+  const selectedCell = selection
+    ? readCell(cellByKey, selection.rowId, selection.colId)
     : null;
   const selectedRowItem = selectedCell
     ? (itemById.get(selectedCell.rowId) ?? null)
@@ -218,8 +242,8 @@ export function HeadToHeadEvidenceMatrix({
       tone="default"
       onKeyDown={(event) => {
         if (event.key === "Escape") {
-          if (selectedKey !== null) {
-            setSelectedKey(null);
+          if (selection !== null) {
+            setSelection(null);
           } else if (highlightedId !== null) {
             onHighlight(null);
           }
@@ -333,21 +357,10 @@ export function HeadToHeadEvidenceMatrix({
             );
           }}
           getCell={(row, col) => {
-            const key = `${row.id}::${col.data.id}`;
-            const cell = cellByKey.get(key) ?? {
-              rowId: row.id,
-              colId: col.data.id,
-              state: row.id === col.data.id ? "self" : "unplayed",
-              wins: 0,
-              losses: 0,
-              draws: 0,
-              skips: 0,
-              voids: 0,
-              latestOutcome: null,
-              latestAt: null,
-            };
+            const cell = readCell(cellByKey, row.id, col.data.id);
             const visual = cellVisual(cell);
-            const isSelected = selectedKey === key;
+            const isSelected =
+              selection?.rowId === cell.rowId && selection.colId === cell.colId;
             const rowDisambig = disambiguatorById.get(row.id);
             const colDisambig = disambiguatorById.get(col.data.id);
             const rowName = rowDisambig
@@ -364,7 +377,13 @@ export function HeadToHeadEvidenceMatrix({
                 <button
                   type="button"
                   disabled={cell.state === "self"}
-                  onClick={() => setSelectedKey(isSelected ? null : key)}
+                  onClick={() =>
+                    setSelection(
+                      isSelected
+                        ? null
+                        : { rowId: cell.rowId, colId: cell.colId },
+                    )
+                  }
                   aria-label={`${rowName} versus ${colName}: ${visual.description}`}
                   aria-pressed={isSelected}
                   className={cn(
@@ -440,7 +459,7 @@ export function HeadToHeadEvidenceMatrix({
                   type="button"
                   size="xs"
                   variant="ghost"
-                  onClick={() => setSelectedKey(null)}
+                  onClick={() => setSelection(null)}
                 >
                   Close
                 </Button>

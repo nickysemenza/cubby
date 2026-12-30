@@ -1,5 +1,5 @@
 import { fromPartial } from "@total-typescript/shoehorn";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setCfEnv } from "~/server/cf-env";
 
@@ -19,10 +19,13 @@ describe("production vector store", () => {
       ids.map((id) => ({ id, entityKind: "product", values: [1] })),
     );
 
-    const receipts = await productionVectorStore.deleteByIds(ids);
+    const deletes = vi.spyOn(index, "deleteByIds");
+    await productionVectorStore.deleteByIds(ids);
 
     expect(index.vectors.size).toBe(0);
-    expect([...receipts.keys()]).toEqual(ids);
-    expect(new Set(receipts.values()).size).toBe(3);
+    expect(deletes.mock.calls.map(([batch]) => batch.length)).toEqual([
+      100, 100, 61,
+    ]);
+    expect(deletes.mock.calls.flatMap(([batch]) => batch)).toEqual(ids);
   });
 });

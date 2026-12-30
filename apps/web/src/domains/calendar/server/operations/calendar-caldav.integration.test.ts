@@ -6,7 +6,7 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { assert, afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type {
   CalDavCollection,
@@ -46,7 +46,7 @@ const loadCalDavProjection = async (
     },
     today,
   );
-  return { projections };
+  return projections;
 };
 
 const expectedResource = (
@@ -162,7 +162,7 @@ describe("CalDAV canonical mutation seam", () => {
       dueEndDate: null,
       assigneeUserId: ctx.actor.userId,
     });
-    expect((await loadCalDavProjection(ctx.db)).projections).toContainEqual(
+    expect(await loadCalDavProjection(ctx.db)).toContainEqual(
       created.projection,
     );
   });
@@ -349,7 +349,7 @@ describe("CalDAV canonical mutation seam", () => {
       ctx.actor,
     );
 
-    const { projections } = await loadCalDavProjection(ctx.db, "2026-09-15");
+    const projections = await loadCalDavProjection(ctx.db, "2026-09-15");
     expect(projections).toContainEqual(
       expect.objectContaining({
         entity: "task",
@@ -413,8 +413,7 @@ describe("CalDAV canonical mutation seam", () => {
         },
       },
     );
-    expect(receipt).toBeDefined();
-    if (!receipt) return;
+    assert.isDefined(receipt);
     expect(
       await hasCalDavCommitReceipt(ctx.db, { ...receipt, entity: "task" }),
     ).toBe(true);
@@ -426,7 +425,7 @@ describe("CalDAV canonical mutation seam", () => {
       }),
     ).toBe(false);
 
-    expect((await loadCalDavProjection(ctx.db)).projections).toContainEqual(
+    expect(await loadCalDavProjection(ctx.db)).toContainEqual(
       expect.objectContaining({
         entity: "task",
         id: result.shortcode,
@@ -499,12 +498,11 @@ describe("CalDAV canonical mutation seam", () => {
     ).rejects.toThrow(
       "Transaction committed, but an after-commit effect failed",
     );
-    expect(committed).toBeDefined();
-    if (!committed) return;
+    assert.isDefined(committed);
     expect(
       await hasCalDavCommitReceipt(ctx.db, { ...committed, entity: "task" }),
     ).toBe(true);
-    expect((await loadCalDavProjection(ctx.db)).projections).toContainEqual(
+    expect(await loadCalDavProjection(ctx.db)).toContainEqual(
       expect.objectContaining({
         id: result.shortcode,
         name: "Saved despite effect failure",
@@ -556,8 +554,7 @@ describe("CalDAV canonical mutation seam", () => {
         },
       ),
     ).rejects.toThrow("synthetic interruption before commit");
-    expect(abandoned).toBeDefined();
-    if (!abandoned) return;
+    assert.isDefined(abandoned);
     expect(
       await hasCalDavCommitReceipt(ctx.db, { ...abandoned, entity: "task" }),
     ).toBe(false);
@@ -570,7 +567,7 @@ describe("CalDAV canonical mutation seam", () => {
       { date: "2026-09-07", name: null, mealType: "breakfast" },
       ctx.actor,
     );
-    const before = (await loadCalDavProjection(ctx.db)).projections.find(
+    const before = (await loadCalDavProjection(ctx.db)).find(
       (value) => value.entity === "meal" && value.id === meal.id,
     );
     if (!before || before.entity !== "meal")
@@ -597,7 +594,7 @@ describe("CalDAV canonical mutation seam", () => {
     if (!mealRow) throw new Error("meal row missing");
     expect((await readMealById(ctx.db, mealRow.id))?.name).toBeNull();
 
-    const echoed = (await loadCalDavProjection(ctx.db)).projections.find(
+    const echoed = (await loadCalDavProjection(ctx.db)).find(
       (value) => value.entity === "meal" && value.id === meal.id,
     );
     if (!echoed || echoed.entity !== "meal")
@@ -616,7 +613,7 @@ describe("CalDAV canonical mutation seam", () => {
         mealType: "brunch",
       },
     });
-    expect((await loadCalDavProjection(ctx.db)).projections).toContainEqual(
+    expect(await loadCalDavProjection(ctx.db)).toContainEqual(
       expect.objectContaining({
         entity: "meal",
         id: meal.id,
@@ -644,7 +641,7 @@ describe("CalDAV canonical mutation seam", () => {
       },
     };
     const result = await executeCalDavWrite(ctx.db, create);
-    const projection = (await loadCalDavProjection(ctx.db)).projections.find(
+    const projection = (await loadCalDavProjection(ctx.db)).find(
       (value) => value.entity === "task" && value.id === result.shortcode,
     );
     if (!projection || projection.entity !== "task")
@@ -692,9 +689,8 @@ describe("durable calendar dirty-mark fallback", () => {
       },
       "https://cubby.example",
     );
-    await expect(tasks[0]).resolves.toBeUndefined();
-    expect(markDirty).toHaveBeenCalledTimes(1);
     await Promise.all(tasks);
+    expect(markDirty).toHaveBeenCalledTimes(1);
     expect(sent).toEqual([
       expect.objectContaining({
         kind: "calendar_invalidate",

@@ -47,18 +47,19 @@ const checkOperationPlan = (
   plan: Extract<NativeHeroActionPlan, { kind: "operation" }>,
 ): string[] => {
   const problems: string[] = [];
-  for (const id of [plan.operation, plan.preview?.operation ?? null])
-    if (id !== null && !context.generatedOperationIds.has(id))
+  const steps = plan.preview ? [plan, plan.preview] : [plan];
+  for (const { operation, body } of steps) {
+    if (!context.generatedOperationIds.has(operation))
       problems.push(
-        `${verb}: ${id} is not on the generated client (operation contracts expose every query and mutation)`,
+        `${verb}: ${operation} is not on the generated client (operation contracts expose every query and mutation)`,
       );
-  const properties = bodyProperties(context, plan.operation);
-  for (const key of templateKeys(plan.body))
-    if (properties !== null && !properties.has(key))
-      problems.push(`${verb}: ${plan.operation} declares no body field ${key}`);
+    const properties = bodyProperties(context, operation);
+    for (const key of templateKeys(body))
+      if (properties !== null && !properties.has(key))
+        problems.push(`${verb}: ${operation} declares no body field ${key}`);
+  }
   const fields = new Set(plan.fields.map((field) => field.key));
-  const templates = [plan.body, plan.preview?.body ?? null];
-  for (const template of templates)
+  for (const { body: template } of steps)
     for (const slot of JSON.stringify(template).match(
       /\$(?:row|item|field)\.[A-Za-z]+/gu,
     ) ?? []) {

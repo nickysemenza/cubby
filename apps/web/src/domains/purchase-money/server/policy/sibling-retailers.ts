@@ -5,10 +5,7 @@
  * Only an exact order id converges siblings, and only for the same member;
  * any other cross-Vendor order id collision stays held.
  */
-import {
-  canonicalOrderId,
-  normalizeOrderKey,
-} from "@cubby/schemas/purchase-order-identity";
+import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
 import { vendorHasDomain } from "@cubby/schemas/retailer-intake";
 
 type VendorDomains = {
@@ -32,21 +29,21 @@ function siblingSlot(
   vendor: VendorDomains,
   groups: readonly SiblingRetailerDomainGroup[] = SIBLING_RETAILER_DOMAINS,
 ): { pair: readonly string[]; rank: number } | null {
-  if (vendor.website) {
-    const websiteOnly = { website: vendor.website, browserDomains: null };
+  const findSlot = (domains: VendorDomains) => {
     for (const pair of groups) {
       for (let rank = pair.length - 1; rank >= 0; rank--) {
-        if (vendorHasDomain(websiteOnly, pair[rank]!)) return { pair, rank };
+        if (vendorHasDomain(domains, pair[rank]!)) return { pair, rank };
       }
     }
-  }
-  for (const pair of groups) {
-    // The most specific domain wins when a Vendor records both without a website.
-    for (let rank = pair.length - 1; rank >= 0; rank--) {
-      if (vendorHasDomain(vendor, pair[rank]!)) return { pair, rank };
-    }
-  }
-  return null;
+    return null;
+  };
+  const website = vendor.website
+    ? findSlot({ website: vendor.website, browserDomains: null })
+    : null;
+  return (
+    website ??
+    findSlot({ website: null, browserDomains: vendor.browserDomains })
+  );
 }
 
 /** Sibling domains of a Vendor (excluding its own), or none. */
@@ -93,11 +90,8 @@ export function isMoreSpecificSiblingVendor(
 }
 
 /** Whether a Vendor is the less-specific member of a known sibling pair (e.g. Amazon). */
-export function isLessSpecificSiblingVendor(
-  vendor: VendorDomains,
-  groups: readonly SiblingRetailerDomainGroup[] = SIBLING_RETAILER_DOMAINS,
-): boolean {
-  const slot = siblingSlot(vendor, groups);
+export function isLessSpecificSiblingVendor(vendor: VendorDomains): boolean {
+  const slot = siblingSlot(vendor);
   return slot !== null && slot.rank < slot.pair.length - 1;
 }
 
@@ -142,6 +136,14 @@ function isAmazonHost(hostname: string): boolean {
   return host === AMAZON_DOMAIN || host.endsWith(`.${AMAZON_DOMAIN}`);
 }
 
+function collectUrlOrderIds(url: URL, ids: Set<string>) {
+  for (const [key, value] of url.searchParams) {
+    if (!/^(?:orderid|oid)$/iu.test(key)) continue;
+    const normalized = normalizeOrderKey(value);
+    if (normalized) ids.add(normalized);
+  }
+}
+
 /**
  * Extract `almBrandId` values ONLY when printed directly on an Amazon grocery
  * order-detail URL (`/uff/your-account/order-details` or `/fopo/order-details`,
@@ -170,11 +172,7 @@ function groceryOrderDetailBrandIds(
       let matchesOrder = true;
       if (wanted) {
         const urlOrderIds = new Set<string>();
-        for (const [key, value] of parsed.searchParams.entries()) {
-          if (!/^(?:orderid|oid)$/iu.test(key)) continue;
-          const normalized = normalizeOrderKey(value);
-          if (normalized) urlOrderIds.add(normalized);
-        }
+        collectUrlOrderIds(parsed, urlOrderIds);
         if (
           urlOrderIds.size > 0 &&
           !(urlOrderIds.size === 1 && urlOrderIds.has(wanted))
@@ -231,6 +229,24 @@ function hasFreshMailSellerSignal(
   );
 }
 
+type SellerMailEvidence = {
+  subject: string | null;
+  text: string;
+  links?: readonly string[];
+  orderId?: string | null;
+};
+
+function readSellerMailEvidence(input: SellerMailEvidence) {
+  const subject = input.subject ?? "";
+  const text = input.text;
+  const brandIds = amazonGroceryBrandIdsInMail(
+    text,
+    input.links ?? [],
+    input.orderId,
+  );
+  return { subject, text, brandIds };
+}
+
 /** Whether mail subject, body, or grocery order-detail links carry explicit Amazon Fresh seller evidence. */
 export function hasFreshMailSellerEvidence(input: {
   subject: string | null;
@@ -238,13 +254,7 @@ export function hasFreshMailSellerEvidence(input: {
   links?: readonly string[];
   orderId?: string | null;
 }): boolean {
-  const subject = input.subject ?? "";
-  const text = input.text ?? "";
-  const brandIds = amazonGroceryBrandIdsInMail(
-    text,
-    input.links ?? [],
-    input.orderId,
-  );
+  const { subject, text, brandIds } = readSellerMailEvidence(input);
   return hasFreshMailSellerSignal(subject, text, brandIds);
 }
 
@@ -254,23 +264,12 @@ export function hasFreshMailSellerEvidence(input: {
  * only 365-brand item titles, or carries conflicting seller signals.
  */
 export function siblingDomainFromMailEvidence(
-  input: {
-    subject: string | null;
-    text: string;
-    links?: readonly string[];
-    orderId?: string | null;
-  },
+  input: SellerMailEvidence,
   sourceVendor: VendorDomains,
 ): string | null {
   const slot = siblingSlot(sourceVendor);
   if (!slot || slot.pair[slot.rank] !== AMAZON_DOMAIN) return null;
-  const subject = input.subject ?? "";
-  const text = input.text ?? "";
-  const brandIds = amazonGroceryBrandIdsInMail(
-    text,
-    input.links ?? [],
-    input.orderId,
-  );
+  const { subject, text, brandIds } = readSellerMailEvidence(input);
   const isWfm = hasWfmMailSellerSignal(subject, text, brandIds);
   const isFresh = hasFreshMailSellerSignal(subject, text, brandIds);
   if (isWfm && !isFresh) return WHOLE_FOODS_DOMAIN;
@@ -288,13 +287,7 @@ export function hasExplicitAmazonMailEvidence(input: {
   links?: readonly string[];
   orderId?: string | null;
 }): boolean {
-  const subject = input.subject ?? "";
-  const text = input.text ?? "";
-  const brandIds = amazonGroceryBrandIdsInMail(
-    text,
-    input.links ?? [],
-    input.orderId,
-  );
+  const { subject, text, brandIds } = readSellerMailEvidence(input);
   if (hasWfmMailSellerSignal(subject, text, brandIds)) return false;
   if (hasFreshMailSellerSignal(subject, text, brandIds)) return true;
   return (
@@ -311,18 +304,13 @@ function pageMatchesOrderId(
   orderId: string,
 ): boolean {
   const wanted = normalizeOrderKey(orderId);
-  const canonical = canonicalOrderId(orderId);
-  if (!wanted || !canonical) return false;
+  if (!wanted) return false;
   const urlOrderIds = new Set<string>();
   for (const raw of [page.finalUrl, page.url]) {
     if (!raw) continue;
     try {
       const parsed = new URL(raw);
-      for (const [key, value] of parsed.searchParams.entries()) {
-        if (!/^(?:orderid|oid)$/iu.test(key)) continue;
-        const normalized = normalizeOrderKey(value);
-        if (normalized) urlOrderIds.add(normalized);
-      }
+      collectUrlOrderIds(parsed, urlOrderIds);
     } catch {
       // SILENT: ignore malformed page URLs in captured browser evidence.
     }
@@ -357,63 +345,6 @@ function isAmazonOrderDetailUrl(raw: string | null | undefined): boolean {
   }
 }
 
-function inspectPageSellerSignals(
-  input: {
-    pages: readonly {
-      url?: string | null;
-      finalUrl?: string | null;
-      headings?: readonly string[] | null;
-      text?: string | null;
-    }[];
-    orderId?: string | null;
-  },
-  sourceVendor: VendorDomains,
-): { sawWfm: boolean; sawFresh: boolean } {
-  const slot = siblingSlot(sourceVendor);
-  if (!slot || slot.pair[slot.rank] !== AMAZON_DOMAIN)
-    return { sawWfm: false, sawFresh: false };
-  let sawWfm = false;
-  let sawFresh = false;
-  for (const page of input.pages) {
-    const pageUrl = page.finalUrl ?? page.url;
-    if (!isAmazonOrderDetailUrl(pageUrl)) continue;
-    if (input.orderId && !pageMatchesOrderId(page, input.orderId)) continue;
-    for (const rawHeading of page.headings ?? []) {
-      const heading = rawHeading.trim();
-      if (!heading) continue;
-      if (PAGE_ITEMS_BOUNDARY_RE.test(heading)) break;
-      if (FRESH_PAGE_HEADING_RE.test(heading)) sawFresh = true;
-      else if (WFM_PAGE_HEADER_LINE_RE.test(heading)) sawWfm = true;
-    }
-    if (page.text) {
-      for (const rawLine of page.text.split(/\r?\n/u)) {
-        const line = rawLine.trim();
-        if (!line) continue;
-        if (PAGE_ITEMS_BOUNDARY_RE.test(line)) break;
-        if (FRESH_PAGE_HEADING_RE.test(line)) sawFresh = true;
-        else if (WFM_PAGE_HEADER_LINE_RE.test(line)) sawWfm = true;
-      }
-    }
-  }
-  return { sawWfm, sawFresh };
-}
-
-/** Whether captured single-order detail page(s) carry explicit Amazon Fresh seller evidence. */
-export function hasFreshPageSellerEvidence(
-  input: {
-    pages: readonly {
-      url?: string | null;
-      finalUrl?: string | null;
-      headings?: readonly string[] | null;
-      text?: string | null;
-    }[];
-    orderId?: string | null;
-  },
-  sourceVendor: VendorDomains,
-): boolean {
-  return inspectPageSellerSignals(input, sourceVendor).sawFresh;
-}
-
 /**
  * The more-specific sibling domain proved by captured single-order detail
  * page(s) (e.g. Amazon's `/uff/your-account/order-details` heading
@@ -421,7 +352,7 @@ export function hasFreshPageSellerEvidence(
  * "Amazon Counter at Whole Foods Market" pickup destinations, Amazon Fresh,
  * item titles, and pages for other orders.
  */
-export function siblingDomainFromPageEvidence(
+export function inspectPageSellerSignals(
   input: {
     pages: readonly {
       url?: string | null;
@@ -432,9 +363,32 @@ export function siblingDomainFromPageEvidence(
     orderId?: string | null;
   },
   sourceVendor: VendorDomains,
-): string | null {
-  const { sawWfm, sawFresh } = inspectPageSellerSignals(input, sourceVendor);
-  return sawWfm && !sawFresh ? WHOLE_FOODS_DOMAIN : null;
+): { siblingDomain: string | null; sawFresh: boolean } {
+  const slot = siblingSlot(sourceVendor);
+  if (!slot || slot.pair[slot.rank] !== AMAZON_DOMAIN)
+    return { siblingDomain: null, sawFresh: false };
+  let sawWfm = false;
+  let sawFresh = false;
+  const scanSellerHeader = (lines: readonly string[]) => {
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) continue;
+      if (PAGE_ITEMS_BOUNDARY_RE.test(line)) break;
+      if (FRESH_PAGE_HEADING_RE.test(line)) sawFresh = true;
+      else if (WFM_PAGE_HEADER_LINE_RE.test(line)) sawWfm = true;
+    }
+  };
+  for (const page of input.pages) {
+    const pageUrl = page.finalUrl ?? page.url;
+    if (!isAmazonOrderDetailUrl(pageUrl)) continue;
+    if (input.orderId && !pageMatchesOrderId(page, input.orderId)) continue;
+    scanSellerHeader(page.headings ?? []);
+    if (page.text) scanSellerHeader(page.text.split(/\r?\n/u));
+  }
+  return {
+    siblingDomain: sawWfm && !sawFresh ? WHOLE_FOODS_DOMAIN : null,
+    sawFresh,
+  };
 }
 
 /** Whether a captured merchant string explicitly names an Amazon sub-store (such as Amazon Fresh) that must stay under Amazon. */
@@ -455,6 +409,5 @@ export function siblingDomainFromMerchantName(
   const slot = siblingSlot(sourceVendor);
   if (!slot || slot.pair[slot.rank] !== AMAZON_DOMAIN) return null;
   const trimmed = (merchant ?? "").trim();
-  if (!trimmed || hasExplicitAmazonSubstoreMerchant(trimmed)) return null;
   return WFM_MERCHANT_RE.test(trimmed) ? WHOLE_FOODS_DOMAIN : null;
 }

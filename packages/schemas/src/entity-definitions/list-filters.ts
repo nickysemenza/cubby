@@ -182,16 +182,43 @@ export const multiFilterSpec = <
     ? spec
     : { ...spec, exclude: { field: filterExcludeField(spec.columnId) } };
 
-/** The Exclude key a spec can write, or undefined when it cannot exclude. */
-const excludeKey = (spec: FilterSpecCore): string | undefined =>
-  spec.exclude?.field;
-
 const isSentinel = (value: string): boolean =>
   value === FILTER_ANY ||
   value === FILTER_NONE ||
   value === FILTER_ALL ||
   value === FILTER_EXACT ||
   value === FILTER_SUBTREE;
+
+// Only the tokens declared by a filter have special meaning.
+function effectiveMultiInclude(spec: FilterSpecCore, values: string[]) {
+  const [tokens, rest] = partition(
+    values,
+    (value) =>
+      (spec.nullable !== undefined &&
+        (value === FILTER_ANY || value === FILTER_NONE)) ||
+      (spec.match !== undefined && value === FILTER_ALL) ||
+      (spec.subtree !== undefined &&
+        (value === FILTER_EXACT || value === FILTER_SUBTREE)),
+  );
+  const wantsNone = tokens.includes(FILTER_NONE);
+  const wantsAny = tokens.includes(FILTER_ANY);
+  const allPresence = wantsNone && wantsAny;
+  // Any value covers the picks. With No value as well it covers every row.
+  const picked = wantsAny ? [] : rest;
+  const presence = allPresence
+    ? undefined
+    : wantsAny
+      ? FILTER_ANY
+      : wantsNone
+        ? FILTER_NONE
+        : undefined;
+  return {
+    picked,
+    presence,
+    matchesAll: picked.length > 0 && tokens.includes(FILTER_ALL),
+    allPresence,
+  };
+}
 
 /**
  * The two options a `nullable` picklist prepends to its roster.
@@ -294,22 +321,10 @@ export function buildFiltersFromManifest(
         const all = many(raw);
         if (!all) return undefined;
         const { included: values, excluded } = splitExcluded(all);
-        // Partition BEFORE branding — a token is not an entity id, and
-        // `unsafe*Id` would happily brand the string into a lie.
-        // Only the tokens this spec declares; anything else is a value.
-        const [tokens, rest] = partition(
-          values,
-          (value) =>
-            (spec.nullable !== undefined &&
-              (value === FILTER_ANY || value === FILTER_NONE)) ||
-            (spec.match !== undefined && value === FILTER_ALL) ||
-            (spec.subtree !== undefined &&
-              (value === FILTER_EXACT || value === FILTER_SUBTREE)),
-        );
-        const wantsNone = tokens.includes(FILTER_NONE);
-        const wantsAny = tokens.includes(FILTER_ANY);
+        const { picked, presence, matchesAll, allPresence } =
+          effectiveMultiInclude(spec, values);
         const patch: FilterPatch = {};
-        const exclude = excludeKey(spec);
+        const exclude = spec.exclude?.field;
         const excludedParsed = exclude
           ? excluded.map((value) =>
               spec.nullable && value === FILTER_NONE
@@ -318,28 +333,18 @@ export function buildFiltersFromManifest(
             )
           : [];
         if (exclude && excludedParsed.length) patch[exclude] = excludedParsed;
-        // `IS NULL OR IS NOT NULL` is every row, and the OR swallows any value
-        // selection sitting alongside it — so both together mean no
-        // constraint at all. Degenerate, but the control permits it.
-        if (wantsNone && wantsAny)
-          return Object.keys(patch).length ? patch : undefined;
-        // Any value already includes every picked value.
-        const parsed = wantsAny ? [] : rest.map((value) => brand(spec, value));
+        if (allPresence) return Object.keys(patch).length ? patch : undefined;
+        const parsed = picked.map((value) => brand(spec, value));
         if (parsed.length) patch[field] = parsed;
-        if (spec.nullable && (wantsNone || wantsAny))
-          patch[spec.nullable.field] = wantsNone ? "none" : "has";
-        if (spec.match && parsed.length && tokens.includes(FILTER_ALL))
-          patch[spec.match.field] = "all";
-        if (
-          spec.subtree &&
-          (parsed.length || excludedParsed.length) &&
-          includesSubtree(tokens, spec.subtreeDefault !== false) !==
-            (spec.subtreeDefault !== false)
-        )
-          patch[spec.subtree] = includesSubtree(
-            tokens,
-            spec.subtreeDefault !== false,
-          );
+        if (spec.nullable && presence)
+          patch[spec.nullable.field] =
+            presence === FILTER_NONE ? "none" : "has";
+        if (spec.match && matchesAll) patch[spec.match.field] = "all";
+        if (spec.subtree && (parsed.length || excludedParsed.length)) {
+          const defaultMode = spec.subtreeDefault !== false;
+          const subtree = includesSubtree(values, defaultMode);
+          if (subtree !== defaultMode) patch[spec.subtree] = subtree;
+        }
         return Object.keys(patch).length ? patch : undefined;
       })
       .with("range", () => {
@@ -402,7 +407,7 @@ export const sectionExclusion = (
   values: readonly string[],
 ): { values: string[]; reason: null } | { values: null; reason: string } => {
   if (section.key === FILTER_NONE) {
-    if (!spec.nullable || excludeKey(spec) === undefined)
+    if (!spec.nullable || spec.exclude?.field === undefined)
       return {
         values: null,
         reason: "This filter cannot exclude missing values.",
@@ -413,7 +418,7 @@ export const sectionExclusion = (
       reason: null,
     };
   }
-  if (excludeKey(spec) === undefined)
+  if (spec.exclude?.field === undefined)
     return {
       values: null,
       reason: "This field does not support record exclusion.",
@@ -544,8 +549,6 @@ export const soleValue = <T>(value: T | T[] | undefined): T | undefined => {
 // comma inside a value) — uniformly, from the manifest, so no two keys can end
 // up encoding differently.
 
-const LIST_SEPARATOR = FILTER_LIST_SEPARATOR;
-
 /** The one search-param key a spec reads and writes. */
 export const filterUrlKey = (
   spec: Pick<FilterSpecCore, "urlKey" | "columnId">,
@@ -561,7 +564,11 @@ export const editableFilterSpecs = <TSpec extends FilterSpecCore>(
   const companions = new Set(
     specs.flatMap((spec) => (spec.subtree ? [spec.subtree] : [])),
   );
-  return specs.filter((spec) => !companions.has(spec.columnId));
+  return specs.filter(
+    (spec) =>
+      !companions.has(spec.field ?? spec.columnId) &&
+      !companions.has(filterUrlKey(spec)),
+  );
 };
 
 /**
@@ -569,7 +576,7 @@ export const editableFilterSpecs = <TSpec extends FilterSpecCore>(
  * its Exclude key's.
  */
 const ownedUrlKeys = (spec: FilterSpecCore): string[] => {
-  const exclude = excludeKey(spec);
+  const exclude = spec.exclude?.field;
   return [
     filterUrlKey(spec),
     ...(spec.subtree ? [spec.subtree] : []),
@@ -603,8 +610,8 @@ export const compileFilterCodec = (
   const editable = editableFilterSpecs(specs);
   return {
     keys: editable.flatMap(ownedUrlKeys),
-    encode: (get) => encodeFilters(editable, get),
-    decode: (search) => decodeFilters(editable, search),
+    encode: (get) => encodeEditableFilters(editable, get),
+    decode: (search) => decodeEditableFilters(editable, search),
   };
 };
 
@@ -646,12 +653,14 @@ export function encodeFilters(
   specs: readonly FilterSpecCore[],
   get: (columnId: string) => FilterValue,
 ) {
+  return encodeEditableFilters(editableFilterSpecs(specs), get);
+}
+
+function encodeEditableFilters(
+  specs: readonly FilterSpecCore[],
+  get: (columnId: string) => FilterValue,
+) {
   const params: Record<string, string | undefined> = {};
-  // A parent's column state owns its folded subtree toggle, so the toggle's
-  // standalone descriptor must not overwrite it.
-  const folded = new Set(
-    specs.flatMap((spec) => (spec.subtree ? [spec.subtree] : [])),
-  );
   const [aliases, canonical] = partition(specs, (spec) => !!spec.aliasOf);
   // An alias is read, never written: its own keys clear (the URL moves to
   // the canonical key), except one it shares with a canonical filter.
@@ -660,7 +669,6 @@ export function encodeFilters(
     for (const key of ownedUrlKeys(alias))
       if (!canonicalKeys.has(key)) params[key] = undefined;
   for (const spec of canonical) {
-    if (folded.has(filterUrlKey(spec))) continue;
     const raw = get(spec.columnId);
     if (spec.kind === "text") {
       const value = single(raw);
@@ -672,7 +680,7 @@ export function encodeFilters(
     const { included, excluded } = splitExcluded(
       all.filter((value) => value !== FILTER_EXACT && value !== FILTER_SUBTREE),
     );
-    const exclude = excludeKey(spec);
+    const exclude = spec.exclude?.field;
     const values = included;
     // undefined, never "" — `stripSearchParams` only strips on undefined, so
     // an empty string would stick in the URL forever.
@@ -697,19 +705,22 @@ export function decodeFilters<TSearch extends NonNullable<unknown>>(
   specs: readonly FilterSpecCore[],
   search: TSearch,
 ): ColumnFilterValue[] {
+  return decodeEditableFilters(editableFilterSpecs(specs), search);
+}
+
+function decodeEditableFilters<TSearch extends NonNullable<unknown>>(
+  specs: readonly FilterSpecCore[],
+  search: TSearch,
+): ColumnFilterValue[] {
   const parsedSearch = parseFilterSearch(search);
   const filters: ColumnFilterValue[] = [];
   const present = new Set(specs.map((spec) => spec.columnId));
-  const folded = new Set(
-    specs.flatMap((spec) => (spec.subtree ? [spec.subtree] : [])),
-  );
   for (const spec of specs) {
-    if (folded.has(filterUrlKey(spec))) continue;
     // An alias decodes into its canonical filter's state when that filter is
     // in play, merging with any value the canonical key carries.
     const id =
       spec.aliasOf && present.has(spec.aliasOf) ? spec.aliasOf : spec.columnId;
-    const exclude = excludeKey(spec);
+    const exclude = spec.exclude?.field;
     const excluded = exclude
       ? splitFilterList(parsedSearch[exclude]).map(
           (value) => `${FILTER_NOT_PREFIX}${value}`,
@@ -721,22 +732,17 @@ export function decodeFilters<TSearch extends NonNullable<unknown>>(
     ];
     const first = parts[0];
     if (first === undefined) continue;
-    const subtree =
-      spec.subtree === undefined
-        ? spec.subtreeDefault !== false
-        : parsedSearch[spec.subtree] === "true"
-          ? true
-          : parsedSearch[spec.subtree] === "false"
-            ? false
-            : spec.subtreeDefault !== false;
-    // A multi column always holds an array, even for one value — mixing the
-    // two shapes is what splits the React Query cache. A single value in a
-    // URL or saved view therefore reads as a one-element list.
-    const value = isMultiFilterKind(spec.kind)
-      ? spec.subtree
-        ? withSubtree(parts, subtree, spec.subtreeDefault !== false)
-        : parts
-      : first;
+    let value: string | string[] = first;
+    // A multi column always holds an array, even for one value.
+    if (isMultiFilterKind(spec.kind)) {
+      value = parts;
+      if (spec.subtree) {
+        const defaultMode = spec.subtreeDefault !== false;
+        const mode = parsedSearch[spec.subtree];
+        const subtree = mode === "true" || (mode !== "false" && defaultMode);
+        value = withSubtree(parts, subtree, defaultMode);
+      }
+    }
     const existing = filters.find((filter) => filter.id === id);
     if (!existing) filters.push({ id, value });
     else if (Array.isArray(existing.value) && Array.isArray(value))
@@ -761,11 +767,10 @@ export const filterGetterFromColumnFilters =
   <TFilterValue>(
     columnFilters: ReadonlyArray<{ id: string; value: TFilterValue }>,
   ) =>
-  (columnId: string): FilterValue =>
-    (() => {
-      const raw = columnFilters.find((f) => f.id === columnId)?.value;
-      return parseFilterValue(raw);
-    })();
+  (columnId: string): FilterValue => {
+    const raw = columnFilters.find((f) => f.id === columnId)?.value;
+    return parseFilterValue(raw);
+  };
 
 export function filterGetterFromSearch<TSearch extends NonNullable<unknown>>(
   specs: readonly FilterSpecCore[],
@@ -797,7 +802,9 @@ export interface SortTerm {
  */
 export function sortToParam(sorting: readonly SortTerm[]): string | undefined {
   if (sorting.length === 0) return undefined;
-  return sorting.map((s) => `${s.desc ? "-" : ""}${s.id}`).join(LIST_SEPARATOR);
+  return sorting
+    .map((s) => `${s.desc ? "-" : ""}${s.id}`)
+    .join(FILTER_LIST_SEPARATOR);
 }
 
 /** `name,-createdAt` (or legacy single `name`/`-name`) → sort terms. */
@@ -805,7 +812,7 @@ export function paramToSort<TValue>(value: TValue): SortTerm[] | undefined {
   const parsedValue = filterSearchValueSchema.safeParse(value).data;
   if (parsedValue === undefined || parsedValue.length === 0) return undefined;
   const parsed = parsedValue
-    .split(LIST_SEPARATOR)
+    .split(FILTER_LIST_SEPARATOR)
     .map((t) => t.trim())
     .filter(Boolean)
     .map((t) => ({
@@ -907,7 +914,10 @@ function describeFilter(
       })
       .with("multiselect", "idMulti", () => {
         const { included, excluded } = splitExcluded(values);
-        const [tokens, rest] = partition(included, isSentinel);
+        const { picked, presence, matchesAll } = effectiveMultiInclude(
+          spec,
+          included,
+        );
         // Values of a reference are entity UUIDs whose names are only
         // resolvable at runtime, so a count is the most this surface can say.
         const labelled = (items: string[]) =>
@@ -921,30 +931,24 @@ function describeFilter(
                 ]
               : []
             : items.map((value) => optionLabel(spec, value) ?? value);
-        const picked = labelled(rest);
-        const missingExcluded = spec.nullable && excluded.includes(FILTER_NONE);
+        const pickedLabels = labelled(picked);
+        const nullable = spec.nullable;
+        const missingExcluded = nullable && excluded.includes(FILTER_NONE);
         const notPicked = labelled(
           missingExcluded
             ? excluded.filter((value) => value !== FILTER_NONE)
             : excluded,
         );
-        const presence = spec.nullable
-          ? tokens
-              .filter((value) => value === FILTER_ANY || value === FILTER_NONE)
-              .map((value) =>
-                describeSentinel(spec.nullable?.label ?? "", value),
-              )
-          : [];
         const joined =
-          picked.length > MAX_VALUES_PER_FILTER
-            ? collapse(picked, MAX_VALUES_PER_FILTER)
-            : picked.join(tokens.includes(FILTER_ALL) ? " and " : " or ");
+          pickedLabels.length > MAX_VALUES_PER_FILTER
+            ? collapse(pickedLabels, MAX_VALUES_PER_FILTER)
+            : pickedLabels.join(matchesAll ? " and " : " or ");
         const parts = [
           ...(joined ? [joined] : []),
-          ...presence,
-          ...(missingExcluded
-            ? [`excluding missing ${spec.nullable?.label}`]
+          ...(nullable && presence
+            ? [describeSentinel(nullable.label, presence)]
             : []),
+          ...(missingExcluded ? [`excluding missing ${nullable.label}`] : []),
           ...(notPicked.length
             ? [`not ${collapse(notPicked, MAX_VALUES_PER_FILTER)}`]
             : []),

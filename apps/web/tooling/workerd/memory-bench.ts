@@ -22,6 +22,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { z } from "zod";
 
 const webRoot = path.resolve(import.meta.dirname, "../..");
 const defaultWorkerDir = path.join(
@@ -490,29 +491,62 @@ async function measureHeap(inspector: URL) {
     socket.addEventListener("error", reject, { once: true });
   });
   let id = 0;
-  type HeapUsage = {
-    usedSize: number;
-    totalSize: number;
-    backingStorageSize?: number;
-  };
-  const waiting = new Map<number, (result: HeapUsage) => void>();
-  socket.addEventListener("message", (event) => {
-    const message = JSON.parse(String(event.data));
-    if (message.id) waiting.get(message.id)?.(message.result ?? message.error);
+  const heapUsage = z.object({
+    usedSize: z.number().nonnegative(),
+    totalSize: z.number().nonnegative(),
+    backingStorageSize: z.number().nonnegative().optional(),
   });
+  const reply = z.object({
+    id: z.number(),
+    result: z.unknown(),
+    error: z.unknown(),
+  });
+  type Reply = z.infer<typeof reply>;
+  const waiting = new Map<number, (response: Reply | Error) => void>();
+  socket.addEventListener("message", (event) => {
+    // Snapshots emit many large notifications without a request ID.
+    const message = reply.safeParse(JSON.parse(String(event.data)));
+    if (message.success) waiting.get(message.data.id)?.(message.data);
+  });
+  for (const event of ["close", "error"] as const) {
+    socket.addEventListener(event, () => {
+      for (const complete of waiting.values()) {
+        complete(new Error(`Memory inspector WebSocket ${event}`));
+      }
+    });
+  }
   const call = (method: string, params = {}) =>
-    new Promise<HeapUsage>((resolve) => {
-      waiting.set(++id, resolve);
-      socket.send(JSON.stringify({ id, method, params }));
+    new Promise<unknown>((resolve, reject) => {
+      const requestId = ++id;
+      const complete = (response: Reply | Error) => {
+        clearTimeout(timer);
+        waiting.delete(requestId);
+        if (response instanceof Error) reject(response);
+        else if (response.error !== undefined)
+          reject(
+            new Error(`${method} failed: ${JSON.stringify(response.error)}`),
+          );
+        else resolve(response.result);
+      };
+      const timer = setTimeout(
+        () => complete(new Error(`${method} timed out`)),
+        60_000,
+      );
+      waiting.set(requestId, complete);
+      try {
+        socket.send(JSON.stringify({ id: requestId, method, params }));
+      } catch (error) {
+        complete(new Error(`Could not send ${method}`, { cause: error }));
+      }
     });
   try {
     await call("Runtime.enable");
     await call("HeapProfiler.enable");
-    const beforeGc = await call("Runtime.getHeapUsage");
+    const beforeGc = heapUsage.parse(await call("Runtime.getHeapUsage"));
     // workerd's inspector never answers `HeapProfiler.collectGarbage`; a heap
     // snapshot runs a full GC first. Its chunks are discarded unread.
     await call("HeapProfiler.takeHeapSnapshot", { reportProgress: false });
-    const usage = await call("Runtime.getHeapUsage");
+    const usage = heapUsage.parse(await call("Runtime.getHeapUsage"));
     return {
       beforeGcUsedSize: beforeGc.usedSize,
       usedSize: usage.usedSize,
@@ -528,7 +562,10 @@ const MiB = 1024 * 1024;
 const mib = (bytes: number) => Math.round((bytes / MiB) * 10) / 10;
 const median = (values: number[]) => {
   const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.floor(sorted.length / 2)]!;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2
+    ? sorted[middle]!
+    : (sorted[middle - 1]! + sorted[middle]!) / 2;
 };
 
 async function main() {
@@ -543,8 +580,6 @@ async function main() {
       verbose: { type: "boolean", default: false },
     },
   });
-  const { config, stats } = loadWorker(path.resolve(values.bundle));
-  const miniflare = await import("miniflare");
   const selected: [string, string[]][] = values.steps
     ? [["custom", values.steps.split(",")]]
     : (values.cases?.split(",") ?? DEFAULT_CASES).map((name) => {
@@ -553,6 +588,27 @@ async function main() {
         return [name, steps.split(",")];
       });
   const runs = Number(values.runs);
+  if (!Number.isSafeInteger(runs) || runs < 1)
+    throw new Error("--runs must be a positive safe integer");
+  const budgets = values.budget.map((entry) => {
+    const [name, rawLimit, extra] = entry.split("=");
+    const limit = Number(rawLimit);
+    if (
+      !name ||
+      !rawLimit?.trim() ||
+      extra !== undefined ||
+      !Number.isFinite(limit) ||
+      limit < 0
+    )
+      throw new Error(
+        `Invalid --budget "${entry}"; expected case=nonnegativeMiB`,
+      );
+    if (!selected.some(([selectedName]) => selectedName === name))
+      throw new Error(`budget names unmeasured case ${name}`);
+    return { name, limit };
+  });
+  const { config, stats } = loadWorker(path.resolve(values.bundle));
+  const miniflare = await import("miniflare");
   console.log(
     `bundle ${values.bundle}: ${stats.modules} modules, ${mib(stats.bytes)} Mi chars, ${stats.twoByte} with code points above U+00FF`,
   );
@@ -586,11 +642,10 @@ async function main() {
     );
   const failures = [
     ...summary.filter((row) => !row.ok).map((row) => `${row.case} failed`),
-    ...values.budget.flatMap((entry) => {
-      const [name, limit] = entry.split("=");
+    ...budgets.flatMap(({ name, limit }) => {
       const row = summary.find((candidate) => candidate.case === name);
-      if (!row) return [`budget names unmeasured case ${name}`];
-      return row.usedMiB > Number(limit)
+      if (!row) throw new Error(`budget names unmeasured case ${name}`);
+      return row.usedMiB > limit
         ? [`${name} retained ${row.usedMiB} MiB, budget ${limit} MiB`]
         : [];
     }),

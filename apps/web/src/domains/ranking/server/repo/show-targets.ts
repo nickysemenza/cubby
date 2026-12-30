@@ -130,7 +130,6 @@ export async function loadShowTargets(
     repositoryQueries(db)
       .select({
         outingSetId: outingSetArtist.outingSetId,
-        position: outingSetArtist.position,
         name: artist.name,
       })
       .from(outingSetArtist)

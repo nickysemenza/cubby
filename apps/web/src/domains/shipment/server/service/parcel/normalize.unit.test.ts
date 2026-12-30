@@ -9,7 +9,7 @@ import {
   type ParcelDelivery,
 } from "./normalize";
 
-// Noon in Los Angeles on each household day.
+// Same household local day in Los Angeles (12:00 PST / 13:00 PDT).
 const capturedOn = (day: string) => new Date(`${day}T20:00:00Z`);
 const context = (day = "2026-12-09") => ({
   externalAccountKey: "parcel:00000000-0000-4000-8000-000000000001",
@@ -93,7 +93,6 @@ describe("parseParcelDate", () => {
   it("leaves a printed weekday no candidate year matches undated", () => {
     // December 8 is a Tuesday in 2026 and a Monday in 2025; 2027 is past the capture.
     expect(parseParcelDate("Friday, December 8", at)).toBeNull();
-    expect(parseParcelDate("Friday, December 8 5:06 PM", at)).toBeNull();
     expect(parseParcelDate("December 8", at)).toEqual({
       kind: "date",
       value: "2026-12-08",

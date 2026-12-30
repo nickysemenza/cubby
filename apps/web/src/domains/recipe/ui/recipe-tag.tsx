@@ -6,13 +6,7 @@ import { RemoveButton } from "~/ui/forms/remove-button";
 import { Badge } from "~/ui/primitives/badge";
 import { Row } from "~/ui/surfaces/row";
 
-import {
-  getTagColor,
-  getTagDisplayLabel,
-  getTagIcon,
-  getTagTint,
-  parseTag,
-} from "./tag-theme";
+import { getTagColor, getTagIcon, getTagTint, parseTag } from "./tag-theme";
 
 interface RecipeTagProps {
   tag: string;
@@ -21,19 +15,15 @@ interface RecipeTagProps {
   size?: "sm" | "default";
 }
 
-/**
- * Display a recipe tag with colored icon based on prefix
- */
 export const RecipeTag: FC<RecipeTagProps> = ({
   tag,
   onRemove,
   className,
   size = "default",
 }) => {
-  const { prefix } = parseTag(tag);
+  const { prefix, value: displayLabel } = parseTag(tag);
   const color = getTagColor(prefix);
   const tint = getTagTint(prefix);
-  const displayLabel = getTagDisplayLabel(tag);
 
   return (
     <Badge
@@ -84,9 +74,6 @@ interface RecipeTagListProps {
   size?: "sm" | "default";
 }
 
-/**
- * Display a list of recipe tags
- */
 export const RecipeTagList: FC<RecipeTagListProps> = ({
   tags,
   onRemove,
@@ -94,7 +81,7 @@ export const RecipeTagList: FC<RecipeTagListProps> = ({
   className,
   size = "default",
 }) => {
-  if (!tags || tags.length === 0) return null;
+  if (tags.length === 0) return null;
 
   return (
     <Row wrap gap="xs" className={className}>

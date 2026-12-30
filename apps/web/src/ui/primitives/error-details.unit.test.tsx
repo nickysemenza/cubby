@@ -48,7 +48,11 @@ const makeError = (overrides?: { code?: string }) =>
     },
   });
 
+const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+
 afterEach(() => {
+  if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+  else Reflect.deleteProperty(navigator, "clipboard");
   closeErrorDetailsDialog();
   vi.restoreAllMocks();
 });
@@ -72,9 +76,18 @@ describe("error details", () => {
     expect(
       screen.getByRole("link", { name: "Open Workers Observability" }),
     ).toHaveAttribute("href", CLOUDFLARE_OBSERVABILITY_URL);
+    expect(screen.getByText("DatabaseError (53300):")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
-    expect(writeText.mock.calls[0]?.[0]).toContain("sample-event");
+    expect(JSON.parse(writeText.mock.calls[0]![0])).toMatchObject({
+      requestId: "sample-ray",
+      diagnostics: {
+        sentryEventId: "sample-event",
+        sentryUrl: sentryEventUrl("sample-event"),
+        cfRayId: "sample-ray",
+        cloudflareUrl: CLOUDFLARE_OBSERVABILITY_URL,
+      },
+    });
   });
 });
 
@@ -118,8 +131,7 @@ describe("showErrorToast", () => {
     showErrorToast(error);
 
     expect(errorSpy).toHaveBeenCalledTimes(2);
-    const [firstCall, secondCall, ...rest] = errorSpy.mock.calls;
-    expect(rest).toHaveLength(0);
+    const [firstCall, secondCall] = errorSpy.mock.calls;
     const [, firstOptions] = firstCall ?? [];
     const [, secondOptions] = secondCall ?? [];
     expect(firstOptions?.id).toBeDefined();
@@ -132,7 +144,9 @@ describe("showErrorToast", () => {
 
     const differentError = makeError({ code: "NOT_FOUND" });
     showErrorToast(differentError);
-    const [, thirdOptions] = errorSpy.mock.calls[2] ?? [];
+    expect(errorSpy).toHaveBeenCalledTimes(3);
+    const [, thirdOptions] = errorSpy.mock.calls[2]!;
+    expect(thirdOptions?.id).toBeDefined();
     expect(thirdOptions?.id).not.toBe(firstOptions?.id);
 
     expect(getErrorDetailsDialogSnapshot().open).toBe(false);

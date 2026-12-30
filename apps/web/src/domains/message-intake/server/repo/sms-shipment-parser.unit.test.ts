@@ -59,6 +59,8 @@ describe("SMS shipment parser", () => {
   it("can infer neighboring leap years only within the date window", () => {
     expect(statedDay("delivering 2/29", "2023-12-15")).toBe("2024-02-29");
     expect(statedDay("delivered 2/29", "2025-01-01")).toBeNull();
+    expect(statedDay("delivering 2/29/2023", "2023-02-28")).toBeNull();
+    expect(statedDay("delivering Feb 29, 2023", "2023-02-28")).toBeNull();
   });
 
   it("records a delivery window as an estimate at its start and strips opt-out boilerplate", () => {

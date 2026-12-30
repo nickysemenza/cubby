@@ -21,6 +21,7 @@ import {
   device,
   deviceInstall,
   entityIdentity,
+  image as imageTable,
   product as productTable,
   run,
 } from "~/server/db/schema";
@@ -156,6 +157,11 @@ describe("durable entity identity", () => {
     });
     await deleteImages(ctx.db, [imageId.parse(image.id)]);
     // The payload is gone; its identity survives as a tombstone.
+    const survivingImage = await getDb(ctx.db)
+      .select({ id: imageTable.id })
+      .from(imageTable)
+      .where(eq(imageTable.id, image.id));
+    expect(survivingImage).toEqual([]);
     expect(await identityOf(image.shortcode)).toMatchObject({
       kind: "image",
       deletedAt: expect.any(Date),
@@ -214,11 +220,10 @@ describe("durable entity identity", () => {
       contentType: "image/jpeg",
       size: 10,
     });
-    const productEntityId = (await identityOf(product.id))?.id;
     await expect(
       getDb(ctx.db).execute(
         sql`INSERT INTO "EntityAttachment" ("entityId", "entityKind", "imageId")
-            VALUES (${productEntityId}, ${locationEntity}, ${image.id})`,
+            VALUES (${product.entityId}, ${locationEntity}, ${image.id})`,
       ),
     ).rejects.toMatchObject({
       cause: { constraint: "EntityAttachment_entity_fk" },
@@ -253,10 +258,9 @@ describe("durable entity identity", () => {
 
     // History keeps the identity that received each event and adds the
     // survivor as a read-time projection.
-    const loserId = (await identityOf(loser.id))?.id;
     const { entries } = await getAuditLog(ctx.db, {
       entityKind: "product",
-      entityId: loserId,
+      entityId: loser.entityId,
       limit: 50,
     });
     expect(entries.length).toBeGreaterThan(0);

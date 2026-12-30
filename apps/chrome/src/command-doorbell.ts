@@ -43,9 +43,8 @@ export function disconnectCommandDoorbell() {
  * True while the command doorbell WebSocket is open and has completed its
  * server handshake (`ready`/`ring`) for `grantId` with no active failures.
  */
-export function isCommandDoorbellHealthy(grantId?: string): boolean {
-  if (!active) return false;
-  if (grantId !== undefined && active.grant !== grantId) return false;
+export function isCommandDoorbellHealthy(grantId: string): boolean {
+  if (!active || active.grant !== grantId) return false;
   return (
     active.socket?.readyState === WebSocket.OPEN &&
     active.handshaken &&
@@ -64,7 +63,7 @@ async function wake(channel: Subscription) {
       if (active !== channel || isUpdateActivating()) break;
       channel.queued = false;
       await runAgentCommands(1, undefined, "interactive", channel.grant).catch(
-        () => 0,
+        (error: unknown) => console.warn("Capture command poll failed.", error),
       );
     }
   } finally {

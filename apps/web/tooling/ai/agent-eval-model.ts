@@ -165,12 +165,14 @@ export default {
       return new Response(null, { status: 204 });
     }
     if (url.pathname === "/usage") return Response.json(usage);
-    if (!candidate)
+    const selected = candidate;
+    const record = usage;
+    if (!selected)
       return new Response("No candidate configured", { status: 409 });
 
     // The agent's provider addresses `https://ai-gateway.invalid/openai/<endpoint>`.
     const endpoint = url.pathname.replace(/^\/openai\//u, "");
-    const body = swapResponsesModel(await request.json(), candidate);
+    const body = swapResponsesModel(await request.json(), selected);
     const headers = strippedHeaders({ headers: request.headers });
     headers.set("content-type", "application/json");
     if (!env.SUBSCRIPTION_PROVIDER_URL)
@@ -212,8 +214,8 @@ export default {
       });
     }
     const started = Date.now();
-    usage.requests += 1;
-    usage.failedRequests += 1;
+    record.requests += 1;
+    record.failedRequests += 1;
     let upstream: Response;
     try {
       upstream = await fetch(target, {
@@ -224,7 +226,7 @@ export default {
       });
     } catch (error) {
       recordFailure(
-        usage,
+        record,
         "transport",
         describeErrorCauses(error)
           .causes.map((cause) => cause.message)
@@ -232,11 +234,11 @@ export default {
       );
       throw error;
     }
-    usage.failedRequests -= 1;
+    record.failedRequests -= 1;
     if (!upstream.ok || !upstream.body) {
-      usage.failedRequests += 1;
+      record.failedRequests += 1;
       recordFailure(
-        usage,
+        record,
         "http",
         await refusalBody(upstream.clone()),
         upstream.status,
@@ -244,7 +246,6 @@ export default {
       return upstream;
     }
     const [forAgent, forTally] = upstream.body.tee();
-    const record = usage;
     ctx.waitUntil(
       tallyStream(forTally, started, record).then(
         (completed) => {

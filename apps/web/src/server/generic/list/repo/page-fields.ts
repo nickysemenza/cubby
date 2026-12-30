@@ -78,7 +78,8 @@ export async function withPageFields<Row>(
   const ids = [...rawRows.keys()];
   const demand = suppliedDemand ?? compileReadDemand(entity, projection);
   const shortcodeEntity = z.enum(shortcodeEntities).safeParse(entity);
-  const needsStored = (demand.facts?.stored.length ?? 0) > 0;
+  const storedKeys = demand.facts?.stored ?? [];
+  const needsStored = storedKeys.length > 0;
   const needsAssignments =
     demand.facts !== null &&
     demand.facts.assignments.length > 0 &&
@@ -95,16 +96,10 @@ export async function withPageFields<Row>(
       : await hydrate())();
   const [data, storedRows, assignments] = await Promise.all([
     hydratePromise,
-    demand.facts
-      ? (started ??
-        (needsStored
-          ? loadStoredDerived(db, entity, ids, demand.facts.stored)
-          : Promise.resolve(
-              new Map<string, ReadonlyMap<string, StoredDerivedRead>>(),
-            )))
-      : Promise.resolve(
-          new Map<string, ReadonlyMap<string, StoredDerivedRead>>(),
-        ),
+    (demand.facts ? started : undefined) ??
+      (needsStored
+        ? loadStoredDerived(db, entity, ids, storedKeys)
+        : new Map<string, ReadonlyMap<string, StoredDerivedRead>>()),
     needsAssignments
       ? loadCurrentAssignmentFacts(
           db,
@@ -117,26 +112,24 @@ export async function withPageFields<Row>(
       : Promise.resolve(new Map<string, CurrentReadFacts>()),
   ]);
   for (const id of ids)
-    for (const key of demand.facts?.stored ?? [])
+    for (const key of storedKeys)
       if (!storedRows.get(id)?.has(key))
         throw new Error(`Stored field was not loaded: ${entity}.${key}`);
   let stored = storedRows;
   const recordPublications = needsStored
-    ? entityStoredDerivedDeclarations().filter(
-        (declaration) =>
-          declaration.entity === entity &&
-          declaration.recordSource !== null &&
-          demand.facts?.stored.includes(declaration.key),
+    ? entityStoredDerivedDeclarations().flatMap(
+        ({ entity: owner, key, recordSource }) =>
+          owner === entity && recordSource !== null && storedKeys.includes(key)
+            ? [{ key, source: recordSource }]
+            : [],
       )
     : [];
   if (recordPublications.length > 0) {
     const publications = new Map(storedRows);
     for (const identity of identities) {
       const values = new Map(storedRows.get(identity.internalId));
-      for (const declaration of recordPublications) {
-        const source = declaration.recordSource;
+      for (const { key, source } of recordPublications) {
         if (
-          !source ||
           !Object.hasOwn(identity.raw, source.value) ||
           !Object.hasOwn(identity.raw, source.computedAt)
         )
@@ -145,10 +138,10 @@ export async function withPageFields<Row>(
         const computedAt =
           stamp == null ? null : z.coerce.date().parse(stamp).toISOString();
         const value = identity.raw[source.value];
-        const work = values.get(declaration.key);
+        const work = values.get(key);
         // The payload and its timestamp come from the same base SELECT. Hydrated
         // projections still need the existing version witness before using them.
-        values.set(declaration.key, {
+        values.set(key, {
           value,
           computedAt,
           resultExists: computedAt !== null,

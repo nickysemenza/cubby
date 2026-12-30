@@ -29,7 +29,6 @@ struct HealthMeasurementDetailView: View {
 
     private var rowState: HealthMeasurementRowState {
         HealthMeasurementRowState(
-            type: type,
             connected: connected,
             isActiveType: isActiveType,
             coverage: coverage,
@@ -65,8 +64,7 @@ struct HealthMeasurementDetailView: View {
                         .sunroomRowOnPhone()
                 } else if samples.isEmpty && samplesFailed {
                     InlineLoadFailure(
-                        message: "Couldn’t load readings for this measurement.",
-                        isRetrying: loadingSamples
+                        message: "Couldn’t load readings for this measurement."
                     ) {
                         await loadSamples()
                     }
@@ -91,8 +89,7 @@ struct HealthMeasurementDetailView: View {
                             .sunroomRowOnPhone()
                     } else if samplesFailed {
                         InlineLoadFailure(
-                            message: "Couldn’t load older readings.",
-                            isRetrying: loadingSamples
+                            message: "Couldn’t load older readings."
                         ) {
                             await loadSamples()
                         }
@@ -208,34 +205,40 @@ private struct HealthSeriesChartSection: View {
     let coverage: HealthStatusCoverageItem?
     @Binding var range: HealthDayRange
 
-    @State private var series: HealthSeriesOut?
+    @State private var loadedSeries: PreparedSeries?
     @State private var loadedRange: HealthDayRange?
+    @State private var requestGeneration = 0
     @State private var loading = false
     @State private var failed = false
     @State private var selection = MarkSelection()
 
     private struct ChartPoint: Identifiable, Equatable {
         let id: String
-        let day: String
         let date: Date
         let rawValue: Double
         let displayValue: Double
     }
 
-    private var points: [ChartPoint] {
-        guard let series else { return [] }
-        return series.points.compactMap { item in
-            guard item.value.isFinite, let date = HouseholdDay.date(from: item.day) else { return nil }
-            return ChartPoint(
-                id: item.day,
-                day: item.day,
-                date: date,
-                rawValue: item.value,
-                displayValue: HealthPresentation.displayNumericValue(item.value, unit: series.unit)
-            )
+    private struct PreparedSeries {
+        let series: HealthSeriesOut
+        let points: [ChartPoint]
+
+        init(_ series: HealthSeriesOut) {
+            self.series = series
+            points = series.points.compactMap { item in
+                guard item.value.isFinite, let date = HouseholdDay.date(from: item.day) else { return nil }
+                return ChartPoint(
+                    id: item.day,
+                    date: date,
+                    rawValue: item.value,
+                    displayValue: HealthPresentation.displayNumericValue(item.value, unit: series.unit))
+            }
+            .sorted { $0.date < $1.date }
         }
-        .sorted { $0.date < $1.date }
     }
+
+    private var series: HealthSeriesOut? { loadedSeries?.series }
+    private var points: [ChartPoint] { loadedSeries?.points ?? [] }
 
     private var selectedPoint: ChartPoint? {
         selection.active.flatMap { id in points.first { $0.id == id } }
@@ -257,13 +260,7 @@ private struct HealthSeriesChartSection: View {
     private var yDomain: ClosedRange<Double> {
         let values = points.map(\.displayValue)
         guard let minVal = values.min(), let maxVal = values.max() else { return 0...1 }
-        if minVal == maxVal {
-            let pad = max(abs(minVal) * 0.1, 1.0)
-            let lower = minVal >= 0 ? max(0, minVal - pad) : minVal - pad
-            return lower...(maxVal + pad)
-        }
-        let span = maxVal - minVal
-        let pad = span * 0.16
+        let pad = minVal == maxVal ? max(abs(minVal) * 0.1, 1.0) : (maxVal - minVal) * 0.16
         let lower = minVal >= 0 ? max(0, minVal - pad) : minVal - pad
         return lower...(maxVal + pad)
     }
@@ -273,7 +270,6 @@ private struct HealthSeriesChartSection: View {
     }
 
     private var statsSummary: String? {
-        guard !points.isEmpty else { return nil }
         let rawValues = points.map(\.rawValue)
         guard let minRaw = rawValues.min(), let maxRaw = rawValues.max() else { return nil }
         let unit = series?.unit
@@ -294,8 +290,7 @@ private struct HealthSeriesChartSection: View {
                     .frame(maxWidth: .infinity, minHeight: chartHeight, alignment: .center)
             } else if failed && series == nil {
                 InlineLoadFailure(
-                    message: "Couldn’t load the \(range.accessibilityTitle) trend.",
-                    isRetrying: loading
+                    message: "Couldn’t load the \(range.accessibilityTitle) trend."
                 ) {
                     await loadSeries()
                 }
@@ -322,7 +317,7 @@ private struct HealthSeriesChartSection: View {
         .task(id: "\(member)|\(type)|\(range.rawValue)") {
             selection.release()
             if loadedRange != range {
-                series = nil
+                loadedSeries = nil
             }
             await loadSeries()
         }
@@ -333,36 +328,37 @@ private struct HealthSeriesChartSection: View {
     }
 
     @ViewBuilder private var headerReadout: some View {
-        let active = selectedPoint ?? points.last
+        let selected = selectedPoint
+        let active = selected ?? points.last
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                primaryReadout(active)
+                primaryReadout(active, isSelected: selected != nil)
                 Spacer(minLength: CubbyTokens.Space.sm)
                 if let active {
-                    readoutDate(active, isSelected: selectedPoint != nil)
+                    readoutDate(active, isSelected: selected != nil)
                 }
             }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                primaryReadout(active)
+                primaryReadout(active, isSelected: selected != nil)
                 if let active {
-                    readoutDate(active, isSelected: selectedPoint != nil)
+                    readoutDate(active, isSelected: selected != nil)
                 }
             }
         }
-        if let statsSummary, selectedPoint == nil {
+        if let statsSummary, selected == nil {
             Text(statsSummary)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
     }
 
-    @ViewBuilder private func primaryReadout(_ point: ChartPoint?) -> some View {
+    @ViewBuilder private func primaryReadout(_ point: ChartPoint?, isSelected: Bool) -> some View {
         if let point {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                 Text(HealthPresentation.formatValue(point.rawValue, unit: series?.unit))
                     .font(.title2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(CubbyTokens.foreground)
-                if selectedPoint == nil {
+                if !isSelected {
                     Text("latest")
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -378,12 +374,14 @@ private struct HealthSeriesChartSection: View {
     }
 
     private var chartView: some View {
-        Chart {
+        let domain = yDomain
+        let selected = selectedPoint
+        return Chart {
             if points.count >= 2 {
                 ForEach(points) { point in
                     AreaMark(
                         x: .value("Date", point.date, unit: .day),
-                        yStart: .value("Baseline", yDomain.lowerBound),
+                        yStart: .value("Baseline", domain.lowerBound),
                         yEnd: .value(title, point.displayValue)
                     )
                     .foregroundStyle(
@@ -409,7 +407,7 @@ private struct HealthSeriesChartSection: View {
                 }
             }
 
-            if let selected = selectedPoint {
+            if let selected {
                 RuleMark(x: .value("Selected date", selected.date, unit: .day))
                     .foregroundStyle(CubbyTokens.hairlineStrong)
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
@@ -417,7 +415,7 @@ private struct HealthSeriesChartSection: View {
             }
 
             ForEach(points) { point in
-                let isSelected = selectedPoint?.id == point.id
+                let isSelected = selected?.id == point.id
                 PointMark(
                     x: .value("Date", point.date, unit: .day),
                     y: .value(title, point.displayValue)
@@ -428,7 +426,7 @@ private struct HealthSeriesChartSection: View {
                 .accessibilityValue(HealthPresentation.formatValue(point.rawValue, unit: series?.unit))
             }
         }
-        .chartYScale(domain: yDomain)
+        .chartYScale(domain: domain)
         // The shared reading grammar: a pointer or drag previews, a tap locks, arrows step.
         .chartOverlay { proxy in
             GeometryReader { geometry in
@@ -474,19 +472,29 @@ private struct HealthSeriesChartSection: View {
     }
 
     private func loadSeries() async {
+        requestGeneration += 1
+        let generation = requestGeneration
         loading = true
         failed = false
-        defer { loading = false }
+        defer {
+            if generation == requestGeneration { loading = false }
+        }
         let requestedRange = range
         do {
             let result = try await model.client.healthSeries(
                 .init(member: member, type: type, days: requestedRange.rawValue)
             )
-            guard !Task.isCancelled, requestedRange == range else { return }
-            series = result
+            guard !Task.isCancelled, generation == requestGeneration, requestedRange == range else { return }
+            loadedSeries = PreparedSeries(result)
             loadedRange = requestedRange
         } catch {
-            if !Task.isCancelled, requestedRange == range { failed = true }
+            guard !Task.isCancelled, generation == requestGeneration, requestedRange == range else { return }
+            if let apiError = error as? CubbyAPIError, apiError.status == 403 || apiError.status == 404 {
+                loadedSeries = nil
+                loadedRange = nil
+                selection.release()
+            }
+            failed = true
         }
     }
 }
@@ -676,8 +684,7 @@ struct HealthReadingDetailView: View {
                         .sunroomRowOnPhone()
                 } else if detailFailed {
                     InlineLoadFailure(
-                        message: "Couldn’t load extended provenance.",
-                        isRetrying: loadingDetail
+                        message: "Couldn’t load extended provenance."
                     ) {
                         await loadDetail()
                     }
@@ -722,7 +729,7 @@ struct HealthReadingDetailView: View {
                 fallbackSource: sample.source
             )
         } catch let error as CubbyAPIError where error.status == 403 || error.status == 404 {
-            if !Task.isCancelled { detailFailed = false }
+            if !Task.isCancelled { provenance = nil }
         } catch {
             if !Task.isCancelled { detailFailed = true }
         }

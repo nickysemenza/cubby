@@ -103,7 +103,6 @@ export interface EntityListOverrideResult<
   /** Dialogs and other chrome rendered under the table. */
   below?: (list: UseEntityListReturn<TData, TFilters, TRow>) => ReactNode;
   /** A provider the whole list body renders inside. */
-  /** Deferred fields required before rows are handed to a provider. */
   wrap?: (children: ReactNode, context: { data: TRow[] }) => ReactNode;
 }
 
@@ -124,12 +123,7 @@ export type AnyEntityListOverride = EntityListOverride<
   BaseListRow
 >;
 
-/**
- * Widen a typed module for the registry. The one cast the registry needs:
- * a module's `use` returns columns and callbacks typed to its own row, and
- * the generic list only ever hands them back to the hooks that produced the
- * rows of that same entity.
- */
+/** Widen a typed module for the registry. */
 export function defineListOverride<
   TData extends BaseListRow,
   TFilters extends object,

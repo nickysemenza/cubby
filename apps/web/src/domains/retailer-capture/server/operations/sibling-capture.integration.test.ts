@@ -568,8 +568,14 @@ describe("Sibling retailer captures and observed Products", () => {
     const productId = kettles[0]!.productId;
     expect(productId).not.toBeNull();
     expect(kettles[0]!.productQuantity).not.toBeNull();
-    for (const line of lines.filter((row) => !kettles.includes(row)))
-      expect(line.productId).toBeNull();
+    const otherLines = lines
+      .filter((row) => !kettles.includes(row))
+      .map(({ name, productId: linked }) => ({ name, productId: linked }))
+      .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    expect(otherLines).toEqual([
+      { name: "Synthetic loose item", productId: null },
+      { name: "Tip", productId: null },
+    ]);
     expect(await s.productsWithAsin("B0SYNTH001")).toEqual([{ productId }]);
     const q = repositoryQueries(s.db);
     expect(
@@ -768,7 +774,9 @@ describe("Sibling retailer captures and observed Products", () => {
       ).status,
     ).toBe(200);
     const [booked] = await s.purchasesOf(orderId);
-    expect(await s.linesOf(booked!.id)).toHaveLength(1);
+    expect(await s.linesOf(booked!.id)).toEqual([
+      expect.objectContaining({ name: "Synthetic Lamp", productId: null }),
+    ]);
     expect(await s.productsWithAsin("B0SYNTH003")).toEqual([]);
     expect(
       await repositoryQueries(s.db)

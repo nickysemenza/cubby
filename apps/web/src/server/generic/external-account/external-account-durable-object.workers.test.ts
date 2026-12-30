@@ -526,6 +526,31 @@ describe("Parcel burst alarm", () => {
     expect(await burstNextAt(stub)).toBeNull();
   });
 
+  it("drops a disconnected Parcel burst without enqueueing or rearming", async () => {
+    const party = crypto.randomUUID();
+    const stub = account("parcel", party);
+    await stub.setCredentials({
+      provider: "parcel",
+      credentials: { apiKey: "synthetic-parcel-key" },
+    });
+    await stub.disconnect();
+    await stub.scheduleBurstAlarm({ ledgerPartyId: party });
+    await dueNow(stub);
+    const enqueued: unknown[] = [];
+    await runInDurableObject(stub, async (instance, ctx) => {
+      Object.assign(instance, {
+        enqueue: async (message: unknown) => {
+          enqueued.push(message);
+          return true;
+        },
+      });
+      await atHouseholdMinute(12 * 60, () => instance.alarm());
+      expect(await ctx.storage.getAlarm()).toBeNull();
+    });
+    expect(enqueued).toEqual([]);
+    expect(await burstNextAt(stub)).toBeNull();
+  });
+
   it("drops a burst on an account that is not Parcel's", async () => {
     const party = crypto.randomUUID();
     const stub = account("shop", party);
@@ -542,7 +567,7 @@ describe("Parcel burst alarm", () => {
 describe("ExternalAccountDurableObject account hygiene", () => {
   it("merges concurrent meta patches atomically and deletes keys set to null", async () => {
     const stub = account("parcel");
-    await stub.setAccountState({ provider: "parcel", meta: { kept: 1 } });
+    await stub.patchAccountMeta({ provider: "parcel", patch: { kept: 1 } });
     await Promise.all([
       stub.patchAccountMeta({ provider: "parcel", patch: { first: 2 } }),
       stub.patchAccountMeta({ provider: "parcel", patch: { second: 3 } }),

@@ -1,6 +1,7 @@
 /* oxlint-disable unicorn/require-post-message-target-origin -- This module runs in a DedicatedWorker; postMessage transfers bytes and has no Window target origin. */
 import { openCookbookBundle } from "./bundle";
 import { bundleRequestSchema } from "./bundle-worker-protocol";
+import { toWorkerErrorMessage } from "./cookbook-worker-protocol";
 
 let bundle: Awaited<ReturnType<typeof openCookbookBundle>> | undefined;
 self.addEventListener("message", (event: MessageEvent<unknown>) => {
@@ -42,7 +43,7 @@ self.addEventListener("message", (event: MessageEvent<unknown>) => {
     } catch (error) {
       self.postMessage({
         id: request.id,
-        error: error instanceof Error ? error.message : String(error),
+        error: toWorkerErrorMessage(error),
       });
     }
   })();

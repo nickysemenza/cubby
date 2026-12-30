@@ -47,7 +47,6 @@ export type PdfDocumentLike = {
 export type ExtractedTextLayerPdf = {
   pages: PageInput[];
   metadata: BookMetadataInput;
-  sha256: string;
 };
 
 type PositionedTextItem = {
@@ -123,11 +122,9 @@ function weightedLineFontSize(items: readonly PositionedTextItem[]): number {
   let totalWeight = 0;
   for (const item of items) {
     const weight = item.text.replace(/\s+/g, "").length;
-    if (weight <= 0) continue;
     weightedSum += item.fontSize * weight;
     totalWeight += weight;
   }
-  if (totalWeight <= 0) return items[0]?.fontSize ?? 12;
   return weightedSum / totalWeight;
 }
 
@@ -195,12 +192,9 @@ export function groupPdfTextItemsToLines(
     }
   }
 
-  clusters.sort((left, right) => right.y - left.y);
-
   const lines: PdfTextLine[] = [];
   for (const cluster of clusters) {
     const text = joinLineItems(cluster.items);
-    if (!text) continue;
     const minX = cluster.items.reduce(
       (min, item) => (item.x < min ? item.x : min),
       cluster.items[0]?.x ?? 0,
@@ -350,7 +344,7 @@ export async function extractPdfPagesFromDocument(
     sha256,
   };
 
-  return { pages, metadata, sha256 };
+  return { pages, metadata };
 }
 
 let pdfjsPromise:
@@ -382,6 +376,7 @@ async function loadPdfJs(): Promise<
 /**
  * Extract all embedded text pages and document metadata from a PDF file inside
  * the cookbook Web Worker, suitable for passing straight into `open_pages`.
+ * Takes ownership of the bytes, whose buffer PDF.js may detach.
  */
 export async function extractTextLayerPdf(
   bytes: Uint8Array,
@@ -389,12 +384,8 @@ export async function extractTextLayerPdf(
 ): Promise<ExtractedTextLayerPdf> {
   const sha256 = await sha256Hex(bytes);
   const pdfjs = await loadPdfJs();
-  // Copy `bytes` before handing to pdf.js because its transport may detach the buffer.
-  const data = new Uint8Array(bytes.byteLength);
-  data.set(bytes);
-
   const loadingTask = pdfjs.getDocument({
-    data,
+    data: bytes,
     useWorkerFetch: false,
     disableFontFace: true,
     disableWorkerRendering: true,

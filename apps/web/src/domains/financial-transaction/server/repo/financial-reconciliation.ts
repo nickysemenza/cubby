@@ -37,16 +37,7 @@ export { allocationIntegrityDefectSql };
 
 import { liveAliasSqlText } from "~/server/lib/live-row";
 
-/**
- * The settlement-side aggregate every caller gets verbatim from
- * `loadPurchaseFinancialAggregates`, plus the two expense-side fields each
- * caller derives itself.
- *
- * Spelled as an intersection with `PurchaseFinancialAggregate` rather than
- * restating its six fields: all three call sites spread `...financial` straight
- * in, so the loader's shape and this function's shape cannot drift apart
- * without a compile error.
- */
+/** Settlement aggregates paired with the caller’s incurred Expense totals. */
 export type FinancialReconciliationInput = PurchaseFinancialAggregate & {
   /** Incurred Expense total, excluding planned payments. */
   settleableExpenseTotal: number;
@@ -68,9 +59,6 @@ export type FinancialReconciliationInput = PurchaseFinancialAggregate & {
  *
  * `repo/expense/match.ts` deliberately does NOT use these; see the note there.
  */
-/** Minor units to exact dollars for the dollar-shaped settlement read. */
-const vendorExpenseCost = (cost: SQL) => sql`${cost}::numeric / 100`;
-
 const incurredExpenses = (purchaseId: SQL) =>
   related(expense, (e) => eq(e.purchaseId, purchaseId)).where((e) =>
     actualExpense(e.future),
@@ -85,7 +73,7 @@ export const unpricedIncurredExpenseCount = (purchaseId: SQL) =>
     .count();
 
 export const settleableExpenseTotal = (purchaseId: SQL) =>
-  incurredExpenses(purchaseId).sum((e) => vendorExpenseCost(e.cost));
+  incurredExpenses(purchaseId).sum((e) => minorToDollarsSql(e.cost, "numeric"));
 
 const blocksSettlementPricing = (
   line: Parameters<typeof unpricedForeignExpenseSql>[0],
@@ -109,7 +97,7 @@ export const settleableUnpricedExpenseCount = (purchaseId: SQL) =>
 export const vendorExpenseTotal = (purchaseId: SQL) =>
   incurredExpenses(purchaseId)
     .where((line) => eq(line.economicRole, VENDOR_ROLE))
-    .sum((line) => vendorExpenseCost(line.cost));
+    .sum((line) => minorToDollarsSql(line.cost, "numeric"));
 
 /**
  * A `WITH` list ending in `classified`, one row per live Expense: its charge or
@@ -141,8 +129,7 @@ export const classifiedVendorExpenses = (
         line."sourceCurrency", line."economicRole", line."lineKind", line.future,
         order_row.date AS "purchaseDate",
         CASE WHEN order_row."sourceCurrency" IS NULL THEN order_row."statedTotalMinor"
-             WHEN order_row."sourceStatedTotalMinor" IS NOT NULL THEN order_row."sourceStatedTotalMinor"
-             ELSE NULL END AS "statedMinor",
+             ELSE order_row."sourceStatedTotalMinor" END AS "statedMinor",
         CASE WHEN order_row."sourceCurrency" IS NOT NULL AND line."sourceCurrency" = order_row."sourceCurrency"
              THEN line."sourceCostMinor" END AS "orderCurrencyCost",
         CASE WHEN order_row."sourceCurrency" IS NOT NULL
@@ -412,7 +399,7 @@ export const purchaseFinancialMismatch = (
   purchaseId: SQL,
   acceptedLines?: SQL,
 ) => sql`
-  (${purchaseFinancialMismatchRaw(purchaseId, acceptedLines)})
+  ${purchaseFinancialMismatchRaw(purchaseId, acceptedLines)}
   AND NOT EXISTS (
     SELECT 1 FROM "DataException" exception
     WHERE exception."entityId" = ${purchaseId}
@@ -461,8 +448,8 @@ export const financialTransactionItemizationSql = (
             AND iz_o."transactionId" <> ${sql.raw(transactionIdRef)}
             AND ${notDeleted("iz_o")}
             AND ${notDeleted("iz_ft")}
-            AND iz_ft."kind" IN (${sql.raw(purchaseSettlementKinds.map((kind) => `'${kind}'`).join(", "))})
-            AND iz_ft."status" <> ${financialTransactionStatus.enum.void}
+            AND iz_ft."kind" IN (${settlementKindList})
+            AND iz_ft."status" <> ${VOID_STATUS_SQL}
         ) THEN 1
         ELSE (
           WITH ${accepted.ctes}
@@ -491,23 +478,12 @@ export const financialTransactionItemizationSql = (
  * a `FILTER (WHERE …)` would be noise, while a correlated scalar has no WHERE to
  * inherit and gets it from `postedRefundTotalSql` below.
  *
- * **Deliberately NOT account-liveness-filtered.** `loadPurchaseDataQualities`
- * used to compute its refund total through an INNER JOIN to a live
- * `FinancialAccount` while the other four spellings did not. A refund happened
- * regardless of whether its account row was later retired, so the join is wrong
- * here and the four unfiltered spellings were right. Invisible until now — there
- * are zero soft-deleted accounts in production — but it would have surfaced as
- * two purchase rows disagreeing about the same refund. Coverage is the opposite
- * case and keeps the join; see `settlementReferencePredicate`.
+ * A refund still counts after the account is retired. Settlement coverage
+ * separately requires a live account through settlementReferencePredicate.
  */
 export const postedRefundPredicate = (ftxAlias: string) =>
   `${ftxAlias}."kind" = 'refund' AND ${ftxAlias}."status" = 'posted'`;
 
-/**
- * The posted-refund total for one Purchase, as a correlated scalar over
- * `purchaseId`, with the same contract: the enclosing query owns Purchase
- * liveness.
- */
 /** Whether a posted, non-refund settling charge is allocated to the purchase. */
 export const hasPostedSettlementCharge = (purchaseId: SQL) =>
   related(financialTransactionAllocation, (a) => eq(a.purchaseId, purchaseId))
@@ -524,6 +500,11 @@ export const hasPostedSettlementCharge = (purchaseId: SQL) =>
     )
     .exists();
 
+/**
+ * The posted-refund total for one Purchase, as a correlated scalar over
+ * `purchaseId`, with the same contract: the enclosing query owns Purchase
+ * liveness.
+ */
 export const postedRefundTotal = (purchaseId: SQL) =>
   related(financialTransactionAllocation, (a) => eq(a.purchaseId, purchaseId))
     .where((a) =>
@@ -612,8 +593,7 @@ export function calculateFinancialReconciliation(
   const incurredMinor = cents(settleableExpenseTotal);
   const postedMinor = cents(verifiedPostedTotal);
   const expectedRemainder = priced ? (incurredMinor - postedMinor) / 100 : null;
-  const broken =
-    input.brokenAllocation || cents(verifiedPostedTotal) !== cents(postedTotal);
+  const broken = input.brokenAllocation || postedMinor !== cents(postedTotal);
   const comparisonTotal = broken
     ? verifiedPostedTotal
     : outstandingTransactionCount > 0

@@ -22,21 +22,21 @@ type ProductIdentityUpdate = {
   value: string;
 };
 
-interface ProductIdentityFormPort {
+export interface ProductIdentityFormPort {
   setValue(update: ProductIdentityUpdate): void;
 }
 
 /** Stable default so an omitted `existingImages` never re-triggers the
  * `imageUrls` memo (web-runtime hook-default rule: not a fresh `[]`). */
-const EMPTY_IMAGES: PendingImage[] = [];
+const EMPTY_IMAGES: readonly PendingImage[] = [];
 
 interface IdentifyProductButtonProps {
   form: ProductIdentityFormPort;
   /** Already-attached images, minus any the operator just removed in this
    * session — a public R2 URL the server-side `ai.identifyProduct` can fetch
    * directly, same as a pending upload's. */
-  existingImages?: PendingImage[];
-  pendingImages: PendingImage[];
+  existingImages?: readonly PendingImage[];
+  pendingImages: readonly PendingImage[];
 }
 
 /** The identity fields the model can read directly from a photo. */
@@ -134,7 +134,7 @@ export function IdentifyProductButton({
         }
         className="min-h-9 max-sm:min-h-11"
         onClick={() => {
-          if (imageUrls.length > 0) void request();
+          void request();
         }}
       />
 

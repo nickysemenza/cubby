@@ -111,7 +111,7 @@ export const verifyImageRows = async (
       row.sha256 === inspected.sha256 &&
       row.width === inspected.height &&
       row.height === inspected.width;
-    const metadataMismatch =
+    if (
       !inspected ||
       (storedContentType !== undefined &&
         storedContentType !== expectedContentType) ||
@@ -124,8 +124,8 @@ export const verifyImageRows = async (
         row.height !== inspected.height) ||
       (row.detectedContentType !== null &&
         row.detectedContentType !== inspected.detectedContentType) ||
-      (row.sha256 !== null && row.sha256 !== inspected.sha256);
-    if (!inspected || metadataMismatch) {
+      (row.sha256 !== null && row.sha256 !== inspected.sha256)
+    ) {
       await ports.updateImageIntegrity(db, row.id, {
         renderStatus: "failed",
         storageStatus: "metadata_mismatch",
@@ -150,11 +150,12 @@ export const verifyImageRows = async (
   return results;
 };
 
-const verifyEntityImages = async (
+export const verifyProductImages = async (
   db: Database,
-  entity: AttachableImageRef,
-  ports: ImageVerificationPorts,
+  productId: ProductId,
+  ports: ImageVerificationPorts = productionImageVerificationPorts,
 ): Promise<ImageVerificationResult[]> => {
+  const entity: AttachableImageRef = { entity: "product", id: productId };
   const { rows, delegated } = await withImageVerificationScope(
     db,
     async (tx, delegated) => ({
@@ -194,10 +195,3 @@ const verifyEntityImages = async (
       }),
   });
 };
-
-export const verifyProductImages = async (
-  db: Database,
-  productId: ProductId,
-  ports: ImageVerificationPorts = productionImageVerificationPorts,
-): Promise<ImageVerificationResult[]> =>
-  verifyEntityImages(db, { entity: "product", id: productId }, ports);

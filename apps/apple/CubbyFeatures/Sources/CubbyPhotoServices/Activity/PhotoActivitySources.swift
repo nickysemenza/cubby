@@ -66,7 +66,7 @@ extension PhotoClassificationSweep: BackgroundActivitySource {
     }
 }
 
-/// A thin adapter over `AppModel.storedLibraryMetadataSync`, exactly like `CompanionActivitySource`
+/// A thin adapter over `AppModel.libraryMetadataSync`, exactly like `CompanionActivitySource`
 /// in CubbyAppCore and for the same reason: the sync instance itself is rebuilt on a host change
 /// (`AppModel.rebindClients()`), so a stable, closure-based adapter registered once avoids ever
 /// registering (and leaking) a new `RegisteredSource` per rebind.

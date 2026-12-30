@@ -60,10 +60,11 @@ const categorizeError = (
     return "auth";
   }
 
+  const normalized = message.toLowerCase();
   if (
     code === "NOT_FOUND" ||
     reason?.includes("NOT_FOUND") ||
-    message.toLowerCase().includes("not found")
+    normalized.includes("not found")
   ) {
     return "notFound";
   }
@@ -76,9 +77,9 @@ const categorizeError = (
   if (isSupersededViewTransitionError(error)) return "navigation";
 
   if (
-    message.toLowerCase().includes("network") ||
-    message.toLowerCase().includes("fetch") ||
-    message.toLowerCase().includes("connection")
+    normalized.includes("network") ||
+    normalized.includes("fetch") ||
+    normalized.includes("connection")
   ) {
     return "network";
   }
@@ -106,12 +107,10 @@ export function RouteErrorComponent({ error, reset }: ErrorComponentProps) {
   const [sentryEventId, setSentryEventId] = useState<string>();
   const [updating, setUpdating] = useState(false);
 
-  const { code, reason, message, diagnostics } = getAppErrorDetails(error);
+  const { code, reason, message, diagnostics, requestId } = getAppErrorDetails(error);
   const rawMessage = getErrorMessage(error);
   const category = categorizeError(code, reason, rawMessage, error);
   const friendlyMessage = FRIENDLY_MESSAGES[category];
-  const requestId =
-    error instanceof OperationError ? error.requestId : undefined;
 
   useEffect(() => {
     if (error instanceof OperationError || diagnostics?.origin === "server")
@@ -197,8 +196,9 @@ export function RouteErrorComponent({ error, reset }: ErrorComponentProps) {
         </Row>
       )}
 
-      <ErrorDetails error={error} />
-      {!diagnostics && (
+      {diagnostics ? (
+        <ErrorDetails error={error} />
+      ) : (
         <Disclosure trace summary="Technical details">
           <Stack
             gap="sm"

@@ -385,13 +385,16 @@ struct PhotoImportStagerTests {
         let libraryItem = PhotoImportBatchItem(
             clientID: "c1", file: file, analysis: analysis, routeID: "product-self",
             sourceEntity: .product, sourceID: "PRD-0001", candidateID: "PRD-0001")
-        #expect(libraryItem.library?.cloudIdentifier == "cloud-1")
+        #expect(libraryItem.analysis.library?.cloudIdentifier == "cloud-1")
 
         _ = try await transaction.commit([libraryItem])
 
         let commitImages = try #require(
             script.seen.withLock { $0 }.last?.fields["images"]?.arrayValue)
-        let sentLibrary = try #require(commitImages.first?["library"])
+        let firstImage = try #require(commitImages.first)
+        let sentAnalysis = try #require(firstImage["analysis"]?.objectValue)
+        #expect(sentAnalysis["library"] == nil)
+        let sentLibrary = try #require(firstImage["library"])
         #expect(sentLibrary["assetKey"]?.stringValue == "cloud-1")
         #expect(sentLibrary["cloudIdentifier"]?.stringValue == "cloud-1")
         #expect(sentLibrary["sourceType"]?.stringValue == "userLibrary")
@@ -415,7 +418,8 @@ struct PhotoImportStagerTests {
 
         let commitImages = try #require(
             script.seen.withLock { $0 }.last?.fields["images"]?.arrayValue)
-        #expect(commitImages.first?["library"] == nil)
+        let firstImage = try #require(commitImages.first)
+        #expect(firstImage["library"] == nil)
     }
 
     @Test func unattachedDestinationOmitsRouteAndSourceAndReturnsCommittedImageID() async throws {
@@ -723,8 +727,12 @@ struct PhotoImportStagerTests {
         let transaction = PhotoImportCommitTransaction(journal: journal, client: try makeClient())
         let result = try await transaction.reconcile()
         #expect(result.committedClientIDs.count == 100)
-        #expect(await transaction.journal.isComplete == false)
-        #expect(await transaction.journal.unconfirmedClientIDs == ["c100"])
+        let finalJournal = await transaction.journal
+        #expect(finalJournal.isComplete == false)
+        #expect(
+            finalJournal.payload.items.map(\.clientID).filter {
+                !finalJournal.committedClientIDs.contains($0)
+            } == ["c100"])
         let asked = try #require(script.seen.withLock { $0 }.first?.fields["imageIds"]?.arrayValue)
         #expect(asked.count == 100)
     }

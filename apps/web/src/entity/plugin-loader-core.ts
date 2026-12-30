@@ -45,12 +45,10 @@ export function ensureRawEntityWebPlugin(
     .then((plugin) => {
       const resolved = plugin ?? { entity };
       loadedPlugins.set(entity, resolved);
-      inFlightPlugins.delete(entity);
       return resolved;
     })
-    .catch((error: unknown) => {
+    .finally(() => {
       inFlightPlugins.delete(entity);
-      throw error;
     });
   inFlightPlugins.set(entity, promise);
   return promise;

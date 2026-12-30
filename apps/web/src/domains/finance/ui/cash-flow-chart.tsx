@@ -1,6 +1,6 @@
 import type { CashFlowProjectionOut } from "@cubby/schemas/cash-flow";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
-import { type ReactNode, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { monthLabel } from "~/domains/project/ui/project-formatting";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -56,12 +56,10 @@ const SCENARIO_OUT_COLOR = "var(--brand-domain-finance)";
 const SCENARIO_IN_COLOR = "var(--chart-positive)";
 const CASH_FLOW_NET_COLOR = "var(--foreground-strong)";
 
-const TOP_ENVELOPE_LIMIT = 4;
-
 type HistorySpan = "6" | "12" | "0";
 
 interface PreparedCashFlow {
-  /** Compact, scannable series plotted in the stacked bar chart (<= 9 series). */
+  /** Series plotted in the stacked bar chart. */
   chartSegments: CashFlowPlotSegment[];
   /** Exact per-category baseline + per-project envelope rows for the Rows view. */
   detailRows: Array<{ segment: CashFlowPlotSegment; value: number }>;
@@ -73,7 +71,7 @@ interface PreparedCashFlow {
 
 /**
  * Collapses 20+ baseline categories into 1–2 calm Baseline bands, promotes the
- * top 4 project envelopes to distinct chromatic slots, folds remaining projects
+ * highest-value project envelopes to distinct chromatic slots, folds remaining projects
  * into `Other projects (n)`, and splits signed commitments into `Committed`
  * (above $0) vs `Committed credits` (below $0) while preserving every exact
  * category and project for the Rows view.
@@ -83,7 +81,6 @@ function prepareCashFlowData(
   showNet: boolean,
 ): PreparedCashFlow {
   const baselineByKey = new Map(data.baseline.map((b) => [b.key, b]));
-  const envelopeById = new Map(data.envelopes.map((e) => [e.id, e]));
 
   // Track both total and whether any single month had nonzero activity
   // (so offsetting months never vanish from Rows).
@@ -133,13 +130,12 @@ function prepareCashFlowData(
         Math.abs(envelopeTotals.get(b.id) ?? 0) -
         Math.abs(envelopeTotals.get(a.id) ?? 0),
     );
-  const topEnvelopes = activeEnvelopes.slice(0, TOP_ENVELOPE_LIMIT);
-  const otherEnvelopes = activeEnvelopes.slice(TOP_ENVELOPE_LIMIT);
+  const topEnvelopes = activeEnvelopes.slice(0, TOP_ENVELOPE_COLORS.length);
+  const otherEnvelopes = activeEnvelopes.slice(TOP_ENVELOPE_COLORS.length);
   const topEnvelopeColorById = new Map(
     topEnvelopes.map((env, idx) => [env.id, TOP_ENVELOPE_COLORS[idx]!]),
   );
 
-  // Build compact chart segments (<= 9 series).
   const chartSegments: CashFlowPlotSegment[] = [];
   if (hasRegularBaseline) {
     chartSegments.push({
@@ -181,6 +177,7 @@ function prepareCashFlowData(
       target: null,
     });
   }
+  const firstMovement = chartSegments.length;
   if (hasCommittedOutflow) {
     chartSegments.push({
       key: "committed",
@@ -294,79 +291,28 @@ function prepareCashFlowData(
     });
   }
   for (const env of activeEnvelopes) {
-    const info = envelopeById.get(env.id) ?? env;
     detailRows.push({
       segment: {
         key: `envelope:${env.id}`,
-        label: info.name,
+        label: env.name,
         provenance: "Scheduled project envelope",
-        mark: { entity: "project", id: info.id, emoji: info.emoji },
+        mark: { entity: "project", id: env.id, emoji: env.emoji },
         color: topEnvelopeColorById.get(env.id) ?? OTHER_ENVELOPES_COLOR,
-        target: { kind: "project", id: info.id },
+        target: { kind: "project", id: env.id },
       },
       value: envelopeTotals.get(env.id) ?? 0,
     });
   }
-  if (hasCommittedOutflow) {
+  for (const segment of chartSegments.slice(firstMovement)) {
     detailRows.push({
       segment: {
-        key: "committed",
-        label: "Committed",
-        provenance: "Recorded future expenses",
-        mark: null,
-        color: COMMITTED_COLOR,
-        pattern: "hatch",
-        target: null,
+        ...segment,
+        provenance: segment.provenance.replace(/ \(hatched\)| \(dotted\)/u, ""),
       },
-      value: data.months.reduce(
-        (sum, m) => sum + (m.committed > 0 ? m.committed : 0),
+      value: months.reduce(
+        (sum, month) => sum + (month.values[segment.key] ?? 0),
         0,
       ),
-    });
-  }
-  if (hasCommittedCredit) {
-    detailRows.push({
-      segment: {
-        key: "committedCredit",
-        label: "Committed credits",
-        provenance: "Recorded future refunds/credits",
-        mark: null,
-        color: COMMITTED_CREDIT_COLOR,
-        pattern: "hatch",
-        target: null,
-      },
-      value: data.months.reduce(
-        (sum, m) => sum + (m.committed < 0 ? m.committed : 0),
-        0,
-      ),
-    });
-  }
-  if (showNet && hasScenarioOutflow) {
-    detailRows.push({
-      segment: {
-        key: "scenarioOutflow",
-        label: "Scenario outflow",
-        provenance: "Hypothetical URL-only outflow",
-        mark: null,
-        color: SCENARIO_OUT_COLOR,
-        pattern: "dots",
-        target: null,
-      },
-      value: data.months.reduce((sum, m) => sum + m.scenarioOutflow, 0),
-    });
-  }
-  if (showNet && hasScenarioInflow) {
-    detailRows.push({
-      segment: {
-        key: "scenarioInflow",
-        label: "Scenario inflow",
-        provenance: "Hypothetical URL-only inflow",
-        mark: null,
-        color: SCENARIO_IN_COLOR,
-        pattern: "dots",
-        target: null,
-      },
-      value: data.months.reduce((sum, m) => sum - m.scenarioInflow, 0),
     });
   }
 
@@ -418,13 +364,10 @@ export function cashFlowBridge(
 export function CashFlowChart({
   data,
   onOpen,
-  legend,
   showNet,
 }: {
   data: CashFlowProjectionOut;
   onOpen: (target: CashFlowSegmentTarget) => void;
-  /** The series key, drawn inside the card under the plot. */
-  legend?: ReactNode;
   showNet: boolean;
 }) {
   const tokens = useChartTokens();
@@ -679,6 +622,7 @@ export function CashFlowChart({
       series,
       months: [...historyMonths, ...forecastMonths],
       historyCount: historyMonths.length,
+      historyMonths,
       segmentTotals,
     };
   }, [data, showNet, tokens, onOpen, historySpan]);
@@ -771,9 +715,7 @@ export function CashFlowChart({
           />
         ) : undefined
       }
-      legend={
-        legend != null ? <div className="pt-1">{legend}</div> : defaultLegend
-      }
+      legend={defaultLegend}
       rows={view.prepared.detailRows.map(({ segment, value }) => ({
         key: segment.key,
         label: (
@@ -802,13 +744,9 @@ export function CashFlowChart({
         defaultIndex={view.historyCount}
         onClick={(event) => {
           if (event.seriesId === "recordedHistory") {
-            const month =
-              typeof event.dataIndex === "number"
-                ? data.history.months
-                    .slice(-view.historyCount)
-                    .at(event.dataIndex)
-                : undefined;
-            if (month) onOpen({ kind: "ledger", filter: month.ledgerFilter });
+            if (typeof event.dataIndex === "number") {
+              view.historyMonths[event.dataIndex]?.primaryOpen?.();
+            }
             return;
           }
           const segment = event.seriesId

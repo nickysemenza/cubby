@@ -12,7 +12,7 @@ import type { RecipeCostingPort } from "~/server/entity-kernel/ports";
  */
 export const recomputeRecipesForPriceAffectedProducts = async (
   db: Database,
-  recipeCosting: RecipeCostingPort,
+  recipeCosting: Pick<RecipeCostingPort, "recomputeForIngredients">,
   productIds: readonly ProductId[],
   source: string,
 ): Promise<void> => {

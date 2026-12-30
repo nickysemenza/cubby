@@ -151,7 +151,7 @@ describe("member Pi gate in the MCP adapter", () => {
     );
   });
 
-  it("refuses untrusted reads and never-listed actions before any handler", async () => {
+  it("refuses untrusted reads before any handler", async () => {
     const execute = vi.fn<McpEntityExecutor>();
     const { binding } = fakeBinding({ leased: new Set(["EML-4GHJ"]) });
     const read = await call(
@@ -183,11 +183,6 @@ describe("member Pi gate in the MCP adapter", () => {
         data: { name: "Synthetic chore" },
       },
     });
-    expect(result.content).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ text: expect.stringContaining('"code"') }),
-      ]),
-    );
     expect(result.isError).not.toBe(true);
     expect(events).toEqual(["snapshot", "recordAuto", "write:update"]);
     expect(binding.recordAuto).toHaveBeenCalledWith(
@@ -260,12 +255,7 @@ describe("member Pi gate in the MCP adapter", () => {
     const bound = piPrincipal(binding);
     expect(memberPiBindingOf(bound)).toBe(binding);
     // Attribution alone claims nothing.
-    const claimed = mcpTestPrincipal(
-      {},
-      {
-        ...nullKernel,
-      },
-    );
+    const claimed = mcpTestPrincipal({}, nullKernel);
     expect(
       memberPiBindingOf({
         ...claimed,

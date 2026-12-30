@@ -1,11 +1,10 @@
 /**
  * Location valuation reads and explicit live computation.
  *
- * `computeLocationValuations` re-derives the whole tree's valuation (a few
- * hundred locations, about a thousand entries) from live inventory + location
- * data, via the pure rollup in `services/location-valuation-rollup`, pricing
- * every entry through `inventory/valuation`. Ordinary record reads use the stored
- * `location.valuationRollup` and stored inventory valuations instead (ADR 0021).
+ * `computeLocationValuations` re-derives the whole tree from live inventory
+ * and location data using the pure `location-valuation-rollup` module.
+ * Record reads use the stored `location.valuationRollup` and published
+ * inventory valuations (ADR 0021).
  */
 
 import {
@@ -207,10 +206,8 @@ const loadLocationValuationInputs = async (
 
 /**
  * Compute every live location's valuation rollup on demand — reads + pure
- * rollup, no persisted state. Cheap enough (hundreds of rows, milliseconds)
- * to call once per request path (list page, detail page, tree) rather than
- * cache; callers must call it once per request and thread the map through,
- * never per row.
+ * rollup for an explicit rebuild. The publisher calls it once for the full
+ * tree and stores the results for record reads.
  */
 export const computeLocationValuations = async (
   db: Database | DrizzleTransaction,

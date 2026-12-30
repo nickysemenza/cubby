@@ -1,13 +1,8 @@
-import { decisionChannel } from "@cubby/schemas/field-provenance";
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
-import { and, sql, type SQL } from "drizzle-orm";
+import { and, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
-import {
-  DERIVED_BROAD_ENTITY_ID,
-  derivedWriteOpSchema,
-} from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -24,14 +19,16 @@ import {
 } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
+import { purchaseAssignmentDirtySql } from "./purchase-assignment-dirty";
+
 /** Bump when the rules or their declared scoring metadata change. */
 const EXPENSE_QUALITY_RULES_VERSION = 7;
 
 /**
  * Every physical SQL column of `"Purchase"` read by `loadExpenseQualityRecords`
  * (`expenseDerivedReadSql("categories")`, `expenseProductExpectedSql`,
- * `purchaseItemizationExpectationSql`, `purchaseHasItemizationSql`,
- * `liveWaiver`, `entityDisplayImagePresenceSql`).
+ * `purchaseItemizationExpectationSql`, `purchaseHasItemizationSql`, and
+ * `purchaseHasPrimaryDocumentSql`).
  */
 const EXPENSE_QUALITY_WATCHED_PURCHASE_COLUMNS = [
   "deletedAt",
@@ -57,36 +54,6 @@ const EXPENSE_QUALITY_WATCHED_VENDOR_COLUMNS = [
   "orderEvidence",
 ] as const;
 
-const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
-  `'${DERIVED_BROAD_ENTITY_ID}'::uuid`,
-);
-
-/**
- * Expense quality reads `Decision` only through `purchaseHasItemizationSql`
- * (`acceptedOrdersBoundToSql` / `reimport-purchase` / `line-record:*` bindings).
- * Ordinary field-assignment Decisions (e.g. `notes`, `displayLabel`,
- * `defaultOutingId`) do not affect Expense quality.
- */
-const expenseDecisionDirtyPredicate = (alias: string): SQL => {
-  const w = sql.identifier(alias);
-  return sql`(
-    ${w}.op <> ${sqlEnumConstant(derivedWriteOpSchema, derivedWriteOpSchema.enum.insert)}
-    OR ${w}."entityId" = ${DERIVED_BROAD_ENTITY_ID_SQL}
-    OR ${w}.previous IS NOT NULL
-    OR NOT EXISTS (SELECT 1 FROM "Decision" dq_dec WHERE dq_dec.id = ${w}."entityId")
-    OR EXISTS (
-      SELECT 1 FROM "Decision" dq_dec
-      WHERE dq_dec.id = ${w}."entityId"
-        AND dq_dec.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
-        AND (
-          (jsonb_typeof(dq_dec.value) = 'object' AND dq_dec.value ? 'purchaseId')
-          OR dq_dec.field = 'reimport-purchase'
-          OR dq_dec.slot LIKE 'line-record:%'
-        )
-    )
-  )`;
-};
-
 export const expenseChecks = defineStoredEntityChecks({
   entity: "expense",
   table: expense,
@@ -96,8 +63,14 @@ export const expenseChecks = defineStoredEntityChecks({
     Purchase: EXPENSE_QUALITY_WATCHED_PURCHASE_COLUMNS,
     Vendor: EXPENSE_QUALITY_WATCHED_VENDOR_COLUMNS,
   },
+  /**
+   * Expense quality reads `Decision` only through `purchaseHasItemizationSql`
+   * (`acceptedOrdersBoundToSql` / `reimport-purchase` / `line-record:*` bindings).
+   * Ordinary field-assignment Decisions (e.g. `notes`, `displayLabel`,
+   * `defaultOutingId`) do not affect Expense quality.
+   */
   dirtyPredicates: {
-    Decision: expenseDecisionDirtyPredicate,
+    Decision: purchaseAssignmentDirtySql,
   },
   facts: {
     future: "planned",

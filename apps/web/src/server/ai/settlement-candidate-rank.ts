@@ -16,15 +16,13 @@ import { formatCurrency } from "~/lib/number-format";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { type AiSelectionSpec } from "~/server/ai/policy/decision-choice";
 import { SETTLEMENT_CANDIDATE_RANK_FEATURE } from "~/server/ai/policy/features";
-import { type AiSelectionUsage, runAiSelection } from "~/server/ai/selection";
+import { runAiSelection } from "~/server/ai/selection";
+import type { AiRunContext } from "~/server/ai/usage";
 
 /** One deterministic candidate row, as `listPurchaseSettlementCandidates`
  * ranks it. */
 export interface SettlementRank {
   transactionId: string;
-  days: number;
-  exactAmount: boolean;
-  merchantMatches: boolean;
   conflicts: readonly SettlementConflictKind[];
 }
 
@@ -41,14 +39,12 @@ interface TiedCandidate {
   conflicts: readonly SettlementConflictKind[];
 }
 
-const money = formatCurrency;
-
 export function renderSettlementSubject(subject: SettlementSubject): string {
   return [
     "Vendor order awaiting a matching card or bank statement transaction.",
     `Vendor: ${subject.vendorName ?? "unknown"}`,
     `Order date: ${subject.date ?? "unknown"}`,
-    `Stated total: ${subject.statedTotal === null ? "unknown" : money(subject.statedTotal)}`,
+    `Stated total: ${subject.statedTotal === null ? "unknown" : formatCurrency(subject.statedTotal)}`,
     `Order id: ${subject.orderId ?? "unknown"}`,
   ].join("\n");
 }
@@ -60,13 +56,13 @@ export const settlementSelectionSpec: AiSelectionSpec<TiedCandidate> = {
   idOf: (candidate) => candidate.id,
   renderLine: ({ transaction, conflicts }) =>
     [
-      `${transaction.kind} ${money(transaction.amount)}`,
+      `${transaction.kind} ${formatCurrency(transaction.amount)}`,
       `status ${transaction.status}`,
       `posting date ${transaction.postedDate ?? "unknown"}`,
       `transaction date ${transaction.transactionDate ?? "unknown"}`,
       `merchant "${transaction.merchant ?? transaction.displayName}"`,
       `account "${transaction.accountName ?? "unknown"}"`,
-      `accepted allocations: ${transaction.allocations?.map((allocation) => `${allocation.purchaseId} ${money(allocation.amount)}`).join(", ") || "none"}`,
+      `accepted allocations: ${transaction.allocations?.map((allocation) => `${allocation.purchaseId} ${formatCurrency(allocation.amount)}`).join(", ") || "none"}`,
       ...(conflicts.length > 0
         ? [
             `account conflict: ${conflicts.join(", ")} (cannot settle this order without a member's acknowledgement)`,
@@ -84,7 +80,7 @@ export async function suggestSettlementMatch(args: {
   subject: SettlementSubject;
   ranks: readonly SettlementRank[];
   loadTransaction: (id: string) => Promise<RawFinancialTransactionOut>;
-  openUsage: () => Promise<AiSelectionUsage>;
+  openUsage: () => Promise<AiRunContext>;
   decisionPort?: DecisionPort;
 }): Promise<PurchaseSettlementSuggestOut> {
   const tied = args.ranks.slice(0, SETTLEMENT_CANDIDATE_LIMIT);
@@ -129,18 +125,10 @@ export async function suggestSettlementMatch(args: {
     const rankedIds = new Set<string>(
       ranked.map((entry) => entry.transactionId),
     );
-    const tiedIds = new Set<string>(
-      tied.map(({ transactionId }) => transactionId),
-    );
     const displayOrder = [
       ...ranked.map((entry) => entry.transactionId),
-      ...tied
-        .filter(({ transactionId }) => !rankedIds.has(transactionId))
-        .map(({ transactionId }) =>
-          financialTransactionShortcode.parse(transactionId),
-        ),
       ...args.ranks
-        .filter(({ transactionId }) => !tiedIds.has(transactionId))
+        .filter(({ transactionId }) => !rankedIds.has(transactionId))
         .map(({ transactionId }) =>
           financialTransactionShortcode.parse(transactionId),
         ),

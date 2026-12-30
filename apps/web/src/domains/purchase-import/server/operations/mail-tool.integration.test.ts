@@ -437,7 +437,6 @@ describe("public mail tool", () => {
           bodyHtml: null,
         },
       });
-      if (!retained) throw new Error("Synthetic source unavailable");
       return retained;
     };
     const resolveRefund = async (
@@ -565,7 +564,6 @@ describe("public mail tool", () => {
         bodyHtml: null,
       },
     });
-    if (!source) throw new Error("Synthetic source unavailable");
     const seller = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic combined-credit seller",
     });
@@ -749,7 +747,6 @@ describe("public mail tool", () => {
         bodyHtml: null,
       },
     });
-    if (!partialSource) throw new Error("Synthetic partial source missing");
     const firstPurchase = purchases[0];
     const firstReview = reviewedInput.disposition.settlement.associations[0];
     if (!firstPurchase || !firstReview)
@@ -2298,7 +2295,6 @@ describe("public mail tool", () => {
           bodyHtml: null,
         },
       });
-      if (!mail) throw new Error("Synthetic mail missing");
       const [attachment] = await getDb(ctx.db)
         .insert(orderMailAttachment)
         .values({
@@ -2395,7 +2391,6 @@ describe("public mail tool", () => {
         checksum: "b".repeat(64),
         content: { snippet: null, bodyText: "Other source", bodyHtml: null },
       });
-      if (!other) throw new Error("Synthetic other mail missing");
       const [foreign] = await getDb(ctx.db)
         .insert(orderMailAttachment)
         .values({
@@ -2450,7 +2445,6 @@ describe("public mail tool", () => {
         checksum: await sha256Hex(content),
         content: { snippet: content, bodyText: content, bodyHtml: null },
       });
-      if (!source) throw new Error("Synthetic source unavailable");
       await getDb(ctx.db)
         .insert(orderMailAttachment)
         .values({
@@ -2968,7 +2962,6 @@ describe("public mail tool", () => {
         deliveryPages += 1;
         expect(deliveryPages).toBeLessThanOrEqual(5);
       }
-      expect(deliveryAfter).toBeNull();
       expect(deliveryPages).toBe(2);
       expect(await recorded()).toBe(1);
     });

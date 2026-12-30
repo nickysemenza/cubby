@@ -13,6 +13,7 @@ import { z } from "zod";
 
 import { productScaffold } from "~/domains/product/server/repo/crud";
 import { attachProductComponents } from "~/domains/product/server/repo/product-components";
+import { productGroupFoldConfig } from "~/domains/product/server/repo/product-group-fold";
 import {
   readProductGroup,
   readProductVersions,
@@ -46,10 +47,6 @@ const foldedPageSchema = z.object({
     hasNextPage: z.boolean(),
   }),
 });
-
-async function seedVendor(db: Database, name: string) {
-  return insertWithShortcode(db, "vendor", { name });
-}
 
 async function seedProduct(
   db: Database,
@@ -91,9 +88,39 @@ async function putCatalogEntry(
 describe("product list server-side group folding", () => {
   const ctx = withTestDb();
 
+  it("labels legacy duplicate count facts once in the expanded group", async () => {
+    const brand = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Example battery brand",
+    });
+    const groupKey = crypto.randomUUID();
+    const members = await Promise.all(
+      [4, 12].map(async (count) => {
+        const size = `${count} count`;
+        const member = await seedProduct(ctx.db, {
+          name: `Example batteries, ${size}`,
+          brandId: brand.id,
+          size,
+        });
+        const stored = { value: size, from: "size" } as const;
+        await putCatalogEntry(ctx.db, member.id, groupKey, {
+          amount: stored,
+          size: stored,
+        });
+        return member;
+      }),
+    );
+    const ids = members.map(({ id }) => id);
+    const diffs = await productGroupFoldConfig.memberDiffs?.(ctx.db, ids);
+    expect(ids.map((id) => diffs?.get(id))).toEqual(["4 count", "12 count"]);
+  });
+
   it("folds groups by active sort across directions, filters, paging, and single-member groups", async () => {
-    const bramble = await seedVendor(ctx.db, "Bramble & Co");
-    const trellis = await seedVendor(ctx.db, "Trellis Craft");
+    const bramble = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Bramble & Co",
+    });
+    const trellis = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Trellis Craft",
+    });
 
     const oilKey = crypto.randomUUID();
     const mugKey = crypto.randomUUID();
@@ -416,6 +443,7 @@ describe("product list server-side group folding", () => {
         includeSummaries: false,
       });
       expect(page.meta.totalCount).toBeUndefined();
+      expect(page.meta.hasNextPage).toBe(pageIndex < 2);
       for (const item of page.items) uncountedCollected.push(item.name);
       if (!page.meta.hasNextPage) break;
     }
@@ -578,7 +606,9 @@ describe("product list server-side group folding", () => {
   });
 
   it("reads every group with its versions, leaving out deleted and unbranded Products", async () => {
-    const bramble = await seedVendor(ctx.db, "Bramble & Co");
+    const bramble = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Bramble & Co",
+    });
     const generic = await insertWithShortcode(ctx.db, "vendor", {
       name: "Generic",
       systemKey: "synthetic-generic",
@@ -658,7 +688,9 @@ describe("product list server-side group folding", () => {
   });
 
   it("folds and expands a kit that is itself a member of a Product group", async () => {
-    const bramble = await seedVendor(ctx.db, "Bramble & Co");
+    const bramble = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Bramble & Co",
+    });
     const kitGroupKey = crypto.randomUUID();
     const brush = await seedProduct(ctx.db, {
       name: "Bramble Replacement Brush Head",
@@ -743,7 +775,9 @@ describe("product list server-side group folding", () => {
   });
 
   it("folds web search results post-retrieval while keeping flat search unchanged", async () => {
-    const bramble = await seedVendor(ctx.db, "Bramble & Co");
+    const bramble = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Bramble & Co",
+    });
     const oilKey = crypto.randomUUID();
 
     const oil16 = await seedProduct(ctx.db, {
@@ -816,7 +850,9 @@ describe("product list server-side group folding", () => {
   });
 
   it("preserves foldGroups and foldGroupLeaderId on full-envelope entity.list (no fields)", async () => {
-    const bramble = await seedVendor(ctx.db, "Bramble & Co");
+    const bramble = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Bramble & Co",
+    });
     const groupKey = crypto.randomUUID();
     const small = await seedProduct(ctx.db, {
       name: "Bramble Tea 8 oz",

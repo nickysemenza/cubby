@@ -104,7 +104,7 @@ function ColumnResizeHandle({
   onReset,
   onResizeBy,
   size,
-  label = "Resize column",
+  label,
   dragging,
   deltaOffset,
 }: {
@@ -112,9 +112,9 @@ function ColumnResizeHandle({
   deltaOffset: number;
   onResizeStart: (event: ResizeStartEvent) => void;
   onReset: () => void;
-  onResizeBy?: (delta: number, paintedWidth: number) => void;
-  size?: number;
-  label?: string;
+  onResizeBy: (delta: number, paintedWidth: number) => void;
+  size: number;
+  label: string;
 }) {
   // SAFETY: React CSSProperties omits custom properties; this value is a CSS pixel length.
   const style = { "--resize-delta": `${deltaOffset}px` } as CSSProperties;
@@ -124,7 +124,6 @@ function ColumnResizeHandle({
       event.currentTarget.parentElement?.getBoundingClientRect().width ?? 0,
     );
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-      if (!onResizeBy) return;
       event.preventDefault();
       event.stopPropagation();
       onResizeBy(event.key === "ArrowRight" ? step : -step, painted);
@@ -141,12 +140,8 @@ function ColumnResizeHandle({
       tabIndex={0}
       aria-orientation="vertical"
       aria-label={label}
-      aria-valuenow={size != null ? Math.round(size) : undefined}
-      title={
-        onResizeBy
-          ? "Drag or use arrow keys to resize · double-click or Home to reset"
-          : "Drag to resize · double-click or Home to reset"
-      }
+      aria-valuenow={Math.round(size)}
+      title="Drag or use arrow keys to resize · double-click or Home to reset"
       data-dragging={dragging ? "" : undefined}
       className="table-resize-handle absolute top-0 right-0 z-10 h-full w-1.5 cursor-col-resize touch-none select-none focus-visible:outline-none"
       style={style}
@@ -187,13 +182,9 @@ const ariaSort = (direction: false | "asc" | "desc") => {
   return "none";
 };
 
-function isStringHeader(value: unknown): value is string {
-  return typeof value === "string";
-}
-
 function sortableHeaderLabel<TData extends RowData>(header: Header<TData>) {
   const definition = header.column.columnDef.header;
-  return isStringHeader(definition)
+  return typeof definition === "string"
     ? definition
     : mobileColumnLabel(header.column);
 }
@@ -676,7 +667,6 @@ function SortableHeader<TData extends RowData>({
   return (
     <TableHead
       ref={setNodeRef}
-      key={header.id}
       data-column-id={header.column.id}
       colSpan={header.colSpan}
       aria-sort={ariaSort(sortDirection)}

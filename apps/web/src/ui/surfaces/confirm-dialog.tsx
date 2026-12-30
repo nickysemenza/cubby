@@ -52,20 +52,19 @@ export function ConfirmDialog({
         />
         <AlertDialogPrimitive.Popup
           data-slot="alert-dialog-content"
-          data-size="default"
           className={cn(
             popoverElevationClassName,
-            "group/alert-dialog-content fixed top-1/2 left-1/2 z-50 grid max-h-[90dvh] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-3 overflow-y-auto overscroll-contain rounded-sheet border border-border bg-sheet p-4 text-foreground outline-none data-[size=sm]:max-w-64 data-[size=default]:sm:max-w-sm",
+            "group fixed top-1/2 left-1/2 z-50 grid max-h-[90dvh] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-3 overflow-y-auto overscroll-contain rounded-sheet border border-border bg-sheet p-4 text-foreground outline-none sm:max-w-sm",
             "transition-[opacity,transform,scale] duration-(--brand-motion-standard) ease-cozy data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:duration-(--brand-motion-exit) data-starting-style:scale-[0.98] data-starting-style:opacity-0",
           )}
         >
           <div
             data-slot="alert-dialog-header"
-            className="grid grid-rows-[auto_1fr] place-items-center gap-1 text-center has-data-[slot=alert-dialog-media]:grid-rows-[auto_auto_1fr] has-data-[slot=alert-dialog-media]:gap-x-4 sm:group-data-[size=default]/alert-dialog-content:place-items-start sm:group-data-[size=default]/alert-dialog-content:text-left sm:group-data-[size=default]/alert-dialog-content:has-data-[slot=alert-dialog-media]:grid-rows-[auto_1fr]"
+            className="grid grid-rows-[auto_1fr] place-items-center gap-1 text-center has-data-[slot=alert-dialog-media]:grid-rows-[auto_auto_1fr] has-data-[slot=alert-dialog-media]:gap-x-4 sm:place-items-start sm:text-left sm:has-data-[slot=alert-dialog-media]:grid-rows-[auto_1fr]"
           >
             <AlertDialogPrimitive.Title
               data-slot="alert-dialog-title"
-              className="font-heading text-base font-bold tracking-tight sm:group-data-[size=default]/alert-dialog-content:group-has-data-[slot=alert-dialog-media]/alert-dialog-content:col-start-2"
+              className="font-heading text-base font-bold tracking-tight sm:group-has-data-[slot=alert-dialog-media]:col-start-2"
             >
               {title}
             </AlertDialogPrimitive.Title>
@@ -78,7 +77,7 @@ export function ConfirmDialog({
           </div>
           <div
             data-slot="alert-dialog-footer"
-            className="flex flex-col-reverse gap-2 group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end"
+            className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"
           >
             <AlertDialogPrimitive.Close
               data-slot="alert-dialog-cancel"

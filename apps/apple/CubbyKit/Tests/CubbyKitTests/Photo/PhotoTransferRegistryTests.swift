@@ -1,3 +1,4 @@
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -11,15 +12,34 @@ struct PhotoTransferRegistryTests {
     private static let key = "/uploads/synthetic-object|/tmp/synthetic-photo.jpg"
 
     private struct Synthetic: Error, Equatable {}
+    private struct MissingJoinsError: Error {
+        let expected: Int
+        let actual: Int
+    }
 
     /// The registry counts a waiter before join returns. Wait for the test to record each result.
     private final class Claims: Sendable {
         let joins = Mutex<[UUID?]>([])
+        private let arrived = Gate()
 
         var ids: [UUID] { joins.withLock { $0.compactMap { $0 } } }
 
-        func waitForJoins(_ count: Int) async {
-            while joins.withLock({ $0.count }) < count { await Task.yield() }
+        func recordJoin(_ transfer: UUID?) {
+            joins.withLock { $0.append(transfer) }
+            arrived.signal()
+        }
+
+        func recordFinished() {
+            arrived.signal()
+        }
+
+        func waitForJoins(_ count: Int) async throws {
+            await arrived.arrivals(count)
+            try Task.checkCancellation()
+            let actual = joins.withLock { $0.count }
+            guard actual >= count else {
+                throw MissingJoinsError(expected: count, actual: actual)
+            }
         }
     }
 
@@ -33,9 +53,11 @@ struct PhotoTransferRegistryTests {
                 try await withTaskCancellationHandler {
                     try await withCheckedThrowingContinuation { continuation in
                         switch registry.join(key: key, waiter: id, continuation: continuation) {
-                        case .finished(let result): continuation.resume(with: result)
-                        case .joined: claims.joins.withLock { $0.append(nil) }
-                        case .claimed(let transfer): claims.joins.withLock { $0.append(transfer) }
+                        case .finished(let result):
+                            claims.recordFinished()
+                            continuation.resume(with: result)
+                        case .joined: claims.recordJoin(nil)
+                        case .claimed(let transfer): claims.recordJoin(transfer)
                         }
                     }
                 } onCancel: {
@@ -52,10 +74,13 @@ struct PhotoTransferRegistryTests {
         let registry = PhotoTransferRegistry()
         let claims = Claims()
         let first = Self.waiter(registry, claims: claims)
-        await claims.waitForJoins(1)
+        defer { first.cancel() }
+        try await claims.waitForJoins(1)
         let second = Self.waiter(registry, claims: claims)
+        defer { second.cancel() }
         let third = Self.waiter(registry, claims: claims)
-        await claims.waitForJoins(3)
+        defer { third.cancel() }
+        try await claims.waitForJoins(3)
         // Only one claim: the joiners never start a second transfer.
         let transfer = try #require(claims.ids.only)
         #expect(registry.attach(taskID: 7, key: Self.key, transfer: transfer) == .resume)
@@ -79,7 +104,8 @@ struct PhotoTransferRegistryTests {
         let registry = PhotoTransferRegistry()
         let claims = Claims()
         let only = Self.waiter(registry, claims: claims)
-        await claims.waitForJoins(1)
+        defer { only.cancel() }
+        try await claims.waitForJoins(1)
         let transfer = try #require(claims.ids.only)
         #expect(registry.attach(taskID: 3, key: Self.key, transfer: transfer) == .resume)
         only.cancel()
@@ -95,7 +121,8 @@ struct PhotoTransferRegistryTests {
         let registry = PhotoTransferRegistry()
         let claims = Claims()
         let only = Self.waiter(registry, claims: claims)
-        await claims.waitForJoins(1)
+        defer { only.cancel() }
+        try await claims.waitForJoins(1)
         let transfer = try #require(claims.ids.only)
         only.cancel()
         _ = await only.value
@@ -106,9 +133,11 @@ struct PhotoTransferRegistryTests {
         let registry = PhotoTransferRegistry()
         let claims = Claims()
         let first = Self.waiter(registry, claims: claims)
-        await claims.waitForJoins(1)
+        defer { first.cancel() }
+        try await claims.waitForJoins(1)
         let second = Self.waiter(registry, claims: claims)
-        await claims.waitForJoins(2)
+        defer { second.cancel() }
+        try await claims.waitForJoins(2)
         let transfer = try #require(claims.ids.only)
         registry.failSetup(key: Self.key, transfer: transfer, error: Synthetic())
         await #expect(throws: Synthetic.self) { try (await first.value).get() }

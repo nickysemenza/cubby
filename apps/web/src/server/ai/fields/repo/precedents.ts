@@ -21,6 +21,7 @@ import {
   decisionChannel,
   decisionKind,
 } from "~/server/ai/fields/repo/provenance-keys";
+import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -108,7 +109,7 @@ export async function readFieldPrecedents(
       ? [column.name]
       : [];
   });
-  if (!model || !parents.length) return [];
+  if (!parents.length) return [];
   const sameParent = sql.join(
     parents.map(
       (column) =>
@@ -209,6 +210,6 @@ export async function categoryPrecedentPeers(
             AND EXISTS (
               SELECT FROM "Answer" a
               WHERE a."recordKey" = ${"product:"} || peer.id AND a.field = ${"categoryId"}
-                AND a.feature = 'field-suggestion' AND a.producer = ${answerProducer.enum.model})`);
+                AND a.feature = ${FIELD_SUGGESTION_FEATURE.feature} AND a.producer = ${answerProducer.enum.model})`);
   return rows;
 }

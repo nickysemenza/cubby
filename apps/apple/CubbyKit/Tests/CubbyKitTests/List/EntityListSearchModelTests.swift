@@ -1,3 +1,4 @@
+import CubbyTestSupport
 import Foundation
 import Synchronization
 import Testing
@@ -97,13 +98,18 @@ struct EntityListSearchModelTests {
     }
 
     @Test func cancelledNextPageDoesNotRemainLoading() async {
+        let pageTwoGate = Gate()
+        defer { pageTwoGate.open() }
         let model = EntityListSearchModel(
             debounceNanoseconds: 1,
             sleeper: { _ in },
             loader: { query, page in
                 // Page 2 ignores cancellation, so the model's own cancelled-completion guard is
                 // what keeps the page from landing.
-                if page == 2 { return Self.page(Self.row(query)) }
+                if page == 2 {
+                    await pageTwoGate.hold()
+                    return Self.page(Self.row(query))
+                }
                 return ListPage(
                     items: [Self.row("first")],
                     meta: ListPageMeta(pageIndex: 1, pageSize: 1, totalCount: 2, hasNextPage: true))
@@ -112,11 +118,14 @@ struct EntityListSearchModelTests {
         await model.settled()
         #expect(model.phase == .loaded)
         let nextPage = Task { await model.loadNextPage() }
+        await pageTwoGate.arrivals(1)
         nextPage.cancel()
+        pageTwoGate.open()
         await nextPage.value
 
         #expect(model.phase == .loaded)
         #expect(model.page == 1)
+        #expect(model.rows.map(\.title) == ["first"])
     }
 
     @Test func failedRefreshKeepsVisibleSearchRowsAndCanRecover() async {

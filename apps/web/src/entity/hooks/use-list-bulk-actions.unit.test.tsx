@@ -140,6 +140,7 @@ describe("useListBulkActions", () => {
     await waitFor(() =>
       expect(executeAction).toHaveBeenCalledWith(action, complete),
     );
+    expect(availability).toHaveBeenCalledWith(complete);
     expect(resolve).toHaveBeenCalledWith(["PRJ-SYNTHETIC"]);
   });
   it("offers Copy codes on a shortcode entity with no other actions", () => {

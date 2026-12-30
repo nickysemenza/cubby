@@ -79,15 +79,6 @@ export async function dueProductConversions(
   return rows.map((row) => row.id);
 }
 
-export type { ProductConversionCoverageProjection };
-
-/**
- * Re-exported so existing importers (`product/index.ts`,
- * `problem-views.service.ts`, `problems.service.ts`) don't need to reach past
- * this repo seam into `@cubby/schemas/problems` directly.
- */
-export type { ProductConversionCoverageFreshness };
-
 /**
  * Read only the small projection metadata relation. This never evaluates the
  * conversion graph or calls USDA; rebuilds remain in the dedicated coverage

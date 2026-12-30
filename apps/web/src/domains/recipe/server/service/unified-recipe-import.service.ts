@@ -1,12 +1,9 @@
-import type { WYieldResult } from "@cubby/recipebridge";
-import type { WScrapedRecipe } from "@cubby/recipebridge/html";
 import { sanitizeSectionName } from "@cubby/schemas/codec";
 import {
   type ImportRecipe,
   importRecipeSchema,
 } from "@cubby/schemas/import-recipe";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
-import type { ReadonlyDeep } from "type-fest";
 
 import {
   type HybridIngredientParseOptions,
@@ -94,15 +91,11 @@ export interface UnifiedRecipeImportOptions {
   pdfPort?: PdfMarkdownPort | null;
   /** Test seam for URL fetch + structured scrape. */
   fetchPageOrScrape?: typeof fetchRecipePageOrScrape;
-  /** Test seam for HTML structured parse. */
-  parseHtmlStructured?: (html: string, url: string) => WScrapedRecipe;
-  /** Test seam for HTML-to-readable-Markdown extraction. */
-  extractReadableMarkdown?: (html: string) => string;
   /** Test seam for Jev page gate classification. */
   classifyPage?: (
     input: RecipePageGateInput,
     ctx: AiRunContext,
-  ) => Promise<{ choice: RecipePageGateChoice; probability: number | null }>;
+  ) => Promise<RecipePageGateChoice>;
   /** Test seam for fast (`FAST_MODEL`) structured extraction. */
   extractStructured?: (
     request: AiChatRequest,
@@ -115,22 +108,15 @@ export interface UnifiedRecipeImportOptions {
   ) => Promise<RecipeExtractModelOutput>;
   /** Test seam for Workers AI PDF-to-Markdown conversion. */
   convertPdf?: typeof convertPdfToMarkdown;
-  /** Test seam for hybrid ingredient parsing. */
-  parseIngredientsHybrid?: typeof parseIngredientLinesHybrid;
-  /** Test seam for yield string parsing. */
-  parseYield?: (raw: string) => ReadonlyDeep<WYieldResult>;
 }
 
 const cleanLines = (lines: readonly string[]): string[] =>
   lines.map((line) => line.trim()).filter((line) => line.length > 0);
 
-function validateExtractedRecipe(output: RecipeExtractModelOutput): string[] {
-  const issues: string[] = [];
-  if (!output.title.trim()) {
-    issues.push("Missing recipe title.");
-  }
-  const sections = output.sections
+function cleanRecipeSections(sections: RecipeExtractModelOutput["sections"]) {
+  return sections
     .map((section) => ({
+      name: sanitizeSectionName(section.name) ?? undefined,
       ingredients: cleanLines(section.ingredients),
       instructions: cleanLines(section.instructions),
     }))
@@ -138,6 +124,20 @@ function validateExtractedRecipe(output: RecipeExtractModelOutput): string[] {
       (section) =>
         section.ingredients.length > 0 || section.instructions.length > 0,
     );
+}
+
+type ExtractedRecipe = Omit<RecipeExtractModelOutput, "sections"> & {
+  sections: ReturnType<typeof cleanRecipeSections>;
+};
+
+function validateExtractedRecipe({
+  title,
+  sections,
+}: ExtractedRecipe): string[] {
+  const issues: string[] = [];
+  if (!title.trim()) {
+    issues.push("Missing recipe title.");
+  }
   if (sections.length === 0) {
     issues.push(
       "No recipe sections with ingredients or instructions were extracted.",
@@ -159,14 +159,6 @@ function validateExtractedRecipe(output: RecipeExtractModelOutput): string[] {
     issues.push("No preparation instructions were extracted.");
   }
   return issues;
-}
-
-function hasAnyRecipeBody(output: RecipeExtractModelOutput): boolean {
-  return output.sections.some(
-    (section) =>
-      cleanLines(section.ingredients).length > 0 ||
-      cleanLines(section.instructions).length > 0,
-  );
 }
 
 function normalizeImageSources(
@@ -225,28 +217,14 @@ function decodeBase64Pdf(dataBase64: string): {
 }
 
 function modelOutputToImportRecipe(
-  output: RecipeExtractModelOutput,
-  options: {
-    url?: string;
-    parseYield: (raw: string) => ReadonlyDeep<WYieldResult>;
-  },
+  output: ExtractedRecipe,
+  url?: string,
 ): ImportRecipe {
   const yieldText = output.recipe_yield?.trim();
-  const parsedYield = yieldText ? options.parseYield(yieldText) : null;
+  const parsedYield = yieldText ? wasm.parse_yield(yieldText) : null;
   const structuredYield = parsedYield
     ? wRecipeYieldToRecipeYield(parsedYield.recipe_yield)
     : null;
-
-  const sections = output.sections
-    .map((section) => ({
-      name: sanitizeSectionName(section.name) ?? undefined,
-      ingredients: cleanLines(section.ingredients),
-      instructions: cleanLines(section.instructions),
-    }))
-    .filter(
-      (section) =>
-        section.ingredients.length > 0 || section.instructions.length > 0,
-    );
 
   const equipment = output.equipment
     ?.map((item) => item.trim())
@@ -267,7 +245,7 @@ function modelOutputToImportRecipe(
       keywords: keywords && keywords.length > 0 ? keywords : undefined,
       author: output.author?.trim() || undefined,
     },
-    sections,
+    sections: output.sections,
     servings:
       structuredYield?.servings?.max != null &&
       structuredYield.servings.max > structuredYield.servings.min
@@ -275,7 +253,7 @@ function modelOutputToImportRecipe(
         : (output.servings ??
           parsedYield?.servings ??
           structuredYield?.servings?.min),
-    url: options.url,
+    url,
   };
 }
 
@@ -283,9 +261,6 @@ async function finalizeWithHybridIngredients(
   recipe: ImportRecipe,
   options: UnifiedRecipeImportOptions | undefined,
 ): Promise<ImportRecipe> {
-  const parseHybrid =
-    options?.parseIngredientsHybrid ?? parseIngredientLinesHybrid;
-
   const flatIngredients = recipe.sections.flatMap(
     (section) => section.ingredients,
   );
@@ -293,7 +268,7 @@ async function finalizeWithHybridIngredients(
     return importRecipeSchema.parse(recipe);
   }
 
-  const hybridParsed = await parseHybrid(flatIngredients, {
+  const hybridParsed = await parseIngredientLinesHybrid(flatIngredients, {
     ...options?.hybridParserOptions,
     ai: options?.ai,
   });
@@ -320,7 +295,7 @@ async function extractRecipeWithEscalation(args: {
   escalationInput?: RecipeExtractRequestInput;
   ai: AiRunContext;
   options?: UnifiedRecipeImportOptions;
-}): Promise<RecipeExtractModelOutput> {
+}): Promise<ExtractedRecipe> {
   const runFast =
     args.options?.extractStructured ??
     ((request: AiChatRequest, ctx: AiRunContext<RecipeExtractModelOutput>) =>
@@ -338,9 +313,13 @@ async function extractRecipeWithEscalation(args: {
       ...args.ai,
       operation: `${args.ai.operation}.extractFast`,
     });
-    issues = validateExtractedRecipe(firstAttempt);
+    const extracted = {
+      ...firstAttempt,
+      sections: cleanRecipeSections(firstAttempt.sections),
+    };
+    issues = validateExtractedRecipe(extracted);
     if (issues.length === 0) {
-      return firstAttempt;
+      return extracted;
     }
     log.info("Fast recipe extraction had validation gaps; escalating once", {
       kind: args.fastInput.kind,
@@ -368,15 +347,18 @@ async function extractRecipeWithEscalation(args: {
     },
   );
 
-  if (!hasAnyRecipeBody(escalated)) {
+  const sections = cleanRecipeSections(escalated.sections);
+  if (sections.length === 0) {
     throw new Error(
       "Could not extract a usable recipe (no ingredients or instructions were found).",
     );
   }
-  return escalated;
+  return { ...escalated, sections };
 }
 
-function pageGateErrorFor(choice: RecipePageGateChoice): Error {
+function pageGateErrorFor(
+  choice: Exclude<RecipePageGateChoice, "usable_recipe">,
+): Error {
   switch (choice) {
     case "bot_challenge_or_paywall":
       return new Error(
@@ -390,8 +372,6 @@ function pageGateErrorFor(choice: RecipePageGateChoice): Error {
       return new Error(
         "This page does not appear to contain a recipe. Check the URL or paste the recipe text directly.",
       );
-    case "usable_recipe":
-      return new Error("Unexpected page gate rejection for usable_recipe.");
   }
 }
 
@@ -405,12 +385,6 @@ export async function importSingleRecipe(
   source: UnifiedRecipeImportSource,
   options?: UnifiedRecipeImportOptions,
 ): Promise<ImportRecipe> {
-  const parseYield =
-    options?.parseYield ?? ((raw: string) => wasm.parse_yield(raw));
-  const extractReadableMarkdown =
-    options?.extractReadableMarkdown ??
-    ((html: string) => htmlWasm.extract_readable_markdown(html));
-
   if (source.kind === "url") {
     const fetchPage = options?.fetchPageOrScrape ?? fetchRecipePageOrScrape;
     const outcome = await fetchPage(source.url, options?.scraperOptions);
@@ -421,7 +395,9 @@ export async function importSingleRecipe(
 
     const markdown =
       outcome.markdown?.trim() ||
-      (outcome.html ? extractReadableMarkdown(outcome.html).trim() : "");
+      (outcome.html
+        ? htmlWasm.extract_readable_markdown(outcome.html).trim()
+        : "");
 
     if (!markdown) {
       throw new Error(
@@ -448,11 +424,9 @@ export async function importSingleRecipe(
             operation: `${ctx.operation}.pageGate`,
           },
         });
-        const choice =
-          result.selectedIndex != null
-            ? (RECIPE_PAGE_GATE_CHOICES[result.selectedIndex] ?? "non_recipe")
-            : "non_recipe";
-        return { choice, probability: result.probability };
+        return result.selectedIndex != null
+          ? (RECIPE_PAGE_GATE_CHOICES[result.selectedIndex] ?? "non_recipe")
+          : "non_recipe";
       });
 
     const gate = await classifyPage(
@@ -463,8 +437,8 @@ export async function importSingleRecipe(
       },
       ai,
     );
-    if (gate.choice !== "usable_recipe") {
-      throw pageGateErrorFor(gate.choice);
+    if (gate !== "usable_recipe") {
+      throw pageGateErrorFor(gate);
     }
 
     const extracted = await extractRecipeWithEscalation({
@@ -479,31 +453,32 @@ export async function importSingleRecipe(
     });
 
     return finalizeWithHybridIngredients(
-      modelOutputToImportRecipe(extracted, {
-        url: outcome.finalUrl,
-        parseYield,
-      }),
+      modelOutputToImportRecipe(extracted, outcome.finalUrl),
       options,
     );
   }
 
   if (source.kind === "html") {
     const validatedUrl = validateExternalHttpUrl(source.url).toString();
-    const parseStructured =
-      options?.parseHtmlStructured ?? htmlWasm.parse_scraped_recipe;
-
     let recipe: ImportRecipe | undefined;
     try {
-      const scraped = parseStructured(source.html, validatedUrl);
+      const scraped = htmlWasm.parse_scraped_recipe(source.html, validatedUrl);
       if (hasUsableRecipeContent(scraped))
         recipe = scrapedToImportRecipe(scraped);
-    } catch {
-      // SILENT: fall through to readable Markdown + LLM extraction.
+    } catch (error) {
+      if (typeof error !== "string" || !error.startsWith("Failed to scrape:")) {
+        log.warn(
+          "Structured recipe HTML extraction failed; trying readable Markdown",
+          {
+            error: getErrorMessage(error),
+          },
+        );
+      }
     }
 
     if (recipe) return finalizeWithHybridIngredients(recipe, options);
 
-    const markdown = extractReadableMarkdown(source.html).trim();
+    const markdown = htmlWasm.extract_readable_markdown(source.html).trim();
     if (!markdown) {
       throw new Error("No readable recipe content found in that HTML.");
     }
@@ -526,10 +501,7 @@ export async function importSingleRecipe(
     });
 
     return finalizeWithHybridIngredients(
-      modelOutputToImportRecipe(extracted, {
-        url: validatedUrl,
-        parseYield,
-      }),
+      modelOutputToImportRecipe(extracted, validatedUrl),
       options,
     );
   }
@@ -539,8 +511,9 @@ export async function importSingleRecipe(
     if (!text) {
       throw new Error("Paste recipe text or Markdown to extract.");
     }
-    const url = source.url?.trim()
-      ? validateExternalHttpUrl(source.url.trim()).toString()
+    const sourceUrl = source.url?.trim();
+    const url = sourceUrl
+      ? validateExternalHttpUrl(sourceUrl).toString()
       : undefined;
     const ai = options?.ai;
     if (!ai) {
@@ -554,7 +527,7 @@ export async function importSingleRecipe(
     });
 
     return finalizeWithHybridIngredients(
-      modelOutputToImportRecipe(extracted, { url, parseYield }),
+      modelOutputToImportRecipe(extracted, url),
       options,
     );
   }
@@ -577,7 +550,7 @@ export async function importSingleRecipe(
     });
 
     return finalizeWithHybridIngredients(
-      modelOutputToImportRecipe(extracted, { parseYield }),
+      modelOutputToImportRecipe(extracted),
       options,
     );
   }
@@ -628,7 +601,7 @@ export async function importSingleRecipe(
   });
 
   return finalizeWithHybridIngredients(
-    modelOutputToImportRecipe(extracted, { parseYield }),
+    modelOutputToImportRecipe(extracted),
     options,
   );
 }

@@ -36,7 +36,6 @@ function makeFakeConfigDb(options: {
 }) {
   const locks: Array<{ table: unknown; mode: string }> = [];
   const updateCalls: Array<{ table: unknown }> = [];
-  let releaseTouchTransaction: (() => void) | undefined;
 
   const makeSelectChain = (rowsForTable: (table: unknown) => unknown[]) => ({
     from: vi.fn((table: unknown) => {
@@ -112,19 +111,8 @@ function makeFakeConfigDb(options: {
         return [];
       }),
     ),
-    transaction: vi.fn(
-      async <T>(run: (transaction: typeof tx) => Promise<T>) => {
-        if (releaseTouchTransaction) {
-          await new Promise<void>((resolve) => {
-            const release = releaseTouchTransaction;
-            releaseTouchTransaction = () => {
-              release?.();
-              resolve();
-            };
-          });
-        }
-        return run(tx);
-      },
+    transaction: vi.fn(<T>(run: (transaction: typeof tx) => Promise<T>) =>
+      run(tx),
     ),
   };
 
@@ -231,7 +219,8 @@ describe("captureDepsForDatabase config grant touch throttling", () => {
       },
     );
 
-    await expect(Promise.all(waitUntil)).resolves.toBeDefined();
+    expect(waitUntil).toHaveLength(1);
+    await Promise.all(waitUntil);
     expect(client.transaction).toHaveBeenCalledTimes(1);
     expect(updateCalls).toHaveLength(0);
   });

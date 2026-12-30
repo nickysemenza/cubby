@@ -11,7 +11,7 @@ import type { CountedProgressState } from "~/ui/primitives/progress-eta";
 /** Result of importing a single recipe into the DB. */
 export type ImportResult =
   | { status: "importing" }
-  | { status: "done"; id: string; hasImage?: boolean }
+  | { status: "done"; id: string }
   | { status: "error"; message: string };
 
 /** Photo work is independent from recipe persistence, so a failed photo can retry alone. */
@@ -52,27 +52,21 @@ export type ExtractStageKey =
   | "ready";
 
 /** Live counters tracked across section triage, chunk extraction, and image triage. */
+type ExtractionCounter = {
+  done: number;
+  total: number;
+  inFlight: number;
+  startedAtMs?: number;
+  updatedAtMs?: number;
+};
+
 export type ExtractLiveState = {
   /** True while waiting on `startCookbookExtractionRun` before WASM runs. */
   startingRun: boolean;
   /** Currently active mid-pipeline stage driven by RPC callbacks and WASM progress. */
   activeStage: "triage" | "extract" | "images";
-  triage: {
-    done: number;
-    total: number;
-    inFlight: number;
-    started: boolean;
-    startedAtMs?: number;
-    updatedAtMs?: number;
-  };
-  images: {
-    done: number;
-    total: number;
-    inFlight: number;
-    started: boolean;
-    startedAtMs?: number;
-    updatedAtMs?: number;
-  };
+  triage: ExtractionCounter;
+  images: ExtractionCounter;
   /** Latest extract-phase WASM `Progress` snapshot, preserved after entering image triage. */
   extractProgress: Progress | null;
   /** Latest WASM `Progress` snapshot from any phase. */
@@ -93,7 +87,6 @@ export type ExtractPhase =
   | { status: "opened" }
   | {
       status: "extracting";
-      progress: Progress | null;
       live: ExtractLiveState;
     }
   | { status: "ready"; live?: ExtractLiveState }
@@ -103,14 +96,6 @@ export type ExtractPhase =
       failedStage?: ExtractStageKey;
       live?: ExtractLiveState;
     };
-
-/** Book-level metadata read from the EPUB's OPF (absent on the JSON path). */
-type BookMeta = {
-  author: string[];
-  subjects: string[];
-  /** Canonical GTIN-14 from the OPF's `<dc:identifier>`s; null if none is an ISBN. */
-  isbn: string | null;
-};
 
 /** What the outline says about a book before anything is extracted. */
 type BookOutlineView = {
@@ -141,7 +126,6 @@ export type Book = {
   extraction?: CookbookExtraction;
   /** The run's diagnostics. Null for a JSON load, which has no run. */
   report?: CookbookRunReport | null;
-  meta?: BookMeta;
   /** Cover image read from the EPUB (absent for JSON / from-source paths). */
   cover?: { bytes: Uint8Array; mime: string };
   /** Object URL for the cover, so the card can show it before import. */

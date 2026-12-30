@@ -21,12 +21,9 @@ export interface EntityDetailUpdateInput<E extends EditableEntity> {
 }
 
 export interface EntityDetailController<TData> {
-  isEditing: boolean;
   error: string | undefined;
   isPending: boolean;
-  startEditing(): void;
   submit(data: TData): void;
-  cancel(): void;
 }
 
 /** Detail-page lifecycle adapter. Rich forms keep their field layout, while
@@ -49,7 +46,6 @@ export function useEntityDetailController<
     entity,
     mutationPort ? { mutationPort } : undefined,
   );
-  const [isEditing, setIsEditing] = useState(false);
   const [error, setError] = useState<string>();
 
   const [isPending, setIsPending] = useState(false);
@@ -65,7 +61,6 @@ export function useEntityDetailController<
 
   useLayoutEffect(() => {
     reset();
-    setIsEditing(false);
     return invalidateAttempt;
   }, [entity, entityId, reset, invalidateAttempt]);
 
@@ -88,7 +83,6 @@ export function useEntityDetailController<
               `${entity} update returned ${execution.operation}.`,
             );
           }
-          setIsEditing(false);
           try {
             await onSuccess?.(execution.result);
           } catch (cause) {
@@ -111,17 +105,8 @@ export function useEntityDetailController<
   );
 
   return {
-    isEditing,
     error,
     isPending,
-    startEditing: () => {
-      reset();
-      setIsEditing(true);
-    },
     submit,
-    cancel: () => {
-      reset();
-      setIsEditing(false);
-    },
   };
 }

@@ -28,6 +28,7 @@ const FEEDS = [
   { file: "meals.ics", label: "Meals" },
   { file: "tasks.ics", label: "Tasks" },
   { file: "outings.ics", label: "Outings" },
+  { file: "garden.ics", label: "Garden" },
 ] as const;
 
 const caldavUrl = (origin: string) => `${origin}/api/caldav/`;
@@ -294,8 +295,8 @@ function CalendarSubscriptionSection({
       <Stack gap="xs">
         <span className="text-sm font-medium">Read-only subscriptions</span>
         <Description size="xs">
-          Subscribe for an hourly view of planned meals and task due dates.
-          These calendars cannot create or edit Cubby records.
+          Subscribe for an hourly view of meals, task due dates, outings and
+          garden dates. These calendars cannot create or edit Cubby records.
         </Description>
       </Stack>
       {token ? (
@@ -304,8 +305,8 @@ function CalendarSubscriptionSection({
             <FeedRow key={feed.file} origin={origin} token={token} {...feed} />
           ))}
           <StatusText tone="warning">
-            Anyone with these URLs can read your meals and tasks. Regenerating
-            them breaks every existing subscription.
+            Anyone with these URLs can read the records in these feeds.
+            Regenerating them breaks every existing subscription.
           </StatusText>
           <Row justify="end">
             <Button

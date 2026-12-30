@@ -8,14 +8,7 @@ import SwiftUI
     import AppKit
 #endif
 
-/// App-level menu commands and keyboard shortcuts. On Mac: File › New (⌘N for the focused entity,
-/// plus a per-entity submenu), Open on Web ⌥⌘O and Copy Link ⇧⌘C for the focused record or list;
-/// View › Refresh ⌘R; Edit › Find ⌘F (the visible list's filter, else global Search) and Search
-/// Everything ⌥⌘F; Edit › Edit Record ⌘E and Delete Record… ⌘⌫ (confirmed) for the open record;
-/// an Actions menu of that record's placed verbs, unavailable ones dimmed with the server's
-/// reason; and a Go menu numbering the sidebar's roots, with a submenu of each root's links.
-/// Settings… (⌘,) is the `Settings` scene's own app-menu item, not a command here. On iOS: ⌘1…⌘N select the
-/// tabs, ⌘F jumps to Search, and ⌘0 opens Dev, which is off the tab bar there.
+/// App-level menu commands and keyboard shortcuts.
 ///
 /// `Commands` runs outside any window's view hierarchy, so it cannot read `@Environment(AppModel
 /// .self)`. Record and list commands read the focused scene's published values (`sceneCommands`,

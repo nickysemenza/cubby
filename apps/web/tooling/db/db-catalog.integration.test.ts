@@ -79,3 +79,47 @@ it("detects an omitted custom migration for a function or trigger", async () => 
     await client.end();
   }
 });
+
+it("detects invalid indexes and disabled triggers against the healthy catalog", async () => {
+  const client = new Client({ connectionString: ctx.databaseUrl });
+  await client.connect();
+  try {
+    await client.query(`
+      CREATE TABLE "SyntheticStatusRow" (code text);
+      CREATE UNIQUE INDEX synthetic_status_code_idx ON "SyntheticStatusRow" (code);
+      CREATE FUNCTION synthetic_status_trigger() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RETURN NEW; END; $$;
+      CREATE TRIGGER synthetic_status_insert BEFORE INSERT ON "SyntheticStatusRow"
+        FOR EACH ROW EXECUTE FUNCTION synthetic_status_trigger();
+    `);
+    const expected = await readSchemaCatalog(ctx.databaseUrl);
+
+    await client.query(`
+      DROP INDEX synthetic_status_code_idx;
+      INSERT INTO "SyntheticStatusRow" (code) VALUES ('dup'), ('dup');
+    `);
+    await expect(
+      client.query(
+        `CREATE UNIQUE INDEX CONCURRENTLY synthetic_status_code_idx ON "SyntheticStatusRow" (code)`,
+      ),
+    ).rejects.toThrow(/could not create unique index/i);
+    await client.query(
+      `ALTER TABLE "SyntheticStatusRow" DISABLE TRIGGER synthetic_status_insert`,
+    );
+
+    const actual = await readSchemaCatalog(ctx.databaseUrl);
+    const diffs = diffSchemaCatalogs(expected, actual);
+    expect(diffs).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /indexes "SyntheticStatusRow"\.synthetic_status_code_idx:.*\[valid\].*\|.*\[invalid\]/,
+        ),
+        expect.stringMatching(
+          /triggers "SyntheticStatusRow"\.synthetic_status_insert:.*\[tgenabled=O\].*\|.*\[tgenabled=D\]/,
+        ),
+      ]),
+    );
+  } finally {
+    await client.end();
+  }
+});

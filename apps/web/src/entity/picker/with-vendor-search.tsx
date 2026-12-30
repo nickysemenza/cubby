@@ -92,7 +92,6 @@ function VendorSearch<TId extends string>({
         build(vendorPickerInputFromDetail(detail)),
       buildSearchHit,
       useOnCreateNew: () => onCreateNew,
-      createNew: "none",
     },
     scope,
   );
@@ -134,11 +133,6 @@ export function WithVendorSearch({
     <VendorSearch<VendorName>
       build={(row) => buildVendorComboboxItem(row, { itemId: "name" })}
       buildSearchHit={(hit) => {
-        // Destructuring the real `id` here while the item's own `id` stays the
-        // NAME (per this module's doc above) looks like a bug — it isn't. The
-        // combobox item's identity is deliberately the name; `id` is consumed
-        // only by the icon, to resolve a rename-proof logo via `VendorMark`'s
-        // `vendorId` prop.
         const item = buildSearchHitComboboxItem(hit, "vendor");
         return { ...item, id: hit.title };
       }}

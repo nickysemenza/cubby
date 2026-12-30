@@ -111,22 +111,16 @@ function structuredReadResult(
   return { ...result, structuredOutput: data };
 }
 
-/** The private Cubby MCP server's transport for one run. */
-function cubbyMcpFetch(
-  services: () => RunServices,
-  model: () => string,
-): typeof fetch {
-  return (input, init) =>
-    services().mcpFetch(new Request(input, init), model());
-}
-
 async function connectCubbyMcp(
   services: () => RunServices,
   model: () => string,
 ): Promise<Client> {
   const transport = new StreamableHTTPClientTransport(
     new URL(MCP_PLACEHOLDER_URL),
-    { fetch: cubbyMcpFetch(services, model) },
+    {
+      fetch: (input, init) =>
+        services().mcpFetch(new Request(input, init), model()),
+    },
   );
   const client = new Client(
     { name: "cubby-purchase-agent", version: "1.0.0" },
@@ -451,7 +445,6 @@ export async function settleMailAttemptLimit(input: {
  * bytes in memory and leaves only a placeholder in the durable result; the
  * coordinator's `beforeRequest` shows the image to the model.
  */
-/** A Cubby MCP call result as the agent's tool output. */
 export function cubbyToolResult(
   raw: unknown,
   structured = false,
@@ -487,13 +480,6 @@ export function cubbyToolResult(
             : []),
         ]
       : undefined;
-  const content: NonNullable<ToolExecutionResult["output"]> = [];
-  for (const block of parsed.content) {
-    const text = textBlock.safeParse(block);
-    if (text.success) content.push({ type: "text", text: text.data.text });
-    const image = imageBlock.safeParse(block);
-    if (image.success) content.push(image.data);
-  }
   // Mail and private repair reads return an attachment’s bytes. The model receives
   // them as media rather than as base64 text.
   const payload = attachmentMedia(parsed.structuredContent);
@@ -513,6 +499,13 @@ export function cubbyToolResult(
       diagnostics,
     };
     return structured ? structuredReadResult(result, JSON.parse(text)) : result;
+  }
+  const content: NonNullable<ToolExecutionResult["output"]> = [];
+  for (const block of parsed.content) {
+    const text = textBlock.safeParse(block);
+    if (text.success) content.push({ type: "text", text: text.data.text });
+    const image = imageBlock.safeParse(block);
+    if (image.success) content.push(image.data);
   }
   if (content.length === 0 && parsed.structuredContent !== undefined)
     content.push({
@@ -1020,8 +1013,10 @@ async function commitMailLines(
   // Claiming the next Email changes the current source before this parent
   // task completes. Resume its confirmed result without rebinding against
   // the next Email. A fresh task must still pass the live source check.
-  const key = "mail-confirmed:" + (await sha256Hex(JSON.stringify(stamped)));
-  const saved = continueAfterCommit
+  const key = continueAfterCommit
+    ? "mail-confirmed:" + (await sha256Hex(JSON.stringify(stamped)))
+    : undefined;
+  const saved = key
     ? await api.memo<{ receipt: MemoValue }>(key, context)
     : undefined;
   if (saved)
@@ -1039,7 +1034,7 @@ async function commitMailLines(
   );
   const result = cubbyToolResult(response, true);
   if (
-    !continueAfterCommit ||
+    !key ||
     result.isError ||
     !bound.order ||
     !confirmedPurchase(bound.order, response.structuredContent)
@@ -1273,7 +1268,6 @@ export function cubbyMcpExtension(
           ? { deferred: true as const }
           : {}),
         description: tool.description,
-        // MCP tool input schemas are always JSON-Schema objects.
         parameters: tool.inputSchema,
         replay: "safe",
         ...(structured(tool.name)

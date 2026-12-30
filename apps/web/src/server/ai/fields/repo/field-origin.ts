@@ -65,6 +65,8 @@ const usedAnswer = z.object({
  * A guess's id: the Ask that produced it, or its `inputHash` once Answers
  * are produced without one (ADR 0036).
  */
+const auditedAnswer = usedAnswer.omit({ run: true });
+
 const answerId = sql`coalesce(a."askId"::text, a."inputHash")`;
 
 /** The same exact answer keys and precedence as the fill job. Never
@@ -144,7 +146,7 @@ async function readCubbyWrite(
       AND a."recordKey" = ${scopeKey} AND a.field = ${field}
     ORDER BY l."createdAt" DESC, l.id DESC
     LIMIT 1`);
-  return usedAnswer.safeParse(result.rows[0]).data ?? null;
+  return auditedAnswer.safeParse(result.rows[0]).data ?? null;
 }
 
 const decisionRow = z.object({
@@ -290,8 +292,7 @@ async function visibleGuess(
     guess.runnerUp &&
     !emptyFieldProposal(guess.runnerUp.value) &&
     !undecidedFieldValue(entity, field, guess.runnerUp.value) &&
-    !wasVetoed(guess.runnerUp.value) &&
-    guess.runnerUp.value !== guess.value
+    !wasVetoed(guess.runnerUp.value)
       ? guess.runnerUp
       : null;
   const liveCodes = reference
@@ -372,25 +373,17 @@ export async function describeFieldOrigin(
       released: false,
     };
   const open = undecidedFieldValue(entity, field, value);
-  if (!open && independentPrediction(entity, field))
-    return {
-      ...base,
-      holder: "person",
-      at: null,
-      confidence: null,
-      keptAt: null,
-      writer: null,
-      released: false,
-    };
-  const written = open
-    ? null
-    : await readCubbyWrite(db, entity, recordId, field);
+  const independent = !open && independentPrediction(entity, field);
+  const written =
+    open || independent
+      ? null
+      : await readCubbyWrite(db, entity, recordId, field);
   const cubbyAnswer =
     written?.output.proposal &&
     written.output.proposal.value === String(value ?? "")
       ? written
       : null;
-  if (!open && !cubbyAnswer && plan.field.apply !== "auto")
+  if (independent || (!open && !cubbyAnswer && plan.field.apply !== "auto"))
     return {
       ...base,
       holder: "person",

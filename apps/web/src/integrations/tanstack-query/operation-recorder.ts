@@ -45,7 +45,6 @@ const parseObservedFailure = <Failure>(failure: Failure): ObservedFailure => {
 function isOperationCancellation(error: ObservedFailure): boolean {
   return (
     isCancelledError(error) ||
-    (error instanceof DOMException && error.name === "AbortError") ||
     (error instanceof Error && error.name === "AbortError")
   );
 }
@@ -133,15 +132,14 @@ export function finishObservedOperation<Failure>(
   options: { result?: unknown; error?: Failure },
 ): void {
   const failure =
-    options.error === undefined
-      ? undefined
-      : parseObservedFailure(options.error);
+    "error" in options ? parseObservedFailure(options.error) : undefined;
   const durationMs = performance.now() - observed.startedAt;
-  const outcome: OperationOutcome = failure
-    ? isOperationCancellation(failure)
-      ? "cancelled"
-      : "error"
-    : "success";
+  const outcome: OperationOutcome =
+    failure !== undefined
+      ? isOperationCancellation(failure)
+        ? "cancelled"
+        : "error"
+      : "success";
   if (observed.kind === "query") {
     recordQueryOperation({
       id: observed.id,
@@ -166,7 +164,9 @@ export function finishObservedOperation<Failure>(
     entity: observed.entity,
     elapsedMs: Math.round(durationMs),
     outcome,
-    ...(failure ? { error: failure } : { result: options.result }),
+    ...(failure !== undefined
+      ? { error: failure }
+      : { result: options.result }),
   };
   if (outcome === "error" && "window" in globalThis)
     console.error(`<< ${observed.id} ${observed.operation}`, payload);
@@ -181,28 +181,6 @@ export function operationHeaders(observed: ObservedOperation): HeadersInit {
   });
 }
 
-const queryStarts = new Map<
-  string,
-  { descriptor: OperationDescriptor; startedAt: number }
->();
-const mutationStarts = new Map<
-  number,
-  { descriptor: OperationDescriptor; id: string; startedAt: number }
->();
-
-const finishCachedQuery = (hash: string, outcome: OperationOutcome): void => {
-  const active = queryStarts.get(hash);
-  if (!active) return;
-  queryStarts.delete(hash);
-  recordQueryOperation({
-    operation: active.descriptor.operation,
-    transport: active.descriptor.transport,
-    kind: "fetch",
-    durationMs: performance.now() - active.startedAt,
-    outcome,
-  });
-};
-
 /**
  * Install once when the browser QueryClient is created, before hydration.
  * The cache subscriptions only feed the perf overlay, so nothing installs
@@ -210,6 +188,28 @@ const finishCachedQuery = (hash: string, outcome: OperationOutcome): void => {
  */
 export function installOperationRecorder(queryClient: QueryClient): () => void {
   if (!FLAGS.perfOverlay) return () => {};
+  const queryStarts = new Map<
+    string,
+    { descriptor: OperationDescriptor; startedAt: number }
+  >();
+  const mutationStarts = new Map<
+    number,
+    { descriptor: OperationDescriptor; id: string; startedAt: number }
+  >();
+
+  const finishCachedQuery = (hash: string, outcome: OperationOutcome): void => {
+    const active = queryStarts.get(hash);
+    if (!active) return;
+    queryStarts.delete(hash);
+    recordQueryOperation({
+      operation: active.descriptor.operation,
+      transport: active.descriptor.transport,
+      kind: "fetch",
+      durationMs: performance.now() - active.startedAt,
+      outcome,
+    });
+  };
+
   const unsubscribeQuery = queryClient.getQueryCache().subscribe((event) => {
     const query = event.query;
     const descriptor = operationDescriptor(query.queryKey, query.meta);

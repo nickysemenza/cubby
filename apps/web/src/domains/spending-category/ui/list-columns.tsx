@@ -58,10 +58,13 @@ function SpendingCategoryInspector({
                       entity="productCategory"
                       id={mapping.id}
                       name={mapping.name}
-                    />{" "}
-                    <span className="text-muted-foreground">
-                      {!mapping.inherited && "Direct"}
-                    </span>
+                    />
+                    {!mapping.inherited ? (
+                      <>
+                        {" "}
+                        <span className="text-muted-foreground">Direct</span>
+                      </>
+                    ) : null}
                   </li>
                 ))}
               </ul>

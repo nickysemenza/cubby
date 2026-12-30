@@ -49,8 +49,15 @@ export async function resolveShortcode(
 ): Promise<EntityRef | null> {
   const parsed = parseShortcode(code);
   if (!parsed) return null;
-  const [row] = await resolveParsed(db, parsed.type, [parsed.shortcode]);
-  return row ? parseEntityRef(row.entity, row.id) : null;
+  const table: ShortcodeTable = SHORTCODE_TABLE[parsed.type];
+  // Keep tombstones so historical references still resolve to their identity.
+  // Callers that require a live record enforce that in their entity reader.
+  const [row] = await unwrapDb(db)
+    .select({ id: table.id })
+    .from(table)
+    .where(eq(table.shortcode, parsed.shortcode))
+    .limit(1);
+  return row ? parseEntityRef(parsed.type, row.id) : null;
 }
 
 /** Resolves only live rows of the expected entity; a mismatched prefix is null. */
@@ -72,20 +79,52 @@ export async function resolveLiveShortcode<E extends ShortcodeEntity>(
   return row ? parseEntityId(entity, row.id) : null;
 }
 
+function groupValidShortcodes<E extends ShortcodeEntity>(
+  entity: E,
+  codes: readonly string[],
+) {
+  const originalsByCanonical = new Map<string, string[]>();
+  const invalid: string[] = [];
+  for (const code of codes) {
+    const parsed = parseShortcode(code);
+    if (!parsed || parsed.type !== entity) {
+      invalid.push(code);
+      continue;
+    }
+    const originals = originalsByCanonical.get(parsed.shortcode);
+    if (originals) originals.push(code);
+    else originalsByCanonical.set(parsed.shortcode, [code]);
+  }
+  return { originalsByCanonical, invalid };
+}
+
+async function throwMissingShortcodes(
+  db: RepositoryQueryInput,
+  entity: ShortcodeEntity,
+  missing: readonly string[],
+): Promise<never> {
+  const explained = await Promise.all(
+    missing.map((code) => describeUnresolvableCode(db, entity, code)),
+  );
+  const unexplained = missing.filter((_, index) => explained[index] === null);
+  throw createAppError(
+    ENTITY_NOT_FOUND_REASON[entity],
+    [
+      ...(unexplained.length > 0
+        ? [`${ENTITY_LABEL[entity]} not found: ${unexplained.join(", ")}`]
+        : []),
+      ...explained.filter((line) => line !== null),
+    ].join(" "),
+  );
+}
+
 /** Invalid, cross-entity, and soft-deleted codes are absent from the result. */
 export async function resolveLiveShortcodes<E extends ShortcodeEntity>(
   db: RepositoryQueryInput,
   codes: readonly string[],
   entity: E,
 ): Promise<Map<string, EntityId<E>>> {
-  const originalsByCanonical = new Map<string, string[]>();
-  for (const code of codes) {
-    const parsed = parseShortcode(code);
-    if (!parsed || parsed.type !== entity) continue;
-    const originals = originalsByCanonical.get(parsed.shortcode);
-    if (originals) originals.push(code);
-    else originalsByCanonical.set(parsed.shortcode, [code]);
-  }
+  const { originalsByCanonical } = groupValidShortcodes(entity, codes);
   if (originalsByCanonical.size === 0) return new Map();
 
   const table: ShortcodeTable = SHORTCODE_TABLE[entity];
@@ -128,18 +167,7 @@ export async function resolveRowsOrThrow<E extends ShortcodeEntity>(
   codes: readonly string[],
 ): Promise<Map<string, InferSelectModel<ShortcodeTableFor<E>>>> {
   if (codes.length === 0) return new Map();
-  const originalsByCanonical = new Map<string, string[]>();
-  const invalid: string[] = [];
-  for (const code of codes) {
-    const parsed = parseShortcode(code);
-    if (!parsed || parsed.type !== entity) {
-      invalid.push(code);
-      continue;
-    }
-    const originals = originalsByCanonical.get(parsed.shortcode);
-    if (originals) originals.push(code);
-    else originalsByCanonical.set(parsed.shortcode, [code]);
-  }
+  const { originalsByCanonical, invalid } = groupValidShortcodes(entity, codes);
   const resolved = new Map<string, InferSelectModel<ShortcodeTableFor<E>>>();
   if (originalsByCanonical.size > 0) {
     const table: ShortcodeTable = SHORTCODE_TABLE[entity];
@@ -168,19 +196,7 @@ export async function resolveRowsOrThrow<E extends ShortcodeEntity>(
     ...codes.filter((code) => !resolved.has(code)),
   ]);
   if (missing.length > 0) {
-    const explained = await Promise.all(
-      missing.map((code) => describeUnresolvableCode(db, entity, code)),
-    );
-    const unexplained = missing.filter((_, index) => explained[index] === null);
-    throw createAppError(
-      ENTITY_NOT_FOUND_REASON[entity],
-      [
-        ...(unexplained.length > 0
-          ? [`${ENTITY_LABEL[entity]} not found: ${unexplained.join(", ")}`]
-          : []),
-        ...explained.filter((line) => line !== null),
-      ].join(" "),
-    );
+    await throwMissingShortcodes(db, entity, missing);
   }
   return resolved;
 }
@@ -238,24 +254,10 @@ export async function resolveAllOrThrow<E extends ShortcodeEntity>(
   entity: E,
   codes: readonly string[],
 ): Promise<EntityId<E>[]> {
-  if (codes.length === 0) return [];
   const resolved = await resolveLiveShortcodes(db, codes, entity);
   const missing = codes.filter((code) => !resolved.has(code));
   if (missing.length > 0) {
-    const codes = uniq(missing);
-    const explained = await Promise.all(
-      codes.map((code) => describeUnresolvableCode(db, entity, code)),
-    );
-    const unexplained = codes.filter((_, index) => explained[index] === null);
-    throw createAppError(
-      ENTITY_NOT_FOUND_REASON[entity],
-      [
-        ...(unexplained.length > 0
-          ? [`${ENTITY_LABEL[entity]} not found: ${unexplained.join(", ")}`]
-          : []),
-        ...explained.filter((line) => line !== null),
-      ].join(" "),
-    );
+    await throwMissingShortcodes(db, entity, uniq(missing));
   }
   return codes.map((code) => resolved.get(code)!);
 }
@@ -266,7 +268,6 @@ export async function resolveAllPresent<E extends ShortcodeEntity>(
   entity: E,
   codes: readonly string[],
 ): Promise<EntityId<E>[]> {
-  if (codes.length === 0) return [];
   const resolved = await resolveLiveShortcodes(db, codes, entity);
   return codes.flatMap((code) => {
     const id = resolved.get(code);
@@ -319,17 +320,22 @@ export async function resolveShortcodes(
   );
 }
 
-/** Reverse lookup, keyed by `entityRefKey` to prevent cross-entity collisions. */
-export async function lookupShortcodes(
-  db: RepositoryQueryInput,
-  refs: readonly EntityRef[],
-): Promise<Map<string, string>> {
+function groupEntityIds(refs: readonly EntityRef[]) {
   const byEntity = new Map<ShortcodeEntity, Set<string>>();
   for (const ref of refs) {
     const bucket = byEntity.get(ref.entity);
     if (bucket) bucket.add(ref.id);
     else byEntity.set(ref.entity, new Set([ref.id]));
   }
+  return byEntity;
+}
+
+/** Reverse lookup, keyed by `entityRefKey` to prevent cross-entity collisions. */
+export async function lookupShortcodes(
+  db: RepositoryQueryInput,
+  refs: readonly EntityRef[],
+): Promise<Map<string, string>> {
+  const byEntity = groupEntityIds(refs);
 
   const codes = new Map<string, string>();
   await Promise.all(
@@ -359,12 +365,7 @@ export async function lookupEntityLabels(
   db: RepositoryQueryInput,
   refs: readonly EntityRef[],
 ): Promise<Map<string, string>> {
-  const byEntity = new Map<ShortcodeEntity, Set<string>>();
-  for (const ref of refs) {
-    const bucket = byEntity.get(ref.entity);
-    if (bucket) bucket.add(ref.id);
-    else byEntity.set(ref.entity, new Set([ref.id]));
-  }
+  const byEntity = groupEntityIds(refs);
 
   if (byEntity.size === 0) return new Map();
   const branches = await Promise.all(
@@ -497,33 +498,4 @@ export async function lookupEntityReferences<E extends ShortcodeEntity>(
     },
   ]);
   return result;
-}
-
-interface ResolvedRow<E extends ShortcodeEntity> {
-  entity: E;
-  id: EntityId<E>;
-  shortcode: ShortcodeFor<E>;
-}
-
-async function resolveParsed<E extends ShortcodeEntity>(
-  db: RepositoryQueryInput,
-  entity: E,
-  codes: readonly string[],
-): Promise<ResolvedRow<E>[]> {
-  if (codes.length === 0) return [];
-  const table: ShortcodeTable = SHORTCODE_TABLE[entity];
-  // No `notDeleted` filter: resolution answers "what does this code name",
-  // which stays true after a soft delete. Callers that need a LIVE row (every
-  // detail route) get their 404 from the subsequent `getByID`, which does
-  // filter — and that split is deliberate, so scanning the label on a bin you
-  // deleted says "this location was deleted" rather than "no such code".
-  const rows = await unwrapDb(db)
-    .select({ id: table.id, shortcode: table.shortcode })
-    .from(table)
-    .where(inArray(table.shortcode, [...codes]));
-  return rows.map((row) => ({
-    entity,
-    id: parseEntityId(entity, row.id),
-    shortcode: parseShortcodeFor(entity, row.shortcode),
-  }));
 }

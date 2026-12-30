@@ -22,43 +22,29 @@ export function PrevNextButtons({
   children?: ReactNode;
   compact?: boolean;
 }) {
+  const renderStep = (step: Step, icon: ReactNode) => (
+    <Button
+      type="button"
+      variant="outline"
+      size={compact ? "icon-xs" : "icon-sm"}
+      mobileSize={compact ? "compact" : "touch"}
+      aria-label={step.label}
+      aria-keyshortcuts={step.shortcut}
+      title={step.shortcut ? `${step.label} (${step.shortcut})` : undefined}
+      disabled={step.disabled}
+      onPointerEnter={step.onIntent}
+      onFocus={step.onIntent}
+      onClick={step.onClick}
+    >
+      {icon}
+    </Button>
+  );
+
   return (
     <>
-      <Button
-        type="button"
-        variant="outline"
-        size={compact ? "icon-xs" : "icon-sm"}
-        mobileSize={compact ? "compact" : "touch"}
-        aria-label={previous.label}
-        aria-keyshortcuts={previous.shortcut}
-        title={
-          previous.shortcut
-            ? `${previous.label} (${previous.shortcut})`
-            : undefined
-        }
-        disabled={previous.disabled}
-        onPointerEnter={previous.onIntent}
-        onFocus={previous.onIntent}
-        onClick={previous.onClick}
-      >
-        <ChevronLeftIcon aria-hidden />
-      </Button>
+      {renderStep(previous, <ChevronLeftIcon aria-hidden />)}
       {children}
-      <Button
-        type="button"
-        variant="outline"
-        size={compact ? "icon-xs" : "icon-sm"}
-        mobileSize={compact ? "compact" : "touch"}
-        aria-label={next.label}
-        aria-keyshortcuts={next.shortcut}
-        title={next.shortcut ? `${next.label} (${next.shortcut})` : undefined}
-        disabled={next.disabled}
-        onPointerEnter={next.onIntent}
-        onFocus={next.onIntent}
-        onClick={next.onClick}
-      >
-        <ChevronRightIcon aria-hidden />
-      </Button>
+      {renderStep(next, <ChevronRightIcon aria-hidden />)}
     </>
   );
 }

@@ -120,10 +120,9 @@ public final class GenericEntityListModel {
     }
 
     public let descriptor: EntityDescriptor
-    private var coreRows: [EntityRow] = [] {
+    public private(set) var rows: [EntityRow] = [] {
         didSet { sectionsRevision &+= 1 }
     }
-    public var rows: [EntityRow] { coreRows }
     public private(set) var meta: ListPageMeta? {
         didSet { sectionsRevision &+= 1 }
     }
@@ -652,7 +651,7 @@ public final class GenericEntityListModel {
         guard source.map({ AnyHashable($0.id) != AnyHashable(newSource.id) }) ?? true else { return }
         source = newSource
         cancelRequest()
-        coreRows = []
+        rows = []
         meta = nil
         page = 1
         hasLoaded = false
@@ -746,7 +745,7 @@ public final class GenericEntityListModel {
         filters = reopened
         cancelRequest()
         resetFoldedGroups()
-        coreRows = []
+        rows = []
         meta = nil
         page = 1
         hasLoaded = false
@@ -942,7 +941,7 @@ public final class GenericEntityListModel {
         resetFoldedGroups()
         if discardingScope {
             cancelRequest()
-            coreRows = []
+            rows = []
             memberships = []
             rootBatches = []
             expandedNodes = []
@@ -955,7 +954,6 @@ public final class GenericEntityListModel {
         timelineError = nil
         isLoadingTimeline = false
         meta = nil
-        coreRows = rows
         if source == nil {
             searchModel?.setLoader(
                 Self.searchLoader(
@@ -993,12 +991,6 @@ public final class GenericEntityListModel {
         if queryChanged || resetsMembership || changesFolding {
             await refreshQuery(discardingScope: scopeChanged || resetsMembership || changesFolding)
             return
-        }
-        if source == nil {
-            searchModel?.setLoader(
-                Self.searchLoader(
-                    descriptor: descriptor, client: client, filters: filters, pageSize: pageSize,
-                    sort: sort, resultMembership: resultMembership))
         }
         if newView == .timeline, timeline == nil, !isLoadingTimeline { await loadTimeline() }
     }
@@ -1039,20 +1031,6 @@ public final class GenericEntityListModel {
         await beginRequest(page: nextPage, as: .loadingNextPage).value
     }
 
-    /// Compatibility for callers migrating from page-driven ownership. New code should use the
-    /// three intent-named operations above.
-    public func load(page requestedPage: Int = 1) async {
-        if requestedPage <= 1 {
-            if hasLoaded {
-                await refresh()
-            } else {
-                await loadInitial()
-            }
-        } else if requestedPage == page + 1 {
-            await loadNextPage()
-        }
-    }
-
     private func loadFirstPage(as requestedActivity: Activity) async {
         guard source != nil || descriptor.key.nativeActions.contains(.list) else {
             cancelRequest()
@@ -1070,7 +1048,6 @@ public final class GenericEntityListModel {
             baseChanges.reset()
             phase = .loading
         }
-        coreRows = rows
         await beginRequest(page: 1, as: requestedActivity).value
     }
 
@@ -1095,11 +1072,11 @@ public final class GenericEntityListModel {
                 else { return }
                 let replacing = requestedActivity != .loadingNextPage
                 if replacing {
-                    coreRows = pages.uniqueRows
+                    rows = pages.uniqueRows
                     hasLoaded = true
                 } else {
                     var ids = Set(rows.map(\.id))
-                    coreRows.append(contentsOf: first.items.filter { ids.insert($0.id).inserted })
+                    rows.append(contentsOf: first.items.filter { ids.insert($0.id).inserted })
                 }
                 page = requestedPage + pages.count - 1
                 if replacing {
@@ -1107,7 +1084,7 @@ public final class GenericEntityListModel {
                     rootBatches = first.meta.batches ?? []
                     if listFoldsProductGroups {
                         foldedGroupGeneration += 1
-                        let currentFoldedIDs = Set(coreRows.filter { $0.groupFold != nil }.map(\.id))
+                        let currentFoldedIDs = Set(rows.filter { $0.groupFold != nil }.map(\.id))
                         expandedFoldedGroupIDs.formIntersection(currentFoldedIDs)
                         // Expanded members stay on screen until their own reload answers.
                         foldedGroupMembers = foldedGroupMembers.filter {

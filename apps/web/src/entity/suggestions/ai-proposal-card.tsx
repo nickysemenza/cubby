@@ -8,7 +8,7 @@ import { cn } from "cn";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 
 import { DateDisplay } from "~/ui/data-ink/date-display";
-import { badgeToneTextClass, statusTone } from "~/ui/data-ink/status-tone";
+import { badgeToneTextClass } from "~/ui/data-ink/status-tone";
 import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
 import { Button } from "~/ui/primitives/button";
@@ -17,13 +17,7 @@ import { KeyHint } from "~/ui/primitives/kbd";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-/** Confidence → text color, from the shared status tone so every AI-suggestion
- * surface agrees. */
-export const confidenceColor = {
-  high: badgeToneTextClass[statusTone("confidence", "high")],
-  medium: badgeToneTextClass[statusTone("confidence", "medium")],
-  low: badgeToneTextClass[statusTone("confidence", "low")],
-} satisfies Record<Confidence, string>;
+export const confidenceColor = badgeToneTextClass.secondary;
 
 /**
  * Where an AI answer came from, in the recipe flow footer's voice.
@@ -101,12 +95,6 @@ export function AiTextDiff({
 /**
  * One AI answer, presented as a proposal: what the model produced, how sure it
  * is, why, where it came from, and two ways out.
- *
- * Replaces `ConfidenceReasoningCard`, which showed confidence and reasoning and
- * nothing else — every surface then bolted its own Accept/Dismiss row, its own
- * "applied" toast and, in one case, hid the reasoning in a `title` tooltip that
- * a touch device can never open. The parts that were drifting are the ones this
- * owns now.
  *
  * - **Reasoning is always visible.** It is the only thing that makes a
  *   confidence label mean anything, and a tooltip is not a place to put it.
@@ -187,7 +175,7 @@ export function AiProposalCard({
             {icon ? <AttributeIcon name={icon} /> : null}
             {label}
           </span>
-          <span className={cn("tabular-nums", confidenceColor[confidence])}>
+          <span className={cn("tabular-nums", confidenceColor)}>
             {formatConfidence(probability, confidence)}
           </span>
         </Row>

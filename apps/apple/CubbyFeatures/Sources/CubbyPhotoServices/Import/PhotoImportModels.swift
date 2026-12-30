@@ -90,17 +90,6 @@ package struct PhotoDestinationOption: Identifiable, Sendable {
             "New \(descriptor.singular)"
         }
     }
-
-    package func menuTitle(for source: EntityRow) -> String {
-        switch route.kind {
-        case .createRelated:
-            "Create \(descriptor.singular) for \(source.id)"
-        case .existingRelated:
-            "Choose existing \(descriptor.singular) for \(source.id)"
-        case .`self`, .createSelf:
-            menuTitle
-        }
-    }
 }
 
 package struct PhotoSourceTypeOption: Identifiable, Sendable {

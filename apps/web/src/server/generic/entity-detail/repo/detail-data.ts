@@ -225,7 +225,6 @@ export async function getDetailActivity(
   const rows = z.array(activityRowSchema).parse(result);
   const items = rows.slice(0, input.limit).map((row) => ({
     ...row,
-    date: row.date,
     subtitle: row.subtitle ?? undefined,
     amountCents: row.amountCents ?? undefined,
     actor: row.actor ?? undefined,

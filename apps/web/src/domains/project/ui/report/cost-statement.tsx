@@ -14,27 +14,20 @@ import {
 import { NoneValue } from "~/ui/primitives/none-value";
 
 import type { ReportBudget } from "./project-report";
-import { comparedRange } from "./report-figures";
-import { heatCellClass } from "./report-parts";
+import {
+  comparedDifference,
+  comparedRange,
+  uncoveredSpend,
+} from "./report-figures";
+import { heatCellClass, REPORT_COST_COLUMNS } from "./report-parts";
 
 type Column = StaticTableColumn<ProjectReportTrade>;
-
-const COST_COLUMNS = [
-  ["materials", "Materials"],
-  ["services", "Services"],
-  ["tools", "Tools"],
-] as const;
 
 const NONE = <NoneValue />;
 
 /** Whole dollars, with the exact amount on hover. */
-const amount = (value: number, className?: string) => (
-  <CurrencyValue
-    value={value}
-    decimals={0}
-    interactive={false}
-    className={className}
-  />
+const amount = (value: number) => (
+  <CurrencyValue value={value} decimals={0} interactive={false} />
 );
 
 /** What hiring out would have added: green where doing it yourself cost less. */
@@ -69,9 +62,11 @@ export function CostStatement({
   const { comparison } = report;
   const max = Math.max(
     0,
-    ...report.trades.flatMap((row) => COST_COLUMNS.map(([key]) => row[key])),
+    ...report.trades.flatMap((row) =>
+      REPORT_COST_COLUMNS.map(([key]) => row[key]),
+    ),
   );
-  const unpriced = comparison ? report.net - comparison.paid : 0;
+  const unpriced = comparison ? uncoveredSpend(report, comparison) : null;
   const columns: Column[] = [
     {
       id: "trade",
@@ -90,7 +85,7 @@ export function CostStatement({
         </span>
       ),
     },
-    ...COST_COLUMNS.map(([key, header]): Column => ({
+    ...REPORT_COST_COLUMNS.map(([key, header]): Column => ({
       id: key,
       header,
       numeric: true,
@@ -123,8 +118,8 @@ export function CostStatement({
             header: "Difference",
             numeric: true,
             cell: (row) => {
-              const compared = comparedRange(row, comparison);
-              return compared ? difference(compared.likely - row.net) : NONE;
+              const delta = comparedDifference(row, comparison);
+              return delta !== null ? difference(delta) : NONE;
             },
             footer: difference(comparison.savedAfterTools.likely),
           },
@@ -163,7 +158,7 @@ export function CostStatement({
         <p className="max-w-[64ch] text-xs text-pretty text-muted-foreground">
           Stronger shading means a larger amount. Hired out is an estimate. A
           green difference is what doing it yourself likely saved.
-          {Math.abs(unpriced) >= 1 ? (
+          {unpriced !== null ? (
             <>
               {" "}
               The estimate does not cover {amount(unpriced)} of what you paid,

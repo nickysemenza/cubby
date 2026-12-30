@@ -175,6 +175,7 @@ export function ForeignMinorAmountFormField({
           <ForeignAmountInput
             id={controlId}
             name={rhfField.name}
+            ref={rhfField.ref}
             currency={currency}
             minorValue={
               typeof rhfField.value === "number" ? rhfField.value : null

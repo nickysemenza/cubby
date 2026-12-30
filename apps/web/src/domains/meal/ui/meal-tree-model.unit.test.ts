@@ -196,6 +196,66 @@ describe("meal-tree-model", () => {
     expect(sub.subRows).toHaveLength(0);
   });
 
+  it.each([true, false])(
+    "attributes repeated subrecipes safely with occurrence path present: %s",
+    (withPath) => {
+      const fixture = syntheticShopping();
+      const [stock] = fixture.decisionNodes;
+      const [noodles, bones] = fixture.items;
+      const shopping = shoppingListOut.parse({
+        ...fixture,
+        decisionNodes: [
+          { ...stock, subRecipeMode: "on_hand" },
+          { ...stock, lineId: "line-stock-2", linePath: "line-stock-2" },
+        ],
+        items: [
+          noodles,
+          {
+            ...bones,
+            haveValue: 0,
+            shortfall: 500,
+            status: "missing",
+            estimatedCost: 4,
+            checkoutCost: 6,
+            covered: false,
+            membership: "buy",
+            perMeal: bones!.perMeal.map((line) => ({
+              ...line,
+              linePath: withPath ? "line-stock-2/line-bones" : undefined,
+            })),
+          },
+        ],
+      });
+
+      const [meal] = buildShoppingByMealTree({
+        data: shopping,
+        excluded: new Set(),
+        checked: new Set(),
+      });
+      const recipe = meal?.subRows[0];
+      const branches = recipe?.subRows.filter(
+        (row) => row.kind === "subrecipe",
+      );
+      const onHand = branches?.find((row) => row.isOnHand);
+      const expanded = branches?.find(
+        (row) => row.decisionNode?.linePath === "line-stock-2",
+      );
+      expect(onHand).toMatchObject({ subRows: [], usedCost: null });
+      expect(expanded).toMatchObject(
+        withPath ? { usedCost: 4, checkoutCost: 6 } : { usedCost: null },
+      );
+      const carrying = branches?.find((row) => row.subRows.length > 0);
+      expect(carrying?.decisionNode?.linePath).toBe(
+        withPath ? "line-stock-2" : undefined,
+      );
+      expect(carrying?.subRows).toMatchObject([
+        { name: "Synthetic broth bones", contributionNeedValue: 500 },
+      ]);
+      expect(branches).toHaveLength(withPath ? 2 : 3);
+      expect(recipe).toMatchObject({ usedCost: 6.5, checkoutCost: 9.5 });
+    },
+  );
+
   it("renders a synthetic recipe_default decision node as an interactive decision row with the default amount", () => {
     const shopping = shoppingListOut.parse({
       ...syntheticShopping({ stockOnHand: true }),
@@ -224,7 +284,7 @@ describe("meal-tree-model", () => {
               targetId: RCP_STOCK,
               name: "Synthetic stock",
               modifier: null,
-              amount: { value: 700, unit: "g" },
+              amount: { value: 450, unit: "g" },
               isRecipeDefault: false,
             },
             {

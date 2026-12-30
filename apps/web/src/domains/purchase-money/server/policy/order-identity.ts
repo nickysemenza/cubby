@@ -206,19 +206,17 @@ export const checkPurchaseMergeSet = <Id extends string, VId extends string>(
     });
   }
 
-  const orderIdBearers = rows.filter((r) => r.orderId !== null);
+  const orderIdBearers = rows.filter(
+    (row): row is typeof row & { orderId: string } => row.orderId !== null,
+  );
   const orderIdentities = new Set(
-    orderIdBearers.flatMap((row) =>
-      row.orderId === null ? [] : [normalizeOrderKey(row.orderId)],
-    ),
+    orderIdBearers.map((row) => normalizeOrderKey(row.orderId)),
   );
   if (orderIdentities.size > 1) {
     violations.push({
       kind: "order-collision",
       offendingIds: orderIdBearers.map((r) => r.id),
-      orderIds: orderIdBearers.flatMap((row) =>
-        row.orderId === null ? [] : [row.orderId],
-      ),
+      orderIds: orderIdBearers.map((row) => row.orderId),
     });
   }
 

@@ -20,36 +20,15 @@ export const MatchStatementAction: SectionActionComponent<"purchase"> = ({
   />
 );
 
-/** The attach dialogs change what the reconciliation compares, so they sit beside it. */
-export const LinkExpensesAction: SectionActionComponent<"purchase"> = ({
-  record: purchase,
-  action,
-}) => {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={action.disabledReason !== null}
-        onClick={() => setOpen(true)}
-      >
-        <LinkIcon />
-        {action.label}
-      </Button>
-      <LinkExpensesDialog
-        open={open}
-        onOpenChange={setOpen}
-        purchase={purchase}
-      />
-    </>
-  );
-};
+type AttachActionProps = Parameters<SectionActionComponent<"purchase">>[0];
 
-export const LinkProductsAction: SectionActionComponent<"purchase"> = ({
+function AttachAction({
   record: purchase,
   action,
-}) => {
+  Dialog,
+}: AttachActionProps & {
+  Dialog: typeof LinkExpensesDialog;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -62,11 +41,15 @@ export const LinkProductsAction: SectionActionComponent<"purchase"> = ({
         <LinkIcon />
         {action.label}
       </Button>
-      <LinkProductsDialog
-        open={open}
-        onOpenChange={setOpen}
-        purchase={purchase}
-      />
+      <Dialog open={open} onOpenChange={setOpen} purchase={purchase} />
     </>
   );
-};
+}
+
+export const LinkExpensesAction: SectionActionComponent<"purchase"> = (
+  props,
+) => <AttachAction {...props} Dialog={LinkExpensesDialog} />;
+
+export const LinkProductsAction: SectionActionComponent<"purchase"> = (
+  props,
+) => <AttachAction {...props} Dialog={LinkProductsDialog} />;

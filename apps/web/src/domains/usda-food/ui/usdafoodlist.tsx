@@ -7,11 +7,11 @@ import { useCallback, useEffect, useMemo } from "react";
 import { UnitMappingDisplay } from "~/domains/units/ui/unit-mapping-display";
 import { EntityRouteLink } from "~/entity/components/entity-ref-link";
 import { EntityShelf } from "~/entity/entity-list/entity-shelf";
+import { ListDisplaySections } from "~/entity/entity-list/list-display-sections";
 import {
   useEntityListCardDensity,
   useListSearch,
-} from "~/entity/entity-list/generic-entity-list";
-import { ListDisplaySections } from "~/entity/entity-list/list-display-sections";
+} from "~/entity/entity-list/list-search";
 import { resolveListView } from "~/entity/entity-list/resolve-list-view";
 import { getEntityFilters } from "~/entity/filter-manifest";
 import {

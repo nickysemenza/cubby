@@ -4,6 +4,7 @@ import {
 } from "@cubby/schemas/shipment-evidence";
 import { expectsPurchaseItems } from "@cubby/schemas/shipment-fields";
 import { and, eq, sql } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -130,13 +131,7 @@ async function loadShipmentQualityRecords(
         sql`${shipment.id} = ANY(${uuidArrayParam(ids)})`,
       ),
     );
-  const groups = new Map<string, typeof rows>();
-  for (const row of rows) {
-    const group = groups.get(row.id) ?? [];
-    group.push(row);
-    groups.set(row.id, group);
-  }
-  return [...groups.values()].map((group) => {
+  return Object.values(groupBy(rows, (row) => row.id)).map((group) => {
     const row = group[0]!;
     const timeline = reconcileShipmentTimeline(
       group.flatMap(({ observation }) =>

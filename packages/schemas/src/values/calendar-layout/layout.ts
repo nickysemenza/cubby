@@ -251,13 +251,12 @@ export function stackRow(
     if (col >= 0 && col < cols) overflow[col] = (overflow[col] ?? 0) + 1;
   };
 
-  const placedRuns = runs.map((run, index) => ({ ...run, lane: -1, index }));
+  const placedRuns = runs.map((run) => ({ ...run, lane: -1 }));
   const runOrder = [...placedRuns].sort(
     (a, b) =>
       b.priority - a.priority ||
       a.from - b.from ||
-      b.to - b.from - (a.to - a.from) ||
-      a.index - b.index,
+      b.to - b.from - (a.to - a.from),
   );
   for (const run of runOrder) {
     run.lane = firstFit(run.from, run.to);
@@ -265,14 +264,13 @@ export function stackRow(
     else mark(run.lane, run.from, run.to, true);
   }
 
-  const placedChips = chips.map((chip, index) => ({
+  const placedChips = chips.map((chip) => ({
     ...chip,
     lane: -1,
     span: 1,
-    index,
   }));
   const chipOrder = [...placedChips].sort(
-    (a, b) => b.priority - a.priority || a.col - b.col || a.index - b.index,
+    (a, b) => b.priority - a.priority || a.col - b.col,
   );
   for (const chip of chipOrder) {
     chip.lane = firstFit(chip.col, chip.col + 1);
@@ -323,8 +321,8 @@ export function stackRow(
   return {
     used,
     overflow,
-    runs: placedRuns.map(({ index: _index, ...run }) => run),
-    chips: placedChips.map(({ index: _index, ...chip }) => chip),
+    runs: placedRuns,
+    chips: placedChips,
   };
 }
 
@@ -360,7 +358,10 @@ export function fitRows(
     need.fixed + Math.min(need.lanes, lanes) * lanePitch;
   const total = (lanes: number) =>
     needs.reduce((sum, need) => sum + heightAt(need, lanes), 0);
-  let cap = needs.reduce((deepest, need) => Math.max(deepest, need.lanes), 0);
+  let cap = needs.reduce(
+    (deepest, need) => Math.max(deepest, need.lanes),
+    minLanes,
+  );
   while (cap > minLanes && total(cap) > height) cap -= 1;
   const spare =
     needs.length === 0 ? 0 : Math.max(0, height - total(cap)) / needs.length;
@@ -380,14 +381,11 @@ export function stackIntervals(intervals: readonly LaneInterval[]): {
   placed: (LaneInterval & { lane: number })[];
 } {
   const ends: number[] = [];
-  const placed = intervals.map((interval, index) => ({
+  const placed = intervals.map((interval) => ({
     ...interval,
     lane: 0,
-    index,
   }));
-  const order = [...placed].sort(
-    (a, b) => a.start - b.start || b.end - a.end || a.index - b.index,
-  );
+  const order = [...placed].sort((a, b) => a.start - b.start || b.end - a.end);
   for (const interval of order) {
     let lane = ends.findIndex((end) => end <= interval.start);
     if (lane < 0) lane = ends.length;
@@ -396,6 +394,6 @@ export function stackIntervals(intervals: readonly LaneInterval[]): {
   }
   return {
     lanes: ends.length,
-    placed: placed.map(({ index: _index, ...interval }) => interval),
+    placed: placed,
   };
 }

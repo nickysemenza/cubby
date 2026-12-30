@@ -214,13 +214,7 @@ async function executeForeignPurchaseFxSnap(
           bookingTransactionKind: line.bookingTransactionKind,
           claimDates: line.claimDates ?? [],
           productId: line.productId,
-          canRetireLump:
-            line.lineBasis === "allocation" &&
-            line.lineKind === "principal" &&
-            line.sourceCostMinor === null &&
-            line.productId === null &&
-            !line.hasSourceClaim &&
-            !line.hasAttachment,
+          canRetireLump: !line.hasSourceClaim && !line.hasAttachment,
         })),
       allocations: allocations.filter(
         (allocation) => allocation.purchaseId === row.id,

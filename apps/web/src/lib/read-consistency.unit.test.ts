@@ -165,14 +165,8 @@ describe("shell badge read-consistency snapshots", () => {
       afterReload.readShellBadgeSnapshot("dashboard.counts", sampleSchema),
     ).toBeUndefined();
 
-    // Switching to another actor clears `freshReadAfter` for the new session.
-    expect(afterReload.setShellBadgeActorScope("user-b")).toBe(true);
-    expect(afterReload.badgeFreshReadAfter()).toBe(0);
-    expect(afterReload.badgeMayBeStale(syntheticQuery)).toBe(false);
-
-    // Re-bind user-a after advancing past the persisted write barrier (75s window)
-    // and verify fresh fetches persist cleanly.
-    afterReload.setShellBadgeActorScope("user-a");
+    // Advance past the persisted write barrier (75s window) while still bound to
+    // user-a and verify fresh fetches persist cleanly.
     vi.advanceTimersByTime(80_000);
     const postBarrier = afterReload.beginShellBadgeSnapshot(
       "dashboard.counts",
@@ -184,6 +178,11 @@ describe("shell badge read-consistency snapshots", () => {
       afterReload.readShellBadgeSnapshot("dashboard.counts", sampleSchema)
         ?.data,
     ).toEqual({ count: 12 });
+
+    // Switching to another actor clears `freshReadAfter` for the new session.
+    expect(afterReload.setShellBadgeActorScope("user-b")).toBe(true);
+    expect(afterReload.badgeFreshReadAfter()).toBe(0);
+    expect(afterReload.badgeMayBeStale(syntheticQuery)).toBe(false);
   });
 
   it("keeps machinery.backgroundWork out of server isShellBadgeRead while enabling client snapshot eligibility for shell summaries", async () => {

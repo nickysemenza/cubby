@@ -233,10 +233,11 @@ export function buildShopSearchRequest(
   mode: ShopSyncMode,
   page: ShopSyncCursor,
 ): ShopOrderSearch {
+  const pagination = { limit: 10, ...(page.cursor && { cursor: page.cursor }) };
   if (page.scope === "all") {
     return {
       filters: { status: "all" },
-      pagination: { limit: 10, ...(page.cursor && { cursor: page.cursor }) },
+      pagination,
     };
   }
   const bounded = shopWindowBounded(mode, page);
@@ -245,7 +246,7 @@ export function buildShopSearchRequest(
       status: bounded ? "all" : "in_progress",
       ...(bounded && { date: { from: page.from, to: page.to } }),
     },
-    pagination: { limit: 10, ...(page.cursor && { cursor: page.cursor }) },
+    pagination,
   };
 }
 
@@ -304,8 +305,8 @@ export function minPlacedAtIso(
   prior: string | null | undefined,
   placedDates: readonly (Date | null)[],
 ): string | null {
-  let oldestMs =
-    prior && Number.isFinite(Date.parse(prior)) ? Date.parse(prior) : Infinity;
+  const priorMs = prior ? Date.parse(prior) : NaN;
+  let oldestMs = Number.isFinite(priorMs) ? priorMs : Infinity;
   for (const placed of placedDates) {
     if (!placed) continue;
     const ms = placed.getTime();
@@ -396,6 +397,13 @@ export function buildNextShopSummary(input: {
     priorSummary.unresolvedSamples,
     unresolvedAdditions,
   );
+  const shared = {
+    unresolvedOrders:
+      priorSummary.unresolvedOrders + unresolvedAdditions.length,
+    ...(unresolvedSamples ? { unresolvedSamples } : {}),
+    oldestPlacedAt,
+    lastPageAt,
+  };
   if (fullHistory) {
     return {
       pagesFetched: pageCounts.pagesFetched,
@@ -404,11 +412,7 @@ export function buildNextShopSummary(input: {
       standaloneShipments: pageCounts.standaloneShipments,
       upstream429Count: pageCounts.upstream429Count,
       localDeferralCount: pageCounts.localDeferralCount,
-      unresolvedOrders:
-        priorSummary.unresolvedOrders + unresolvedAdditions.length,
-      ...(unresolvedSamples ? { unresolvedSamples } : {}),
-      oldestPlacedAt,
-      lastPageAt,
+      ...shared,
     };
   }
   return {
@@ -425,11 +429,7 @@ export function buildNextShopSummary(input: {
       priorSummary.localDeferralCount,
       pageCounts.localDeferralCount,
     ),
-    unresolvedOrders:
-      priorSummary.unresolvedOrders + unresolvedAdditions.length,
-    ...(unresolvedSamples ? { unresolvedSamples } : {}),
-    oldestPlacedAt,
-    lastPageAt,
+    ...shared,
   };
 }
 

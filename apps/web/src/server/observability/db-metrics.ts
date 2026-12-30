@@ -7,12 +7,15 @@ import { z } from "zod";
 
 import {
   analyticsCountSchema,
-  parseAnalyticsTimestamp,
+  analyticsIsoTimestampSchema,
   queryAnalyticsEngineSql,
   sqlDateTimeLiteral,
   TELEMETRY_DATASET,
   TELEMETRY_EVENT_INDEX,
 } from "./analytics-engine";
+import { createLogger } from "./log";
+
+const log = createLogger("db-metrics");
 
 // ClickHouse JSON can encode numeric aggregates as strings.
 const quantileFields = {
@@ -45,14 +48,7 @@ const releaseMetricRow = dbMetricsReleaseRowSchema.extend({
 });
 
 const bucketMetricRow = dbMetricsBucketSchema.extend({
-  bucketStart: z.string().transform((value, ctx) => {
-    try {
-      return parseAnalyticsTimestamp(value).toISOString();
-    } catch {
-      ctx.addIssue({ code: "custom", message: "Invalid DB metrics hour" });
-      return z.NEVER;
-    }
-  }),
+  bucketStart: analyticsIsoTimestampSchema,
   invocations: analyticsCountSchema,
   durationMsP50: analyticsCountSchema,
   durationMsP95: analyticsCountSchema,
@@ -115,7 +111,10 @@ export async function readDbMetrics(now = new Date()) {
       ORDER BY latestAt DESC, invocations DESC
       LIMIT 250`,
       releaseMetricRow,
-    ).catch(() => null),
+    ).catch((error: unknown) => {
+      log.warn("DB release metrics query failed", { error });
+      return null;
+    }),
     queryAnalyticsEngineSql(
       `
       SELECT toStartOfInterval(timestamp, INTERVAL '1' HOUR) AS bucketStart,
@@ -134,7 +133,10 @@ export async function readDbMetrics(now = new Date()) {
       ORDER BY bucketStart
       LIMIT 25`,
       bucketMetricRow,
-    ).catch(() => null),
+    ).catch((error: unknown) => {
+      log.warn("DB hourly metrics query failed", { error });
+      return null;
+    }),
   ]);
 
   if (!workloads) {

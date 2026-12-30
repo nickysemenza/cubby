@@ -7,7 +7,7 @@ import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 const schemaIn = (
   schemas: Readonly<Record<string, StructuredValueSchema>>,
   field: string,
-) => Object.entries(schemas).find(([key]) => key === field)?.[1];
+) => (Object.hasOwn(schemas, field) ? schemas[field] : undefined);
 
 /** Only the requested entity's serialized structured schemas enter an editor. */
 export const structuredSchemaFor = (

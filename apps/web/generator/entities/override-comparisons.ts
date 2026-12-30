@@ -1,5 +1,5 @@
 import { tsModule } from "../artifacts.ts";
-import { compileLoadedEntityDeclarations } from "./declarations.ts";
+import { compileEntityDeclarations } from "./compile.ts";
 import type {
   CompiledEntity,
   DeclarationObject,
@@ -126,24 +126,11 @@ export const renderOverrideComparisonArtifact = (
       // Outside the try: a path without a reader is a generator defect, not
       // an invalid default, and must stop generation.
       const before = JSON.stringify(effectiveValue(entity, path)) ?? "null";
+      const changed = [...declarations];
+      changed[index] = withoutInput(raw, path);
+      let compiled: CompiledEntity[];
       try {
-        const changed = [...declarations];
-        changed[index] = withoutInput(raw, path);
-        const counterfactual = compileLoadedEntityDeclarations(changed).find(
-          (candidate) => candidate.key === entity.key,
-        );
-        if (counterfactual === undefined)
-          throw new Error(`Missing ${entity.key} after compilation.`);
-        const without =
-          JSON.stringify(effectiveValue(counterfactual, path, entity)) ??
-          "null";
-        return {
-          path,
-          declared: value,
-          without,
-          status: before === without ? "unchanged" : "changed",
-          reason: null,
-        };
+        compiled = compileEntityDeclarations(changed);
       } catch (error) {
         return {
           path,
@@ -153,6 +140,21 @@ export const renderOverrideComparisonArtifact = (
           reason: error instanceof Error ? error.message : String(error),
         };
       }
+
+      const counterfactual = compiled.find(
+        (candidate) => candidate.key === entity.key,
+      );
+      if (counterfactual === undefined)
+        throw new Error(`Missing ${entity.key} after compilation.`);
+      const without =
+        JSON.stringify(effectiveValue(counterfactual, path, entity)) ?? "null";
+      return {
+        path,
+        declared: value,
+        without,
+        status: before === without ? "unchanged" : "changed",
+        reason: null,
+      };
     });
   }
   const redundant = Object.entries(values).flatMap(([key, comparisons]) =>

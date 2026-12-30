@@ -72,11 +72,26 @@ function TablePhotoGallery({
     : all.filter(({ id }) => id !== primaryPhoto?.id);
   const activeIndex = all.findIndex(({ id }) => id === openId);
 
+  const retry =
+    !primary && detail && gallery.isError ? (
+      <button
+        type="button"
+        className="text-xs text-link underline"
+        onClick={(event) => {
+          event.stopPropagation();
+          void gallery.refetch();
+        }}
+      >
+        Retry loading photos
+      </button>
+    ) : null;
   if (!shown.length)
     return (
-      <span className="text-muted-foreground">
-        {detail && gallery.isFetching ? "Loading…" : "—"}
-      </span>
+      retry ?? (
+        <span className="text-muted-foreground">
+          {detail && gallery.isFetching ? "Loading…" : "—"}
+        </span>
+      )
     );
 
   return (
@@ -110,6 +125,7 @@ function TablePhotoGallery({
           </button>
         ))}
       </div>
+      {retry}
       {activeIndex >= 0 ? (
         <PhotoViewer
           images={all.map((photo) => ({

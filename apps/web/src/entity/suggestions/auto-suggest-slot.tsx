@@ -27,21 +27,18 @@ export function AutoSuggestSlot<TFieldValues extends FieldValues>({
   form,
   name,
   field,
-  valueKind = "id",
   disabled,
 }: {
   form: UseFormReturn<TFieldValues>;
   name: Path<TFieldValues>;
   /** The manifest target key this field suggests, e.g. `"trade"`. */
   field: string;
-  valueKind?: "id" | "item";
   disabled?: boolean;
 }) {
   const result = useAutoFieldSuggestion({
     form,
     name,
     field,
-    valueKind,
     disabled,
   });
   return (
@@ -97,54 +94,29 @@ export function AutoSuggestControls<TFieldValues extends FieldValues>({
           </Button>
         )}
       <FormFieldResolution form={form} field={field} />
-      <AutoSuggestHint
-        field={field}
-        result={result}
-        currentLabel={currentLabel}
+      <FieldSuggestionHint
+        renderValue={
+          context
+            ? (value, label) =>
+                renderSuggestedListFieldValue(
+                  queryClient,
+                  context.entity,
+                  { id: context.entityId ?? "" },
+                  field,
+                  value,
+                  label,
+                )
+            : undefined
+        }
+        currentLabel={currentLabel ?? result.currentLabel}
+        currentValue={result.currentValue}
+        questionKey={result.questionKey}
+        suggestion={result.suggestion}
+        applied={result.applied}
+        pending={result.isPending}
+        onApply={result.apply}
+        outcome={context?.outcomeFor(field) ?? null}
       />
     </>
-  );
-}
-
-/** One field's suggestion line, from its `useAutoFieldSuggestion` result.
- * The field shows only a proposal it can act on.
- * `currentLabel` overrides the hook's own when the caller knows a better
- * label for the current value (an id-valued picker's selected item name). */
-function AutoSuggestHint({
-  field,
-  result,
-  currentLabel,
-}: {
-  field: string;
-  result: UseAutoFieldSuggestionResult;
-  currentLabel?: string;
-}) {
-  const queryClient = useQueryClient();
-  const context = useFieldSuggestionContext();
-  return (
-    <FieldSuggestionHint
-      renderValue={
-        context
-          ? (value, label) =>
-              renderSuggestedListFieldValue(
-                queryClient,
-                context.entity,
-                { id: context.entityId ?? "" },
-                field,
-                value,
-                label,
-              )
-          : undefined
-      }
-      currentLabel={currentLabel ?? result.currentLabel}
-      currentValue={result.currentValue}
-      questionKey={result.questionKey}
-      suggestion={result.suggestion}
-      applied={result.applied}
-      pending={result.isPending}
-      onApply={result.apply}
-      outcome={context?.outcomeFor(field) ?? null}
-      surface="line"
-    />
   );
 }

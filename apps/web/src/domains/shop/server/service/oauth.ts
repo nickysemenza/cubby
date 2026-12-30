@@ -13,7 +13,7 @@ import {
   SHOP_RESOURCE,
   SHOP_SCOPE,
 } from "../policy/oauth";
-import type { ShopAccount, ShopAccountStore } from "../repo/account-store";
+import type { ShopAccountStore } from "../repo/account-store";
 
 const token = z.object({
   access_token: z.string().min(1),
@@ -159,19 +159,11 @@ export class ShopOAuthSession {
         }
         return this.status();
       }
-      return this.complete(account, response);
+      return this.complete(response);
     });
   }
 
-  private async complete(account: ShopAccount, response: Response) {
-    if (!response.ok) {
-      await this.store.save({
-        ...account,
-        pending: null,
-        issue: `Shop authorization failed (HTTP ${response.status}). Start again.`,
-      });
-      return this.status();
-    }
+  private async complete(response: Response) {
     const result = token.parse(await response.json());
     const scopes = result.scope ?? SHOP_SCOPE;
     if (!scopes.split(" ").includes(SHOP_SCOPE))

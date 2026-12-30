@@ -16,14 +16,11 @@ export function resolveListView(
   entity: BrowserRoutedEntity,
   search: ListSearch,
 ) {
-  const views: readonly EntityListView[] = entityMetadata(queryClient, entity)
-    .summary.list.views;
+  const { views, viewAliases } = entityMetadata(queryClient, entity).summary
+    .list;
+  const aliases: Readonly<Record<string, string>> = viewAliases;
   const requested = viewParam.parse(search.view);
   // Retired view ids remain valid URLs while resolving to the shared renderer.
-  const aliases: Readonly<Record<string, string>> = entityMetadata(
-    queryClient,
-    entity,
-  ).summary.list.viewAliases;
   const requestedView =
     (requested === undefined ? undefined : aliases[requested]) ?? requested;
   const view: EntityListView =

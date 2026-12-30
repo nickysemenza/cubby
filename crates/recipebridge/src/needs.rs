@@ -263,13 +263,6 @@ fn usable_yield(recipe_yield: &WAmount) -> bool {
 ///
 /// This is the single implementation of yield scaling. The tree UI reaches it
 /// through the [`recipe_yield_fraction`] export rather than approximating it.
-/// Resolve effective `WAmount`s for a row or yield-fraction input: structured
-/// v2 `quantity` (summing additive terms, multiplying `count * per_unit`, and
-/// folding compatible quantified `plus_extra`) when measured, else flat `amounts`.
-fn resolve_row_amounts(quantity: Option<&Quantity>, amounts: &[WAmount]) -> Vec<WAmount> {
-    effective_w_amounts_for_quantity(quantity, amounts)
-}
-
 #[cfg(test)]
 pub(crate) fn yield_fraction(recipe_yield: &WAmount, amounts: &[WAmount]) -> Option<f64> {
     yield_ratio_measure(recipe_yield, amounts).map(|fraction| fraction.value())
@@ -530,7 +523,8 @@ impl<'a> Expander<'a> {
             let explicitly_included =
                 decisions.get(&full_path).and_then(|d| d.excluded) == Some(false);
             let effective_optional = row.optional && !explicitly_included;
-            let primary_amounts = resolve_row_amounts(row.quantity.as_ref(), &row.amounts);
+            let primary_amounts =
+                effective_w_amounts_for_quantity(row.quantity.as_ref(), &row.amounts);
             let resolved_qty = resolve_quantity(resolved.quantity.as_ref(), &resolved.amounts);
             let resolved_amounts: Vec<WAmount> =
                 resolved_qty.primary.iter().map(WAmount::from).collect();
@@ -566,7 +560,7 @@ impl<'a> Expander<'a> {
                 for (i, opt) in row.options.iter().enumerate() {
                     let (raw_amts, raw_qty) =
                         option_amounts_or_primary(opt, row.quantity.as_ref(), &row.amounts);
-                    let opt_amts = resolve_row_amounts(raw_qty.as_ref(), &raw_amts);
+                    let opt_amts = effective_w_amounts_for_quantity(raw_qty.as_ref(), &raw_amts);
                     let is_recipe_default = default_sub_clean.is_some_and(|(sub_id, _)| {
                         opt.kind == WRowKind::Ingredient && opt.target_id == sub_id
                     });

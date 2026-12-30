@@ -150,6 +150,10 @@ struct EntityBoardListView: View {
             }
         }
         .recordListStyle()
+        .onChange(of: filters) {
+            selectedGroup = ""
+            page = 1
+        }
         .task(id: request) { await load() }
     }
 
@@ -187,9 +191,18 @@ struct EntityBoardListView: View {
                 fetchedGroups = EntityBoardPlan.includingNoValueGroup(fetchedGroups, choice: choice)
             }
             var fetchedRows: [EntityRow] = []
-            if let selected = fetchedGroups.first(where: { $0.id == captured.selectedGroup })
-                ?? fetchedGroups.first,
-                selected.count > 0,
+            let selected =
+                fetchedGroups.first(where: { $0.id == captured.selectedGroup })
+                ?? fetchedGroups.first
+            if let selected {
+                let size = EntityBoardPlan.pageSize(spec, groupBy: captured.grouping, key: selected.id)
+                let lastPage = selected.count > 0 ? (selected.count - 1) / size + 1 : 1
+                if captured.page > lastPage {
+                    page = lastPage
+                    return
+                }
+            }
+            if let selected, selected.count > 0,
                 let cardFilters = descriptor.filtering(
                     scoped, to: selected, dimensions: [.init(key: captured.grouping)])
             {

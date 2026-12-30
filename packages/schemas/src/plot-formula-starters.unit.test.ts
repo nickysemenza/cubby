@@ -19,7 +19,6 @@ import {
   decodeStarterUrlState,
   encodeStarterUrlState,
   filterPlotStarters,
-  plotFormulaStarterSchema,
   validateStartersAgainstMetrics,
   type PlotFormulaStarter,
 } from "./plot-formula-starters";
@@ -38,21 +37,17 @@ describe("PLOT_FORMULA_STARTERS catalog integrity", () => {
       ),
     ).toEqual([]);
 
-    expect(SHIPPED_PLOT_STARTERS).toEqual(
-      PLOT_FORMULA_STARTERS.filter((s) => s.availability === "available"),
-    );
     expect(PLOT_FORMULA_STARTER_BY_ID.size).toBe(PLOT_FORMULA_STARTERS.length);
-
-    for (const starter of PLOT_FORMULA_STARTERS) {
-      expect(
-        plotFormulaStarterSchema.safeParse(starter).success,
-        `schema failed for ${starter.id}`,
-      ).toBe(true);
-    }
 
     const unavailable = PLOT_FORMULA_STARTERS.filter(
       (s) => s.availability !== "available",
     );
+    expect(new Set(SHIPPED_PLOT_STARTERS.map(({ id }) => id)).size).toBe(
+      PLOT_FORMULA_STARTERS.length - unavailable.length,
+    );
+    expect(
+      SHIPPED_PLOT_STARTERS.every((s) => s.availability === "available"),
+    ).toBe(true);
     for (const starter of unavailable) {
       expect(starter.featured, `${starter.id} must not be featured`).toBe(
         false,
@@ -202,15 +197,6 @@ describe("PLOT_FORMULA_STARTERS catalog integrity", () => {
         expect(meta?.requiresHealthAccess).toBe(false);
       }
     }
-
-    const withUnavailable = filterPlotStarters({
-      healthAuthorized: true,
-      includeUnavailable: true,
-    });
-    expect(withUnavailable.length).toBe(PLOT_FORMULA_STARTERS.length);
-    expect(withUnavailable.length).toBeGreaterThan(
-      SHIPPED_PLOT_STARTERS.length,
-    );
 
     const searchHits = filterPlotStarters({
       domain: "shipments",

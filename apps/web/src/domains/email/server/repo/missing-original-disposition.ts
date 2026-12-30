@@ -65,7 +65,6 @@ export async function reopenMissingOriginalResearchForOrders(
         : eq(orderMail.vendorId, row.vendorId),
     ),
   );
-  if (!matchingTerms.length) return 0;
   const matchingOrders = or(...matchingTerms);
   const q = getDb(db);
   const emailIds = await q

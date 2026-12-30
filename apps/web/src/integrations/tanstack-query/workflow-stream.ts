@@ -21,7 +21,6 @@ export async function openWorkflowStream<
   EventSchema extends ParseableSchema,
 >(options: {
   operation: OperationIdOfKind<"subscription">;
-  kind: "query" | "mutation";
   input: Input;
   eventSchema: EventSchema;
   signal?: AbortSignal;
@@ -29,7 +28,7 @@ export async function openWorkflowStream<
   const input = operationWireValueSchema.parse(options.input);
   const call = beginOperationCall({
     operation: options.operation,
-    kind: options.kind,
+    kind: "mutation",
     input,
   });
   // Early iterator return must cancel the request, not just stop reading.

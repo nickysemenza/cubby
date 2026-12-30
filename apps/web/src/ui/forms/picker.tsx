@@ -831,15 +831,6 @@ function usePickerPaging({
     onLoadMore();
   };
   const onScroll: React.UIEventHandler<HTMLDivElement> = (event) => {
-    if (
-      !hasNextPage ||
-      !onLoadMore ||
-      isLoading ||
-      isFetchingNextPage ||
-      error ||
-      requested.current
-    )
-      return;
     const list = event.currentTarget;
     if (
       list.scrollTop > 0 &&
@@ -1262,6 +1253,37 @@ function SelectionChip({ item }: { item: ComboboxItem }) {
  * an editor never introduces a second focus target. In `multiple` the input
  * only ever holds the query; selected rows are chips before it.
  */
+function useVisiblePickerItems<TId extends string>({
+  items,
+  values,
+  query,
+  onSearchChange,
+}: {
+  items: readonly ComboboxItem<TId>[];
+  values: readonly ComboboxItem<TId>[];
+  query: string;
+  onSearchChange?: (query: string) => void;
+}): ComboboxItem<TId>[] {
+  return React.useMemo(() => {
+    // Server search owns the roster, but rows pinned ahead of it (a guess)
+    // still have to match what is typed.
+    const roster = onSearchChange
+      ? items.filter(
+          (item) =>
+            (item.presentation?.group?.order ?? 0) >= 0 ||
+            matchesPickerItem(item, query),
+        )
+      : items.filter((item) => matchesPickerItem(item, query));
+    if (query.trim() !== "") return roster;
+    // A picked record the roster has not loaded still shows, so it can be
+    // unchecked.
+    const missing = values.filter(
+      (value) => !value.pending && !roster.some((item) => item.id === value.id),
+    );
+    return missing.length > 0 ? [...missing, ...roster] : roster;
+  }, [items, onSearchChange, query, values]);
+}
+
 function SearchPicker<TId extends string>({
   inputId,
   inputRef: fieldRef,
@@ -1315,22 +1337,12 @@ function SearchPicker<TId extends string>({
 
   const inputValue = open || multiple ? query : selectedLabelOf(single);
 
-  const visibleItems = React.useMemo(() => {
-    // Server search owns the roster, but rows pinned ahead of it (a guess)
-    // still have to match what is typed.
-    const roster = onSearchChange
-      ? items.filter(
-          (item) =>
-            (item.presentation?.group?.order ?? 0) >= 0 ||
-            matchesPickerItem(item, query),
-        )
-      : items.filter((item) => matchesPickerItem(item, query));
-    if (query.trim() !== "") return roster;
-    const missing = values.filter(
-      (value) => !value.pending && !roster.some((item) => item.id === value.id),
-    );
-    return missing.length > 0 ? [...missing, ...roster] : roster;
-  }, [items, onSearchChange, query, values]);
+  const visibleItems = useVisiblePickerItems({
+    items,
+    values,
+    query,
+    onSearchChange,
+  });
 
   const orderedItems = React.useMemo(
     () => sortByGroup(visibleItems),
@@ -1687,24 +1699,12 @@ function InlinePicker<TId extends string>({
   React.useEffect(() => {
     onSearchChange?.(debouncedQuery);
   }, [debouncedQuery, onSearchChange]);
-  const visibleItems = React.useMemo(() => {
-    // Server search owns the roster, but rows pinned ahead of it (a guess)
-    // still have to match what is typed.
-    const roster = onSearchChange
-      ? items.filter(
-          (item) =>
-            (item.presentation?.group?.order ?? 0) >= 0 ||
-            matchesPickerItem(item, query),
-        )
-      : items.filter((item) => matchesPickerItem(item, query));
-    if (query.trim() !== "") return roster;
-    // A picked record the roster has not loaded still shows, so it can be
-    // unchecked.
-    const missing = values.filter(
-      (value) => !value.pending && !roster.some((item) => item.id === value.id),
-    );
-    return missing.length > 0 ? [...missing, ...roster] : roster;
-  }, [items, onSearchChange, query, values]);
+  const visibleItems = useVisiblePickerItems({
+    items,
+    values,
+    query,
+    onSearchChange,
+  });
   const orderedItems = React.useMemo(
     () => sortByGroup(visibleItems),
     [visibleItems],

@@ -277,27 +277,27 @@ package struct CoachingReplayComparisonView: View {
                     .sunroomRowOnPhone()
                 }
                 LabeledContent(
-                    "Daily intake days", value: ValueFormat.count(Double(summary.dailyIntakeCount))
+                    "Daily intake days", value: ValueFormat.count(summary.dailyIntakeCount)
                 )
                 .sunroomRowOnPhone()
-                LabeledContent("Food entries", value: ValueFormat.count(Double(summary.foodEntryCount)))
+                LabeledContent("Food entries", value: ValueFormat.count(summary.foodEntryCount))
                     .sunroomRowOnPhone()
                 LabeledContent(
                     "Body measurements",
-                    value: ValueFormat.count(Double(summary.bodyMeasurementCount))
+                    value: ValueFormat.count(summary.bodyMeasurementCount)
                 )
                 .sunroomRowOnPhone()
                 LabeledContent(
-                    "Target snapshots", value: ValueFormat.count(Double(summary.targetSnapshotCount))
+                    "Target snapshots", value: ValueFormat.count(summary.targetSnapshotCount)
                 )
                 .sunroomRowOnPhone()
                 LabeledContent(
-                    "Trend benchmarks", value: ValueFormat.count(Double(summary.trendBenchmarkCount))
+                    "Trend benchmarks", value: ValueFormat.count(summary.trendBenchmarkCount)
                 )
                 .sunroomRowOnPhone()
                 LabeledContent(
                     "Expenditure benchmarks",
-                    value: ValueFormat.count(Double(summary.expenditureBenchmarkCount))
+                    value: ValueFormat.count(summary.expenditureBenchmarkCount)
                 )
                 .sunroomRowOnPhone()
             }

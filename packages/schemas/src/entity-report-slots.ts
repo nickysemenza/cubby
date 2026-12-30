@@ -18,7 +18,7 @@ export const operatorSlotOf = <const E extends (typeof ENTITY_KEYS)[number]>(
 ): `${E}.operator` => `${entity}.operator`;
 
 export const isOperatorSlot = (slot: string): slot is OperatorSlot =>
-  slot.endsWith(".operator");
+  operatorSlots.some((candidate) => candidate === slot);
 
 /** Reports over a collection, which no single record has. */
 const COLLECTION_REPORTS = ["task.briefing"] as const;

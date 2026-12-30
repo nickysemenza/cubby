@@ -73,7 +73,6 @@ import { writeUnreconciledEmailStateWhere } from "~/domains/email/server/repo/em
 import { parseEmailImportOutcomeDetail } from "~/domains/email/server/repo/import-outcome";
 import { reopenMissingOriginalResearch } from "~/domains/email/server/repo/missing-original-disposition";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
-import { paymentNoticePrefix } from "~/domains/financial-transaction/server/policy/bank-payment-notice";
 import { linkStagedPurchaseAttachment } from "~/domains/image/server/repo/image-storage";
 import { EMPTY_RETAINED_MAIL_CONTENT } from "~/domains/mail/server/repo/order-mail-content-storage";
 import {
@@ -327,20 +326,7 @@ function validateMailImportRunRow(
  * cancelled, finished, retired or deleted Run refuses the call.
  */
 async function mailImportRun(db: Database, runId: RunId | null) {
-  if (!runId) return null;
-  const [row] = await getDb(db)
-    .select({
-      id: runTable.id,
-      purpose: runTable.purpose,
-      status: runTable.status,
-      retiredAt: runTable.retiredAt,
-      deletedAt: runTable.deletedAt,
-    })
-    .from(runTable)
-    .where(eq(runTable.id, runId))
-    .for("share")
-    .limit(1);
-  return validateMailImportRunRow(row ?? null);
+  return validateMailImportRunRow(await readActorRunRow(db, runId, "share"));
 }
 
 /**
@@ -453,30 +439,16 @@ async function ownedMail(
   } else {
     mail = await hydrateRetainedMailRow(retainedRow);
   }
-  if (!importRunId)
-    return {
-      mail,
-      emailMeta,
-      importRunId,
-      admitted: false,
-      reusedPreloadedContent,
-    };
-  if (access === "read")
-    return {
-      mail,
-      emailMeta,
-      importRunId,
-      ...(await assertMailRunReadAuthority(tx, importRunId, mail)),
-      reusedPreloadedContent,
-    };
-  await assertMailRunMembership(tx, importRunId, mail.id);
-  return {
-    mail,
-    emailMeta,
-    importRunId,
-    admitted: true,
-    reusedPreloadedContent,
-  };
+  let admitted = false;
+  if (importRunId) {
+    if (access === "read")
+      ({ admitted } = await assertMailRunReadAuthority(tx, importRunId, mail));
+    else {
+      await assertMailRunMembership(tx, importRunId, mail.id);
+      admitted = true;
+    }
+  }
+  return { mail, emailMeta, importRunId, admitted, reusedPreloadedContent };
 }
 
 /** Resolve's verified financial-event path needs identity and checksum only. */
@@ -511,11 +483,7 @@ async function ownedMailIdentity(
   return mail;
 }
 
-async function mailboxRow(
-  db: Database,
-  mail: RetainedMail,
-  lock: "update" | "share" = "update",
-) {
+async function mailboxRow(db: Database, mail: RetainedMail) {
   const [row] = await getDb(db)
     .select()
     .from(emailTable)
@@ -529,7 +497,7 @@ async function mailboxRow(
         eq(emailTable.messageId, mail.messageId),
       ),
     )
-    .for(lock)
+    .for("update")
     .limit(1);
   return row;
 }
@@ -601,11 +569,7 @@ type MailAssociationsSummary = {
   state: z.infer<typeof mailState>;
   heldBy: ReturnType<typeof mailHolderOut>;
   purchaseIds: string[];
-  purchaseAssociations: {
-    purchaseId: string;
-    purchaseDeleted: boolean;
-    kind: "accepted" | "linked";
-  }[];
+  purchaseAssociations: MailAssociationsRow["purchaseAssociations"];
   acceptedSourceOrders: MailAssociationsRow["acceptedSourceOrders"];
   financialAssociations: z.infer<typeof mailFinancialAssociation>[];
 };
@@ -857,15 +821,15 @@ export async function loadMailAssociationsBatch(
             live: Boolean(row.holderLive),
           })
         : null;
-    const purchaseAssociations = row.purchaseAssociations ?? [];
+    const purchaseAssociations = row.purchaseAssociations;
     result.set(emailId, {
       state,
       heldBy,
       purchaseIds: purchaseAssociations.map((entry) => entry.purchaseId),
       purchaseAssociations,
-      acceptedSourceOrders: row.acceptedSourceOrders ?? [],
+      acceptedSourceOrders: row.acceptedSourceOrders,
       financialAssociations: formatFinancialAssociations(
-        row.financialAssociations ?? [],
+        row.financialAssociations,
       ),
     });
   }
@@ -874,10 +838,8 @@ export async function loadMailAssociationsBatch(
 
 async function associationsForMail(
   db: Database,
-  mail: Pick<RetainedMail, "ledgerPartyId" | "mailboxId" | "messageId">,
-  knownMessage?: { id: string; shortcode: string },
+  message: { id: string; shortcode: string },
 ) {
-  const message = knownMessage ?? (await liveEmailForRetainedMail(db, mail));
   const id = parseEntityId("email", message.id);
   const summary = (await loadMailAssociationsBatch(db, [id])).get(id);
   if (!summary)
@@ -1279,7 +1241,7 @@ export async function readMail(
       return fitMailRead(
         mailReadOut.parse({
           ...(await readEmailOriginalTransient(db, input, actor)),
-          ...(await associationsForMail(db, source.email, source.email)),
+          ...(await associationsForMail(db, source.email)),
         }),
       );
     }
@@ -1362,7 +1324,7 @@ export async function readMail(
     attachments: attachments.map(({ id: _id, ...row }) => row),
     originalAttachment: original,
     boundToRun: admitted,
-    ...(await associationsForMail(db, mail, message)),
+    ...(await associationsForMail(db, message)),
   });
   return fitMailRead(read, admitted);
 }
@@ -1455,6 +1417,12 @@ async function attachRetainedSource(
   }
 }
 
+const orderMailEventSourceKey = (
+  purchaseId: string,
+  event: string,
+  checksum: string,
+) => sha256Hex(JSON.stringify({ purchaseId, event, checksum }));
+
 /**
  * Record that an Email supports one lifecycle event of a Purchase. Keyed by
  * (Email, Purchase, event, checksum), so a replay adds nothing; a member's
@@ -1470,10 +1438,9 @@ async function linkOrderMail(
     actorUserId: string;
     /**
      * `agent` for a `purchase_import.mail_resolve` session or Pi, `import` for a commit,
-     * `heuristic` for a Mail import rule (`rule` names its revision and Run).
+     * `heuristic` for a Mail import rule.
      */
     proposedBy: "agent" | "import" | "heuristic";
-    rule?: { revision: string; runId: RunId };
     /**
      * The purchaser this copy's evidence proves. A Purchase on another
      * member's Vendor Account takes the link only when that member is it.
@@ -1498,12 +1465,10 @@ async function linkOrderMail(
       "MAIL_REQUEST_REFUSED",
       "The Email and the Purchase belong to different members.",
     );
-  const sourceKey = await sha256Hex(
-    JSON.stringify({
-      purchaseId: chosen.id,
-      event: input.event,
-      checksum: input.mail.rawChecksum,
-    }),
+  const sourceKey = await orderMailEventSourceKey(
+    chosen.id,
+    input.event,
+    input.mail.rawChecksum,
   );
   const [created] = await tx
     .insert(orderMailEvent)
@@ -1601,19 +1566,17 @@ async function linkOrderMail(
     purchase: chosen,
     prepared: input.attachmentDecisions,
   });
-  return chosen;
 }
 
 function needsResolutionObservation(
   email: typeof emailTable.$inferSelect,
-  classification: "unrelated" | undefined,
+  classification: "unrelated",
   reason: string,
 ) {
   return (
-    classification !== undefined &&
-    (email.classification !== classification ||
-      email.classificationStage !== "resolution" ||
-      email.classificationReason !== reason)
+    email.classification !== classification ||
+    email.classificationStage !== "resolution" ||
+    email.classificationReason !== reason
   );
 }
 
@@ -1847,8 +1810,7 @@ export async function settleMail(
       tx,
       settled,
       identity,
-    ).then((ids) => ids.map((id) => ({ id })));
-    const outcomes: string[] = [];
+    );
     let outcomeActKey: string | null = null;
     if (outcomeRunId && input.mail.id) {
       if (settledEmails.length !== 1)
@@ -1856,7 +1818,7 @@ export async function settleMail(
           "MAIL_EVIDENCE_STALE",
           "Email assignment changed before settlement.",
         );
-      const emailId = settledEmails[0]!.id;
+      const emailId = settledEmails[0]!;
       const now = new Date();
       const awaited = mailImportOutcome.parse(settledMailJudgment(input));
       const judgment = assertNamedWait(
@@ -1892,21 +1854,17 @@ export async function settleMail(
         createdAt: now,
       });
       outcomeActKey = await sha256Hex(mailOutcome.id);
-      const recorded = await writeMailOutcomeReceipt(
-        databaseForTransaction(tx),
-        {
-          emailId,
-          runId: outcomeRunId,
-          workKey: input.mail.id,
-          checksum: input.mail.rawChecksum,
-          status: input.status,
-          classification: input.classification,
-          detail: input.detail,
-          mailOutcome,
-          now,
-        },
-      );
-      if (recorded) outcomes.push(recorded);
+      await writeMailOutcomeReceipt(databaseForTransaction(tx), {
+        emailId,
+        runId: outcomeRunId,
+        workKey: input.mail.id,
+        checksum: input.mail.rawChecksum,
+        status: input.status,
+        classification: input.classification,
+        detail: input.detail,
+        mailOutcome,
+        now,
+      });
     }
     // Lists, filters and the Email panel read the snapshot: a link, outcome
     // or status written here must reach it now, not at the hourly pass.
@@ -1922,7 +1880,7 @@ export async function settleMail(
     if (standaloneJudgment && !outcomeActKey)
       outcomeActKey = await sha256Hex(crypto.randomUUID());
     if (!input.importRunId && actor)
-      for (const { id } of settledEmails) {
+      for (const id of settledEmails) {
         const subject = `email:${id}`;
         const field = `outcome:${input.mail.rawChecksum}`;
         const [prior] = standaloneJudgment
@@ -1968,7 +1926,7 @@ export async function settleMail(
         });
       }
     const txDb = databaseForTransaction(tx);
-    for (const { id } of settledEmails) {
+    for (const id of settledEmails) {
       await reconcileEmail(txDb, id);
     }
   });
@@ -2253,8 +2211,7 @@ async function assertRetainedOrder(
     source.checksum !== checksum ||
     source.orderKeysChecksum !== checksum ||
     source.orderKeys?.length !== 1 ||
-    normalizeOrderKey(source.orderKeys[0] ?? "") !==
-      normalizeOrderKey(orderId) ||
+    normalizeOrderKey(source.orderKeys[0]!) !== normalizeOrderKey(orderId) ||
     retainedVendorId !== vendorId
   )
     throw createAppError(
@@ -2407,8 +2364,9 @@ function assertShipmentsRecorded(
   const landed = recorded.insertedObservations + recorded.repeatedObservations;
   const held = recorded.unresolvedPackages ?? [];
   if (
-    packets.length &&
-    (held.length > 0 || recorded.shipmentIds.length === 0 || landed < submitted)
+    held.length > 0 ||
+    recorded.shipmentIds.length === 0 ||
+    landed < submitted
   ) {
     const reasons = held.map((held) => held.reason).filter(Boolean);
     throw createAppError(
@@ -2531,7 +2489,7 @@ async function resolveFinancialMail(
         ? null
         : { reason: proof.reason, workKey: mail.id },
     );
-    await publishBankPaymentNotice(tdb, paymentNoticePrefix + emailId);
+    await publishBankPaymentNotice(tdb, emailId);
     await reconcileEmail(tdb, emailId);
     const current = await mailboxRow(tdb, mail);
     return {
@@ -3428,23 +3386,16 @@ export async function resolveMail(
           "MAIL_REQUEST_REFUSED",
           "A member dismissed this Email for a reviewed Purchase.",
         );
-      const chosen = [];
       for (const target of targets)
-        chosen.push(
-          await linkOrderMail(tdb, {
-            mail,
-            purchase: target,
-            event: disposition.event,
-            actorUserId: actor.userId,
-            proposedBy: rule ? "heuristic" : "agent",
-            rule:
-              rule && importRunId
-                ? { revision: rule.revision, runId: importRunId }
-                : undefined,
-            attachmentDecisions,
-            purchaserPartyId: provenParty(target.id),
-          }),
-        );
+        await linkOrderMail(tdb, {
+          mail,
+          purchase: target,
+          event: disposition.event,
+          actorUserId: actor.userId,
+          proposedBy: rule ? "heuristic" : "agent",
+          attachmentDecisions,
+          purchaserPartyId: provenParty(target.id),
+        });
       for (const target of targets) {
         const proof = proofs.get(target.id);
         if (proof && "partyId" in proof)
@@ -3483,7 +3434,7 @@ export async function resolveMail(
       );
       return {
         mail,
-        purchaseIds: chosen.map((row) => row.shortcode),
+        purchaseIds: targets.map((row) => row.shortcode),
         status: "completed" as const,
       };
     }
@@ -3728,12 +3679,6 @@ export async function resolveMail(
 const LIVE_HOLDER_REFUSAL =
   "A live Mail import Run holds this Email; let it finish, or cancel it, before resolving the Email yourself.";
 
-/**
- * A resolve off a Mail import Run, under the Email's row lock: the Email
- * still reads as `expected` said, no live Run other than the caller's
- * receipt Run holds it, and an imported or linked Email never regresses to
- * unresolved or unrelated (commit alone owns dispositions it completed).
- */
 async function assertNoMemberMailDecisions(db: Database, emailId: EmailId) {
   // Each decision channel and slot keeps its newest judgment, including releases.
   const judgments = await getDb(db)
@@ -3784,6 +3729,12 @@ function closedMailFields(
       };
 }
 
+/**
+ * A resolve off a Mail import Run, under the Email's row lock: the Email
+ * still reads as `expected` said, no live Run other than the caller's
+ * receipt Run holds it, and an imported or linked Email never regresses to
+ * unresolved or unrelated (commit alone owns dispositions it completed).
+ */
 async function assertStandaloneResolvable(
   db: Database,
   input: {
@@ -3912,32 +3863,29 @@ export async function linkImportedMail(
       "MAIL_EVIDENCE_STALE",
       "The imported Email changed or was disposed of; read it again.",
     );
+  const targets = input.purchases.map((row) => ({
+    ...row,
+    purchaseId: parseEntityId("purchase", row.purchaseId),
+  }));
   const purchases = await lockOrderLinkTargets(db, [
-    ...new Set(
-      input.purchases.map((row) => parseEntityId("purchase", row.purchaseId)),
-    ),
+    ...new Set(targets.map(({ purchaseId }) => purchaseId)),
   ]);
-  for (const target of input.purchases)
+  const purchaseById = new Map(purchases.map((row) => [row.id, row]));
+  for (const target of targets)
     await linkOrderMail(db, {
       mail: { ...input.mail, ...mail },
-      purchase: purchases.find((row) => row.id === target.purchaseId)!,
+      purchase: purchaseById.get(target.purchaseId)!,
       event: target.event,
       actorUserId: input.actorUserId,
       proposedBy: "import",
       purchaserPartyId: target.purchaserPartyId,
       attachmentDecisions: input.attachmentDecisions,
     });
-  const purchaseById = new Map(purchases.map((row) => [row.id, row]));
   const uniqueVendors = [
     ...new Set(
-      input.purchases
+      targets
         .filter((target) => target.event === "confirmation")
-        .flatMap((target) => {
-          const matched = purchaseById.get(
-            parseEntityId("purchase", target.purchaseId),
-          );
-          return matched ? [matched.vendorId] : [];
-        }),
+        .map(({ purchaseId }) => purchaseById.get(purchaseId)!.vendorId),
     ),
   ];
   if (
@@ -3972,9 +3920,7 @@ export async function linkImportedMail(
     detail: "imported",
     judgment: await importedMailJudgment(
       db,
-      input.purchases.map((target) =>
-        parseEntityId("purchase", target.purchaseId),
-      ),
+      targets.map(({ purchaseId }) => purchaseId),
     ),
   });
 }
@@ -4061,7 +4007,6 @@ export async function searchMail(
     // with each retained original, so a funding stop has durable work to resume.
     if (actor.runId) ingest.runId = actor.runId;
     else ingest.searchActor = actor;
-    const retryableMessageIds: string[] = [];
     for (const messageId of messageIds) {
       await ingestGmailMessages(db, provider, {
         ...ingest,
@@ -4104,7 +4049,6 @@ export async function searchMail(
         receivedAt: row.receivedAt?.toISOString() ?? null,
         heldBy: mailHolderOut(holder),
       })),
-      retryableMessageIds,
       nextPageToken: listed.nextPageToken ?? null,
     });
   } catch (error) {
@@ -4174,14 +4118,12 @@ async function applyLinkedMailEffects(
       assertShipmentsRecorded(packet.shipments, recorded);
     }
   } else if (disposition.event === "delivered" && targets.length === 1) {
-    const [onlyTarget] = targets;
-    if (onlyTarget)
-      await convergeResolvedDelivery(tdb, {
-        mail,
-        purchaseId: onlyTarget.id,
-        actor,
-        discovery,
-      });
+    await convergeResolvedDelivery(tdb, {
+      mail,
+      purchaseId: targets[0]!.id,
+      actor,
+      discovery,
+    });
   }
   if (disposition.event === "cancelled") {
     await convergeResolvedCancellation(tdb, {
@@ -4314,13 +4256,7 @@ async function convergeResolvedCancellation(
     if (evaluation.scope === "partial") {
       const sourceKeys = await Promise.all(
         targets.map((target) =>
-          sha256Hex(
-            JSON.stringify({
-              purchaseId: target.id,
-              event: "cancelled",
-              checksum: mail.rawChecksum,
-            }),
-          ),
+          orderMailEventSourceKey(target.id, "cancelled", mail.rawChecksum),
         ),
       );
       await getDb(tdb)

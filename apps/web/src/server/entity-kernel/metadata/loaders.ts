@@ -1,9 +1,8 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 
+import { freezeMetadata } from "~/entity/immutable-metadata";
 import type { EntityMetadataSlice } from "~/entity/model/metadata-types";
-
-import { immutableMetadataSchema } from "./immutable-slice";
 
 type MetadataModule = { metadata: EntityMetadataSlice };
 // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the metadata loader is a sanctioned per-entity lazy glob.
@@ -21,7 +20,7 @@ export const entityMetadataLoaders = Object.fromEntries(
         ];
       if (!loader) throw new Error(`No metadata module for ${entity}`);
       const { metadata } = await loader();
-      return immutableMetadataSchema(metadata).parse(metadata);
+      return freezeMetadata(metadata);
     },
   ]),
 ) as Record<Entity, () => Promise<EntityMetadataSlice>>;

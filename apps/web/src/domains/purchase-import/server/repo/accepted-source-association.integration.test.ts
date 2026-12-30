@@ -493,9 +493,8 @@ describe("reviewed accepted source Product association", () => {
     audits: await w.db.select().from(auditLog),
   });
   const driftAcceptedExpense = async (
-    _w: World,
     item: World["item"],
-    change: "title" | "role" | "basis" | "ledger claim",
+    change: "basis" | "ledger claim",
   ) => {
     if (change === "ledger claim") {
       await updateExpense(
@@ -524,15 +523,7 @@ describe("reviewed accepted source Product association", () => {
     await updatePurchaseEventWhere(
       ctx.db,
       "expense",
-      change === "title"
-        ? { name: "Synthetic different item" }
-        : change === "role"
-          ? { economicRole: "reimbursement" }
-          : {
-              lineBasis: "allocation",
-              productId: null,
-              productQuantity: null,
-            },
+      { lineBasis: "allocation", productId: null, productQuantity: null },
       eq(expense.id, item.id),
     );
   };
@@ -730,8 +721,8 @@ describe("reviewed accepted source Product association", () => {
     "reviews accepted evidence after chained %s merges without changing its original identity",
     async (kind) => {
       const w = await world();
-      const original = (await w.snapshot()).observations;
       const before = await w.snapshot();
+      const original = before.observations;
       // A preview taken before the merges is inspection only, never a token.
       await w.prepare();
       let survivingPurchase = w.association.purchaseId;
@@ -1117,7 +1108,11 @@ describe("reviewed accepted source Product association", () => {
     expect(after.payments).toEqual(before.payments);
     expect(after.stock).toEqual(before.stock);
     expect(after.findings).toEqual(before.findings);
-    expect(after.observations[0]).toEqual(before.observations[0]);
+    const [original] = before.observations;
+    if (!original) throw new Error("Accepted original observation is missing");
+    expect(after.observations.find((row) => row.id === original.id)).toEqual(
+      original,
+    );
     expect(after.observations.length).toBeGreaterThan(
       before.observations.length,
     );
@@ -1154,18 +1149,39 @@ describe("reviewed accepted source Product association", () => {
     "refuses existing Product $phase after current item $change changes without writes",
     async ({ phase, change }) => {
       const w = await world();
-      const setup =
-        phase === "replay" ? [await w.commit(), await w.commit()] : [];
-      expect(setup.map((result) => result.alreadyApplied)).toEqual(
-        phase === "replay" ? [false, true] : [],
-      );
-      await driftAcceptedExpense(w, w.item, change);
+      const priorCommitFlags =
+        phase === "replay"
+          ? [
+              (await w.commit()).alreadyApplied,
+              (await w.commit()).alreadyApplied,
+            ]
+          : [];
+      expect(priorCommitFlags).toEqual(phase === "replay" ? [false, true] : []);
+      await driftAcceptedExpense(w.item, change);
       const before = await refusalSnapshot(w);
       await expect(w.commit()).rejects.toThrow(/exact|preserve|claim/i);
       await expect(w.prepare()).rejects.toThrow(/exact|preserve|claim/i);
       expect(await refusalSnapshot(w)).toEqual(before);
     },
   );
+
+  it("binds an accepted Product after the line's ledger claim is retired", async () => {
+    const w = await world();
+    await driftAcceptedExpense(w.item, "ledger claim");
+    await expect(w.prepare()).rejects.toThrow(/ledger source claims/u);
+    await w.db
+      .update(ledgerSourceClaim)
+      .set({ deletedAt: new Date() })
+      .where(eq(ledgerSourceClaim.expenseId, w.item.id));
+    const before = await refusalSnapshot(w);
+    expect(before.ledgerClaims).toEqual([
+      expect.objectContaining({ deletedAt: expect.any(Date) }),
+    ]);
+    expect((await w.commit()).alreadyApplied).toBe(false);
+    expect((await refusalSnapshot(w)).ledgerClaims).toEqual(
+      before.ledgerClaims,
+    );
+  });
 
   // Omitted retained items and adjustments are still part of the accepted
   // command's live roster, including lines that never carry a Product.
@@ -1195,7 +1211,7 @@ describe("reviewed accepted source Product association", () => {
           ? w.retainedItem
           : original.expenses.find((row) => row.lineKind === "tax");
       if (!omitted) throw new Error("Synthetic omitted line missing");
-      await driftAcceptedExpense(w, omitted, change);
+      await driftAcceptedExpense(omitted, change);
       const before = await refusalSnapshot(w);
       await expect(w.commit(resolution)).rejects.toThrow(
         /exact|preserve|claim/i,

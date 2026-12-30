@@ -1,5 +1,6 @@
 import CubbyKit
 import Foundation
+import Synchronization
 import Testing
 
 @testable import Cubby
@@ -181,7 +182,10 @@ struct PhotoClassificationSweepTests {
 
     @Test func runningSweepClassifiesEveryCandidateAndPauseStopsFurtherWork() async throws {
         let store = try PhotoAnalysisStore.make(inMemory: true)
-        let candidates = (0..<4).map { candidate("asset-\($0)", day: $0) }
+        let candidates = (0..<6).map { candidate("asset-\($0)", day: $0) }
+        let gate = Gate()
+        defer { gate.open() }
+        let started = Mutex<[String]>([])
         let sweep = PhotoClassificationSweep(
             analysisStore: store,
             // The fixture candidates use 1970 epoch dates; the default `.thisYear` window would
@@ -190,14 +194,24 @@ struct PhotoClassificationSweepTests {
             thermal: StubThermalSource(state: .nominal),
             power: StubPowerSource(lowPower: false),
             candidateProvider: { candidates },
-            classify: { _ in
-                PhotoClassificationSweep.Outcome(categories: ["home"], topLabels: [], classifyMs: 1)
+            classify: { candidate in
+                started.withLock { $0.append(candidate.localIdentifier) }
+                try await gate.pass()
+                return PhotoClassificationSweep.Outcome(categories: ["home"], topLabels: [], classifyMs: 1)
             })
         sweep.setActive(true)
-        await sweep.idle()
-        #expect(try await store.classifiedCount(newerThan: PhotoClassificationSweep.classifyVersion) == 4)
+        await gate.arrivals(1)
+        let stopped = sweep.runTask
         sweep.setPaused(true)
         #expect(!sweep.isRunning)
+        gate.open()
+        await stopped?.waitUnlessCancelled()
+        #expect(started.withLock { $0.count } < candidates.count)
+        #expect(try await store.classifiedCount(newerThan: PhotoClassificationSweep.classifyVersion) < 6)
+
+        sweep.setPaused(false)
+        await sweep.idle()
+        #expect(try await store.classifiedCount(newerThan: PhotoClassificationSweep.classifyVersion) == 6)
     }
 
     // Regression: `setActive(true)` on the first Photos-tab visit ran with zero candidates

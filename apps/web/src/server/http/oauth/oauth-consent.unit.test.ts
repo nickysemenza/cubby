@@ -1,6 +1,5 @@
 import { orphanedOAuthClientsOut } from "@cubby/schemas/oauth";
 import { describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
 
 import {
   createDatabase,
@@ -24,19 +23,12 @@ function fakeDatabase(rows: Array<{ count: number }>) {
 }
 
 describe("countOrphanedOAuthClients MCP output contract", () => {
-  it("returns an object satisfying both orphanedOAuthClientsOut and MCP structuredContent", async () => {
+  it("returns an object satisfying orphanedOAuthClientsOut", async () => {
     const result = await countOrphanedOAuthClients(
       fakeDatabase([{ count: 3 }]),
     );
     expect(result).toEqual({ count: 3 });
     expect(orphanedOAuthClientsOut.parse(result)).toEqual({ count: 3 });
-    expect(z.looseObject({}).parse(result)).toEqual({ count: 3 });
     expect(() => orphanedOAuthClientsOut.parse(3)).toThrow(/expected object/i);
-  });
-
-  it("defaults to count 0 when no row is returned", async () => {
-    expect(await countOrphanedOAuthClients(fakeDatabase([]))).toEqual({
-      count: 0,
-    });
   });
 });

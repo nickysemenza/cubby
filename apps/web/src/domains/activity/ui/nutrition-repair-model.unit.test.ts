@@ -8,7 +8,7 @@ import {
   canHotkeyApproveRepair,
   highlightPackageUnitInTitle,
   parseNutritionSource,
-  partitionProductComparisons,
+  visibleProductComparisons,
 } from "./nutrition-repair-model";
 
 describe("highlightPackageUnitInTitle", () => {
@@ -52,6 +52,14 @@ describe("highlightPackageUnitInTitle", () => {
         unit: "oz",
       }),
     ).toBeNull();
+  });
+
+  it("highlights mass ounces in a title that also lists fluid ounces", () => {
+    const mass = { value: 8, unit: "oz" } as const;
+    expect(
+      highlightPackageUnitInTitle("Sampler 8 fl oz; net wt 8 oz", mass),
+    ).toEqual({ before: "Sampler 8 fl oz; net wt ", match: "8 oz", after: "" });
+    expect(highlightPackageUnitInTitle("Sampler 8 fl. oz.", mass)).toBeNull();
   });
 });
 
@@ -103,7 +111,7 @@ describe("parseNutritionSource", () => {
   });
 });
 
-describe("buildSharedUsdaGroups & partitionProductComparisons", () => {
+describe("buildSharedUsdaGroups & visibleProductComparisons", () => {
   const samplePreview = repairPreview.parse({
     revision: "a".repeat(64),
     coverage: {
@@ -209,6 +217,7 @@ describe("buildSharedUsdaGroups & partitionProductComparisons", () => {
       fdcId: 222222,
       description: "Carrots, raw",
       confirmRawForm: true,
+      productCount: 2,
       selectedCount: 2,
     });
     expect(groups[0]?.sharedComparisons.map((c) => c.basis)).toEqual([
@@ -216,25 +225,34 @@ describe("buildSharedUsdaGroups & partitionProductComparisons", () => {
       "1 serving",
     ]);
 
-    const bagView = partitionProductComparisons(
+    const bagView = visibleProductComparisons(
       samplePreview.comparisons.filter((c) => c.productId === "PRD-AAA2"),
       groups[0],
     );
-    expect(bagView.visibleChanges.map((c) => c.basis)).toEqual(["1 package"]);
-    expect(bagView.hiddenRows.map((c) => c.basis)).toEqual([
-      "100 g",
-      "1 serving",
-    ]);
+    expect(bagView.map((c) => c.basis)).toEqual(["1 package"]);
 
-    const weightOnlyView = partitionProductComparisons(
+    const weightOnlyView = visibleProductComparisons(
       samplePreview.comparisons.filter((c) => c.productId === "PRD-AAA4"),
       undefined,
     );
-    expect(weightOnlyView.visibleChanges).toEqual([]);
-    expect(weightOnlyView.hiddenRows.map((c) => c.basis)).toEqual([
-      "100 g",
-      "1 package",
-    ]);
+    expect(weightOnlyView).toEqual([]);
+  });
+
+  it("has no inheritable reference when the selected group member has none", () => {
+    const products = samplePreview.products.map((product, index) =>
+      index === 1 ? { ...product, genericReference: undefined } : product,
+    );
+    const groups = buildSharedUsdaGroups(
+      products,
+      samplePreview.comparisons,
+      new Set([products[1]!.id]),
+    );
+    expect(groups[0]).toMatchObject({
+      description: "Carrots, raw",
+      genericReference: null,
+      selectedCount: 1,
+      productCount: 2,
+    });
   });
 
   it("disables hotkey approval on deliberateSelection cards or empty selections", () => {

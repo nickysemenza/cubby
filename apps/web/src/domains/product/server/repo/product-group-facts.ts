@@ -213,12 +213,12 @@ export function comparableUnitPrices(
   const add = (
     key: string,
     unit: UnitPrice["unit"],
-    member: PricedMember,
+    id: PricedMember["id"],
+    price: number,
     quantity: number,
   ) => {
-    if (member.price === null) return;
     const basis = bases.get(key) ?? { unit, rows: [] };
-    basis.rows.push({ id: member.id, price: member.price, quantity });
+    basis.rows.push({ id, price, quantity });
     bases.set(key, basis);
   };
   const massUnit = members.some(
@@ -230,7 +230,8 @@ export function comparableUnitPrices(
     ? "kg"
     : "oz";
   for (const member of members) {
-    if (!member.price || member.price <= 0) continue;
+    const price = member.price;
+    if (!price || price <= 0) continue;
     const { amount, count } = member.facts;
     const { quantities, weights, counts } = declaredSize({
       name: member.name,
@@ -247,7 +248,7 @@ export function comparableUnitPrices(
       const [only] = stated;
       if (only && stated.length === 1 && counts.every((n) => n === only[1])) {
         const basisAmount = amount ? statedValue(amount.value) : "";
-        add(`${only[0]}:${basisAmount}`, "each", member, only[1]);
+        add(`${only[0]}:${basisAmount}`, "each", member.id, price, only[1]);
       }
       continue;
     }
@@ -263,16 +264,23 @@ export function comparableUnitPrices(
       add(
         "mass",
         massUnit,
-        member,
+        member.id,
+        price,
         mass / (massUnit === "kg" ? 1000 : GRAMS_PER_OUNCE),
       );
     if (volume && !isCapacity(member))
-      add("volume", "fl oz", member, volume / ML_PER_FLUID_OUNCE);
+      add("volume", "fl oz", member.id, price, volume / ML_PER_FLUID_OUNCE);
   }
-  // Mass is inserted before volume for a bare "oz", so a tie reads as weight.
   let best: { unit: UnitPrice["unit"]; rows: Quantity[] } | null = null;
-  for (const basis of bases.values())
-    if (basis.rows.length > (best?.rows.length ?? 1)) best = basis;
+  for (const [key, basis] of bases) {
+    if (
+      basis.rows.length > (best?.rows.length ?? 1) ||
+      (key === "mass" &&
+        best?.unit === "fl oz" &&
+        basis.rows.length === best.rows.length)
+    )
+      best = basis;
+  }
   if (!best) return new Map();
   const { unit, rows } = best;
   return new Map(
@@ -328,6 +336,7 @@ const UNICODE_FRACS: Readonly<Record<string, number>> = {
 
 const expandFractions = (raw: string): string =>
   raw
+    .replaceAll("\u2044", "/")
     .replace(
       /(?:(\d+)[\s-]*)?([½¼¾⅛⅜⅝⅞⅓⅔])/gu,
       (_m, w: string | undefined, f: string) =>
@@ -439,20 +448,20 @@ export function readProductGroupFacts(
     }
   };
   const stored = member.facts;
-  const proposed = Object.fromEntries(
-    productGroupFactKey.options.map((key) => [key, stored[key]?.value]),
+  const facts = verifiedFacts(
+    member,
+    Object.fromEntries(
+      productGroupFactKey.options.map((key) => [key, stored[key]?.value]),
+    ),
   );
-  const facts = verifiedFacts(member, {
-    ...proposed,
-    flavor:
-      verifyProductValue(member, stored.flavor?.value)?.value ??
-      spec("flavor", "flavour"),
-    color:
-      verifyProductValue(member, stored.color?.value)?.value ??
-      spec("color", "colour"),
-  });
-  const infer = (value: string | null | undefined) =>
-    verifyProductValue(member, value);
+  if (!facts.flavor) {
+    const specFlavor = verifyProductValue(member, spec("flavor", "flavour"));
+    if (specFlavor) facts.flavor = specFlavor;
+  }
+  if (!facts.color) {
+    const specColor = verifyProductValue(member, spec("color", "colour"));
+    if (specColor) facts.color = specColor;
+  }
   normalizeCountFacts(facts);
   // Some old answers stored the only measure under Size regardless of its units.
   const capacity = isCapacity(member);
@@ -479,7 +488,7 @@ export function readProductGroupFacts(
       facts.count &&
       [...extractNetQuantities([facts.count.value]).values()].flat();
     if (stated && !(current?.length === 1 && current[0] === actualCount)) {
-      const count = infer(stated.value);
+      const count = verifyProductValue(member, stated.value);
       if (count) facts.count = count;
     }
   } else if (
@@ -487,7 +496,7 @@ export function readProductGroupFacts(
     declared.counts.length === 0 &&
     candidates.length
   ) {
-    const count = infer(candidates[0]!.value);
+    const count = verifyProductValue(member, candidates[0]!.value);
     if (count) facts.count = count;
   }
 
@@ -504,18 +513,18 @@ export function readProductGroupFacts(
   const itemSize =
     verifiedPhysicalSpec("dimensions", "length", "capacity") ??
     (genericSize && !isMassOrCountMeasure(genericSize)
-      ? infer(genericSize)
+      ? verifyProductValue(member, genericSize)
       : undefined) ??
     texts
       .flatMap((text) => measureText(text, DIMENSION_TEXT))
-      .map(infer)
+      .map((value) => verifyProductValue(member, value))
       .find(Boolean) ??
-    infer(inferSingleLength(member.size)) ??
-    infer(inferSingleLength(member.name)) ??
+    verifyProductValue(member, inferSingleLength(member.size)) ??
+    verifyProductValue(member, inferSingleLength(member.name)) ??
     (capacity
       ? amounts
           .filter((value) => extractNetQuantities([value]).has("volume"))
-          .map(infer)
+          .map((value) => verifyProductValue(member, value))
           .find(Boolean)
       : undefined);
   if (itemSize) facts.size ??= itemSize;
@@ -534,13 +543,17 @@ export function readProductGroupFacts(
             return matches.length === 1 && matches[0]![1] === quantity;
           });
         })
-        .map(infer)
+        .map((value) => verifyProductValue(member, value))
         .find(Boolean);
     if (amount) facts.amount = amount;
   }
-  const flavor = infer(/\bflavou?r\s*:\s*([^,;()]+)/iu.exec(member.name)?.[1]);
+  const flavor = verifyProductValue(
+    member,
+    /\bflavou?r\s*:\s*([^,;()]+)/iu.exec(member.name)?.[1],
+  );
   if (flavor) facts.flavor ??= flavor;
-  const color = infer(
+  const color = verifyProductValue(
+    member,
     /\bcolou?r(?:way)?\s*:\s*([^,;()]+)/iu.exec(member.name)?.[1],
   );
   if (color) facts.color ??= color;
@@ -553,7 +566,7 @@ function inferSingleLength(name: string | null): string | undefined {
 }
 
 const firstNumber = (raw: string): number | null => {
-  const text = expandFractions(raw.replaceAll("\u2044", "/"));
+  const text = expandFractions(raw);
   const metric = /(?<![a-z\d.])m(\d+(?:\.\d+)?)(?![a-wyz\d])/iu.exec(text);
   const m = metric ?? /(?<![a-z\d./])-?(?:\d+(?:\.\d+)?|\.\d+)/iu.exec(text);
   const n = m ? Number(metric ? m[1] : m[0]) : NaN;
@@ -613,10 +626,11 @@ function sortableScalar(
   }
   const lengthMm = parseLengthMm(text);
   if (lengthMm !== null) return { dimension: "length", value: lengthMm };
-  const apparel = APPAREL_ORDER.get(plain(text));
+  const normalized = plain(text);
+  const apparel = APPAREL_ORDER.get(normalized);
   if (apparel !== undefined) return { dimension: "apparel", value: apparel };
-  const bareNum = Number(plain(text));
-  if (Number.isFinite(bareNum) && plain(text) !== "") {
+  const bareNum = Number(normalized);
+  if (Number.isFinite(bareNum) && normalized !== "") {
     return { dimension: "number", value: bareNum };
   }
   return null;
@@ -647,10 +661,17 @@ export function sortProductGroupMembers<
     member,
     scalar: sortableScalar(member),
   }));
-  const kinds = parsed.flatMap(({ scalar }) => scalar?.dimension ?? []);
-  const votes = (kind: string) => kinds.filter((other) => other === kind);
-  const [main] = [...new Set(kinds)].sort(
-    (a, b) => votes(b).length - votes(a).length || (a < b ? -1 : 1),
+  const voteCounts = new Map<string, number>();
+  for (const { scalar } of parsed) {
+    if (!scalar) continue;
+    voteCounts.set(
+      scalar.dimension,
+      (voteCounts.get(scalar.dimension) ?? 0) + 1,
+    );
+  }
+  const [main] = [...voteCounts.keys()].sort(
+    (a, b) =>
+      (voteCounts.get(b) ?? 0) - (voteCounts.get(a) ?? 0) || (a < b ? -1 : 1),
   );
   const rank = ({ scalar }: (typeof parsed)[number]) =>
     scalar?.dimension === main && scalar ? scalar.value : Infinity;

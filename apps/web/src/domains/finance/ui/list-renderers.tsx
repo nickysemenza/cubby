@@ -8,26 +8,18 @@ import { NoneValue } from "~/ui/primitives/none-value";
 const possibleVendor: ListRenderer<"financialTransaction"> = (helper) =>
   createCubbyColumnCollection((add) => {
     add(
-      helper.accessor(
-        (row) => {
-          const effectiveRowVendorInference = fieldValueOf(
-            row.fields.vendorInference,
-          );
-          return effectiveRowVendorInference;
-        },
-        {
-          id: "vendorInference",
-          header: "Statement vendor",
-          enableSorting: false,
-          meta: { className: "w-48" },
-          cell: (info) =>
-            info.getValue() ? (
-              <PossibleVendor inference={info.getValue()} compact />
-            ) : (
-              <NoneValue />
-            ),
-        },
-      ),
+      helper.accessor((row) => fieldValueOf(row.fields.vendorInference), {
+        id: "vendorInference",
+        header: "Statement vendor",
+        enableSorting: false,
+        meta: { className: "w-48" },
+        cell: (info) =>
+          info.getValue() ? (
+            <PossibleVendor inference={info.getValue()} compact />
+          ) : (
+            <NoneValue />
+          ),
+      }),
     );
   });
 

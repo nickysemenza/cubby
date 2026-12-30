@@ -1064,7 +1064,10 @@ export const reconcileLocationSession = async (
 
       for (const r of resolutions) {
         const before = existingById.get(r.inventoryEntryId);
-        if (!before) continue;
+        if (!before)
+          throw new Error(
+            `Validated sweep resolution missing locked inventory row: ${r.inventoryEntryId}`,
+          );
 
         // Exhaustive match so a future resolution kind is a compile error, not a
         // silent fall-through to the (destructive) delete branch.

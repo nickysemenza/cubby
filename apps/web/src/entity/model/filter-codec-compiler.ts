@@ -1,8 +1,7 @@
 import type { Entity } from "@cubby/schemas/entity";
+import { presetExpand } from "@cubby/schemas/entity-definitions/filter-descriptor-spec";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-
-import { presetExpand } from "~/entity/filter-presets";
 
 import type { FilterSpecCore } from "../filters";
 
@@ -19,7 +18,7 @@ const compileFilterCodec = (spec: FilterCodecDataSpec): FilterSpecCore => {
   const expand =
     rest.expand ??
     (presets !== undefined
-      ? presetExpand(presets)
+      ? presetExpand(new Map(Object.entries(presets)))
       : passthroughParam !== undefined
         ? (value: string) => ({ [passthroughParam]: value })
         : undefined);

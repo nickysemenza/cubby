@@ -1,5 +1,6 @@
 import { amount as amountSchema, type Amount } from "@cubby/schemas/codec";
 import type { RecipeLineOptionOut } from "@cubby/schemas/recipe";
+import { recipeYieldSchema } from "@cubby/schemas/recipe-shared";
 import { isEqual } from "es-toolkit";
 
 import type { IngItem, IngOptionDraft } from "./types";
@@ -12,10 +13,6 @@ type DraftAmount = {
 };
 type DraftAmountCandidate = Pick<Amount, "value" | "unit" | "upperValue">;
 
-/** True when neither part of an amount is filled — the "no amount" case. */
-const isBlankAmount = (a: DraftAmount): boolean =>
-  a.value == null && !a.unit?.trim();
-
 /**
  * Drop fully-blank amounts (an amount-less ingredient like frying oil) and narrow
  * the survivors to the strict Amount shape, carrying the range upper bound when
@@ -25,7 +22,7 @@ const isBlankAmount = (a: DraftAmount): boolean =>
  */
 export const normalizeAmounts = (amounts: DraftAmount[]): Amount[] =>
   amounts.flatMap((draft) => {
-    if (isBlankAmount(draft) || draft.value == null || !draft.unit?.trim()) {
+    if (draft.value == null || !draft.unit?.trim()) {
       return [];
     }
     const candidate: DraftAmountCandidate = {
@@ -108,10 +105,6 @@ const normalizeOptionForComparison = (opt: ComparableOption) => ({
   modifier: opt.modifier?.trim() || null,
 });
 
-/**
- * Normalize an ingredient for comparison by extracting the comparable properties.
- * Used to detect changes between original and updated recipe ingredients.
- */
 const normalizeIngredientForComparison = (ing: ComparableIngredient) => ({
   id: ing.id,
   type: ing.type,
@@ -154,11 +147,18 @@ export const haveIngredientsChanged = (
 
 /**
  * Compare two arrays of instructions to detect if they have changed.
- * Uses JSON.stringify for deep comparison.
  */
 export const haveInstructionsChanged = (
   original: Array<{ id?: string; instruction: string }>,
   updated: Array<{ id?: string; instruction: string }>,
 ): boolean => {
-  return JSON.stringify(original) !== JSON.stringify(updated);
+  return !isEqual(original, updated);
 };
+
+/** A cleared range input is absent from the strict yield shape. */
+export const parseDraftYield = (
+  draft: { upperValue?: number | null } | null | undefined,
+) =>
+  recipeYieldSchema.safeParse(
+    draft && { ...draft, upperValue: draft.upperValue ?? undefined },
+  ).data;

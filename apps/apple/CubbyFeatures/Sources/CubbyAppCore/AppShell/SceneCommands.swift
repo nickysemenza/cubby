@@ -64,7 +64,7 @@ package enum RecordCopyText {
     }
 }
 
-/// Creatable entities for File › New, grouped like Browse: by domain, then plural name.
+/// Creatable entities for File › New, grouped like Browse: by domain, then singular name.
 package enum NewRecordMenu {
     package static var groups: [(domain: AppDomain, descriptors: [EntityDescriptor])] {
         AppDomain.allCases.compactMap { domain in

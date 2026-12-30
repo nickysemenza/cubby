@@ -67,38 +67,51 @@ export async function recordImageDescriptionInput(
   }
 }
 
+type LatestImageExecutionReceipt = Awaited<
+  ReturnType<typeof loadImageExecutionReceiptHooks>
+>["latestImageExecutionReceipt"];
+
+async function lockPendingImageAnalysisAttempt(
+  tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
+  attemptId: string,
+  latestImageExecutionReceipt: LatestImageExecutionReceipt,
+) {
+  const receipt = latestImageExecutionReceipt(imageProcessingJob.id, attemptId);
+  const [attempt] = await tx
+    .select({ jobId: imageProcessingJob.id })
+    .from(imageProcessingJob)
+    .innerJoinLateral(receipt, sql`true`)
+    .innerJoin(image, eq(image.id, imageProcessingJob.imageId))
+    .where(
+      and(
+        eq(imageProcessingJob.attemptId, attemptId),
+        eq(imageProcessingJob.state, "pending"),
+        // The unchanged attempt is the authority: an expired lease no newer
+        // claim replaced still belongs to it (late adoption).
+        isNotNull(imageProcessingJob.leaseUntil),
+        eq(image.status, "UPLOADED"),
+        eq(image.sha256, imageProcessingJob.sourceContentHash),
+        notDeleted(image),
+      ),
+    )
+    .for("update", { of: [imageProcessingJob, image] });
+  return attempt ?? null;
+}
+
 /** Register the output before PUT; image deletion retains the key for late cleanup. */
 export async function reserveImageAnalysisInput(
   db: Database,
   attemptId: string,
   key: string,
-  expectedInputKey?: string,
 ) {
   const { appendExecutionReceipt, latestImageExecutionReceipt } =
     await loadImageExecutionReceiptHooks();
   return withTransaction(db, async (tx) => {
-    const receipt = latestImageExecutionReceipt(
-      imageProcessingJob.id,
+    const attempt = await lockPendingImageAnalysisAttempt(
+      tx,
       attemptId,
+      latestImageExecutionReceipt,
     );
-    const [attempt] = await tx
-      .select({ jobId: imageProcessingJob.id })
-      .from(imageProcessingJob)
-      .innerJoinLateral(receipt, sql`true`)
-      .innerJoin(image, eq(image.id, imageProcessingJob.imageId))
-      .where(
-        and(
-          eq(imageProcessingJob.attemptId, attemptId),
-          eq(imageProcessingJob.state, "pending"),
-          // The unchanged attempt is the authority: an expired lease no newer
-          // claim replaced still belongs to it (late adoption).
-          isNotNull(imageProcessingJob.leaseUntil),
-          eq(image.status, "UPLOADED"),
-          eq(image.sha256, imageProcessingJob.sourceContentHash),
-          notDeleted(image),
-        ),
-      )
-      .for("update", { of: [imageProcessingJob, image] });
     if (!attempt) return false;
     // Receipts are append-only: read the current one after the owner lock, in a fresh statement.
     const currentReceipt = latestImageExecutionReceipt(
@@ -106,11 +119,7 @@ export async function reserveImageAnalysisInput(
       attemptId,
     );
     const [current] = await tx.select().from(currentReceipt);
-    if (
-      !current ||
-      (expectedInputKey !== undefined && current.inputKey !== expectedInputKey)
-    )
-      return false;
+    if (!current) return false;
     // A repeatable-read caller must conflict rather than consume its older receipt snapshot.
     await tx
       .update(imageProcessingJob)
@@ -137,28 +146,11 @@ export async function retainImageAnalysisInput(
   const { latestImageExecutionReceipt } =
     await loadImageExecutionReceiptHooks();
   return withTransaction(db, async (tx) => {
-    const receipt = latestImageExecutionReceipt(
-      imageProcessingJob.id,
+    const attempt = await lockPendingImageAnalysisAttempt(
+      tx,
       attemptId,
+      latestImageExecutionReceipt,
     );
-    const [attempt] = await tx
-      .select({ jobId: imageProcessingJob.id })
-      .from(imageProcessingJob)
-      .innerJoinLateral(receipt, sql`true`)
-      .innerJoin(image, eq(image.id, imageProcessingJob.imageId))
-      .where(
-        and(
-          eq(imageProcessingJob.attemptId, attemptId),
-          eq(imageProcessingJob.state, "pending"),
-          // The unchanged attempt is the authority: an expired lease no newer
-          // claim replaced still belongs to it (late adoption).
-          isNotNull(imageProcessingJob.leaseUntil),
-          eq(image.status, "UPLOADED"),
-          eq(image.sha256, imageProcessingJob.sourceContentHash),
-          notDeleted(image),
-        ),
-      )
-      .for("update", { of: [imageProcessingJob, image] });
     if (!attempt) return false;
     const currentReceipt = latestImageExecutionReceipt(
       attempt.jobId,

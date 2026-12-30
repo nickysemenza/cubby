@@ -295,10 +295,23 @@ describe("compiledConnectedRoutes direct-relationship filtering", () => {
   });
 
   it("drops all 1-hop routes when allowedDirectRelations is empty while retaining multi-hop routes", async () => {
+    expect(
+      await compiledConnectedRoutes("location", "entity:location", []),
+    ).toEqual([]);
     const filtered = await compiledConnectedRoutes(
-      "location",
-      "entity:location",
+      "plant",
+      "entity:purchase",
       [],
+    );
+    expect(filtered).toContainEqual(
+      expect.objectContaining({
+        hops: 2,
+        nodes: [
+          expect.objectContaining({ entity: "plant" }),
+          expect.objectContaining({ entity: "product" }),
+          expect.objectContaining({ entity: "purchase" }),
+        ],
+      }),
     );
     expect(filtered.every((route) => route.hops > 1)).toBe(true);
   });

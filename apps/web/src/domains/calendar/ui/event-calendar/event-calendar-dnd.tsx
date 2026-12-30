@@ -14,7 +14,6 @@ import {
 import { addDays, differenceInCalendarDays } from "date-fns";
 import {
   type ComponentType,
-  createContext,
   useCallback,
   useEffect,
   useId,
@@ -54,7 +53,6 @@ export type EventCalendarDragData<T> = {
 export type EventCalendarDropData = {
   calendarDrop: true;
   day: Date;
-  allDay: boolean;
 };
 
 /** A press released over the chip's container can dispatch its click there. */
@@ -108,15 +106,8 @@ function suppressGestureClick(
 export function beginBlockedEventCalendarGesture<T>(
   instance: EventCalendarInstance<T>,
   startEvent: PointerEvent,
-  segment: EventCalendarSegment<T>,
 ) {
   const { clientX: startX, clientY: startY, pointerId } = startEvent;
-  const event = segment.occurrence.event;
-  const reason = event.readOnly
-    ? "readOnly"
-    : event.draggable === false
-      ? "disabled"
-      : "interactions-off";
   let activated = false;
   let priorCursor = "";
   const cleanup = () => {
@@ -124,10 +115,7 @@ export function beginBlockedEventCalendarGesture<T>(
     window.removeEventListener("pointerup", onRelease);
     window.removeEventListener("pointercancel", onRelease);
     window.removeEventListener("blur", cleanup);
-    if (activated) {
-      document.body.style.cursor = priorCursor;
-      document.body.classList.remove("ec-drag-blocked");
-    }
+    if (activated) document.body.style.cursor = priorCursor;
   };
   const onMove = (pointerEvent: PointerEvent) => {
     if (pointerEvent.pointerId !== pointerId || activated) return;
@@ -140,11 +128,6 @@ export function beginBlockedEventCalendarGesture<T>(
     activated = true;
     priorCursor = document.body.style.cursor;
     document.body.style.cursor = "not-allowed";
-    document.body.classList.add("ec-drag-blocked");
-    instance.settings.onDragBlocked?.(segment.occurrence, {
-      gesture: "move",
-      reason,
-    });
   };
   const onRelease = (pointerEvent: PointerEvent) => {
     if (pointerEvent.pointerId !== pointerId) return;
@@ -171,7 +154,7 @@ export function isEventCalendarKeyboardTarget(
   const sourceDay = activeData.segment.day;
   // The grip sits slightly left of its containing cell's center. Without
   // excluding that no-op cell, ArrowRight can choose the source again.
-  return !sourceDay || sourceDay.getTime() !== targetData.day.getTime();
+  return sourceDay.getTime() !== targetData.day.getTime();
 }
 
 const calendarKeyboardCoordinates = createValidTargetKeyboardCoordinates(
@@ -202,15 +185,8 @@ export function proposeEventCalendarDrop<T>(
     start,
     end,
     allDay: occurrence.allDay,
-    source: "drag",
   };
 }
-
-type State<T> = { active: EventCalendarDragData<T> | null; valid: boolean };
-const CalendarDndContext = createContext<State<unknown>>({
-  active: null,
-  valid: true,
-});
 
 export function EventCalendarDndProvider<T>({
   children,
@@ -256,11 +232,9 @@ export function EventCalendarDndProvider<T>({
       setValid(allowed);
       instance.internals.setDrag({
         kind: "move",
-        occurrence: update.occurrence!,
+        occurrence: update.occurrence,
         proposedStart: update.start,
         proposedEnd: update.end,
-        proposedAllDay: update.allDay,
-        proposedDayGranular: target.allDay,
         valid: allowed,
       });
     },
@@ -374,35 +348,31 @@ export function EventCalendarDndProvider<T>({
     },
     [clear, instance, readScope],
   );
-  const state = useMemo(() => ({ active, valid }), [active, valid]);
   return (
-    <CalendarDndContext.Provider value={state}>
-      <DragContext
-        id={describedById}
-        sensors={sensors}
-        autoScroll={false}
-        onDragStart={onStart}
-        onDragMove={onMove}
-        onDragOver={onMove}
-        onDragEnd={onEnd}
-        onDragCancel={clear}
-        accessibility={{
-          container:
-            typeof document === "undefined" ? undefined : document.body,
-          screenReaderInstructions: cubbyDndScreenReaderInstructions,
-          announcements: createDndAnnouncements({ item: (id) => id }),
-        }}
-      >
-        {children}
-        <DragOverlay dropAnimation={null}>
-          {active?.segment ? (
-            <DragPreviewFrame valid={valid} className="px-2 py-1 text-xs">
-              {active.segment.occurrence.event.title}
-            </DragPreviewFrame>
-          ) : null}
-        </DragOverlay>
-      </DragContext>
-    </CalendarDndContext.Provider>
+    <DragContext
+      id={describedById}
+      sensors={sensors}
+      autoScroll={false}
+      onDragStart={onStart}
+      onDragMove={onMove}
+      onDragOver={onMove}
+      onDragEnd={onEnd}
+      onDragCancel={clear}
+      accessibility={{
+        container: typeof document === "undefined" ? undefined : document.body,
+        screenReaderInstructions: cubbyDndScreenReaderInstructions,
+        announcements: createDndAnnouncements({ item: (id) => id }),
+      }}
+    >
+      {children}
+      <DragOverlay dropAnimation={null}>
+        {active?.segment ? (
+          <DragPreviewFrame valid={valid} className="px-2 py-1 text-xs">
+            {active.segment.occurrence.event.title}
+          </DragPreviewFrame>
+        ) : null}
+      </DragOverlay>
+    </DragContext>
   );
 }
 
@@ -420,13 +390,12 @@ export function useEventCalendarDrag<T>(
     disabled,
   });
 }
-export function useEventCalendarDrop(day: Date, allDay: boolean) {
+export function useEventCalendarDrop(day: Date) {
   return useDroppable({
-    id: `calendar:drop:${day.getTime()}:${allDay}`,
+    id: `calendar:drop:${day.getTime()}`,
     data: {
       calendarDrop: true,
       day,
-      allDay,
     } satisfies EventCalendarDropData,
   });
 }

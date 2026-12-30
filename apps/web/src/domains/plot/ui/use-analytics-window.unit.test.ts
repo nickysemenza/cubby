@@ -35,6 +35,15 @@ describe("shared analytics window", () => {
     });
   });
 
+  it("resolves day-based presets and defaults against the supplied day", () => {
+    expect(matchAnalyticsRange({ from: "2026-05-17" }, TODAY)).toBe("30d");
+    expect(resolveAnalyticsWindow({}, { days: 30 }, TODAY)).toMatchObject({
+      dateFrom: "2026-05-17",
+      dateTo: TODAY,
+      spanDays: 30,
+    });
+  });
+
   it("suggests days, then weeks, then months as the span grows", () => {
     expect(suggestAnalyticsGranularity(30)).toBe("day");
     expect(suggestAnalyticsGranularity(90)).toBe("week");

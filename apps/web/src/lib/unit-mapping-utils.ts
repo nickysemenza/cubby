@@ -73,29 +73,21 @@ export const toWFoodInput = (food: FoodSummaryCompact): WFoodInput => {
  * objects — the WASM proxy's cached results are shared/readonly. The metadata
  * fallback is defensive: every edge this boundary emits carries it.
  */
-export const toUnitMapping = (m: ReadonlyDeep<WUnitMapping>): UnitMapping => {
-  const mapping: UnitMapping = {
-    a: { value: m.a.value, unit: m.a.unit },
-    b: { value: m.b.value, unit: m.b.unit },
-    source: m.source ?? null,
-    sourceMetadata:
-      m.sourceMetadata?.type === "product"
-        ? {
-            type: "product",
-            productId: parseShortcodeFor("product", m.sourceMetadata.productId),
-          }
-        : m.sourceMetadata?.type === "food"
-          ? { type: "food", fdcId: m.sourceMetadata.fdcId }
-          : { type: "manual" },
-  };
-  if (
-    mapping.sourceMetadata?.type === "product" &&
-    m.sourceMetadata?.type === "product" &&
-    m.sourceMetadata.inferredZero
-  )
-    mapping.sourceMetadata.inferredZero = true;
-  return mapping;
-};
+export const toUnitMapping = (m: ReadonlyDeep<WUnitMapping>): UnitMapping => ({
+  a: { value: m.a.value, unit: m.a.unit },
+  b: { value: m.b.value, unit: m.b.unit },
+  source: m.source ?? null,
+  sourceMetadata:
+    m.sourceMetadata?.type === "product"
+      ? {
+          type: "product",
+          productId: parseShortcodeFor("product", m.sourceMetadata.productId),
+          ...(m.sourceMetadata.inferredZero ? { inferredZero: true } : {}),
+        }
+      : m.sourceMetadata?.type === "food"
+        ? { type: "food", fdcId: m.sourceMetadata.fdcId }
+        : { type: "manual" },
+});
 
 export const unitMappingsFromFood = (food: FoodSummaryCompact): UnitMapping[] =>
   wasm.unit_mappings_from_food(toWFoodInput(food)).map(toUnitMapping);
@@ -158,10 +150,9 @@ export const productWasmInputs = (product: {
   unitMappings: WUnitMapping[];
   food: FoodSummary | null;
   labelNutrition: ProductLabelNutrition | null;
-}): Pick<WProductInputLike, "unit_mappings" | "food"> => {
+}): WProductInputLike => {
   const label = product.labelNutrition;
   const food = product.food ? toWFoodInput(product.food) : null;
-  const evidence = productEvidence(label, product.food);
   if (
     food &&
     (product.food?.brandedFoodInfo ||
@@ -172,6 +163,7 @@ export const productWasmInputs = (product: {
     );
   }
   if (!label) return { unit_mappings: product.unitMappings, food };
+  const evidence = productEvidence(label, product.food);
   const filled = new Set(evidence.supplements.map(getNutrientUnitString));
   return {
     unit_mappings: [

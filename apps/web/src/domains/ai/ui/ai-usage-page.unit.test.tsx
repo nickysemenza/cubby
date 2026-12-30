@@ -49,9 +49,6 @@ function seedProduct(id: string, name: string) {
 
 describe("UsageEntityLink", () => {
   it("renders the fallback, not a link, when entityId is a raw uuid", () => {
-    // AiUsage.entityId is recorded from queue/side-effect payloads that carry
-    // private uuids — EntityRefLink (byId) expects a public shortcode, and
-    // sending a uuid across that boundary previously resolved nothing.
     render(
       <UsageEntityLink
         row={{
@@ -321,6 +318,81 @@ it("formats compact AI costs to 2 decimals at/above a cent and 2 sig figs below 
 });
 
 describe("AiUsageChart", () => {
+  it("shows the independently priced standard subtotal with incomplete comparisons", () => {
+    const row = usageFixture();
+    const rows: AiUsageSummaryRow[] = [
+      {
+        ...row,
+        count: 3,
+        chargedCost: 0.2,
+        standardCost: 0.3,
+        comparedCalls: 0,
+        standardUnpricedCount: 1,
+        chargedUnpricedCount: 1,
+        failedWithoutUsageCount: 1,
+        savings: 0,
+        savingsByReason: {
+          plan: 0,
+          subscriberCredit: 0,
+          cache: 0,
+          discount: 0,
+        },
+      },
+    ];
+    const chartSpy = vi.spyOn(echart, "EChart");
+    try {
+      render(
+        <AiUsageChart
+          rows={rows}
+          days={1}
+          dimension="feature"
+          onDimensionChange={vi.fn()}
+          measure="standard"
+          onMeasureChange={vi.fn()}
+          selection={null}
+          onSelect={vi.fn()}
+        />,
+        { wrapper: harness.wrapper },
+      );
+      expect(screen.getByText("Unallocated standard cost")).toBeInTheDocument();
+      const series = chartSpy.mock.lastCall?.[0].option.series as Array<{
+        name?: string;
+        type?: string;
+        data?: Array<{ value: number }>;
+      }>;
+      const bars = series.filter((entry) => entry.type === "bar");
+      expect(bars).toHaveLength(1);
+      expect(bars[0]?.data?.[0]?.value).toBeCloseTo(0.3);
+    } finally {
+      chartSpy.mockRestore();
+    }
+  });
+
+  it("treats every eligible call as unpriced when other calls failed without usage", () => {
+    const row = {
+      ...usageFixture(),
+      count: 2,
+      chargedCost: 0,
+      chargedUnpricedCount: 1,
+      failedWithoutUsageCount: 1,
+    };
+    render(
+      <AiUsageChart
+        rows={[row]}
+        days={1}
+        dimension="feature"
+        onDimensionChange={vi.fn()}
+        measure="charged"
+        onMeasureChange={vi.fn()}
+        selection={null}
+        onSelect={vi.fn()}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    expect(screen.getByText("1 unpriced")).toBeInTheDocument();
+    expect(screen.getByText("2 calls")).toBeInTheDocument();
+  });
+
   it("renders rounded gapped stacked bars, hero KPI readout, and inline legend in charged and standard modes", () => {
     const row = usageFixture();
     const chartSpy = vi.spyOn(echart, "EChart");

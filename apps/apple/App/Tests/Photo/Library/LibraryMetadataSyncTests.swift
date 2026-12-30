@@ -315,7 +315,7 @@ struct LibraryMetadataSyncTests {
         #expect(sentInputs.withLock { $0 }.count == 1)
     }
 
-    // MARK: - Pre-filtering already-sent candidates (A1b)
+    // MARK: - Pre-filtering already-sent candidates
 
     /// `totalCount` must reflect only the candidates this pass will actually attempt — a candidate
     /// already recorded for its current `modificationDate` is dropped before `totalCount` is set,
@@ -340,7 +340,7 @@ struct LibraryMetadataSyncTests {
         #expect(sync.totalCount == 1)
     }
 
-    // MARK: - Processed vs sent (A1c)
+    // MARK: - Processed vs sent
 
     /// A send failure still finishes the candidate — `processedCount` must reach `totalCount` even
     /// though `sentCount` stays at 0, or the progress bar stalls on every failure instead of
@@ -358,7 +358,7 @@ struct LibraryMetadataSyncTests {
         #expect(sync.sentCount == 0)
     }
 
-    // MARK: - Replan instead of restart (A1a/A3)
+    // MARK: - Replan instead of restart
 
     /// `reconcile()` called mid-run must not cancel the run: the current pass finishes, then
     /// `run(token:)` re-plans exactly once. Every original candidate is sent, and a candidate
@@ -398,7 +398,7 @@ struct LibraryMetadataSyncTests {
         #expect(sent.count == 3)
     }
 
-    // MARK: - Stable startedAt (A1d)
+    // MARK: - Stable startedAt
 
     @Test func startedAtIsStableAcrossReads() async throws {
         let store = try PhotoAnalysisStore.make(inMemory: true)
@@ -418,7 +418,7 @@ struct LibraryMetadataSyncTests {
         #expect(sync.startedAt == nil)
     }
 
-    // MARK: - Sticky cancel (A1e)
+    // MARK: - Sticky cancel
 
     @Test func cancelIsStickyUntilAGateChanges() async throws {
         let store = try PhotoAnalysisStore.make(inMemory: true)

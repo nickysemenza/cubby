@@ -16,7 +16,7 @@ import { PNG, startMockCubby, type MockCubby } from "./mock-cubby.ts";
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const dist = join(root, "dist");
-export const fixtures = join(root, "tests", "fixtures");
+const fixtures = join(root, "tests", "fixtures");
 
 /** A Shopify-style customer account: opaque detail paths, printed numbers. */
 export const ACCOUNT = "https://account.shop.example";
@@ -34,15 +34,15 @@ export const orderUrl = (orderId: string) =>
   `${ACCOUNT}/orders/${ORDERS[orderId] ?? orderId}`;
 export const ORDER_URL = orderUrl(FIRST_ORDER);
 /** Long enough for an unwanted request to have reached the mock. */
-export const QUIET_MS = 1_500;
+const QUIET_MS = 1_500;
 
 /** An order-list card: its number, a detail link and action links. */
-export const orderCard = (orderId: string, locator = ORDERS[orderId]) => `
+export const orderCard = (orderId: string) => `
 <div class="order-card">
   <h2>Order #${orderId}</h2>
   <p>Delivered January 15, 2026 · $40.10</p>
-  <a href="/orders/${locator}">View order</a>
-  <a href="/orders/${locator}/reorder">Buy again</a>
+  <a href="/orders/${ORDERS[orderId]}">View order</a>
+  <a href="/orders/${ORDERS[orderId]}/reorder">Buy again</a>
   <a href="https://carrier.example/track/1Z999AA10123456784">Track package</a>
 </div>`;
 
@@ -50,7 +50,7 @@ export const orderCard = (orderId: string, locator = ORDERS[orderId]) => `
 export const orderList = async (orderIds: string[]) =>
   (await readFile(join(fixtures, "shop-orders.html"), "utf8")).replace(
     "{{CARDS}}",
-    orderIds.map((id) => orderCard(id)).join(""),
+    orderIds.map(orderCard).join(""),
   );
 
 /** The detail page of `orderId`, as the store prints it. */
@@ -79,15 +79,13 @@ export const passiveClips = (harness: Harness) =>
   harness.mock.clips.filter((clip) => clip.trigger === "passive");
 
 /**
- * `consented`: the packaged build with its broad HTTPS host permission (plus
- * `<all_urls>` when `activeTab` is requested to stand in for a toolbar click).
+ * `consented`: the packaged build with its broad HTTPS host permission.
  * `restricted`: simulates a profile where the member manually restricted site
  * access in Chrome, moving `host_permissions` to `optional_host_permissions`.
  */
 export async function launch(
   variant: "restricted" | "consented",
   options: {
-    activeTab?: boolean;
     updater?: boolean;
     nativeProbe?: boolean;
     extensionVersion?: string;
@@ -99,7 +97,6 @@ export async function launch(
   let extensionDir = dist;
   if (
     variant === "restricted" ||
-    options.activeTab ||
     options.updater ||
     options.nativeProbe ||
     options.extensionVersion ||
@@ -116,8 +113,6 @@ export async function launch(
     if (variant === "restricted") {
       manifest["optional_host_permissions"] = hosts;
       delete manifest["host_permissions"];
-    } else if (options.activeTab) {
-      manifest["host_permissions"] = [...hosts, "<all_urls>"];
     }
     if (options.notices) {
       (manifest["permissions"] as string[]).push("notifications");
@@ -224,9 +219,20 @@ export async function launch(
       });
     },
     cleanup: async () => {
-      await context.close();
-      await mock.close();
-      await rm(scratch, { recursive: true, force: true });
+      const errors: unknown[] = [];
+      for (const release of [
+        () => context.close(),
+        () => mock.close(),
+        () => rm(scratch, { recursive: true, force: true }),
+      ]) {
+        try {
+          await release();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length)
+        throw new AggregateError(errors, "Capture fixture cleanup failed");
       // Any request or mock answer off the server's schema fails the test.
       expect(mock.violations, "Browser Companion wire contract").toEqual([]);
     },

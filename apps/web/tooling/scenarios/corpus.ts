@@ -80,7 +80,6 @@ import {
   type KernelContext,
 } from "./context";
 
-const HOUSEHOLD_VERSION = LOCAL_FIXTURE_VERSION;
 const coverageRow = z.object({
   entity: entitySchema,
   count: z.number().int().nonnegative(),
@@ -122,9 +121,8 @@ function assertHouseholdDatabase(pool: Pool) {
   }
   if (name.startsWith("cubby_sim_")) {
     assertSimulatorDatabaseName(name);
-    const admin = new URL(url.href);
-    admin.pathname = "/postgres";
-    assertSimulatorAdminUrl(admin.href);
+    url.pathname = "/postgres";
+    assertSimulatorAdminUrl(url.href);
     return;
   }
   if (!isTestDatabaseUrl(url.href))
@@ -155,6 +153,19 @@ type QueueLike = {
   send?: (body: unknown, options?: { delaySeconds?: number }) => Promise<void>;
   sendBatch?: (messages: Iterable<BufferedQueueMessage>) => Promise<void>;
 };
+
+async function settleFixtureWrites(writes: readonly Promise<unknown>[]) {
+  const results = await Promise.allSettled(writes);
+  const errors = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : [],
+  );
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1)
+    throw new AggregateError(
+      errors,
+      "Multiple household fixture writes failed",
+    );
+}
 
 const runTasks = <R>(
   tasks: readonly (() => Promise<R>)[],
@@ -299,7 +310,7 @@ export async function seedCorpus(
   assertHouseholdDatabase(pool);
   const options = storageOptions.parse(storage);
   const origin = new URL(options.storageOrigin);
-  if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(origin.hostname))
+  if (!["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname))
     throw new Error("Household image storage must use a local test/dev origin");
   const scenarioDb = buildScenarioDatabase(pool);
   const now = new Date();
@@ -323,7 +334,7 @@ export async function seedCorpus(
   if (marker.rows.length) {
     if (
       marker.rows.length === 1 &&
-      marker.rows[0]?.version === HOUSEHOLD_VERSION &&
+      marker.rows[0]?.version === LOCAL_FIXTURE_VERSION &&
       marker.rows[0].state === "complete"
     )
       return;
@@ -333,7 +344,7 @@ export async function seedCorpus(
   }
   await pool.query(
     "INSERT INTO cubby_household_fixture VALUES ($1, 'seeding')",
-    [HOUSEHOLD_VERSION],
+    [LOCAL_FIXTURE_VERSION],
   );
   try {
     await withBufferedBackgroundQueue(async () => {
@@ -354,7 +365,7 @@ export async function seedCorpus(
       );
     await pool.query(
       "UPDATE cubby_household_fixture SET state = 'complete' WHERE version = $1",
-      [HOUSEHOLD_VERSION],
+      [LOCAL_FIXTURE_VERSION],
     );
   } catch (error) {
     // The initial seeding marker already refuses retries. Preserve the original
@@ -362,7 +373,7 @@ export async function seedCorpus(
     await pool
       .query(
         "UPDATE cubby_household_fixture SET state = 'failed' WHERE version = $1",
-        [HOUSEHOLD_VERSION],
+        [LOCAL_FIXTURE_VERSION],
       )
       .catch(() => {});
     throw error;
@@ -582,7 +593,6 @@ async function seedConnectedHousehold(
   const db = buildScenarioDatabase(pool);
   const context = buildKernelContext(db, testUserId(userId));
   const prepare = makePreparer(context);
-  const prepareMoney = prepare;
 
   await seedBaseWorld(resolveDatabaseRuntime(db).client);
 
@@ -1449,7 +1459,7 @@ async function seedConnectedHousehold(
     });
 
     const purchaseTasks = purchaseSpecs.map((spec) =>
-      prepareMoney("purchase", {
+      prepare("purchase", {
         vendorId: vendors[spec.vendorIndex]!.id,
         vendorAccountId: (spec.index % 2
           ? visitorVendorAccounts
@@ -1470,7 +1480,7 @@ async function seedConnectedHousehold(
         const purchase = purchases[spec.index]!;
         return [
           ...spec.receiptLines.map((item) =>
-            prepareMoney("expense", {
+            prepare("expense", {
               name: item.name,
               purchaseId: purchase.id,
               projectId: spec.project.id,
@@ -1494,7 +1504,7 @@ async function seedConnectedHousehold(
               ],
             }),
           ),
-          prepareMoney("financialTransaction", {
+          prepare("financialTransaction", {
             accountId: spec.index % 2 ? cash.id : account.id,
             purchaseId: purchase.id,
             kind: "purchase",
@@ -1507,7 +1517,7 @@ async function seedConnectedHousehold(
           }),
         ];
       }),
-      prepareMoney("expense", {
+      prepare("expense", {
         name: "Replacement shelf brackets and screws",
         cost: 35,
         future: true,
@@ -1537,7 +1547,7 @@ async function seedConnectedHousehold(
     const vendorId = vendorRow.rows[0]!.id;
     const purchaseId = purchaseRow.rows[0]!.id;
 
-    await Promise.all([
+    await settleFixtureWrites([
       recordShipmentEvidence(
         db,
         {
@@ -1689,7 +1699,7 @@ async function seedConnectedHousehold(
     ]);
   };
 
-  await Promise.all([nonMoneyLane(), moneyLane()]);
+  await settleFixtureWrites([nonMoneyLane(), moneyLane()]);
 }
 
 async function seedHouseholdPhotos(

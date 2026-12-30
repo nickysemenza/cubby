@@ -38,22 +38,12 @@ extension NativeWorkspaceSession {
         await observer?.record(
             operationID: "nativeWorkspace.session", ms: Date().timeIntervalSince(start) * 1000,
             status: response.statusCode)
-        let headers = response.allHeaderFields.reduce(into: [String: String]()) { result, item in
-            result[String(describing: item.key)] = String(describing: item.value)
-        }
+        // The observer can suspend while the account changes.
         guard await credentials.authenticationRevision() == expectedRevision else {
             throw CancellationError()
         }
-        guard (200..<300).contains(response.statusCode) else {
-            throw NativeWorkspaceError.bootstrap(response.statusCode, String(decoding: data, as: UTF8.self))
-        }
-        // A late response may not revive a signed-out account in WebKit.
-        guard await credentials.authenticationRevision() == expectedRevision else {
-            throw CancellationError()
-        }
-        return try cookies(data: data, response: response, policy: policy, headers: headers)
+        return try cookies(data: data, response: response, policy: policy)
     }
-
 }
 
 private final class NoWorkspaceRedirects: NSObject, URLSessionTaskDelegate {

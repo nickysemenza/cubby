@@ -13,8 +13,8 @@ struct ReconcileBodyTests {
             [InventoryDetail].self, from: "inventory-by-location.json"
         )
         .map(RecountRow.init)
-        #expect(rows.count == 2)
-        let first = try #require(rows.first)
+        try #require(rows.count == 2)
+        let first = rows[0]
         #expect(first.id == InventoryEntryCode("INV-2345"))
         #expect(first.amount == Amount(value: 3, unit: "each"))
         #expect(first.product.barcodes == ["00012345678905", "04006381333931"])
@@ -61,11 +61,12 @@ struct ReconcileBodyTests {
         // An absent snapshot stays omitted; explicit null remains a separate wire state.
         #expect(json.objectValue?.keys.contains("snapshotUpdatedAt") == false)
         let resolutions = try #require(json["resolutions"]?.arrayValue)
+        try #require(resolutions.count == 4)
+        #expect(resolutions.map { $0["kind"] } == ["verify", "adjust", "remove", "relocate"])
         #expect(resolutions[0].objectValue?.keys.sorted() == ["inventoryEntryId", "kind"])
         #expect(resolutions[1]["amount"]?["value"] == 2)
         #expect(resolutions[1]["amount"]?["unit"] == "each")
         #expect(resolutions[1].objectValue?.keys.contains("targetLocationId") == false)
-        #expect(resolutions[2]["kind"] == "remove")
         #expect(resolutions[3]["targetLocationId"] == "LOC-9ABC")
         #expect(resolutions[3].objectValue?.keys.contains("amount") == false)
 

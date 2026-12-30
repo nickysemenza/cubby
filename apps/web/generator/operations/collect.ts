@@ -1,6 +1,6 @@
 import { globSync, readFileSync } from "node:fs";
 import { join, posix, relative } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { z } from "zod";
 import {
   type Expression,
@@ -11,7 +11,7 @@ import {
 } from "oxc-parser";
 import { isServerModule } from "../../tooling/web-paths.ts";
 
-const ROOT = new URL("../../../..", import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL("../../../..", import.meta.url));
 export const SOURCE_ROOT = join(ROOT, "apps/web/src");
 
 export type Kind = "query" | "mutation" | "subscription";
@@ -21,14 +21,8 @@ export type OperationObservability = {
   productPhases: readonly string[];
 };
 type HandlerDefinition = {
-  module: string;
+  file: string;
   exportName: string;
-  /**
-   * The handler is `<exportName>.<table>[<member>]`, already
-   * `OperationHandler` / `WorkflowStreamHandler`-shaped, so the emitted
-   * loader needs no cast.
-   */
-  member: string;
 };
 
 /** The runtime shape of a `defineContract(...)` value, as the generator reads it. */
@@ -76,7 +70,6 @@ type DeclaredOperation = {
   exposure?: "capability" | "view" | "internal";
   observability: OperationObservability;
   exportName: string;
-  member: string;
 };
 
 const CONTRACT_GLOBS = ["contracts/*.contract.ts", "domains/*/*.contract.ts"];
@@ -394,7 +387,6 @@ const collectDeclaredOperations = (): Promise<
             productPhases: [...(definition.observability?.productPhases ?? [])],
           },
           exportName,
-          member,
         });
       }
     }
@@ -428,18 +420,13 @@ const resolveContractBinding = async (
 };
 
 /**
- * The two implementer tables, and the descriptor table each one reads from.
- * A member's declared kind decides which implementer owns it, so implementing
- * a subscription with `implementOperationDomain` (or the reverse) fails here
- * rather than at whichever runtime first notices the shape mismatch.
+ * A member's declared kind decides which implementer owns it.
  */
-const IMPLEMENTERS = {
-  implementOperationDomain: {
-    table: "operations",
-  },
-  implementSubscriptionDomain: { table: "streams" },
-} as const satisfies Record<string, { table: string }>;
-type ImplementerName = keyof typeof IMPLEMENTERS;
+const IMPLEMENTERS = [
+  "implementOperationDomain",
+  "implementSubscriptionDomain",
+] as const;
+type ImplementerName = (typeof IMPLEMENTERS)[number];
 
 const implementerForKind = (kind: Kind): ImplementerName =>
   kind === "subscription"
@@ -447,7 +434,7 @@ const implementerForKind = (kind: Kind): ImplementerName =>
     : "implementOperationDomain";
 
 const isImplementer = (name: string | undefined): name is ImplementerName =>
-  name !== undefined && Object.hasOwn(IMPLEMENTERS, name);
+  IMPLEMENTERS.some((candidate) => candidate === name);
 
 export type CollectedHandlers = {
   /** `query` | `mutation` members, dispatched by `dispatchOperation`. */
@@ -460,10 +447,9 @@ let cachedHandlers: Promise<CollectedHandlers> | undefined;
 
 /**
  * Handlers are exported `implementOperationDomain` / `implementSubscriptionDomain`
- * tables in server modules — a typed bijection with the contracts,
- * so discovery needs no filename convention and no string heuristics: compile
- * the tables into lazy adapters rather than maintaining a second handwritten
- * dispatcher registry.
+ * calls in the runtime loader's server globs. Discovery prefilters by
+ * implementer spelling and inspects exported variable initializers for
+ * named contract imports and literal handler tables.
  */
 export const collectOperationHandlers = (): Promise<CollectedHandlers> => {
   cachedHandlers ??= (async () => {
@@ -510,7 +496,7 @@ function registerHandler(
     collected.subscriptions.get(operation);
   if (existing)
     throw new Error(
-      `Duplicate browser operation ${operation}: ${existing.module}.${existing.exportName} and ${definition.module}.${definition.exportName}`,
+      `Duplicate browser operation ${operation}: ${existing.file}.${existing.exportName} and ${definition.file}.${definition.exportName}`,
     );
   handlers.set(operation, definition);
 }
@@ -562,9 +548,8 @@ async function collectHandlerVariable(
       member.kind,
       `${contract.domain}.${memberName}`,
       {
-        module: moduleSpecifier(path),
+        file: relative(SOURCE_ROOT, path).replaceAll("\\", "/"),
         exportName: id.name,
-        member: memberName,
       },
     );
   }
@@ -637,7 +622,7 @@ export const assertOperationDiscoveryInvariants = (): void => {
       );
     }
     const misplacedImplementer = !handlerPaths.has(path)
-      ? hasTopLevelCall(path, Object.keys(IMPLEMENTERS))
+      ? hasTopLevelCall(path, IMPLEMENTERS)
       : undefined;
     if (misplacedImplementer) {
       throw new Error(

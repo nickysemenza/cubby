@@ -305,7 +305,7 @@ describe("useEntityPreview consolidation (#23)", () => {
     expect(ops.cancelPrefetch).toHaveBeenCalledTimes(1);
   });
 
-  it("guards dirty docked edits across row switch, close, toggle, setPreview, field explanation and open dossier", () => {
+  it("guards dirty docked edits across row switch, close, toggle, setPreview and field explanation", () => {
     const harness = createEditorBrowserTestHarness();
     const port = createPresentationPort("float");
     const ops = createOperations();

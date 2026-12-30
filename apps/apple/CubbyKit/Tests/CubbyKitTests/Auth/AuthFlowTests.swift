@@ -23,7 +23,7 @@ private enum AuthStub {
     }
 }
 
-@Suite("AuthFlow", .serialized)
+@Suite("AuthFlow", .serialized, .timeLimit(.minutes(1)))
 struct AuthFlowTests {
     private func makeFlow(
         credential: CubbyCredential? = nil, appIdentity: AppleAppIdentity = .production
@@ -282,13 +282,13 @@ struct AuthFlowTests {
 
     @Test func googleSignInCancellationLeavesCredentialUntouched() async throws {
         defer { resetHandlerAfterTest() }
-        let (flow, credentials) = try makeFlow()
+        let (flow, credentials) = try makeFlow(credential: .bearer("existing-token"))
 
         await #expect(throws: AuthError.cancelled) {
             _ = try await flow.signInWithGoogle { _ in throw AuthError.cancelled }
         }
 
-        #expect(await credentials.current() == nil)
+        #expect(await credentials.current() == .bearer("existing-token"))
     }
 
     @Test func googleSignInDoesNotRestoreSupersededAuthentication() async throws {

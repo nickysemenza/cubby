@@ -13,7 +13,6 @@ import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { parseEntityId, type LedgerPartyId } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { oneOrManyValues } from "@cubby/schemas/pagination";
-import type { ProjectAttentionReport } from "@cubby/schemas/project";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import type { IncompleteWorkDiagnosticSource } from "@cubby/schemas/work-diagnostic-facts";
 import {
@@ -79,9 +78,6 @@ export interface WorkQueueComposition {
   readonly deferrals: readonly SQL[];
   readonly incompleteDiagnosticSources?: () => Promise<
     IncompleteWorkDiagnosticSource[]
-  >;
-  readonly incompleteProjectIds?: () => Promise<
-    ProjectAttentionReport["incompleteProjectIds"]
   >;
 }
 
@@ -195,15 +191,10 @@ async function candidateUnion(
   db: Database,
   admitted: readonly WorkSource[],
   scope: WorkScope,
-  includeIncomplete: boolean,
 ) {
-  const admittedScope: WorkScope = {
-    ...scope,
-    admittedSourceIds: new Set(admitted.map((source) => source.id)),
-  };
   const prepared = (
     await mapConcurrently(admitted, PREPARATION_READS, async (source) => {
-      const candidates = await source.candidates(db, admittedScope);
+      const candidates = await source.candidates(db, scope);
       return candidates ? { ...candidates, declaration: source } : null;
     })
   ).filter((candidates) => candidates !== null);
@@ -220,11 +211,11 @@ async function candidateUnion(
   ];
   const queries: SQLWrapper[] = relations.length
     ? relations.flatMap((candidates) =>
-        includeIncomplete && candidates.queryWithMissingInputs
+        candidates.queryWithMissingInputs
           ? [sql`${candidates.queryWithMissingInputs}`]
           : [
               sql`SELECT candidate.*, false AS input_incomplete FROM (${candidates.query}) candidate`,
-              ...(includeIncomplete && candidates.missingInputs
+              ...(candidates.missingInputs
                 ? [
                     sql`SELECT candidate.*, true AS input_incomplete FROM (${candidates.missingInputs}) candidate`,
                   ]
@@ -281,6 +272,14 @@ const routedWork = sql`SELECT work.*, routing.owner_codes,
           ELSE ARRAY[]::text[] END AS owner_codes
       ) routing`;
 
+const ownerLabels = (relation: "work" | "page") => {
+  // oxlint-disable-next-line cubby/sql-parameter-shape -- The array is the selected relation's owner_codes column.
+  const matches = sql`member.shortcode = ANY(${sql.identifier(relation)}.owner_codes)`;
+  return sql`coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
+    ORDER BY member.name, member.shortcode)
+    FROM members member WHERE ${matches}), '[]'::jsonb)`;
+};
+
 const MISSING_INPUTS_MESSAGE =
   "The derived-data pass still has inputs to publish.";
 
@@ -289,7 +288,7 @@ async function queryRecordWork(
   db: Database,
   composition: WorkQueueComposition,
   record: RecordRead,
-  read: Pick<WorkQueueRead, "memberPartyId" | "memberOnly" | "memberWorkOnly">,
+  read: WorkQueueRead,
 ): Promise<WorkQueueOut> {
   const scope: WorkScope = {
     record,
@@ -303,7 +302,7 @@ async function queryRecordWork(
       (!read.memberWorkOnly || sourceCanProduceMemberWork(source)) &&
       admits(source, {}, scope),
   );
-  const candidates = await candidateUnion(db, sources, scope, true);
+  const candidates = await candidateUnion(db, sources, scope);
   const memberFence = read.memberOnly
     ? memberWorkFence(read.memberPartyId)
     : undefined;
@@ -316,9 +315,7 @@ async function queryRecordWork(
     WITH ${membersCte}, records AS NOT MATERIALIZED (${workRelation(candidates, { filters: admitted })})
     SELECT source, key, entity, id, name, family, executor, reason, reason_keys AS "reasonKeys",
       shared, amount, date::text, cause, input_incomplete,
-      coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
-        ORDER BY member.name, member.shortcode)
-        FROM members member WHERE member.shortcode = ANY(work.owner_codes)), '[]'::jsonb) AS owners
+      ${ownerLabels("work")} AS owners
     FROM records work
     ORDER BY executor, name, key`,
     "objects",
@@ -330,21 +327,7 @@ async function queryRecordWork(
       .extend({ source: z.string() })
       .parse(row);
     const declared = byId.get(source);
-    return workQueueOutSchema.shape.items.element.parse({
-      ...values,
-      gaps:
-        declared?.reasons.flatMap((reason) =>
-          reason.check && values.reasonKeys.includes(reason.key)
-            ? [{ check: reason.check, message: reason.label }]
-            : [],
-        ) ?? [],
-      dataQuality: null,
-      displayImages: [],
-      link: declared?.link ?? { kind: "record" },
-      actions: (declared?.actions ?? []).filter(
-        (action) => action.scope === "item",
-      ),
-    });
+    return hydrateWorkRow(values, declared);
   });
   const preserved = new Set(
     items.filter(
@@ -393,7 +376,6 @@ async function queryRecordWork(
   return {
     items,
     meta: {
-      incompleteProjectIds: await composition.incompleteProjectIds?.(),
       incompleteDiagnosticSources:
         await composition.incompleteDiagnosticSources?.(),
       incompleteSources: [...missing].map(([source, keys]) => ({
@@ -498,10 +480,7 @@ async function attachDisplayImages(db: Database, items: WorkQueueRow[]) {
 export async function readRecordWorkQueueWith(
   db: Database,
   composition: WorkQueueComposition,
-  read: Pick<
-    WorkQueueRead,
-    "memberPartyId" | "memberOnly" | "memberWorkOnly"
-  > & {
+  read: WorkQueueRead & {
     id: string;
   },
 ) {
@@ -528,7 +507,6 @@ type CauseRead = WorkQueueRead & {
   input: WorkCauseQueueInput;
   recordsOnly?: boolean;
   pageSummary?: boolean;
-  excludeUnlinkedAgentWork?: boolean;
 };
 type CauseInput = z.output<typeof workCauseQueueInput>;
 
@@ -543,27 +521,14 @@ const causeCursor = jsonCursor(
 );
 
 function causeScope(input: CauseInput, read: CauseRead): WorkScope {
-  const [source, reconciler, gapKind, workClass] =
-    input.cause?.split("/") ?? [];
+  const [source, reconciler, gapKind] = input.cause?.split("/") ?? [];
   return {
     view: input.view,
-    summarize: !input.cause,
     memberPartyId: read.memberPartyId,
     memberOnly: read.memberOnly,
     reasons: oneOrManyValues(input.reason),
     reasonExclude: oneOrManyValues(input.reasonExclude),
-    entityFilter: and(
-      ...compileDeclaredFilters(
-        {
-          ...filterSet,
-          descriptors: filterSet.descriptors.filter(
-            (descriptor) => descriptor.columnId === "entity",
-          ),
-        },
-        listFilterValues.parse(input),
-      ),
-    ),
-    ...(source ? { cause: { source, reconciler, gapKind, workClass } } : {}),
+    ...(source ? { cause: { source, reconciler, gapKind } } : {}),
   };
 }
 
@@ -614,15 +579,7 @@ function causeFilters(
   const filters = and(
     ...composition.deferrals.map((deferral) => sql`NOT (${deferral})`),
     read.recordsOnly ? sql`entity IS NOT NULL AND id IS NOT NULL` : undefined,
-    read.excludeUnlinkedAgentWork
-      ? sql`(executor <> ${"agent"} OR (entity IS NOT NULL AND id IS NOT NULL))`
-      : undefined,
     read.memberOnly ? memberWorkFence(read.memberPartyId) : undefined,
-    !read.memberOnly
-      ? sql`(source <> ${"kernel-gap"} OR shared OR NOT (${resolvedOwners})
-        OR ${read.memberPartyId}::uuid = ANY(owners)
-        OR EXISTS (SELECT FROM unnest(owners) owner WHERE owner IS DISTINCT FROM owners[1]))`
-      : undefined,
     owners?.length && input.ownerPresence === undefined
       ? sql`(shared OR exclusive_owner IS NULL OR exclusive_owner IN (
           SELECT member.id FROM members member WHERE member.shortcode = ANY(${textArrayParam(owners)})))`
@@ -657,7 +614,6 @@ async function prepareCause(
     db,
     [source],
     scope,
-    true,
   );
   const [candidate] = prepared;
   return candidate ? { source, candidate, withCtes, union } : null;
@@ -752,7 +708,6 @@ type CauseCounts = z.infer<typeof causeStats>;
 
 // Order source families by the warm plans and the cost of their preparation.
 const summaryOrder = (source: WorkSource) => {
-  if (source.listCauses) return 8;
   if (source.id === "email:email") return 7;
   if (source.id === "research:product") return 6;
   if (
@@ -789,56 +744,31 @@ function sourceClasses(source: WorkSource, input: CauseInput) {
   ];
 }
 
-function descriptorsFromIdentities(
+function sourceCauses(
   source: WorkSource,
-  identities: readonly (
-    | Pick<CauseDescriptor, "reconciler" | "gapKind">
-    | undefined
-  )[],
   input: CauseInput,
 ): CauseDescriptor[] {
-  return identities
-    .flatMap((identity) =>
-      sourceClasses(source, input).map((workClass): CauseDescriptor => {
-        const reconciler = identity?.reconciler ?? null;
-        const gapKind = identity?.gapKind ?? null;
-        return {
-          key: [source.id, reconciler, gapKind, workClass].join("/"),
-          source: source.id,
-          reconciler,
-          gapKind,
-          workClass,
-          label: causeLabel(source, reconciler, gapKind),
-          count: null,
-        };
-      }),
-    )
+  const reconciler = source.causeIdentity?.reconciler ?? null;
+  const gapKind = source.causeIdentity?.gapKind ?? null;
+  return sourceClasses(source, input)
+    .map((workClass): CauseDescriptor => ({
+      key: [source.id, reconciler, gapKind, workClass].join("/"),
+      source: source.id,
+      reconciler,
+      gapKind,
+      workClass,
+      label: causeLabel(source, reconciler, gapKind),
+      count: null,
+    }))
     .sort((a, b) => a.key.localeCompare(b.key));
-}
-
-async function sourceCauses(
-  db: Database,
-  source: WorkSource,
-  input: CauseInput,
-  read: CauseRead,
-) {
-  const identities = source.listCauses
-    ? await source.listCauses(db, causeScope(input, read))
-    : [source.causeIdentity];
-  return descriptorsFromIdentities(source, identities, input);
 }
 
 async function readCauseCounts(
   db: Database,
   sources: readonly WorkSource[],
-  input: CauseInput,
-  read: CauseRead,
+  scope: WorkScope,
   filters: CauseFilters,
 ): Promise<(CauseCounts | null)[]> {
-  const scope = {
-    ...causeScope(input, read),
-    summarize: true,
-  };
   const prepared = await mapConcurrently(sources, PREPARATION_READS, (source) =>
     prepareCause(db, source, scope),
   );
@@ -861,44 +791,18 @@ type SummaryPage = Pick<
 >;
 type CountedCause = WorkCauseQueueOutput["causes"][number];
 
-function timeoutCause(
-  source: WorkSource,
-  descriptor: CauseDescriptor | undefined,
-  input: CauseInput,
-  reason: "time_budget",
-): CountedCause {
-  // Discovery is an internal inventory. An unverified kernel result must not
-  // disclose that a particular private reconciler has stored gaps.
-  const value = source.listCauses ? undefined : descriptor;
-  return {
-    key: value?.key ?? source.id,
-    source: source.id,
-    reconciler: value?.reconciler ?? null,
-    gapKind: value?.gapKind ?? null,
-    workClass:
-      value?.workClass ?? sourceClasses(source, input)[0] ?? "agent_work",
-    label: value?.label ?? causeLabel(source, null, null),
-    count: null,
-    partialReason: reason,
-    types: [],
-    actions: [],
-  };
-}
-
 async function acceptSourceCauses(
-  db: Database,
   composition: WorkQueueComposition,
   result: CauseCounts | null,
   source: WorkSource,
   input: CauseInput,
-  read: CauseRead,
   causes: CountedCause[],
   incomplete: NonNullable<WorkCoverage["incompleteSources"]>,
 ) {
   if (!result) {
     const diagnostics = await composition.incompleteDiagnosticSources?.();
     if (diagnostics?.some((issue) => issue.key === source.id)) {
-      const descriptors = await sourceCauses(db, source, input, read);
+      const descriptors = sourceCauses(source, input);
       for (const descriptor of descriptors) {
         causes.push({
           ...descriptor,
@@ -944,7 +848,7 @@ async function acceptSourceCauses(
           ? []
           : (source.actions ?? []).filter((action) => action.scope === "group"),
       });
-    if (missingCount > 0)
+    if (missing)
       incomplete.push({
         source: source.id,
         label: descriptor.label,
@@ -962,7 +866,8 @@ const readFingerprint = (input: CauseInput, read: CauseRead) => {
         filter,
         read.memberOnly,
         read.memberPartyId,
-        read.excludeUnlinkedAgentWork ?? false,
+        // Preserve cursor fingerprints issued before the unused flag was removed.
+        false,
       ]),
     )
     .digest("base64url");
@@ -1022,6 +927,7 @@ async function readCauseSummary(
   filters: CauseFilters,
   input: CauseInput,
   read: CauseRead,
+  scope: WorkScope,
 ): Promise<SummaryPage> {
   const { batches, nextCursor } = summaryBatches(sources, input, read);
   const causes: CountedCause[] = [];
@@ -1029,55 +935,43 @@ async function readCauseSummary(
   const readBatch = async (batch: readonly WorkSource[]) => {
     let results: (CauseCounts | null)[];
     try {
-      results = await readCauseCounts(db, batch, input, read, filters);
+      results = await readCauseCounts(db, batch, scope, filters);
     } catch (error) {
       if (!(error instanceof Error) || !workReadFailure(error)) throw error;
       for (const source of batch) {
-        const partials = source.listCauses
-          ? [timeoutCause(source, undefined, input, "time_budget")]
-          : descriptorsFromIdentities(
-              source,
-              [source.causeIdentity],
-              input,
-            ).map((descriptor) =>
-              timeoutCause(source, descriptor, input, "time_budget"),
-            );
-        causes.push(...partials);
+        for (const descriptor of sourceCauses(source, input)) {
+          causes.push({
+            ...descriptor,
+            partialReason: "time_budget",
+            types: [],
+            actions: [],
+          });
+        }
       }
       return;
     }
     for (const [index, source] of batch.entries()) {
       await acceptSourceCauses(
-        db,
         composition,
         results[index] ?? null,
         source,
         input,
-        read,
         causes,
         incompleteSources,
       );
     }
   };
   for (const batch of batches) await readBatch(batch);
-  const incompleteProjectIds = await composition
-    .incompleteProjectIds?.()
-    .catch((error: unknown) => {
-      if (!(error instanceof Error) || !workReadFailure(error)) throw error;
-      return [];
-    });
   const incompleteDiagnosticSources =
     await composition.incompleteDiagnosticSources?.();
   const partial =
     causes.some((cause) => cause.count === null) ||
     incompleteSources.length > 0 ||
-    !!incompleteProjectIds?.length ||
     !!incompleteDiagnosticSources?.length;
   return {
     causes,
     coverage: {
       incompleteSources,
-      incompleteProjectIds,
       incompleteDiagnosticSources,
     },
     nextCursor,
@@ -1165,9 +1059,7 @@ async function selectCausePage(
     )
     SELECT coverage.missing,
       page_key AS key, entity, id, name, family, executor, reason, reason_keys AS "reasonKeys", shared, amount, date::text, cause,
-      coalesce((SELECT jsonb_agg(jsonb_build_object('id', member.shortcode, 'name', member.name)
-        ORDER BY member.name, member.shortcode)
-        FROM members member WHERE member.shortcode = ANY(page.owner_codes)), '[]'::jsonb) AS owners
+      ${ownerLabels("page")} AS owners
     FROM (${
       prepared.candidate.queryWithMissingInputs ||
       prepared.candidate.missingInputs
@@ -1264,28 +1156,33 @@ async function attachAssessments(
   }
 }
 
+function hydrateWorkRow(
+  row: z.output<typeof causePageItem>,
+  source?: WorkSource,
+): WorkQueueRow {
+  return workQueueOutSchema.shape.items.element.parse({
+    ...row,
+    gaps: (source?.reasons ?? []).flatMap((reason) =>
+      reason.check && row.reasonKeys.includes(reason.key)
+        ? [{ check: reason.check, message: reason.label }]
+        : [],
+    ),
+    dataQuality: null,
+    displayImages: [],
+    link: source?.link ?? { kind: "record" },
+    actions: (source?.actions ?? []).filter(
+      (action) => action.scope === "item",
+    ),
+  });
+}
+
 async function hydrateCausePage(
   db: Database,
   source: WorkSource,
   rows: z.output<typeof causePageItem>[],
   memberOnly: boolean,
 ) {
-  const items = rows.map((row) =>
-    workQueueOutSchema.shape.items.element.parse({
-      ...row,
-      gaps: source.reasons.flatMap((reason) =>
-        reason.check && row.reasonKeys.includes(reason.key)
-          ? [{ check: reason.check, message: reason.label }]
-          : [],
-      ),
-      dataQuality: null,
-      displayImages: [],
-      link: source.link,
-      actions: (source.actions ?? []).filter(
-        (action) => action.scope === "item",
-      ),
-    }),
-  );
+  const items = rows.map((row) => hydrateWorkRow(row, source));
   // Household assessments can include evidence outside the member's scope.
   // Catalog candidates already carry exactly the admitted check keys.
   if (
@@ -1380,6 +1277,7 @@ export async function readWorkCausesWith(
       filters,
       input,
       read,
+      scope,
     )),
   };
 }

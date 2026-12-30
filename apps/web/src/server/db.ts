@@ -142,8 +142,7 @@ const runtimeResolver = new DatabaseRuntimeResolver({
   createRuntime: createPoolRuntime,
 });
 
-const strongDatabase = createDatabase(() => runtimeResolver.resolve("strong"));
-export const db = strongDatabase;
+export const db = createDatabase(() => runtimeResolver.resolve("strong"));
 
 /** Explicitly approved briefly stale reads use the request's stale binding. */
 export const boundedStaleDb = createDatabase(() =>
@@ -158,23 +157,23 @@ export const boundedStaleDb = createDatabase(() =>
  */
 export const drizzle = {
   get select() {
-    const client = resolveDatabaseRuntime(strongDatabase).client;
+    const client = resolveDatabaseRuntime(db).client;
     return client.select.bind(client);
   },
   get insert() {
-    const client = resolveDatabaseRuntime(strongDatabase).client;
+    const client = resolveDatabaseRuntime(db).client;
     return client.insert.bind(client);
   },
   get update() {
-    const client = resolveDatabaseRuntime(strongDatabase).client;
+    const client = resolveDatabaseRuntime(db).client;
     return client.update.bind(client);
   },
   get delete() {
-    const client = resolveDatabaseRuntime(strongDatabase).client;
+    const client = resolveDatabaseRuntime(db).client;
     return client.delete.bind(client);
   },
   get transaction() {
-    const client = resolveDatabaseRuntime(strongDatabase).client;
+    const client = resolveDatabaseRuntime(db).client;
     return client.transaction.bind(client);
   },
 };

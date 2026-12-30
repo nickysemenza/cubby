@@ -8,20 +8,27 @@ import {
   UNMATCHED_TRACE_ROUTE,
 } from "./http-route-template";
 
-const normalizeRoutePattern = (routePattern: string): string => {
-  const withoutTrailingSlash =
-    routePattern.length > 1 && routePattern.endsWith("/")
-      ? routePattern.slice(0, -1)
-      : routePattern;
-  return withoutTrailingSlash
-    .replace(/\$([A-Za-z][A-Za-z0-9_]*)/gu, ":$1")
-    .replace(/\$$/u, ":splat");
-};
-
-const makeConcretePath = (routePattern: string): string =>
-  routePattern
-    .replace(/\$([A-Za-z][A-Za-z0-9_]*)/gu, "private-$1")
-    .replace(/\$$/u, "private-splat/tail");
+function routeExample(routePattern: string) {
+  const concrete: string[] = [];
+  const expected: string[] = [];
+  for (const segment of routePattern.split("/").filter(Boolean)) {
+    if (segment === "$") {
+      concrete.push("private-splat", "tail");
+      expected.push(":splat");
+    } else if (segment.startsWith("$")) {
+      const name = segment.slice(1);
+      concrete.push(`private-${name}`);
+      expected.push(`:${name}`);
+    } else {
+      concrete.push(segment);
+      expected.push(segment);
+    }
+  }
+  return {
+    concrete: "/" + concrete.join("/"),
+    expected: "/" + expected.join("/"),
+  };
+}
 
 describe("httpRouteTemplate", () => {
   it("covers every generated route with its static or parameterized template", () => {
@@ -36,11 +43,9 @@ describe("httpRouteTemplate", () => {
     expect(routePatterns.length).toBeGreaterThan(0);
     for (const routePattern of new Set(routePatterns)) {
       if (!routePattern) continue;
+      const { concrete, expected } = routeExample(routePattern);
       // oxlint-disable-next-line vitest/valid-expect -- The second argument is an assertion label for this table-driven check.
-      expect(
-        httpRouteTemplate(makeConcretePath(routePattern)),
-        routePattern,
-      ).toBe(normalizeRoutePattern(routePattern));
+      expect(httpRouteTemplate(concrete), routePattern).toBe(expected);
     }
   });
 

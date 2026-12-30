@@ -211,10 +211,14 @@ public struct LocalPhotoAnalyzer: Sendable {
     {
         try Task.checkCancellation()
         let image = try input.file.thumbnail(maxPixelSize: limits.maximumAnalysisPixels)
-        async let classifications = classifyIfAvailable(image)
-        async let recognizedText = recognizeTextIfAvailable(image)
-        async let barcodes = detectBarcodesIfAvailable(image)
-        async let featurePrint = makeFeaturePrintIfAvailable(image)
+        async let classifications = ifAvailable(default: []) { try await self.classify(image) }
+        async let recognizedText = ifAvailable(default: []) { try await self.recognizeText(image) }
+        async let barcodes = ifAvailable(default: []) { try await self.detectBarcodes(image) }
+        async let featurePrint = ifAvailable(
+            default: PhotoFeaturePrint(revision: "unavailable", data: Data("unavailable".utf8))
+        ) {
+            try await self.makeFeaturePrint(image)
+        }
         async let sha256 = hash(input.file)
         async let perceptualHashTask = try? PerceptualHash64.compute(fileURL: input.file.url)
         let perceptualHash = await perceptualHashTask
@@ -256,24 +260,24 @@ public struct LocalPhotoAnalyzer: Sendable {
         return analyses
     }
 
+    @concurrent private func ifAvailable<T: Sendable>(
+        default fallback: T, _ operation: @Sendable () async throws -> T
+    ) async throws -> T {
+        do {
+            return try await operation()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return fallback
+        }
+    }
+
     @concurrent private func classify(_ image: CGImage) async throws -> [PhotoClassification] {
         var request = ClassifyImageRequest(.revision2)
         request.cropAndScaleAction = .scaleToFit
         return try await request.perform(on: image)
             .prefix(limits.maximumClassifications)
             .map { PhotoClassification(identifier: $0.identifier, confidence: Double($0.confidence)) }
-    }
-
-    @concurrent private func classifyIfAvailable(_ image: CGImage) async throws
-        -> [PhotoClassification]
-    {
-        do {
-            return try await classify(image)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            return []
-        }
     }
 
     @concurrent private func recognizeText(_ image: CGImage) async throws -> [PhotoRecognizedText] {
@@ -292,18 +296,6 @@ public struct LocalPhotoAnalyzer: Sendable {
             .filter { !$0.text.isEmpty }
     }
 
-    @concurrent private func recognizeTextIfAvailable(_ image: CGImage) async throws
-        -> [PhotoRecognizedText]
-    {
-        do {
-            return try await recognizeText(image)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            return []
-        }
-    }
-
     @concurrent private func detectBarcodes(_ image: CGImage) async throws -> [String] {
         let request = DetectBarcodesRequest()
         let payloads = try await request.perform(on: image).compactMap { observation -> String? in
@@ -314,34 +306,12 @@ public struct LocalPhotoAnalyzer: Sendable {
         return payloads.filter { seen.insert($0).inserted }
     }
 
-    @concurrent private func detectBarcodesIfAvailable(_ image: CGImage) async throws -> [String] {
-        do {
-            return try await detectBarcodes(image)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            return []
-        }
-    }
-
     @concurrent private func makeFeaturePrint(_ image: CGImage) async throws -> PhotoFeaturePrint {
         var request = GenerateImageFeaturePrintRequest(.revision2)
         request.cropAndScaleAction = .scaleToFill
         let observation = try await request.perform(on: image)
         return PhotoFeaturePrint(
             revision: "vision-feature-print-2", data: try JSONEncoder().encode(observation))
-    }
-
-    @concurrent private func makeFeaturePrintIfAvailable(_ image: CGImage) async throws
-        -> PhotoFeaturePrint
-    {
-        do {
-            return try await makeFeaturePrint(image)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            return PhotoFeaturePrint(revision: "unavailable", data: Data("unavailable".utf8))
-        }
     }
 
     @concurrent private func hash(_ file: PhotoFile) async throws -> String {

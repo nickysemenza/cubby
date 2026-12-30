@@ -118,9 +118,8 @@ function SelectColumnCell<T extends RowData>({
 /**
  * Builds the leading row-selection checkbox column shared by every entity list.
  *
- * Range behavior comes from TanStack v9: both the header's Base UI checkbox and
- * the row's button hand the table handler a checkbox-shaped event carrying the
- * native initiating event, whose modifier keys mark a range.
+ * The row button passes the native initiating event to TanStack v9 so its
+ * modifier keys can extend a range. The header toggles the page directly.
  */
 export function buildSelectColumn<T extends RowData>(): CubbyColumnDef<T> {
   return {

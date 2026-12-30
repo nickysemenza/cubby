@@ -12,6 +12,12 @@ export const relationshipPathStepSchema = z.strictObject({
   edge: relationshipEdgeKeySchema,
   direction: z.enum(["outgoing", "incoming"]),
 });
+/** The public filter namespace for a related view. */
+export const relatedFilterPrefix = (view: {
+  target: string;
+  filterPrefix?: string | undefined;
+}): string => view.filterPrefix ?? view.target;
+
 export const relationshipInverseSchema = z.strictObject({
   steps: z.array(relationshipPathStepSchema).min(1),
 });

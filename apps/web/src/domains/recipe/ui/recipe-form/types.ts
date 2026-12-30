@@ -149,7 +149,8 @@ const recipeMetaDraft = z
 
 // Draft shape for the optional yield, drawn by the structured editor (value, optional
 // range end, unit). Either part may be blank (nullish) so an untouched yield doesn't
-// block submission; the refine requires a unit once a value is entered. Loose, so the
+// block submission even when react-hook-form materializes an empty object.
+// The refine requires a unit once a value is entered. Loose, so the
 // parser's carried `raw`/`equivalents`/`servings` survive an unrelated edit.
 // handleSubmit normalizes this to the strict recipeYieldSchema (or null) before
 // sending to the API.
@@ -180,15 +181,6 @@ export const formSchema = z.object({
   // sub-recipe elsewhere (e.g., store-bought garam masala for GARAM MASALA).
   defaultSubstituteIngredient: ComboboxItem.nullable().optional(),
   meta: recipeMetaDraft,
-  // Yield's inputs are optional, and react-hook-form materializes `yield` into an
-  // object ({ value: undefined, unit: undefined }) the moment they render — even when
-  // left blank. Modeling it with the strict
-  // recipeYieldSchema would fail that value-less object and silently block the
-  // whole form. So hold a "draft" shape where either part may be blank (kept
-  // transform-free so z.input === z.output and the form generics stay simple), and
-  // normalize it to the strict API shape in handleSubmit. The refine still requires
-  // a unit once a value is entered, so a partial yield surfaces an error instead of
-  // being silently dropped.
   yield: recipeYieldDraft,
   servings: recipeServings.nullable(),
   tags: recipeTags.nullable(),
@@ -198,7 +190,13 @@ export const formSchema = z.object({
   sections: z.array(
     z.object({
       id: z.uuid().optional(),
-      name: z.string().nullable(),
+      name: z
+        .string()
+        .refine(
+          (name) => name.trim().length !== 1,
+          "Enter at least 2 characters for the section name",
+        )
+        .nullable(),
       ingredients: z.array(ingItem),
       instructions: z.array(
         z.object({

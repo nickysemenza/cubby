@@ -2,8 +2,7 @@ import ArgumentParser
 import CubbyKit
 import Foundation
 
-/// On-device AI debug tools. Offline, no `GlobalOptions`/auth — mirrors `Parse.swift`'s FFI
-/// smoke-test shape (room for a later `rank` subcommand alongside `analyze`).
+/// Offline photo analysis and diagnostics.
 struct Photo: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "On-device photo analysis debug tools.",
@@ -20,7 +19,7 @@ extension Photo {
             commandName: "analyze",
             abstract: "Run Vision classification/OCR and routing-policy scoring on local image files.",
             discussion: """
-                Prints a JSON array (one object per path) even for a single file, so the output \
+                With --json, prints an array (one object per path) even for a single file, so the output \
                 shape never changes with argument count.
                 """
         )
@@ -75,29 +74,39 @@ extension Photo {
                     provenance: PhotoAnalysisProvenance(source: .files, filename: file.filename))
             }
 
+            @Sendable func analyzeTimed(
+                _ input: PhotoAnalysisInput
+            ) async throws -> (analysis: PhotoLocalAnalysis, elapsedMs: Double) {
+                let start = ContinuousClock.now
+                let analysis = try await analyzer.analyze(input)
+                let elapsed = start.duration(to: .now).components
+                return (
+                    analysis,
+                    Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1_000_000_000_000_000
+                )
+            }
+
             var analyses: [String: PhotoLocalAnalysis] = [:]
             var analyzeMsByPath: [String: Double] = [:]
-            if !inputs.isEmpty {
-                let start = Date()
-                do {
-                    let results = try await analyzer.analyze(inputs)
-                    let elapsed = Date().timeIntervalSince(start) * 1000
-                    for result in results {
-                        analyses[result.id] = result
-                        analyzeMsByPath[result.id] = elapsed
-                    }
-                } catch {
-                    // The batch overload cancels every in-flight task once one throws (e.g. a file
-                    // that imports fine but fails Vision's thumbnail step) — fall back to isolating
-                    // each file so the rest of the batch still reports instead of aborting entirely.
-                    for input in inputs {
-                        let fileStart = Date()
-                        do {
-                            analyses[input.id] = try await analyzer.analyze(input)
-                            analyzeMsByPath[input.id] = Date().timeIntervalSince(fileStart) * 1000
-                        } catch {
-                            errors[input.id] = error.userMessage
-                        }
+            do {
+                let results = try await inputs.concurrentMap(
+                    limit: defaults.maximumConcurrentImages, analyzeTimed)
+                try Task.checkCancellation()
+                for result in results {
+                    analyses[result.analysis.id] = result.analysis
+                    analyzeMsByPath[result.analysis.id] = result.elapsedMs
+                }
+            } catch {
+                try Task.checkCancellation()
+                // Isolate a file that fails analysis so the other inputs still report.
+                for input in inputs {
+                    do {
+                        let result = try await analyzeTimed(input)
+                        analyses[input.id] = result.analysis
+                        analyzeMsByPath[input.id] = result.elapsedMs
+                    } catch {
+                        try Task.checkCancellation()
+                        errors[input.id] = error.userMessage
                     }
                 }
             }
@@ -132,14 +141,12 @@ extension Photo {
                 encoder.dateEncodingStrategy = .iso8601
                 print(String(decoding: try encoder.encode(entries), as: UTF8.self))
             } else {
-                for path in paths {
-                    if let message = errors[path] {
-                        print("\(path): ERROR \(message)")
-                    } else if let report = reports[path] {
-                        Self.printHumanReport(
-                            path: path, report: report, semanticRequested: !skipSemantic)
-                    } else {
-                        print("\(path): ERROR Analysis did not complete.")
+                for entry in entries {
+                    switch entry {
+                    case .failure(let path, let error):
+                        print("\(path): ERROR \(error)")
+                    case .report(let report):
+                        Self.printHumanReport(report, semanticRequested: !skipSemantic)
                     }
                 }
             }
@@ -174,9 +181,7 @@ extension Photo {
 
         /// One section per evaluation the app runs on a photo, so a routing miss can be traced to
         /// the stage that produced it. Mirrors the JSON keys; `--json` is the stable machine form.
-        private static func printHumanReport(
-            path: String, report: PhotoDiagnosticsReport, semanticRequested: Bool
-        ) {
+        private static func printHumanReport(_ report: PhotoDiagnosticsReport, semanticRequested: Bool) {
             let file = report.file
             let captured = file.capturedAt?.ISO8601Format() ?? "unknown"
             let ms = String(format: "%.0f ms", report.timings.analyzeMs)
@@ -227,7 +232,7 @@ extension Photo {
             print("  [5] routing policies — best classifier label per entity vs. that entity's minimum score")
             for verdict in report.routing {
                 let flag = verdict.meetsMinimumScore ? "PASS" : "    "
-                let label = verdict.classifierIdentifier.map { "\($0)" } ?? "no label matched"
+                let label = verdict.classifierIdentifier ?? "no label matched"
                 let confidence = verdict.classifierConfidence.map { String(format: "%.3f", $0) } ?? "  -  "
                 print(
                     "      \(flag) \(verdict.emoji) \(pad(verdict.entity.rawValue, 22)) \(confidence) ≥ \(String(format: "%.2f", verdict.minimumScore))  \(pad(label, 18)) wants: \(verdict.wantedLabels.joined(separator: ","))"

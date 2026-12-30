@@ -17,6 +17,7 @@ import {
 import type { EditableEntity } from "~/entity/editing/types";
 import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 import { entityDetailFor } from "~/entity/entity-detail";
+import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { PreviewQuery } from "~/entity/preview/preview-query";
 import { Button } from "~/ui/primitives/button";
@@ -88,12 +89,12 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
         ) as EntityEditDialogRequest<EditableEntity>)
       : null;
   const presentation = entityMetadata(queryClient, entity).summary;
-  const name = z.record(z.string(), z.unknown()).parse(record)[
-    presentation.titleField
-  ];
+  const name =
+    readRecordField(record, presentation.titleField, z.string().catch("")) ||
+    record.id;
   useEffect(() => {
     onRecordResolved(record);
-    onNameResolved(typeof name === "string" ? name : record.id);
+    onNameResolved(name);
   }, [record, name, onRecordResolved, onNameResolved]);
   useEffect(() => {
     if (wasEditingRef.current && !editing) {

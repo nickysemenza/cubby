@@ -1,5 +1,6 @@
 import CubbyAPI
 import CubbyAppCore
+import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
@@ -66,11 +67,10 @@ struct RecipeWorkflowView: View {
     }
 
     let plan: RecipeCookPlan
-    var raw: JSONValue = .null
-    /// The recipe's code, for the server's reports; nil in a preview.
-    var recipeID: String?
-    var reportBatch: ReportBatchModel? = nil
-    var onSettingChange: ((ReportSetting?) -> Void)? = nil
+    let raw: JSONValue
+    let recipeID: String
+    let reportBatch: ReportBatchModel?
+    let onSettingChange: ((ReportSetting?) -> Void)?
 
     @State private var mode: Mode = .standard
     @State private var factor = 1.0
@@ -79,7 +79,7 @@ struct RecipeWorkflowView: View {
     @State private var weightText = ""
     @State private var weightOpen = false
     @State private var customOpen = false
-    @State private var previousCooks: [RecipePreviousCooksOutItemsItem] = []
+    @State private var latestCook: RecipePreviousCooksOutItemsItem?
     @Environment(AppModel.self) private var appModel
     /// Unscaled weight in grams captured from `recipe.costing-coverage` when no shared batch exists.
     @State private var fallbackBaseWeight: Double?
@@ -133,7 +133,7 @@ struct RecipeWorkflowView: View {
 
             scaleControls
 
-            if let latest = previousCooks.first {
+            if let latest = latestCook {
                 lastTimeCard(latest)
             }
 
@@ -201,34 +201,35 @@ struct RecipeWorkflowView: View {
             Text("This recipe has no method steps to cook through.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        if let recipeID {
-            if reportBatch != nil {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    CubbySectionHeader("Totals coverage", style: .group)
-                    ReportDetailSlot(slot: .recipeCostingCoverage, id: recipeID)
-                        .transformPreference(DetailSectionEmpty.self) { $0 = false }
-                }
-                .accessibilityIdentifier("recipe.costingCoverage")
-            } else {
-                RecipeCoverageSection(
-                    recipeID: recipeID, baseWeight: $fallbackBaseWeight,
-                    loaded: $fallbackCoverageLoaded)
-            }
+        if reportBatch != nil {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                CubbySectionHeader("AI walkthrough", style: .group)
-                ReportDetailSlot(slot: .recipeWalkthrough, id: recipeID)
+                CubbySectionHeader("Totals coverage", style: .group)
+                ReportDetailSlot(slot: .recipeCostingCoverage, id: recipeID)
                     .transformPreference(DetailSectionEmpty.self) { $0 = false }
             }
-            .accessibilityIdentifier("recipe.walkthrough")
+            .accessibilityIdentifier("recipe.costingCoverage")
+        } else {
+            RecipeCoverageSection(
+                recipeID: recipeID, baseWeight: $fallbackBaseWeight,
+                loaded: $fallbackCoverageLoaded)
         }
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            CubbySectionHeader("AI walkthrough", style: .group)
+            ReportDetailSlot(slot: .recipeWalkthrough, id: recipeID)
+                .transformPreference(DetailSectionEmpty.self) { $0 = false }
+        }
+        .accessibilityIdentifier("recipe.walkthrough")
     }
 
     private func loadPreviousCooks() async {
-        guard let recipeID else { return }
-        if let result = try? await appModel.client.recipePreviousCooks(
-            RecipePreviousCooksInput(id: recipeID, limit: 5)
-        ) {
-            previousCooks = result.items
+        do {
+            let result = try await appModel.client.recipePreviousCooks(
+                RecipePreviousCooksInput(id: recipeID, limit: 1))
+            try Task.checkCancellation()
+            latestCook = result.items.first
+        } catch  where Task.isCancelled || error.isCancellation {
+        } catch {
+            Diagnostics.report(error, context: "recipe.previousCooks")
         }
     }
 
@@ -298,14 +299,14 @@ struct RecipeWorkflowView: View {
                     Button("Custom scale…") { customOpen = true }
                         .accessibilityIdentifier("recipe.workflow.customOpen")
                 }
-                if recipeID != nil, !weightOpen {
+                if !weightOpen {
                     Button("Scale to a total weight…") { weightOpen = true }
                         .accessibilityIdentifier("recipe.workflow.weightOpen")
                 }
             }
             .buttonStyle(.borderless)
             .font(.subheadline)
-            if recipeID != nil, weightOpen { weightAnchor }
+            if weightOpen { weightAnchor }
         }
     }
 
@@ -403,11 +404,14 @@ struct RecipeCookModeView: View {
     @Bindable var session: RecipeCookingState.Session
     @Environment(\.dismiss) private var dismiss
     #if os(iOS)
+        @Environment(\.dynamicTypeSize) private var dynamicTypeSize
         @State private var previousIdleTimerDisabled: Bool?
     #endif
 
     private var position: RecipeCookHandoff? {
-        session.recipeID.map { RecipeCookHandoff(recipeID: $0, step: session.index) }
+        session.recipeID.map {
+            RecipeCookHandoff(recipeID: $0, step: session.index, factor: session.factor)
+        }
     }
 
     var body: some View {
@@ -518,7 +522,11 @@ struct RecipeCookModeView: View {
             }
             .font(.headline)
         #else
-            HStack(spacing: CubbyTokens.Space.md) { controlButtons }
+            let layout =
+                dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: CubbyTokens.Space.sm))
+                : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.md))
+            layout { controlButtons }
                 .font(.headline)
                 .fixedSize(horizontal: false, vertical: true)
         #endif

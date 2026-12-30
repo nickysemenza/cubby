@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { plainDate } from "./base-entity";
+import { plotInputPlainDate, validatePlotDateOrder } from "./plot-primitives";
 import {
   artistShortcode,
   expenseShortcode,
@@ -58,8 +59,8 @@ export type EntertainmentSpendBucket = z.infer<
 
 export const plotOutingsInputSchema = z
   .object({
-    dateFrom: plainDate,
-    dateTo: plainDate,
+    dateFrom: plotInputPlainDate,
+    dateTo: plotInputPlainDate,
     member: ledgerPartyShortcode.optional(),
     report: outingReportIdSchema.default("year_in_music"),
     festivalId: outingShortcode.optional(),
@@ -72,14 +73,8 @@ export const plotOutingsInputSchema = z
     compareMemberA: ledgerPartyShortcode.optional(),
     compareMemberB: ledgerPartyShortcode.optional(),
   })
-  .superRefine(({ dateFrom, dateTo }, ctx) => {
-    if (dateFrom > dateTo) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["dateTo"],
-        message: "dateTo must be on or after dateFrom",
-      });
-    }
+  .superRefine((input, ctx) => {
+    validatePlotDateOrder(input, ctx);
   });
 export type PlotOutingsInput = z.infer<typeof plotOutingsInputSchema>;
 
@@ -313,6 +308,11 @@ const pairedSetRatingRowSchema = z.object({
   consensusSufficient: z.boolean(),
 });
 
+const memberTasteEvidenceSchema = z.object({
+  directRatingsCount: z.number().int().min(0),
+  activeComparisonsCount: z.number().int().min(0),
+});
+
 const ourTasteReportSchema = z.object({
   memberA: outingMemberRefSchema.nullable(),
   memberB: outingMemberRefSchema.nullable(),
@@ -325,14 +325,8 @@ const ourTasteReportSchema = z.object({
     consensusSufficientCount: z.number().int().min(0),
     meanDirectGap: z.number().nullable(),
     meanFittedGap: z.number().nullable(),
-    memberAEvidence: z.object({
-      directRatingsCount: z.number().int().min(0),
-      activeComparisonsCount: z.number().int().min(0),
-    }),
-    memberBEvidence: z.object({
-      directRatingsCount: z.number().int().min(0),
-      activeComparisonsCount: z.number().int().min(0),
-    }),
+    memberAEvidence: memberTasteEvidenceSchema,
+    memberBEvidence: memberTasteEvidenceSchema,
   }),
   rows: z.array(pairedSetRatingRowSchema),
   howCalculated: howCalculatedSchema,

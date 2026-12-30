@@ -38,7 +38,10 @@ import {
   PRIOR_TOTAL_SERIES_ID,
   ZERO_SERIES_ID,
   canUseShareLayout,
+  formatSeriesSampleCount,
   hasAnyFiniteValue,
+  partialBucketIndex,
+  positiveShareSeries,
   type EffectivePlotLayout,
 } from "./plot-layout";
 import { readSeriesBucketMeta } from "./plot-readout";
@@ -49,7 +52,6 @@ import {
   findTrendGapBridges,
   isGapBridgeEligible,
   isolatedReadingMarks,
-  isModeledTrendMetric,
   resolveYAxisScale,
   type FocusBounds,
   type PlotGapMode,
@@ -126,12 +128,6 @@ function compareSuffix(data: PlotQueryOutput): string {
   return data.compare === "prior_year" ? "prior yr" : "prior";
 }
 
-/** Index of the first in-progress bucket, or null when every bucket is settled. */
-function partialBucketIndex(data: PlotQueryOutput): number | null {
-  const index = data.buckets.findIndex((b) => b.isPartial);
-  return index < 0 ? null : index;
-}
-
 /**
  * The first bucket not fully imported when `importedThrough` (a plain date)
  * falls inside the plotted range, else null.
@@ -161,7 +157,6 @@ function chartMarks(opts: {
   labels: readonly string[];
   zero: boolean;
   importHorizonDate?: string | null;
-  yAxisIndex?: number;
 }): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [];
   const common = {
@@ -171,7 +166,6 @@ function chartMarks(opts: {
     showSymbol: false,
     tooltip: { show: false },
     emphasis: { disabled: true },
-    ...(opts.yAxisIndex !== undefined ? { yAxisIndex: opts.yAxisIndex } : {}),
   };
   if (opts.zero) {
     out.push({
@@ -204,7 +198,6 @@ function buildGapBridgeSeries(opts: {
   series: PlotSeriesOut;
   color: string;
   gapMode: Exclude<PlotGapMode, "open">;
-  yAxisIndex?: number;
   dimmed: boolean;
   softened: boolean;
 }): Record<string, unknown> | null {
@@ -224,7 +217,6 @@ function buildGapBridgeSeries(opts: {
     showSymbol: false,
     tooltip: { show: false },
     emphasis: { disabled: true },
-    ...(opts.yAxisIndex !== undefined ? { yAxisIndex: opts.yAxisIndex } : {}),
     markLine: {
       silent: true,
       symbol: ["none", "none"],
@@ -251,7 +243,6 @@ function buildTrendGapBridgeSeries(opts: {
   trendValues: readonly (number | null)[];
   color: string;
   gapMode: Exclude<PlotGapMode, "open">;
-  yAxisIndex?: number;
   dimmed: boolean;
 }): Record<string, unknown> | null {
   const bridges = findTrendGapBridges(
@@ -270,7 +261,6 @@ function buildTrendGapBridgeSeries(opts: {
     tooltip: { show: false },
     emphasis: { disabled: true },
     z: 7,
-    ...(opts.yAxisIndex !== undefined ? { yAxisIndex: opts.yAxisIndex } : {}),
     markLine: {
       silent: true,
       symbol: ["none", "none"],
@@ -293,7 +283,6 @@ function buildTrendGapBridgeSeries(opts: {
 function buildTrendSeriesOption(opts: {
   id: string;
   name: string;
-  yAxisIndex?: number;
   color: string;
   tokens: ChartTokens;
   mode: Exclude<PlotTrendlineMode, "none">;
@@ -308,7 +297,6 @@ function buildTrendSeriesOption(opts: {
     name: opts.name,
     type: "line",
     silent: true,
-    ...(opts.yAxisIndex !== undefined ? { yAxisIndex: opts.yAxisIndex } : {}),
     smooth: opts.mode === "rolling" ? 0.2 : 0,
     showSymbol: false,
     symbol: "circle",
@@ -352,7 +340,6 @@ function buildCompareLine(
   s: PlotSeriesOut,
   data: PlotQueryOutput,
   color: string,
-  yAxisIndex?: number,
   dimmed?: boolean,
 ): Record<string, unknown> | null {
   if (!s.compareValues) return null;
@@ -362,7 +349,6 @@ function buildCompareLine(
     name: `${s.label} (${compareSuffix(data)})`,
     type: "line",
     silent: true,
-    ...(yAxisIndex !== undefined ? { yAxisIndex } : {}),
     smooth: 0,
     showSymbol: false,
     connectNulls: false,
@@ -435,9 +421,7 @@ function buildSeriesEntries(
     showCompare?: boolean;
     dimmed?: boolean;
     useBar: boolean;
-    yAxisIndex?: number;
     barMaxWidth: number;
-    showSymbols: boolean;
     /** Lanes keep a quiet fill under every line; overlays fill running totals only. */
     areaFill?: boolean;
     /** Name the latest value at the right edge of the primary line. */
@@ -445,8 +429,11 @@ function buildSeriesEntries(
     /** Focus bounds for pinning visible edge markers when extremes sit outside the focused range. */
     focusInfo?: FocusBounds | null;
   },
-): Array<Record<string, unknown>> {
-  const { data, tokens, style, trendline, useBar, yAxisIndex } = opts;
+): {
+  entries: Array<Record<string, unknown>>;
+  trend: BuiltTrendlineSeries | null;
+} {
+  const { data, tokens, style, trendline, useBar } = opts;
   const dimmed = opts.dimmed ?? false;
   const color = style.color;
   const patStyle = patternedItemStyle(
@@ -454,23 +441,12 @@ function buildSeriesEntries(
     style.pattern ?? undefined,
     tokens,
   );
-  // Avoid double smoothing series that are already modeled trend outputs.
-  const effectiveTrendMode: PlotTrendlineMode =
-    trendline === "rolling" && isModeledTrendMetric(s.metric)
-      ? "none"
-      : trendline;
-  const trend = buildTrendlineSeries(
-    s.values,
-    effectiveTrendMode,
-    data.granularity,
-  );
+  const trend = buildTrendlineSeries(s.values, trendline, data.granularity);
   const softened = trend !== null;
-  const axis = yAxisIndex !== undefined ? { yAxisIndex } : {};
   const partial = partialBucketIndex(data);
   const format = (v: number) => formatPlotValue(v, s.unit, true);
 
-  const lineOpacity = dimmed ? 0.16 : softened ? 0.35 : 1;
-  const barOpacity = dimmed ? 0.16 : softened ? 0.35 : 1;
+  const opacity = dimmed ? 0.16 : softened ? 0.35 : 1;
 
   const focusMarkPoint = useBar
     ? undefined
@@ -488,11 +464,10 @@ function buildSeriesEntries(
           id: s.id,
           name: s.label,
           type: "bar",
-          ...axis,
           barMaxWidth: opts.barMaxWidth,
           itemStyle: {
             ...patStyle,
-            opacity: barOpacity,
+            opacity,
             borderRadius: [4, 4, 2, 2],
           },
           emphasis: {
@@ -524,7 +499,6 @@ function buildSeriesEntries(
         id: s.id,
         name: s.label,
         type: "line",
-        ...axis,
         // Draw straight segments by default; avoid interpolating curves over raw data.
         smooth: 0,
         // Keep markers for lone points and active hover points only.
@@ -535,7 +509,7 @@ function buildSeriesEntries(
         lineStyle: {
           color,
           width: softened ? 1.25 : 2,
-          opacity: lineOpacity,
+          opacity,
         },
         itemStyle: {
           color,
@@ -585,21 +559,19 @@ function buildSeriesEntries(
       series: s,
       color,
       gapMode: activeGapMode,
-      yAxisIndex,
       dimmed,
       softened,
     });
     if (bridge) out.push(bridge);
   }
 
-  if (trend && effectiveTrendMode !== "none") {
-    if (activeGapMode && effectiveTrendMode === "rolling") {
+  if (trend) {
+    if (activeGapMode && trend.mode === "rolling") {
       const trendBridge = buildTrendGapBridgeSeries({
         series: s,
         trendValues: trend.values,
         color,
         gapMode: activeGapMode,
-        yAxisIndex,
         dimmed,
       });
       if (trendBridge) out.push(trendBridge);
@@ -608,25 +580,24 @@ function buildSeriesEntries(
       ...buildTrendSeriesOption({
         id: s.id,
         name: `${s.label} (${trend.label})`,
-        yAxisIndex,
         color,
         tokens,
-        mode: effectiveTrendMode,
+        mode: trend.mode,
         values: trend.values,
         partial,
         dimmed,
         endLabel:
-          opts.endLabel && effectiveTrendMode === "rolling"
+          opts.endLabel && trend.mode === "rolling"
             ? endValueLabel(tokens, format, color)
             : undefined,
       }),
     );
   }
   if (opts.showCompare !== false) {
-    const compare = buildCompareLine(s, data, color, yAxisIndex, dimmed);
+    const compare = buildCompareLine(s, data, color, dimmed);
     if (compare) out.push(compare);
   }
-  return out;
+  return { entries: out, trend };
 }
 
 /**
@@ -661,11 +632,13 @@ function canApplySharedYExtent(
   return Number.isFinite(extent.min) && Number.isFinite(extent.max);
 }
 
+type PlotMainLayout = Exclude<EffectivePlotLayout, "lanes" | "scatter">;
+
 export interface PlotMainOptionInput {
   data: PlotQueryOutput;
   /** Drawn series: rollups removed, remainder optionally hidden. */
   plotted: readonly PlotSeriesOut[];
-  layout: EffectivePlotLayout;
+  layout: PlotMainLayout;
   breakdownMode: BreakdownDisplayMode;
   tokens: ChartTokens;
   styles: ReadonlyMap<string, PlotSeriesStyle>;
@@ -675,7 +648,6 @@ export interface PlotMainOptionInput {
   negativeKeys: ReadonlySet<string>;
   averageLine: { value: number; label: string } | null;
   yAxisInterval?: number;
-  donutCenterLabel?: string;
   /** Dashed prior-period total per bucket (breakdown amount mode). */
   compareTotal: readonly (number | null)[] | null;
   /** Solid net total per bucket when credits separate net from the stack top. */
@@ -704,25 +676,14 @@ function buildAxisTooltipOption(opts: {
   plotted: readonly PlotSeriesOut[];
   tokens: ChartTokens;
   styles: ReadonlyMap<string, PlotSeriesStyle>;
-  trendline: PlotTrendlineMode;
+  trendsById?: ReadonlyMap<string, BuiltTrendlineSeries>;
   seriesDisplay?: SeriesDisplay;
   showFloatingTooltip?: boolean;
 }): Record<string, unknown> {
   if (!opts.showFloatingTooltip) {
     return silentAxisTooltip(opts.tokens);
   }
-  const trendsById = new Map<string, BuiltTrendlineSeries>();
-  for (const s of opts.plotted) {
-    const requested =
-      opts.seriesDisplay?.[s.requestId]?.trendline ?? opts.trendline;
-    if (requested === "none") continue;
-    const mode =
-      requested === "rolling" && isModeledTrendMetric(s.metric)
-        ? "none"
-        : requested;
-    const built = buildTrendlineSeries(s.values, mode, opts.data.granularity);
-    if (built) trendsById.set(s.id, built);
-  }
+  const trendsById = opts.trendsById;
   return {
     ...orchardTooltipOption(opts.tokens),
     trigger: "axis",
@@ -766,7 +727,7 @@ function buildAxisTooltipOption(opts: {
           details.push(delta ? `${cmpLabel} (${delta.text})` : cmpLabel);
         }
         if (meta.sampleCount !== null) {
-          const base = `${formatCount(meta.sampleCount)} ${meta.sampleCount === 1 ? s.countNoun[0] : s.countNoun[1]}`;
+          const base = formatSeriesSampleCount(s, meta.sampleCount);
           details.push(
             meta.eligibleCount !== null && meta.eligibleCount > 0
               ? `${base} / ${formatCount(meta.eligibleCount)}`
@@ -785,7 +746,7 @@ function buildAxisTooltipOption(opts: {
           detail: details.length > 0 ? details.join(" · ") : undefined,
         });
 
-        const trend = trendsById.get(s.id);
+        const trend = trendsById?.get(s.id);
         const trendVal = trend?.values[bi] ?? null;
         if (trend && trendVal !== null) {
           const winCount = trend.sampleCounts?.[bi];
@@ -812,28 +773,18 @@ function buildShareBarsOption(input: PlotMainOptionInput): EChartsCoreOption {
     input;
   const base = orchardBaseOption(tokens);
   const axis = chartAxisBase(tokens);
-  const positive = plotted
-    .filter(
-      (s) =>
-        !(s.breakdownKey !== null && negativeKeys.has(s.breakdownKey)) &&
-        (s.total ?? 0) > 0,
-    )
-    .map((s) => {
-      const style = styleOf(styles, s, tokens);
-      return {
-        name: s.label,
-        value: s.total ?? 0,
-        seriesId: s.id,
-        itemStyle: {
-          ...patternedItemStyle(
-            style.color,
-            style.pattern ?? undefined,
-            tokens,
-          ),
-          borderRadius: [0, 4, 4, 0],
-        },
-      };
-    });
+  const positive = positiveShareSeries(plotted, negativeKeys).map((s) => {
+    const style = styleOf(styles, s, tokens);
+    return {
+      name: s.label,
+      value: s.total ?? 0,
+      seriesId: s.id,
+      itemStyle: {
+        ...patternedItemStyle(style.color, style.pattern ?? undefined, tokens),
+        borderRadius: [0, 4, 4, 0],
+      },
+    };
+  });
   const grandTotal = positive.reduce((sum, item) => sum + item.value, 0) || 1;
   return {
     ...base,
@@ -914,81 +865,6 @@ function buildShareBarsOption(input: PlotMainOptionInput): EChartsCoreOption {
   };
 }
 
-function buildScatterOption(input: PlotMainOptionInput): EChartsCoreOption {
-  const { data, plotted, tokens, styles } = input;
-  const base = orchardBaseOption(tokens);
-  const axis = chartAxisBase(tokens);
-  const sX = plotted[0]!;
-  const sY = plotted[1]!;
-  const points = data.buckets.flatMap((bucket, i) => {
-    const x = sX.values[i];
-    const y = sY.values[i];
-    if (x === null || x === undefined || y === null || y === undefined) {
-      return [];
-    }
-    return [{ value: [x, y], name: bucket.label, bucketIndex: i }];
-  });
-  const nameTextStyle = {
-    color: tokens.mutedForeground,
-    fontFamily: tokens.fontSans,
-    fontSize: 11,
-  };
-  return {
-    ...base,
-    grid: chartGrid({ left: 60, right: 24, top: 20, bottom: 42 }),
-    tooltip: {
-      ...orchardTooltipOption(tokens),
-      trigger: "item",
-      formatter: (params: { name?: string; value?: [number, number] }) => {
-        const [x, y] = params.value ?? [0, 0];
-        return tooltipRowsHtml(
-          params.name ?? "",
-          [
-            { label: sX.label, value: formatPlotValue(x, sX.unit) },
-            { label: sY.label, value: formatPlotValue(y, sY.unit) },
-          ],
-          tokens,
-        );
-      },
-    },
-    xAxis: {
-      ...axis.xAxis,
-      type: "value",
-      scale: true,
-      name: `${sX.label} (${plotUnitLabel(sX.unit)})`,
-      nameLocation: "middle",
-      nameGap: 26,
-      nameTextStyle,
-      axisLabel: {
-        ...axis.xAxis.axisLabel,
-        formatter: (v: number) => formatPlotAxisTick(v, sX.unit),
-      },
-    },
-    yAxis: {
-      ...axis.yAxis,
-      type: "value",
-      scale: true,
-      name: `${sY.label} (${plotUnitLabel(sY.unit)})`,
-      nameTextStyle,
-      axisLabel: {
-        ...axis.yAxis.axisLabel,
-        formatter: (v: number) => formatPlotAxisTick(v, sY.unit),
-      },
-    },
-    series: [
-      {
-        type: "scatter",
-        symbolSize: 10,
-        itemStyle: {
-          color: styleOf(styles, sX, tokens).color,
-          opacity: 0.85,
-        },
-        data: points,
-      },
-    ],
-  };
-}
-
 /** Resolve the first non-zero finite observation for explicit index=100 labeling. */
 export function resolveNormalizedIndexBase(
   series: Pick<PlotSeriesOut, "values">,
@@ -1017,7 +893,7 @@ function buildNormalizedOption(input: PlotMainOptionInput): EChartsCoreOption {
     const dimmed = Boolean(isolatedSeriesId && isolatedSeriesId !== s.id);
     const indexedValues = s.values.map((v) =>
       v !== null && baseInfo
-        ? Math.round((v / Math.abs(baseInfo.baseValue)) * 1000) / 10
+        ? Math.round((v / baseInfo.baseValue) * 1000) / 10
         : null,
     );
     return {
@@ -1048,8 +924,9 @@ function buildNormalizedOption(input: PlotMainOptionInput): EChartsCoreOption {
       data: indexedValues,
     };
   });
+  const partial = partialBucketIndex(data);
   const drawn = eSeries.flatMap((series) =>
-    splitPartialLineSeries(series.data, partialBucketIndex(data), series).map(
+    splitPartialLineSeries(series.data, partial, series).map(
       (segment, index) => ({
         ...segment,
         markPoint:
@@ -1096,7 +973,6 @@ function buildNormalizedOption(input: PlotMainOptionInput): EChartsCoreOption {
       plotted,
       tokens,
       styles,
-      trendline: "none",
       showFloatingTooltip: input.showFloatingTooltip,
     }),
     xAxis: { ...axis.xAxis, type: "category", data: bucketLabels(data) },
@@ -1134,12 +1010,14 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
   const isNegatedSeries = (s: PlotSeriesOut) =>
     s.breakdownKey !== null && negativeKeys.has(s.breakdownKey);
 
-  const positiveColSums = data.buckets.map((_, bi) =>
-    plotted.reduce((sum, s) => {
-      if (isNegatedSeries(s)) return sum;
-      return sum + Math.max(0, s.values[bi] ?? 0);
-    }, 0),
-  );
+  const positiveColSums = isPercent
+    ? data.buckets.map((_, bi) =>
+        plotted.reduce((sum, s) => {
+          if (isNegatedSeries(s)) return sum;
+          return sum + Math.max(0, s.values[bi] ?? 0);
+        }, 0),
+      )
+    : [];
 
   const eSeries: Array<Record<string, unknown>> = plotted.map((s, idx) => {
     const style = styleOf(styles, s, tokens);
@@ -1194,47 +1072,10 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
       };
     }
 
-    if (isPercent) {
-      return {
-        id: s.id,
-        name: s.label,
-        type: "bar",
-        stack: "pct",
-        barMaxWidth: 38,
-        itemStyle: {
-          ...patStyle,
-          borderRadius: [4, 4, 4, 4],
-          borderColor: tokens.card,
-          borderWidth: 1.5,
-        },
-        emphasis: {
-          focus: "self",
-          itemStyle: {
-            borderColor: tokens.foregroundStrong,
-            borderWidth: 1.5,
-          },
-        },
-        blur: {
-          itemStyle: { opacity: 0.28 },
-        },
-        data: s.values.map((v, bi) => {
-          if (isNegated) return 0;
-          const denom = positiveColSums[bi] ?? 0;
-          if (denom <= 0 || v === null || v <= 0) return 0;
-          return Math.round((v / denom) * 1000) / 10;
-        }),
-      };
-    }
-
-    // Signed stacking: positive values stack above 0, negatives (and
-    // `negativeKeys`) stack below 0.
-    const secondaryInk = tokens.resolveColor("var(--foreground-secondary)");
-    return {
+    const barBase = {
       id: s.id,
       name: s.label,
       type: "bar",
-      stack: "total",
-      stackStrategy: "samesign",
       barMaxWidth: 38,
       itemStyle: {
         ...patStyle,
@@ -1252,6 +1093,28 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
       blur: {
         itemStyle: { opacity: 0.28 },
       },
+    };
+
+    if (isPercent) {
+      return {
+        ...barBase,
+        stack: "pct",
+        data: s.values.map((v, bi) => {
+          if (isNegated) return 0;
+          const denom = positiveColSums[bi] ?? 0;
+          if (denom <= 0 || v === null || v <= 0) return 0;
+          return (v / denom) * 100;
+        }),
+      };
+    }
+
+    // Signed stacking: positive values stack above 0, negatives (and
+    // `negativeKeys`) stack below 0.
+    const secondaryInk = tokens.resolveColor("var(--foreground-secondary)");
+    return {
+      ...barBase,
+      stack: "total",
+      stackStrategy: "samesign",
       ...(idx === 0 && averageLine
         ? {
             markLine: {
@@ -1362,7 +1225,6 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
       plotted,
       tokens,
       styles,
-      trendline: "none",
       showFloatingTooltip: input.showFloatingTooltip,
     }),
     xAxis: { ...axis.xAxis, type: "category", data: labels },
@@ -1396,6 +1258,79 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
   };
 }
 
+function splitOverlayBands(
+  plotted: readonly PlotSeriesOut[],
+  bandPairs: readonly PlotBandPair[] | undefined,
+): {
+  pairs: Array<{ low: PlotSeriesOut; high: PlotSeriesOut }>;
+  lines: PlotSeriesOut[];
+} {
+  const pairs = (bandPairs ?? []).flatMap((pair) => {
+    const low = plotted.find((s) => s.metric === pair.lowMetric);
+    const high = plotted.find((s) => s.metric === pair.highMetric);
+    return low && high && low.unit === high.unit ? [{ low, high }] : [];
+  });
+  const bandEdges = new Set(pairs.map((pair) => pair.high.id));
+  return {
+    pairs,
+    lines: plotted.filter((s) => !bandEdges.has(s.id)),
+  };
+}
+
+export interface OverlayLegendState {
+  hasCompare: boolean;
+  trendlines: readonly ("rolling" | "linear")[];
+}
+
+/** Derive overlay legend keys from the series overlays actually emitted on the canvas. */
+export function resolveOverlayLegendState(input: {
+  data: PlotQueryOutput;
+  plotted: readonly PlotSeriesOut[];
+  trendline: PlotTrendlineMode;
+  scaleMode?: PlotScaleMode;
+  gapMode?: PlotGapMode;
+  seriesDisplay?: SeriesDisplay;
+  bandPairs?: readonly PlotBandPair[];
+}): OverlayLegendState {
+  const { data, plotted } = input;
+  const { lines } = splitOverlayBands(plotted, input.bandPairs);
+  const sharedOverlayAxis = plotted.length > 1;
+  let hasCompare = false;
+  const emittedTrends = new Set<"rolling" | "linear">();
+
+  const barsPresent = lines.length === 1 && isBarSeriesForPlot(lines[0]!);
+  for (const s of lines) {
+    const resolved = resolveSeriesDisplay({
+      series: s,
+      display: input.seriesDisplay,
+      panel: {
+        trendline: input.trendline,
+        gapMode: input.gapMode ?? DEFAULT_PLOT_GAP_MODE,
+        scaleMode: input.scaleMode ?? "auto",
+        compareMode: data.compare,
+      },
+      layout: "overlay",
+      useBar: barsPresent,
+      sharedOverlayAxis,
+    });
+    if (resolved.showCompare) {
+      hasCompare = true;
+    }
+    if (
+      resolved.trendline !== "none" &&
+      buildTrendlineSeries(s.values, resolved.trendline, data.granularity) !==
+        null
+    ) {
+      emittedTrends.add(resolved.trendline);
+    }
+  }
+
+  const trendlines: ("rolling" | "linear")[] = [];
+  if (emittedTrends.has("rolling")) trendlines.push("rolling");
+  if (emittedTrends.has("linear")) trendlines.push("linear");
+  return { hasCompare, trendlines };
+}
+
 /** Single-unit overlay with optional band envelopes, trendlines, and compare twins. */
 function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
   const { data, plotted, tokens, styles, isolatedSeriesId, primaryUnit } =
@@ -1404,17 +1339,8 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
   const axis = chartAxisBase(tokens);
   const labels = bucketLabels(data);
   const unit = plotted[0]?.unit ?? primaryUnit;
-  const pairs = (input.bandPairs ?? []).flatMap((pair) => {
-    const low = plotted.find((s) => s.metric === pair.lowMetric);
-    const high = plotted.find((s) => s.metric === pair.highMetric);
-    return low && high && low.unit === high.unit ? [{ low, high }] : [];
-  });
-  const bandEdges = new Set(pairs.map((pair) => pair.high.id));
-  const lines = plotted.filter((s) => !bandEdges.has(s.id));
-  const barsPresent =
-    lines.length === 1 &&
-    prefersBars(lines[0]!) &&
-    !isCumulativeMetric(lines[0]!);
+  const { pairs, lines } = splitOverlayBands(plotted, input.bandPairs);
+  const barsPresent = lines.length === 1 && isBarSeriesForPlot(lines[0]!);
   const sharedOverlayAxis = plotted.length > 1;
   const overlayScaleMode =
     !sharedOverlayAxis && plotted.length === 1
@@ -1445,7 +1371,6 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
     interval:
       resolvedScale.yAxisType === "value" ? input.yAxisInterval : undefined,
     position: "left",
-    splitLine: axis.yAxis.splitLine,
     axisLabel: {
       ...axis.yAxis.axisLabel,
       formatter: (v: number) => formatPlotAxisTick(v, unit),
@@ -1453,6 +1378,7 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
   };
 
   const eSeries: Array<Record<string, unknown>> = [];
+  const trendsById = new Map<string, BuiltTrendlineSeries>();
   for (const { low, high } of pairs) {
     eSeries.push(
       ...bandSeries({
@@ -1467,8 +1393,6 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
   }
   for (const s of lines) {
     const dimmed = Boolean(isolatedSeriesId && isolatedSeriesId !== s.id);
-    const useBar =
-      lines.length === 1 && prefersBars(s) && !isCumulativeMetric(s);
     const resolvedDisplay = resolveSeriesDisplay({
       series: s,
       display: input.seriesDisplay,
@@ -1479,25 +1403,24 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
         compareMode: data.compare,
       },
       layout: "overlay",
-      useBar,
+      useBar: barsPresent,
       sharedOverlayAxis,
     });
-    eSeries.push(
-      ...buildSeriesEntries(s, {
-        data,
-        tokens,
-        style: styleOf(styles, s, tokens),
-        trendline: resolvedDisplay.trendline,
-        gapMode: resolvedDisplay.gapMode,
-        showCompare: resolvedDisplay.showCompare,
-        dimmed,
-        useBar,
-        barMaxWidth: 36,
-        showSymbols: false,
-        endLabel: lines.length === 1 || s === lines[0],
-        focusInfo: resolvedScale.focusInfo,
-      }),
-    );
+    const built = buildSeriesEntries(s, {
+      data,
+      tokens,
+      style: styleOf(styles, s, tokens),
+      trendline: resolvedDisplay.trendline,
+      gapMode: resolvedDisplay.gapMode,
+      showCompare: resolvedDisplay.showCompare,
+      dimmed,
+      useBar: barsPresent,
+      barMaxWidth: 36,
+      endLabel: s === lines[0],
+      focusInfo: resolvedScale.focusInfo,
+    });
+    eSeries.push(...built.entries);
+    if (built.trend) trendsById.set(s.id, built.trend);
   }
   eSeries.push(
     ...chartMarks({
@@ -1522,7 +1445,7 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
       plotted,
       tokens,
       styles,
-      trendline: input.trendline,
+      trendsById,
       seriesDisplay: input.seriesDisplay,
       showFloatingTooltip: input.showFloatingTooltip,
     }),
@@ -1532,7 +1455,7 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
   };
 }
 
-/** The single-canvas ECharts option for every layout except `lanes`. */
+/** The single-canvas ECharts option for every layout except `lanes` and `scatter`. */
 export function buildPlotMainOption(
   input: PlotMainOptionInput,
 ): EChartsCoreOption {
@@ -1542,15 +1465,10 @@ export function buildPlotMainOption(
         return buildShareBarsOption(input);
       }
       return buildBreakdownOption({ ...input, breakdownMode: "amount" });
-    case "scatter":
-      return input.plotted.length >= 2
-        ? buildScatterOption(input)
-        : buildOverlayOption(input);
     case "normalized":
       return buildNormalizedOption(input);
     case "breakdown":
       return buildBreakdownOption(input);
-    case "lanes":
     case "overlay":
       return buildOverlayOption(input);
   }
@@ -1578,7 +1496,7 @@ export function buildPlotLaneOptions(input: {
 
   return plotted.map((s, idx) => {
     const isLast = idx === lastNonEmptyIdx;
-    const useBar = prefersBars(s) && !isCumulativeMetric(s);
+    const useBar = isBarSeriesForPlot(s);
     const resolvedDisplay = resolveSeriesDisplay({
       series: s,
       display: input.seriesDisplay,
@@ -1603,6 +1521,19 @@ export function buildPlotLaneOptions(input: {
       resolvedScale.effectiveMode,
       resolvedScale.yAxisType,
     );
+    const built = buildSeriesEntries(s, {
+      data,
+      tokens,
+      style: styleOf(styles, s, tokens),
+      trendline: resolvedDisplay.trendline,
+      gapMode: resolvedDisplay.gapMode,
+      showCompare: resolvedDisplay.showCompare,
+      useBar,
+      barMaxWidth: 28,
+      areaFill: !resolvedScale.scale,
+      focusInfo: resolvedScale.focusInfo,
+    });
+    const trendsById = built.trend ? new Map([[s.id, built.trend]]) : undefined;
     return {
       ...base,
       grid: chartGrid({
@@ -1616,7 +1547,7 @@ export function buildPlotLaneOptions(input: {
         plotted: [s],
         tokens,
         styles,
-        trendline: resolvedDisplay.trendline,
+        trendsById,
         seriesDisplay: input.seriesDisplay,
         showFloatingTooltip: input.showFloatingTooltip,
       }),
@@ -1643,19 +1574,7 @@ export function buildPlotLaneOptions(input: {
         },
       },
       series: [
-        ...buildSeriesEntries(s, {
-          data,
-          tokens,
-          style: styleOf(styles, s, tokens),
-          trendline: resolvedDisplay.trendline,
-          gapMode: resolvedDisplay.gapMode,
-          showCompare: resolvedDisplay.showCompare,
-          useBar,
-          barMaxWidth: 28,
-          showSymbols: false,
-          areaFill: !resolvedScale.scale,
-          focusInfo: resolvedScale.focusInfo,
-        }),
+        ...built.entries,
         ...chartMarks({
           data,
           tokens,

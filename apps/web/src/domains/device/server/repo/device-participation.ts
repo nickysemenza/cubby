@@ -133,12 +133,6 @@ const ensureMachineKey = async (
   machineKey: string | null,
 ): Promise<boolean> => {
   if (!machineKey) return false;
-  const [existing] = await tx
-    .select({ id: deviceMachineKey.id })
-    .from(deviceMachineKey)
-    .where(eq(deviceMachineKey.machineKey, machineKey))
-    .limit(1);
-  if (existing) return false;
   const inserted = await tx
     .insert(deviceMachineKey)
     .values({ deviceId, machineKey })
@@ -207,10 +201,7 @@ export async function registerDeviceInstall(
       current.deviceId,
       machineKey,
     );
-    const nextBundle =
-      input.bundle !== undefined && input.bundle !== null
-        ? input.bundle
-        : current.bundle;
+    const nextBundle = input.bundle ?? current.bundle;
     const nextAppVersion =
       input.appVersion !== undefined ? input.appVersion : current.appVersion;
     const nextOsVersion =
@@ -232,26 +223,31 @@ export async function registerDeviceInstall(
       current.automaticWork !== nextAutomaticWork ||
       current.appleIntelligenceAvailable !== nextAppleIntelligence;
 
+    const buildRefreshResult = (
+      flags: { automaticWork: boolean; remotePaused: boolean },
+      installUpdated: boolean,
+    ): RegisterDeviceInstallResult => ({
+      deviceId: current.deviceId,
+      deviceShortcode: current.deviceShortcode,
+      deviceInstallId: current.deviceInstallId,
+      deviceInstallShortcode: current.deviceInstallShortcode,
+      deviceName: current.deviceName,
+      automaticWork: flags.automaticWork,
+      remotePaused: flags.remotePaused,
+      appVersionChanged,
+      deviceCreated: false,
+      installCreated: false,
+      installUpdated,
+      machineKeyAdded,
+    });
+
     if (
       input.throttleUnchangedRefresh &&
       !fieldsChanged &&
       current.lastSeenAt &&
       now.getTime() - current.lastSeenAt.getTime() < COMPANION_DEVICE_SYNC_MS
     ) {
-      return {
-        deviceId: current.deviceId,
-        deviceShortcode: current.deviceShortcode,
-        deviceInstallId: current.deviceInstallId,
-        deviceInstallShortcode: current.deviceInstallShortcode,
-        deviceName: current.deviceName,
-        automaticWork: current.automaticWork,
-        remotePaused: current.remotePaused,
-        appVersionChanged,
-        deviceCreated: false,
-        installCreated: false,
-        installUpdated: false,
-        machineKeyAdded,
-      };
+      return buildRefreshResult(current, false);
     }
 
     const [updated] = await tx
@@ -270,20 +266,7 @@ export async function registerDeviceInstall(
         remotePaused: deviceInstall.remotePaused,
       });
 
-    return {
-      deviceId: current.deviceId,
-      deviceShortcode: current.deviceShortcode,
-      deviceInstallId: current.deviceInstallId,
-      deviceInstallShortcode: current.deviceInstallShortcode,
-      deviceName: current.deviceName,
-      automaticWork: updated!.automaticWork,
-      remotePaused: updated!.remotePaused,
-      appVersionChanged,
-      deviceCreated: false,
-      installCreated: false,
-      installUpdated: true,
-      machineKeyAdded,
-    };
+    return buildRefreshResult(updated!, true);
   };
 
   const q = unwrapDb(db);
@@ -298,16 +281,13 @@ export async function registerDeviceInstall(
     );
     if (existingInTx) return refresh(tx, existingInTx);
 
-    let parent: MachineKeyParent | null = machineKey
-      ? attachableParent((await selectDeviceByMachineKey(tx, machineKey))[0])
-      : null;
+    const machineKeyHolder = machineKey
+      ? (await selectDeviceByMachineKey(tx, machineKey))[0]
+      : undefined;
+    let parent: MachineKeyParent | null = attachableParent(machineKeyHolder);
     // A machine key already held by another member's Device: give this
     // install its own Device and leave the key with the first owner.
-    let keyForNewDevice = machineKey;
-    if (machineKey && !parent) {
-      const [held] = await selectDeviceByMachineKey(tx, machineKey);
-      if (held) keyForNewDevice = null;
-    }
+    let keyForNewDevice = machineKeyHolder && !parent ? null : machineKey;
 
     for (let attempt = 0; attempt < MAX_REGISTRATION_ATTEMPTS; attempt++) {
       const outcome = await repositoryTransaction(

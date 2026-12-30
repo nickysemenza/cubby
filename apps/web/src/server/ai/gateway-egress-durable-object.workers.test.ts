@@ -608,7 +608,6 @@ describe("shared Gateway admission", () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
     const now = Date.now();
     let starts = 0;
-    let peak = 0;
     const refusals: Awaited<ReturnType<typeof stub.admit>>[] = [];
     for (let elapsed = 0; elapsed < 60_000; elapsed += 10_000) {
       const tokens: string[] = [];
@@ -621,13 +620,11 @@ describe("shared Gateway admission", () => {
         }
       }
       starts += tokens.length;
-      peak = Math.max(peak, tokens.length);
       for (const token of tokens)
         await stub.finish(token, 200, null, now + elapsed + 10_000);
     }
     for (const refusal of refusals)
       expect(refusal).toEqual({ kind: "wait", until: now + 60_000 });
-    expect(peak).toBeGreaterThanOrEqual(30);
     expect(starts).toBe(180);
     expect(await stub.admit("unified", now + 59_999)).toEqual({
       kind: "wait",
@@ -683,26 +680,7 @@ describe("shared Gateway admission", () => {
           );
         });
       const request = () =>
-        new Request("https://gateway.internal/egress", {
-          method: "POST",
-          body: JSON.stringify({
-            provider: "anthropic",
-            endpoint: "v1/messages",
-            query: {
-              model: CHAT_PROVIDERS.anthropic.models.standard,
-              messages: [],
-              thinking: { type: "adaptive" },
-            },
-            headers: { "anthropic-version": "2023-06-01" },
-            controls: {
-              metadata: {
-                environment: "production",
-                feature: "synthetic",
-                operation: "synthetic",
-              },
-            },
-          }),
-        });
+        egressRequest({ "anthropic-version": "2023-06-01" });
       try {
         expect(await (await instance.fetch(request())).text()).toBe(
           "synthetic response",

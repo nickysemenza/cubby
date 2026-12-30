@@ -104,22 +104,7 @@ export const makeProduct = (
   images: [],
   coverImageUrl: null,
   externalIds: [],
-  dataQuality: {
-    status: "complete",
-    score: 100,
-    passed: 3,
-    missing: 0,
-    exempt: 0,
-    facets: [
-      { name: "identity", status: "complete", gaps: [] },
-      { name: "provenance", status: "complete", gaps: [] },
-      { name: "integrity", status: "complete", gaps: [] },
-    ],
-    gaps: [],
-    exceptions: [],
-    relatedGaps: [],
-    relatedExceptions: [],
-  },
+  dataQuality: testCompleteDataQuality(),
   food:
     opts.food ??
     (opts.nutrientsPer100

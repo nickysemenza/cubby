@@ -81,18 +81,17 @@ function MoveInventoryActionHarness({
 
 describe("inventory and location action catalog", () => {
   it("keeps declared action order and surfaces stable", () => {
-    const moveAction = inventoryEntityActions.find(
-      ({ id }) => id === "move-inventory",
-    );
-    expect([
-      moveAction?.id,
-      ...locationEntityActions.map(({ id }) => id),
-    ]).toEqual([
+    expect(inventoryEntityActions.map(({ id, verb }) => id ?? verb)).toEqual([
       "move-inventory",
+      "discard",
+      "adjust-inventory-amount",
+    ]);
+    expect(locationEntityActions.map(({ id }) => id)).toEqual([
       "print-location-labels",
       "move-location-under",
     ]);
-    expect(moveAction).toMatchObject({
+    expect(inventoryEntityActions[0]).toMatchObject({
+      id: "move-inventory",
       entities: ["inventory"],
       surfaces: ["row", "selection", "inspector", "detail"],
     });

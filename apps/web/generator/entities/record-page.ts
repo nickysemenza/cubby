@@ -4,7 +4,6 @@ import type {
 } from "@cubby/schemas/entity-definitions/sections";
 import type { CompiledSection } from "@cubby/schemas/entity-definitions/presentation-types";
 import {
-  isFigureOutputKey,
   isPageRead,
   isReservedSectionId,
   PAGE_HEADER,
@@ -270,40 +269,13 @@ export const resolveRecordPage = (
 
   // Figures come second: one is a digest wherever its `jump` section is a real
   // non-figure detail owner of the same output, and an ordinary owner elsewhere.
-  const figureCounts = Object.fromEntries(
-    PAGE_SURFACES.map((surface) => [surface, 0]),
-  ) as Record<PageSurface, number>;
   const figureOutputs = Object.fromEntries(
     PAGE_SURFACES.map((surface) => [surface, new Map<OutputKey, string>()]),
   ) as Record<PageSurface, Map<OutputKey, string>>;
   for (const section of facts.sections) {
     if (section.kind !== "figures") continue;
-    const raw = section as {
-      weight?: SectionWeight;
-      tab?: string;
-      fold?: string;
-    };
-    if (
-      (raw.weight !== undefined && raw.weight !== "reference") ||
-      raw.tab === "always" ||
-      raw.fold === "folded"
-    )
-      fail(
-        `${quoted(section.id)} must stay open in the side column (weight "reference" with no tab or fold).`,
-      );
-    for (const surface of surfacesOf(section)) {
-      figureCounts[surface] += section.figures.length;
-      if (figureCounts[surface] > PAGE_LIMITS.figures)
-        fail(
-          `page can show at most ${PAGE_LIMITS.figures} figures on the ${SURFACE_NAMES[surface]} (got ${figureCounts[surface]}).`,
-        );
-    }
     const seenInSection = new Set<OutputKey>();
     for (const figure of section.figures) {
-      if (!isFigureOutputKey(figure.show))
-        fail(
-          `figure "${figure.title}" in ${quoted(section.id)} cannot show ${String(figure.show)}; figures only render field:, relation:, records:, chart: or report:.`,
-        );
       checkOutput(figure.show, quoted(section.id));
       if (!pageReads(figure.show))
         fail(
@@ -654,25 +626,12 @@ export const resolveRecordPage = (
   ): string | null => {
     const { placement } = check;
     if (placement === null) return null;
-    const holder = (output: OutputKey, generic: GenericSectionId) =>
-      owners[surface].get(canon(output)) ??
-      (sections.some(
-        (section) =>
-          section.id === generic && section.surfaces.includes(surface),
-      )
-        ? generic
-        : null);
-    if ("field" in placement) {
-      const output = `field:${placement.field}` as const;
-      return (
-        owners[surface].get(canon(output)) ??
-        (remainder[surface].fields.includes(placement.field) ? "details" : null)
-      );
-    }
+    const holder = (output: OutputKey) =>
+      owners[surface].get(canon(output)) ?? null;
+    if ("field" in placement) return holder(`field:${placement.field}`);
     // Quality names the two media outputs, whichever section holds them.
-    if (placement.section === "images") return holder("photos", "photos");
-    if (placement.section === "documents")
-      return holder("documents", "documents");
+    if (placement.section === "images") return holder("photos");
+    if (placement.section === "documents") return holder("documents");
     return sections.some(
       (section) =>
         section.id === placement.section && section.surfaces.includes(surface),

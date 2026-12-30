@@ -240,7 +240,6 @@ describe("joint expense spending allocation", () => {
     const grid = await loadExpenseAnalysisPeriod(
       ctx.db,
       where,
-      where,
       "project",
       "spendingCategory",
     );
@@ -255,7 +254,6 @@ describe("joint expense spending allocation", () => {
     expect(grid.scope.net).toBeCloseTo(4.01);
     const productGrid = await loadExpenseAnalysisPeriod(
       ctx.db,
-      where,
       where,
       "productCategory",
       "spendingCategory",
@@ -280,12 +278,18 @@ describe("joint expense spending allocation", () => {
       ),
     ).toBe(true);
 
+    const otherProject = projects.find(
+      (project) => project.id !== winner.projectId,
+    )!;
+    const otherCategory = categories.find(
+      (category) => category.id !== winner.spendingCategoryId,
+    )!;
     await updatePurchaseEventWhere(
       ctx.db,
       "expense",
       {
-        projectId: projects[1]!.id,
-        spendingCategoryId: categories[1]!.id,
+        projectId: otherProject.id,
+        spendingCategoryId: otherCategory.id,
       },
       eq(expense.id, winner.id),
     );
@@ -298,8 +302,8 @@ describe("joint expense spending allocation", () => {
     expect(
       changed.find((row) => row.principalExpenseId === winner.id),
     ).toMatchObject({
-      projectId: projects[1]!.id,
-      spendingCategoryId: categories[1]!.id,
+      projectId: otherProject.id,
+      spendingCategoryId: otherCategory.id,
     });
   });
 
@@ -726,7 +730,6 @@ describe("joint expense spending allocation", () => {
     const unpricedGrid = await loadExpenseAnalysisPeriod(
       ctx.db,
       where,
-      where,
       "productCategory",
       null,
     );
@@ -735,9 +738,6 @@ describe("joint expense spending allocation", () => {
     ]);
     expect(unpricedGrid.scope.unpricedCount).toBe(1);
 
-    expect(
-      rows.reduce((sum, row) => sum + (row.attributedCents ?? 0n), 0n),
-    ).toBe(5n);
     const map = await loadExpenseSpendingAllocations(ctx.db, [
       fee.id,
       standalone.id,
@@ -782,7 +782,6 @@ describe("joint expense spending allocation", () => {
     const mixedWhere = eq(expense.purchaseId, purchase.id);
     const mixedGrid = await loadExpenseAnalysisPeriod(
       ctx.db,
-      mixedWhere,
       mixedWhere,
       "productCategory",
       null,
@@ -902,7 +901,6 @@ describe("joint expense spending allocation", () => {
     const roleWhere = eq(expense.purchaseId, unresolved.id);
     const roleGrid = await loadExpenseAnalysisPeriod(
       ctx.db,
-      roleWhere,
       roleWhere,
       "productCategory",
       null,

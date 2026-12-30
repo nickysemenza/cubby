@@ -368,7 +368,9 @@ export function RankingArena({
                 ? "Rankings need at least two eligible items."
                 : input.scope === "products" && skipped.length > 0
                   ? "You skipped the remaining pairs in this session."
-                  : "Every pair has been judged. New items or rechecks will show up here."
+                  : query.data.stats.skips > 0
+                    ? "No matches are available. Skipped pairs are excluded."
+                    : "No matches are available. New items or rechecks will show up here."
             }
             action={
               focused && query.data.stats.totalItems >= 2

@@ -344,7 +344,7 @@ export async function readBackgroundWork(
             a.reason.localeCompare(b.reason) ||
             a.id.localeCompare(b.id),
         ),
-    count: selected.length,
+    ...(gate && !runsTruncated ? { count: selected.length } : {}),
     imagesWaitingForDevice: images?.rows[0]?.count,
     ...(!gate
       ? { partialReason: "machinery_partial" as const }

@@ -25,7 +25,7 @@ nonisolated final class PhotoMatchExport: Sendable {
     deinit { try? FileManager.default.removeItem(at: directory) }
 
     @concurrent func save(in parent: URL) async throws {
-        let destination = parent.appendingPathComponent(directory.lastPathComponent, isDirectory: true)
+        let destination = parent.appendingPathComponent("PhotoMatch-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.copyItem(at: directory, to: destination)
     }
 

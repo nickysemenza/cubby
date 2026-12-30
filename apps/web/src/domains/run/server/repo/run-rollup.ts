@@ -167,6 +167,16 @@ export async function readRunRollups(
       WHERE s."runId" = ANY(${textArrayParam(ids)}::uuid[])
         AND s.state IN (${runStepState.enum.running}, ${runStepState.enum.waiting})`),
   ]);
+  const stepCountsByRun = new Map<
+    string,
+    Partial<Record<WorkWaitingOnReason, number>>
+  >();
+  for (const step of steps.rows) {
+    const counts = stepCountsByRun.get(step.runId) ?? {};
+    const reason = step.state === runStepState.enum.running ? "leased" : "due";
+    counts[reason] = (counts[reason] ?? 0) + 1;
+    stepCountsByRun.set(step.runId, counts);
+  }
   return owners.map((owner) => {
     if (owner.shopRetryAt) {
       return {
@@ -186,15 +196,9 @@ export async function readRunRollups(
         },
       };
     }
-    const counts: Partial<Record<WorkWaitingOnReason, number>> = {};
+    const counts = stepCountsByRun.get(owner.id) ?? {};
     if (owner.status === "running" && !owner.stalled) {
-      counts.leased = 1;
-    }
-    for (const step of steps.rows) {
-      if (step.runId !== owner.id) continue;
-      const reason =
-        step.state === runStepState.enum.running ? "leased" : "due";
-      counts[reason] = (counts[reason] ?? 0) + 1;
+      counts.leased = (counts.leased ?? 0) + 1;
     }
     if (owner.status === "paused") counts.paused = 1;
 

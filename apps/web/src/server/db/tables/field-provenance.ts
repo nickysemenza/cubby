@@ -6,15 +6,15 @@
  */
 import { entitySchema } from "@cubby/schemas/entity";
 import {
-  answerProducer as askProducer,
+  answerProducer,
   decisionActorKind,
   decisionChannel,
   decisionKind,
-  type AnswerProducer as AskProducer,
+  type AnswerProducer,
   type DecisionActorKind,
   type DecisionChannel,
   type DecisionKind,
-  type ProvenanceJson as KernelJson,
+  type ProvenanceJson,
 } from "@cubby/schemas/field-provenance";
 import { sql } from "drizzle-orm";
 import {
@@ -49,9 +49,6 @@ const enumCheck = <const V extends Record<string, string>>(
     )})`,
   );
 
-const createdAt = () =>
-  timestamp("createdAt", { mode: "date" }).notNull().defaultNow();
-
 /**
  * Member and agent decisions in four channels, each resolved by its newest
  * row per `(subject, channel, slot)`. `slot` is the channel's resolution key
@@ -67,7 +64,7 @@ export const decision = pgTable(
     slot: text("slot").notNull(),
     field: text("field"),
     kind: text("kind").$type<DecisionKind>().notNull(),
-    value: jsonb("value").$type<KernelJson>(),
+    value: jsonb("value").$type<ProvenanceJson>(),
     /** An identity decision's other subject; `subject` sorts first. */
     other: text("other"),
     actorKind: text("actorKind").$type<DecisionActorKind>().notNull(),
@@ -143,9 +140,8 @@ export const decision = pgTable(
 
 /**
  * Trigger-maintained latest state per `(subject, channel, slot)` from the
- * append-only `"Decision"` log (ADR 0036). Turns `DISTINCT ON` and `starts_with`
- * prefix scans into O(1) btree lookups while `"Decision"` remains authoritative
- * for full audit history.
+ * append-only `"Decision"` log (ADR 0036). Current-state queries use indexes on
+ * this projection. `"Decision"` remains authoritative for full audit history.
  */
 export const decisionCurrentState = pgTable(
   "DecisionCurrentState",
@@ -161,7 +157,7 @@ export const decisionCurrentState = pgTable(
     decisionId: uuid("decisionId").notNull(),
     field: text("field"),
     kind: text("kind").$type<DecisionKind>().notNull(),
-    value: jsonb("value").$type<KernelJson>(),
+    value: jsonb("value").$type<ProvenanceJson>(),
     other: text("other"),
     actorKind: text("actorKind").$type<DecisionActorKind>().notNull(),
     actorId: text("actorId"),
@@ -205,9 +201,9 @@ export const answer = pgTable(
   {
     inputHash: text("inputHash").primaryKey(),
     feature: text("feature").notNull(),
-    producer: text("producer").$type<AskProducer>().notNull(),
+    producer: text("producer").$type<AnswerProducer>().notNull(),
     promptVersion: text("promptVersion").notNull(),
-    output: jsonb("output").$type<KernelJson>().notNull(),
+    output: jsonb("output").$type<ProvenanceJson>().notNull(),
     model: text("model"),
     tier: text("tier"),
     costMicros: bigint("costMicros", { mode: "number" }),
@@ -223,10 +219,10 @@ export const answer = pgTable(
     /** The declared input's `field`, for field Asks; field provenance reads it once the Ask is pruned. */
     field: text("field"),
     /** The declared input's caller `revision`; recipe flow history reads it once the Ask is pruned. */
-    revision: jsonb("revision").$type<KernelJson>(),
+    revision: jsonb("revision").$type<ProvenanceJson>(),
     /** The record scope key (`entity:id`) the Ask was linked to when answered. */
     recordKey: text("recordKey"),
-    createdAt: createdAt(),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table) => [
     index("Answer_feature_idx").on(table.feature, table.createdAt),
@@ -254,7 +250,7 @@ export const answer = pgTable(
           sql`, `,
         )})`,
       ),
-    enumCheck("Answer_producer_check", table.producer, askProducer),
+    enumCheck("Answer_producer_check", table.producer, answerProducer),
     check(
       "Answer_raw_size_check",
       sql`${table.raw} IS NULL OR octet_length(${table.raw}) <= 262144`,

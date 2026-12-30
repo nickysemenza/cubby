@@ -292,8 +292,12 @@ async function nextReceipt(
     ({ ledgerPartyId }) => ledgerPartyId === member.ledgerPartyId,
   );
   if (past.some(({ active }) => active)) return null;
-  const failed = past.slice(0, 2).filter(({ status }) => status === "failed");
-  if (afterFailure && failed.length === 2) return null;
+  if (
+    afterFailure &&
+    past[0]?.status === "failed" &&
+    past[1]?.status === "failed"
+  )
+    return null;
   // Every lookup takes several reads, so one that found nothing waits a day.
   const snapshot = `receipt-lookups:${member.ledgerPartyId}`;
   const day = householdLocalDate();

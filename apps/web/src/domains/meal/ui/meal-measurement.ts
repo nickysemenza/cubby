@@ -3,7 +3,6 @@ import {
   hasKnownEstimate,
   estimateCoverage,
   type MeasureEstimate,
-  type MeasureEstimateCoverage,
   type NutritionTotals,
 } from "@cubby/schemas/nutrition";
 
@@ -17,14 +16,8 @@ import { FiberIcon } from "~/ui/icons/fiber.gen";
 import { MoneyIcon } from "~/ui/icons/money.gen";
 import { ProteinIcon } from "~/ui/icons/protein.gen";
 
-export function alternativeCoverage(
-  estimate: MeasureEstimate,
-): MeasureEstimateCoverage | undefined {
-  return estimateCoverage(estimate);
-}
-
 export function hasMissingAlternatives(estimate: MeasureEstimate): boolean {
-  const coverage = alternativeCoverage(estimate);
+  const coverage = estimateCoverage(estimate);
   return (
     coverage?.alternativesCovered != null &&
     coverage.alternativesTotal != null &&

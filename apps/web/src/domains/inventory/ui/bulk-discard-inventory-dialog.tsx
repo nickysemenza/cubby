@@ -3,12 +3,6 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 /**
  * BulkDiscardInventoryDialog — write off units from a selection of shelf rows.
  *
- * The inventory-side counterpart to `ProductDiscardDialog`, and deliberately
- * the simpler of the two. That one starts from a product, so it has to fetch
- * every shelf the product sits on and make the operator pick one; a selection
- * of inventory rows has already answered that per row, which is why bulk
- * discard is only offered where the rows ARE entries.
- *
  * Two things it must do that a confirmation dialog does not:
  *
  *  - **List the lines it will write, before writing them.** There is no undo in
@@ -239,31 +233,32 @@ export const BulkDiscardInventoryDialog: FC<
       effect={(item) => {
         const held = item.amount.value;
         const unit = item.amount.unit;
+        const heldLabel = amountLabel(held, unit);
         const quantity = quantities[item.id] ?? null;
         if (draftErrors.has(item.id)) {
           return {
-            from: amountLabel(held, unit),
-            to: amountLabel(held, unit),
+            from: heldLabel,
+            to: heldLabel,
             blocked: "Correct the quantity",
           };
         }
         if (quantity === null || quantity <= 0) {
           return {
-            from: amountLabel(held, unit),
-            to: amountLabel(held, unit),
+            from: heldLabel,
+            to: heldLabel,
             unchanged: true,
           };
         }
         if (quantity > held) {
           return {
-            from: amountLabel(held, unit),
-            to: amountLabel(held, unit),
-            blocked: `only ${amountLabel(held, unit)} here`,
+            from: heldLabel,
+            to: heldLabel,
+            blocked: `only ${heldLabel} here`,
           };
         }
         const remaining = held - quantity;
         return {
-          from: amountLabel(held, unit),
+          from: heldLabel,
           // An emptied entry is soft-deleted rather than left at zero, and the
           // operator cannot tell that from "0 each".
           to: remaining > 0 ? amountLabel(remaining, unit) : "entry removed",

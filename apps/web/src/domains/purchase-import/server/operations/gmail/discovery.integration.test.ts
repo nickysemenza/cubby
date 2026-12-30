@@ -528,8 +528,11 @@ describe("scheduled Gmail discovery", () => {
       vi.spyOn(gmailProvider, "gmailProviderForUser").mockResolvedValue(
         gmail(),
       );
-      while ((await readRun(check.runId)).status !== "completed")
+      for (let page = 0; page < 12; page++) {
+        if ((await readRun(check.runId)).status === "completed") break;
         expect((await step()).status).toMatch(/^(continued|terminal)$/u);
+      }
+      expect((await readRun(check.runId)).status).toBe("completed");
     });
 
     it("is relaunched by the hourly check only after its queue job was lost", async () => {

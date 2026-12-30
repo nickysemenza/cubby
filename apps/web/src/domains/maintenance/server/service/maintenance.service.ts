@@ -1,5 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
+import { CULL_PENDING_IMAGES_DEFAULT_HOURS } from "@cubby/schemas/image";
 import type {
   MaintenanceRunOut,
   MaintenanceRunSummary,
@@ -32,16 +33,18 @@ import { countUnembeddedSearchDocuments } from "~/server/generic/search/repo/sea
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 
 const ACTIVE_CONSTRAINT = "Run_one_active_maintenance";
-const PENDING_UPLOAD_HOURS = 24;
 
 const launchedPass = async (
   db: Database,
-  row: { id: RunId },
+  row: { id: RunId; status: string | null },
 ): Promise<MaintenanceRunOut> => {
   const shortcode = await readRunShortcode(db, row.id);
   if (!shortcode)
     throw new Error(`Maintenance Run ${row.id} vanished on launch`);
-  return { runId: parseShortcodeFor("run", shortcode), existing: true };
+  return {
+    runId: parseShortcodeFor("run", shortcode),
+    existing: row.status !== null,
+  };
 };
 
 /**
@@ -77,12 +80,8 @@ export async function launchMaintenanceRun(
         : {}),
     };
   }
-  if (admitted.status === null) {
-    // New passes already schedule their first page through ensureRun.
-    const out = await launchedPass(db, admitted);
-    return { ...out, existing: false };
-  }
-  // The first invocation can die between committing the pass and launching it.
+  // New passes already schedule their first page through ensureRun.
+  // An existing running pass's first invocation can die between committing and launching it.
   if (admitted.status === runStatus.enum.running)
     await launchWorkflowRun(db, {
       runId: admitted.id,
@@ -147,7 +146,7 @@ export async function readMaintenanceStatus(
     countImageMetadataOutcomes(db),
     countStaleRecipeTotals(db),
     countUnembeddedEntities(db),
-    countCullablePendingImages(db, PENDING_UPLOAD_HOURS),
+    countCullablePendingImages(db, CULL_PENDING_IMAGES_DEFAULT_HOURS),
   ]);
   const summary = latest ? summarize(latest, steps) : null;
   return {

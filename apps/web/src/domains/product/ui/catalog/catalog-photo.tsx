@@ -13,42 +13,35 @@ import type { CatalogPhotoSize } from "./catalog-table-model";
 
 const ZOOM_PREVIEW_WIDTH = 256;
 
-const DIMENSIONS: Record<
-  "row" | "group",
-  Record<CatalogPhotoSize, { width: number; height: number }>
-> = {
-  row: {
-    small: { width: 32, height: 32 },
-    large: { width: 64, height: 64 },
-  },
-  group: {
-    small: { width: 36, height: 36 },
-    large: { width: 64, height: 64 },
-  },
+const DIMENSION_PX: Record<CatalogPhotoSize, number> = {
+  small: 32,
+  large: 64,
 };
 
 export interface CatalogPhotoProps {
   readonly src: string | null | undefined;
   readonly alt: string;
   readonly size: CatalogPhotoSize;
-  readonly variant?: "row" | "group";
   readonly subtitle?: string | null;
 }
 
 /**
- * Product or shared-group thumbnail with Cloudflare image transforms,
+ * Product thumbnail with Cloudflare image transforms,
  * a quiet placeholder when absent, and a 256px hover + keyboard-focus zoom.
  */
-export function CatalogPhoto({
-  src,
-  alt,
-  size,
-  variant = "row",
-  subtitle,
-}: CatalogPhotoProps) {
-  const { width, height } = DIMENSIONS[variant][size];
+export function CatalogPhoto({ src, alt, size, subtitle }: CatalogPhotoProps) {
+  const dimension = DIMENSION_PX[size];
   const radiusClass = size === "small" ? "rounded-chip" : "rounded-well";
-  const boxStyle = { width, height };
+  const boxStyle = { width: dimension, height: dimension };
+  const placeholderGlyph = (
+    <ImageIcon
+      className={cn(
+        "text-muted-foreground/55",
+        size === "small" ? "size-3.5" : "size-5",
+      )}
+      aria-hidden
+    />
+  );
 
   const placeholder = (
     <span
@@ -60,29 +53,17 @@ export function CatalogPhoto({
         radiusClass,
       )}
     >
-      <ImageIcon
-        className={cn(
-          "text-muted-foreground/55",
-          size === "small" ? "size-3.5" : "size-5",
-        )}
-        aria-hidden
-      />
+      {placeholderGlyph}
     </span>
   );
 
   if (!src) return placeholder;
 
-  const thumbSrc = transformedImageUrl(src, width);
+  const thumbSrc = transformedImageUrl(src, dimension);
   const zoomSrc = transformedImageUrl(src, ZOOM_PREVIEW_WIDTH);
   const fallbackTile = (
     <span className="flex h-full w-full items-center justify-center bg-well">
-      <ImageIcon
-        className={cn(
-          "text-muted-foreground/55",
-          size === "small" ? "size-3.5" : "size-5",
-        )}
-        aria-hidden
-      />
+      {placeholderGlyph}
     </span>
   );
 
@@ -117,7 +98,7 @@ export function CatalogPhoto({
         <Image
           src={thumbSrc}
           alt={alt}
-          displayWidth={width}
+          displayWidth={dimension}
           preview={false}
           fit="contain"
           fallback={fallbackTile}

@@ -171,7 +171,8 @@ const sellerChargesSql = sql`SELECT charge.id, charge.shortcode, charge.name, ch
       AND charge."costMinor" > 0 AND charge."lineKind" = ${principal} AND ${sql.raw(actualExpenseSql("charge"))}
       AND ${notDeleted("bought")} AND ${notDeleted("charge")}`;
 
-/** The latest charge at the seller of refund `line` that could be its origin. */
+/** Candidate from this seller on or before the refund date. Dates do not
+ * establish ordering within the same day. */
 const possibleOriginSql = sql`SELECT charge.shortcode AS id, charge.name, charge.date,
       charge."costMinor" / 100.0 AS amount
     FROM charge

@@ -49,7 +49,9 @@ export function useEmbeddingReadinessPoll(
   const [phase, setPhase] = useState<PollPhase>("idle");
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
-  const deadlineRef = useRef<number | null>(null);
+  const statusRef = useRef<
+    { entityId: string; status: string | undefined } | undefined
+  >(undefined);
 
   // Switching records abandons any in-flight poll — left running, it would
   // keep re-checking (and could report readiness for) the entity the rail
@@ -58,7 +60,6 @@ export function useEmbeddingReadinessPoll(
   useEffect(() => {
     if (entityRef.current === entityId) return;
     entityRef.current = entityId;
-    deadlineRef.current = null;
     setPhase("idle");
   }, [entityId]);
 
@@ -68,12 +69,9 @@ export function useEmbeddingReadinessPoll(
   // component" warning. Unmounting the rail cleans this up like any effect.
   useEffect(() => {
     if (phase !== "polling") return;
-    const deadline =
-      deadlineRef.current ?? Date.now() + EMBEDDING_READINESS_POLL_TIMEOUT_MS;
-    deadlineRef.current = deadline;
     const timer = setTimeout(
       () => setPhase("timedOut"),
-      Math.max(deadline - Date.now(), 0),
+      EMBEDDING_READINESS_POLL_TIMEOUT_MS,
     );
     return () => clearTimeout(timer);
   }, [phase]);
@@ -86,15 +84,23 @@ export function useEmbeddingReadinessPoll(
     [],
   );
 
-  const notifyStatus = useCallback((status: string | undefined) => {
-    if (phaseRef.current !== "polling") return;
-    if (isTerminalReadiness(status)) setPhase("idle");
-  }, []);
+  const notifyStatus = useCallback(
+    (status: string | undefined) => {
+      statusRef.current = { entityId, status };
+      if (phaseRef.current !== "idle" && isTerminalReadiness(status))
+        setPhase("idle");
+    },
+    [entityId],
+  );
 
   const start = useCallback(() => {
-    deadlineRef.current = null;
-    setPhase("polling");
-  }, []);
+    const latest = statusRef.current;
+    setPhase(
+      latest?.entityId === entityId && isTerminalReadiness(latest.status)
+        ? "idle"
+        : "polling",
+    );
+  }, [entityId]);
 
   const checkAgain = useCallback(
     (refetch: () => void) => {

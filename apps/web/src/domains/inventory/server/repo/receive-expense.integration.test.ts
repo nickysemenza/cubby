@@ -285,13 +285,14 @@ describe("atomic reviewed Expense receiving", () => {
       locationId: f.otherPlace.id,
       action: { kind: "move", entryId: entry.id },
     });
-    expect(await rows()).toHaveLength(1);
-    expect((await rows())[0]).toMatchObject({
-      productId: f.good.entityId,
-      locationId: f.otherPlace.entityId,
-      amountValue: 1,
-      amountUnit: "each",
-    });
+    expect(await rows()).toMatchObject([
+      {
+        productId: f.good.entityId,
+        locationId: f.otherPlace.entityId,
+        amountValue: 1,
+        amountUnit: "each",
+      },
+    ]);
   });
 
   it("rejects another product's entry and a deleted Expense without touching inventory", async () => {

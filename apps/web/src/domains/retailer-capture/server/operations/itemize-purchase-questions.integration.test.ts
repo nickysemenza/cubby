@@ -9,7 +9,7 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { updateExpense } from "~/domains/expense/server/repo/crud";
@@ -1589,14 +1589,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             () => "undone",
             String,
           );
-          await vi.waitFor(async () => {
-            const { rows } = await repositoryQueries(tx).execute<{
-              n: number;
-            }>(
-              sql`select count(*)::int as n from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`,
-            );
-            expect(rows[0]!.n).toBeGreaterThan(0);
-          });
+          await untilBlocked(tx);
         });
         expect(await undone).toContain("changed since. Undo is refused.");
         expect(await linkOf(code)).toBe(namesake);

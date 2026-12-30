@@ -108,15 +108,6 @@ final class StubRecountService: RecountService, Sendable {
     }
 }
 
-extension CubbyAPIError.ErrorDetail {
-    init(code: String, message: String, reason: String?, requestId: String?) {
-        let json = """
-            {"code":"\(code)","message":"\(message)","reason":\(reason.map { "\"\($0)\"" } ?? "null"),"requestId":\(requestId.map { "\"\($0)\"" } ?? "null")}
-            """
-        self = try! JSONDecoder().decode(Self.self, from: Data(json.utf8))
-    }
-}
-
 @Suite("RecountSession", .timeLimit(.minutes(1)))
 @MainActor
 struct RecountSessionTests {
@@ -219,7 +210,7 @@ struct RecountSessionTests {
         #expect(session.phase == .bin)
         #expect(session.bins.map(\.name) == ["Bin 1", "Bin 2"])
         #expect(session.currentBin?.id == bin1)
-        #expect(session.rows.map(\.id.rawValue) == ["INV-2345", "INV-3456"])
+        try #require(session.rows.map(\.id.rawValue) == ["INV-2345", "INV-3456"])
         #expect(session.rows[1].isDuplicate)
         #expect(session.unresolvedCount == 2)
         #expect(service.calls == [.tree, .duplicates, .rows(bin1)])
@@ -229,6 +220,7 @@ struct RecountSessionTests {
         let (session, service) = try await makeSession()
         session.submit("012345678905")  // 12-digit UPC of the 14-digit primaryGtin
         await session.idle()
+        try #require(session.rows.count == 2)
         #expect(session.rows[0].resolution == .verify)
         #expect(session.chips.first?.status == .confirmed)
         #expect(session.chips.first?.label == "Sample Product")
@@ -268,7 +260,8 @@ struct RecountSessionTests {
         session.stage(.adjust(Amount(value: 2, unit: "each")), for: InventoryEntryCode("INV-2345"))
         session.submit("012345678905")
         await session.idle()
-        #expect(session.rows[0].resolution == .adjust(Amount(value: 2, unit: "each")))
+        let firstRow = try #require(session.rows.first)
+        #expect(firstRow.resolution == .adjust(Amount(value: 2, unit: "each")))
     }
 
     @Test func unexpectedCodeScansOnceAndQueuesAStray() async throws {
@@ -299,7 +292,7 @@ struct RecountSessionTests {
         }
         session.submit("4006381333931")
         await session.idle()
-        #expect(session.rows.count == 3)
+        try #require(session.rows.count == 3)
         #expect(session.rows[2].resolution == .verify)
         #expect(session.summary.added == 1)
         #expect(service.calls.filter { $0 == .rows(bin1) }.count == 2)
@@ -331,7 +324,7 @@ struct RecountSessionTests {
         await rows.arrivals(1)
         rows.open()
         await session.idle()
-        #expect(session.rows.map(\.id.rawValue) == ["INV-2345", "INV-3456", "INV-9999", "INV-8888"])
+        try #require(session.rows.map(\.id.rawValue) == ["INV-2345", "INV-3456", "INV-9999", "INV-8888"])
         #expect(session.rows[2].resolution == .verify)
         #expect(session.rows[3].resolution == .verify)
         #expect(session.unresolvedCount == 2)
@@ -363,15 +356,10 @@ struct RecountSessionTests {
         #expect(body.snapshotToken == "snapshot-LOC-5678")
         #expect(body.expectedInventoryEntryIds.map(\.rawValue) == ["INV-2345", "INV-3456"])
         #expect(
-            body.resolutions.map { resolution -> String in
-                switch resolution {
-                case .verify: "verify"
-                case .adjust: "adjust"
-                case .remove: "remove"
-                case .relocate: "relocate"
-                }
-            } == ["verify", "remove"]
-        )
+            body.resolutions == [
+                RecountResolution.verify.resolution(for: InventoryEntryCode("INV-2345")),
+                RecountResolution.remove.resolution(for: InventoryEntryCode("INV-3456")),
+            ])
         #expect(service.calls.contains(.adopt([LocationCode("LOC-89AB")], bin1)))
         // Adoption happens after the reconcile, never before.
         let reconcileIndex = try #require(
@@ -413,7 +401,7 @@ struct RecountSessionTests {
         await session.commitBin()
         #expect(session.stale == .refetched)
         #expect(session.currentBin?.id == bin1)
-        #expect(session.rows.map(\.id.rawValue) == ["INV-3456"])
+        try #require(session.rows.map(\.id.rawValue) == ["INV-3456"])
         #expect(session.rows[0].resolution == .remove)
         #expect(session.summary.binsDone == 0)
         #expect(session.summary.removed == 0)
@@ -437,6 +425,7 @@ struct RecountSessionTests {
         await session.reload()
         #expect(session.stale == nil)
         // Reload is a fresh read: staged decisions are dropped.
+        try #require(session.rows.map(\.id.rawValue) == ["INV-2345", "INV-3456"])
         #expect(session.rows.allSatisfy { $0.resolution == nil })
         await session.commitBin()
         #expect(session.currentBin?.id == bin2)
@@ -463,7 +452,9 @@ struct RecountSessionTests {
         let (session, service) = try await makeSession()
         await session.relocateToUnknown(InventoryEntryCode("INV-2345"))
         await session.relocateToUnknown(InventoryEntryCode("INV-3456"))
+        try #require(session.rows.count == 2)
         #expect(session.rows[0].resolution == .relocate(LocationCode("LOC-9ABC"), name: "Unknown"))
+        #expect(session.rows[1].resolution == .relocate(LocationCode("LOC-9ABC"), name: "Unknown"))
         #expect(service.calls.filter { $0 == .unknown }.count == 1)
     }
 

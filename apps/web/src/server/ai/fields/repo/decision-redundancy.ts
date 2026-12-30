@@ -55,5 +55,7 @@ export async function readDecisionRedundancy(db: Database) {
       ${redundantItemization("Purchase", purchaseEvidenceFieldResolutionsSql("r"))} AS "purchase.itemizationExpectation",
       ${redundantItemization("FinancialTransaction", financialTransactionEvidenceFieldResolutionsSql("r"))} AS "financialTransaction.itemizationExpectation"
   `);
-  return rows[0] ?? {};
+  const [row] = rows;
+  if (!row) throw new Error("Decision redundancy query returned no row");
+  return row;
 }

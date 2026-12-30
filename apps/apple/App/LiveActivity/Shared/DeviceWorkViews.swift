@@ -4,7 +4,7 @@ extension DeviceWorkPresentation {
     @MainActor @ViewBuilder var lockScreen: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label(title, systemImage: self.systemName).font(.headline)
+                heading
                 Spacer()
                 if let start = timerStart {
                     Text(start, style: .timer).font(.headline).monospacedDigit()

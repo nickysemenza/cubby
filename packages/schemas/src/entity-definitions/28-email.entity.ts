@@ -152,6 +152,15 @@ const importOutcomeOptions = emailImportOutcome.options.map((value) => ({
 /**
  * The promoted processing ledger owns identity and headers; retained content is optional.
  */
+const purchaseLinkScopeFilters = {
+  purchase: "purchaseId",
+  vendor: "vendorId",
+  vendorAccount: "vendorAccountId",
+  product: "productId",
+  expense: "expenseId",
+  email: "samePurchaseEmailId",
+} as const;
+
 const { definition, readSchemas } = defineEntityModel({
   key: "email",
   edges: [
@@ -682,14 +691,7 @@ const { definition, readSchemas } = defineEntityModel({
         key: "linkState",
         explanation: {
           ruleId: "email.linkState",
-          scopeFilters: {
-            purchase: "purchaseId",
-            vendor: "vendorId",
-            vendorAccount: "vendorAccountId",
-            product: "productId",
-            expense: "expenseId",
-            email: "samePurchaseEmailId",
-          },
+          scopeFilters: purchaseLinkScopeFilters,
           description:
             "The strongest eligible Purchase pair in the requested list scope determines this state. All eligible pairs are folded before narrowing the scope so replacement warnings remain visible.",
           sourceDependencies: [
@@ -725,14 +727,7 @@ const { definition, readSchemas } = defineEntityModel({
         key: "purchaseLinks",
         explanation: {
           ruleId: "email.purchaseLinks",
-          scopeFilters: {
-            purchase: "purchaseId",
-            vendor: "vendorId",
-            vendorAccount: "vendorAccountId",
-            product: "productId",
-            expense: "expenseId",
-            email: "samePurchaseEmailId",
-          },
+          scopeFilters: purchaseLinkScopeFilters,
           description:
             "Published relationship facts are folded with current Purchase and account-owner eligibility, then narrowed to the requested list scope. Replacement warnings retain evidence from the complete eligible set.",
           sourceDependencies: [

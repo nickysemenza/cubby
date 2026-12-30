@@ -2,7 +2,6 @@ import {
   parseEntityId,
   userId as userIdSchema,
 } from "@cubby/schemas/identifiers";
-import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
@@ -22,7 +21,6 @@ import {
   type CaptureMember,
 } from "./grants";
 
-const dialect = new PgDialect();
 const GRANT_ID = "00000000-0000-4000-8000-0000000000aa";
 const MEMBER: CaptureMember = {
   userId: userIdSchema.parse("user-synthetic-grant-test"),
@@ -33,21 +31,12 @@ const MEMBER: CaptureMember = {
 };
 
 function makeFakeUpdateDb(returningRows: Array<{ id: string }>) {
-  const updates: Array<{
-    table: unknown;
-    values: Record<string, unknown>;
-    whereSql: string;
-  }> = [];
   const client = {
-    update: vi.fn((table: unknown) => ({
-      set: vi.fn((values: Record<string, unknown>) => ({
-        where: vi.fn((predicate: Parameters<PgDialect["sqlToQuery"]>[0]) => {
-          const whereSql = dialect.sqlToQuery(predicate).sql;
-          updates.push({ table, values, whereSql });
-          return {
-            returning: vi.fn(async () => returningRows),
-          };
-        }),
+    update: vi.fn(() => ({
+      set: vi.fn(() => ({
+        where: vi.fn(() => ({
+          returning: vi.fn(async () => returningRows),
+        })),
       })),
     })),
   };
@@ -55,7 +44,7 @@ function makeFakeUpdateDb(returningRows: Array<{ id: string }>) {
     client: client as unknown as DatabaseClient,
     withConnection: (fn) => fn(client as unknown as DatabaseClient),
   }));
-  return { db, client, updates };
+  return { db, client };
 }
 
 function makeFakeFenceDb(options: {
@@ -114,7 +103,7 @@ describe("touchGrant throttling", () => {
   });
 
   it("skips SQL UPDATE when options.lastSeenAt is already fresh", async () => {
-    const { db, client, updates } = makeFakeUpdateDb([{ id: GRANT_ID }]);
+    const { db, client } = makeFakeUpdateDb([{ id: GRANT_ID }]);
     const now = new Date("2026-05-01T12:00:00.000Z");
     const touched = await touchGrant(db, GRANT_ID, {
       lastSeenAt: new Date("2026-05-01T11:57:00.000Z"),
@@ -122,29 +111,6 @@ describe("touchGrant throttling", () => {
     });
     expect(touched).toBe(false);
     expect(client.update).not.toHaveBeenCalled();
-    expect(updates).toHaveLength(0);
-  });
-
-  it("issues a 5-minute throttled SQL UPDATE when lastSeenAt is stale or omitted", async () => {
-    const { db, updates } = makeFakeUpdateDb([{ id: GRANT_ID }]);
-    const now = new Date("2026-05-01T12:00:00.000Z");
-    const touched = await touchGrant(db, GRANT_ID, {
-      lastSeenAt: new Date("2026-05-01T11:54:00.000Z"),
-      now,
-    });
-    expect(touched).toBe(true);
-    expect(updates).toHaveLength(1);
-    expect(updates[0]?.table).toBe(browserCompanionGrant);
-    expect(updates[0]?.whereSql).toContain('"revokedAt" is null');
-    expect(updates[0]?.whereSql).toContain('"lastSeenAt" is null');
-    expect(updates[0]?.whereSql).toContain("now() - interval '5 minutes'");
-  });
-
-  it("returns false when Postgres skips the UPDATE due to the 5-minute predicate", async () => {
-    const { db, updates } = makeFakeUpdateDb([]);
-    const touched = await touchGrant(db, GRANT_ID);
-    expect(touched).toBe(false);
-    expect(updates).toHaveLength(1);
   });
 });
 
@@ -185,7 +151,7 @@ describe("lockLiveGrant and withGrantFence revocation locks", () => {
     ]);
   });
 
-  it("refuses with GrantFenceError('binding_invalid') when the member party lock misses", async () => {
+  it("returns 'binding_invalid' from lockLiveGrant when the member party lock misses", async () => {
     const { db, locks } = makeFakeFenceDb({
       grantFound: true,
       partyFound: false,

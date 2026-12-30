@@ -74,12 +74,6 @@ export const EXPENDITURE_SERIES_ID = "Adaptive expenditure";
 export const LOGGED_INTAKE_SERIES_ID = "Logged intake";
 const IMPORTED_EXPENDITURE_SERIES_ID = "Imported expenditure";
 
-export interface CoachingChartSeries {
-  id: string;
-  color: string;
-  data: Array<{ x: string; y: number | null }>;
-}
-
 /**
  * Evenly spaced date ticks across `[dates[0], dates[last]]` so adjacent labels
  * never collide on 14-day windows or side-by-side chart cards.

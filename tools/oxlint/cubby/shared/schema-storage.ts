@@ -103,8 +103,7 @@ export function softDeleteTableCatalog(
         : property.key.type === "Literal" && property.key.value === "deletedAt";
     });
   };
-  const varNames = new Set<string>();
-  const sqlNameToVar = new Map<string, string>();
+  const sqlNames = new Set<string>();
   const varToSqlName = new Map<string, string>();
   for (const declaration of allDeclarations) {
     if (declaration.id.type !== "Identifier" || !declaration.init) continue;
@@ -126,9 +125,8 @@ export function softDeleteTableCatalog(
     )
       throw new Error(`Cannot inspect table ${declaration.id.name}`);
     if (!hasDeletedAt(columns)) continue;
-    varNames.add(declaration.id.name);
-    sqlNameToVar.set(tableName.value, declaration.id.name);
+    sqlNames.add(tableName.value);
     varToSqlName.set(declaration.id.name, tableName.value);
   }
-  return { varNames, sqlNameToVar, varToSqlName };
+  return { sqlNames, varToSqlName };
 }

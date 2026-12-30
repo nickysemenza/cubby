@@ -112,7 +112,7 @@ const { definition, readSchemas } = defineEntityModel(
           code: "soft-delete-association",
           effect: "soft-delete",
           description:
-            "Image associations are soft-deleted with the meal, and each file is\n      deleted too unless something else still references it.",
+            "Image associations are soft-deleted with the meal. Each file is deleted when nothing else references it.",
         },
       }),
     ],
@@ -866,7 +866,6 @@ Rules:
               "intakeIntent",
             ],
           },
-          { table: "MealRecipe", match: { mealId: "id" } },
         ],
         checks: [
           {

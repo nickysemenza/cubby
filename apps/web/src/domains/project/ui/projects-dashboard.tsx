@@ -97,13 +97,12 @@ export function ProjectsDashboard({
 }
 
 /**
- * `dashboardSummary` is fetched for both of these views — it's the
+ * `dashboardSummary` is fetched for both Overview and Analytics — it's the
  * bounded, cheap Overview read (summary counts, filtered project list w/
  * rollups, task-status breakdown, upcoming tasks, Needs Attention, filter
- * options), and Overview reuses its `projects` list rather than issuing
- * their own query. Only `portfolioAnalytics` (chart aggregates) and the
- * Data's three lists issue their own paginated server reads. The dashboard
- * summary is never used as a browser-side membership oracle for them.
+ * options), and Overview reuses its `projects` list rather than issuing a
+ * separate query. Analytics fetches its chart aggregates separately via
+ * `entityReport.get` only when selected.
  *
  * The scope is the project list's own manifest filters in the URL, so the
  * table, Overview and Analytics read one link the same way.
@@ -144,8 +143,6 @@ function MainDashboard({
 
   const projects = dashboardQuery.data?.projects ?? NO_PROJECTS;
 
-  // Overview's project cards show cover images; Analytics does not render
-  // views don't render any project cards, so skip the query entirely there.
   const showImages = view === "overview";
   const imageProjectIds = showImages
     ? projects.map((p) => p.id)
@@ -186,7 +183,7 @@ function MainDashboard({
       ) : data ? (
         <OverviewView data={data} coverImages={coverImages} />
       ) : dashboardQuery.isError ? null : (
-        <DashboardSkeleton />
+        <DashboardSectionLoading label="Loading project work…" sections={4} />
       )}
     </Stack>
   );
@@ -579,7 +576,6 @@ function ProjectCard({
           to={entities.project.routes.detail}
           params={entityDetailParams(project.id)}
           className="inline-flex max-w-full min-w-0 items-center gap-2"
-          onClick={(event) => event.stopPropagation()}
         >
           <RecordMark
             entity="project"
@@ -713,10 +709,6 @@ function BudgetBullet({
       </span>
     </div>
   );
-}
-
-function DashboardSkeleton() {
-  return <DashboardSectionLoading label="Loading project work…" sections={4} />;
 }
 
 type ProjectOut = DetailRecordOf<"project">;

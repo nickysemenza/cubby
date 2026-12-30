@@ -1,8 +1,4 @@
-import type {
-  MemberPiChange,
-  MemberPiMessage,
-  MemberPiSession,
-} from "@cubby/schemas/member-pi";
+import type { MemberPiChange, MemberPiMessage } from "@cubby/schemas/member-pi";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -86,14 +82,12 @@ function MemberPiSessionView({ run }: { run: string }) {
   const queryClient = useQueryClient();
   const readInput = { run };
   const read = useQuery(memberPi.read.queryOptions(readInput));
-  const store = (session: MemberPiSession) =>
-    queryClient.setQueryData(memberPi.read.queryKey(readInput), session);
   const refetch = () => void read.refetch();
   const [draft, setDraft] = useState("");
   const send = useMutation(
     memberPi.send.mutationOptions({
       onSuccess: (session) => {
-        store(session);
+        queryClient.setQueryData(memberPi.read.queryKey(readInput), session);
         setDraft("");
       },
     }),
@@ -143,6 +137,7 @@ function MemberPiSessionView({ run }: { run: string }) {
             End session
           </Button>
         ) : null}
+        <ErrorLine error={end.error} />
       </header>
       {session.tainted ? (
         <p className="rounded-control border px-2.5 py-2 text-xs text-muted-foreground">
@@ -282,7 +277,7 @@ function MemberPiSessionView({ run }: { run: string }) {
             >
               {send.isPending ? "Pi is working…" : "Send"}
             </Button>
-            <ErrorLine error={send.error ?? end.error} />
+            <ErrorLine error={send.error} />
           </div>
         </form>
       ) : null}

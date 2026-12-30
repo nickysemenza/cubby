@@ -138,7 +138,7 @@ struct NativeHTTPTransport: Sendable {
             responseRequestId: failure.requestID, responseCFRayId: failure.cfRayID)
     }
 
-    private static func setCookieHeaders(_ response: HTTPURLResponse) -> [String] {
+    static func setCookieHeaders(_ response: HTTPURLResponse) -> [String] {
         response.allHeaderFields.flatMap { key, value -> [String] in
             guard String(describing: key).caseInsensitiveCompare("Set-Cookie") == .orderedSame else {
                 return []
@@ -171,10 +171,7 @@ extension CubbyClient {
     nonisolated private func decodeResponse<Output: Decodable & Sendable>(
         operation: String, body: Data? = nil, nullInput: Bool = false
     ) async throws -> Output {
-        guard OperationCatalog.all.contains(operation) else {
-            throw NativeRequestError.unknownOperation(operation)
-        }
-        return try await nativeTransport.send(
+        try await nativeTransport.send(
             operationID: operation, body: body, nullInput: nullInput, decoding: Output.self)
     }
 }

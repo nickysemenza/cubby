@@ -1,7 +1,4 @@
-import type {
-  MealRecipeYieldContainer,
-  MealRecipeYieldDetails,
-} from "@cubby/schemas/meal";
+import type { MealRecipeYieldDetails } from "@cubby/schemas/meal";
 import type { RecipeYield } from "@cubby/schemas/recipe-shared";
 
 import { safeConvertAmount } from "~/lib/recipe-costing";
@@ -46,22 +43,13 @@ export const recipeYieldGrams = (
   return range && range.upper == null ? range.lower : null;
 };
 
-/** Net food grams for one weighed container row (`grossGrams - tareGrams`). */
-const containerNetGrams = (
-  container: Pick<MealRecipeYieldContainer, "grossGrams" | "tareGrams">,
-): number => container.grossGrams - container.tareGrams;
-
-/**
- * Total rounded positive net food grams across all containers in `yieldDetails`,
- * or `null` if any container has invalid (`gross <= tare`) weights.
- */
 export const totalNetGramsForYieldDetails = (
   yieldDetails: MealRecipeYieldDetails | null | undefined,
 ): number | null => {
   if (!yieldDetails || yieldDetails.containers.length === 0) return null;
   let sum = 0;
   for (const container of yieldDetails.containers) {
-    const net = containerNetGrams(container);
+    const net = container.grossGrams - container.tareGrams;
     if (!Number.isFinite(net) || net <= 0) return null;
     sum += net;
   }

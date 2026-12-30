@@ -3,9 +3,17 @@ import type { BatchResult } from "@cubby/schemas/batch";
 export const abortError = () =>
   new DOMException("Request cancelled", "AbortError");
 
+function assertPositiveLimit(limit: number) {
+  if (!Number.isInteger(limit) || limit < 1)
+    throw new RangeError(
+      `Concurrency limit must be a positive integer: ${limit}`,
+    );
+}
+
 /** Admit tasks FIFO up to the current limit. A task aborted while queued
  * never starts. Call `recheck` to admit more work when a dynamic limit rises. */
 export function createConcurrencyLimiter(limit: number | (() => number)) {
+  if (typeof limit === "number") assertPositiveLimit(limit);
   let active = 0;
   const queued: Array<() => void> = [];
   const drain = () => {
@@ -70,10 +78,7 @@ export async function mapConcurrently<T, R>(
   limit: number,
   work: (item: T, index: number) => Promise<R>,
 ): Promise<R[]> {
-  if (!Number.isInteger(limit) || limit < 1)
-    throw new RangeError(
-      `Concurrency limit must be a positive integer: ${limit}`,
-    );
+  assertPositiveLimit(limit);
   const outputs: R[] = [];
   const failures: unknown[] = [];
   let next = 0;

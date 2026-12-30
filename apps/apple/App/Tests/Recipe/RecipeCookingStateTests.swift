@@ -52,16 +52,22 @@ struct RecipeCookingStateTests {
         #expect(cooking.session?.index == 0)
     }
 
-    @Test func handoffOpensTheTransferredRecipeAndStep() throws {
+    @Test func handoffOpensTheTransferredRecipeStepAndFactor() throws {
         let activity = NSUserActivity(activityType: RecipeCookHandoff.activityType)
-        RecipeCookHandoff(recipeID: "RCP-2345", step: 1).update(activity, title: "Synthetic Tart")
+        RecipeCookHandoff(recipeID: "RCP-2345", step: 1, factor: 2)
+            .update(activity, title: "Synthetic Tart")
         let transferred = try #require(RecipeCookHandoff(activity: activity))
         let cooking = RecipeCookingState()
         cooking.open(
-            recipeID: transferred.recipeID, plan: try Self.makePlan(), factor: 1,
+            recipeID: transferred.recipeID, plan: try Self.makePlan(), factor: transferred.factor,
             step: transferred.step)
         #expect(cooking.session?.recipeID == "RCP-2345")
         #expect(cooking.session?.index == 1)
+        #expect(cooking.session?.factor == 2)
+
+        activity.userInfo = ["recipeID": "RCP-2345", "step": 1]
+        let legacy = try #require(RecipeCookHandoff(activity: activity))
+        #expect(legacy.factor == 1)
 
         activity.userInfo = ["recipeID": "PRD-2345", "step": 1]
         #expect(RecipeCookHandoff(activity: activity) == nil)

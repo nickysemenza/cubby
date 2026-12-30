@@ -209,11 +209,3 @@ export const storedQualitySortKeySql = (
       : sql`CASE WHEN ${counts.defects} > 0 THEN coalesce(${score}, 101)
           ELSE 200 + ${score} END`;
   });
-
-/** 0 when an unresolved defect check holds a gap, else 1; sorts defects first. */
-export const storedDefectRankSql = (kind: ScoredEntity, t: ScoredTable): SQL =>
-  sql`coalesce(${storedCountsSql(
-    kind,
-    t,
-    ({ defects }) => sql`CASE WHEN ${defects} > 0 THEN 0 ELSE 1 END`,
-  )}, 1)`;

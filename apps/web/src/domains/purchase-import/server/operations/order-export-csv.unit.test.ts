@@ -47,6 +47,18 @@ describe("retailer CSV formats", () => {
       .replace("Original Quantity", "Quantity")
       .replace("Total Amount", "Total Owed");
     expect(
+      parseOrderExport(`${legacy}
+${first}
+${second}`).rows,
+    ).toMatchObject([
+      {
+        candidate: {
+          printedGrandTotal: 9.5,
+          lines: [{ quantity: 2 }, { amount: 1 }, { amount: 0.4 }],
+        },
+      },
+    ]);
+    expect(
       parseOrderExport(`${legacy}\n${first}\n${first}`).rows[0]?.row.status,
     ).toBe("conflict");
     expect(

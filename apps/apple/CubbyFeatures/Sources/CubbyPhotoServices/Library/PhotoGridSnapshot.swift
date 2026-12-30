@@ -211,6 +211,7 @@ package final class PhotoGridSnapshotModel {
         }
     }
 
+    package private(set) var hasBuiltSnapshot = false
     package private(set) var snapshot: PhotoGridSnapshot = .empty
     /// Bumped only when `snapshot`'s membership changes. Key grid identity off this.
     package private(set) var gridRevision = 0
@@ -287,6 +288,7 @@ package final class PhotoGridSnapshotModel {
                 snapshot = next
                 gridRevision += 1
             }
+            if !hasBuiltSnapshot { hasBuiltSnapshot = true }
         }
     }
 

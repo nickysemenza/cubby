@@ -50,23 +50,21 @@ const openingFilterFor = (entity: LocalCountEntity) => {
   return { scaffold, filters };
 };
 
-type EntityCounts = Record<LocalCountEntity, number>;
-
 const localCountEntities = dashboardLocalCounts.keyof().options;
-const entityCountsSchema = dashboardLocalCounts;
 
 /**
  * Live row counts share one SQL round trip without list fetches or USDA
  * enrichment. Entities whose opening list shows all live rows (`deletedAt IS
  * NULL` with no extra opening filter, scope, or population predicate) are
- * counted together in one `GROUP BY kind` scan of `"Entity"` instead of
- * scanning each payload table's heap; filtered entities keep their own
- * scaffold `COUNT(*)` subquery. Driven by the shared dashboard local-count
+ * counted from EntityKindCount and pending deltas. Filtered entities keep
+ * their own scaffold `COUNT(*)` subquery. Driven by the shared dashboard local-count
  * schema; one query (not N) because N parallel counts overran the per-request
  * pool (max 5). The homepage still reads only `countableEntities` from this
  * result. Filtered counts stay on the `*.list` procedures.
  */
-export const getEntityCounts = async (db: Database): Promise<EntityCounts> => {
+export const getEntityCounts = async (
+  db: Database,
+): Promise<DashboardLocalCounts> => {
   const plainEntities = new Set<LocalCountEntity>();
   const filteredWheres = new Map<LocalCountEntity, SQL | undefined>();
 
@@ -104,7 +102,7 @@ export const getEntityCounts = async (db: Database): Promise<EntityCounts> => {
   const res = await getDb(db).execute<Record<string, number>>(query);
   const row = res.rows[0];
 
-  return entityCountsSchema.parse(
+  return dashboardLocalCounts.parse(
     Object.fromEntries(
       localCountEntities.map((entity) => [entity, row?.[entity] ?? 0]),
     ),

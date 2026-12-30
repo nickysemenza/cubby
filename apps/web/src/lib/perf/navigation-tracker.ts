@@ -41,8 +41,8 @@ export function installNavigationTracker(router: AnyRouter): () => void {
     if (!current) return;
     clearPendingTimer();
     pending = undefined;
+    const routeId = router.state.matches.at(-1)?.routeId ?? current.pathname;
     requestAnimationFrame(() => {
-      const routeId = router.state.matches.at(-1)?.routeId ?? current.pathname;
       const durationMs = performance.now() - current.startedAt;
       recordNavigation({
         routeId,

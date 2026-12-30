@@ -31,8 +31,7 @@ export const aiUsage = pgTable(
     provider: text("provider").notNull(),
     model: text("model").notNull(),
     operation: text("operation").notNull(),
-    // Every AI call belongs to a Run, which carries the caller attribution.
-    /** The member or agent session that spent this; automatic work has none. */
+    /** Run carrying caller attribution, when the call belongs to a Run. */
     runId: uuid("runId")
       .$type<RunId>()
       .references(() => run.id, { name: "AiUsage_runId_Run_id_fk" }),

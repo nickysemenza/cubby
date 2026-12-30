@@ -83,25 +83,30 @@ const uniqueBranches = (
   branches: readonly EntityGraphBranch[],
   nodeKeys: ReadonlySet<string>,
   edges: ReadonlyMap<string, EntityGraphEdge>,
+  allSeenEdges: ReadonlyMap<string, EntityGraphEdge>,
 ): EntityGraphBranch[] => [
   ...new Map<string, EntityGraphBranch>(
     branches.map((branch): [string, EntityGraphBranch] => {
       const firstOmitted = branch.items.findIndex((item) => {
         const itemKey = entityRefKey(item.entityKind, item.entityId);
-        return (
-          !nodeKeys.has(itemKey) ||
-          !branch.edgeIds.some((id) => {
-            const edge = edges.get(id);
-            return (
-              edge !== undefined &&
-              [edge.source, edge.target].some(
-                (endpoint) =>
-                  entityRefKey(endpoint.entityKind, endpoint.entityId) ===
-                  itemKey,
-              )
-            );
-          })
-        );
+        if (!nodeKeys.has(itemKey)) return true;
+        let hasIncidentRetained = false;
+        for (const id of branch.edgeIds) {
+          const edge = edges.get(id) ?? allSeenEdges.get(id);
+          if (
+            edge === undefined ||
+            ![edge.source, edge.target].some(
+              (endpoint) =>
+                entityRefKey(endpoint.entityKind, endpoint.entityId) ===
+                itemKey,
+            )
+          ) {
+            continue;
+          }
+          if (!edges.has(id)) return true;
+          hasIncidentRetained = true;
+        }
+        return !hasIncidentRetained;
       });
       const items =
         firstOmitted < 0 ? branch.items : branch.items.slice(0, firstOmitted);
@@ -124,8 +129,7 @@ const uniqueBranches = (
               )
             );
           }),
-          nextOffset:
-            firstOmitted < 0 ? branch.nextOffset : Math.max(0, firstOmitted),
+          nextOffset: firstOmitted < 0 ? branch.nextOffset : firstOmitted,
         },
       ];
     }),
@@ -198,10 +202,11 @@ export async function exploreEntityGraph(
   const now = options.now ?? Date.now;
   const deadline = now() + limits.deadlineMs;
   const rootKey = entityRefKey(root.entityKind, root.entityId);
-  const acceptedRefs = new Map<string, EntityRef>([[rootKey, root]]);
+  const acceptedRefs = new Set([rootKey]);
   const expandedRoots = new Set<string>();
   const nodes = new Map<string, EntityGraphNode>();
   const edges = new Map<string, EntityGraphEdge>();
+  const allSeenEdges = new Map<string, EntityGraphEdge>();
   const branches: EntityGraphBranch[] = [];
   const visits = new Map<string, Visit>([
     [rootKey, { distance: 0, paths: [{ nodeRefs: [root], edgeIds: [] }] }],
@@ -241,7 +246,7 @@ export async function exploreEntityGraph(
             budgetReached = true;
             continue;
           }
-          acceptedRefs.set(key, node);
+          acceptedRefs.add(key);
         }
         nodes.set(key, node);
       }
@@ -252,6 +257,7 @@ export async function exploreEntityGraph(
       for (const edge of [...graph.edges].sort((left, right) =>
         left.id.localeCompare(right.id),
       )) {
+        allSeenEdges.set(edge.id, edge);
         const sourceKey = entityRefKey(
           edge.source.entityKind,
           edge.source.entityId,
@@ -366,6 +372,7 @@ export async function exploreEntityGraph(
     branches,
     retainedNodeKeys,
     retainedEdgesById,
+    allSeenEdges,
   );
   const connectionCounts = new Map<string, number>();
   addBranchCounts(connectionCounts, retainedBranches, retainedNodeKeys);

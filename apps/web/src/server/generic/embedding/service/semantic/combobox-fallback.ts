@@ -1,9 +1,11 @@
+import { SEMANTIC_MIN_QUERY_LENGTH } from "./constants";
+
+const MAX_STRONG_LEXICAL_RESULTS = 2;
+
 interface ComboboxSemanticFallbackInput {
   lexicalCount: number;
   query: string;
   hasStructuredFilters: boolean;
-  minQueryLength?: number;
-  maxStrongLexicalResults?: number;
 }
 
 /**
@@ -15,12 +17,10 @@ export function shouldUseSemanticComboboxFallback({
   lexicalCount,
   query,
   hasStructuredFilters,
-  minQueryLength = 3,
-  maxStrongLexicalResults = 2,
 }: ComboboxSemanticFallbackInput): boolean {
   return (
-    lexicalCount <= maxStrongLexicalResults &&
-    query.trim().length >= minQueryLength &&
+    lexicalCount <= MAX_STRONG_LEXICAL_RESULTS &&
+    query.trim().length >= SEMANTIC_MIN_QUERY_LENGTH &&
     !hasStructuredFilters
   );
 }

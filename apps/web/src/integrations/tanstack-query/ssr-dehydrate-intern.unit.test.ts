@@ -15,7 +15,7 @@ import {
 
 describe("internDehydratedData", () => {
   it("shares references for structurally identical objects and arrays while keeping values equal", () => {
-    const rows = Array.from({ length: 50 }, (_, index) => ({
+    const rows = Array.from({ length: 2 }, (_, index) => ({
       id: `PRJ-${String(index).padStart(4, "0")}`,
       name: `Synthetic Project ${index}`,
       displayCover: { image: null, count: 0, coverMode: "auto" },
@@ -50,13 +50,13 @@ describe("internDehydratedData", () => {
     const interned = internDehydratedData(rows);
 
     expect(interned).toEqual(rows);
-    expect(interned[0]?.displayCover).toBe(interned[49]?.displayCover);
-    expect(interned[0]?.actions).toBe(interned[49]?.actions);
+    expect(interned[0]?.displayCover).toBe(interned[1]?.displayCover);
+    expect(interned[0]?.actions).toBe(interned[1]?.actions);
     expect(interned[0]?.fields.dataQuality).toBe(
-      interned[49]?.fields.dataQuality,
+      interned[1]?.fields.dataQuality,
     );
     expect(interned[0]?.fields.taskProgress).toBe(
-      interned[49]?.fields.taskProgress,
+      interned[1]?.fields.taskProgress,
     );
     expect(interned[0]?.fields.dataQuality.current.controls).toBe(
       interned[0]?.fields.taskProgress.current.controls,
@@ -73,7 +73,9 @@ describe("internDehydratedData", () => {
     );
     const plain = { a: 1 };
     const cyclic: Record<string, unknown> = { label: "loop" };
+    const links = [cyclic];
     cyclic.self = cyclic;
+    cyclic.links = links;
 
     const input = {
       undef: { v: undefined },
@@ -86,6 +88,7 @@ describe("internDehydratedData", () => {
       nullProto,
       plain,
       cyclic,
+      links,
     };
 
     const output = internDehydratedData(input);
@@ -98,6 +101,10 @@ describe("internDehydratedData", () => {
     expect(Object.getPrototypeOf(output.nullProto)).toBeNull();
     expect(output.nullProto).not.toBe(output.plain);
     expect(output.cyclic.label).toBe("loop");
+    expect(output.cyclic.self).toBe(output.cyclic);
+    expect(output.cyclic.links).toBe(output.links);
+    expect(output.links[0]).toBe(output.cyclic);
+    expect(output.cyclic).not.toBe(cyclic);
   });
 });
 

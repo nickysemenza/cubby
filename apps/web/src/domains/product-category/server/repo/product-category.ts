@@ -19,31 +19,23 @@ import {
 import {
   type ProductCategoryFeature,
   type RawProductCategorySummary,
-} from "@cubby/schemas/product-category";
+} from "@cubby/schemas/product-category-fields";
 import {
   inventoryTagPresetList,
   PRODUCT_CATEGORY_MAX_DEPTH as MAX_PRODUCT_CATEGORY_DEPTH,
-  productCategoryFeature,
   rawProductCategorySummary,
 } from "@cubby/schemas/product-category-fields";
 import type { ProductRatingProfileKey } from "@cubby/schemas/product-rating-profiles";
 import { categoryMappingSchema } from "@cubby/schemas/spending-classification";
-import {
-  and,
-  asc,
-  count,
-  eq,
-  getTableColumns,
-  inArray,
-  isNotNull,
-  sql,
-} from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import { validateLiveInheritedPolicies } from "~/domains/expense/server/repo/inheritance-validation";
 import { resolveCategoryDecisionField } from "~/domains/inventory/server/repo/stock-tracking";
-import { categoryMappingSql } from "~/domains/product-category/server/repo/category-connections";
-import { loadCategoryConnections } from "~/domains/product-category/server/repo/category-connections";
+import {
+  categoryMappingSql,
+  loadCategoryConnections,
+} from "~/domains/product-category/server/repo/category-connections";
 import { assertProductCategoryChange } from "~/domains/product/server/repo/classification";
 import { assertAssignableSpendingCategory } from "~/domains/spending-category/server/repo/assignable";
 import { assertReviewedSpendingClassification } from "~/domains/spending-category/server/repo/spending-classification-review-authorization";
@@ -53,7 +45,6 @@ import {
 } from "~/entity/generated/entity-schema-bindings.productCategory.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
-  effectiveFieldSql,
   inheritedFieldSql,
   inheritedSourceSql,
 } from "~/server/db/computed/effective-field";
@@ -72,12 +63,12 @@ import {
   type MutationReceipt,
   readMutationById,
 } from "~/server/entity-kernel/repo/mutation-writer";
-import { defineMutationWriter } from "~/server/entity-kernel/repo/repository";
 import {
   asActor,
+  createEntityCrud,
+  defineMutationWriter,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
-import { createEntityCrud } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
@@ -94,7 +85,6 @@ const unmappedState = sqlEnumConstant(
 type CategoryRow = typeof productCategory.$inferSelect;
 
 type CategoryFacts = {
-  feature: string | null;
   featureFallback: string | null;
   featureSource: { id: string; title: string } | null;
   stockFallback: CategoryDecision | null;
@@ -113,8 +103,15 @@ type CategoryPathRow = {
 const categoryMapping = () =>
   categoryMappingSql(sql.raw('"ProductCategory"."id"'));
 
-const parseFeature = (feature: string | null): ProductCategoryFeature | null =>
-  productCategoryFeature.nullable().parse(feature);
+const assertSpendingMappingConsistent = (
+  mode: string,
+  spendingCategoryId: string | null,
+) => {
+  if ((mode === "mapped") !== (spendingCategoryId !== null))
+    throw new Error(
+      "Mapped requires a spending category; inherit and blocked require none",
+    );
+};
 
 /**
  * Each category's inherited facts from the declared chains
@@ -131,7 +128,6 @@ const inheritedFactsFor = async (
     WHERE s."id" = (${inheritedSourceSql("productCategory", field, "c")}->>'id')::uuid)`;
   const rows = await unwrapDb(db).execute<CategoryFacts & { id: string }>(sql`
     SELECT c."id",
-      ${effectiveFieldSql("productCategory", "feature", "c")} AS feature,
       ${inheritedFieldSql("productCategory", "feature", "c")} AS "featureFallback",
       ${sourceOf("feature")} AS "featureSource",
       ${inheritedFieldSql("productCategory", "ratingProfile", "c")} AS "ratingProfileFallback",
@@ -205,38 +201,37 @@ const productCountsFor = async (
   return new Map(rows.rows.map((row) => [row.root, row.count]));
 };
 
-/** Keep stored decisions separate from the live ancestor fallback. */
-/** The nearest mapped ancestor (or this category) supplies the spending
- * category; a direct mapping or a block is this category's own decision. */
+/** The nearest decision supplies an effective spending category or blocks inheritance. */
 const spendingCategoryResolution = (
   mapping: z.infer<typeof categoryMappingSchema> | undefined,
+  categoryShortcode: string,
 ): FieldResolution => {
   const value = mapping?.category?.id ?? null;
-  const own = mapping?.state === "direct" || mapping?.state === "blocked";
+  const blocked = mapping?.state === "blocked";
+  const source = mapping?.source;
+  const ownBlock = blocked && source?.id === categoryShortcode;
+  const inheritedSource =
+    mapping?.state === "inherited" || (blocked && !ownBlock) ? source : null;
+  const own = mapping?.state === "direct" || ownBlock;
   return {
-    mode:
-      mapping?.state === "blocked"
-        ? "none"
-        : mapping?.state === "direct"
-          ? "explicit"
-          : "inherit",
+    mode: ownBlock
+      ? "none"
+      : mapping?.state === "direct"
+        ? "explicit"
+        : "inherit",
     storedValue: own ? value : null,
     value,
     fallbackValue: mapping?.state === "inherited" ? value : null,
     source:
-      mapping?.state === "inherited" && mapping.source
-        ? mapping.source.name
-        : own
-          ? "Set on this category"
-          : "No mapped ancestor",
-    sourceEntity:
-      mapping?.state === "inherited" && mapping.source
-        ? {
-            entityKind: "productCategory",
-            entityId: mapping.source.id,
-            name: mapping.source.name,
-          }
-        : null,
+      inheritedSource?.name ??
+      (own ? "Set on this category" : "No mapped ancestor"),
+    sourceEntity: inheritedSource
+      ? {
+          entityKind: "productCategory",
+          entityId: inheritedSource.id,
+          name: inheritedSource.name,
+        }
+      : null,
     matchesFallback: false,
     canReset: false,
   };
@@ -398,6 +393,7 @@ const categoryRead = {
               ...categoryResolutions(row, loaded.facts.get(row.id)),
               effectiveSpendingCategory: spendingCategoryResolution(
                 loaded.mappings.get(row.id),
+                row.shortcode,
               ),
             },
           }),
@@ -512,15 +508,17 @@ export const assertValidParent = async (
 /**
  * A hierarchy change is transactional: it must leave every assigned Product
  * admissible in its existing category and retain every effective trade. Product
- * classification and inheritance own the cross-domain checks; late imports
- * avoid their category-resolution cycles.
+ * classification and inheritance own the cross-domain checks.
  */
 const assertAffectedProductsRemainAdmissible = async (
   tx: DrizzleTransaction,
   categoryId: ProductCategoryId,
 ) => {
   const products = await unwrapDb(tx)
-    .select({ id: product.id, categoryId: product.categoryId })
+    .select({
+      id: product.id,
+      categoryId: sql<string>`${product.categoryId}`,
+    })
     .from(product)
     .where(
       and(
@@ -529,7 +527,6 @@ const assertAffectedProductsRemainAdmissible = async (
       ),
     );
   for (const item of products) {
-    if (!item.categoryId) continue;
     const resolved = await assertProductCategoryChange(
       tx,
       parseEntityId("product", item.id),
@@ -582,13 +579,10 @@ export const createProductCategory = defineMutationWriter({
         ? await resolveOrThrow(tx, "spendingCategory", data.spendingCategoryId)
         : null;
       await assertAssignableSpendingCategory(tx, spendingCategoryId);
-      if (
-        (data.spendingCategoryMode === "mapped") !==
-        (spendingCategoryId !== null)
-      )
-        throw new Error(
-          "Mapped requires a spending category; inherit and blocked require none",
-        );
+      assertSpendingMappingConsistent(
+        data.spendingCategoryMode,
+        spendingCategoryId,
+      );
       const row = await insertWithShortcode(tx, "productCategory", {
         name: data.name.trim(),
         aliases: normalizeAliases(data.aliases),
@@ -710,16 +704,12 @@ export const updateProductCategory = defineMutationWriter({
         if (affected.length)
           assertReviewedSpendingClassification(tx, "productCategory");
       }
-      if (
-        (spendingCategoryMode === "mapped") !==
-        ((spendingCategoryId === undefined
+      assertSpendingMappingConsistent(
+        spendingCategoryMode,
+        spendingCategoryId === undefined
           ? before.spendingCategoryId
-          : spendingCategoryId) !==
-          null)
-      )
-        throw new Error(
-          "Mapped requires a spending category; inherit and blocked require none",
-        );
+          : spendingCategoryId,
+      );
       const patch = {
         spendingCategoryMode: data.spendingCategoryMode,
         spendingCategoryId,
@@ -771,7 +761,7 @@ export const refuseBoundCategories = async (
 
 // A category's effective feature (`resolution.inherit`), read wherever the
 // list SELECTs categories.
-import { effectiveFeature } from "./category-feature-read";
+import { effectiveFeature, parseFeature } from "./category-feature-read";
 
 export {
   assertAssignableProductCategories,
@@ -804,20 +794,18 @@ export async function listProductCategoryTreeOptions(db: Database) {
     rows.map((row) => row.id),
   );
   return rows.map((row) => {
-    const path = paths.get(row.id) ?? [];
+    const path = (paths.get(row.id) ?? []).map(({ id, name }) => ({
+      id: parseShortcodeFor("productCategory", id),
+      name,
+    }));
     return {
       id: parseShortcodeFor("productCategory", row.shortcode),
       name: row.name,
-      path: path.map(({ id, name }) => ({
-        id: parseShortcodeFor("productCategory", id),
-        name,
-      })),
+      path,
       aliases: row.aliases,
       description: row.description,
       groupOnly: row.groupOnly,
-      ancestorIds: path
-        .slice(0, -1)
-        .map(({ id }) => parseShortcodeFor("productCategory", id)),
+      ancestorIds: path.slice(0, -1).map(({ id }) => id),
       feature: parseFeature(row.effectiveFeature),
     };
   });
@@ -843,7 +831,12 @@ export async function loadCategorySummaries(
 ): Promise<Map<ProductCategoryId, RawProductCategorySummary>> {
   if (ids?.length === 0) return new Map();
   const rows = await unwrapDb(db)
-    .select({ ...getTableColumns(productCategory), effectiveFeature })
+    .select({
+      id: productCategory.id,
+      shortcode: productCategory.shortcode,
+      name: productCategory.name,
+      effectiveFeature,
+    })
     .from(productCategory)
     .where(
       and(

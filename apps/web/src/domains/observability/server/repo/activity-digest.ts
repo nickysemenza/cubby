@@ -1,10 +1,6 @@
 import { auditLogActionSchema } from "@cubby/schemas/audit";
 import { entitySchema } from "@cubby/schemas/entity";
-import {
-  type LedgerPartyId,
-  parseShortcodeFor,
-  type UserId,
-} from "@cubby/schemas/identifiers";
+import { parseShortcodeFor, type UserId } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import { activitySince, type ActivitySeen } from "@cubby/schemas/observability";
 import { and, eq, sql } from "drizzle-orm";
@@ -121,7 +117,11 @@ export async function readActivitySince(
     since ?? member.since ?? new Date(Date.now() - 86_400_000).toISOString();
   const [items, audit] = await Promise.all([
     outcomeItems(db, sinceAt, sinceAt),
-    readChanges(db, member.id, sinceAt),
+    getAuditLog(db, {
+      memberPartyId: member.id,
+      createdAfter: sinceAt,
+      limit: 50,
+    }),
   ]);
   return {
     sinceAt,
@@ -134,11 +134,4 @@ export async function readActivitySince(
     })),
     moreEntries: Boolean(audit.nextCursor),
   };
-}
-function readChanges(
-  db: Database,
-  memberPartyId: LedgerPartyId | null,
-  since: string,
-) {
-  return getAuditLog(db, { memberPartyId, createdAfter: since, limit: 50 });
 }

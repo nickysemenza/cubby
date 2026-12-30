@@ -85,21 +85,27 @@ export const urlShortcodeListParam = (
   options?: { sentinels?: readonly string[] },
 ) => {
   const sentinels = new Set(options?.sentinels ?? []);
-  const canonical = (item: string) =>
-    sentinels.has(item) ? item : shortcodeSchema(type).parse(item);
+  const schema = shortcodeSchema(type);
   return urlStringValue
-    .refine(
-      (value) =>
-        value === undefined ||
-        value
-          .split(",")
-          .every(
-            (item) =>
-              sentinels.has(item) ||
-              shortcodeSchema(type).safeParse(item).success,
-          ),
-      "Invalid entity shortcode filter",
-    )
-    .transform((value) => value?.split(",").map(canonical).join(","))
+    .transform((value, ctx) => {
+      if (value === undefined) return undefined;
+      const out: string[] = [];
+      for (const item of value.split(",")) {
+        if (sentinels.has(item)) {
+          out.push(item);
+          continue;
+        }
+        const parsed = schema.safeParse(item);
+        if (!parsed.success) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Invalid entity shortcode filter",
+          });
+          return z.NEVER;
+        }
+        out.push(parsed.data);
+      }
+      return out.join(",");
+    })
     .catch(UNRESOLVABLE_ENTITY_FILTER);
 };

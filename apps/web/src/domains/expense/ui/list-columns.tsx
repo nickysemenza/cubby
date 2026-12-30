@@ -134,6 +134,8 @@ export function ExpenseLedgerSummary({
   );
 }
 
+const expenseListActions = { deletable: true as const };
+
 export const expenseListOverride = defineListOverride<
   ExpenseOut,
   ExpenseFilters
@@ -183,16 +185,9 @@ export const expenseListOverride = defineListOverride<
       [queryClient],
     );
 
-    const list = useMemo(
-      () => ({
-        deletable: true as const,
-      }),
-      [],
-    );
-
     return {
       overrides,
-      list,
+      list: expenseListActions,
       above: ({ currentFilters }) =>
         [currentFilters.dataGap]
           .flat()

@@ -117,26 +117,23 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
   );
 }
 
+const TABLE_CELL_BASE_CLASS =
+  "h-(--table-row-height) min-w-0 px-2 py-0.5 align-middle whitespace-nowrap tabular-nums";
+
 /** Virtualized desktop data cells set selection padding explicitly, avoiding per-cell `:has()` checks. */
 export function tableDataCellClassName(className?: string) {
-  return cn(
-    "h-(--table-row-height) min-w-0 px-2 py-0.5 align-middle whitespace-nowrap tabular-nums",
-    className,
-  );
-}
-
-function tableCellClassName(className?: string) {
-  return cn(
-    "h-(--table-row-height) min-w-0 px-2 py-0.5 align-middle whitespace-nowrap tabular-nums [[data-layout=fixed]_&]:overflow-hidden [[data-layout=fixed]_&]:text-ellipsis [&:has([role=checkbox])]:pr-0",
-    className,
-  );
+  return cn(TABLE_CELL_BASE_CLASS, className);
 }
 
 function TableCell({ className, ...props }: React.ComponentProps<"td">) {
   return (
     <td
       data-slot="table-cell"
-      className={tableCellClassName(className)}
+      className={cn(
+        TABLE_CELL_BASE_CLASS,
+        "[[data-layout=fixed]_&]:overflow-hidden [[data-layout=fixed]_&]:text-ellipsis [&:has([role=checkbox])]:pr-0",
+        className,
+      )}
       {...props}
     />
   );

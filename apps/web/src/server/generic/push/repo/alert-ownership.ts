@@ -101,7 +101,6 @@ export async function resolveAlertOwners(
         SELECT stl."shipmentId", e."ledgerPartyId" AS "ownerId"
         FROM "ShipmentTrackingLink" stl JOIN shipment_ids s ON s.id = stl."shipmentId"
         JOIN "Email" e ON e.id = stl."emailId"
-        WHERE stl."emailId" IS NOT NULL
       )
       SELECT DISTINCT ro."shipmentId"::text AS "shipmentId", lp.shortcode
       FROM raw_owners ro

@@ -2,9 +2,10 @@ import {
   financialTransactionShortcode,
   shortcode,
 } from "@cubby/schemas/identifiers";
-import type {
-  PurchaseSettlementSuggestOut,
-  SettlementAllocationDraft,
+import {
+  settlementAllocationDraft,
+  type PurchaseSettlementSuggestOut,
+  type SettlementAllocationDraft,
 } from "@cubby/schemas/purchase";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import {
@@ -39,9 +40,7 @@ const IDLE_TRANSACTION = shortcode("FTX-2222");
 
 const settledDraft = z.object({
   transactionId: financialTransactionShortcode,
-  allocations: z.array(
-    z.object({ purchaseId: z.string(), amount: z.string() }),
-  ),
+  allocations: z.array(settlementAllocationDraft),
 });
 
 const MAX_ALLOCATION_ROWS = 50;

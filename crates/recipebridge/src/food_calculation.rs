@@ -859,6 +859,14 @@ mod tests {
                 reason: WPendingReason::TotalsStale
             }
         );
+        assert_eq!(result.totals.nutrition.len(), 1);
+        assert_eq!(result.totals.nutrition[0].code, "208");
+        assert_matches!(
+            result.totals.nutrition[0].estimate,
+            WMeasureEstimate::Pending {
+                reason: WPendingReason::TotalsMissing
+            }
+        );
     }
 
     #[test]

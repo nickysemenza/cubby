@@ -309,14 +309,7 @@ describe("Needs you scope", () => {
         ctx.db,
         ctx.actor,
         { questionId, actionId: "dismiss" },
-        memberPartyId
-          ? {
-              memberPartyId,
-              answer: async () => {
-                throw new Error("A closed repair question took an answer.");
-              },
-            }
-          : undefined,
+        memberPartyId ? { memberPartyId } : undefined,
       );
     for (const [questionId, memberPartyId] of [
       [hidden!, mine],

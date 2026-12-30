@@ -230,15 +230,18 @@ it("recomputes stored Purchase totals that still count a planned line", async ()
 
 it("shows incurred totals in search after a line edit and after a deploy", async () => {
   const db = getDb(ctx.db);
-  const vendor = await insertFieldsFixture(ctx.db, "vendor", {
-    name: "Searched spend fixture",
+  const sellerVendor = await insertFieldsFixture(ctx.db, "vendor", {
+    name: "Searched spend seller fixture",
+  });
+  const brandVendor = await insertFieldsFixture(ctx.db, "vendor", {
+    name: "Searched spend brand fixture",
   });
   const product = await insertFieldsFixture(ctx.db, "product", {
     name: "Searched spend item",
-    brandId: vendor.id,
+    brandId: brandVendor.id,
   });
   const order = await createPurchaseEventRecord(ctx.db, "purchase", {
-    vendorId: vendor.id,
+    vendorId: sellerVendor.id,
     date: "2026-09-01",
     defaultTrade: "other",
   });
@@ -254,17 +257,20 @@ it("shows incurred totals in search after a line edit and after a deploy", async
       productId: product.id,
       purchaseId: order.id,
     });
-  const totals = async () => {
-    await drainStoredDerived(ctx.db);
+  const readTotals = async () => {
     const { rows } = await db.execute<Record<string, number>>(sql`
       SELECT
         (SELECT ("fieldFacts" #>> '{fields,expenseTotal,result,decision,outcome,value}')::float8
           FROM "SearchDocument" WHERE "entityId" = ${order.id}) AS purchase,
         (SELECT ("fieldFacts" #>> '{fields,spend,result,decision,outcome,value}')::float8
-          FROM "SearchDocument" WHERE "entityId" = ${vendor.id}) AS seller,
+          FROM "SearchDocument" WHERE "entityId" = ${sellerVendor.id}) AS seller,
         (SELECT "brandSpendCents"::float8 / 100
-          FROM "VendorReadSnapshot" WHERE "vendorId" = ${vendor.id}) AS brand`);
+          FROM "VendorReadSnapshot" WHERE "vendorId" = ${brandVendor.id}) AS brand`);
     return rows[0];
+  };
+  const totals = async () => {
+    await drainStoredDerived(ctx.db);
+    return readTotals();
   };
   const paid = await line(100, false);
   expect(await totals()).toEqual({ purchase: 100, seller: 100, brand: 100 });
@@ -274,19 +280,27 @@ it("shows incurred totals in search after a line edit and after a deploy", async
   );
   expect(await totals()).toEqual({ purchase: 120, seller: 120, brand: 120 });
 
-  // What the previous Worker stored.
+  // Simulate stale values from the previous Worker on each distinct target path.
   await db.execute(sql`UPDATE "SearchDocument"
-    SET "fieldFacts" = replace("fieldFacts"::text, '"value": 120', '"value": 150')::jsonb
-    WHERE "entityId" IN (${order.id}, ${vendor.id})`);
+    SET "fieldFacts" = jsonb_set("fieldFacts", '{fields,expenseTotal,result,decision,outcome,value}', '150'::jsonb)
+    WHERE "entityId" = ${order.id}`);
+  await db.execute(sql`UPDATE "SearchDocument"
+    SET "fieldFacts" = jsonb_set("fieldFacts", '{fields,spend,result,decision,outcome,value}', '150'::jsonb)
+    WHERE "entityId" = ${sellerVendor.id}`);
   await db.execute(
-    sql`UPDATE "VendorReadSnapshot" SET "brandSpendCents" = 15000 WHERE "vendorId" = ${vendor.id}`,
+    sql`UPDATE "VendorReadSnapshot" SET "brandSpendCents" = 15000 WHERE "vendorId" = ${brandVendor.id}`,
   );
+  expect(await readTotals()).toEqual({
+    purchase: 150,
+    seller: 150,
+    brand: 150,
+  });
   await refreshSearchedSpend(db);
   expect(await totals()).toEqual({ purchase: 120, seller: 120, brand: 120 });
 
   await refreshSearchedSpend(db);
   const again = await db.execute<{ entityId: string }>(
-    sql`SELECT "entityId" FROM "DerivedDirtyTarget" WHERE "entityId" IN (${order.id}, ${vendor.id})`,
+    sql`SELECT "entityId" FROM "DerivedDirtyTarget" WHERE "entityId" IN (${order.id}, ${sellerVendor.id}, ${brandVendor.id})`,
   );
   expect(again.rows).toEqual([]);
 });

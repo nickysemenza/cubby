@@ -1,5 +1,5 @@
 import { drizzle } from "drizzle-orm/node-postgres";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { shipmentRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.shipment.gen";
 import type { Database } from "~/server/db";
@@ -31,6 +31,8 @@ function createQueryCountingDb(): {
 }
 
 describe("withPageFields", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it("skips assignment and stored-derived loaders when demand has empty lists", async () => {
     const { db, queries } = createQueryCountingDb();
     const assignmentSpy = vi.spyOn(
@@ -72,9 +74,6 @@ describe("withPageFields", () => {
       name: "Synthetic item",
     });
     expect(result.fieldReads.get("PRD-4K7M")?.covered).toEqual(["name"]);
-
-    assignmentSpy.mockRestore();
-    storedSpy.mockRestore();
   });
 
   it("still validates malformed rows missing id or shortcode", async () => {

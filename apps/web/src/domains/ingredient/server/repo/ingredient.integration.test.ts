@@ -39,13 +39,8 @@ describe("ingredient", () => {
   const ctx = withTestDb();
 
   it("updates and merges ingredients that own a soft-deleted product", async () => {
-    // The reader-side regression above did not cover the two operations that
-    // actually broke in production: `updateIngredient` threw and rolled the write
-    // back (it serializes the response INSIDE its transaction), while
-    // `mergeIngredients` committed and then threw (it serializes after commit),
-    // so a merge appeared to fail while having applied. Both went through
-    // `enrichProductRowsWithDataQuality`, which only holds entries for live
-    // products.
+    // Product data quality only hydrates live rows. A deleted Product must
+    // never block an Ingredient write or the read immediately following it.
     const keeper = await createIngredient(
       ctx.db,
       { name: "Keeper with dead product" },

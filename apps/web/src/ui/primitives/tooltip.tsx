@@ -94,6 +94,9 @@ function LazyTooltip({
 }) {
   const id = useId();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const openTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearCloseTimer = useCallback(() => {
     if (closeTimerRef.current !== null) {
@@ -102,10 +105,12 @@ function LazyTooltip({
     }
   }, []);
   const closeNow = useCallback(() => {
+    clearTimeout(openTimerRef.current);
     clearCloseTimer();
     setAnchor(null);
   }, [clearCloseTimer]);
   const scheduleClose = useCallback(() => {
+    clearTimeout(openTimerRef.current);
     clearCloseTimer();
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = null;
@@ -113,9 +118,6 @@ function LazyTooltip({
     }, 100);
   }, [clearCloseTimer]);
   useEffect(() => clearCloseTimer, [clearCloseTimer]);
-  const openTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
-    undefined,
-  );
   useEffect(() => () => clearTimeout(openTimerRef.current), []);
   const trigger = useRender({
     render: children,
@@ -145,6 +147,7 @@ function LazyTooltip({
       },
       onFocus(event: FocusEvent<HTMLElement>) {
         if (event.target.matches(":focus-visible")) {
+          clearTimeout(openTimerRef.current);
           clearCloseTimer();
           setAnchor(event.currentTarget);
         }

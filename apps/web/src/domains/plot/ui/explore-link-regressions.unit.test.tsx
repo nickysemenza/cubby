@@ -100,6 +100,19 @@ function Harness({ initialSearch }: { initialSearch: ExploreSearch }) {
   );
 }
 
+async function expectShipmentOnlyQueries(queries: readonly PlotQueryInput[]) {
+  await waitFor(
+    () => expect(queries.some((q) => q.series.length > 0)).toBe(true),
+    { timeout: 5000 },
+  );
+  expect(queries.flatMap((q) => q.series.map((s) => s.metric))).toEqual(
+    expect.arrayContaining(["shipment.count"]),
+  );
+  expect(
+    queries.every((q) => q.series.every((s) => s.metric === "shipment.count")),
+  ).toBe(true);
+}
+
 describe("ExploreWorkbench link regressions", () => {
   let restoreDispatch: (() => void) | null = null;
   let disposeHarness: (() => void) | null = null;
@@ -155,23 +168,18 @@ describe("ExploreWorkbench link regressions", () => {
       </Wrapper>,
     );
 
-    await waitFor(
-      () =>
-        expect(
-          queries.some((q) =>
-            q.series.some((s) => s.metric === "shipment.count"),
-          ),
-        ).toBe(true),
-      { timeout: 5000 },
-    );
-    expect(
-      queries.every((q) =>
-        q.series.every((s) => s.metric === "shipment.count"),
-      ),
-    ).toBe(true);
+    await expectShipmentOnlyQueries(queries);
 
     // Switch inspector to Rows so the workbench serializes the adjusted focus state
-    fireEvent.click(screen.getByRole("tab", { name: "Rows" }));
+    expect(
+      screen.getByRole("button", { name: "Summary", pressed: true }),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Rows", pressed: false }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Rows", pressed: true }),
+    ).toBeVisible();
     await waitFor(() => {
       const serialized = JSON.parse(
         screen.getByTestId("serialized-search").textContent ?? "{}",
@@ -185,6 +193,8 @@ describe("ExploreWorkbench link regressions", () => {
     expect(serializedAfterSwitch.desk).toBeUndefined();
     expect(serializedAfterSwitch.panels).toBeUndefined();
 
+    await expectShipmentOnlyQueries(queries);
+
     // Reload from the serialized search and verify still zero spending queries
     view.unmount();
     queries.length = 0;
@@ -194,20 +204,7 @@ describe("ExploreWorkbench link regressions", () => {
       </Wrapper>,
     );
 
-    await waitFor(
-      () =>
-        expect(
-          queries.some((q) =>
-            q.series.some((s) => s.metric === "shipment.count"),
-          ),
-        ).toBe(true),
-      { timeout: 5000 },
-    );
-    expect(
-      queries.every((q) =>
-        q.series.every((s) => s.metric === "shipment.count"),
-      ),
-    ).toBe(true);
+    await expectShipmentOnlyQueries(queries);
 
     // Explicit interactive switch to Pair still expands the new second panel
     fireEvent.click(screen.getByRole("button", { name: "Pair" }));
@@ -263,34 +260,23 @@ describe("ExploreWorkbench link regressions", () => {
       { timeout: 5000 },
     );
 
-    // Switch to Rows, Pivot, then back to Summary (chart)
-    for (const [tabLabel, expectedView] of [
+    let rowsSearch: ExploreSearch = initialSearch;
+    for (const [label, expectedView] of [
       ["Rows", "rows"],
       ["Pivot", "pivot"],
       ["Summary", undefined],
+      ["Rows", "rows"],
     ] as const) {
-      fireEvent.click(screen.getByRole("tab", { name: tabLabel }));
-      await waitFor(() => {
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      rowsSearch = await waitFor(() => {
         const serialized = JSON.parse(
           screen.getByTestId("serialized-search").textContent ?? "{}",
         ) as ExploreSearch;
         expect(serialized.view).toBe(expectedView);
         expect(serialized.compare).toBe("previous_period");
+        return serialized;
       });
     }
-
-    // Switch back to Rows and reload from the serialized link
-    fireEvent.click(screen.getByRole("tab", { name: "Rows" }));
-    await waitFor(() => {
-      const serialized = JSON.parse(
-        screen.getByTestId("serialized-search").textContent ?? "{}",
-      ) as ExploreSearch;
-      expect(serialized.view).toBe("rows");
-      expect(serialized.compare).toBe("previous_period");
-    });
-    const rowsSearch = JSON.parse(
-      screen.getByTestId("serialized-search").textContent ?? "{}",
-    ) as ExploreSearch;
 
     view.unmount();
     queries.length = 0;

@@ -61,6 +61,7 @@ import { storedEntryFor } from "./entry";
 import { loadDataQualities } from "./hydrate";
 import {
   checksOf,
+  currentPairDecisionSql,
   currentQualityException,
   openResearchDuplicateSql,
   PHOTO_PURCHASE_DUPLICATE_CLUSTER,
@@ -91,6 +92,9 @@ const storedException = (row: {
   note: string;
 }) =>
   dataException.parse({ check: row.check, reason: row.reason, note: row.note });
+
+const compareExceptions = (left: { check: string }, right: { check: string }) =>
+  left.check.localeCompare(right.check);
 
 async function verifyResearchBasis(
   db: Database,
@@ -229,7 +233,9 @@ const mutateException = async (
           ),
         )
         .orderBy(dataExceptionRecord.check)
-    ).map(storedException);
+    )
+      .map(storedException)
+      .sort(compareExceptions);
     const delegated = piPublicationCheck();
     if (actor.agentId?.startsWith("pi:") && !delegated)
       throw createAppError(
@@ -295,9 +301,7 @@ const mutateException = async (
       // An existing waiver may be edited; a new one needs a current gap.
       const state = live.checks[input.check];
       const waivable =
-        current.some((item) => item.check === input.check) ||
-        state === "gap" ||
-        state === "waived";
+        current.some((item) => item.check === input.check) || state === "gap";
       if (!waivable) {
         throw createAppError(
           "CONSTRAINT_VIOLATION",
@@ -342,7 +346,7 @@ const mutateException = async (
           ),
         );
     }
-    const next =
+    const next = (
       "reason" in input
         ? [
             ...retained,
@@ -352,7 +356,8 @@ const mutateException = async (
               note,
             },
           ]
-        : retained;
+        : retained
+    ).sort(compareExceptions);
     await tx.execute(
       sql`UPDATE ${table} SET "updatedAt" = ${now} WHERE ${table.id} = ${id}`,
     );
@@ -487,14 +492,15 @@ export async function reportResearchDuplicate(
       input.checkedAt,
       assignedAt,
     );
-    if (
-      !(await publishResearchPair(tx, kind, id, candidate, input.note, actor))
-    )
-      return { offered: false };
-    const pairKey = researchDuplicateKey(
-      recordSubject(kind, id),
-      recordSubject(kind, candidate),
+    const pairKey = await publishResearchPair(
+      tx,
+      kind,
+      id,
+      candidate,
+      input.note,
+      actor,
     );
+    if (!pairKey) return { offered: false };
     if (runId)
       await insertOperation(
         getDb(tx),
@@ -527,16 +533,7 @@ export async function currentPairDecision(
   const result = await repositoryQueries(tx).execute<{
     kind: string;
     id: string;
-  }>(sql`
-      WITH RECURSIVE aliases(root, id) AS (
-        VALUES (1, ${id}::uuid), (2, ${candidate}::uuid)
-        UNION
-        SELECT aliases.root, e.id FROM aliases JOIN "Entity" e ON e."mergedIntoId" = aliases.id AND e.kind = ${kind}
-      )
-      SELECT d.kind, d.id::text FROM "Decision" d
-      JOIN aliases a ON d.subject = ${kind} || ':' || a.id::text
-      JOIN aliases b ON d.slot = ${kind} || ':' || b.id::text AND a.root <> b.root
-      WHERE d.channel = ${"identity"} ORDER BY d.at DESC, d.id DESC LIMIT 1`);
+  }>(currentPairDecisionSql(kind, sql`${id}`, sql`${candidate}`));
   return result.rows[0];
 }
 
@@ -616,9 +613,10 @@ async function publishResearchPair(
   const [first, second] = pair;
   if (!first?.shortcode || !second?.shortcode) return false;
   const records = [first.shortcode, second.shortcode];
+  const pairKey = researchDuplicateKey(subject, other);
   const { upsertNeedsYouQuestion } = await loadDataQualityExceptionHooks();
   await upsertNeedsYouQuestion(tx, {
-    dedupeKey: researchDuplicateKey(subject, other),
+    dedupeKey: pairKey,
     kind: "duplicate_or_conflict",
     clusterKey: RESEARCH_DUPLICATE_CLUSTER,
     prompt: `Review a possible duplicate. ${note}`,
@@ -685,13 +683,19 @@ async function publishResearchPair(
         },
       });
     const changes = computeChanges(
-      { dataExceptions: storedBefore.map(storedException) },
       {
-        dataExceptions: pending.map((check) => ({
-          check,
-          reason: researchDuplicateReason,
-          note,
-        })),
+        dataExceptions: storedBefore
+          .map(storedException)
+          .sort(compareExceptions),
+      },
+      {
+        dataExceptions: pending
+          .map((check) => ({
+            check,
+            reason: researchDuplicateReason,
+            note,
+          }))
+          .sort(compareExceptions),
       },
       ["dataExceptions"],
     );
@@ -704,7 +708,7 @@ async function publishResearchPair(
       });
     await publishQualitySnapshots(tx, { kind, ids: [id], rows: [quality] });
   }
-  return true;
+  return pairKey;
 }
 
 export async function retireResearchDuplicates(

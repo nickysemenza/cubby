@@ -67,7 +67,6 @@ enum RunWorkPresentation {
     ]
 
     private static let unknownProgressFragments: Set<String> = [
-        "active work remaining unknown",
         "collecting progress intervals",
         "input total unknown",
     ]
@@ -493,7 +492,6 @@ enum RunTelemetryPresentation {
 
     static func humanizeEventName(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return trimmed }
         guard trimmed.contains(".") || trimmed.contains("_") else { return trimmed }
         let words =
             trimmed

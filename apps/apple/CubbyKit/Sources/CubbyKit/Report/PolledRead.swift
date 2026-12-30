@@ -52,7 +52,7 @@ final class PolledRead {
     /// Runs a refresh `body`, coalescing all additional refreshes requested while a read is in
     /// flight into ONE follow-up read once the in-flight read completes.
     func refresh(_ body: @escaping () async -> Void) async {
-        while isLoading {
+        if isLoading {
             followUpBody = body
             let shouldLead = await withCheckedContinuation {
                 (continuation: CheckedContinuation<Bool, Never>) in
@@ -72,12 +72,6 @@ final class PolledRead {
     }
 
     private func runAndDrain(_ initialBody: () async -> Void) async {
-        var handedOff = false
-        defer {
-            if !handedOff {
-                promoteNextFollowUpOrUnlock()
-            }
-        }
         await initialBody()
         if !Task.isCancelled {
             let batch = activeFollowUpWaiters
@@ -96,10 +90,7 @@ final class PolledRead {
                 for waiter in done { waiter.resume(returning: false) }
             }
         }
-        if !activeFollowUpWaiters.isEmpty || !followUpWaiters.isEmpty {
-            handedOff = true
-            promoteNextFollowUpOrUnlock()
-        }
+        promoteNextFollowUpOrUnlock()
     }
 
     private func promoteNextFollowUpOrUnlock() {
