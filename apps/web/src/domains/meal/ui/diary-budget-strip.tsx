@@ -4,11 +4,7 @@ import { useId, useState, type ReactNode } from "react";
 
 import { formatCount } from "~/lib/number-format";
 
-import type {
-  DiaryMacroBudgetRow,
-  DiaryMacroKey,
-  DiaryPersonBudget,
-} from "./diary-model";
+import type { DiaryMacroBudgetRow, DiaryPersonBudget } from "./diary-model";
 import {
   ContributionDetails,
   MealContributions,
