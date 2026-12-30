@@ -4,7 +4,7 @@ const testWorker = defineWorker({
   name: "cubby-calendar-test",
   entrypoint: "./calendar-test-worker.ts",
   compatibilityDate: "2026-09-19",
-  compatibilityFlags: ["nodejs_compat"],
+  compatibilityFlags: ["nodejs_compat", "new_module_registry"],
   env: {
     BACKGROUND_QUEUE: bindings.queue({ name: "cubby-scheduler-test" }),
     // Hermetic Durable Object failures must not become production issues.
