@@ -316,7 +316,8 @@ export async function reopenAmbiguousAgentLink(
     input.expected.outcome !== "linked"
   )
     return false;
-  if (!isDirectMember(input.actor))
+  // A member's recorded session carries its own Run, so it is not "direct".
+  if (!input.actor.agentId && !isDirectMember(input.actor))
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "Only an authenticated member session can correct an Agent-created Email link.",
