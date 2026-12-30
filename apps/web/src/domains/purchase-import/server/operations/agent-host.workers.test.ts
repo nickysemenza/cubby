@@ -1,6 +1,6 @@
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
 import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
-import { CHAT_PROVIDERS, QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
+import { CHAT_PROVIDERS } from "@cubby/schemas/values/ai/models";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
@@ -2343,7 +2343,7 @@ describe("coordinator idle settlement", () => {
 
   it.for([
     {
-      label: "paid 401 with quota prose",
+      label: "final included rung 401 with quota prose",
       response: () =>
         Response.json(
           {
@@ -2357,22 +2357,22 @@ describe("coordinator idle settlement", () => {
       expectedPause: "",
     },
     {
-      label: "paid 403 with exhausted balance",
+      label: "final included rung 402 with depleted credits",
       response: () =>
         Response.json(
           {
-            code: "invalid_prompt",
-            message:
-              "Insufficient balance; add money to your gateway or use BYOK",
+            error: {
+              message: "Your prepayment credits are depleted.",
+            },
           },
-          { status: 403 },
+          { status: 402 },
         ),
       expectedPause: "op-funding-check",
     },
   ])(
     "excludes local refusals from usage and records the funding pause for $label",
     async ({ response, expectedPause }, { signal }) => {
-      const runScenario = async (terminalPaidResponse: () => Response) => {
+      const runScenario = async (terminalResponse: () => Response) => {
         const runId = crypto.randomUUID();
         const identityName = importRunAgentIdentity(runId, "photo_inventory");
         const stub = env.PURCHASE_IMPORT_RUN.getByName(identityName);
@@ -2426,16 +2426,10 @@ describe("coordinator idle settlement", () => {
                       },
                       { status: 429 },
                     );
-                  if (funding === "google_credit")
-                    return Response.json(
-                      {
-                        error: {
-                          message: "Your prepayment credits are depleted.",
-                        },
-                      },
-                      { status: 402 },
-                    );
-                  return terminalPaidResponse();
+                  if (funding === "google_credit") return terminalResponse();
+                  throw new Error(
+                    `Unexpected funding rung after google_credit: ${String(funding)}`,
+                  );
                 },
               },
               mcpTools: async () => [],
@@ -2492,7 +2486,7 @@ describe("coordinator idle settlement", () => {
 
       const result = await runScenario(response);
       // Local openai_credit and subscription_unavailable record no usage.
-      // The remote credit refusals and final paid request each record one row.
+      // Only the remote credit attempts (Anthropic and Google) record usage rows.
       expect(result.usageEvents).toEqual([
         {
           provider: "anthropic",
@@ -2504,7 +2498,6 @@ describe("coordinator idle settlement", () => {
           model: CHAT_PROVIDERS["google-ai-studio"].models.quality,
           status: "failed",
         },
-        { provider: "openai", model: QUALITY_MODEL, status: "failed" },
       ]);
       expect(result.fundingUnavailable).toBe(expectedPause);
     },
