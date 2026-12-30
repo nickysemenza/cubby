@@ -48,7 +48,10 @@ function NeedsYouLink() {
   );
 }
 
-/** Checks run hourly by day, so a day without one is late. */
+/** The `mailbox-discovery` schedule (`schedule-descriptors.ts`) in words. */
+const CHECK_PACE = "Every 2 h";
+const CHECK_HOURS = "7 a.m.–9 p.m. PT";
+/** Discovery reads the mailbox several times a day, so a day without a read is late. */
 const CHECK_LATE_AFTER_MS = 24 * 3_600_000;
 /** A crawl left on with searches to run has stalled once two days pass without one. */
 const CRAWL_STALLED_AFTER_MS = 48 * 3_600_000;
@@ -198,9 +201,10 @@ function MailImportSettingsBody({
             ? {
                 label: "Quiet",
                 stage: "waiting",
-                reason: "No check for over a day",
+                reason: "Mailbox not read for over a day",
               }
-            : { label: "Active", stage: "done" };
+            : // History searches move the same timestamp, so it cannot prove new mail is healthy.
+              { label: "On", stage: "waiting" };
         const { vendors, charges, senders, inProgress } = mailbox.searches;
         const finished =
           vendors.completed + charges.completed + senders.completed;
@@ -213,10 +217,10 @@ function MailImportSettingsBody({
             moved: instantFigure(
               mailbox.lastCheckedAt,
               displayNow,
-              "last checked",
+              "last mailbox read",
             ),
             pace: mailbox.enabled
-              ? { value: "Hourly", detail: "7 a.m.–10 p.m. PT" }
+              ? { value: CHECK_PACE, detail: CHECK_HOURS }
               : undefined,
           },
           {
@@ -283,7 +287,8 @@ function MailImportSettingsBody({
                 <span className="min-w-0">
                   <span className="block font-medium">Daily mail import</span>
                   <span className="block text-xs text-muted-foreground">
-                    {mailbox.label} · checks new mail hourly, 7 a.m.–10 p.m. PT
+                    {mailbox.label} · checks new mail {CHECK_PACE.toLowerCase()}
+                    , {CHECK_HOURS}
                   </span>
                 </span>
                 <Switch

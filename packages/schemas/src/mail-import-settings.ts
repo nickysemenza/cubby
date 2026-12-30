@@ -134,7 +134,7 @@ export const mailImportStatus = z.strictObject({
       /** Targeted searches finished per household day, and the latest finish. */
       searchDays: z.array(syncActivityDay),
       lastSearchAt: z.iso.datetime().nullable(),
-      /** When Cubby last checked this mailbox. */
+      /** When Cubby last read this mailbox, for new mail or a history search. */
       lastCheckedAt: z.iso.datetime().nullable(),
     }),
   ),
