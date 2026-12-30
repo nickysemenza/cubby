@@ -20,6 +20,7 @@ import { withMoneyScope } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { shipment } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { constraintViolation } from "~/server/errors/app-error";
 import {
   computeChanges,
   logAuditEntries,
@@ -130,7 +131,8 @@ export async function acceptShipmentEvidence(
     return created;
   }
   const rulings = await shipmentRulings(tx, [row.id]);
-  if (rulings.rejected.has(row.id)) throw new Error("Shipment was rejected");
+  if (rulings.rejected.has(row.id))
+    return constraintViolation("Shipment was rejected");
   await updateShipmentRows(tx, [{ row, values }], actor, rulings);
   const [updated] = await repositoryQueries(tx)
     .select()

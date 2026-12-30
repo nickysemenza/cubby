@@ -48,6 +48,7 @@ import {
   shopSyncWindowReceipt,
   vendor,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import type { ExternalAccountRpc } from "~/server/generic/external-account/rpc";
@@ -1040,6 +1041,89 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
     expect(
       (await db.select().from(shipment)).map((row) => row.trackingNumber),
     ).toEqual(["TRACK-CLEAN"]);
+  });
+
+  it("books the rest of a page when one order's parcel was rejected", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const db = getDb(ctx.db);
+    let day = 6;
+    const shipped = (id: string) => ({
+      ...syntheticOrder({
+        id,
+        placedAt: "2026-09-05T12:00:00Z",
+        sellerName: `Synthetic seller ${id}`,
+        sellerDomain: `${id}.example`,
+        shopifyShopId: `shop-${id}`,
+        shopifyOrderId: `ord-${id}`,
+      }),
+      fulfillment: {
+        events: [
+          {
+            id: `event-${id}-${day}`,
+            tracking_number: `TRACK-${id}`,
+            type: "in_transit",
+            occurred_at: `2026-09-0${day}T14:00:00Z`,
+          },
+        ],
+      },
+    });
+    let ids = ["rejected"];
+    const harness = makeShopTestEnv({
+      searchOrders: async () => ({
+        ok: true,
+        data: {
+          orders: ids.map(shipped),
+          shipments: [],
+          pagination: { has_next_page: false },
+        },
+      }),
+    });
+    const sync = async () => {
+      const runId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+      );
+      expect(
+        await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
+      ).toEqual({ status: "terminal", runStatus: "completed" });
+      const [finished] = await db
+        .select({ progress: runTable.progress })
+        .from(runTable)
+        .where(eq(runTable.id, runId));
+      return finished?.progress;
+    };
+    await withCfEnv(harness.env, async () => {
+      await sync();
+      const [parcel] = await db.select().from(shipment);
+      await db.insert(decision).values({
+        channel: "rejection",
+        kind: "reject",
+        subject: `shipment:${parcel!.id}`,
+        slot: "",
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+      day = 7;
+      ids = ["rejected", "clean"];
+      expect(await sync()).toMatchObject({
+        shopSummary: {
+          unresolvedOrders: 1,
+          unresolvedSamples: [
+            {
+              sellerName: "Synthetic seller rejected",
+              reason: expect.stringContaining("Shipment was rejected"),
+            },
+          ],
+        },
+      });
+    });
+    expect(
+      (await db.select().from(shopOrder)).map((row) =>
+        Boolean(row.linkedPurchaseId),
+      ),
+    ).toEqual([true, true]);
   });
 
   it("isolates per-record parse failures (preserving usable raw evidence and surfacing unretainable IDs), pauses on auth expiry, and recovers auth-paused + stranded runs", async () => {
